@@ -200,7 +200,7 @@ class AbstractExecutorFacadeMixin:
 
     def cancel_all_orders(self) -> dict[tuple[str, str], float]:
         """
-        撤销当前账户全部未完成订单，返回撤单期间各委托新增成交的有符号数量。
+        撤销当前账户全部未完成订单，返回撤单期间各委托新增成交的有符号数量，含零成交。
 
         Raises
         ------
@@ -233,8 +233,8 @@ class AbstractExecutorFacadeMixin:
         changes: dict[tuple[str, str], float] = {}
         for order in active:
             terminal = result.orders[order.symbol, order.order_id].terminal_order
-            if terminal is not None and terminal.filled_volume > order.filled_volume:
-                delta = terminal.filled_volume - order.filled_volume
+            if terminal is not None:
+                delta = max(0.0, terminal.filled_volume - order.filled_volume)
                 changes[order.symbol, order.order_id] = delta if order.direction == OrderDirection.BUY else -delta
         return changes
 
@@ -561,12 +561,7 @@ class AbstractExecutorFacadeMixin:
         account_assets = executor.get_account_assets()
         curr_target = self._build_empty_positions_curr_target(account_assets.positions)
         extra = _coerce_object_dict(kwargs.get("extra", {}))
-        if not executor.account_config and not (
-            curr_target
-            or extra.get("pending_order_terminals")
-            or extra.get("pending_positions")
-            or executor.pending_positions
-        ):
+        if not executor.account_config and not (curr_target or extra.get("pending_order_terminals")):
             return self._create_empty_positions_noop_output(account_assets)
 
         account_config = executor.account_config

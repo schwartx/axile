@@ -22,7 +22,7 @@ from axile.domain.execution import (
 from axile.executor.account_control.exceptions import AccountControlBlockedError
 from axile.executor.algorithms.core.base import AlgorithmFunc, AlgorithmInput, ExecutorProtocol, resolve_algorithm
 from axile.executor.algorithms.exceptions import execution_error_message
-from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, confirmed_position, summarize_outcome
+from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
 from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.futures_close_policy import futures_product
@@ -278,38 +278,15 @@ class ExecutionEngine:
         self._owner = owner
         self._runtime = runtime or owner.require_execution_runtime()
         self._account_snapshot: tuple[UnifiedAccountAssets, str | None] | None = None
-        self._resolved_positions: dict[str, float] = {}
         self._reference_quotes: dict[str, UnifiedPriceData] = {}
         self._quantity_only: tuple[UnifiedAccountAssets, dict[str, TargetSizingDecision]] | None = None
         self.on_planning_assets: Callable[[UnifiedAccountAssets], None] | None = None
 
     def run(self, standard_input: UnifiedStandardInput) -> UnifiedStandardOutput:
         """执行通用编排流程."""
-        self._resolved_positions = {}
         self._reference_quotes = {}
         self._quantity_only = None
         results = self._run_symbol_algorithms(standard_input)
-        by_symbol = {result.symbol: result for result in results}
-        for symbol, expected in self._resolved_positions.items():
-            if symbol not in by_symbol:
-                results.append(
-                    AlgorithmResult(
-                        symbol=symbol,
-                        algorithm="POSITION-CONFIRMATION",
-                        status=ExecutionStatus.NOOP,
-                        final_volume=expected,
-                        expected_volume=expected,
-                        position_confirmed=True,
-                    )
-                )
-            elif (
-                by_symbol[symbol].expected_volume is None
-                and not by_symbol[symbol].orders
-                and not by_symbol[symbol].trades
-            ):
-                by_symbol[symbol].expected_volume = expected
-                by_symbol[symbol].position_confirmed = True
-        self._remember_unconfirmed_positions(results)
         output = self._create_standard_output_from_results(standard_input, results)
         self._attach_replay_references(standard_input, output)
         return output
@@ -345,12 +322,6 @@ class ExecutionEngine:
         sizing.unit_multiplier = priced.unit_multiplier
         sizing.unit_notional = priced.unit_notional
         sizing.target_notional = priced.target_notional
-
-    def _remember_unconfirmed_positions(self, results: list[AlgorithmResult]) -> None:
-        """保留已成交但尚待渠道核对的持仓，阻止后续报单。"""
-        for result in results:
-            if result.expected_volume is not None and result.position_confirmed is False:
-                self._owner.pending_positions[result.symbol] = result.expected_volume
 
     def _run_symbol_algorithm(self, task: _PreparedSymbolAlgorithm) -> AlgorithmResult:
         """执行单个品种的算法任务."""
@@ -426,24 +397,8 @@ class ExecutionEngine:
         # planning 阶段只做“算清楚每个 symbol 应该做什么”，不真正触发算法执行。
         self._runtime.report_progress("planning")
         planning = self._build_symbol_algorithm_plans(standard_input)
-        pending = standard_input.extra.get("pending_positions", {})
-        if not isinstance(pending, dict) or any(
-            not isinstance(symbol, str)
-            or not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or not isfinite(value)
-            for symbol, value in pending.items()
-        ):
-            raise ValueError("待核对持仓证据无效")
-        self._owner.pending_positions.update(pending)
-        # 旧单的成交可能已经改变前一阶段的仓位，先收敛这些品种的委托。
         previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
         clearing = standard_input.extra.get("close_all_positions") is True
-        blocked = [] if previous_orders or clearing else self._pending_position_results(planning.account_assets)
-        if blocked:
-            self._account_snapshot = planning.account_assets, None
-            self._emit_symbol_decision_events(standard_input, blocked)
-            return blocked
         # dispatch 阶段把计划拆成可直接返回的 NOOP、第一阶段减仓、第二阶段开仓三类。
         dispatch_phases = self._build_dispatch_phases(planning)
         has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
@@ -453,10 +408,9 @@ class ExecutionEngine:
             not planning.planning_failures
             and all(row.status == ExecutionStatus.NOOP for row in dispatch_phases.direct_results)
         )
-        changes = {}
+        check_orders = bool(previous_orders) or (eligible and self._needs_order_check(dispatch))
         try:
-            if previous_orders or (eligible and self._needs_order_check(dispatch)):
-                changes = self._prepare_account_for_symbol_dispatch()
+            canceled = self._prepare_account_for_symbol_dispatch() if check_orders else {}
         except CancelNotAllowedError as exc:
             if not has_dispatch:
                 raise
@@ -483,29 +437,16 @@ class ExecutionEngine:
                     if plan.symbol not in direct_symbols
                 ],
             ]
-        blocked_orders = self._reconcile_previous_orders(standard_input, previous_orders)
-        # 撤单成交可能让原先无需交易的计划失效，已按历史终态核对的委托不可重复累计。
-        if changes:
-            recovered = {
-                (group["symbol"], order_id)
-                for group in previous_orders
-                for order_id in cast("dict[str, object]", group["pending"])
-            }
-            for (symbol, order_id), delta in changes.items():
-                if (symbol, order_id) not in recovered:
-                    positions = self._owner.pending_positions
-                    before = positions.get(symbol, self._owner.get_current_volume(symbol, planning.account_assets))
-                    positions[symbol] = before + delta
-            planning = self._build_symbol_algorithm_plans(standard_input)
+        if canceled or previous_orders:
+            assets, blocked = self._reconcile_previous_orders(standard_input, previous_orders)
+            if blocked:
+                self._emit_symbol_decision_events(standard_input, blocked)
+                return blocked
+            self._quantity_only = None
+            self._reference_quotes = {}
+            planning = self._build_symbol_algorithm_plans(standard_input, assets)
             dispatch_phases = self._build_dispatch_phases(planning)
             has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
-        blocked_orders.extend(
-            self._pending_position_results(planning.account_assets, skip={row.symbol for row in blocked_orders})
-        )
-        if blocked_orders:
-            self._account_snapshot = planning.account_assets, None
-            self._emit_symbol_decision_events(standard_input, blocked_orders)
-            return blocked_orders
         if has_dispatch:
             self._runtime.report_progress("executing")
         phase_one_results = self._run_phase_one_dispatch(dispatch_phases.phase_one_tasks)
@@ -559,52 +500,77 @@ class ExecutionEngine:
 
     def _reconcile_previous_orders(
         self, standard_input: UnifiedStandardInput, pending: list[ObjectDict]
-    ) -> list[AlgorithmResult]:
-        """把历史委托终态转换成可跨 worker 恢复的仓位核对证据。"""
+    ) -> tuple[UnifiedAccountAssets | None, list[AlgorithmResult]]:
+        """确认全部旧单终态后统一重查账户，读取成功才完成核对。"""
+        reviews = []
         blocked: dict[str, AlgorithmResult] = {}
         for previous in pending:
             symbol = cast("str", previous["symbol"])
-            error = self._reconcile_order_group(symbol, previous)
-            if error is not None:
+            context = {
+                **self._runtime.audit_context,
+                "execution_id": previous["execution_id"],
+                "algorithm": previous["algorithm"],
+            }
+            result = self._reconcile_order_group(symbol, previous, context)
+            if isinstance(result, str):
                 blocked[symbol] = self._build_failed_algorithm_result(
                     symbol=symbol,
                     algorithm_name=self._get_symbol_algorithm_name(standard_input, symbol),
-                    error=error,
+                    error=result,
                     status=ExecutionStatus.BLOCKED,
                     reason_code="COMMON.ORDER.TERMINAL_UNCONFIRMED",
                     reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
                 )
-        return list(blocked.values())
+            else:
+                reviews.append((symbol, context, previous.get("terminal_cursor", 0), result))
+        if blocked:
+            return None, list(blocked.values())
+        self._owner.handle_termination_checkpoint()
+        # 规划到撤单确认之间也可能成交。用柜台新快照重算全部品种，不叠加历史成交。
+        assets, error = self._read_result_assets()
+        if error or assets.source != "real":
+            raise RuntimeError(error or "撤单后未取得真实账户持仓，已阻断本次下单")
+        for symbol, context, cursor, fills in reviews:
+            if not self._runtime.emit_audit_event(
+                event_type=ExecutionEventType.ORDER_POSITION_RECONCILED,
+                status=ExecutionEventStatus.INFO,
+                reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
+                reason_code="COMMON.POSITION.UNCONFIRMED",
+                symbol=symbol,
+                intent_id=cast("str | None", self._runtime.audit_context.get("execution_id")),
+                details={
+                    "terminal_cursor": cursor,
+                    "reviewed_fills": fills,
+                    "observed_volume": self._owner.get_current_volume(symbol, assets),
+                },
+                audit_context=context,
+            ):
+                raise RuntimeError("旧委托核对结果保存失败，已阻断本次下单")
+        return assets, []
 
     @staticmethod
-    def _order_position_basis(previous: ObjectDict) -> tuple[object, dict[str, UnifiedOrder]]:
-        """阶段快照和最终结果各自配对起点；完整结果可涵盖反手的两个阶段。"""
+    def _previous_orders(previous: ObjectDict) -> dict[str, UnifiedOrder]:
+        """合并旧单回报，保留已知最大累计成交量。"""
 
         def orders_in(source: ObjectDict) -> dict[str, UnifiedOrder]:
             return {order.order_id: order for order in from_payload(list[UnifiedOrder], source["orders"] or [])}
 
         orders = orders_in(previous)
-        start = previous["start_volume"]
         recorded = previous.get("recorded_position")
         if isinstance(recorded, dict):
             other = orders_in(recorded)
             if orders.keys() <= other.keys():
-                start, orders, other = recorded["start_volume"], other, orders
+                orders, other = other, orders
             for key in orders.keys() & other.keys():
                 order, update = orders[key], other[key]
                 if update.is_completed() and not order.is_completed():
                     order, update = update, order
                 orders[key] = copy_data(order, update={"filled_volume": max(order.filled_volume, update.filled_volume)})
-        return start, orders
+        return orders
 
-    def _reconcile_order_group(self, symbol: str, previous: ObjectDict) -> str | None:
+    def _reconcile_order_group(self, symbol: str, previous: ObjectDict, context: ObjectDict) -> str | dict[str, float]:
         recovery_intent = cast("str | None", self._runtime.audit_context.get("execution_id"))
-        context = {
-            **self._runtime.audit_context,
-            "execution_id": previous["execution_id"],
-            "algorithm": previous["algorithm"],
-        }
-        start, orders = self._order_position_basis(previous)
+        orders = self._previous_orders(previous)
         pending = dict(cast("dict[str, ObjectDict | None]", previous["pending"]))
         for order in orders.values():
             if not order.is_completed():
@@ -613,8 +579,6 @@ class ExecutionEngine:
             self._owner.handle_termination_checkpoint()
             if evidence is None:
                 terminal = self._owner.reconcile_terminal_order(symbol, order_id)
-                if terminal is None:
-                    return f"上一轮委托 {order_id} 终态尚未确认，已阻断本次下单"
             else:
                 terminal = from_payload(
                     UnifiedOrder,
@@ -629,6 +593,13 @@ class ExecutionEngine:
                         "filled_volume": evidence["filled_volume"],
                     },
                 )
+            if (
+                terminal is None
+                or not terminal.is_completed()
+                or terminal.symbol != symbol
+                or terminal.order_id != order_id
+            ):
+                return f"上一轮委托 {order_id} 终态尚未确认，已阻断本次下单"
             known = orders.get(order_id)
             if known is not None and terminal.filled_volume < known.filled_volume:
                 terminal = copy_data(terminal, update={"filled_volume": known.filled_volume})
@@ -646,59 +617,7 @@ class ExecutionEngine:
                 return "旧委托终态保存失败，已阻断本次下单"
             orders[order_id] = terminal
 
-        expected = None
-        if any(order.filled_volume != 0 for order in orders.values()):
-            expected = (
-                confirmed_position(float(start), list(orders.values())) if isinstance(start, (int, float)) else None
-            )
-            if expected is None:
-                return "旧委托已有成交，缺少可核对的预期持仓，已阻断本次下单"
-        if not self._runtime.emit_audit_event(
-            event_type=ExecutionEventType.ORDER_POSITION_RECONCILED,
-            status=ExecutionEventStatus.INFO,
-            reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-            reason_code="COMMON.POSITION.UNCONFIRMED",
-            symbol=symbol,
-            intent_id=recovery_intent,
-            details={
-                "expected_volume": expected,
-                "terminal_cursor": previous.get("terminal_cursor", 0),
-                "reviewed_fills": {key: order.filled_volume for key, order in orders.items()},
-            },
-            audit_context=context,
-        ):
-            return "旧委托核对结果保存失败，已阻断本次下单"
-        if expected is not None:
-            self._owner.pending_positions[symbol] = expected
-        return None
-
-    def _pending_position_results(
-        self, assets: UnifiedAccountAssets, *, skip: set[str] | None = None
-    ) -> list[AlgorithmResult]:
-        """上一轮仓位未核对时阻断新单，跨执行保留成交推导证据。"""
-        blocked = []
-        for symbol, expected in list(self._owner.pending_positions.items()):
-            if skip and symbol in skip:
-                continue
-            actual = self._owner.get_current_volume(symbol, assets)
-            if not is_degraded_snapshot_source(assets.source) and self._is_same_volume(actual, expected):
-                del self._owner.pending_positions[symbol]
-                self._resolved_positions[symbol] = expected
-                continue
-            blocked.append(
-                AlgorithmResult(
-                    symbol=symbol,
-                    algorithm="POSITION-CONFIRMATION",
-                    status=ExecutionStatus.BLOCKED,
-                    error="上一轮成交后的持仓尚待核对，已阻断本次下单",
-                    reason_code="COMMON.POSITION.UNCONFIRMED",
-                    reason_family=ExecutionReasonFamily.ACCOUNT_STATE,
-                    expected_volume=expected,
-                    position_confirmed=False,
-                    account_assets=assets,
-                )
-            )
-        return blocked
+        return {key: order.filled_volume for key, order in orders.items()}
 
     def _run_symbol_algorithms_serially(
         self,
@@ -872,9 +791,15 @@ class ExecutionEngine:
     def _build_symbol_algorithm_plans(
         self,
         standard_input: UnifiedStandardInput,
+        account_assets: UnifiedAccountAssets | None = None,
     ) -> _DispatchPlanningResult:
-        """为本次执行规划按品种算法计划."""
-        account_assets, effective_curr_target, symbols = self._build_symbol_planning_context(standard_input)
+        """仅首次规划冻结执行前观测，撤单后传入重新读取的持仓。"""
+        if account_assets is None:
+            account_assets = self._read_execution_account_assets(initial=True)
+            if self.on_planning_assets is not None:
+                self.on_planning_assets(account_assets)
+        effective_curr_target = self._build_effective_curr_target(standard_input, account_assets)
+        symbols = self._owner.get_all_symbols(effective_curr_target, standard_input.last_target)
         closed_symbols = cast("list[str]", standard_input.extra.get("portfolio_closed_symbols", []))
         return self._build_symbol_algorithm_plans_for_symbols(
             standard_input=standard_input,
@@ -887,19 +812,6 @@ class ExecutionEngine:
     def _read_execution_account_assets(self, *, initial: bool) -> UnifiedAccountAssets:
         """读取规划或收尾使用的账户快照。"""
         return self._owner.get_account_assets()
-
-    def _build_symbol_planning_context(
-        self,
-        standard_input: UnifiedStandardInput,
-    ) -> tuple[UnifiedAccountAssets, dict[str, float], list[str]]:
-        """取得通用 planning 使用的账户快照、目标权重与候选 symbol。"""
-        account_assets = self._read_execution_account_assets(initial=True)
-        if self.on_planning_assets is not None:
-            self.on_planning_assets(account_assets)
-        effective_curr_target = self._build_effective_curr_target(standard_input, account_assets)
-        symbols = self._owner.get_all_symbols(effective_curr_target, standard_input.last_target)
-        # 空仓目标且没有待处理品种时，沿空计划汇总为 NOOP。
-        return account_assets, effective_curr_target, symbols
 
     def _get_symbol_algorithm_name(self, standard_input: UnifiedStandardInput, symbol: str) -> str:
         """解析单个 symbol 最终使用的算法名称。"""
@@ -1428,7 +1340,6 @@ class ExecutionEngine:
         except ExecutionTerminated as exc:
             if settled is None:
                 settled = self._mark_positions_unconfirmed(results)
-            self._remember_unconfirmed_positions(settled)
             exc.raw_result = {"symbol_results": {row.symbol: to_payload(row, mode="json") for row in settled}}
             raise
         return settled

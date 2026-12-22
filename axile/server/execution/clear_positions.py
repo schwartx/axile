@@ -79,9 +79,6 @@ async def _run_clear_positions(
                 "pending_order_terminals": await native_operation(
                     "execution_read", {"op": "pending_order_terminals", "account_id": account.id}
                 ),
-                "pending_positions": await native_operation(
-                    "execution_read", {"op": "pending_positions", "account_id": account.id}
-                ),
                 "audit": {
                     "execution_id": execution_id,
                     "account_id": account.id,

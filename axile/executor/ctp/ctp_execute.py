@@ -426,6 +426,7 @@ class CtpExecutionEngine(ExecutionEngine):
 
     @override
     def _prepare_account_for_symbol_dispatch(self) -> dict[tuple[str, str], float]:
+        self._planning_positions = None
         changes = super()._prepare_account_for_symbol_dispatch()
         if self._unconfirmed_at_planning:
             missing = ", ".join(self._unconfirmed_at_planning)
