@@ -389,6 +389,7 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(codec::conversion, m)?)?;
     m.add_function(wrap_pyfunction!(codec::decode_conversion, m)?)?;
     m.add_class::<super::price::PyPrice>()?;
+    m.add_class::<super::symbols::GmSymbolResolver>()?;
     m.add_class::<facts::PyOrder>()?;
     m.add_class::<facts::PyTrade>()?;
     m.add_class::<facts::PyQuantities>()?;

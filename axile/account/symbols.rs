@@ -13,18 +13,65 @@ use std::collections::{HashMap, HashSet};
 
 type Keys = HashMap<String, String>;
 
+fn gm_parts(symbol: &str) -> Option<(&str, &'static str, &'static str)> {
+    let (left, right) = symbol.split_once('.')?;
+    let (exchange, native) = [("SH", "SHSE"), ("SZ", "SZSE"), ("BJ", "BJSE")]
+        .into_iter()
+        .find(|&(exchange, native)| left == native || right == exchange)?;
+    let code = if left == native { right } else { left };
+    (code.len() == 6 && code.bytes().all(|c| c.is_ascii_digit()))
+        .then_some((code, exchange, native))
+}
+
+fn required_gm_parts(symbol: &str) -> PyResult<(&str, &'static str, &'static str)> {
+    gm_parts(symbol)
+        .ok_or_else(|| PyValueError::new_err(format!("GM 股票代码格式或交易所不受支持: {symbol}")))
+}
+
+/// 统一 GM 与策略使用的 A 股代码。
+#[pyclass(frozen, name = "GMSymbolResolver", module = "axile.brokers.gm.symbols")]
+pub(super) struct GmSymbolResolver;
+
+#[pymethods]
+impl GmSymbolResolver {
+    #[new]
+    fn new() -> Self {
+        Self
+    }
+
+    /// 生成柜台代码。
+    fn to_gm(&self, symbol: &str) -> PyResult<String> {
+        let (code, _, native) = required_gm_parts(symbol)?;
+        Ok(format!("{native}.{code}"))
+    }
+
+    /// 校验并生成账户代码。
+    fn normalize(&self, symbol: &str) -> PyResult<String> {
+        let (code, exchange, _) = required_gm_parts(symbol)?;
+        Ok(format!("{code}.{exchange}"))
+    }
+
+    /// 转换已知股票代码，保留其他品种。
+    fn to_axile(&self, symbol: &str) -> String {
+        match gm_parts(symbol) {
+            Some((code, exchange, _)) => format!("{code}.{exchange}"),
+            None => symbol.into(),
+        }
+    }
+}
+
 fn canonical(broker: &str, raw: &str, year: Option<i32>, trading: bool) -> PyResult<String> {
     if domestic(broker) {
         return Ok(axile_symbol(raw, year));
     }
+    if broker == "gm" {
+        return if trading {
+            GmSymbolResolver.normalize(raw)
+        } else {
+            Ok(GmSymbolResolver.to_axile(raw))
+        };
+    }
     Python::attach(|py| {
-        if trading && broker == "gm" {
-            return py
-                .import("axile.brokers.gm.symbols")?
-                .getattr("GM_SYMBOL_RESOLVER")?
-                .call_method1("normalize", (raw,))?
-                .extract();
-        }
         let plugin = py
             .import("axile.brokers.registry")?
             .call_method1("find_broker_plugin", (broker,))?;
