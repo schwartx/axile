@@ -354,11 +354,16 @@ fn target_history(connection: &Connection, snapshot: &Value) -> Result<Vec<Value
     views(connection, heads)
 }
 
-pub(crate) fn account_target_on(
-    connection: &Connection,
-    request: &Value,
-    canonicalize: Option<&crate::target_view::Canonicalize<'_>>,
-) -> Result<Value, AnalysisError> {
+pub fn account_target_view(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    if request["snapshot_id"].is_null() {
+        return Ok(crate::target_view::empty());
+    }
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        account_target_on(connection, request)
+    })
+}
+
+fn account_target_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = integer(request, "account_id")?;
     let snapshot = read_snapshot(
         connection,
@@ -373,7 +378,6 @@ pub(crate) fn account_target_on(
     crate::target_view::project(
         &snapshot,
         text(request, "broker_type")?,
-        canonicalize,
         || {
             if snapshot["execution_id"].is_null()
                 && snapshot["normalized_weights"]

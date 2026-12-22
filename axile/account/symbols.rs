@@ -1,11 +1,7 @@
 //! 交易目标、风控名单和目标展示共用柜台代码。交易所限定只属于本次请求。
-use super::{db, Account, Result};
+use super::{Account, Result};
 use crate::instrument::{axile_symbol, domestic, normalize_catalog_symbol};
 use axile_accounting::engine::futures_scope;
-use axile_storage::{
-    error::AnalysisError,
-    python::{json_to_py, raise},
-};
 use chrono::Datelike;
 use pyo3::{exceptions::PyValueError, prelude::*};
 use serde_json::Value;
@@ -129,42 +125,4 @@ impl Account {
             Some(self.clock.shanghai().year()),
         )?)
     }
-    pub(super) fn symbol_resolver(&self) -> PyResult<SymbolResolver> {
-        SymbolResolver::new(&self.broker_type, Some(self.clock.shanghai().year()))
-    }
-    pub(super) fn canonical(&self, symbol: &str) -> Result<String> {
-        Ok(self.symbol_resolver()?.canonical(symbol)?)
-    }
-}
-
-#[pyfunction]
-pub(super) fn account_target_view(
-    py: Python<'_>,
-    path: &str,
-    request_json: &str,
-) -> PyResult<Py<PyAny>> {
-    let request: Value =
-        serde_json::from_str(request_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let result = py
-        .detach(|| target_view(path, &request, None))
-        .map_err(raise)?;
-    json_to_py(py, &result)
-}
-
-pub(super) fn target_view(
-    path: &str,
-    request: &Value,
-    year: Option<i32>,
-) -> std::result::Result<Value, AnalysisError> {
-    db::target_view(path, request, &|broker, symbols| {
-        let error = |e: PyErr| AnalysisError::new("ACCOUNT_TARGET_SYMBOL", e.to_string());
-        let resolver = SymbolResolver::new(broker, year).map_err(error)?;
-        symbols
-            .into_iter()
-            .map(|s| {
-                let name = resolver.canonical(&s).map_err(error)?;
-                Ok((s, name))
-            })
-            .collect()
-    })
 }

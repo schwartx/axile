@@ -103,13 +103,6 @@ pub mod account {
     pub use crate::analysis::settlement::save as settlement_fees;
     pub use crate::portfolio_ops::portfolio_query;
 
-    pub fn target_view(path: &str, request: &serde_json::Value, aliases: &crate::target_view::Canonicalize<'_>) -> Result<serde_json::Value,crate::error::AnalysisError> {
-        if request["snapshot_id"].is_null() {
-            return crate::target_view::account(&serde_json::Value::Null, "", None);
-        }
-        crate::with_read_snapshot(std::path::Path::new(path), |connection|
-            crate::target_ops::account_target_on(connection,request,Some(aliases)))
-    }
     pub use crate::asset_ops::{asset_snapshot_latest, asset_snapshot_write};
     pub use crate::business_facts_ops::freeze_execution_input;
     pub use crate::cash_flows::operation as cash_flows;
@@ -121,7 +114,7 @@ pub mod account {
     pub use crate::receipts::{accept, cancel, lookup, open, start};
     pub use crate::schedule::record_schedule_skip;
     pub use crate::supplements::{cancel_groups, create_group, fingerprint, recover_supplements};
-    pub use crate::target_ops::target_operation;
+    pub use crate::target_ops::{account_target_view, target_operation};
 }
 pub mod replay;
 pub(crate) mod result_reader;

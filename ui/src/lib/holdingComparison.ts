@@ -3,7 +3,7 @@ import type { AccountRebalancePlan, AccountRebalancePlanRow, Position, TargetWei
 const EPS = 1e-9
 
 export function displayTarget(target: TargetWeightSnapshot, positions?: Position[] | null) {
-  const closed = new Set(target.portfolio_closed_symbols?.map(s => target.symbols?.[s] ?? s))
+  const closed = new Set(target.portfolio_closed_symbols)
   if (!target.previous || !positions?.every(p => p.symbol && closed.has(p.symbol))) return target
   return { ...target.previous, closed_calculation: { calculated_at: target.calculated_at!, symbols: target.portfolio_closed_symbols! } }
 }
@@ -35,21 +35,19 @@ export function compareHoldings(target: TargetWeightSnapshot | null, positions: 
     row.value = p.market_value == null || row.value == null ? null : row.value + sign * Math.abs(p.market_value)
     current.set(symbol, row)
   }
-  const canonical = (s: string) => target.symbols?.[s] ?? s
-  const weights = new Map(Object.entries(target.weights).map(([s, w]) => [canonical(s), w]))
-  const quantities = new Map(Object.entries(target.quantities).map(([s, q]) => [canonical(s), q]))
-  if ([...weights.keys()].some(s => !quantities.has(s))) return null
-  const closed = new Set(target.portfolio_closed_symbols?.map(canonical))
+  const { weights, quantities } = target
+  if (Object.keys(weights).some(s => !Object.hasOwn(quantities, s))) return null
+  const closed = new Set(target.portfolio_closed_symbols)
   const rows: AccountRebalancePlanRow[] = []
-  for (const symbol of new Set([...current.keys(), ...quantities.keys()])) {
+  for (const symbol of new Set([...current.keys(), ...Object.keys(quantities)])) {
     if (closed.has(symbol)) continue
     const { lots, value } = current.get(symbol) ?? { lots: 0, value: 0 }
-    const goal = quantities.get(symbol) ?? 0
+    const goal = quantities[symbol] ?? 0
     const move = action(lots, goal)
     rows.push({
       symbol, current_quantity: lots, target_quantity: goal,
       current_weight: quantity || value == null ? null : equity && equity > 0 ? value / equity : 0,
-      target_weight: quantity ? null : weights.get(symbol) ?? 0,
+      target_weight: quantity ? null : weights[symbol] ?? 0,
       action: move, aligned: move === 'aligned', side: move === 'aligned' ? 'none' : lots < goal ? 'buy' : 'sell',
       reference_quote_time: target.reference_quote_times?.[symbol],
     })

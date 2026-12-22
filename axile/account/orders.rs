@@ -366,8 +366,7 @@ impl Account {
                     self.verify_orders()?;
                 }
                 if orders || trades {
-                    let target = if symbol.is_empty() { String::new() } else { self.canonical(symbol)? };
-                    self.sync_activity(&target, orders, trades)
+                    self.sync_activity(symbol, orders, trades)
                 } else {
                     Ok(Vec::new())
                 }
