@@ -46,13 +46,13 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 ## 嵌入 Rust 账户运行时
 
-在仓库根目录运行 `cargo build --locked --features runtime --lib`。构建时需要 libclang。宿主在 Tokio 运行时中调用 `axile_trading::start_account`，传入已初始化的数据库路径、账户 ID、访问令牌、`AccountClock` 和 `Strategy`。策略提供组合目标和逐笔价格数量决策。账户连接、风控、限流、委托、回报、记账与回放均由 Rust 处理。
+在仓库根目录运行 `cargo build --locked --features runtime --lib`。构建时需要 libclang。宿主在 Tokio 运行时中调用 `axile_trading::start_account`，传入已初始化的数据库路径、账户 ID、访问令牌、`AccountClock` 和 `Strategy`。运行时在调用组合前校准账户快照。`Strategy.portfolio` 返回组合目标，`Strategy.algorithms` 为每次执行创建独立的算法会话，实现 `Algorithms`。账户连接、风控、限流、委托、回报、记账与回放均由 Rust 处理。
 
 `Running.port` 提供 [AccountService](https://github.com/schwartx/axile/blob/next/axile/shared/protocol/account.proto)，请求携带 `authorization: Bearer <令牌>`。退出时调用 `Running.stop()`，等待 `Running.worker` 完成。此构建无需 Python 解释器。
 
 ## Python 策略和交易接口
 
-Python 策略由带 `python` 功能的宿主执行。天勤和掘金通过独立的 PyO3 动态库接入。官方 wheel 把它安装到 `share/axile/brokers/python/`，源码构建步骤见[安装与启动](/guide/install)。
+Python 宿主启动账户时注册 `run_account_portfolio` 和 `_AlgorithmLoop`，主服务启动时注册自定义通知入口。入口保持固定，组合和通知使用每次请求的代码，算法按本次执行的配置选择。`axile-core` 不加载解释器，也不查找 Python 模块。天勤和掘金通过独立的 PyO3 动态库接入。官方 wheel 把它安装到 `share/axile/brokers/python/`，源码构建步骤见[安装与启动](/guide/install)。
 
 Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加载对应动态库。适配器的 `broker.json` 声明 `{"adapter":"python"}`，通过同一张函数表上的 `request(NULL, "manifest", ...)` 返回目标接口的描述。适配器在运行中的解释器内创建 Python 交易接口并调用 SDK。管理界面通过 Rust 获取原生插件清单，Python 入口点只用于 Python 插件。账户关闭时销毁实例，动态库保留到进程退出。
 

@@ -1,36 +1,18 @@
 //! 手动、定时、补发共用一条路径。占位发生在第一次等待之前，回执提交后交易独立于 RPC。
-#[cfg(feature = "python")]
-mod algorithm;
-#[cfg(feature = "python")]
-mod algorithm_error;
 mod commands;
-#[cfg(feature = "python")]
-mod context;
-#[cfg(feature = "python")]
-pub(crate) mod engine;
-pub(super) mod executor;
-mod feed;
-pub(super) mod output;
-#[cfg(not(feature = "python"))]
-mod strategy;
+pub mod executor;
+pub mod feed;
+pub mod output;
 pub(super) use feed::Streams;
 mod control;
-pub(crate) mod driver;
+pub mod driver;
 pub(crate) mod planning;
-pub(crate) mod pricing;
+pub mod pricing;
 mod trade;
 pub(crate) use control::Control;
-pub(crate) use trade::normalize;
+pub use trade::normalize;
 mod records;
 
-#[cfg(feature = "python")]
-use super::{
-    codec::{self, payload},
-    ledger::{
-        assets,
-        facts::{self, PyTrade},
-    },
-};
 use super::{db, id, pb, Account, Error, Permit, Result, Topic};
 use super::{
     ledger::{self, Ledger},
@@ -362,18 +344,4 @@ impl Account {
         let mut trade = trade::Trade::new(self, &row, control);
         trade.run(market)
     }
-}
-
-#[cfg(feature = "python")]
-pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
-    use pyo3::{types::PyModuleMethods, wrap_pyfunction};
-    m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
-    m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
-    m.add_function(wrap_pyfunction!(planning::position_targets, m)?)?;
-    m.add_class::<engine::PyOrderState>()?;
-    m.add_class::<engine::PyProgress>()?;
-    m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
-    m.add_class::<context::Leg>()?;
-    m.add_class::<context::StockSession>()?;
-    Ok(())
 }

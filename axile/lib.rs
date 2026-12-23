@@ -4,44 +4,38 @@ mod account;
 #[path = "shared/trading/exchange.rs"]
 mod exchange;
 #[cfg(feature = "runtime")]
-#[path = "shared/trading/futures_close.rs"]
+pub use axile_core::pb;
+#[cfg(feature = "python")]
+use axile_core::{broker_registry, instrument};
+#[cfg(feature = "python")]
+#[path = "bindings/mod.rs"]
+mod bindings;
+#[cfg(feature = "python")]
+#[path = "bindings/futures_close.rs"]
 mod futures_close;
-#[cfg(feature = "runtime")]
+#[cfg(feature = "python")]
 #[path = "brokers/gm/symbols.rs"]
 mod gm;
 #[cfg(feature = "python")]
 #[path = "shared/trading/input.rs"]
 mod input;
-#[cfg(feature = "runtime")]
-#[path = "shared/protocol/instrument.rs"]
-mod instrument;
 #[path = "shared/trading/market.rs"]
 mod market;
-#[cfg(feature = "runtime")]
-#[path = "shared/trading/product_index.rs"]
-mod product_index;
 #[cfg(feature = "python")]
 #[path = "brokers/tq/symbols.rs"]
 mod tq;
 #[cfg(feature = "runtime")]
-#[allow(dead_code)]
-pub mod pb {
-    include!(concat!(env!("OUT_DIR"), "/axile.account.v1.rs"));
-}
-#[cfg(feature = "runtime")]
-#[path = "brokers/registry.rs"]
-mod broker_registry;
-#[cfg(feature = "runtime")]
-#[path = "account/mod.rs"]
-mod runtime;
+use axile_core::runtime;
 #[cfg(feature = "python")]
 #[path = "main/supervisor/mod.rs"]
 mod supervisor;
 pub use account::{settle_follow, Request, Summary};
 #[cfg(all(feature = "runtime", not(feature = "python")))]
-pub use axile_accounting::engine::{PositionView, QuoteRequest};
+pub use axile_accounting::engine::{Failure, Notice, PositionView, QuoteRequest};
 pub use exchange::{Exchange, Fill, Order};
 pub use market::{Quote, Side, SCALE};
+#[cfg(all(feature = "runtime", not(feature = "python")))]
+pub use runtime::execution::driver::{Algorithms, Leg, Run};
 #[cfg(all(feature = "runtime", not(feature = "python")))]
 pub use runtime::{
     clock::Clock as AccountClock, start_account, validate_connection, Error as AccountError,
@@ -129,9 +123,9 @@ mod python {
     #[pymodule]
     fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         axile_storage::python::register(m)?;
-        m.add_class::<crate::pb::Instrument>()?;
+        m.add_class::<crate::bindings::instrument::Instrument>()?;
         m.add_function(pyo3::wrap_pyfunction!(
-            crate::instrument::catalog_products,
+            crate::bindings::instrument::catalog_products,
             m
         )?)?;
         m.add_function(wrap_pyfunction!(crate::tq::tq_to_axile, m)?)?;
@@ -139,7 +133,7 @@ mod python {
         m.add_function(wrap_pyfunction!(crate::gm::gm_to_axile, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::gm_tick_size, m)?)?;
         crate::supervisor::register(m)?;
-        crate::runtime::api::register(m)?;
+        crate::bindings::api::register(m)?;
         m.add_wrapped(pyo3::wrap_pymodule!(_trading))
     }
 
@@ -187,7 +181,7 @@ mod python {
 
     #[pymodule]
     fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        crate::runtime::api::register_trading(m)?;
+        crate::bindings::api::register_trading(m)?;
         crate::futures_close::register(m)?;
         m.add("CHINA_COVERAGE_START", calendar::START)?;
         m.add("CHINA_COVERAGE_END", calendar::END)?;

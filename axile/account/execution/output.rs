@@ -1,10 +1,6 @@
 //! 账户执行结论取自同一批品种结果，保留委托和首笔行情的原生快照。
-#[cfg(feature = "python")]
-use super::codec::member;
 use super::driver::Run;
 use super::ledger::snapshot;
-#[cfg(feature = "python")]
-use super::payload;
 use axile_accounting::{
     assets::Conversion,
     conclusion,
@@ -12,24 +8,7 @@ use axile_accounting::{
     sizing::Sizing,
 };
 use axile_storage::number_value;
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
 use serde_json::{json, Value};
-
-#[cfg(feature = "python")]
-#[pyfunction]
-pub(super) fn execution_outcome(status: &str, terminated: bool) -> PyResult<&'static str> {
-    if terminated {
-        return Ok("terminated");
-    }
-    conclusion::outcome_from_status(status)
-        .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(status.to_owned()))
-}
-#[cfg(feature = "python")]
-#[pyfunction]
-pub(super) fn is_success_status(status: &str) -> bool {
-    conclusion::success(status)
-}
 
 fn summary_fields(summary: &Summary, empty: bool) -> Value {
     let memory = if summary.empty_clear && empty {
@@ -63,119 +42,7 @@ fn symbol_fields(
     }))
 }
 
-#[cfg(feature = "python")]
-#[pyclass(module = "axile.shared._native._trading")]
-pub(crate) struct TargetSizingDecision {
-    sizing: Sizing,
-    #[pyo3(get, set)]
-    symbol: String,
-    #[pyo3(get, set)]
-    status: Py<PyAny>,
-    #[pyo3(get, set)]
-    value_conversion: Option<Py<PyAny>>,
-    reason: Option<String>,
-}
-
-#[cfg(feature = "python")]
-impl TargetSizingDecision {
-    pub(in crate::runtime) fn payload(&self, py: Python<'_>) -> PyResult<Value> {
-        let mut row = sizing_row(&self.symbol, &self.sizing, None, "");
-        row["status"] = payload(self.status.bind(py))?;
-        row["reason_code"] = self.reason_code().into();
-        if let Some(conversion) = &self.value_conversion {
-            row["value_conversion"] = payload(conversion.bind(py))?;
-        }
-        Ok(row)
-    }
-
-    pub(super) fn from_sizing(
-        py: Python<'_>,
-        symbol: &str,
-        sizing: Sizing,
-        conversion: Option<&Conversion>,
-        broker: &str,
-    ) -> PyResult<Self> {
-        let status = if sizing.values.2.is_some() {
-            "SIZED"
-        } else {
-            "UNAVAILABLE"
-        };
-        let value_conversion = if sizing.values.2.is_some() {
-            super::codec::evidence(py, conversion)?.map(Py::into_any)
-        } else {
-            None
-        };
-        let reason = match sizing_reason(broker, sizing.values.8) {
-            std::borrow::Cow::Owned(code) => Some(code),
-            _ => None,
-        };
-        Ok(Self {
-            sizing,
-            symbol: symbol.to_owned(),
-            status: member(py, "TargetSizingStatus", status)?.unbind(),
-            value_conversion,
-            reason,
-        })
-    }
-}
-
-// Python dataclass 的初始化和字段修改直接写入同一份 Sizing。
-#[cfg(feature = "python")]
-macro_rules! sizing_fields {
-    ($($name:ident, $setter:ident: $ty:ty = $field:ident $(.$index:tt)?;)*) => {
-        #[pymethods]
-        #[cfg(feature="python")]
-impl TargetSizingDecision {
-            #[new]
-            #[pyo3(signature=(**_kwargs))]
-            fn new(py: Python<'_>, _kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> Self {
-                Self {
-                    sizing: Sizing {
-                        mode: String::new(), weight: 0., price: None, multiplier: None,
-                        minimum: None, values: Default::default(),
-                    },
-                    symbol: String::new(), status: py.None(), value_conversion: None, reason: None,
-                }
-            }
-            #[getter]
-            fn reason_code(&self) -> &str {
-                self.reason.as_deref().unwrap_or(self.sizing.values.8)
-            }
-            #[setter]
-            fn set_reason_code(&mut self, value: String) {
-                self.reason = Some(value);
-            }
-            $(
-                #[getter]
-                fn $name(&self) -> &$ty { &self.sizing.$field $(.$index)? }
-                #[setter]
-                fn $setter(&mut self, value: $ty) { self.sizing.$field $(.$index)? = value; }
-            )*
-        }
-    };
-}
-
-#[cfg(feature = "python")]
-sizing_fields! {
-    sizing_mode, set_sizing_mode: String = mode;
-    account_weight, set_account_weight: f64 = weight;
-    reference_price, set_reference_price: Option<f64> = price;
-    unit_multiplier, set_unit_multiplier: Option<f64> = multiplier;
-    min_quantity, set_min_quantity: Option<f64> = minimum;
-    equity, set_equity: f64 = values.0;
-    raw_quantity, set_raw_quantity: Option<f64> = values.1;
-    target_quantity, set_target_quantity: Option<f64> = values.2;
-    current_quantity, set_current_quantity: Option<f64> = values.3;
-    quantity_step, set_quantity_step: Option<f64> = values.4;
-    unit_notional, set_unit_notional: Option<f64> = values.5;
-    target_notional, set_target_notional: Option<f64> = values.6;
-    min_notional, set_min_notional: Option<f64> = values.7;
-}
-
-pub(in crate::runtime) fn sizing_reason<'a>(
-    broker: &str,
-    code: &'a str,
-) -> std::borrow::Cow<'a, str> {
+pub fn sizing_reason<'a>(broker: &str, code: &'a str) -> std::borrow::Cow<'a, str> {
     match code {
         "MISSING_QUANTITY_STEP" | "PURE_REDUCE_BELOW_MIN_NOTIONAL" | "BELOW_MIN_NOTIONAL" => {
             format!("{}.SIZING.{code}", broker.to_ascii_uppercase()).into()
@@ -184,7 +51,7 @@ pub(in crate::runtime) fn sizing_reason<'a>(
     }
 }
 
-pub(in crate::runtime) fn sizing_row(
+pub fn sizing_row(
     symbol: &str,
     size: &Sizing,
     conversion: Option<&Conversion>,
@@ -240,15 +107,7 @@ pub(super) fn result(
             if let Some(initial) = &s.initial {
                 fields["first_tick"] = initial.payload();
             }
-            #[cfg(feature = "python")]
-            if let Some(memory) = &s.memory {
-                fields["memory"] = Python::attach(|py| {
-                    let serialize = py
-                        .import("axile.shared.serialization")?
-                        .getattr("to_payload")?;
-                    payload(&serialize.call1((memory,))?)
-                })?;
-            }
+            fields["memory"] = run.algorithms.memory(symbol)?;
             if let Some((id, status)) = &s.option {
                 fields["memory"]["option_action"] = json!({"order_ref":id,"final_status":status});
             }

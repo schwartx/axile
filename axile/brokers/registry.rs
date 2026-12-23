@@ -15,8 +15,8 @@ use std::{
 type Catalog = BTreeMap<String, Installation>;
 
 // 同一个适配器可以提供多种交易接口。解析后始终把清单和对应的库一起传递。
-pub(crate) struct Plugin {
-    pub installation: &'static Installation,
+pub struct Plugin {
+    pub(crate) installation: &'static Installation,
     pub manifest: Cow<'static, Value>,
 }
 
@@ -253,18 +253,16 @@ fn find(target: &str) -> Result<Option<Plugin>> {
     Ok(None)
 }
 
-pub(crate) fn resolve(target: &str) -> Result<Plugin> {
+pub fn resolve(target: &str) -> Result<Plugin> {
     find(target)?.ok_or_else(|| Error::invalid(format!("未安装交易接口 {target}")))
 }
 
-#[cfg(feature = "python")]
 fn ctp_profile() -> Result<Value> {
     Ok(serde_json::from_str(include_str!("ctp/broker.json"))?)
 }
 
 // 独立组合没有账户实例，可以在安装柜台 SDK 前预览内置接口的品种限制。
-#[cfg(feature = "python")]
-pub(crate) fn product_controls(target: &str) -> Result<bool> {
+pub fn product_controls(target: &str) -> Result<bool> {
     let info = match target {
         "" => return Ok(false),
         "ctp" => Cow::Owned(ctp_profile()?),
@@ -278,8 +276,7 @@ pub(crate) fn product_controls(target: &str) -> Result<bool> {
     ))
 }
 
-#[cfg(feature = "python")]
-pub(crate) fn manifests() -> Result<String> {
+pub fn manifests() -> Result<String> {
     let mut items = catalog()?
         .iter()
         .filter(|(_, p)| p.metadata["adapter"].is_null())

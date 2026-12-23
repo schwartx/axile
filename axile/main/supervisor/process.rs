@@ -28,7 +28,6 @@ pub(super) struct Options {
     module: String,
     env: HashMap<OsString, OsString>,
     pub database: String,
-    protocol: u32,
     unix_socket: bool,
     pub diagnostic: bool,
 }
@@ -62,7 +61,7 @@ impl Options {
     ) -> Result<(Arc<Process>, Child), Status> {
         let mut child = match prepared {
             Some(child) => child,
-            None => self.spawn(&["--account-id", &id.to_string()])?,
+            None => self.spawn(&[])?,
         };
         let result = timeout(Duration::from_secs(15), self.bootstrap(&mut child, id))
             .await
@@ -128,7 +127,7 @@ impl Options {
             )
             .await?;
         let identity = Identity::decode(data).map_err(|_| Status::internal("无效账户身份"))?;
-        if identity.protocol != self.protocol
+        if identity.protocol != crate::runtime::PROTOCOL_VERSION
             || identity.account_id != id
             || identity.instance_id != *instance
             || identity.config_key != *config

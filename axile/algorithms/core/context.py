@@ -236,7 +236,7 @@ class OrderHandle:
 class AlgorithmContext(Leg):
     """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
-    def __init__(self, run, command):
+    def __init__(self, leg):
         self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self._setup()
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
         self._evidence: ContextVar[Quote | None] = ContextVar("quote", default=None)
@@ -373,6 +373,32 @@ class AlgorithmContext(Leg):
 class _AlgorithmLoop:
     """每轮执行用一个事件循环运行策略协程，账户推进和 SDK 请求由 Rust 调度。"""
 
+    @staticmethod
+    def resolve(config, broker, model):
+        from axile.algorithms.core.base import resolve_algorithm_metadata
+        from axile.shared.order_param_model import OrderParamModel
+        from axile.shared.request import AlgorithmParamsError
+
+        name = config["method"]
+        meta = resolve_algorithm_metadata(name, broker, OrderParamModel(model))
+        try:
+            params = meta.parse_params(config.get("params"))
+        except (ValueError, TypeError) as exc:
+            raise AlgorithmParamsError(f"算法 '{name}' 的参数非法") from exc
+        return meta.func, params, meta.option_exercise
+
+    @staticmethod
+    def readonly(rule):
+        from axile.algorithms.core.base import _readonly
+
+        return _readonly(rule)
+
+    @staticmethod
+    def serialize(memory):
+        from axile.shared.serialization import to_payload
+
+        return to_payload(memory)
+
     def __init__(self):
         self._runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
         self.loop = self._runner.get_loop()
@@ -385,18 +411,18 @@ class _AlgorithmLoop:
         with self._runner:
             self.loop.run_forever()
 
-    def launch(self, run, command):
-        self.loop.call_soon_threadsafe(self._start, run, command)
+    def launch(self, leg):
+        self.loop.call_soon_threadsafe(self._start, leg)
 
-    def _start(self, run, command):
-        task = self.loop.create_task(self._invoke(run, command))
+    def _start(self, leg):
+        task = self.loop.create_task(self._invoke(leg))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(partial(run.finished, command))
+        task.add_done_callback(leg.finished)
 
     @staticmethod
-    async def _invoke(run, command):
-        await AlgorithmContext(run, command)._invoke()
+    async def _invoke(leg):
+        await AlgorithmContext(leg)._invoke()
 
     def suspend(self, run, leg, ticket):
         future = self.loop.create_future()

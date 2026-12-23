@@ -199,7 +199,6 @@ impl Broker {
         Ok(fills)
     }
 
-    #[cfg(feature = "python")]
     pub fn order_trades(&self, key: &Key) -> Result<Vec<TradeRow>> {
         Ok(self
             .order_fills(key, None)?

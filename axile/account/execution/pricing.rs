@@ -1,29 +1,23 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
-#[cfg(feature = "python")]
-use super::assets::PyAssets;
 use super::planning::{volume_bounds, Bounds};
 use super::price::{validation::Validation, PriceData};
-#[cfg(feature = "python")]
-use crate::runtime::broker::QuoteUse;
 use crate::runtime::catalog::InstrumentRules;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
 use axile_accounting::sizing::{Sizing, Specification};
-#[cfg(feature = "python")]
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
-pub(in crate::runtime) type Quotes = HashMap<String, PriceData>;
+pub type Quotes = HashMap<String, PriceData>;
 
 pub(in crate::runtime) type PricedTarget = (String, f64, Specification, Option<Box<Conversion>>);
 
-pub(in crate::runtime) enum Price {
+pub enum Price {
     Ready(Specification, Option<Box<Conversion>>, Option<f64>),
     Rejected(Sizing, Option<&'static str>),
 }
 
-pub(in crate::runtime) fn rules(rule: Option<&Value>, quantity: bool) -> Cow<'_, Value> {
+pub fn rules(rule: Option<&Value>, quantity: bool) -> Cow<'_, Value> {
     static EMPTY: LazyLock<Value> = LazyLock::new(|| json!({}));
     static QUANTITY: LazyLock<Value> = LazyLock::new(|| json!({"sizing_mode":"quantity"}));
     let Some(rule) = rule else {
@@ -86,7 +80,7 @@ pub(in crate::runtime) fn check_volume(
     Ok(())
 }
 
-pub(in crate::runtime) struct Pricing<'a> {
+pub struct Pricing<'a> {
     assets: &'a Header,
     checks: Validation,
     kind: &'a str,
@@ -246,7 +240,7 @@ fn rejected(
 }
 
 impl<'a> Pricing<'a> {
-    pub(in crate::runtime) fn new<'s>(
+    pub fn new<'s>(
         account: &'a Account,
         assets: &'a Header,
         symbols: impl Iterator<Item = (&'s str, f64)>,
@@ -301,7 +295,7 @@ impl<'a> Pricing<'a> {
         Ok(price)
     }
 
-    pub(in crate::runtime) fn price(
+    pub fn price(
         &self,
         symbol: &str,
         weight: f64,
@@ -431,73 +425,4 @@ fn stock_sizing_keeps_broker_lots_and_target_mode() {
         (&*other.0, &*other.1, other.4),
         ("board_lot", "weight", Some(100.))
     );
-}
-
-#[cfg(feature = "python")]
-pub(in crate::runtime) fn size_weights<'py>(
-    py: Python<'py>,
-    account: &Account,
-    weights: &Bound<'py, PyDict>,
-    assets: &PyAssets,
-    cache: &Bound<'py, PyDict>,
-    reference: bool,
-) -> PyResult<Bound<'py, PyDict>> {
-    let broker = account.broker()?;
-    let rows = weights
-        .iter()
-        .map(|(symbol, weight)| Ok((symbol.extract::<String>()?, weight.extract::<f64>()?)))
-        .collect::<PyResult<Vec<_>>>()?;
-    let instruments =
-        py.detach(|| broker.specs(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>()))?;
-    let mut data = Quotes::new();
-    let mut pending = Vec::new();
-    for (symbol, weight) in &rows {
-        if *weight == 0. {
-            continue;
-        }
-        if let Some(tick) = cache.get_item((symbol, reference))? {
-            if !tick.is_none() {
-                data.insert(symbol.clone(), tick.extract()?);
-            }
-        } else {
-            pending.push(symbol.as_str());
-        }
-    }
-    if !pending.is_empty() {
-        let mut fresh =
-            py.detach(|| broker.request_quotes(&pending, QuoteUse::Snapshot, &instruments))?;
-        for symbol in pending {
-            if let Some(mut tick) = fresh.remove(symbol) {
-                tick.valuation_reference = reference;
-                cache.set_item((symbol, reference), tick.clone())?;
-                data.insert(symbol.to_owned(), tick);
-            } else {
-                cache.set_item((symbol, reference), py.None())?;
-            }
-        }
-    }
-    let mut inputs = Vec::new();
-    let empty = json!({});
-    let pricing = py.detach(|| {
-        Pricing::new(
-            account,
-            &assets.row,
-            rows.iter().map(|r| (r.0.as_str(), r.1)),
-            &data,
-        )
-    })?;
-    for (symbol, weight) in rows {
-        let tick = data.remove(&symbol);
-        let instrument = instruments.get(&symbol);
-        match pricing.price(&symbol, weight, &empty, instrument, tick.as_ref(), None)? {
-            Price::Ready(spec, conversion, _) => inputs.push((symbol, weight, spec, conversion)),
-            Price::Rejected(row, _) => {
-                return Err(PyValueError::new_err(format!(
-                    "{symbol} 无法换算账户权重，{}",
-                    super::output::sizing_reason(account.plugin.id(), row.values.8)
-                )))
-            }
-        }
-    }
-    super::executor::preview_weights(py, account, inputs)
 }

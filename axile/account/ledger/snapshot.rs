@@ -33,7 +33,7 @@ macro_rules! field {
 
 macro_rules! native {
     ($name:ident { $($key:ident: $ty:ident $(<$param:tt>)? = ($i:tt $(,$j:tt)*),)* } : $row:ty) => {
-        pub(super) fn $name(row: &$row) -> Value {
+        pub fn $name(row: &$row) -> Value {
             let mut fields = Map::new();
             $(fields.insert(stringify!($key).into(),field!($ty $(<$param>)?,row.$i $(.$j)*));)*
             Value::Object(fields)
@@ -41,6 +41,7 @@ macro_rules! native {
     };
 }
 
+#[macro_export]
 macro_rules! fee_fields {
     ($emit:ident $name:ident $($rest:tt)*) => {
         $emit! { $name {
@@ -63,6 +64,7 @@ macro_rules! fee_fields {
 }
 fee_fields! { native fee_fields: FeeRow }
 
+#[macro_export]
 macro_rules! position_fields {
     ($emit:ident $name:ident $($rest:tt)*) => {
         $emit! { $name {
@@ -94,6 +96,7 @@ macro_rules! position_fields {
 }
 position_fields! { native position_fields: Detail }
 
+#[macro_export]
 macro_rules! assets_fields {
     ($emit:ident $name:ident $($rest:tt)*) => {
         $emit! { $name {
@@ -115,6 +118,7 @@ macro_rules! assets_fields {
 }
 assets_fields! { native assets_fields: Header }
 
+#[macro_export]
 macro_rules! order_fields {
     ($emit:ident $name:ident $($rest:tt)*) => {
         $emit! { $name {
@@ -144,7 +148,7 @@ macro_rules! order_fields {
 }
 order_fields! { native order_fields: OrderRow }
 
-#[cfg(feature = "python")]
+#[macro_export]
 macro_rules! trade_fields {
     ($emit:ident $name:ident $($rest:tt)*) => {
         $emit! { $name {
@@ -174,25 +178,16 @@ macro_rules! trade_fields {
         } $($rest)* }
     };
 }
-#[cfg(feature = "python")]
 trade_fields! { native trade_fields: axile_accounting::activity::TradeRow }
 
-#[cfg(feature = "python")]
-impl super::facts::PyTrade {
-    pub(crate) fn payload(&self) -> Value {
-        let mut value = trade_fields(&self.row);
-        value["value_conversion"] = self
-            .row
-            .2
-            .conversion
-            .as_ref()
-            .map_or(Value::Null, conversion);
-        value["raw"] = json!(self.row.3.for_display());
-        value
-    }
+pub fn trade(row: &axile_accounting::activity::TradeRow) -> Value {
+    let mut value = trade_fields(row);
+    value["value_conversion"] = row.2.conversion.as_ref().map_or(Value::Null, conversion);
+    value["raw"] = json!(row.3.for_display());
+    value
 }
 
-pub(crate) const INDEX_FIELDS: [&str; 8] = [
+pub const INDEX_FIELDS: [&str; 8] = [
     "symbol",
     "index",
     "ask_rate",
@@ -203,7 +198,7 @@ pub(crate) const INDEX_FIELDS: [&str; 8] = [
     "assumed_at",
 ];
 
-pub(super) fn live_position(
+pub fn live_position(
     (symbol, long, qty, today, cost, frozen, _, free, avg, unit): PositionRow<'_>,
 ) -> Detail {
     let snapshot = (today, cost, None, None, unit);
@@ -230,12 +225,12 @@ pub(super) fn live_position(
     )
 }
 
-pub(in crate::runtime) fn own_assets((header, mut details, live): AssetView<'_>) -> BasisRow {
+pub fn own_assets((header, mut details, live): AssetView<'_>) -> BasisRow {
     details.extend(live.into_iter().map(live_position));
     (header, details)
 }
 
-pub(in crate::runtime) fn unavailable(time: String) -> Header {
+pub fn unavailable(time: String) -> Header {
     (
         0.,
         0.,
@@ -278,14 +273,14 @@ pub(in crate::runtime) fn conversion(row: &Conversion) -> Value {
 }
 
 /// 旧配置可能只保存了期初持仓的必填字段，回显时沿用账本的快照字段和默认值。
-pub(crate) fn position_defaults() -> (Value, Value) {
+pub fn position_defaults() -> (Value, Value) {
     (
         position(&Detail::default(), false, None),
         fee_fields(&FeeRow::default()),
     )
 }
 
-pub(in crate::runtime) fn position(row: &Detail, net: bool, isolated: Option<f64>) -> Value {
+pub fn position(row: &Detail, net: bool, isolated: Option<f64>) -> Value {
     let mut value = position_fields(row);
     value["direction"] = json!(if net {
         "净"
@@ -304,7 +299,7 @@ pub(in crate::runtime) fn basis_json((header, rows): &BasisRow) -> Value {
     assets(header, rows.iter().map(|p| position(p, false, None)))
 }
 
-pub(in crate::runtime) fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value {
+pub fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value {
     let mut value = assets_fields(header);
     let funds = &header.6;
     value["positions"] = Value::Array(positions.collect());
@@ -316,11 +311,11 @@ pub(in crate::runtime) fn assets(header: &Header, positions: impl Iterator<Item 
     value
 }
 
-pub(super) fn remaining_volume(row: &OrderRow) -> f64 {
+pub fn remaining_volume(row: &OrderRow) -> f64 {
     (row.1 .2 - row.1 .5).max(0.)
 }
 
-pub(super) fn filled_ratio(row: &OrderRow) -> f64 {
+pub fn filled_ratio(row: &OrderRow) -> f64 {
     if row.1 .2 > 0. {
         row.1 .5 / row.1 .2
     } else {
@@ -328,7 +323,7 @@ pub(super) fn filled_ratio(row: &OrderRow) -> f64 {
     }
 }
 
-pub(in crate::runtime) fn order(row: &OrderRow, execution: Option<String>) -> Value {
+pub fn order(row: &OrderRow, execution: Option<String>) -> Value {
     let mut value = order_fields(row);
     let fields = &row.1;
     value["direction"] = json!(fields.0);

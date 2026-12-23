@@ -8,7 +8,7 @@ from axile.main.execution_trace import trace_environment
 from axile.shared._native import _core
 from axile.shared.connection_state import connection_config_key
 from axile.shared.core.db import database_path
-from axile.shared.protocol.transport import PROTOCOL_VERSION
+from axile.shared.native_store import native_call
 
 _supervisor = None
 
@@ -26,19 +26,22 @@ def session(account) -> tuple[int, str]:
 
 
 @asynccontextmanager
-async def account_services(*, process_module="axile.account.process", diagnostic=False, unix_socket=False):
+async def account_services(
+    *, process_module="axile.account.process", diagnostic=False, unix_socket=False, private_rules=None
+):
     """提供账户进程管理器，退出时停止子进程。"""
     global _supervisor
-    supervisor = _core.AccountSupervisor(
+    supervisor = await native_call(
+        _core.AccountSupervisor,
         {
             "executable": sys.executable,
             "module": process_module,
             "env": trace_environment(),
-            "database": str(Path(database_path()).resolve(strict=True)),
-            "protocol": PROTOCOL_VERSION,
+            "database": str(Path(database_path()).resolve(strict=diagnostic)),
             "unix_socket": unix_socket,
             "diagnostic": diagnostic,
-        }
+        },
+        private_rules,
     )
     _supervisor = supervisor
     try:

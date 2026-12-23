@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fs, io, path::PathBuf};
 
-use super::{raw_json, App, Error, Params, Result};
+use super::{App, Error, Params, Result};
 pub(super) use validation::Validations;
 
 pub(super) fn routes() -> Router<App> {
@@ -111,28 +111,26 @@ struct AlgorithmFile {
     file: String,
 }
 
-async fn load(State(app): State<App>, Input(request): Input<AlgorithmFile>) -> Result<Response> {
+async fn load(State(app): State<App>, Input(request): Input<AlgorithmFile>) -> Result<Json<Value>> {
     let directory = request.directory;
     let mut preview = tokio::task::spawn_blocking(move || scan(&directory))
         .await?
         .map_err(|_| Error::new(400, "无法读取目录"))?;
     preview["entries"].take();
-    let result = app
-        .python
-        .bytes(
-            "algorithms.load_algorithm_file",
+    app.python
+        .call(
+            "load_algorithm",
             json!({"preview":preview,"file":request.file}),
         )
-        .await?;
-    Ok(raw_json(result))
+        .await
+        .map(Json)
 }
 
-async fn algorithms(State(app): State<App>) -> Result<Response> {
-    Ok(raw_json(
-        app.python
-            .bytes("algorithms.list_registered_algorithms", json!({}))
-            .await?,
-    ))
+async fn algorithms(State(app): State<App>) -> Result<Json<Value>> {
+    app.python
+        .call("list_algorithms", json!({}))
+        .await
+        .map(Json)
 }
 
 async fn brokers(State(app): State<App>) -> Result<Response> {

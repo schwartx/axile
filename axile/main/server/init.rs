@@ -17,6 +17,7 @@ use super::{
 use crate::{runtime::clock::local, supervisor::now_us};
 
 mod config;
+pub(crate) use config::Settings;
 use config::{browser_title, execution_alert, save, status};
 pub(super) use config::{register_algorithms, system_notification};
 

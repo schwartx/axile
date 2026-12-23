@@ -1,0 +1,39 @@
+[package]
+name = "axile-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "../axile/core.rs"
+
+[dependencies]
+axile-broker-abi = { path = "../axile/brokers/abi" }
+libloading = { version = "0.8" }
+regex = { version = "1" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+uuid = { version = "1", features = ["v4", "v5"] }
+sha2 = { version = "0.10" }
+getrandom = { version = "0.4" }
+http = { version = "1" }
+tonic = { version = "0.14", default-features = false, features = ["server", "channel"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "fs", "time", "macros", "net", "process", "io-util"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tower = { version = "0.5", features = ["util"] }
+async-stream = { version = "0.3" }
+prost = { version = "0.14" }
+subtle = { version = "2" }
+axile-storage = { path = "../axile/shared/storage", features = ["runtime"] }
+axile-replay = { path = "../axile/shared/replay" }
+serde_json = { version = "1" }
+axile-trace = { path = "../axile/shared/trace" }
+axile-accounting = { path = "../axile/shared/accounting" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+rust_decimal = { version = "1.42.1", default-features = false }
+
+[build-dependencies]
+prost-build = { version = "0.14" }
+protox = { version = "0.10" }
+serde_json = { version = "1" }
+zstd = { version = "0.13", default-features = false }

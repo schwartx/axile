@@ -120,6 +120,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "axile-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "axile-accounting",
+ "axile-broker-abi",
+ "axile-replay",
+ "axile-storage",
+ "axile-trace",
+ "chrono",
+ "getrandom 0.4.3",
+ "http",
+ "libloading",
+ "prost",
+ "prost-build",
+ "protox",
+ "regex",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
+ "uuid",
+ "zstd",
+]
+
+[[package]]
 name = "axile-replay"
 version = "0.1.0"
 dependencies = [
@@ -187,7 +219,7 @@ dependencies = [
  "anyhow",
  "async-stream",
  "axile-accounting",
- "axile-broker-abi",
+ "axile-core",
  "axile-replay",
  "axile-storage",
  "axile-trace",
@@ -202,10 +234,7 @@ dependencies = [
  "hmac",
  "http",
  "libc",
- "libloading",
  "prost",
- "prost-build",
- "protox",
  "pyo3",
  "pyo3-async-runtimes",
  "regex",
@@ -227,7 +256,6 @@ dependencies = [
  "url",
  "uuid",
  "zip",
- "zstd",
 ]
 
 [[package]]

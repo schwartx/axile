@@ -1,13 +1,7 @@
 //! 只接受客户端字段。配置版本来自本实例，插件只接收自身负责的变更。
-#[cfg(feature = "python")]
-use super::super::codec::payload;
 use super::super::schedule::Cron;
 use super::{Error, Result};
 use crate::futures_close::FuturesClosePolicy;
-#[cfg(feature = "python")]
-use axile_storage::python::json_to_py;
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
 use serde_json::{json, Map, Value};
 
 fn close_policy(value: &mut Value) -> Result<()> {
@@ -87,6 +81,16 @@ fn symbols(value: &mut Value, old: &Value, futures: bool) -> Result<()> {
     Ok(())
 }
 
+const PLUGIN_FIELDS: &[&str] = &[
+    "market",
+    "broker_type",
+    "broker_options",
+    "algorithm",
+    "empty_positions_algorithm",
+    "algorithm_schedule",
+    "product_algorithms",
+];
+
 fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -> Result<Value> {
     let mut plugins = json!({});
     let controls = data.contains_key("forbidden_symbols") || data.contains_key("risk_symbols");
@@ -149,14 +153,12 @@ fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -
                 symbols(value, &current[key], futures)?;
                 continue;
             }
-            "account_config" => value.is_object(),
-            "market"
-            | "broker_type"
-            | "broker_options"
-            | "algorithm"
-            | "empty_positions_algorithm"
-            | "algorithm_schedule"
-            | "product_algorithms" => {
+            "account_config" if !value.is_object() => false,
+            "account_config" => {
+                plugins[key] = value.take();
+                continue;
+            }
+            field if PLUGIN_FIELDS.contains(&field) => {
                 plugins[key] = value.take();
                 continue;
             }
@@ -169,81 +171,43 @@ fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -
     Ok(plugins)
 }
 
-#[cfg(feature = "python")]
-fn plugins(current: &Value, data: &mut Map<String, Value>, fields: Value) -> Result<()> {
-    Python::attach(|py| -> PyResult<()> {
-        let module = py.import("axile.shared.account_config")?;
-        if !fields.as_object().unwrap().is_empty() {
-            let settings = py_settings(current);
-            let mut normalized = payload(&module.call_method1(
-                "validate_trading_plugins",
-                (json_to_py(py, &settings)?, json_to_py(py, &fields)?),
-            )?)?;
-            data.append(normalized.as_object_mut().unwrap());
-        }
-        if data.contains_key("account_config")
-            || data.contains_key("broker_type")
-            || data.contains_key("market")
-        {
-            let broker = data.get("broker_type").unwrap_or(&current["broker_type"]);
-            let market = data.get("market").unwrap_or(&current["market"]);
-            let submitted = data.contains_key("account_config");
-            let mut config = data
-                .get("account_config")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            if broker == &current["broker_type"] {
-                for (key, value) in current["account_config"].as_object().unwrap() {
-                    config
-                        .as_object_mut()
-                        .unwrap()
-                        .entry(key)
-                        .or_insert_with(|| value.clone());
-                }
-            }
-            let call = module.call_method1(
-                "validate_broker_account_config",
-                (
-                    broker.as_str().unwrap(),
-                    json_to_py(py, &config)?,
-                    market.as_str().unwrap(),
-                    submitted,
-                ),
-            )?;
-            let validated = py.import("asyncio")?.call_method1("run", (call,))?;
-            if submitted || data.contains_key("broker_type") {
-                data.insert("account_config".into(), payload(&validated)?);
-            }
-        }
-        Ok(())
-    })?;
+use crate::runtime::execution::driver::Forms;
+fn plugins(
+    forms: &Forms,
+    current: &Value,
+    data: &mut Map<String, Value>,
+    fields: Value,
+) -> Result<()> {
+    let mut settings = json!({});
+    for &key in PLUGIN_FIELDS {
+        settings[key] = current[key].clone();
+    }
+    // 算法校验不需要密钥；只有更新本接口的连接配置时才补齐未填写的字段。
+    if (fields.get("account_config").is_some()
+        || fields.get("market").is_some()
+        || fields.get("broker_type").is_some())
+        && fields
+            .get("broker_type")
+            .is_none_or(|id| id == &current["broker_type"])
+    {
+        settings["account_config"] = current["account_config"].clone();
+    }
+    let mut normalized = (forms.validate)(&settings, &fields)?;
+    data.append(normalized.as_object_mut().unwrap());
     Ok(())
 }
 
-#[cfg(feature = "python")]
-fn py_settings(current: &Value) -> Value {
-    let mut settings = json!({});
-    for key in [
-        "broker_type",
-        "market",
-        "broker_options",
-        "algorithm",
-        "empty_positions_algorithm",
-        "algorithm_schedule",
-        "product_algorithms",
-    ] {
-        settings[key] = current[key].clone();
-    }
-    settings
-}
-
-pub(super) fn prepare(current: &Value, patch: &mut Value, futures: bool) -> Result<bool> {
+pub(super) fn prepare(
+    forms: Option<&Forms>,
+    current: &Value,
+    patch: &mut Value,
+    futures: bool,
+) -> Result<bool> {
     let data = patch
         .as_object_mut()
         .ok_or_else(|| Error::invalid("配置必须是对象"))?;
     let fields = validate(data, current, futures)?;
-    let has_plugins =
-        !fields.as_object().unwrap().is_empty() || data.contains_key("account_config");
+    let has_plugins = !fields.as_object().unwrap().is_empty();
     let dependent = has_plugins
         || [
             "account_control_preset",
@@ -253,27 +217,22 @@ pub(super) fn prepare(current: &Value, patch: &mut Value, futures: bool) -> Resu
         ]
         .iter()
         .any(|k| data.contains_key(*k));
-    if has_plugins {
-        #[cfg(feature = "python")]
-        plugins(current, data, fields)?;
-        #[cfg(not(feature = "python"))]
-        return Err(Error::unsupported("插件表单校验需要管理服务"));
-    }
     if data.get("portfolio_id") == Some(&json!(-1)) {
         data.insert("portfolio_id".into(), Value::Null);
     }
-    #[cfg(not(feature = "python"))]
-    if data.contains_key("execution_notification_code") || data.contains_key("feishu_key") {
-        return Err(Error::unsupported("通知函数配置需要 Python"));
+    if !has_plugins
+        && !data.contains_key("execution_notification_code")
+        && !data.contains_key("feishu_key")
+    {
+        return Ok(dependent);
     }
-    #[cfg(feature = "python")]
+    let forms = forms.ok_or_else(|| Error::unsupported("插件表单校验需要管理服务"))?;
+    if has_plugins {
+        plugins(forms, current, data, fields)?;
+    }
     if let Some(code) = data.get_mut("execution_notification_code") {
         if let Some(text) = code.as_str().filter(|s| !s.trim().is_empty()) {
-            Python::attach(|py| -> PyResult<()> {
-                py.import("axile.shared.notification_function")?
-                    .call_method1("validate_notification_function", (text,))?;
-                Ok(())
-            })?;
+            (forms.notification)(text)?;
         } else {
             *code = Value::Null;
         }
@@ -285,11 +244,7 @@ pub(super) fn prepare(current: &Value, patch: &mut Value, futures: bool) -> Resu
             .iter()
             .all(|k| current[*k].as_str().unwrap_or_default().is_empty())
     {
-        let code = Python::attach(|py| {
-            py.import("axile.shared.default_account_notification")?
-                .getattr("DEFAULT_ACCOUNT_NOTIFICATION_CODE")?
-                .extract::<String>()
-        })?;
+        let code = (forms.default_notification)()?;
         data.insert("execution_notification_code".into(), code.into());
     }
     Ok(dependent)

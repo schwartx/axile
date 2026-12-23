@@ -9,17 +9,12 @@ type Market = OnceLock<Result<(Broker, Session)>>;
 type Key = (String, Value);
 static MARKETS: LazyLock<Mutex<HashMap<Key, Arc<Market>>>> = LazyLock::new(Default::default);
 
-pub(in crate::runtime) fn close() {
+pub fn close() {
     let sessions = std::mem::take(&mut *MARKETS.lock().unwrap());
     drop(sessions);
 }
 
-pub(in crate::runtime) fn read(
-    plugin: &Plugin,
-    source: &Value,
-    operation: &str,
-    args: &Value,
-) -> Result<Response> {
+pub fn read(plugin: &Plugin, source: &Value, operation: &str, args: &Value) -> Result<Response> {
     let mut config = json!({});
     match operation {
         "income_start" | "signal_contract" => (),

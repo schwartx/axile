@@ -1,14 +1,6 @@
 //! 每个账户持有一份常驻账本。交易接口只交付回报，账户负责变更通知。
 #[macro_use]
-pub(crate) mod snapshot;
-#[cfg(feature = "python")]
-mod api;
-#[cfg(feature = "python")]
-pub(crate) use api::{error, views, AccountRevisionChanged, PyTurnover, StandaloneReports};
-#[cfg(feature = "python")]
-pub(crate) mod assets;
-#[cfg(feature = "python")]
-pub(crate) mod facts;
+pub mod snapshot;
 use super::{replay, Error, Result};
 use axile_accounting::activity::OrderRow;
 use axile_accounting::resident::Key;
@@ -17,7 +9,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone)]
-pub(crate) struct Ledger {
+pub struct Ledger {
     inner: Arc<State>,
 }
 
@@ -28,7 +20,7 @@ struct State {
     cancelling: Mutex<std::collections::HashSet<Key>>,
 }
 
-pub(crate) struct TradeWriter(
+pub struct TradeWriter(
     std::thread::JoinHandle<std::result::Result<(), axile_storage::error::AnalysisError>>,
 );
 
@@ -71,7 +63,7 @@ impl Ledger {
         result
     }
     // 在同一次账本更新内排队，跨日清账不能越过尚未交付的成交。写盘由接收端负责。
-    fn publish_trades(&self, book: &mut Resident) -> Result<()> {
+    pub fn publish_trades(&self, book: &mut Resident) -> Result<()> {
         if let Some(send) = self.inner.sender.lock().unwrap().as_ref() {
             let rows = book.take_account_trades();
             if !rows.is_empty() {
@@ -170,16 +162,7 @@ impl Ledger {
 }
 
 #[derive(Clone)]
-#[cfg_attr(
-    feature = "python",
-    pyo3::pyclass(
-        frozen,
-        skip_from_py_object,
-        name = "Order",
-        module = "axile.shared._native._trading"
-    )
-)]
-pub(crate) struct OrderData {
+pub struct OrderData {
     pub row: OrderRow,
     pub execution_id: Option<String>,
 }
@@ -197,7 +180,7 @@ pub(in crate::runtime) type Cursor = ((u64, u64, bool), replay::Cursor);
 
 impl Ledger {
     // 从读取变更前状态到录制回报都持有同一份账本，防止另一条回报提前覆盖它。
-    pub(in crate::runtime) fn begin_report(&self) -> (MutexGuard<'_, Resident>, Cursor) {
+    pub fn begin_report(&self) -> (MutexGuard<'_, Resident>, Cursor) {
         let book = self.lock();
         let pending = self.replay().map(|r| r.cursor(&book)).unwrap_or_default();
         let before = (book.change_cursor(), pending);
@@ -207,17 +190,17 @@ impl Ledger {
     fn capture_invalidated(&self, book: MutexGuard<'_, Resident>) {
         if let Some(replay) = self.replay() {
             let keys: Vec<_> = book.session.active_keys().cloned().collect();
-            // 录制可能调用 Python 时钟，先释放账本锁。
+            // 不持有账本锁写录制队列。
             drop(book);
             replay.capture_invalidated(&keys);
         }
     }
 
-    pub(in crate::runtime) fn replay(&self) -> Option<Arc<replay::Binding>> {
+    pub fn replay(&self) -> Option<Arc<replay::Binding>> {
         self.inner.replay.lock().unwrap().clone()
     }
 
-    pub(in crate::runtime) fn finish_report(
+    pub fn finish_report(
         &self,
         mut book: MutexGuard<'_, Resident>,
         before: Cursor,
@@ -229,7 +212,7 @@ impl Ledger {
         Ok(book.change_cursor() != before.0)
     }
 
-    pub(in crate::runtime) fn set_replay(&self, binding: Option<replay::Binding>) {
+    pub fn set_replay(&self, binding: Option<replay::Binding>) {
         let book = self.lock();
         if let Some(replay) = &binding {
             replay.seed(&book);

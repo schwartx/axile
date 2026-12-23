@@ -3,7 +3,7 @@ use super::{
     charge::Meter,
     session::{Guard, Session},
 };
-use crate::runtime::clock::{self, AccountClock, Clock};
+use crate::bindings::clock::{self, AccountClock, Clock};
 use pyo3::{
     exceptions::PyRuntimeError,
     prelude::*,
@@ -14,7 +14,7 @@ use std::sync::Arc;
 pyo3::create_exception!(_trading, AccountControlBlockedError, PyRuntimeError);
 
 #[pyclass(frozen, module = "axile.shared._native._trading")]
-pub(in crate::runtime) struct Quota(Session);
+pub(in crate::bindings) struct Quota(Session);
 
 #[pymethods]
 impl Quota {
@@ -33,30 +33,36 @@ impl Quota {
             .map(|c| c.0.clone())
             .or_else(clock::installed)
             .unwrap_or_else(|| Clock::new(None));
-        Ok(Self(py.detach(|| {
-            Guard::standalone(
-                account_id,
-                broker_type,
-                execution_id,
-                rules,
-                clock,
-                pyo3_async_runtimes::tokio::get_runtime().handle().clone(),
-            )
-        })?))
+        Ok(Self(
+            py.detach(|| {
+                Guard::standalone(
+                    account_id,
+                    broker_type,
+                    execution_id,
+                    rules,
+                    clock,
+                    pyo3_async_runtimes::tokio::get_runtime().handle().clone(),
+                )
+            })
+            .map_err(crate::bindings::error::to_py)?,
+        ))
     }
 
     #[staticmethod]
     fn standalone(broker_type: String) -> PyResult<Self> {
         let clock = clock::installed().unwrap_or_else(|| Clock::new(None));
         let rules = ("UTC".into(), Default::default(), Default::default());
-        Ok(Self(Guard::standalone(
-            None,
-            broker_type,
-            None,
-            rules,
-            clock,
-            pyo3_async_runtimes::tokio::get_runtime().handle().clone(),
-        )?))
+        Ok(Self(
+            Guard::standalone(
+                None,
+                broker_type,
+                None,
+                rules,
+                clock,
+                pyo3_async_runtimes::tokio::get_runtime().handle().clone(),
+            )
+            .map_err(crate::bindings::error::to_py)?,
+        ))
     }
 
     #[getter]
@@ -103,14 +109,14 @@ impl Quota {
                 exc.setattr("execution_error", e.message)?;
                 return Err(err);
             }
-            other => Arc::new(other?),
+            other => Arc::new(other.map_err(crate::bindings::error::to_py)?),
         };
         let result = (|| {
             let value = if matches!(operation, "place_order" | "cancel_order") {
                 let permit = charge.clone();
                 let confirm =
                     PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<_> {
-                        permit.confirm()?;
+                        permit.confirm().map_err(crate::bindings::error::to_py)?;
                         Ok(args.py().None())
                     })?;
                 call.call1((confirm,))?
@@ -126,13 +132,17 @@ impl Quota {
         })();
         match result {
             Ok((value, order)) => {
-                charge.record(false, order, None)?;
+                charge
+                    .record(false, order, None)
+                    .map_err(crate::bindings::error::to_py)?;
                 Ok(value)
             }
             Err(err) => {
                 let limit = err.value(py).getattr("rate_limit_observation").ok();
                 let limit = limit.as_ref().map(|v| v.extract()).transpose()?.flatten();
-                charge.record(true, None, limit)?;
+                charge
+                    .record(true, None, limit)
+                    .map_err(crate::bindings::error::to_py)?;
                 Err(err)
             }
         }

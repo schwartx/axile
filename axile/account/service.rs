@@ -18,6 +18,35 @@ fn result(value: &Value) -> Vec<u8> {
     .encode_to_vec()
 }
 
+// 常驻进程只能查询自身接口。一次性进程只按安装标识解析，不建立账户连接。
+pub fn query_plugin(
+    forms: Option<&super::execution::driver::Forms>,
+    bound: Option<&crate::broker_registry::Plugin>,
+    data: &[u8],
+) -> Result<Vec<u8>> {
+    let request: Value = serde_json::from_slice(data)?;
+    match request["op"].as_str() {
+        Some("quotes" | "history" | "income") => {
+            let id = request["broker_type"].as_str().unwrap_or_default();
+            let installed;
+            let plugin = match bound {
+                Some(plugin) if plugin.id() == id => plugin,
+                Some(_) => return Err(Error::invalid("查询的交易接口与账户不匹配")),
+                None => {
+                    installed = crate::broker_registry::resolve(id)?;
+                    &installed
+                }
+            };
+            Ok(encode(&super::broker::public::query(plugin, &request)))
+        }
+        Some("create" | "copy" | "signal") => {
+            let forms = forms.ok_or_else(|| Error::unsupported("插件表单校验需要管理服务"))?;
+            (forms.draft)(&request, bound.is_none())
+        }
+        _ => Err(Error::invalid("未知账户插件请求")),
+    }
+}
+
 pub(super) async fn unary(
     account: Arc<Account>,
     method: String,
@@ -42,7 +71,7 @@ async fn dispatch(
         "Identify" => {
             read::<Empty>(input)?;
             Identity {
-                protocol: 36,
+                protocol: super::PROTOCOL_VERSION,
                 signal_account: account.signals.is_some(),
                 account_id: account.account_id,
                 instance_id: account.instance.clone(),
@@ -171,20 +200,14 @@ impl Account {
         let response = match method {
             "QueryPlugin" => {
                 let request = read::<PluginQuery>(input)?;
-                let query: Value = serde_json::from_slice(&request.request_json)?;
-                match query["op"].as_str() {
-                    Some("quotes" | "history" | "income")
-                        if query["broker_type"] == self.plugin.id() =>
-                    {
-                        result(&super::broker::public::query(&self.plugin, &query))
-                    }
-                    #[cfg(feature = "python")]
-                    Some("create" | "copy" | "signal") => CommandResult {
-                        result_json: super::api::draft(&request.request_json)?,
-                    }
-                    .encode_to_vec(),
-                    _ => return Err(Error::invalid("未知账户插件请求")),
+                CommandResult {
+                    result_json: query_plugin(
+                        self.strategy.forms.as_ref(),
+                        Some(&self.plugin),
+                        &request.request_json,
+                    )?,
                 }
+                .encode_to_vec()
             }
             "GetExecution" => self.status(read(input)?)?.encode_to_vec(),
             "GetConnectionTable" => self.connection_table(read(input)?)?.encode_to_vec(),

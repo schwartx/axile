@@ -221,7 +221,7 @@ async fn requirements(app: &App, code: &str, trial: bool) -> Result<Value> {
     }
     let names = app
         .python
-        .call("account_feishu.requirements", json!({"code":code}))
+        .call("notification_requirements", json!({"code":code}))
         .await?;
     if !trial && names.is_array() {
         app.requirements
@@ -275,7 +275,7 @@ pub(super) async fn run_script(
         let mut request =
             json!({"code":code,"account_id":account,"key":key,"deadline_us":deadline});
         request["context"] = context;
-        app.python.call("account_feishu.run", request).await
+        app.python.call("notification", request).await
     };
     match timeout(Duration::from_secs(seconds as u64), run).await {
         Ok(Ok(Value::Null)) | Err(_) => {

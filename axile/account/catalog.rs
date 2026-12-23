@@ -5,8 +5,6 @@ use super::{
 };
 use crate::instrument::{self, Rows};
 use axile_accounting::market::MarketSchedule;
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 fn failure(code: &str, message: impl Into<String>) -> Error {
@@ -180,49 +178,11 @@ impl Account {
 
 /// 仅在本轮使用的交易所规格。价格和名义金额保留合约计价币。
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(
-    feature = "python",
-    pyclass(
-        frozen,
-        from_py_object,
-        get_all,
-        module = "axile.shared._native._trading"
-    )
-)]
-pub(crate) struct InstrumentRules {
+pub struct InstrumentRules {
     pub tick: Option<f64>,
     pub multiplier: f64,
     pub quantity_step: Option<f64>,
     pub min_quantity: Option<f64>,
     pub min_notional: Option<f64>,
     pub quote_asset: Option<String>,
-}
-
-#[cfg(feature = "python")]
-#[pymethods]
-impl InstrumentRules {
-    fn _snapshot_json(&self) -> PyResult<String> {
-        serde_json::to_string(self)
-            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
-    }
-
-    #[new]
-    #[pyo3(signature=(*, tick, multiplier=1., quantity_step=None, min_quantity=None, min_notional=None, quote_asset=None))]
-    fn new(
-        tick: Option<f64>,
-        multiplier: f64,
-        quantity_step: Option<f64>,
-        min_quantity: Option<f64>,
-        min_notional: Option<f64>,
-        quote_asset: Option<String>,
-    ) -> Self {
-        Self {
-            tick,
-            multiplier,
-            quantity_step,
-            min_quantity,
-            min_notional,
-            quote_asset,
-        }
-    }
 }

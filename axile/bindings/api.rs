@@ -5,13 +5,12 @@ use super::{
     codec,
     error::Busy,
     execution,
-    ledger::{self, assets, facts, Ledger},
+    ledger::{self, assets, facts},
     price::PriceData,
     quota::risk,
     replay, Account, Result, Startup,
 };
 use axile_storage::python::json_to_py;
-use pyo3::types::PyBytes;
 use pyo3::{
     exceptions::{PyConnectionError, PyRuntimeError},
     prelude::*,
@@ -25,30 +24,34 @@ use std::{
 };
 use tokio::task::JoinHandle;
 
-impl Account {
-    pub(super) fn strategy_view(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        Ok(Py::new(
-            py,
-            StrategyAccount {
-                owner: self.owner.clone(),
-            },
-        )?
-        .into_any())
-    }
+use super::error::{from_py, to_py};
+use axile_core::runtime::execution::driver::{Forms, Strategy};
 
-    pub(super) fn portfolio(
-        &self,
-        code: &str,
-        key: Option<&str>,
-        settings: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        Ok(Python::attach(|py| {
-            let view = self.strategy_view(py)?;
-            codec::payload(&py.import("axile.shared.portfolio_runner")?.call_method1(
-                "run_account_portfolio",
-                (view, code, key, json_to_py(py, settings)?),
-            )?)
-        })?)
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+struct Callbacks {
+    notification_hash: String,
+    notify_timeout: bool,
+    algorithm: Py<PyAny>,
+    portfolio: Py<PyAny>,
+}
+
+pub(crate) fn strategy_view(account: &Account, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    Ok(Py::new(
+        py,
+        StrategyAccount {
+            owner: account.owner.clone(),
+        },
+    )?
+    .into_any())
+}
+
+fn forms() -> Forms {
+    Forms {
+        draft,
+        validate: validate_trading_plugins,
+        notification: validate_notification,
+        default_notification,
     }
 }
 
@@ -101,28 +104,43 @@ impl AccountWorker {
         database: String,
         account_id: i64,
         token: String,
-        settings: &[u8],
+        settings: Callbacks,
         clock: &AccountClock,
         socket: Option<String>,
         diagnostic: bool,
         parent: bool,
     ) -> PyResult<Option<Py<Self>>> {
-        let settings =
-            serde_json::from_slice(settings).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let ledger = Ledger::new(Some(clock.0.now()));
+        let algorithm = Arc::new(settings.algorithm);
+        let portfolio = settings.portfolio;
         let startup = Startup {
             database,
             account_id,
             token,
             socket,
             diagnostic,
-            settings,
+            notification_hash: settings.notification_hash,
+            notify_timeout: settings.notify_timeout,
             clock: clock.0.clone(),
+            strategy: Strategy {
+                algorithms: Box::new(move || execution::python::session(algorithm.clone())),
+                portfolio: Box::new(move |account, code, key, settings| {
+                    Python::attach(|py| {
+                        let view = strategy_view(account, py)?;
+                        let result =
+                            portfolio.call1(py, (view, code, key, json_to_py(py, settings)?))?;
+                        codec::payload(result.bind(py))
+                    })
+                    .map_err(from_py)
+                }),
+                forms: Some(forms()),
+            },
         };
-        let running = py.detach(move || {
-            let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-            Account::start(startup, ledger)
-        })?;
+        let running = py
+            .detach(move || {
+                let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
+                Account::start(startup)
+            })
+            .map_err(to_py)?;
         let Some(run) = running else { return Ok(None) };
         let done = parent.then(|| monitor_parent(Arc::downgrade(&run.account)));
         Ok(Some(Py::new(
@@ -148,7 +166,9 @@ impl AccountWorker {
         if let Some(sender) = &self.done {
             let _ = sender.send(());
         }
-        result.map_err(|e| PyRuntimeError::new_err(e.to_string()))??;
+        result
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+            .map_err(to_py)?;
         Ok(())
     }
 }
@@ -161,7 +181,7 @@ impl StrategyAccount {
             .risk
             .primary()
             .ok_or_else(|| PyRuntimeError::new_err("执行额度会话已结束"))?;
-        Ok(session.checkpoint()?)
+        session.checkpoint().map_err(to_py)
     }
     #[getter]
     fn account_id(&self) -> PyResult<i64> {
@@ -182,16 +202,18 @@ impl StrategyAccount {
         timeout: f64,
     ) -> PyResult<HashMap<String, PriceData>> {
         let account = self.owner()?;
-        let response = py.detach(|| {
-            let _entered = account.runtime.enter();
-            let config = account.config.lock().unwrap()["account_config"].clone();
-            super::broker::public::read(
-                &account.plugin,
-                &config,
-                "subscribe",
-                &serde_json::json!({"symbols":symbols,"contracts":{},"timeout":timeout}),
-            )
-        })?;
+        let response = py
+            .detach(|| {
+                let _entered = account.runtime.enter();
+                let config = account.config.lock().unwrap()["account_config"].clone();
+                super::broker::public::read(
+                    &account.plugin,
+                    &config,
+                    "subscribe",
+                    &serde_json::json!({"symbols":symbols,"contracts":{},"timeout":timeout}),
+                )
+            })
+            .map_err(to_py)?;
         Ok(quote_map(response))
     }
     fn size_weights<'py>(
@@ -203,11 +225,11 @@ impl StrategyAccount {
         reference: bool,
     ) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
         let account = self.owner()?;
-        execution::pricing::size_weights(py, &account, weights, assets, quotes, reference)
+        execution::python::sizing::size_weights(py, &account, weights, assets, quotes, reference)
     }
     #[getter]
     fn ready(&self) -> PyResult<bool> {
-        Ok(self.owner()?.ready()?)
+        self.owner()?.ready().map_err(to_py)
     }
     // Portfolio functions consume copies of account facts. A native handle is
     // never exposed to the strategy, including during preview and trial runs.
@@ -218,11 +240,13 @@ impl StrategyAccount {
         key: Option<&str>,
     ) -> PyResult<Py<assets::PyAssets>> {
         let a = self.owner()?;
-        let b = a.broker()?;
-        let basis = py.detach(|| match key {
-            Some(key) => b.initial_assets(key, false),
-            None => b.assets(None, false),
-        })?;
+        let b = a.broker().map_err(to_py)?;
+        let basis = py
+            .detach(|| match key {
+                Some(key) => a.ledger.assets(None, Some(key)).map_err(Into::into),
+                None => b.assets(None, false),
+            })
+            .map_err(to_py)?;
         Py::new(py, assets::PyAssets::view(py, basis)?)
     }
     fn portfolio_quotes(
@@ -231,18 +255,25 @@ impl StrategyAccount {
         symbols: Vec<String>,
     ) -> PyResult<HashMap<String, PriceData>> {
         let a = self.owner()?;
-        let b = a.broker()?;
-        Ok(py.detach(|| {
-            b.quotes(
-                &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
-                QuoteUse::Snapshot,
-            )
-        })?)
+        let b = a.broker().map_err(to_py)?;
+        Ok(py
+            .detach(|| {
+                b.quotes(
+                    &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
+                    QuoteUse::Snapshot,
+                )
+            })
+            .map_err(to_py)?
+            .into_iter()
+            .map(|(key, q)| (key, PriceData(q)))
+            .collect())
     }
     fn reference_quote(&self, py: Python<'_>, symbol: &str) -> PyResult<PriceData> {
         let a = self.owner()?;
-        let b = a.broker()?;
-        Ok(py.detach(|| b.reference_quote(symbol))?)
+        let b = a.broker().map_err(to_py)?;
+        py.detach(|| b.reference_quote(symbol))
+            .map(PriceData)
+            .map_err(to_py)
     }
     fn portfolio_orders(
         &self,
@@ -250,8 +281,9 @@ impl StrategyAccount {
         symbol: Option<&str>,
     ) -> PyResult<Vec<Py<facts::PyOrder>>> {
         let a = self.owner()?;
-        let b = a.broker()?;
-        py.detach(|| b.refresh_orders(symbol, None))?;
+        let b = a.broker().map_err(to_py)?;
+        py.detach(|| b.refresh_orders(symbol, None))
+            .map_err(to_py)?;
         let rows = a.ledger.lock().pending(symbol);
         rows.into_iter()
             .map(|o| Py::new(py, facts::PyOrder::from(o)))
@@ -264,8 +296,10 @@ impl StrategyAccount {
         order_id: String,
     ) -> PyResult<Vec<Py<facts::PyTrade>>> {
         let a = self.owner()?;
-        let b = a.broker()?;
-        let rows = py.detach(|| b.order_trades(&(symbol, order_id)))?;
+        let b = a.broker().map_err(to_py)?;
+        let rows = py
+            .detach(|| b.order_trades(&(symbol, order_id)))
+            .map_err(to_py)?;
         rows.into_iter()
             .map(|t| Py::new(py, facts::PyTrade::from(t)))
             .collect()
@@ -300,7 +334,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(broker_manifests, m)?)?;
     m.add_function(wrap_pyfunction!(validate_connection, m)?)?;
     m.add_function(wrap_pyfunction!(public_quotes, m)?)?;
-    m.add_function(wrap_pyfunction!(market_request, m)?)?;
+    m.add_function(wrap_pyfunction!(prepare_account, m)?)?;
     m.add_function(wrap_pyfunction!(public_query, m)?)?;
     m.add_function(wrap_pyfunction!(close_markets, m)?)?;
     m.add_class::<AccountWorker>()?;
@@ -317,13 +351,17 @@ fn start_account_storage(
     account_id: i64,
 ) -> PyResult<Bound<'_, pyo3::types::PyCFunction>> {
     let book = reports.get().ledger.clone();
-    let writer = book.start_writer(&path.to_string_lossy(), account_id)?;
+    let writer = book
+        .start_writer(&path.to_string_lossy(), account_id)
+        .map_err(to_py)?;
     let worker = std::sync::Mutex::new(Some(writer));
     pyo3::types::PyCFunction::new_closure(py, None, None, move |args, _| -> PyResult<()> {
         let Some(writer) = worker.lock().unwrap().take() else {
             return Ok(());
         };
-        Ok(args.py().detach(|| book.close_writer(writer))?)
+        args.py()
+            .detach(|| book.close_writer(writer))
+            .map_err(to_py)
     })
 }
 
@@ -339,7 +377,6 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         axile_accounting::conclusion::CLOSED_MESSAGE,
     )?;
     m.add_class::<codec::PriceValueConversion>()?;
-    m.add_class::<execution::output::TargetSizingDecision>()?;
     m.add_class::<codec::AlgorithmResult>()?;
     m.add_function(wrap_pyfunction!(codec::_bind, m)?)?;
     m.add_class::<replay::Capture>()?;
@@ -378,12 +415,12 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.py().get_type::<ledger::AccountRevisionChanged>(),
     )?;
     m.add_class::<super::quotes::Quotes>()?;
-    execution::register(m)
+    execution::python::register(m)
 }
 
 #[pyfunction]
 fn broker_manifests() -> PyResult<String> {
-    Ok(crate::broker_registry::manifests()?)
+    crate::broker_registry::manifests().map_err(to_py)
 }
 
 #[pyfunction]
@@ -399,7 +436,7 @@ fn validate_connection(
         std::thread::scope(|scope| {
             let worker = scope.spawn(move || {
                 let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-                super::Broker::validate(&broker_type, config, tx)
+                axile_core::runtime::validate_connection(&broker_type, config, tx)
             });
             for update in rx {
                 Python::attach(|py| -> PyResult<()> {
@@ -416,7 +453,8 @@ fn validate_connection(
             }
             let state = worker
                 .join()
-                .map_err(|_| PyRuntimeError::new_err("连接验证线程意外终止"))??;
+                .map_err(|_| PyRuntimeError::new_err("连接验证线程意外终止"))?
+                .map_err(to_py)?;
             Ok::<_, PyErr>(state)
         })
     })?;
@@ -432,11 +470,13 @@ fn public_data(
 ) -> PyResult<super::broker::Response> {
     let config = codec::payload(config)?;
     let args = codec::payload(args)?;
-    Ok(py.detach(|| {
-        let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-        let plugin = crate::broker_registry::resolve(id)?;
-        super::broker::public::read(&plugin, &config, op, &args)
-    })?)
+    Ok(py
+        .detach(|| {
+            let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
+            let plugin = crate::broker_registry::resolve(id)?;
+            super::broker::public::read(&plugin, &config, op, &args)
+        })
+        .map_err(to_py)?)
 }
 #[pyfunction]
 fn public_quotes(
@@ -453,7 +493,7 @@ fn quote_map(response: super::broker::Response) -> HashMap<String, PriceData> {
     response
         .quotes
         .into_iter()
-        .map(|q| (q.row.0.clone(), q))
+        .map(|q| (q.row.0.clone(), PriceData(q)))
         .collect()
 }
 
@@ -473,23 +513,56 @@ fn close_markets(py: Python<'_>) {
 }
 
 #[pyfunction]
-fn market_request(py: Python<'_>, data: &[u8]) -> PyResult<Vec<u8>> {
-    py.detach(|| -> Result<_> {
-        let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-        let query: serde_json::Value = serde_json::from_slice(data)?;
-        let id = query["broker_type"].as_str().unwrap_or_default();
-        let plugin = crate::broker_registry::resolve(id)?;
-        Ok(super::encode(&super::broker::public::query(
-            &plugin, &query,
-        )))
-    })
-    .map_err(Into::into)
+fn prepare_account(py: Python<'_>) -> PyResult<Vec<u8>> {
+    Ok(py
+        .detach(|| -> Result<_> {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
+            let reply = super::service::query_plugin(Some(&forms()), None, line.as_bytes());
+            super::broker::public::close();
+            reply
+        })
+        .map_err(to_py)?)
 }
 
-pub(super) fn draft(data: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn validate_trading_plugins(
+    current: &serde_json::Value,
+    fields: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    Ok(Python::attach(|py| {
+        codec::payload(&py.import("axile.shared.account_config")?.call_method1(
+            "validate_trading_plugins",
+            (json_to_py(py, current)?, json_to_py(py, fields)?),
+        )?)
+    })
+    .map_err(from_py)?)
+}
+
+pub(super) fn validate_notification(text: &str) -> Result<()> {
+    Python::attach(|py| -> PyResult<()> {
+        py.import("axile.shared.notification_function")?
+            .call_method1("validate_notification_function", (text,))?;
+        Ok(())
+    })
+    .map_err(from_py)?;
+    Ok(())
+}
+
+pub(super) fn default_notification() -> Result<String> {
+    Ok(Python::attach(|py| {
+        py.import("axile.shared.default_account_notification")?
+            .getattr("DEFAULT_ACCOUNT_NOTIFICATION_CODE")?
+            .extract::<String>()
+    })
+    .map_err(from_py)?)
+}
+
+pub(super) fn draft(request: &serde_json::Value, standalone: bool) -> Result<Vec<u8>> {
     Ok(Python::attach(|py| -> PyResult<Vec<u8>> {
         py.import("axile.account.queries")?
-            .call_method1("query", (PyBytes::new(py, data),))?
+            .call_method1("query", (json_to_py(py, request)?, standalone))?
             .extract()
-    })?)
+    })
+    .map_err(from_py)?)
 }

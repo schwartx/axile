@@ -85,7 +85,20 @@ pub(super) struct AccountSupervisor(pub(super) Arc<Manager>);
 #[pymethods]
 impl AccountSupervisor {
     #[new]
-    fn new(options: Options) -> PyResult<Self> {
+    #[pyo3(signature = (options, private_rules=None))]
+    fn new(
+        py: Python<'_>,
+        options: Options,
+        private_rules: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        if !options.diagnostic {
+            let mut request = json!({});
+            if let Some(rules) = private_rules {
+                request["private_rules"] = crate::bindings::codec::payload(rules)?;
+            }
+            py.detach(|| axile_storage::server::migration_upgrade(&options.database, &request))
+                .map_err(axile_storage::python::raise)?;
+        }
         Ok(Self(Arc::new(Manager {
             options,
             slots: Mutex::default(),

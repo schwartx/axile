@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sys
@@ -10,81 +9,62 @@ from pathlib import Path
 
 
 def _settings():
+    from axile.algorithms.core.context import _AlgorithmLoop
     from axile.shared.account_fields import DEFAULT_NOTIFICATION_HASH
     from axile.shared.config import settings
-    from axile.shared.protocol.transport import encode
+    from axile.shared.portfolio_runner import run_account_portfolio
 
-    return encode(
-        {
-            "public_fields": {"default_notification_hash": DEFAULT_NOTIFICATION_HASH},
-            "notify_timeout": settings.system_execution_notification_mode != "default"
-            or bool(settings.exe_err_feishu_key),
-        }
-    )
-
-
-def start(account_id, handshake, *, clock=None, parent=False):
-    """加载插件后将账户生命周期交给原生运行时。"""
-    from axile.algorithms.utils.clock import set_default_clock
-    from axile.shared._native import _core
-
-    clock = clock or _core.AccountClock()
-    set_default_clock(clock)
-    return _core.AccountWorker.start(
-        handshake["database"],
-        account_id,
-        handshake["token"],
-        _settings(),
-        clock,
-        socket=handshake.get("socket"),
-        diagnostic=bool(handshake.get("diagnostic")),
-        parent=parent,
-    )
+    return {
+        "notification_hash": DEFAULT_NOTIFICATION_HASH,
+        "notify_timeout": settings.notify_timeout,
+        "algorithm": _AlgorithmLoop,
+        "portfolio": run_account_portfolio,
+    }
 
 
-def main():
-    """隔离启动通道和所有 SDK 标准输出。"""
-    parser = argparse.ArgumentParser()
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--account-id", type=int)
-    mode.add_argument("--prepare", action="store_true")
-    args = parser.parse_args()
-    with os.fdopen(os.dup(1), "w", encoding="ascii") as output:
+def main(clock_for=None):
+    """将主管管道与 SDK 输出隔离，握手后由 Rust 管理账户。"""
+    with os.fdopen(os.dup(1), "wb") as output:
         os.dup2(2, 1)
-        if args.prepare:
-            from axile.account.queries import query
+        from axile.shared._native import _core
 
-            output.buffer.write(query(sys.stdin.buffer.readline(), standalone=True) + b"\n")
+        prepared = sys.argv[1:] == ["--prepare"]
+        if prepared:
+            output.write(_core.prepare_account() + b"\n")
             output.flush()
-            line = sys.stdin.buffer.readline(4096)
-            if not line:
-                return
-            handshake = json.loads(line)
-        else:
-            handshake = json.loads(sys.stdin.buffer.readline(4096))
+        line = sys.stdin.buffer.readline(4096)
+        if not line:
+            return
+        hello = json.loads(line)
+        from axile.algorithms.utils.clock import set_default_clock
         from axile.shared.core.db import database_path
         from axile.shared.core.log_config import setup_logging
 
-        database = Path(database_path()).resolve(strict=True)
-        if str(database) != handshake["database"]:
+        if str(Path(database_path()).resolve(strict=True)) != hello["database"]:
             raise RuntimeError("主进程和账户数据库不一致")
         setup_logging()
-        if not args.prepare:
+        if not prepared:
             from axile.account.queries import load_algorithms
 
             load_algorithms()
-        runtime = start(handshake["account_id"] if args.prepare else args.account_id, handshake, parent=True)
+        account_id = hello["account_id"]
+        clock = clock_for(account_id) if clock_for else _core.AccountClock()
+        set_default_clock(clock)
+        runtime = _core.AccountWorker.start(
+            hello["database"],
+            account_id,
+            hello["token"],
+            _settings(),
+            clock,
+            socket=hello.get("socket"),
+            diagnostic=hello.get("diagnostic", False),
+            parent=True,
+        )
         if runtime is None:
-            output.write("missing\n")
+            output.write(b"missing\n")
             return
-        output.write(f"{runtime.port} {runtime.instance_id} {runtime.config_key}\n")
-        output.close()
-        try:
-            runtime.wait()
-        finally:
-            from axile.shared.market_data import close_market_data
-
-            close_market_data()
+        output.write(f"{runtime.port} {runtime.instance_id} {runtime.config_key}\n".encode())
+    runtime.wait()
 
 
 if __name__ == "__main__":

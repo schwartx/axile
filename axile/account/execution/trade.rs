@@ -1,6 +1,4 @@
 //! 组合只交付原始目标。算法选择、精度、启动事务、输入冻结和结果提交由账户决定。
-#[cfg(feature = "python")]
-use super::context::StockSession;
 use super::{db, Account, Control, Error, Result};
 use super::{driver, planning};
 use axile_accounting::conclusion;
@@ -226,7 +224,6 @@ impl<'a> Trade<'a> {
         let portfolio = context["portfolio_id"]
             .as_i64()
             .ok_or_else(|| Error::invalid("无法调仓，该账户未绑定组合"))?;
-        #[cfg(feature = "python")]
         let code = context["portfolio"]["custom_calc_py_code"]
             .as_str()
             .ok_or_else(|| {
@@ -236,9 +233,15 @@ impl<'a> Trade<'a> {
             })?;
         self.bind()?;
         let (long, short) = account.leverages(config);
-        #[cfg(not(feature = "python"))]
-        let code = "";
-        let raw=account.portfolio(code,Some(self.key),&json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"]}))?;
+        // Even a constant target needs a reconciled account snapshot for sizing.
+        account.broker()?.initial_assets(self.key, false)?;
+        self.checkpoint()?;
+        let raw = (account.strategy.portfolio)(
+            account,
+            code,
+            Some(self.key),
+            &json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"]}),
+        )?;
         self.checkpoint()?;
         let mode = &raw["mode"];
         let precision = config["weight_precision"].as_f64().unwrap();
@@ -356,12 +359,8 @@ impl<'a> Trade<'a> {
                 trade_rules: self.facts["trade_rules"].clone(),
                 futures_close_policy: Option::deserialize(&self.facts["futures_close_policy"])?
                     .unwrap_or_default(),
-                #[cfg(feature = "python")]
                 stock_session: (!self.clear && market.schedule == MarketSchedule::CnStock)
-                    .then_some(StockSession {
-                        phase: market.phase,
-                        trading_day: market.day,
-                    }),
+                    .then_some((market.phase, market.day)),
             };
             let result =
                 driver::drive(account, self.key, self.control.clone(), plan.start, inputs)?;
@@ -378,7 +377,7 @@ impl<'a> Trade<'a> {
     }
 }
 
-pub(crate) fn normalize(
+pub fn normalize(
     raw: &Value,
     long: f64,
     short: f64,

@@ -5,7 +5,7 @@ use super::{
     assets::{PyAssets, PyPosition},
     facts::{PyOrder, PyTrade},
 };
-use crate::runtime::{codec::observed, replay};
+use crate::bindings::{codec::observed, replay};
 use axile_accounting::resident::*;
 use axile_accounting::session::OrderMetadata;
 use axile_accounting::wallet::{WalletDetail, WalletFunds, WalletSnapshot};
@@ -61,12 +61,14 @@ impl StandaloneReports {
                 &book,
                 &row.row,
                 order.map(|o| &o.row.0),
-                order,
+                order.map(|o| &o.0),
                 delivered,
                 &mut before.1,
             );
         }
-        self.ledger.finish_report(book, before)?;
+        self.ledger
+            .finish_report(book, before)
+            .map_err(crate::bindings::error::to_py)?;
         Ok(delivered)
     }
 }
@@ -148,7 +150,9 @@ impl StandaloneReports {
         if let Some(replay) = self.ledger.replay() {
             replay.capture_assets(&book);
         }
-        self.ledger.finish_report(book, before)?;
+        self.ledger
+            .finish_report(book, before)
+            .map_err(crate::bindings::error::to_py)?;
         Ok(assets)
     }
     #[getter]
@@ -202,7 +206,9 @@ impl StandaloneReports {
             }
             replay.capture_invalidated(&missing);
         }
-        self.ledger.finish_report(book, before)?;
+        self.ledger
+            .finish_report(book, before)
+            .map_err(crate::bindings::error::to_py)?;
         Ok(accepted)
     }
     fn on_order(&self, py: Python<'_>, row: &PyOrder) -> PyResult<bool> {
@@ -217,7 +223,9 @@ impl StandaloneReports {
             }
         }
 
-        self.ledger.finish_report(book, before)?;
+        self.ledger
+            .finish_report(book, before)
+            .map_err(crate::bindings::error::to_py)?;
         Ok(accepted)
     }
     fn order_trades(&self, key: Key) -> Vec<PyTrade> {
@@ -263,7 +271,9 @@ impl StandaloneReports {
                 .map_err(error)?;
         }
         book.settle_trades();
-        self.ledger.finish_report(book, before)?;
+        self.ledger
+            .finish_report(book, before)
+            .map_err(crate::bindings::error::to_py)?;
         Ok(())
     }
     fn identify_trade(&self, trade: &PyTrade) -> PyResult<PyTrade> {
@@ -308,15 +318,15 @@ impl StandaloneReports {
             .into_iter()
             .map(|(row, execution)| {
                 let mut order = PyOrder::from(row);
-                order.execution_id = execution;
+                order.0.execution_id = execution;
                 order
             })
             .collect();
         (active, views(resolved), complete, issue, version, sampled)
     }
-    fn bind_replay(&self, py: Python<'_>, capture: Option<Py<replay::Capture>>) {
+    fn bind_replay(&self, capture: Option<&replay::Capture>) {
         self.ledger
-            .set_replay(capture.map(|handle| replay::Binding::standalone(py, handle)))
+            .set_replay(capture.map(|handle| handle.0.clone()))
     }
     fn accept_submission(
         &self,
@@ -332,7 +342,9 @@ impl StandaloneReports {
         if let Some(replay) = self.ledger.replay() {
             replay.capture_order(&book, &order.row.0, Some(order), "submitted");
         }
-        self.ledger.finish_report(book, before)?;
+        self.ledger
+            .finish_report(book, before)
+            .map_err(crate::bindings::error::to_py)?;
         Ok(())
     }
     fn prepare_execution(&self, id: &str) -> PyResult<()> {
@@ -351,7 +363,7 @@ impl StandaloneReports {
         let (execution_id, intent_id, parent_order_id, position_side, context) = data;
         let context = (
             context.0,
-            crate::runtime::codec::payload(context.1.bind(py).as_any())?.to_string(),
+            crate::bindings::codec::payload(context.1.bind(py).as_any())?.to_string(),
         );
         let mut book = self.ledger.lock();
         book.remember_metadata(
@@ -364,14 +376,19 @@ impl StandaloneReports {
                 context,
             },
         );
-        self.ledger.publish_trades(&mut book)?;
+        self.ledger
+            .publish_trades(&mut book)
+            .map_err(crate::bindings::error::to_py)?;
         Ok(book.terminal_order(&key).map(PyOrder::from))
     }
     fn historical_trade(&self, row: &PyTrade) -> PyResult<()> {
         let mut book = self.ledger.lock();
         book.historical_trade(row.row.clone(), None)
             .map_err(error)?;
-        Ok(self.ledger.publish_trades(&mut book)?)
+        Ok(self
+            .ledger
+            .publish_trades(&mut book)
+            .map_err(crate::bindings::error::to_py)?)
     }
     #[pyo3(signature = (symbol=None))]
     fn positions(&self, symbol: Option<&str>) -> Option<Vec<PyPosition>> {

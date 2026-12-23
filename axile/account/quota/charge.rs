@@ -5,13 +5,13 @@ use axile_accounting::{control::Progress, engine::Command};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
-pub(crate) struct Charge {
+pub struct Charge {
     session: Session,
     index: usize,
 }
 
 // 在发起请求的线程捕获来源和执行命令。柜台可在自己的线程上调用 meter。
-pub(crate) struct Meter<'a> {
+pub struct Meter<'a> {
     session: &'a Session,
     command: Option<(Arc<Executor>, Arc<Command>)>,
     source: String,
@@ -142,7 +142,7 @@ impl Charge {
         self.record(error.is_some(), order_id, limit)
     }
 
-    pub(super) fn record(
+    pub fn record(
         &self,
         failed: bool,
         order_id: Option<String>,

@@ -1,15 +1,11 @@
 //! 交易所、品种预设和账户覆盖决定平仓顺序。
 use crate::product_index::product_index;
 use axile_accounting::futures::Policy;
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
 
 const YESTERDAY: &str = "yesterday_first";
 const TODAY: &str = "today_first";
 
-#[cfg(feature = "python")]
-#[pyfunction]
-pub(crate) fn futures_close_presets(compressed: bool) -> &'static [u8] {
+pub fn futures_close_presets(compressed: bool) -> &'static [u8] {
     if compressed {
         include_bytes!(concat!(env!("OUT_DIR"), "/presets.json.zst"))
     } else {
@@ -17,15 +13,6 @@ pub(crate) fn futures_close_presets(compressed: bool) -> &'static [u8] {
     }
 }
 
-#[cfg(feature = "python")]
-#[pyfunction(signature = (symbol, exchange=""))]
-fn contract_product(symbol: &str, exchange: &str) -> Option<(&'static str, &'static str)> {
-    let prefix = axile_accounting::futures::contract_prefix(symbol)?;
-    let (venue, code, _) = axile_accounting::china_futures::local_product(prefix, exchange)?;
-    Some((venue, code))
-}
-
-#[cfg_attr(feature = "python", pyfunction)]
 fn futures_product(symbol: &str) -> Option<String> {
     axile_accounting::futures::product(symbol)
 }
@@ -99,25 +86,5 @@ fn close_policy_snapshot() {
     assert_eq!(custom.resolve("ZZZ2609", "").today_first, Some(false));
 }
 
-#[cfg(feature = "python")]
-#[pyfunction]
-fn product_sessions() -> Vec<axile_accounting::china_futures::Product> {
-    axile_accounting::china_futures::products().collect()
-}
-
-#[cfg(feature = "python")]
-pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(futures_close_presets, m)?)?;
-    m.add_function(wrap_pyfunction!(contract_product, m)?)?;
-    m.add_function(wrap_pyfunction!(product_sessions, m)?)?;
-    m.add_function(wrap_pyfunction!(futures_product, m)?)?;
-    m.add(
-        "PRESET_VERSION",
-        include_str!(concat!(env!("OUT_DIR"), "/version.txt")),
-    )?;
-    m.add(
-        "PRESET_NOTICE",
-        include_str!(concat!(env!("OUT_DIR"), "/notice.txt")),
-    )?;
-    Ok(())
-}
+pub const VERSION: &str = include_str!(concat!(env!("OUT_DIR"), "/version.txt"));
+pub const NOTICE: &str = include_str!(concat!(env!("OUT_DIR"), "/notice.txt"));

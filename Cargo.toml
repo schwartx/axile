@@ -1,3 +1,8 @@
+[workspace]
+members = ["core"]
+exclude = ["axile"]
+resolver = "2"
+
 [package]
 name = "axile-trading"
 version = "0.1.0"
@@ -13,16 +18,15 @@ python = ["runtime", "dep:pyo3", "dep:pyo3-async-runtimes", "axile-storage/pytho
     "dep:axum", "dep:tower-http", "dep:futures-util", "dep:tokio-util", "dep:form_urlencoded", "dep:tempfile",
     "dep:zip", "dep:chrono-tz", "dep:flate2", "dep:toml_edit",
     "dep:reqwest", "dep:url", "dep:libc", "dep:base64", "dep:hmac", "dep:rusqlite"]
-runtime = [
-    "dep:axile-broker-abi", "dep:libloading", "dep:regex",
-    "dep:axile-storage", "dep:axile-replay", "dep:serde_json", "dep:zstd",
+runtime = ["dep:axile-core",
+    "dep:regex",
+    "dep:axile-storage", "dep:axile-replay", "dep:serde_json",
     "dep:chrono", "dep:uuid", "dep:sha2", "dep:tonic", "dep:tokio", "dep:tokio-stream", "dep:getrandom", "dep:tower", "dep:async-stream",
-    "dep:prost", "dep:prost-build", "dep:protox", "dep:subtle", "dep:http",
+    "dep:prost", "dep:subtle", "dep:http",
 ]
 
 [dependencies]
-axile-broker-abi = { path = "axile/brokers/abi", optional = true }
-libloading = { version = "0.8", optional = true }
+axile-core = { path = "core", optional = true }
 toml_edit = { version = "0.25", features = ["serde"], optional = true }
 regex = { version = "1", optional = true }
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
@@ -62,12 +66,6 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 rust_decimal = { version = "1.42.1", default-features = false }
 pyo3 = { version = "0.29.3", features = ["abi3-py312", "extension-module", "chrono"], optional = true }
-
-[build-dependencies]
-prost-build = { version = "0.14", optional = true }
-protox = { version = "0.10", optional = true }
-serde_json = { version = "1", optional = true }
-zstd = { version = "0.13", optional = true, default-features = false }
 
 [dev-dependencies]
 serde_json = "1"

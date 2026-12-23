@@ -1,6 +1,7 @@
 //! 活动配置保留在一把读写锁中。公开状态只拷贝前端需要的字段。
 use super::{App, Error, Input, Json, Result, State, Value};
 use crate::supervisor::server::broker;
+use pyo3::{exceptions::PyValueError, prelude::*};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
@@ -95,6 +96,140 @@ pub(super) struct Setup {
     algorithm_directories: Vec<String>,
 }
 
+/// 启动和向导使用同一套字段与取值规则。仅启动时补全缺省值。
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[pyclass(module = "axile.shared._native._core")]
+pub(crate) struct Settings {
+    #[serde(skip)]
+    startup: PathBuf,
+    #[serde(flatten)]
+    setup: Setup,
+    #[serde(default)]
+    #[pyo3(get)]
+    browser_title: String,
+    #[serde(default)]
+    #[pyo3(get)]
+    pub(crate) time_check_first_run: bool,
+}
+
+#[pymethods]
+impl Settings {
+    #[new]
+    fn load(path: PathBuf) -> PyResult<Self> {
+        let source = match fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        // TOML 解析错误可能包含密钥原文，只返回位置。
+        let mut settings: Self = toml_edit::de::from_str(&source).map_err(|err| {
+            let line = err.span().map_or(1, |s| {
+                1 + source.as_bytes()[..s.start]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count()
+            });
+            PyValueError::new_err(format!("配置文件格式或字段无效，位置约在第 {line} 行"))
+        })?;
+        settings.startup = std::env::current_dir()?;
+        if settings.browser_title.chars().count() > 120 {
+            return Err(PyValueError::new_err("浏览器标题不能超过 120 个字符"));
+        }
+        let setup = &mut settings.setup;
+        let uri = setup
+            .sqlalchemy_database_uri
+            .get_or_insert_with(|| "sqlite+aiosqlite:///./axile.db".into());
+        if !valid_database(uri) {
+            return Err(PyValueError::new_err(
+                "数据库地址必须使用 sqlite+aiosqlite 协议",
+            ));
+        }
+        setup.exe_err_feishu_key.get_or_insert_default();
+        setup
+            .system_execution_notification_mode
+            .get_or_insert_default();
+        setup
+            .system_execution_notification_code
+            .get_or_insert_default();
+        Ok(settings)
+    }
+
+    #[getter]
+    fn environment(&self) -> &'static str {
+        match self.setup.environment {
+            Environment::Local => "local",
+            Environment::Staging => "staging",
+            Environment::Production => "production",
+        }
+    }
+
+    #[getter]
+    fn sqlalchemy_database_uri(&self) -> &str {
+        self.setup.sqlalchemy_database_uri.as_deref().unwrap()
+    }
+
+    /// SDK 可以切换工作目录。数据库始终相对于进程启动目录解析。
+    #[getter]
+    fn database_path(&self) -> PyResult<PathBuf> {
+        let path = self
+            .sqlalchemy_database_uri()
+            .strip_prefix("sqlite+aiosqlite:///")
+            .and_then(|value| value.split('?').next())
+            .filter(|value| !value.is_empty() && *value != ":memory:")
+            .ok_or_else(|| PyValueError::new_err("账户服务需要 SQLite 文件数据库"))?;
+        Ok(self.startup.join(path))
+    }
+
+    #[setter]
+    fn set_sqlalchemy_database_uri(&mut self, uri: String) -> PyResult<()> {
+        if !valid_database(&uri) {
+            return Err(PyValueError::new_err(
+                "数据库地址必须使用 sqlite+aiosqlite 协议",
+            ));
+        }
+        self.setup.sqlalchemy_database_uri = Some(uri);
+        Ok(())
+    }
+
+    #[getter]
+    pub(crate) fn app_log_dir(&self) -> PathBuf {
+        self.setup.app_log_dir.clone().into()
+    }
+
+    #[getter]
+    fn axile_log_rotation(&self) -> &str {
+        &self.setup.axile_log_rotation
+    }
+
+    #[getter]
+    fn algorithm_modules(&self) -> Vec<String> {
+        self.setup.algorithm_modules.clone()
+    }
+
+    #[getter]
+    fn algorithm_directories(&self) -> Vec<String> {
+        self.setup.algorithm_directories.clone()
+    }
+
+    #[getter]
+    fn notify_timeout(&self) -> bool {
+        matches!(
+            self.setup.system_execution_notification_mode,
+            Some(Mode::Function)
+        ) || !self
+            .setup
+            .exe_err_feishu_key
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+    }
+}
+
+fn valid_database(uri: &str) -> bool {
+    reqwest::Url::parse(uri).is_ok_and(|u| u.scheme() == "sqlite+aiosqlite")
+}
+
 fn default_logs() -> String {
     "./logs".into()
 }
@@ -152,8 +287,8 @@ async fn update(app: App, mut values: Value, restart: bool) -> Result<()> {
             }
             if values["system_execution_notification_mode"] == "function" {
                 app.python
-                    .invoke(
-                        "init.validate_notification",
+                    .call(
+                        "validate_notification",
                         json!({
                             "code":values["system_execution_notification_code"]
                         }),
@@ -186,7 +321,7 @@ async fn update(app: App, mut values: Value, restart: bool) -> Result<()> {
 
 fn validate_setup(values: &Value) -> Result<()> {
     let uri = values["sqlalchemy_database_uri"].as_str().unwrap();
-    if !reqwest::Url::parse(uri).is_ok_and(|u| u.scheme() == "sqlite+aiosqlite") {
+    if !valid_database(uri) {
         return Err(Error::invalid(
             "数据库地址不合法：数据库地址必须使用 sqlite+aiosqlite 协议",
         ));

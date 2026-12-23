@@ -438,7 +438,7 @@ async fn trial(State(app): State<App>, Input(body): Input<Value>) -> Result<Json
     if body["account_id"].is_null() {
         let result = app
             .python
-            .call("portfolio.sample", json!({"body":body}))
+            .call("portfolio_sample", json!({"body":body}))
             .await?;
         return Ok(trial_result(&result, Value::Null));
     }

@@ -1,11 +1,12 @@
 //! 持仓、资金、费用原样保留账本的结构化观测。展示原文不参与计算。
 use super::facts::snapshot;
-use crate::runtime::codec::{copy_dict, index_dict, index_row, observed};
+use crate::bindings::codec::{copy_dict, index_dict, index_row, observed};
 use axile_accounting::{
     assets::{self, BasisRow, Detail, FeeRow, Header, Index, Settlement},
     resident::PositionRow,
     valuation, TotalsInput,
 };
+use axile_core::{assets_fields, fee_fields, position_fields};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -133,7 +134,7 @@ position_fields! { snapshot PyPosition [] |position, py| {
     #[getter]
     fn direction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let value = if self.net { Self::NET } else if self.row.1 { Self::LONG } else { Self::SHORT };
-        crate::runtime::codec::member(py, "PositionDirection", value)
+        crate::bindings::codec::member(py, "PositionDirection", value)
     }
     #[getter]
     fn fee_rows(&self) -> Vec<PyFee> { fee_views(&self.row.9 .5) }
@@ -228,7 +229,7 @@ impl PyPosition {
     module = "axile.shared._native._trading"
 )]
 pub(crate) struct PyAssets {
-    pub(in crate::runtime) row: Header,
+    pub(in crate::bindings) row: Header,
     positions: Vec<Py<PyPosition>>,
     contract: Option<Py<PyDict>>,
 }
@@ -238,7 +239,7 @@ impl PyAssets {
         let positions = self.positions.iter().map(|p| p.get().payload());
         let mut value = super::snapshot::assets(&self.row, positions);
         if let Some(contract) = &self.contract {
-            value["contract_state"] = crate::runtime::codec::payload(contract.bind(py))?;
+            value["contract_state"] = crate::bindings::codec::payload(contract.bind(py))?;
         }
         Ok(value)
     }
@@ -472,7 +473,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         risk_symbols: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let held=self.positions.iter().map(|p| &p.get().row.0).filter(|s|!s.is_empty()).cloned().collect();
-        crate::runtime::execution::planning::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
+        crate::bindings::execution::python::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
     }
     fn __repr__(&self) -> String {
         format!(

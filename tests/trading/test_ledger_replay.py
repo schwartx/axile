@@ -13,7 +13,7 @@ from tests.support._execution_test_support import account_reports, create_accoun
 @pytest.mark.parametrize("early", [False, True])
 def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_database):
     create_account(native_database)
-    capture = _trading.ReplayCapture(lambda: 10)
+    capture = _trading.ReplayCapture(_core.AccountClock(10))
     root = str(tmp_path)
     capture.start(capture.open(root, 1, "paired", '{"schema_version":2}'))
     fields = dict(trading_day="20260909", exchange_id="SHFE", exchange_order_id="42")
@@ -44,7 +44,7 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_data
 
 def test_broken_recording_clock_cannot_reject_a_fill():
     ledger = _trading.StandaloneReports()
-    capture = _trading.ReplayCapture(lambda: -1)
+    capture = _trading.ReplayCapture(_core.AccountClock(-1))
     ledger.bind_replay(capture)
     trade = _trading.Trade("T", "A", "O", trade_volume=1, trade_price=100, direction="BUY", offset="OPEN")
 

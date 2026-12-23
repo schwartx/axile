@@ -4,7 +4,7 @@ mod assets;
 mod events;
 mod operations;
 mod probe;
-pub(super) mod public;
+pub mod public;
 mod rows;
 
 use super::{
@@ -35,7 +35,7 @@ fn decode(data: &S) -> Result<Value> {
     serde_json::from_str(text(data)?).map_err(|_| Error::invalid("交易接口返回的 JSON 无效"))
 }
 
-pub(super) enum QuoteUse {
+pub enum QuoteUse {
     Snapshot,
     Execution,
     Valuation,
@@ -62,7 +62,7 @@ pub(super) struct BrokerState {
     pub parameter_model: String,
 }
 
-pub(in crate::runtime) struct Broker {
+pub struct Broker {
     api: AxBrokerApi,
     handle: Ptr,
     pub(super) host: Box<Host>,
@@ -85,7 +85,7 @@ struct Fill {
 }
 
 #[derive(Default)]
-pub(in crate::runtime) struct Response {
+pub struct Response {
     pub value: Value,
     pub orders: Vec<OrderRow>,
     trades: Option<Vec<Fill>>,
@@ -244,7 +244,7 @@ unsafe extern "C" fn error(ctx: Ptr, data: S) {
 }
 
 impl Broker {
-    pub fn open(
+    pub(crate) fn open(
         entry: &Installation,
         config: &Value,
         account: Weak<Account>,
@@ -310,7 +310,7 @@ impl Broker {
     pub fn query_json<T: serde::de::DeserializeOwned>(&self, name: &str, args: Value) -> Result<T> {
         Ok(serde_json::from_value(self.query(name, args)?.value)?)
     }
-    pub fn state(&self) -> Result<BrokerState> {
+    pub(super) fn state(&self) -> Result<BrokerState> {
         Ok(serde_json::from_value(
             self.request("state", &Value::Null, None, None)?.value,
         )?)
@@ -348,7 +348,7 @@ impl Broker {
 }
 
 impl Account {
-    pub(super) fn broker(&self) -> Result<Arc<Broker>> {
+    pub fn broker(&self) -> Result<Arc<Broker>> {
         self.broker
             .lock()
             .unwrap()

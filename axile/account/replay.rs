@@ -8,33 +8,16 @@ use axile_accounting::{
 };
 use axile_replay::ReplayResult;
 use axile_replay::{Drain, RawWriter, Recorder, ReplayError};
-#[cfg(feature = "python")]
-use pyo3::{
-    exceptions::{PyBlockingIOError, PyValueError},
-    prelude::*,
-};
 use serde::Serialize;
 use serde_json::{json, Value};
-#[cfg(feature = "python")]
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 mod account;
 mod input;
 pub(crate) use account::Replay;
 use input::{Fact, Input, Snapshot};
-#[cfg(feature = "python")]
-fn error(e: ReplayError) -> PyErr {
-    match e.code.as_str() {
-        "REPLAY_BUSY" => PyBlockingIOError::new_err("replay_writer_busy"),
-        "REPLAY_BUDGET" => PyValueError::new_err("replay_capture_budget"),
-        "REPLAY_DISK_SPACE" => PyValueError::new_err("replay_disk_space_low"),
-        _ => PyValueError::new_err("replay_writer_error"),
-    }
-}
+pub type Shared = Arc<Mutex<Stream>>;
 
-type Shared = Arc<Mutex<Stream>>;
-
-struct Stream {
+pub struct Stream {
     queue: Option<Recorder<Box<Fact>>>,
     drain: Option<Drain>,
     failed: bool,
@@ -42,7 +25,7 @@ struct Stream {
 }
 
 impl Stream {
-    fn new() -> Shared {
+    pub fn new() -> Shared {
         Arc::new(Mutex::new(Self {
             queue: Some(Recorder::new()),
             drain: None,
@@ -50,7 +33,7 @@ impl Stream {
             policy: Default::default(),
         }))
     }
-    fn start(&mut self, writer: RawWriter) -> ReplayResult<()> {
+    pub fn start(&mut self, writer: RawWriter) -> ReplayResult<()> {
         self.drain = Some(self.queue()?.start(writer)?);
         Ok(())
     }
@@ -58,7 +41,7 @@ impl Stream {
         self.policy.end(symbols, time)?;
         self.queue()?.seal()
     }
-    fn poll(&mut self, time: u64) -> ReplayResult<()> {
+    pub fn poll(&mut self, time: u64) -> ReplayResult<()> {
         if self.failed || self.drain.as_ref().is_some_and(Drain::stopped) {
             return Err(stopped());
         }
@@ -68,7 +51,7 @@ impl Stream {
         }
         Ok(())
     }
-    fn finish(stream: &Shared, abort: bool) -> ReplayResult<()> {
+    pub fn finish(stream: &Shared, abort: bool) -> ReplayResult<()> {
         let mut state = stream.lock().unwrap();
         let mut queue = state.queue.take().ok_or_else(stopped)?;
         if abort || state.failed {
@@ -80,53 +63,7 @@ impl Stream {
     }
 }
 
-#[cfg(feature = "python")]
-#[pyclass(name = "ReplayCapture", module = "axile.shared._native._trading")]
-pub(crate) struct Capture {
-    stream: Shared,
-    clock: Option<Py<PyAny>>,
-}
-
-#[cfg(feature = "python")]
-#[pymethods]
-impl Capture {
-    #[new]
-    fn new(clock: Option<Py<PyAny>>) -> Self {
-        Self {
-            stream: Stream::new(),
-            clock,
-        }
-    }
-    #[staticmethod]
-    fn open(
-        py: Python<'_>,
-        root: &str,
-        account: u64,
-        recording: &str,
-        context: &str,
-    ) -> PyResult<PendingWriter> {
-        py.detach(|| RawWriter::new(Path::new(root), account, recording, context))
-            .map(|writer| PendingWriter(Some(writer)))
-            .map_err(error)
-    }
-    fn start(&mut self, mut writer: PyRefMut<'_, PendingWriter>) -> PyResult<()> {
-        let writer = writer.0.take().ok_or_else(|| error(stopped()))?;
-        self.stream.lock().unwrap().start(writer).map_err(error)
-    }
-    fn poll(&self, time: u64) -> PyResult<()> {
-        self.stream.lock().unwrap().poll(time).map_err(error)
-    }
-    fn finish(&self, py: Python<'_>, abort: bool) -> PyResult<()> {
-        let stream = self.stream.clone();
-        py.detach(move || Stream::finish(&stream, abort))
-            .map_err(error)
-    }
-}
-
-#[cfg(feature = "python")]
-#[pyclass(unsendable)]
-struct PendingWriter(Option<RawWriter>);
-fn stopped() -> ReplayError {
+pub fn stopped() -> ReplayError {
     axile_replay::failure("WRITER", "replay_writer_error")
 }
 
@@ -168,33 +105,17 @@ impl Stream {
     }
 }
 
-pub(crate) type Cursor = (u64, Vec<FillKey>);
+pub type Cursor = (u64, Vec<FillKey>);
 
-pub(crate) struct Binding {
-    stream: Shared,
+#[derive(Clone)]
+pub struct Binding {
+    pub stream: Shared,
     clock: Arc<Clock>,
-    #[cfg(feature = "python")]
-    standalone_clock: Option<Py<PyAny>>,
 }
 
 impl Binding {
-    fn new(stream: Shared, clock: Arc<Clock>) -> Self {
-        Self {
-            stream,
-            clock,
-            #[cfg(feature = "python")]
-            standalone_clock: None,
-        }
-    }
-
-    #[cfg(feature = "python")]
-    pub fn standalone(py: Python<'_>, handle: Py<Capture>) -> Self {
-        let capture = handle.borrow(py);
-        Self {
-            stream: capture.stream.clone(),
-            clock: super::clock::installed().unwrap_or_else(|| Clock::new(None)),
-            standalone_clock: capture.clock.as_ref().map(|clock| clock.clone_ref(py)),
-        }
+    pub fn new(stream: Shared, clock: Arc<Clock>) -> Self {
+        Self { stream, clock }
     }
 
     pub(crate) fn seed(&self, book: &Resident) {
@@ -205,28 +126,19 @@ impl Binding {
     }
 
     fn timed(&self) -> Option<(MutexGuard<'_, Stream>, u64)> {
-        // 独立账本可以注入 Python 时钟，不在录制队列锁内回调它。
-        #[cfg(feature = "python")]
-        if let Some(clock) = &self.standalone_clock {
-            let now = Python::attach(|py| clock.call0(py).and_then(|v| v.extract::<u64>(py)));
-            return match now {
-                Ok(time) => Some((self.stream.lock().unwrap(), time)),
-                Err(_) => {
-                    self.stream.lock().unwrap().failed = true;
-                    None
-                }
-            };
-        }
         // 行情、成交和轮询按同一把锁的顺序取时，不能先取时再排队。
-        let stream = self.stream.lock().unwrap();
-        let time = self.clock.time_us().try_into().ok()?;
+        let mut stream = self.stream.lock().unwrap();
+        let Ok(time) = self.clock.time_us().try_into() else {
+            stream.failed = true;
+            return None;
+        };
         Some((stream, time))
     }
 
     pub(crate) fn quote(&self, q: &crate::runtime::price::PriceData) {
         self.observe(&format!("/quote/{}", q.row.0), |time| input::quote(q, time));
     }
-    pub(crate) fn capture_invalidated(&self, keys: &[axile_accounting::resident::Key]) {
+    pub fn capture_invalidated(&self, keys: &[axile_accounting::resident::Key]) {
         for key in keys {
             self.capture(|c| c.missing(key));
         }
@@ -281,12 +193,12 @@ impl Binding {
         self.observe("/command", |_| Some(fields));
         result
     }
-    pub(crate) fn capture_assets(&self, book: &Resident) {
+    pub fn capture_assets(&self, book: &Resident) {
         if let Ok(view) = book.read_assets(None, book.execution()) {
             self.capture_basis(&super::ledger::snapshot::own_assets(view));
         }
     }
-    pub(crate) fn capture_basis(&self, basis: &axile_accounting::assets::BasisRow) {
+    pub fn capture_basis(&self, basis: &axile_accounting::assets::BasisRow) {
         self.capture(|c| c.assets(basis));
     }
     pub(crate) fn cursor(&self, book: &Resident) -> Cursor {
@@ -296,7 +208,7 @@ impl Binding {
         )
     }
 
-    pub(crate) fn capture_order(
+    pub fn capture_order(
         &self,
         book: &Resident,
         key: &Key,
@@ -314,7 +226,7 @@ impl Binding {
         }
     }
 
-    pub(crate) fn capture_fill(
+    pub fn capture_fill(
         &self,
         book: &Resident,
         trade: &activity::TradeRow,

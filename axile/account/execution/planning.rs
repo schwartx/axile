@@ -6,12 +6,6 @@ use super::{
 use crate::runtime::{broker::QuoteUse, clock::Local, Error};
 use axile_accounting::engine::{self, Candidate, Plan, Rules};
 use axile_accounting::market::{MarketSession, ProductSession};
-#[cfg(feature = "python")]
-use pyo3::{
-    exceptions::PyValueError,
-    prelude::*,
-    types::{PyBool, PyDict},
-};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -30,7 +24,7 @@ pub(super) fn allows(deadlines: &engine::Deadlines, symbol: &str, now: f64) -> b
         .is_some_and(|end| end.is_none_or(|t| now < t as f64))
 }
 
-pub(super) struct Inputs {
+pub struct Inputs {
     pub trigger: String,
     pub account_id: i64,
     pub deadlines: Arc<engine::Deadlines>,
@@ -38,9 +32,8 @@ pub(super) struct Inputs {
     pub algorithm: Value,
     pub product_algorithms: Value,
     pub trade_rules: Value,
-    pub futures_close_policy: crate::futures_close::FuturesClosePolicy,
-    #[cfg(feature = "python")]
-    pub stock_session: Option<super::context::StockSession>,
+    pub(crate) futures_close_policy: crate::futures_close::FuturesClosePolicy,
+    pub stock_session: Option<(&'static str, chrono::NaiveDate)>,
 }
 
 pub(in crate::runtime) fn tradable(
@@ -72,48 +65,6 @@ pub(in crate::runtime) fn apply_session(
         }
     }
     Ok(allowed)
-}
-
-#[cfg(feature = "python")]
-#[pyfunction]
-#[pyo3(signature=(target,held,forbidden_symbols,risk_symbols,broker_type=""))]
-pub(crate) fn position_targets<'py>(
-    py: Python<'py>,
-    target: Option<&Bound<'py, PyDict>>,
-    held: HashSet<String>,
-    forbidden_symbols: Vec<String>,
-    risk_symbols: Vec<String>,
-    broker_type: &str,
-) -> PyResult<Bound<'py, PyDict>> {
-    let mut current = Vec::new();
-    if let Some(target) = target {
-        for (symbol, value) in target.iter() {
-            let weight = value
-                .extract::<f64>()
-                .ok()
-                .filter(|n| n.is_finite() && !value.is_instance_of::<PyBool>())
-                .ok_or_else(|| PyValueError::new_err("目标数量无效"))?;
-            current.push((symbol.extract()?, weight));
-        }
-    }
-    let futures = forbidden_symbols
-        .iter()
-        .chain(&risk_symbols)
-        .any(|s| s.contains('.'))
-        && py.detach(|| crate::broker_registry::product_controls(broker_type))?;
-    let plan = engine::Targets::from((
-        current,
-        Vec::new(),
-        HashSet::new(),
-        forbidden_symbols.into_iter().collect(),
-        risk_symbols.into_iter().collect(),
-        futures,
-    ));
-    let result = PyDict::new(py);
-    for (symbol, weight, ..) in plan.candidates(&held, |_| true) {
-        result.set_item(symbol, weight)?;
-    }
-    Ok(result)
 }
 
 pub(in crate::runtime) fn codes(fields: &Value, name: &str) -> HashSet<String> {
@@ -328,8 +279,9 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
         } else {
             None
         };
-        #[cfg(feature = "python")]
-        let resolved = run.resolve_algorithm(config, name, &model)?;
+        let option =
+            run.algorithms
+                .prepare(symbol, config, &run.session.identity.broker_type, &model)?;
         let mut rules = Rules {
             offset,
             dual,
@@ -346,19 +298,11 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
         }
         rules.limit = volume_bounds(rules.limit, cap).map_err(Error::invalid)?;
         rules.market = volume_bounds(rules.market, cap).map_err(Error::invalid)?;
-        #[cfg(feature = "python")]
-        let option = resolved.option_exercise;
-        #[cfg(not(feature = "python"))]
-        let option = false;
         {
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.get_mut(symbol).unwrap();
             strategy.tick = rules.tick;
             strategy.instrument = instrument.map(|row| (row, cap));
-            #[cfg(feature = "python")]
-            {
-                strategy.algorithm = Some(resolved);
-            }
         }
         plans.push(Plan {
             symbol: symbol.into(),

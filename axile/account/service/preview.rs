@@ -1,5 +1,4 @@
 //! 试算和正式执行使用同一套目标精度、合约窗口和账本定量。
-#[cfg(feature = "python")]
 use super::db;
 use super::{encode, pb, Account, Error, Result};
 use crate::runtime::{
@@ -34,9 +33,6 @@ impl Account {
     ) -> Result<pb::RebalancePlan> {
         self.current()?;
         let config = self.config.lock().unwrap().clone();
-        #[cfg(not(feature = "python"))]
-        let code = String::new();
-        #[cfg(feature = "python")]
         let code = if let Some(source) = &request.draft_source {
             source.clone()
         } else {
@@ -66,7 +62,7 @@ impl Account {
         );
         let parameters = json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"],
             "capture_output":request.capture_output,"trial":request.trial,"preview":plan,"ready":ready,"deadline":deadline});
-        let calculate = || self.portfolio(&code, None, &parameters);
+        let calculate = || (self.strategy.portfolio)(self, &code, None, &parameters);
         let raw = if ready {
             self.with_query(|_| calculate())?
         } else {

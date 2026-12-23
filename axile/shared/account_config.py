@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, cast
 
 from msgspec import UNSET
@@ -100,6 +101,24 @@ def normalize_futures_controls(data: dict[str, Any], broker_type: str) -> None:
 
 def validate_trading_plugins(current: dict, fields: dict) -> dict:
     """使用账户进程已注册的算法和交易接口参数模型。"""
+    submitted = fields.pop("account_config", None)
+    data = _validate_algorithms(current, fields) if fields else {}
+    if submitted is not None or data.keys() & {"broker_type", "market"}:
+        config = current.get("account_config", {}) | (submitted or {})
+        validated = asyncio.run(
+            validate_broker_account_config(
+                data.get("broker_type", current["broker_type"]),
+                config,
+                data.get("market", current["market"]),
+                check_sources=submitted is not None,
+            )
+        )
+        if submitted is not None or "broker_type" in data:
+            data["account_config"] = validated
+    return data
+
+
+def _validate_algorithms(current: dict, fields: dict) -> dict:
     patch = parse_input(AccountUpdate, fields)
     data = to_payload(patch, exclude_unset=True, mode="json")
     broker_type = data.get("broker_type", current["broker_type"])

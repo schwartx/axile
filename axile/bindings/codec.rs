@@ -33,7 +33,7 @@ pub(crate) fn observed(py: Python<'_>, time: Option<String>) -> PyResult<String>
 }
 
 pub(crate) fn time_us(py: Python<'_>) -> PyResult<i64> {
-    Ok(match crate::runtime::clock::installed() {
+    Ok(match crate::bindings::clock::installed() {
         Some(clock) => clock.time_us(),
         None => bindings(py).0.call0(py)?.extract(py)?,
     })
@@ -92,7 +92,7 @@ impl PriceValueConversion {
     }
 }
 
-use crate::runtime::ledger::snapshot::INDEX_FIELDS;
+use crate::bindings::ledger::snapshot::INDEX_FIELDS;
 
 #[pyfunction]
 pub(crate) fn index_row(index: &Bound<'_, PyAny>) -> PyResult<Index> {
@@ -274,7 +274,7 @@ pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
             "reference": payload(value.reference.bind(obj.py()).as_any())?,
         }));
     }
-    if let Ok(decision) = obj.cast::<super::execution::output::TargetSizingDecision>() {
+    if let Ok(decision) = obj.cast::<super::execution::python::sizing::TargetSizingDecision>() {
         return decision.try_borrow()?.payload(obj.py());
     }
     if let Ok(order) = obj.cast::<PyOrder>() {

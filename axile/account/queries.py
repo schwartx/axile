@@ -20,16 +20,8 @@ def load_algorithms():
     load_configured_algorithm_modules()
 
 
-def query(data: bytes, *, standalone: bool = False) -> bytes:
-    """启动管道与已认证的内部 RPC 使用同一组固定操作。"""
-    request = json.loads(data)
-    if request["op"] in {"quotes", "income", "history"}:
-        from axile.shared._native import _core
-
-        try:
-            return _core.market_request(data)
-        finally:
-            _core.close_markets()
+def query(request: dict, standalone: bool) -> bytes:
+    """只处理需要 Python 模型、算法或自定义脚本的草稿。"""
     try:
         op = request.pop("op")
         if standalone and op in {"create", "copy"}:

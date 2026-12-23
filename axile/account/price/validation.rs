@@ -2,11 +2,9 @@
 use super::PriceData;
 use crate::runtime::Account;
 use axile_accounting::{china_stock, market::MarketSchedule};
-#[cfg(feature = "python")]
-use pyo3::prelude::*;
 
-pub(in crate::runtime) const MAX_AGE: f64 = 30.;
-pub(in crate::runtime) const FUTURE: f64 = 1.;
+pub const MAX_AGE: f64 = 30.;
+pub const FUTURE: f64 = 1.;
 
 type Issue = Option<&'static str>;
 
@@ -21,9 +19,7 @@ fn quote_time_error(timestamp_ms: i64, now: f64, max_age: f64, future_tolerance:
     (age > max_age).then_some("行情已过期")
 }
 
-#[cfg_attr(feature = "python", pyfunction)]
-#[cfg_attr(feature="python", pyo3(signature=(quote, *, now, max_age, purpose, stock=false, future_tolerance=FUTURE)))]
-fn market_data_error(
+pub fn market_data_error(
     quote: Option<&PriceData>,
     now: f64,
     max_age: f64,
@@ -61,7 +57,7 @@ fn market_data_error(
     (!q.book_valid()).then_some("缺少真实盘口")
 }
 
-pub(in crate::runtime) fn price_in_bounds(price: f64, tick: f64, lower: f64, upper: f64) -> bool {
+pub fn price_in_bounds(price: f64, tick: f64, lower: f64, upper: f64) -> bool {
     if ![price, tick, lower, upper].into_iter().all(f64::is_finite)
         || tick <= 0.
         || lower <= 0.
@@ -74,7 +70,7 @@ pub(in crate::runtime) fn price_in_bounds(price: f64, tick: f64, lower: f64, upp
 }
 
 impl PriceData {
-    pub(in crate::runtime) fn freshness_error(&self, now: f64) -> Issue {
+    pub fn freshness_error(&self, now: f64) -> Issue {
         if !self.received_at.is_finite() {
             return Some("行情接收时间无效");
         }
@@ -86,9 +82,7 @@ impl PriceData {
     }
 }
 
-#[cfg_attr(feature = "python", pyfunction)]
-#[cfg_attr(feature="python", pyo3(signature=(quote, *, now, trading_day, purpose)))]
-fn ctp_market_data_error(
+pub fn ctp_market_data_error(
     quote: Option<&PriceData>,
     now: f64,
     trading_day: &str,
@@ -123,7 +117,7 @@ fn ctp_market_data_error(
         .then_some("盘口价格无效")
 }
 
-pub(in crate::runtime) struct Validation {
+pub struct Validation {
     pub stock: bool,
     now: f64,
     trading_day: Option<String>,
@@ -131,7 +125,7 @@ pub(in crate::runtime) struct Validation {
 }
 
 impl Validation {
-    pub(in crate::runtime) fn new(account: &Account) -> Self {
+    pub fn new(account: &Account) -> Self {
         Self {
             stock: account.market_schedule == MarketSchedule::CnStock,
             now: account.clock.time_us() as f64 / 1e6,
@@ -147,12 +141,7 @@ impl Validation {
                     == Some("disconnected"),
         }
     }
-    pub(in crate::runtime) fn error(
-        &self,
-        symbol: &str,
-        quote: Option<&PriceData>,
-        purpose: &str,
-    ) -> Issue {
+    pub fn error(&self, symbol: &str, quote: Option<&PriceData>, purpose: &str) -> Issue {
         if quote.is_some_and(|q| q.row.0 != symbol) {
             return Some("行情品种不匹配");
         }
@@ -164,13 +153,6 @@ impl Validation {
         }
         market_data_error(quote, self.now, MAX_AGE, purpose, self.stock, FUTURE)
     }
-}
-
-#[cfg(feature = "python")]
-pub(in crate::runtime) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(market_data_error, m)?)?;
-    m.add_function(wrap_pyfunction!(ctp_market_data_error, m)?)?;
-    Ok(())
 }
 
 #[test]

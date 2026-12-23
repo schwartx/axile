@@ -2,25 +2,39 @@
 
 import asyncio
 import inspect
-import json
-from importlib import import_module
+from functools import partial
 
 from axile.shared.adapter_input import AdapterError, parse_body
 from axile.shared.db.models.account import AccountControlConfigError
 from axile.shared.serialization import to_payload
 
-__all__ = ["AdapterError", "invoke", "parse_body"]
+__all__ = ["AdapterError", "callbacks", "parse_body"]
 
 
-async def invoke(action: str, data: bytes) -> bytes:
-    """调用由 Rust 路由固定指定的函数，客户端不能传入函数名。"""
-    module, name = action.rsplit(".", 1)
-    function = getattr(import_module(f"axile.main.adapters.{module}"), name)
-    args = json.loads(data)
-    if module == "algorithms":
-        from axile.main.adapters.algorithms import ensure_algorithms
+def callbacks():
+    """在主服务启动时绑定入口，每次执行仍使用请求携带的用户代码。"""
+    from axile.main.adapters import account_feishu, algorithms, capabilities, editor, init, portfolio
 
-        await ensure_algorithms()
+    return {
+        "notification": partial(_invoke, account_feishu.run),
+        "notification_requirements": partial(_invoke, account_feishu.requirements),
+        "validate_notification": partial(_invoke, init.validate_notification),
+        "capabilities": partial(_invoke, capabilities.snapshot),
+        "portfolio_sample": partial(_invoke, portfolio.sample),
+        "editor_contract": partial(_invoke, editor.contract),
+        "list_algorithms": partial(_algorithm, algorithms.list_registered_algorithms),
+        "load_algorithm": partial(_algorithm, algorithms.load_algorithm_file),
+    }
+
+
+async def _algorithm(function, args):
+    from axile.main.adapters.algorithms import ensure_algorithms
+
+    await ensure_algorithms()
+    return await _invoke(function, args)
+
+
+async def _invoke(function, args):
     try:
         if inspect.iscoroutinefunction(function):
             result = await function(**args)
@@ -28,6 +42,4 @@ async def invoke(action: str, data: bytes) -> bytes:
             result = await asyncio.to_thread(function, **args)
     except AccountControlConfigError as exc:
         raise AdapterError(500, exc.details) from exc
-    if isinstance(result, bytes):
-        return result
-    return json.dumps(to_payload(result, mode="json"), ensure_ascii=False, allow_nan=False).encode()
+    return to_payload(result, mode="json")

@@ -6,7 +6,6 @@ import ipaddress
 import os
 import signal
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
 from axile.algorithms.algorithm_loading import ALGORITHM_DIRECTORIES_ENV, set_algorithm_directories
@@ -144,7 +143,7 @@ def run_server(
     workers: int | None = None,
     reload: bool = False,
     reload_dirs: list[Path] | None = None,
-    migration_runner: Callable[[], None] | None = None,
+    private_rules: dict | None = None,
 ) -> None:
     """验证启动选项，发行层可以注入双链数据库迁移。"""
     try:
@@ -165,27 +164,27 @@ def run_server(
         run_process(
             *(d for d in dirs if d.is_dir()),
             target=_launch,
-            args=(host, port, algorithms, migration_runner),
+            args=(host, port, algorithms, private_rules),
             watch_filter=PythonFilter(),
             sigint_timeout=15,
         )
     else:
-        _launch(host, port, algorithms, migration_runner)
+        _launch(host, port, algorithms, private_rules)
 
 
-def _launch(host, port, algorithms, migration_runner):
+def _launch(host, port, algorithms, private_rules):
     set_algorithm_directories(algorithms)
     os.environ[ALGORITHM_DIRECTORIES_ENV] = os.pathsep.join(map(str, algorithms))
     try:
-        asyncio.run(_run(host, port, migration_runner))
+        asyncio.run(_run(host, port, private_rules))
     finally:
         shutdown_logging()
 
 
-async def _run(host, port, migration_runner, *, headless=False):
+async def _run(host, port, private_rules, *, headless=False):
     from axile.main.app import serve
 
-    async with serve(host, port, migration_runner=migration_runner, headless=headless) as (server, running, address):
+    async with serve(host, port, private_rules=private_rules, headless=headless) as (server, running, address):
         loop = asyncio.get_running_loop()
 
         def stop(signum, frame):

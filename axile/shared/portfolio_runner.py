@@ -252,8 +252,6 @@ def run_account_portfolio(owner: StrategyAccount, code, key, options):
                 use_reference_quotes=reference is not None and not options["trial"] and not options["preview"],
             )
             checkpoint()
-            if key:
-                _ = context.account
             with capture_python_output(output):
                 target = calculate_portfolio_target(code, context, checkpoint=checkpoint)
     except PortfolioFunctionError as exc:

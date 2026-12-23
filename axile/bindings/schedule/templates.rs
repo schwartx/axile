@@ -54,7 +54,7 @@ fn day(windows: &[(u16, u16)], close: u16, futures: bool) -> Value {
     })
 }
 
-pub(in crate::runtime) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(in crate::bindings) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let stock = [
         (SPECIAL[0].1, SPECIAL[1].2),
         REGULAR[0],

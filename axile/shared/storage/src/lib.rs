@@ -125,6 +125,7 @@ pub mod account {
 pub mod history;
 #[cfg(feature = "python")]
 pub mod server {
+    pub use crate::migrations::migration_upgrade;
     pub use crate::evidence_ops::{
         collect_evidence_with_control, evidence_local_time, evidence_naive_time,
     };

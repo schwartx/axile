@@ -85,7 +85,7 @@ impl Reply {
         if id == 0 {
             return self.accounts(&owner).await;
         }
-        let access = include!(concat!(env!("OUT_DIR"), "/runtime_access.rs"));
+        let access = crate::pb::runtime_access(method);
         if access == RuntimeAccess::Internal as i32 {
             return Err(Status::permission_denied("该操作仅限内部调用"));
         }

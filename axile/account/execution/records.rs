@@ -104,9 +104,7 @@ impl Account {
             }
         }
         let mut request = record(row, result, false, &at);
-        if request["raw_result"]["termination"]["trigger"] == "timeout"
-            && self.settings["notify_timeout"] == true
-        {
+        if request["raw_result"]["termination"]["trigger"] == "timeout" && self.notify_timeout {
             let key = row["execution_id"].as_str().unwrap();
             let reason = request["raw_result"]["termination"]["reason"]
                 .as_str()

@@ -1,14 +1,10 @@
 //! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
-#[cfg(feature = "python")]
-use super::{algorithm::ResolvedAlgorithm, context::Leg};
 use super::{executor::Executor, planning::Inputs, Control};
 use crate::runtime::{
     quota::{counters::Counters, session::Session},
     Account, Error, Result,
 };
-use axile_accounting::engine::{Action, Command, Failure, Reply, Start};
-#[cfg(feature = "python")]
-use pyo3::{prelude::*, sync::PyOnceLock};
+use axile_accounting::engine::{Action, Command, Failure, Notice, Reply, Start};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -17,50 +13,156 @@ use tokio::task::JoinSet;
 #[derive(Default)]
 pub(super) struct AlgorithmState {
     pub name: String,
-    #[cfg(feature = "python")]
-    pub memory: Option<Py<pyo3::types::PyDict>>,
     pub initial: Option<super::price::PriceData>,
     pub reference: Option<(f64, i64)>,
     pub conversion: Option<Box<axile_accounting::assets::Conversion>>,
     pub rejection: Option<axile_accounting::sizing::Sizing>,
-    #[cfg(feature = "python")]
-    pub algorithm: Option<Arc<ResolvedAlgorithm>>,
     pub option: Option<(String, String)>,
     pub tick: Option<f64>,
     pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
 }
 
-pub(crate) enum Response {
+pub enum Response {
     Success(Reply),
     Failed(Error, Failure),
     Fatal(Error),
 }
-pub(super) struct Run {
+/// The host chooses the portfolio and handles algorithm events. Only the
+/// account engine submits orders, enforces limits and applies reports.
+pub struct Strategy {
+    pub portfolio: Box<Portfolio>,
+    pub algorithms: Box<dyn Fn() -> Arc<dyn Algorithms> + Send + Sync>,
+    pub forms: Option<Forms>,
+}
+
+pub type Portfolio = dyn Fn(&Account, &str, Option<&str>, &Value) -> Result<Value> + Send + Sync;
+
+pub struct Forms {
+    pub draft: fn(&Value, bool) -> Result<Vec<u8>>,
+    pub validate: fn(&Value, &Value) -> Result<Value>,
+    pub notification: fn(&str) -> Result<()>,
+    pub default_notification: fn() -> Result<String>,
+}
+
+/// One algorithm session per execution. It never owns the broker or ledger.
+pub trait Algorithms: Send + Sync {
+    fn prepare(&self, _symbol: &str, _config: &Value, _broker: &str, _model: &str) -> Result<bool> {
+        Ok(false)
+    }
+    fn launch(self: Arc<Self>, leg: Leg) -> Result<()>;
+    fn deliver(&self, notices: Vec<Notice>) -> Result<()>;
+    fn close(&self) -> Result<()> {
+        Ok(())
+    }
+    fn memory(&self, _symbol: &str) -> Result<Value> {
+        Ok(serde_json::json!({}))
+    }
+}
+
+pub struct Leg {
+    pub run: Arc<Run>,
+    pub command: Arc<Command>,
+    pub feed: super::feed::SharedFeed,
+}
+
+impl Leg {
+    /// Deadlines use the account's monotonic clock, including during offline runs.
+    pub fn now(&self) -> f64 {
+        self.run.control.clock.monotonic()
+    }
+
+    pub fn position(
+        &self,
+    ) -> axile_accounting::resident::LedgerResult<axile_accounting::engine::PositionView> {
+        let engine = &self.run.engine;
+        engine
+            .driver()
+            .strategy_position(&engine.ledger.lock(), &self.run.key, self.command.leg)
+    }
+}
+
+use axile_accounting::engine::{Intent, QuoteRequest};
+
+impl Run {
+    pub fn id(&self) -> &str {
+        &self.key
+    }
+}
+
+impl Leg {
+    pub fn tick_size(&self) -> Option<f64> {
+        self.run.strategies.lock().unwrap()[self.symbol()].tick
+    }
+    pub fn execution_id(&self) -> &str {
+        self.run.id()
+    }
+
+    pub fn symbol(&self) -> &str {
+        &self.command.symbol
+    }
+
+    /// Freeze the quote used for the host decision with its order intent.
+    pub fn submit(
+        &self,
+        decide: impl FnOnce(&Value, &Value) -> Result<QuoteRequest>,
+    ) -> Result<u64> {
+        let quote = self
+            .run
+            .engine
+            .quotes
+            .get(self.symbol())
+            .ok_or_else(|| Error::unavailable("执行缺少行情快照"))?;
+        let order = decide(
+            super::planning::algorithm(&self.run, self.symbol())?,
+            &quote.payload(),
+        )?;
+        let ticket = self
+            .feed
+            .lock()
+            .unwrap()
+            .request(Intent::Submit(order), None, Some(quote))?;
+        self.run.control.wake.notify_one();
+        Ok(ticket)
+    }
+
+    pub fn cancel(&self, handle: u64, deadline: f64) -> Result<u64> {
+        let ticket =
+            self.feed
+                .lock()
+                .unwrap()
+                .request(Intent::Cancel(handle), Some(deadline), None)?;
+        self.run.control.wake.notify_one();
+        Ok(ticket)
+    }
+
+    pub fn finish(self, failure: Option<Failure>) {
+        self.run.complete(
+            self.command,
+            Response::Success(Reply {
+                failure,
+                ..Default::default()
+            }),
+        );
+    }
+}
+
+pub struct Run {
     pub broker: Arc<crate::runtime::broker::Broker>,
     pub key: String,
     pub engine: Arc<Executor>,
     pub inputs: Inputs,
     pub control: Arc<Control>,
-    pub session: Session,
-    pub(super) completed: Mutex<Vec<(Arc<Command>, Response)>>,
-    #[cfg(feature = "python")]
-    pub algorithms: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
-    #[cfg(feature = "python")]
-    pub rule_views: PyOnceLock<Py<pyo3::types::PyDict>>,
-    pub strategies: Mutex<HashMap<String, AlgorithmState>>,
-    #[cfg(feature = "python")]
-    pub legs: Mutex<HashMap<u64, Py<Leg>>>,
-    #[cfg(feature = "python")]
-    pub(super) runner: PyOnceLock<Py<PyAny>>,
-    #[cfg(not(feature = "python"))]
-    pub(super) intents: Mutex<HashMap<u64, Arc<Command>>>,
+    pub(super) session: Session,
+    completed: Mutex<Vec<(Arc<Command>, Response)>>,
+    pub(super) strategies: Mutex<HashMap<String, AlgorithmState>>,
+    pub(super) algorithms: Arc<dyn Algorithms>,
 }
 impl Run {
     pub fn complete(&self, cmd: Arc<Command>, reply: Response) {
         self.completed.lock().unwrap().push((cmd, reply));
         self.control.wake.notify_one();
     }
-    pub fn checkpoint(&self) -> Result<()> {
+    pub(super) fn checkpoint(&self) -> Result<()> {
         self.engine
             .ledger
             .read(|book| self.control.checkpoint(book.interruption()))
@@ -168,13 +270,17 @@ impl Run {
             }
             let batch = run.advance()?;
             if !batch.completed.is_empty() {
-                Self::deliver(run, batch.completed)?;
+                run.algorithms.deliver(batch.completed)?;
             }
             for cmd in batch.commands {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
                     let feed = run.broker.host.streams.register(run, &cmd);
-                    Self::launch(run, cmd, feed)?;
+                    run.algorithms.clone().launch(Leg {
+                        run: run.clone(),
+                        command: cmd,
+                        feed,
+                    })?;
                 } else {
                     if matches!(cmd.action, Action::Subscribe(_)) {
                         account.progress(&run.key, "executing");
@@ -235,16 +341,7 @@ pub(super) fn drive(
         control,
         completed: Default::default(),
         strategies: Default::default(),
-        #[cfg(feature = "python")]
-        algorithms: Default::default(),
-        #[cfg(feature = "python")]
-        rule_views: PyOnceLock::new(),
-        #[cfg(feature = "python")]
-        legs: Default::default(),
-        #[cfg(feature = "python")]
-        runner: PyOnceLock::new(),
-        #[cfg(not(feature = "python"))]
-        intents: Default::default(),
+        algorithms: (account.strategy.algorithms)(),
     });
     let engine = &run.engine;
     engine.risk.lock().unwrap().executor = Some(run.control.wake.clone());
@@ -263,8 +360,7 @@ pub(super) fn drive(
         }
         result
     });
-    #[cfg(feature = "python")]
-    let closed = run.close();
+    let closed = run.algorithms.close();
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
         let args = serde_json::json!({"symbols": [], "contracts": {}});
@@ -280,7 +376,6 @@ pub(super) fn drive(
             driver.release_queued(&mut risk.flow);
         }
         outcome?;
-        #[cfg(feature = "python")]
         closed?;
         // 结算后的回报仍可能到达，委托结论与持仓必须取自同一份账本。
         let book = engine.ledger.lock();

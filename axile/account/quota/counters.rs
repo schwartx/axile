@@ -19,7 +19,7 @@ struct SnapshotState {
     incomplete: bool,
 }
 
-pub(crate) struct Identity {
+pub struct Identity {
     pub account_id: Option<u128>,
     pub broker_type: String,
     pub execution_id: Option<String>,

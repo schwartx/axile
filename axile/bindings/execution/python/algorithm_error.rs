@@ -24,7 +24,7 @@ pub(super) fn failure(py: Python<'_>, err: &PyErr) -> PyResult<Failure> {
             retry_after: exc.getattr("retry_after")?.extract()?,
         });
     }
-    if err.is_instance_of::<crate::runtime::quota::risk::AccountControlBlockedError>(py) {
+    if err.is_instance_of::<crate::bindings::quota::risk::AccountControlBlockedError>(py) {
         return Ok(Failure::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message));
     }
     if err.matches(

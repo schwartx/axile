@@ -8,20 +8,20 @@ use std::{
     cell::RefCell,
     sync::{Arc, Mutex},
 };
-pub(crate) type Session = Arc<Guard>;
+pub type Session = Arc<Guard>;
 thread_local! {
     static SCOPED:RefCell<Option<(Session,String)>>=const{RefCell::new(None)};
 }
-pub(crate) struct Guard {
+pub struct Guard {
     pub identity: Identity,
     pub clock: Arc<Clock>,
     pub runtime: tokio::runtime::Handle,
-    pub risk: Shared,
+    pub(crate) risk: Shared,
     pub account: Option<AccountSession>,
 }
-pub(crate) struct AccountSession {
+pub struct AccountSession {
     pub policy: EffectiveAccountControlPolicy,
-    pub stream: QuotaStream,
+    pub(crate) stream: QuotaStream,
     pub book: Ledger,
     pub control: Option<Arc<Control>>,
 }
@@ -50,7 +50,7 @@ impl Identity {
     }
 }
 impl Guard {
-    pub(in crate::runtime) fn standalone(
+    pub fn standalone(
         account_id: Option<u128>,
         broker_type: String,
         execution_id: Option<String>,
@@ -101,8 +101,8 @@ struct State {
 }
 
 #[derive(Default)]
-pub(crate) struct Risk {
-    pub native: Shared,
+pub struct Risk {
+    pub(crate) native: Shared,
     state: Mutex<State>,
     opening: Mutex<()>,
 }

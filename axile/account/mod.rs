@@ -1,30 +1,27 @@
 //! 单账户进程。所有交易接口使用相同的 ABI、额度与账本。
-#[cfg(feature = "python")]
-pub(crate) mod api;
-mod broker;
-pub(crate) mod catalog;
-pub(crate) mod clock;
-#[cfg(feature = "python")]
-pub(crate) mod codec;
+pub mod broker;
+pub mod catalog;
+pub mod clock;
 mod config;
 mod connection;
 mod error;
-pub(crate) mod execution;
-pub(crate) mod ledger;
-pub(crate) mod price;
-mod quotes;
-mod replay;
+pub mod execution;
+pub mod ledger;
+pub mod price;
+pub mod quotes;
+pub mod replay;
 pub(crate) use execution::Control;
-pub(crate) mod history;
+pub mod history;
 mod orders;
-pub(crate) mod quota;
-pub(crate) mod schedule;
+pub mod quota;
+pub mod schedule;
 mod server;
-mod service;
+pub mod service;
 mod signal;
 mod watch;
 
 pub(crate) use crate::pb;
+pub const PROTOCOL_VERSION: u32 = 36;
 
 use axile_storage::account as db;
 use broker::Broker;
@@ -45,7 +42,7 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 use uuid::Uuid;
 
-pub(crate) fn id() -> String {
+pub fn id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
@@ -56,15 +53,15 @@ fn encode(value: &Value) -> Vec<u8> {
 type Permit = OwnedMutexGuard<()>;
 type Gate = Arc<AsyncMutex<()>>;
 
-pub(crate) struct Account {
+pub struct Account {
     pub path: String,
     pub account_id: i64,
     pub instance: String,
     pub key: String,
-    plugin: crate::broker_registry::Plugin,
+    pub plugin: crate::broker_registry::Plugin,
     pub market_schedule: axile_accounting::market::MarketSchedule,
     pub clock: Arc<clock::Clock>,
-    runtime: tokio::runtime::Handle,
+    pub runtime: tokio::runtime::Handle,
     pub config: Mutex<Value>,
     broker: Mutex<Option<Arc<Broker>>>,
     pub owner: std::sync::Weak<Account>,
@@ -72,10 +69,10 @@ pub(crate) struct Account {
     pub risk: Risk,
     replay: Mutex<Replay>,
     resources: Mutex<()>,
-    pub quota: quota::QuotaStream,
+    pub(crate) quota: quota::QuotaStream,
     signals: Option<signal::Queries>,
-    pub(crate) settings: Value,
-    #[cfg(not(feature = "python"))]
+    public_fields: Value,
+    notify_timeout: bool,
     strategy: Strategy,
     // 从受理到最终提交独占 slot。终止只等 admission，不等交易结束。
     slot: Gate,
@@ -98,37 +95,39 @@ pub(crate) struct Account {
 }
 
 pub struct Running {
-    pub(crate) account: Arc<Account>,
+    pub account: Arc<Account>,
     pub port: u16,
     pub worker: tokio::task::JoinHandle<Result<()>>,
 }
 
-pub(crate) struct Startup {
+pub struct Startup {
     pub database: String,
     pub account_id: i64,
     pub token: String,
     pub socket: Option<String>,
     pub diagnostic: bool,
-    pub settings: Value,
-    #[cfg(not(feature = "python"))]
+    pub notification_hash: String,
+    pub notify_timeout: bool,
     pub strategy: Strategy,
     pub clock: Arc<clock::Clock>,
 }
 
 impl Account {
-    pub fn start(startup: Startup, ledger: Ledger) -> Result<Option<Running>> {
-        #[cfg(not(feature = "python"))]
-        let strategy = startup.strategy;
+    pub fn start(startup: Startup) -> Result<Option<Running>> {
         let Startup {
             database,
             account_id,
             token,
             socket,
             diagnostic,
-            mut settings,
+            notification_hash,
+            notify_timeout,
             clock,
-            ..
+            strategy,
         } = startup;
+        if token.is_empty() {
+            return Err(Error::invalid("账户访问令牌不能为空"));
+        }
         let path = Path::new(&database);
         let lock = axile_storage::lock_account(path, account_id)
             .map_err(|_| Error::busy("账户进程已存在"))?;
@@ -139,7 +138,7 @@ impl Account {
         let broker_type = config["broker_type"].as_str().unwrap();
         let plugin = crate::broker_registry::resolve(broker_type)?;
         let descriptor = plugin.descriptor();
-        settings["public_fields"]["broker_fields"][broker_type] = Value::Array(
+        let fields = Value::Array(
             descriptor["account_form"]["fields"]
                 .as_array()
                 .into_iter()
@@ -148,6 +147,10 @@ impl Account {
                 .map(|field| field["name"].clone())
                 .collect(),
         );
+        let public_fields = json!({
+            "default_notification_hash": notification_hash,
+            "broker_fields": {broker_type: fields},
+        });
         let market_id = config["market"].as_str().unwrap();
         let market = &descriptor["market"];
         let market_schedule = match market["id"].as_str() {
@@ -168,6 +171,7 @@ impl Account {
             &database,
             &json!({"account_id":account_id,"now_ms":clock.ms()}),
         )?;
+        let ledger = Ledger::new(Some(clock.now()));
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),
@@ -183,8 +187,8 @@ impl Account {
             broker: Default::default(),
             runtime: tokio::runtime::Handle::current(),
             clock,
-            settings,
-            #[cfg(not(feature = "python"))]
+            public_fields,
+            notify_timeout,
             strategy,
             ledger,
             risk: Risk::default(),
@@ -354,7 +358,6 @@ impl Account {
     }
 }
 
-#[cfg(not(feature = "python"))]
 mod standalone;
-#[cfg(not(feature = "python"))]
-pub use standalone::{start_account, validate_connection, Strategy};
+pub use execution::driver::Strategy;
+pub use standalone::{start_account, validate_connection};

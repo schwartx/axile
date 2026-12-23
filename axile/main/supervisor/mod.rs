@@ -353,6 +353,7 @@ async fn transaction<T: Send + 'static>(
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<api::AccountSupervisor>()?;
     m.add_class::<server::Server>()?;
+    m.add_class::<server::Settings>()?;
     server::evidence::register(m)?;
     m.add_function(pyo3::wrap_pyfunction!(server::trace::trace_collect, m)?)?;
     m.add("CatalogError", m.py().get_type::<catalog::CatalogError>())?;
