@@ -1,7 +1,9 @@
 //! Discover installed plugins without importing a Python distribution.
 //! Account data selects an id, never a filename or search directory.
 use crate::runtime::{Error, Result};
-use axile_broker_abi::{json_reply, AxBrokerApi, AxBrokerInit, AxStr, AX_BROKER_ABI};
+use axile_broker_abi::{
+    json_reply, AxBrokerApi, AxBrokerInit, AxHost, AxMark, AxMarketTrade, AxStr, AX_BROKER_ABI,
+};
 use libloading::Library;
 use serde_json::{json, Value};
 use std::{
@@ -122,6 +124,12 @@ impl Installation {
                 || ((*p).struct_size as usize) < size_of::<AxBrokerApi>()
             {
                 return Err(Error::invalid("交易接口 ABI 版本或函数表长度不匹配"));
+            }
+            if (*p).host_size as usize != size_of::<AxHost>()
+                || (*p).mark_size as usize != size_of::<AxMark>()
+                || (*p).market_trade_size as usize != size_of::<AxMarketTrade>()
+            {
+                return Err(Error::invalid("交易接口 ABI 宿主或行情结构体大小不匹配"));
             }
             *p
         };

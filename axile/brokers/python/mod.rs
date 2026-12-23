@@ -29,6 +29,9 @@ pub extern "C" fn axile_broker_init() -> *const AxBrokerApi {
     static TABLE: AxBrokerApi = AxBrokerApi {
         abi_version: AX_BROKER_ABI,
         struct_size: size_of::<AxBrokerApi>() as u32,
+        host_size: std::mem::size_of::<AxHost>() as u32,
+        mark_size: std::mem::size_of::<AxMark>() as u32,
+        market_trade_size: std::mem::size_of::<AxMarketTrade>() as u32,
         create: Some(create),
         destroy: Some(destroy),
         request: Some(request::query),

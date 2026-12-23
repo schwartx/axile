@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define AX_BROKER_ABI 1u
+#define AX_BROKER_ABI 2u
 
 /* UTF-8, borrowed for the call only. NULL is allowed only for an empty slice. */
 typedef struct { const uint8_t *data; size_t len; } AxStr;
@@ -105,6 +105,22 @@ typedef struct {
     void (*error)(void *, AxStr json);
 } AxCall;
 
+/* Required, read-only rows borrowed only until callback return. Copy any
+   retained data, including symbol. Nonempty symbol, positive Unix milliseconds
+   and positive finite price/quantity. Market trades are not account fills. */
+typedef struct {
+    AxStr symbol;
+    int64_t timestamp_ms; /* event time */
+    double price;
+} AxMark;
+
+typedef struct {
+    AxStr symbol;
+    int64_t timestamp_ms; /* trade time */
+    double price, quantity;
+    uint8_t is_maker; /* 1 if buyer is maker, 0 otherwise */
+} AxMarketTrade;
+
 /* Valid through destroy(). Callbacks may run on foreign threads, including
    before send_order returns. A nonzero callback result is failure. Use the
    same order and trade identifiers in callbacks and query results.
@@ -115,8 +131,7 @@ typedef struct {
      cancel_rejected {event_id?,symbol,order_id,message}
      observation {status,observed_at,kind,...}
      invalidate, market_changed, clear_books, clear_trades null
-     market_trade [symbol,timestamp_ms,price,volume,is_maker]
-     mark [symbol,price,timestamp_ms]    clear_marks symbol or null
+     clear_marks symbol or null
      wallet [balances,positions,timestamp_ms,is_order]
    Publish trading_day before returning from connect when the venue supplies it. */
 typedef struct {
@@ -133,6 +148,8 @@ typedef struct {
        The host binds all storage and sources to the current account.
        Supply result/error callbacks on the scoped call. */
     int32_t (*lookup)(void *, AxStr name, AxStr params, const AxCall *call);
+    int32_t (*mark)(void *, const AxMark *);
+    int32_t (*market_trade)(void *, const AxMarketTrade *);
 } AxHost;
 
 /* request receives a UTF-8 operation and a JSON argument (null if unused).
@@ -220,6 +237,8 @@ typedef struct {
     int32_t (*request)(void *, AxStr name, AxStr params, const AxCall *);
     int32_t (*send_order)(void *, const AxOrderRequest *, const AxCall *);
     int32_t (*send_cancel)(void *, const AxCancelRequest *, const AxCall *);
+    /* Plugin sizeof values, verified by the loader before any API call. */
+    uint32_t host_size, mark_size, market_trade_size;
 } AxBrokerApi;
 
 #ifdef _WIN32

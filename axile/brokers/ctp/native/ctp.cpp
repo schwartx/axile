@@ -463,6 +463,7 @@ static int send_cancel(void *ctx, const AxCancelRequest *r, const AxCall *call) 
 
 extern "C" AX_EXPORT const AxBrokerApi *axile_broker_init() {
     static const AxBrokerApi api = {AX_BROKER_ABI, sizeof(AxBrokerApi), ctp::create,     ctp::destroy,
-                                    ctp::request,  ctp::send_order,     ctp::send_cancel};
+                                    ctp::request,  ctp::send_order,     ctp::send_cancel,
+                                    sizeof(AxHost), sizeof(AxMark), sizeof(AxMarketTrade)};
     return &api;
 }
