@@ -69,10 +69,10 @@ class ConfigReceipt(_message.Message):
     def __init__(self, request_id: _Optional[str] = ..., deferred: bool = ...) -> None: ...
 
 class ConfigUpdate(_message.Message):
-    __slots__ = ("patch_json",)
-    PATCH_JSON_FIELD_NUMBER: _ClassVar[int]
-    patch_json: bytes
-    def __init__(self, patch_json: _Optional[bytes] = ...) -> None: ...
+    __slots__ = ("patch",)
+    PATCH_FIELD_NUMBER: _ClassVar[int]
+    patch: _quota_pb2.Object
+    def __init__(self, patch: _Optional[_Union[_quota_pb2.Object, _Mapping]] = ...) -> None: ...
 
 class ConnectRequest(_message.Message):
     __slots__ = ("force", "connect_account")
@@ -137,7 +137,7 @@ class ConnectionSession(_message.Message):
     def __init__(self, status: _Optional[str] = ..., observed_at: _Optional[str] = ..., message: _Optional[str] = ..., label: _Optional[str] = ..., kind: _Optional[str] = ..., presentation: _Optional[_Union[Presentation, _Mapping]] = ...) -> None: ...
 
 class ExecuteRequest(_message.Message):
-    __slots__ = ("trigger_source", "supplement_step_id", "session_json", "kind", "command_id")
+    __slots__ = ("trigger_source", "supplement_step_id", "forbidden_session", "kind", "command_id")
     class Kind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         UNSPECIFIED: _ClassVar[ExecuteRequest.Kind]
@@ -148,15 +148,15 @@ class ExecuteRequest(_message.Message):
     CLEAR_POSITIONS: ExecuteRequest.Kind
     TRIGGER_SOURCE_FIELD_NUMBER: _ClassVar[int]
     SUPPLEMENT_STEP_ID_FIELD_NUMBER: _ClassVar[int]
-    SESSION_JSON_FIELD_NUMBER: _ClassVar[int]
+    FORBIDDEN_SESSION_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     COMMAND_ID_FIELD_NUMBER: _ClassVar[int]
     trigger_source: str
     supplement_step_id: str
-    session_json: bytes
+    forbidden_session: Empty
     kind: ExecuteRequest.Kind
     command_id: str
-    def __init__(self, trigger_source: _Optional[str] = ..., supplement_step_id: _Optional[str] = ..., session_json: _Optional[bytes] = ..., kind: _Optional[_Union[ExecuteRequest.Kind, str]] = ..., command_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, trigger_source: _Optional[str] = ..., supplement_step_id: _Optional[str] = ..., forbidden_session: _Optional[_Union[Empty, _Mapping]] = ..., kind: _Optional[_Union[ExecuteRequest.Kind, str]] = ..., command_id: _Optional[str] = ...) -> None: ...
 
 class ExecutionAccepted(_message.Message):
     __slots__ = ("execution_id",)
@@ -279,16 +279,16 @@ class SyncResult(_message.Message):
     def __init__(self, errors: _Optional[_Iterable[str]] = ..., cash_flow_sync: _Optional[str] = ...) -> None: ...
 
 class PluginQuery(_message.Message):
-    __slots__ = ("request_json",)
-    REQUEST_JSON_FIELD_NUMBER: _ClassVar[int]
-    request_json: bytes
-    def __init__(self, request_json: _Optional[bytes] = ...) -> None: ...
+    __slots__ = ("request",)
+    REQUEST_FIELD_NUMBER: _ClassVar[int]
+    request: _quota_pb2.Object
+    def __init__(self, request: _Optional[_Union[_quota_pb2.Object, _Mapping]] = ...) -> None: ...
 
 class HistoryRequest(_message.Message):
-    __slots__ = ("data_json",)
-    DATA_JSON_FIELD_NUMBER: _ClassVar[int]
-    data_json: bytes
-    def __init__(self, data_json: _Optional[bytes] = ...) -> None: ...
+    __slots__ = ("preview",)
+    PREVIEW_FIELD_NUMBER: _ClassVar[int]
+    preview: _quota_pb2.Object
+    def __init__(self, preview: _Optional[_Union[_quota_pb2.Object, _Mapping]] = ...) -> None: ...
 
 class RecordIds(_message.Message):
     __slots__ = ("ids",)
@@ -375,12 +375,12 @@ class CorrectionResult(_message.Message):
     def __init__(self, status: _Optional[str] = ..., error: _Optional[str] = ..., applied: _Optional[int] = ..., remaining: _Optional[int] = ...) -> None: ...
 
 class SignalParameters(_message.Message):
-    __slots__ = ("parameters_json", "error")
-    PARAMETERS_JSON_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("error", "parameters")
     ERROR_FIELD_NUMBER: _ClassVar[int]
-    parameters_json: bytes
+    PARAMETERS_FIELD_NUMBER: _ClassVar[int]
     error: str
-    def __init__(self, parameters_json: _Optional[bytes] = ..., error: _Optional[str] = ...) -> None: ...
+    parameters: _quota_pb2.Object
+    def __init__(self, error: _Optional[str] = ..., parameters: _Optional[_Union[_quota_pb2.Object, _Mapping]] = ...) -> None: ...
 
 class SignalParameterRequest(_message.Message):
     __slots__ = ("account_id", "symbols")
@@ -423,7 +423,7 @@ class RebalancePlan(_message.Message):
     def __init__(self, portfolio: _Optional[_Union[Portfolio, _Mapping]] = ..., rows: _Optional[_Iterable[_Union[SizingRow, _Mapping]]] = ..., planning_error: _Optional[str] = ...) -> None: ...
 
 class Portfolio(_message.Message):
-    __slots__ = ("mode", "targets", "closed_symbols", "reference_quotes", "output", "validation_error_json")
+    __slots__ = ("mode", "targets", "closed_symbols", "reference_quotes", "output", "validation_error")
     class TargetsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -450,14 +450,14 @@ class Portfolio(_message.Message):
     CLOSED_SYMBOLS_FIELD_NUMBER: _ClassVar[int]
     REFERENCE_QUOTES_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_FIELD_NUMBER: _ClassVar[int]
-    VALIDATION_ERROR_JSON_FIELD_NUMBER: _ClassVar[int]
+    VALIDATION_ERROR_FIELD_NUMBER: _ClassVar[int]
     mode: str
     targets: _containers.ScalarMap[str, float]
     closed_symbols: _containers.RepeatedScalarFieldContainer[str]
     reference_quotes: _containers.MessageMap[str, ReferenceQuote]
     output: _containers.ScalarMap[str, str]
-    validation_error_json: bytes
-    def __init__(self, mode: _Optional[str] = ..., targets: _Optional[_Mapping[str, float]] = ..., closed_symbols: _Optional[_Iterable[str]] = ..., reference_quotes: _Optional[_Mapping[str, ReferenceQuote]] = ..., output: _Optional[_Mapping[str, str]] = ..., validation_error_json: _Optional[bytes] = ...) -> None: ...
+    validation_error: _quota_pb2.Field
+    def __init__(self, mode: _Optional[str] = ..., targets: _Optional[_Mapping[str, float]] = ..., closed_symbols: _Optional[_Iterable[str]] = ..., reference_quotes: _Optional[_Mapping[str, ReferenceQuote]] = ..., output: _Optional[_Mapping[str, str]] = ..., validation_error: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ...) -> None: ...
 
 class Symbol(_message.Message):
     __slots__ = ("symbol",)
@@ -804,10 +804,18 @@ class WatchRequest(_message.Message):
     def __init__(self, topic: _Optional[_Union[WatchRequest.Topic, str]] = ..., activity_symbol: _Optional[str] = ..., activity_limit: _Optional[int] = ...) -> None: ...
 
 class CommandResult(_message.Message):
-    __slots__ = ("result_json",)
-    RESULT_JSON_FIELD_NUMBER: _ClassVar[int]
-    result_json: bytes
-    def __init__(self, result_json: _Optional[bytes] = ...) -> None: ...
+    __slots__ = ("result",)
+    RESULT_FIELD_NUMBER: _ClassVar[int]
+    result: _quota_pb2.Object
+    def __init__(self, result: _Optional[_Union[_quota_pb2.Object, _Mapping]] = ...) -> None: ...
+
+class ConfigResult(_message.Message):
+    __slots__ = ("account", "error")
+    ACCOUNT_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    account: _quota_pb2.Object
+    error: _quota_pb2.Field
+    def __init__(self, account: _Optional[_Union[_quota_pb2.Object, _Mapping]] = ..., error: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ...) -> None: ...
 
 class Progress(_message.Message):
     __slots__ = ("execution_id", "phase", "changed_at", "sampled_at_ms", "status", "kind")
@@ -1217,12 +1225,12 @@ class LiveOrder(_message.Message):
     create_time: str
     execution_id: str
     update_time: str
-    raw: str
+    raw: _quota_pb2.Field
     avg_price_source: str
     native_identity: _containers.ScalarMap[str, str]
     uncertain: bool
     reason: str
-    def __init__(self, symbol: _Optional[str] = ..., order_id: _Optional[str] = ..., direction: _Optional[str] = ..., order_type: _Optional[str] = ..., price: _Optional[float] = ..., volume: _Optional[float] = ..., filled_volume: _Optional[float] = ..., remaining_volume: _Optional[float] = ..., status: _Optional[str] = ..., offset: _Optional[str] = ..., position_side: _Optional[str] = ..., avg_price: _Optional[float] = ..., create_time: _Optional[str] = ..., execution_id: _Optional[str] = ..., update_time: _Optional[str] = ..., raw: _Optional[str] = ..., avg_price_source: _Optional[str] = ..., native_identity: _Optional[_Mapping[str, str]] = ..., uncertain: bool = ..., reason: _Optional[str] = ...) -> None: ...
+    def __init__(self, symbol: _Optional[str] = ..., order_id: _Optional[str] = ..., direction: _Optional[str] = ..., order_type: _Optional[str] = ..., price: _Optional[float] = ..., volume: _Optional[float] = ..., filled_volume: _Optional[float] = ..., remaining_volume: _Optional[float] = ..., status: _Optional[str] = ..., offset: _Optional[str] = ..., position_side: _Optional[str] = ..., avg_price: _Optional[float] = ..., create_time: _Optional[str] = ..., execution_id: _Optional[str] = ..., update_time: _Optional[str] = ..., raw: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., avg_price_source: _Optional[str] = ..., native_identity: _Optional[_Mapping[str, str]] = ..., uncertain: bool = ..., reason: _Optional[str] = ...) -> None: ...
 
 class CancelReceipt(_message.Message):
     __slots__ = ("request_id", "order_id", "symbol", "state", "message", "requested_at", "order")
@@ -1278,13 +1286,13 @@ class LiveTrade(_message.Message):
     commission: float
     commission_asset: str
     position_side: str
-    raw: str
+    raw: _quota_pb2.Field
     hedge_flag: str
     order_sys_id: str
     client_order_id: str
     exchange_order_id: str
     native_symbol: str
-    def __init__(self, symbol: _Optional[str] = ..., trade_id: _Optional[str] = ..., order_id: _Optional[str] = ..., direction: _Optional[str] = ..., offset: _Optional[str] = ..., time: _Optional[str] = ..., price: _Optional[float] = ..., volume: _Optional[float] = ..., value: _Optional[float] = ..., trading_day: _Optional[str] = ..., exchange_id: _Optional[str] = ..., commission: _Optional[float] = ..., commission_asset: _Optional[str] = ..., position_side: _Optional[str] = ..., raw: _Optional[str] = ..., hedge_flag: _Optional[str] = ..., order_sys_id: _Optional[str] = ..., client_order_id: _Optional[str] = ..., exchange_order_id: _Optional[str] = ..., native_symbol: _Optional[str] = ...) -> None: ...
+    def __init__(self, symbol: _Optional[str] = ..., trade_id: _Optional[str] = ..., order_id: _Optional[str] = ..., direction: _Optional[str] = ..., offset: _Optional[str] = ..., time: _Optional[str] = ..., price: _Optional[float] = ..., volume: _Optional[float] = ..., value: _Optional[float] = ..., trading_day: _Optional[str] = ..., exchange_id: _Optional[str] = ..., commission: _Optional[float] = ..., commission_asset: _Optional[str] = ..., position_side: _Optional[str] = ..., raw: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., hedge_flag: _Optional[str] = ..., order_sys_id: _Optional[str] = ..., client_order_id: _Optional[str] = ..., exchange_order_id: _Optional[str] = ..., native_symbol: _Optional[str] = ...) -> None: ...
 
 class OperationFailure(_message.Message):
     __slots__ = ("event_id", "operation", "outcome", "symbol", "order_id", "time", "message")
@@ -1458,9 +1466,9 @@ class Position(_message.Message):
     quote_trading_day: str
     quote_timestamp: int
     quote_update_time: str
-    raw: str
+    raw: _quota_pb2.Field
     fee_rows: _containers.RepeatedCompositeFieldContainer[PositionFee]
-    def __init__(self, symbol: _Optional[str] = ..., direction: _Optional[str] = ..., volume: _Optional[float] = ..., available_volume: _Optional[float] = ..., market_value: _Optional[float] = ..., avg_price: _Optional[float] = ..., price: _Optional[float] = ..., pnl: _Optional[float] = ..., daily_holding_pnl: _Optional[float] = ..., unrealized_pnl: _Optional[float] = ..., today_volume: _Optional[float] = ..., yesterday_volume: _Optional[float] = ..., position_price: _Optional[float] = ..., position_cost: _Optional[float] = ..., quote_time: _Optional[str] = ..., closed: bool = ..., last_price: _Optional[float] = ..., previous_settlement_price: _Optional[float] = ..., position_profit: _Optional[float] = ..., volume_multiple: _Optional[float] = ..., frozen: _Optional[float] = ..., isolated: _Optional[float] = ..., net_position: _Optional[float] = ..., open_price: _Optional[float] = ..., mark_price: _Optional[float] = ..., native_unrealized_pnl: _Optional[float] = ..., quote_asset: _Optional[str] = ..., trading_day: _Optional[str] = ..., exchange_id: _Optional[str] = ..., native_symbol: _Optional[str] = ..., combination_origin: _Optional[str] = ..., valuation_reason: _Optional[str] = ..., valuation_source: _Optional[str] = ..., valuation_reference: bool = ..., quote_trading_day: _Optional[str] = ..., quote_timestamp: _Optional[int] = ..., quote_update_time: _Optional[str] = ..., raw: _Optional[str] = ..., fee_rows: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ...) -> None: ...
+    def __init__(self, symbol: _Optional[str] = ..., direction: _Optional[str] = ..., volume: _Optional[float] = ..., available_volume: _Optional[float] = ..., market_value: _Optional[float] = ..., avg_price: _Optional[float] = ..., price: _Optional[float] = ..., pnl: _Optional[float] = ..., daily_holding_pnl: _Optional[float] = ..., unrealized_pnl: _Optional[float] = ..., today_volume: _Optional[float] = ..., yesterday_volume: _Optional[float] = ..., position_price: _Optional[float] = ..., position_cost: _Optional[float] = ..., quote_time: _Optional[str] = ..., closed: bool = ..., last_price: _Optional[float] = ..., previous_settlement_price: _Optional[float] = ..., position_profit: _Optional[float] = ..., volume_multiple: _Optional[float] = ..., frozen: _Optional[float] = ..., isolated: _Optional[float] = ..., net_position: _Optional[float] = ..., open_price: _Optional[float] = ..., mark_price: _Optional[float] = ..., native_unrealized_pnl: _Optional[float] = ..., quote_asset: _Optional[str] = ..., trading_day: _Optional[str] = ..., exchange_id: _Optional[str] = ..., native_symbol: _Optional[str] = ..., combination_origin: _Optional[str] = ..., valuation_reason: _Optional[str] = ..., valuation_source: _Optional[str] = ..., valuation_reference: bool = ..., quote_trading_day: _Optional[str] = ..., quote_timestamp: _Optional[int] = ..., quote_update_time: _Optional[str] = ..., raw: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., fee_rows: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ...) -> None: ...
 
 class PositionFee(_message.Message):
     __slots__ = ("symbol", "direction", "volume_multiple", "trading_day", "exchange_id", "hedge_flag", "volume", "position_cost", "position_profit", "commission", "open_volume", "open_amount", "close_volume", "close_amount")
@@ -1562,10 +1570,10 @@ class AccountAssets(_message.Message):
     commission_currency: str
     cash_balance: CashBalance
     index_generation: int
-    raw: str
+    raw: _quota_pb2.Field
     closed_position_fees: _containers.RepeatedCompositeFieldContainer[PositionFee]
     asset_indices: _containers.MessageMap[str, AssetIndex]
-    def __init__(self, total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., market_value: _Optional[float] = ..., currency: _Optional[str] = ..., update_time: _Optional[str] = ..., source: _Optional[str] = ..., broker_type: _Optional[str] = ..., trading_day: _Optional[str] = ..., positions_known: bool = ..., positions: _Optional[_Iterable[_Union[Position, _Mapping]]] = ..., commission: _Optional[float] = ..., commission_currency: _Optional[str] = ..., cash_balance: _Optional[_Union[CashBalance, _Mapping]] = ..., index_generation: _Optional[int] = ..., raw: _Optional[str] = ..., closed_position_fees: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ..., asset_indices: _Optional[_Mapping[str, AssetIndex]] = ...) -> None: ...
+    def __init__(self, total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., market_value: _Optional[float] = ..., currency: _Optional[str] = ..., update_time: _Optional[str] = ..., source: _Optional[str] = ..., broker_type: _Optional[str] = ..., trading_day: _Optional[str] = ..., positions_known: bool = ..., positions: _Optional[_Iterable[_Union[Position, _Mapping]]] = ..., commission: _Optional[float] = ..., commission_currency: _Optional[str] = ..., cash_balance: _Optional[_Union[CashBalance, _Mapping]] = ..., index_generation: _Optional[int] = ..., raw: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., closed_position_fees: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ..., asset_indices: _Optional[_Mapping[str, AssetIndex]] = ...) -> None: ...
 
 class AccountReturns(_message.Message):
     __slots__ = ("observation_id", "live_daily_return", "live_daily_pnl", "signal_daily_pnl", "performance")

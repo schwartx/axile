@@ -16,7 +16,7 @@ export function positionEvidence(position: Position): Attributes {
   if (cached) return cached
   const extra = recordObject(position.extra)
   const raw = position.raw ?? extra.raw
-  const evidence = typeof raw === 'string' ? brokerFields(raw) : extra
+  const evidence = raw == null ? extra : brokerFields(raw)
   parsedPositions.set(position, evidence)
   return evidence
 }

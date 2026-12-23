@@ -15,14 +15,11 @@ use tonic::{Request, Status, Streaming};
 pyo3::create_exception!(_core, RpcError, PyException);
 
 pub(super) fn error(status: Status) -> PyErr {
-    let detail = status
-        .metadata()
-        .get_bin("axile-error-bin")
-        .and_then(|v| v.to_bytes().ok());
+    let detail = crate::pb::error_details(&status);
     RpcError::new_err((
         status.code() as i32,
         status.message().to_owned(),
-        detail.map(|v| v.to_vec()),
+        detail.map(|v| serde_json::to_vec(&v).unwrap()),
     ))
 }
 

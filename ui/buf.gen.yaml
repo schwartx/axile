@@ -8,6 +8,7 @@ inputs:
       - axile.account.v1.WatchRequest
       - axile.account.v1.AccountUpdate
       - axile.account.v1.AccountList
+      - axile.quota.v1.Field
 plugins:
   - local: protoc-gen-es
     out: src/lib/api/runtime

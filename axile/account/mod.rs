@@ -49,10 +49,6 @@ pub fn id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-fn encode(value: &Value) -> Vec<u8> {
-    serde_json::to_vec(value).expect("JSON value")
-}
-
 type Permit = OwnedMutexGuard<()>;
 type Gate = Arc<AsyncMutex<()>>;
 

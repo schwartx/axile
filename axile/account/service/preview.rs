@@ -1,6 +1,6 @@
 //! 试算和正式执行使用同一套目标精度、合约窗口和账本定量。
 use super::db;
-use super::{encode, pb, Account, Error, Result};
+use super::{pb, Account, Error, Result};
 use crate::runtime::{
     execution::{normalize, output::sizing_row, planning},
     Broker,
@@ -99,7 +99,7 @@ impl Account {
                 .unwrap_or_default(),
             reference_quotes: serde_json::from_value::<Option<_>>(raw["reference_quotes"].clone())?
                 .unwrap_or_default(),
-            validation_error_json: invalid.then(|| encode(&raw["error"])),
+            validation_error: invalid.then(|| raw["error"].clone().into()),
         };
         let mut reply = pb::RebalancePlan {
             portfolio: Some(portfolio),

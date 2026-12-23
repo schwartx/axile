@@ -1,4 +1,5 @@
 use axile_storage::error::AnalysisError;
+use prost::Message;
 use serde_json::{json, Value};
 use tonic::{metadata::MetadataValue, Code, Status};
 
@@ -74,7 +75,9 @@ impl Error {
         let mut status = Status::new(self.code, message);
         status.metadata_mut().insert_bin(
             "axile-error-bin",
-            MetadataValue::from_bytes(&super::encode(&self.details)),
+            MetadataValue::from_bytes(
+                &axile_storage::quota::Field::from(*self.details).encode_to_vec(),
+            ),
         );
         status
     }

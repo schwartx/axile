@@ -87,7 +87,7 @@ pub(in crate::runtime) fn display_fields(value: &mut Value) {
                     kept["position_attributes"] = fields(attributes);
                 }
                 if !kept.as_object().unwrap().is_empty() {
-                    row.insert("raw".into(), Value::String(kept.to_string()));
+                    row.insert("raw".into(), kept);
                 }
             }
         }

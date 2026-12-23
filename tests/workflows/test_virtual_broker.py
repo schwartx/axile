@@ -9,6 +9,7 @@ import pytest
 from axile.algorithms.utils.clock import clock_now_iso, clock_now_ms
 from axile.shared._native._trading import PriceData
 from axile_protocol import account_pb2 as pb
+from axile_protocol.quota_pb2 import Field, Object
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import signal_account
@@ -70,13 +71,22 @@ async def finish(stub, clock, accepted):
 async def buy_and_update_config(stub, clock):
     order = pb.ExecuteRequest(command_id="buy", kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
     buy = await stub.Execute(order)
-    patch = b'{"long_leverage":3,"execution_timeout":65,"clear_timeout":90,"backtest_fee_rate":0.001}'
-    receipt = await stub.UpdateConfig(pb.ConfigUpdate(patch_json=patch))
+    patch = Object(
+        fields={
+            "long_leverage": Field(integer=3),
+            "execution_timeout": Field(integer=65),
+            "clear_timeout": Field(integer=90),
+            "backtest_fee_rate": Field(decimal=0.001),
+        }
+    )
+    receipt = await stub.UpdateConfig(pb.ConfigUpdate(patch=patch))
     assert receipt.deferred
     await finish(stub, clock, buy)
     updated = await stub.WaitConfig(receipt, timeout=3)
-    config = json.loads(updated.result_json)["account"]
-    assert (config["execution_timeout"], config["clear_timeout"], config["long_leverage"]) == (65, 90, 3)
+    config = updated.account.fields
+    assert config["execution_timeout"].integer == 65
+    assert config["clear_timeout"].integer == 90
+    assert config["long_leverage"].integer == 3
 
 
 async def assets(stub):

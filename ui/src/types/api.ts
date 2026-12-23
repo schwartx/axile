@@ -1,4 +1,5 @@
 import type { GMSessions, MarketSchedule } from '@/features/setup/cron'
+import type { FieldView } from '@/lib/api/fields'
 import type { ConnectionRun } from '@/lib/api/connectionProgress'
 /**
  * 手写 API DTO，对齐 Rust 服务的响应字段。
@@ -700,7 +701,7 @@ export type PythonOutput = Partial<Record<'stdout' | 'stderr', string>>
 
 /** 账户资产观测；执行后资产通过详情的 `result.account_assets` 按需读取。 */
 export interface AccountAssets {
-  raw?: string
+  raw?: string | FieldView
   total_asset?: number
   currency?: string
   positions?: Position[] | null
@@ -725,7 +726,7 @@ export interface AccountAssetSnapshotList {
 /** 单个持仓（字段随交易接口而异，容错处理）。 */
 export interface Position {
   net_position?: number
-  raw?: string
+  raw?: string | FieldView
   symbol?: string
   /** 持仓市值（幅度，恒非负；方向由 `direction` 表达）。 */
   market_value?: number | null

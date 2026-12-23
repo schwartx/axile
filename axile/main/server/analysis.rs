@@ -355,8 +355,7 @@ async fn stage(app: &App, account: &Value, reset: bool, data: Value) -> Result<(
         .call::<Empty>(
             "StageCorrections",
             HistoryRequest {
-                data_json: serde_json::to_vec(&data)?,
-                ..Default::default()
+                preview: Some(serde_json::from_value(data)?),
             },
             Some(Duration::from_secs(30)),
         )

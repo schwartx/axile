@@ -107,6 +107,12 @@ fn main() {
                 config.message_attribute(&path, "#[serde(default)]");
             }
         }
+        for name in ["LiveOrder", "LiveTrade", "Position", "AccountAssets"] {
+            config.field_attribute(
+                format!("{name}.raw"),
+                r#"#[serde(deserialize_with = "broker_fields")]"#,
+            );
+        }
         config.enum_attribute(
             ".axile.account.v1.ConnectionCell.value",
             "#[derive(serde::Serialize, serde::Deserialize)] #[serde(untagged)]",

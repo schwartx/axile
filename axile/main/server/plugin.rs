@@ -9,8 +9,7 @@ use tokio::{
     time::timeout,
 };
 
-fn reply(bytes: &[u8]) -> Result<Value> {
-    let mut data: Value = serde_json::from_slice(bytes).map_err(Error::internal)?;
+fn reply(mut data: Value) -> Result<Value> {
     if let Some(status) = data["status"].as_u64() {
         return Err(Error::new(status as u16, data["detail"].take()));
     }
@@ -58,7 +57,7 @@ impl Service {
         .await
         .map_err(|_| Error::new(504, "账户算法校验超时"))?
         .map_err(Error::internal)?;
-        reply(&line)?;
+        reply(serde_json::from_slice(&line).map_err(Error::internal)?)?;
         Ok(child)
     }
 
@@ -94,17 +93,17 @@ impl Service {
             if !output.status.success() {
                 return Err(Error::new(502, "交易接口查询进程异常退出"));
             }
-            return reply(&output.stdout);
+            return reply(serde_json::from_slice(&output.stdout).map_err(Error::internal)?);
         };
         let response: CommandResult = process
             .call(
                 "QueryPlugin",
                 PluginQuery {
-                    request_json: serde_json::to_vec(&request)?,
+                    request: Some(serde_json::from_value(request)?),
                 },
                 Some(Duration::from_secs(30)),
             )
             .await?;
-        reply(&response.result_json)
+        reply(serde_json::to_value(response.result)?)
     }
 }

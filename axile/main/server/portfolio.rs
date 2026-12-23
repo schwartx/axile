@@ -235,9 +235,9 @@ fn preview_rows(plan: &RebalancePlan) -> Result<Value> {
 
 fn script_error(result: &Portfolio) -> Result<Option<Value>> {
     result
-        .validation_error_json
-        .as_deref()
-        .map(serde_json::from_slice)
+        .validation_error
+        .as_ref()
+        .map(serde_json::to_value)
         .transpose()
         .map_err(Error::internal)
 }
@@ -398,12 +398,7 @@ fn calculation_error(error: &Value) -> Error {
 }
 
 fn rpc_error(status: tonic::Status) -> Value {
-    let data: Value = status
-        .metadata()
-        .get_bin("axile-error-bin")
-        .and_then(|item| item.to_bytes().ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let data = crate::pb::error_details(&status).unwrap_or_default();
     let msg = data["technical_detail"]
         .as_str()
         .unwrap_or_else(|| status.message());

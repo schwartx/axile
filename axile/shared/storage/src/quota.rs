@@ -70,7 +70,15 @@ impl From<&EffectiveAccountControlPolicy> for Policy {
     }
 }
 
-// 只在 Broker 扩展字段的输入边界处理动态类型。
+impl<'de> serde::Deserialize<'de> for Object {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let fields = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+        Ok(Self {
+            fields: fields.into_iter().map(|(k, v)| (k, v.into())).collect(),
+        })
+    }
+}
+
 impl From<serde_json::Value> for Field {
     fn from(value: serde_json::Value) -> Self {
         use field::Kind;
@@ -80,6 +88,7 @@ impl From<serde_json::Value> for Field {
             Value::Bool(v) => Kind::Flag(v),
             Value::Number(v) => match v.as_i64() {
                 Some(n) => Kind::Integer(n),
+                None if v.is_u64() => Kind::Unsigned(v.as_u64().unwrap()),
                 None => Kind::Decimal(v.as_f64().unwrap()),
             },
             Value::String(v) => Kind::Text(v),

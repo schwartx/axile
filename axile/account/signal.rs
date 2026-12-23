@@ -89,9 +89,9 @@ impl Account {
             if !reply.error.is_empty() {
                 return Err(Error::unavailable(reply.error));
             }
-            let values: serde_json::Map<String, Value> =
-                serde_json::from_slice(&reply.parameters_json)
-                    .map_err(|e| Error::invalid(e.to_string()))?;
+            let Value::Object(values) = serde_json::to_value(reply.parameters)? else {
+                return Err(Error::invalid("缺少费率参数"));
+            };
             fields.as_object_mut().unwrap().extend(values);
         }
         Ok(fields)

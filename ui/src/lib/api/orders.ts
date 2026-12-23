@@ -1,7 +1,12 @@
 import { AccountActivitySchema, CancelReceiptSchema, type AccountActivity as Activity } from './runtime/account_pb'
 import { command, view } from '@/lib/api/runtime'
+import { unpackObject, type FieldView } from './fields'
 
 export function brokerFields(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object') {
+    const { object } = raw as FieldView
+    return object ? unpackObject(object) : {}
+  }
   if (typeof raw !== 'string' || !raw) return {}
   try {
     const value: unknown = JSON.parse(raw)
@@ -13,7 +18,7 @@ export function brokerFields(raw: unknown): Record<string, unknown> {
 }
 
 export interface CurrentOrder {
-  raw?: string
+  raw?: string | FieldView
   position_side?: string | null
   avg_price?: number | null
   avg_price_source?: 'native' | 'trades' | null
@@ -70,7 +75,7 @@ export async function cancelCurrentOrder(accountId: number, order: CurrentOrder,
 export interface AccountTrade {
   exchange_order_id?: string | null
   native_symbol?: string | null
-  raw?: string
+  raw?: string | FieldView
   exchange_id?: string | null
   order_sys_id?: string | null
   client_order_id?: string | null

@@ -43,7 +43,7 @@ service AccountService {
   rpc QueryPlugin(PluginQuery) returns (CommandResult);
   rpc GetValuationQuotes(Symbols) returns (Quotes);
   rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (runtime_access) = IMMEDIATE_LARGE; }
-  rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (runtime_access) = STANDARD; }
+  rpc WaitConfig(ConfigReceipt) returns (ConfigResult) { option (runtime_access) = STANDARD; }
   rpc ScheduleIdle(Empty) returns (IdleWindow);
   rpc GetQuota(QuotaRequest) returns (Quota);
   rpc MirrorQuota(Empty) returns (stream QuotaPacket);
@@ -64,7 +64,7 @@ message Identity {
   bool signal_account = 6;
 }
 message ConfigReceipt { string request_id = 1; bool deferred = 2; }
-message ConfigUpdate { bytes patch_json = 1; reserved 2; }
+message ConfigUpdate { reserved 1, 2; axile.quota.v1.Object patch = 3; }
 message ConnectRequest {
   bool force = 1;
   reserved 2;
@@ -109,7 +109,7 @@ message ExecuteRequest {
   reserved 1, 5, 6;
   string trigger_source = 2;
   optional string supplement_step_id = 3;
-  bytes session_json = 4;
+  Empty forbidden_session = 4; // Reject browser attempts to supply legacy session data.
   Kind kind = 7;
   string command_id = 8; // Receipt lookup only; execution identity belongs to the account.
 }
@@ -175,9 +175,9 @@ message SyncResult {
   repeated string errors = 1;
   string cash_flow_sync = 2;
 }
-message PluginQuery { bytes request_json = 1; }
+message PluginQuery { reserved 1; axile.quota.v1.Object request = 2; }
 // Internal staging carries broker-specific settlement or income evidence.
-message HistoryRequest { bytes data_json = 1; reserved 2; }
+message HistoryRequest { reserved 1, 2; axile.quota.v1.Object preview = 3; }
 message RecordIds { repeated int64 ids = 1; }
 message RepairSelection {
   reserved 1;
@@ -210,7 +210,7 @@ message CorrectionResult {
   uint32 applied = 4;
   uint32 remaining = 5;
 }
-message SignalParameters { bytes parameters_json = 1; string error = 2; }
+message SignalParameters { reserved 1; string error = 2; axile.quota.v1.Object parameters = 3; }
 message SignalParameterRequest { int64 account_id = 1; repeated string symbols = 2; }
 message Trades { reserved 1; repeated RepairTrade rows = 2; }
 message PortfolioRequest {
@@ -234,7 +234,8 @@ message Portfolio {
   reserved 4;
   map<string, ReferenceQuote> reference_quotes = 7;
   map<string, string> output = 5;
-  optional bytes validation_error_json = 6;
+  reserved 6;
+  axile.quota.v1.Field validation_error = 8;
 }
 message Symbol { string symbol = 1; }
 message Symbols { repeated string symbols = 1; }
@@ -394,7 +395,14 @@ message WatchRequest {
   uint32 activity_limit = 4;
   reserved 5, 6, 7, 8;
 }
-message CommandResult { bytes result_json = 1; }
+message CommandResult { reserved 1; axile.quota.v1.Object result = 2; }
+message ConfigResult {
+  reserved 1;
+  oneof outcome {
+    axile.quota.v1.Object account = 2;
+    axile.quota.v1.Field error = 3;
+  }
+}
 message Progress {
   optional string execution_id = 1;
   string phase = 2;
@@ -613,7 +621,8 @@ message LiveOrder {
   optional string create_time = 13;
   optional string execution_id = 14;
   optional string update_time = 15;
-  optional string raw = 16;
+  reserved 16;
+  axile.quota.v1.Field raw = 21;
   optional string avg_price_source = 17;
   map<string,string> native_identity = 18;
   bool uncertain = 19;
@@ -645,7 +654,8 @@ message LiveTrade {
   optional double commission = 12;
   optional string commission_asset = 13;
   optional string position_side = 14;
-  optional string raw = 15;
+  reserved 15;
+  axile.quota.v1.Field raw = 21;
   optional string hedge_flag = 16;
   optional string order_sys_id = 17;
   optional string client_order_id = 18;
@@ -742,7 +752,8 @@ message Position {
   optional string quote_trading_day = 35;
   optional int64 quote_timestamp = 36;
   optional string quote_update_time = 37;
-  optional string raw = 38;
+  reserved 38;
+  axile.quota.v1.Field raw = 40;
   repeated PositionFee fee_rows = 39;
 }
 
@@ -794,7 +805,8 @@ message AccountAssets {
   optional string commission_currency = 12;
   CashBalance cash_balance = 13;
   optional uint64 index_generation = 14;
-  optional string raw = 15;
+  reserved 15;
+  axile.quota.v1.Field raw = 18;
   repeated PositionFee closed_position_fees = 16;
   map<string,AssetIndex> asset_indices = 17;
 }

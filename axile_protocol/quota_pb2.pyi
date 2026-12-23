@@ -391,20 +391,22 @@ class WaitDetails(_message.Message):
     def __init__(self, waited_ms: _Optional[int] = ..., rules: _Optional[_Iterable[str]] = ..., priority: _Optional[int] = ..., groups: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class Field(_message.Message):
-    __slots__ = ("flag", "integer", "decimal", "text", "list", "object")
+    __slots__ = ("flag", "integer", "decimal", "text", "list", "object", "unsigned")
     FLAG_FIELD_NUMBER: _ClassVar[int]
     INTEGER_FIELD_NUMBER: _ClassVar[int]
     DECIMAL_FIELD_NUMBER: _ClassVar[int]
     TEXT_FIELD_NUMBER: _ClassVar[int]
     LIST_FIELD_NUMBER: _ClassVar[int]
     OBJECT_FIELD_NUMBER: _ClassVar[int]
+    UNSIGNED_FIELD_NUMBER: _ClassVar[int]
     flag: bool
     integer: int
     decimal: float
     text: str
     list: List
     object: Object
-    def __init__(self, flag: bool = ..., integer: _Optional[int] = ..., decimal: _Optional[float] = ..., text: _Optional[str] = ..., list: _Optional[_Union[List, _Mapping]] = ..., object: _Optional[_Union[Object, _Mapping]] = ...) -> None: ...
+    unsigned: int
+    def __init__(self, flag: bool = ..., integer: _Optional[int] = ..., decimal: _Optional[float] = ..., text: _Optional[str] = ..., list: _Optional[_Union[List, _Mapping]] = ..., object: _Optional[_Union[Object, _Mapping]] = ..., unsigned: _Optional[int] = ...) -> None: ...
 
 class List(_message.Message):
     __slots__ = ("items",)

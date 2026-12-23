@@ -1,5 +1,5 @@
 //! protobuf 边界。受理和终止一经提交，客户端断开不会取消账户操作。
-use super::{db, encode, execution::Command, pb, watch::display_fields, Account, Error, Result};
+use super::{db, execution::Command, pb, watch::display_fields, Account, Error, Result};
 use prost::Message;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -9,13 +9,6 @@ mod preview;
 
 fn read<T: Message + Default>(data: &[u8]) -> Result<T> {
     T::decode(data).map_err(|_| Error::invalid("请求格式错误"))
-}
-
-fn result(value: &Value) -> Vec<u8> {
-    pb::CommandResult {
-        result_json: encode(value),
-    }
-    .encode_to_vec()
 }
 
 pub(super) async fn unary(
@@ -85,7 +78,19 @@ async fn dispatch(
             .encode_to_vec()
         }
         "UpdateConfig" => account.update_config(read(input)?)?.encode_to_vec(),
-        "WaitConfig" => result(&account.wait_config(read(input)?).await?),
+        "WaitConfig" => {
+            use config_result::Outcome;
+            let mut saved = account.wait_config(read(input)?).await?;
+            let outcome = if let Some(error) = saved.get_mut("error") {
+                Outcome::Error(error.take().into())
+            } else {
+                Outcome::Account(serde_json::from_value(saved["account"].take())?)
+            };
+            ConfigResult {
+                outcome: Some(outcome),
+            }
+            .encode_to_vec()
+        }
         "CancelOrder" => {
             let request = read(input)?;
             let permit = account.orders.clone().lock_owned().await;
@@ -173,12 +178,15 @@ impl Account {
         let response = match method {
             "QueryPlugin" => {
                 let request = read::<PluginQuery>(input)?;
-                let args: Value = serde_json::from_slice(&request.request_json)?;
+                let args: Value = serde_json::to_value(request.request)?;
                 if args["broker_type"] != self.plugin.id() {
                     return Err(Error::invalid("查询的交易接口与账户不匹配"));
                 }
                 CommandResult {
-                    result_json: encode(&super::broker::public::query(&self.plugin, &args)),
+                    result: Some(serde_json::from_value(super::broker::public::query(
+                        &self.plugin,
+                        &args,
+                    ))?),
                 }
                 .encode_to_vec()
             }
@@ -210,7 +218,7 @@ impl Account {
                 self.repair
                     .lock()
                     .unwrap()
-                    .stage(serde_json::from_slice(&request.data_json)?)?;
+                    .stage(serde_json::to_value(request.preview)?)?;
                 Vec::new()
             }
             "RepairHistory" | "SaveCorrections" => {
@@ -272,7 +280,7 @@ impl Account {
                     broker.query("signal_parameters", json!(request.symbols))
                 })?;
                 Ok(SignalParameters {
-                    parameters_json: encode(&response.value),
+                    parameters: Some(serde_json::from_value(response.value)?),
                     ..Default::default()
                 }
                 .encode_to_vec())

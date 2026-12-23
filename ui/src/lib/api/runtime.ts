@@ -3,7 +3,6 @@ import { AccountService, AccountUpdateSchema, WatchRequestSchema, type WatchRequ
 
 export type { AccountUpdate }
 export { Fact } from './runtime/account_pb'
-export const decode = <T>(bytes: Uint8Array): T => JSON.parse(new TextDecoder().decode(bytes))
 
 // 复用 HTTP 视图的 snake_case 字段。直接得到对象，不经过 JSON 文本。
 export function view<T>(schema: DescMessage, message: MessageShape<DescMessage>): T {
