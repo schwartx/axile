@@ -25,7 +25,7 @@ def create_app(private_rules: dict | None = None) -> typer.Typer:
         host: Annotated[str, typer.Option(help="监听地址（仅允许回环地址）")] = "127.0.0.1",
         port: Annotated[int, typer.Option(help="监听端口")] = 8000,
         algorithm_dir: Annotated[Path, typer.Option(help="用户算法目录")] = Path("user_algorithms"),
-        workers: Annotated[Optional[int], typer.Option(help="工作进程数；当前仅支持 1，更大值会被拒绝")] = None,
+        workers: Annotated[Optional[int], typer.Option(help="工作进程数，仅支持 1")] = None,
         reload: Annotated[bool, typer.Option(help="启用后端热重载（开发模式）")] = False,
         reload_dir: Annotated[Optional[list[Path]], typer.Option(help="热重载监听目录，可多次传入")] = None,
     ) -> None:

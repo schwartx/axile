@@ -1,6 +1,7 @@
 """把 CLI 配置与按需调用 Python 的入口交给原生服务器。"""
 
 import asyncio
+import os
 import sys
 import sysconfig
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -17,7 +18,6 @@ from axile.notifications.default_system import DEFAULT_SYSTEM_NOTIFICATION_CODE
 from axile.shared._native import _core
 from axile.shared.config import CONFIG_TOML_PATH, is_configured, settings
 from axile.shared.core.log_config import setup_logging
-from axile.shared.core.single_worker import ensure_single_worker
 from axile.shared.native_store import database_path, native_call
 
 
@@ -51,7 +51,9 @@ def _configuration(headless: bool) -> dict:
 @asynccontextmanager
 async def serve(host="127.0.0.1", port=0, *, private_rules=None, diagnostic=False, headless=False):
     """在同一进程启动 Axum，结束时先排空请求和账户任务，再关闭数据库。"""
-    ensure_single_worker()
+    workers = os.environ.get("WEB_CONCURRENCY", "").strip()
+    if workers.isdigit() and int(workers) != 1:
+        raise RuntimeError("Axile 仅支持单进程启动，请设置 WEB_CONCURRENCY=1")
     setup_logging()
     async with AsyncExitStack() as stack:
         supervisor = None

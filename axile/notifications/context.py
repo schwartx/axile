@@ -2,8 +2,6 @@
 
 from typing import Literal, NotRequired, TypedDict
 
-ACCOUNT_CONTROL_WARNING_EVENT = "account_control.warning"
-
 
 class SupplementNotificationItem(TypedDict):
     """一次基础或补发触发在通知中的身份与结束状态。"""
@@ -141,10 +139,3 @@ class SystemNotificationContext(TypedDict):
     error: SystemNotificationError | None
     quota: NotRequired[SystemNotificationQuota]
     is_test: bool
-
-
-CONNECTION_FAILURE_EVENT = "account_connection_failure"
-EXECUTION_TIMEOUT_EVENT = "execution_timeout"
-SYSTEM_NOTIFICATION_EVENTS = frozenset(
-    {ACCOUNT_CONTROL_WARNING_EVENT, CONNECTION_FAILURE_EVENT, EXECUTION_TIMEOUT_EVENT}
-)
