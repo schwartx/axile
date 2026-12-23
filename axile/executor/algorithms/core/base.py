@@ -295,6 +295,8 @@ class AlgorithmMetadata:
     slots : frozenset[AlgorithmSlot] | None
         算法可用的槽位集合；为 ``None`` 时表示主交易与清仓两槽通用，
         为空集合时表示两槽都不适用（如期权行权等特种任务）。
+    run_at_target : bool
+        非零目标已达到时是否仍调度算法。
     """
 
     name: str
@@ -307,6 +309,7 @@ class AlgorithmMetadata:
     order_param_models: frozenset[str] | None = None
     params_class: type | None = None
     slots: frozenset[AlgorithmSlot] | None = None
+    run_at_target: bool = False
 
     def __str__(self) -> str:
         """返回紧凑的算法元数据字符串表示."""
@@ -338,6 +341,7 @@ def register_algorithm(
     order_param_models: list[OrderParamModel] | None = None,
     params_class: type | None = None,
     slots: list[AlgorithmSlot] | None = None,
+    run_at_target: bool = False,
     label: str | None = None,
     description: str | None = None,
     default_params: dict[str, object] | None = None,
@@ -360,6 +364,8 @@ def register_algorithm(
         算法适用的槽位列表；``None`` 表示主交易与清仓两槽通用，
         空列表 ``[]`` 表示两槽都不适用。与 ``channels`` 不同，此处空列表
         不等价于 ``None``，用于把特种任务（如期权行权）排除在两槽之外。
+    run_at_target : bool, default=False
+        非零目标已达到时仍在本轮执行中调用算法，沿用本轮超时与终止规则。
     label : str | None, default=None
         面向用户的算法名称；为空时使用注册名称。
     description : str | None, default=None
@@ -406,6 +412,7 @@ def register_algorithm(
             order_param_models=frozenset(str(model) for model in order_param_models) if order_param_models else None,
             params_class=params_class,
             slots=frozenset(slots) if slots is not None else None,
+            run_at_target=run_at_target,
         )
         _algorithm_registry[name] = metadata
         return func

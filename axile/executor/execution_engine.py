@@ -20,7 +20,13 @@ from axile.domain.execution import (
     ExecutionReasonFamily,
 )
 from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.algorithms.core.base import AlgorithmFunc, AlgorithmInput, ExecutorProtocol, resolve_algorithm
+from axile.executor.algorithms.core.base import (
+    AlgorithmFunc,
+    AlgorithmInput,
+    ExecutorProtocol,
+    get_algorithm_metadata,
+    resolve_algorithm,
+)
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
 from axile.executor.execution_runtime import ExecutionRuntime
@@ -1141,6 +1147,10 @@ class ExecutionEngine:
 
         return _DispatchDecision(phase_one_target_volume=0, run_phase_two=True, is_noop=False)
 
+    def _run_at_target(self, algorithm_name: str, target: TargetVolumeValue) -> bool:
+        """零目标沿用清仓语义。"""
+        return not self._is_zero_volume(target) and get_algorithm_metadata(algorithm_name).run_at_target
+
     def _build_dispatch_phases(self, planning: _DispatchPlanningResult) -> _DispatchPhases:
         """将按品种计划拆分为第一阶段、第二阶段与直接结果。"""
         phase_one_tasks: list[_PreparedSymbolAlgorithm] = []
@@ -1150,6 +1160,9 @@ class ExecutionEngine:
         for plan in planning.plans:
             try:
                 decision = self._classify_symbol_dispatch_phases(plan, planning.account_assets)
+                if decision.is_noop and self._run_at_target(plan.algorithm_name, plan.final_target_volume):
+                    phase_two_plans.append(plan)
+                    continue
             except ValueError as exc:
                 direct_results.append(
                     self._build_failed_algorithm_result(
@@ -1243,6 +1256,8 @@ class ExecutionEngine:
 
         current = self._owner.get_current_volume(task.symbol, assets)
         if self._is_same_volume(current, target):
+            if self._run_at_target(task.algorithm_name, target):
+                return task
             return AlgorithmResult(
                 symbol=task.symbol,
                 algorithm=task.algorithm_name,
