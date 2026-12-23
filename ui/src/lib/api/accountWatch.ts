@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
-import { subscribeAccount, decode } from './runtime'
+import { AccountAssetsSchema, AccountReturnsSchema, ObservationSchema, PresentationSchema, TargetSnapshotSchema, type TargetSnapshot, WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
+import { connectionRun } from './connectionProgress'
+import { subscribeAccount, view } from './runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useDomainStore } from '@/stores/domain'
@@ -30,15 +31,15 @@ function detail(value: NonNullable<AccountUpdate['connection']>): AccountConnect
   const trading = value.trading
   const session = trading?.session
   const status = trading?.status === 'ok' && !value.ready ? 'recovering' : statuses[trading?.status ?? ''] ?? 'unknown'
-  const presentation = status === 'unavailable' && session?.presentationJson
-    ? decode<AccountConnectionDetail['presentation']>(session.presentationJson) : null
+  const presentation = status === 'unavailable' && session?.presentation
+    ? view<AccountConnectionDetail['presentation']>(PresentationSchema, session.presentation) : null
   return {
     status, worker_alive: true,
     observed_at: session?.observedAt ?? null, sampled_at: new Date(Number(value.sampledAtMs)).toISOString(),
     message: status === 'recovering' ? '账户尚未完成核对' : session?.message ?? null,
     label: status === 'unavailable' ? session?.label : null,
     error: null, presentation,
-    progress: trading?.progressJson ? decode(trading.progressJson) : null,
+    progress: trading?.progress ? connectionRun(trading.progress) : null,
     market_status: value.market?.status as MarketDataStatus | undefined,
     last_success_at: value.lastSuccessAt ?? null, last_failure_at: value.lastFailureAt ?? null,
   }
@@ -68,6 +69,20 @@ type Observation = {
 type Returns = Pick<AccountOverview, 'performance' | 'live_daily_pnl' | 'signal_daily_pnl' | 'live_daily_return' | 'observation_id'>
 type Result = Pick<AccountOverview, 'last_exec_at' | 'last_is_success' | 'last_output_status'>
 
+function targetSnapshot(data: TargetSnapshot): TargetWeightSnapshot {
+  const target = view<TargetWeightSnapshot>(TargetSnapshotSchema, data)
+  target.portfolio_id = data.portfolioId == null ? null : Number(data.portfolioId)
+  target.context_account_id = data.contextAccountId == null ? null : Number(data.contextAccountId)
+  target.quantities = data.quantities?.values ?? null
+  target.account_weights = data.accountWeights?.values ?? null
+  target.strategy_weights = data.strategyWeights?.values ?? null
+  target.calculated_at ??= null
+  target.execution_id ??= null
+  target.source ??= null
+  if (data.previous) target.previous = targetSnapshot(data.previous)
+  return target
+}
+
 function overview(id: number, publish: (row: AccountOverview | null) => void) {
   let instance: string | undefined
   let basic: AccountUpdate['basic']
@@ -93,13 +108,24 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
     if (update.schedule) schedule = update.schedule
     if (topic === Topic.ASSETS) ledger = {
       instanceId: update.instanceId, generation: update.generation,
-      assets: update.assetsJson ? decode<AccountAssets>(update.assetsJson) : undefined,
+      assets: update.assets ? view<AccountAssets>(AccountAssetsSchema, update.assets) : undefined,
     }
-    if (update.targetJson) target = decode<TargetWeightSnapshot>(update.targetJson)
-    if (update.observationJson) observation = decode<Observation | null>(update.observationJson)
-    if (update.resultJson) result = decode<Result>(update.resultJson)
-    if (update.performanceJson) {
-      returns = decode<Returns>(update.performanceJson)
+    if (update.target) target = targetSnapshot(update.target)
+    if (topic === Topic.OBSERVATION) {
+      observation = update.observation ? view<Observation>(ObservationSchema, update.observation) : null
+      if (observation) observation.id = Number(observation.id)
+    }
+    if (update.result) result = {
+      last_exec_at: update.result.lastExecAt ?? null,
+      last_is_success: update.result.lastIsSuccess ?? null,
+      last_output_status: update.result.lastOutputStatus ?? null,
+    }
+    if (update.performance) {
+      returns = view<Returns>(AccountReturnsSchema, update.performance)
+      returns.observation_id = update.performance.observationId == null ? null : Number(update.performance.observationId)
+      for (const point of returns.performance?.points ?? []) {
+        if (point.record_id != null) point.record_id = Number(point.record_id)
+      }
       performanceChanged(id)
     }
     if (missing.size || !basic || !schedule || observation === undefined || !result || !returns || !target) return

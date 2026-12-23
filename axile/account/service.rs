@@ -22,7 +22,7 @@ pub(super) async fn unary(
     account: Arc<Account>,
     method: String,
     web: bool,
-    data: Vec<u8>,
+    data: prost::bytes::Bytes,
 ) -> std::result::Result<Vec<u8>, Status> {
     dispatch(account, &method, web, data)
         .await
@@ -33,11 +33,11 @@ async fn dispatch(
     account: Arc<Account>,
     method: &str,
     web: bool,
-    data: Vec<u8>,
+    data: prost::bytes::Bytes,
 ) -> Result<Vec<u8>> {
     use pb::*;
     account.require_active()?;
-    let input = data.as_slice();
+    let input = data.as_ref();
     let reply = match method {
         "Identify" => {
             read::<Empty>(input)?;
@@ -96,7 +96,7 @@ async fn dispatch(
                 })
                 .await?;
             display_fields(&mut receipt);
-            result(&receipt)
+            serde_json::from_value::<CancelReceipt>(receipt)?.encode_to_vec()
         }
         "GetValuationQuotes" => {
             let request: Symbols = read(input)?;
@@ -118,7 +118,7 @@ async fn dispatch(
                             }
                             match broker.reference_quote(&symbol) {
                                 Ok(quote) => {
-                                    quotes.quotes_json.insert(symbol, encode(&quote.payload()));
+                                    quotes.quotes.insert(symbol, quote.into_quote());
                                 }
                                 Err(e)
                                     if e.code == tonic::Code::InvalidArgument
@@ -192,7 +192,7 @@ impl Account {
                     return Err(Error::unavailable("账户账本尚未就绪"));
                 }
                 Assets {
-                    assets_json: encode(&self.ledger.assets_snapshot()?),
+                    assets: Some(serde_json::from_value(self.ledger.assets_snapshot()?)?),
                 }
                 .encode_to_vec()
             }
@@ -214,7 +214,13 @@ impl Account {
                 Vec::new()
             }
             "RepairHistory" | "SaveCorrections" => {
-                result(&self.correct(read(input)?, method == "RepairHistory")?)
+                use super::history::Correction;
+                let request = if method == "RepairHistory" {
+                    Correction::Repair(read(input)?)
+                } else {
+                    Correction::Save(read(input)?)
+                };
+                serde_json::from_value::<CorrectionResult>(self.correct(request)?)?.encode_to_vec()
             }
             "GetRepairTrades" => {
                 read::<Empty>(input)?;
@@ -228,7 +234,7 @@ impl Account {
                     .risk
                     .scoped(self, "order_query", || broker.repair_trades())?;
                 Trades {
-                    trades_json: rows.iter().map(encode).collect(),
+                    rows: serde_json::from_value(Value::Array(rows))?,
                 }
                 .encode_to_vec()
             }
@@ -291,18 +297,15 @@ impl Account {
                     _ => "signal_rates",
                 };
                 let rates = self.with_query(|broker| broker.rates(operation, &symbol))?;
-                Ok(Rates {
-                    rates_json: encode(&rates),
-                }
-                .encode_to_vec())
+                Ok(serde_json::from_value::<Rates>(rates)?.encode_to_vec())
             }
             "GetSettlementInfo" => {
                 self.require_settlement_queries()?;
                 let date: StatementDate = read(input)?;
-                Ok(Settlement {
-                    statement_json: encode(&self.statement(&date.day)?),
-                }
-                .encode_to_vec())
+                Ok(
+                    serde_json::from_value::<Settlement>(self.statement(&date.day)?)?
+                        .encode_to_vec(),
+                )
             }
             _ => Err(Error::unsupported("未知账户方法")),
         }

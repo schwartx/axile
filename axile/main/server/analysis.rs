@@ -645,14 +645,9 @@ async fn trade_candidates(
         .call("GetRepairTrades", Empty {}, Some(Duration::from_secs(30)))
         .await
         .map_err(unavailable)?;
-    let rows = trades
-        .trades_json
-        .iter()
-        .map(|r| serde_json::from_slice(r))
-        .collect::<serde_json::Result<Vec<Value>>>()
-        .map_err(Error::internal)?;
+    let rows = serde_json::to_value(trades.rows).map_err(Error::internal)?;
     let version = body["version"].clone();
-    body["trades"] = Value::Array(rows);
+    body["trades"] = rows;
     let result = query(&app, id, "trade_candidates", body).await?;
     stage(
         &app,

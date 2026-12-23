@@ -1,5 +1,5 @@
 import { WatchRequest_Topic as Topic } from '@/lib/api/runtime/account_pb'
-import { RuntimeError, command, decode, subscribeAccount } from '@/lib/api/runtime'
+import { RuntimeError, command, subscribeAccount } from '@/lib/api/runtime'
 import { apiGet, apiSend } from '@/lib/api/client'
 import type { AccountPerformance } from '@/types/api'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
@@ -257,13 +257,11 @@ export interface StatementScope {
 
 export type RepairProgress = { done: number; total: number }
 
-async function correct<T>(id: number, method: 'repairHistory' | 'saveCorrections', body: object, signal?: AbortSignal, progressId?: string) {
-  const dataJson = new TextEncoder().encode(JSON.stringify(body))
-  const reply = await command(id, method, { dataJson, progressId }, { signal }).catch((cause: unknown) => {
+async function correct(request: Promise<import('./runtime/account_pb').CorrectionResult>) {
+  const result = await request.catch((cause: unknown) => {
     if (cause instanceof RuntimeError && cause.busy) throw new Error('账户正忙，暂时无法修复历史数据')
     throw new Error('修复结果未确认，请重新读取绩效后核对')
   })
-  const result = decode<T & { error?: string }>(reply.resultJson)
   if (result.error) throw new Error(result.error)
   return result
 }
@@ -276,8 +274,10 @@ export async function repairHistory(id: number, chart: AnalysisChart, kind: 'quo
     else if (!frame) report(null)
   })
   try {
-    return await correct<{ applied: number; remaining: number }>(id, 'repairHistory',
-      { version: chart.version, range: chart.range, kind, record_ids, symbol }, signal, run)
+    return await correct(command(id, 'repairHistory', {
+      version: chart.version, range: chart.range, kind, progressId: run, symbol: symbol ?? undefined,
+      recordIds: record_ids ? { ids: record_ids.map(BigInt) } : undefined,
+    }, { signal }))
   } finally {
     stop()
   }
@@ -301,5 +301,10 @@ export function savePerformanceRepairs(id: number, version: string, range: Perfo
   const quotes = edits.filter(({ row }) => !row.fee_key && row.symbol !== null).map(({ row, value }) => ({ time: row.time, symbol: row.symbol, price: value }))
   const assets = edits.filter(({ row }) => row.symbol === null).map(({ row, value }) => ({ time: row.time, total_asset: value }))
   const body = { version, range, quotes, assets, fees, trades, remove_trades: removeTrades, settlements, preview_id }
-  return local ? apiSend('POST', `/account/analysis/${id}/quotes`, body) : correct(id, 'saveCorrections', body)
+  return local ? apiSend('POST', `/account/analysis/${id}/quotes`, body) : correct(command(id, 'saveCorrections', {
+    version, range, previewId: preview_id, trades, removeTrades, settlements,
+    fees: fees.map(row => ({ recordId: BigInt(row.record_id), feeKey: row.fee_key, amount: row.amount ?? undefined })),
+    quotes: quotes.map(row => ({ time: row.time, symbol: row.symbol!, price: row.price ?? undefined })),
+    assets: assets.map(row => ({ time: row.time, totalAsset: row.total_asset ?? undefined })),
+  }))
 }

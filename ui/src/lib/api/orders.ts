@@ -1,4 +1,5 @@
-import { command, decode } from '@/lib/api/runtime'
+import { AccountActivitySchema, CancelReceiptSchema, type AccountActivity as Activity } from './runtime/account_pb'
+import { command, view } from '@/lib/api/runtime'
 
 export function brokerFields(raw: unknown): Record<string, unknown> {
   if (typeof raw !== 'string' || !raw) return {}
@@ -63,7 +64,7 @@ export interface CurrentOrdersSnapshot {
 
 export async function cancelCurrentOrder(accountId: number, order: CurrentOrder, commandId: string, instanceId: string): Promise<CancelReceipt> {
   const reply = await command(accountId, 'cancelOrder', { commandId, instanceId, order: { orderId: order.order_id, symbol: order.symbol } })
-  return decode(reply.resultJson)
+  return view<CancelReceipt>(CancelReceiptSchema, reply)
 }
 
 export interface AccountTrade {
@@ -169,7 +170,7 @@ function displayTrade(trade: AccountTrade): AccountTrade {
     is_maker: typeof fields.is_maker === 'boolean' ? fields.is_maker : null }
 }
 
-export function displayActivity(bytes: Uint8Array): AccountActivity {
-  const result = decode<AccountActivity>(bytes)
+export function displayActivity(activity: Activity): AccountActivity {
+  const result = view<AccountActivity>(AccountActivitySchema, activity)
   return { ...result, orders: result.orders.map(displayOrder), ended_orders: result.ended_orders?.map(displayOrder), trades: result.trades.map(displayTrade) }
 }

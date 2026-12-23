@@ -80,7 +80,7 @@ async def buy_and_update_config(stub, clock):
 
 
 async def assets(stub):
-    return json.loads((await stub.GetAssets(pb.Empty())).assets_json)
+    return (await stub.GetAssets(pb.Empty())).assets
 
 
 @pytest.mark.anyio
@@ -89,23 +89,23 @@ async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
         connect = pb.ConnectRequest(force=True)
         assert (await stub.Connect(connect, timeout=5)).ready
         plan = await stub.PlanRebalance(pb.PortfolioRequest(portfolio_id=1), timeout=5)
-        assert json.loads(plan.rows_json)[0]["delta"] == 10, plan
+        assert plan.rows[0].delta == 10, plan
         assert not rows(portfolio, "execution_order")
         await stub.Disconnect(pb.Empty())
 
         await buy_and_update_config(stub, clock)
         bought = await assets(stub)
-        assert (bought["total_asset"], bought["available_cash"]) == (9999, 9899)
+        assert (bought.total_asset, bought.available_cash) == (9999, 9899)
         await stub.Disconnect(pb.Empty())
         # 重连需要再次查单，先走过最后一次查单的 100 ms 间隔。
         clock.advance_to(clock.time_us() + 100_000)
         assert (await stub.Connect(connect, timeout=5)).ready
         assert len(rows(portfolio, "account_trade")) == 1
-        assert (await assets(stub))["total_asset"] == 9999
+        assert (await assets(stub)).total_asset == 9999
 
         clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
         await finish(stub, clock, await stub.Execute(clear))
         stopped = await asyncio.to_thread(native_store_call, portfolio, "account_get", {"account_id": 1})
         assert not stopped["is_started"]
         closed = await assets(stub)
-        assert not closed["positions"] and closed["total_asset"] == pytest.approx(9997.001)
+        assert not closed.positions and closed.total_asset == pytest.approx(9997.001)

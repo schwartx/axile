@@ -398,7 +398,7 @@ async fn fetch_statement(app: App, id: i64, key: String, day: String) -> Result<
                         .unwrap_or_else(|| Error::rpc(&status, "结算单查询失败"))
                 }
             })?;
-            serde_json::from_slice(&reply.statement_json).map_err(Error::internal)
+            serde_json::to_value(reply).map_err(Error::internal)
         })
         .await?
 }

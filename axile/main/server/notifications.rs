@@ -476,7 +476,7 @@ async fn test_card(
         .call("GetAssets", Empty {}, Some(Duration::from_secs(30)))
         .await
         .map_err(assets_error)?;
-    let assets = serde_json::from_slice(&reply.assets_json)
+    let assets = serde_json::to_value(reply.assets)
         .map_err(|_| Error::new(502, "账户权益查询失败，请检查交易接口连接"))?;
     let result = match cards::sample(&account, &assets, &display_time()) {
         Ok(card) => post_card(key, card, 15).await,

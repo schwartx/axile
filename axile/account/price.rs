@@ -71,6 +71,17 @@ pub struct PriceData {
 macro_rules! price_snapshot {
     ($($name:ident $(: $kind:ident)?),*; $($methods:tt)*) => {
         impl PriceData {
+            pub(crate) fn into_quote(self) -> crate::pb::ValuationQuote {
+                use crate::pb;
+                let (symbol, last, bids, asks, volume, turnover) = self.row.as_ref();
+                let levels = |rows: &Levels| rows.iter().map(|&(price, volume)| pb::Level { price, volume }).collect();
+                pb::ValuationQuote {
+                    symbol: symbol.clone(), last_price: *last, volume: *volume, turnover: *turnover,
+                    bids: levels(bids), asks: levels(asks),
+                    $($name: price_snapshot!(@wire $name, self.$name),)*
+                }
+            }
+
             pub fn payload(&self) -> Value {
                 let (symbol, last, bids, asks, volume, turnover) = self.row.as_ref();
                 let levels = |side: &Levels| Value::Array(side.iter().map(|&(p, q)| {
@@ -86,7 +97,28 @@ macro_rules! price_snapshot {
                 value
             }
         }
+        impl crate::pb::ValuationQuote {
+            pub fn into_price(self) -> PriceData {
+                let levels = |rows: Vec<crate::pb::Level>| rows.into_iter().map(|v| (v.price, v.volume)).collect();
+                PriceData {
+                    row: Arc::new((self.symbol, self.last_price, levels(self.bids), levels(self.asks), self.volume, self.turnover)),
+                    $($name: price_snapshot!(@read $name, self.$name),)*
+                }
+            }
+        }
     };
+    (@wire field_quality, $v:expr) => { $v.map(|fields| pb::FieldQuality { fields }) };
+    (@read field_quality, $v:expr) => { $v.map(|q| q.fields) };
+    (@wire follow_events, $v:expr) => {
+        $v.map(|rows| pb::MarkEvents {
+            rows: rows.into_iter().map(|(time, price, rate)| pb::MarkEvent { time, price, rate }).collect()
+        })
+    };
+    (@read follow_events, $v:expr) => {
+        $v.map(|events| events.rows.into_iter().map(|e| (e.time, e.price, e.rate)).collect())
+    };
+    (@wire $name:ident, $v:expr) => { $v };
+    (@read $name:ident, $v:expr) => { $v };
     (@value $v:expr, number) => { number_value($v) };
     (@value $v:expr, optional) => { $v.map_or(Value::Null, number_value) };
     (@value $v:expr, events) => {

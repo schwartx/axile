@@ -1,4 +1,4 @@
-//! 每个读者只记变化版本和内容摘要。取消订阅直接丢弃该编号的旧读者和迟到帧。
+//! 每个读者保留上一份业务快照，比较时排除推送时间与序号。取消订阅直接丢弃该编号的旧读者和迟到帧。
 mod estimate;
 mod frames;
 use super::{
@@ -124,10 +124,38 @@ fn committed(account: Arc<Account>) -> Replies {
     })
 }
 
-fn subscribe(account: Arc<Account>, payload: Vec<u8>) -> Replies {
+fn stamp(
+    frame: &mut super::pb::AccountUpdate,
+    time: i64,
+    seq: u64,
+    revision: u64,
+    reset: bool,
+    activity_time: String,
+) {
+    frame.revision = revision;
+    frame.reset = reset;
+    if let Some(data) = &mut frame.connection {
+        data.sampled_at_ms = time;
+        data.sequence = seq;
+        if let Some(market) = &mut data.market {
+            market.sampled_at_ms = time;
+        }
+    }
+    if let Some(data) = &mut frame.execution {
+        data.sampled_at_ms = time;
+    }
+    if let Some(data) = &mut frame.equity {
+        data.sampled_at_ms = time;
+    }
+    if let Some(data) = &mut frame.activity {
+        data.sampled_at = activity_time;
+    }
+}
+
+fn subscribe(account: Arc<Account>, payload: prost::bytes::Bytes) -> Replies {
     Box::pin(async_stream::try_stream! {
         let invalid=||Status::invalid_argument("无效的订阅主题或筛选范围");
-        let request=WatchRequest::decode(payload.as_slice()).map_err(|_|invalid())?;
+        let request=WatchRequest::decode(payload).map_err(|_|invalid())?;
         let topic=request.topic();
         if topic==Topic::Unspecified || if topic==Topic::Activity {
             !orders::valid_symbol(&request.activity_symbol) || request.activity_limit>500
@@ -140,14 +168,17 @@ fn subscribe(account: Arc<Account>, payload: Vec<u8>) -> Replies {
             let changed=reader.changed.as_mut().unwrap();
             changed.borrow_and_update();
             let args=request.clone();
-            let (mut frame,key,expiry)=account.blocking(move|a|a.frame(args)).await.map_err(Error::status)?;
+            let (mut frame,sequence,expiry)=account.blocking(move|a|a.frame(args)).await.map_err(Error::status)?;
             if matches!(topic,Topic::Orders|Topic::Activity|Topic::Assets|Topic::Estimate)
                 && frame.generation!=account.generation.load(Ordering::Acquire) {continue;}
-            if previous!=Some(key) {
-                frame.revision=account.watch.revision.fetch_add(1,Ordering::Relaxed)+1;
-                frame.reset=previous.is_none();
-                previous=Some(key);
-                yield frame.encode_to_vec();
+            if previous.as_ref() != Some(&frame) {
+                let sampled = account.clock.ms();
+                let activity_time = frame.activity.as_ref().map(|_| account.clock.now()).unwrap_or_default();
+                stamp(&mut frame,sampled,sequence,account.watch.revision.fetch_add(1,Ordering::Relaxed)+1,previous.is_none(),activity_time);
+                let bytes = frame.encode_to_vec();
+                stamp(&mut frame,0,0,0,false,String::new());
+                previous = Some(frame);
+                yield bytes;
             }
             if !account.active(){break;}
             tokio::select!{
@@ -159,10 +190,14 @@ fn subscribe(account: Arc<Account>, payload: Vec<u8>) -> Replies {
 }
 
 enum Event {
-    Input(Result<Option<Vec<u8>>, Status>),
+    Input(Result<Option<prost::bytes::Bytes>, Status>),
     Update(u32, Option<Result<Vec<u8>, Status>>),
 }
-pub(super) fn serve(account: Arc<Account>, web: bool, mut input: Streaming<Vec<u8>>) -> Replies {
+pub(super) fn serve(
+    account: Arc<Account>,
+    web: bool,
+    mut input: Streaming<prost::bytes::Bytes>,
+) -> Replies {
     Box::pin(async_stream::try_stream! {
         if web {account.blocking(|a|a.current()).await.map_err(Error::status)?;}
         let mut readers=StreamMap::new();
@@ -174,7 +209,7 @@ pub(super) fn serve(account: Arc<Account>, web: bool, mut input: Streaming<Vec<u
             match event {
                 Event::Input(request)=>{
                     let Some(data)=request? else {break;};
-                    let frame=RuntimeFrame::decode(data.as_slice()).map_err(|_|Status::invalid_argument("无效订阅帧"))?;
+                    let frame=RuntimeFrame::decode(data).map_err(|_|Status::invalid_argument("无效订阅帧"))?;
                     let key=frame.request_id;
                     let stream=if key==0 {
                         if frame.method!="ready" {account.watch.invalidate(&frame.method);continue;}
@@ -192,7 +227,7 @@ pub(super) fn serve(account: Arc<Account>, web: bool, mut input: Streaming<Vec<u
                     let mut frame=RuntimeFrame{request_id:key,..Default::default()};
                     match item{
                         Ok(data) if key==0=>{yield data;continue;}
-                        Ok(data)=>frame.payload=Some(data),
+                        Ok(data)=>frame.payload=Some(data.into()),
                         Err(status)=>{readers.remove(&key);frame.status=status.code() as u32;}
                     }
                     yield frame.encode_to_vec();

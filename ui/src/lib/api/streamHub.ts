@@ -156,7 +156,8 @@ function openRuntime() {
     const route = routes.get(frame.requestId)
     if (route && route.request.accountId === Number(frame.accountId)) {
       if (route.request.method !== 'Watch') forget(frame.requestId)
-      route.port.postMessage({ type: 'runtime', id: route.request.id, payload: frame.payload, status: frame.status })
+      route.port.postMessage({ type: 'runtime', id: route.request.id, payload: frame.payload, status: frame.status },
+        frame.payload ? [data] : [])
     }
   }
   ws.onclose = () => {

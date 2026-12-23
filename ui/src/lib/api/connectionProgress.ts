@@ -1,4 +1,5 @@
-import { command, decode } from '@/lib/api/runtime'
+import type * as pb from './runtime/account_pb'
+import { command } from '@/lib/api/runtime'
 import { apiGet } from '@/lib/api/client'
 
 export type ConnectionStepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
@@ -63,12 +64,40 @@ export type ConnectionProgressSource = { kind: 'validation'; validationId: strin
 export function connectionSourceKey(source: ConnectionProgressSource): string {
   return source.kind === 'validation' ? `validation/${source.validationId}` : `account/${source.accountId}/${source.runId}`
 }
+function cell(data?: pb.ConnectionCell): ConnectionCell {
+  return data?.value.value ?? null
+}
+
+function summary(data: pb.ConnectionTable | pb.StepDetails): ConnectionTableSummary {
+  return {
+    kind: 'table', title: data.title, summary: data.summary ?? '', description: data.description,
+    row_count: data.rowCount, columns: data.columns.map(column => ({
+      key: column.key, label: column.label, type: column.type as ConnectionTableColumn['type'], filterable: column.filterable,
+    })),
+  }
+}
+
+export function connectionRun(run: pb.ConnectionRun): ConnectionRun {
+  return {
+    run_id: run.runId, broker_type: run.brokerType, purpose: run.purpose as ConnectionRun['purpose'],
+    status: run.status as ConnectionRun['status'], created_at: run.createdAt, finished_at: run.finishedAt ?? null,
+    error: run.error ? { reason_code: run.error.reasonCode, message: run.error.message } : null,
+    steps: run.steps.map(({ id, label, status, startedAt, finishedAt, error, details }) => ({
+      id, label, status: status as ConnectionStepStatus, started_at: startedAt, finished_at: finishedAt,
+      error: error ? { reason_code: error.reasonCode, message: error.message } : null,
+      details: !details ? null : details.kind === 'table' ? summary(details) : {
+        title: details.title, rows: details.rows.map(row => ({ key: row.key, value: cell(row.value) })),
+      },
+    })),
+  }
+}
+
 export async function getConnectionTable(source: ConnectionProgressSource, stepId: string, signal?: AbortSignal): Promise<ConnectionTable> {
   if (source.kind === 'validation') {
     return apiGet<ConnectionTable>(`/broker-validations/${encodeURIComponent(source.validationId)}/steps/${encodeURIComponent(stepId)}/table`, signal)
   }
   const reply = await command(source.accountId, 'getConnectionTable', { runId: source.runId, stepId }, { signal })
-  return decode<ConnectionTable>(reply.tableJson)
+  return { ...summary(reply), rows: reply.rows.map(row => row.cells.map(cell)) }
 }
 
 /** 数值表示完成步骤，不估算耗时；会话核对完成前不显示 100%。 */

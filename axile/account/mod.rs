@@ -24,7 +24,7 @@ pub use signal::signal_market;
 mod watch;
 
 pub(crate) use crate::pb;
-pub const PROTOCOL_VERSION: u32 = 36;
+pub const PROTOCOL_VERSION: u32 = 37;
 
 use axile_storage::account as db;
 use broker::Broker;

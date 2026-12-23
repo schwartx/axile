@@ -30,7 +30,7 @@ impl Queries {
 
 pub(super) fn serve(
     account: Arc<Account>,
-    mut input: Streaming<Vec<u8>>,
+    mut input: Streaming<prost::bytes::Bytes>,
 ) -> Result<Replies, Status> {
     Ok(Box::pin(async_stream::try_stream! {
         let signals = account.signals.as_ref().ok_or_else(|| Status::failed_precondition("仅模拟账户可查询费率"))?;
@@ -47,7 +47,7 @@ pub(super) fn serve(
                 _ = reply.closed() => break,
             };
             let Some(data) = data? else { break };
-            let result = SignalParameters::decode(data.as_slice())
+            let result = SignalParameters::decode(data)
                 .map_err(|_| Status::invalid_argument("无效费率回执"))?;
             let _ = reply.send(result);
         }

@@ -31,6 +31,7 @@ fn main() {
         std::fs::write(out.join("web.rs"), format!("&{web:?}")).unwrap();
         std::fs::write(out.join("runtime_access.rs"), access).unwrap();
         let mut config = prost_build::Config::new();
+        config.bytes([".axile.account.v1.RuntimeFrame.payload"]);
         config.extern_path(".axile.quota.v1", "::axile_storage::quota");
         config.type_attribute(
             ".axile.account.v1.Income",
@@ -48,6 +49,76 @@ fn main() {
             ".axile.account.v1.ArchivedAccount",
             "#[derive(serde::Deserialize)]",
         );
+        for name in [
+            "Corrections",
+            "QuoteEdit",
+            "AssetEdit",
+            "FeeEdit",
+            "CorrectionResult",
+            "ReferenceQuote",
+            "Rates",
+            "RepairTrade",
+            "SettlementDocument",
+            "ConnectionCell",
+            "ConnectionTable",
+            "TableRow",
+            "TableColumn",
+            "ConnectionFact",
+            "StepDetails",
+            "ConnectionRun",
+            "ConnectionIssue",
+            "ConnectionStage",
+            "Presentation",
+            "Section",
+            "PresentationField",
+            "PresentationAction",
+            "LastExecution",
+            "OrderSnapshot",
+            "LiveOrder",
+            "CancelReceipt",
+            "LiveTrade",
+            "OperationFailure",
+            "AccountActivity",
+            "EquityEstimate",
+            "Observation",
+            "Position",
+            "PositionFee",
+            "AssetIndex",
+            "CashBalance",
+            "AccountAssets",
+            "AccountReturns",
+            "DailyPnl",
+            "SignalDailyPnl",
+            "Performance",
+            "PerformancePoint",
+            "TargetSnapshot",
+            "SymbolValues",
+            "TargetSizing",
+            "SizingRow",
+            "ValueConversion",
+            "ConversionReference",
+            "Settlement",
+        ] {
+            let path = format!(".axile.account.v1.{name}");
+            config.message_attribute(&path, "#[derive(serde::Serialize, serde::Deserialize)]");
+            if matches!(name, "SymbolValues" | "ConnectionCell" | "TableRow") {
+                config.message_attribute(&path, "#[serde(transparent)]");
+            } else {
+                config.message_attribute(&path, "#[serde(default)]");
+            }
+        }
+        config.enum_attribute(
+            ".axile.account.v1.ConnectionCell.value",
+            "#[derive(serde::Serialize, serde::Deserialize)] #[serde(untagged)]",
+        );
+        // 数值映射和柜台标识按键序编码。
+        config.btree_map([
+            "TargetSnapshot",
+            "TargetSizing",
+            "SymbolValues",
+            "LiveOrder",
+            "AccountAssets",
+        ]);
         config.compile_fds(compiler.file_descriptor_set()).unwrap();
     }
 }

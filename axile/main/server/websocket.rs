@@ -41,7 +41,7 @@ async fn relay(app: App, channel: RuntimeSocket, mut ws: WebSocket) {
             incoming = ws.recv() => match incoming {
                 Some(Ok(Message::Binary(data))) if data.is_empty() => Message::Binary(data),
                 Some(Ok(Message::Binary(data))) => {
-                    let Some(code) = channel.receive(&data) else {continue};
+                    let Some(code) = channel.receive(data) else {continue};
                     Message::Close(Some(CloseFrame{code,reason:Default::default()}))
                 }
                 Some(Ok(Message::Text(_))) => Message::Close(Some(CloseFrame{code:1003,reason:Default::default()})),

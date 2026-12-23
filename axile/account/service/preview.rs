@@ -97,7 +97,8 @@ impl Account {
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or_default(),
-            reference_quotes_json: encode(&raw["reference_quotes"]),
+            reference_quotes: serde_json::from_value::<Option<_>>(raw["reference_quotes"].clone())?
+                .unwrap_or_default(),
             validation_error_json: invalid.then(|| encode(&raw["error"])),
         };
         let mut reply = pb::RebalancePlan {
@@ -131,7 +132,7 @@ impl Account {
             Ok(_) if self.clock.monotonic() >= deadline => {
                 reply.planning_error = "组合计算超时".into()
             }
-            Ok(rows) => reply.rows_json = encode(&rows),
+            Ok(rows) => reply.rows = serde_json::from_value(rows)?,
             Err(error) => reply.planning_error = error.message,
         }
         Ok(reply)

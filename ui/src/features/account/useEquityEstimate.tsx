@@ -1,4 +1,4 @@
-import { WatchRequest_Topic as Topic } from '@/lib/api/runtime/account_pb'
+import { EquityEstimateSchema, OrderSnapshotSchema, WatchRequest_Topic as Topic } from '@/lib/api/runtime/account_pb'
 import { CircleHelp } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { create } from 'zustand'
@@ -9,7 +9,7 @@ import { currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
 import { displayActivity, displayOrder, type AccountActivity, type CurrentOrdersSnapshot } from '@/lib/api/orders'
 import type { AccountAssets } from '@/types/api'
-import { subscribeAccount, decode, type AccountUpdate } from '@/lib/api/runtime'
+import { subscribeAccount, view, type AccountUpdate } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import type { AccountOverview, BrokerCapability } from '@/types/api'
 
@@ -35,8 +35,10 @@ function useOrders(accountId: number, active: boolean) {
 }
 
 function ordersOf(frame: AccountUpdate | null) {
-  if (!frame?.currentOrdersJson) return null
-  const orders = decode<CurrentOrdersSnapshot>(frame.currentOrdersJson)
+  if (!frame?.currentOrders) return null
+  const orders = view<CurrentOrdersSnapshot>(OrderSnapshotSchema, frame.currentOrders)
+  orders.version = Number(frame.currentOrders.version)
+  orders.count ??= null
   orders.data = orders.data.map(displayOrder)
   return orders
 }
@@ -59,7 +61,7 @@ function useLedger(accountId: number, scope?: Scope, assets?: AccountOverview['l
     }, update => setRecord(update ? { scope: { activitySymbol: symbol, activityLimit: limit }, update } : null))
   }, [accountId, symbol, limit])
   const activity = record?.update ?? null
-  const rows = useMemo(() => activity?.activityJson ? displayActivity(activity.activityJson) : null, [activity])
+  const rows = useMemo(() => activity?.activity ? displayActivity(activity.activity) : null, [activity])
   if (!orders || !scope) return null
   const ready = !!data
   const same = (frame?: Pick<AccountUpdate, 'instanceId' | 'generation'> | null) => ready && frame?.instanceId === orders.instanceId && frame.generation === orders.generation
@@ -84,8 +86,8 @@ export function useEquityEstimate(accountId: number, broker: BrokerCapability | 
       return
     }
     return subscribeAccount(accountId, { topic: Topic.ESTIMATE }, update => {
-      const bytes = update?.equity?.estimateJson
-      const next = bytes ? decode<Sample>(bytes) : null
+      const estimate = update?.equity?.estimate
+      const next = estimate ? view<Sample>(EquityEstimateSchema, estimate) : null
       setFrame({
         accountId,
         estimate: next?.status === 'ok' ? next : null,
