@@ -42,13 +42,12 @@ def main(clock_for=None):
         load_configured_algorithm_modules()
         if sys.argv[1:] == ["--prepare"]:
             from axile.algorithms.config import validate_algorithms
-            from axile.shared.protocol.transport import encode
 
             try:
                 reply = {"result": validate_algorithms(json.loads(sys.stdin.buffer.readline()))}
             except (ValueError, TypeError, KeyError) as exc:
                 reply = {"status": 422, "detail": str(exc)}
-            output.write(encode(reply) + b"\n")
+            output.write(json.dumps(reply, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() + b"\n")
             output.flush()
         line = sys.stdin.buffer.readline(4096)
         if not line:

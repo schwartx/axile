@@ -20,14 +20,3 @@ def discover_directory(directory: Path) -> dict[str, Any]:
         for entry in preview["entries"]:
             entry["path"] = str(path / entry["name"])
     return preview
-
-
-def require_algorithm_directory(directory: Path) -> dict[str, Any]:
-    """保存或加载前重新检查，拒绝空目录及不完整扫描结果。"""
-    preview = discover_directory(directory)
-    if preview["discovery"]["issues"]:
-        first = preview["discovery"]["issues"][0]
-        raise ValueError(f"{directory} / {first['file']}：{first['message']}")
-    if not preview["discovery"]["can_use"]:
-        raise ValueError(f"{directory} 当前层没有发现算法，请进入存放算法脚本的子目录")
-    return preview

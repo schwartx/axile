@@ -87,44 +87,6 @@ _COMPONENT_PREFIXES: tuple[tuple[str, LogComponent], ...] = (
 )
 
 
-def execution_log_context(
-    *,
-    account_id: object | None = None,
-    account_name: str | None = None,
-    broker_type: object | None = None,
-    execution_id: str | None = None,
-    symbol: str | None = None,
-) -> dict[str, object]:
-    """
-    构造执行链路日志使用的结构化上下文字段.
-
-    Parameters
-    ----------
-    account_id : object | None, default=None
-        账户主键，用于关联同一账户的所有日志。
-    account_name : str | None, default=None
-        账户名称，便于人工辨识。
-    broker_type : object | None, default=None
-        交易接口标识。
-    execution_id : str | None, default=None
-        本次执行的全局标识；填入后可 ``grep`` 出一次执行的全部日志。
-    symbol : str | None, default=None
-        当前单品种执行会话的交易标的。
-
-    Returns
-    -------
-    dict[str, object]
-        可直接传入 ``logger.contextualize`` / ``logger.bind`` 的上下文字典。
-    """
-    return {
-        "account_id": account_id,
-        "account_name": account_name,
-        "broker_type": broker_type,
-        "execution_id": execution_id,
-        "symbol": symbol,
-    }
-
-
 def _component_label(name: str | None, extra: dict[str, Any]) -> str:
     """根据显式绑定或源码命名空间解析稳定业务组件."""
     explicit = extra.get("component")

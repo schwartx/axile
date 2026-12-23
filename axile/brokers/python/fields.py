@@ -46,18 +46,6 @@ def native_position_attributes(
     return result
 
 
-def sum_native_position_attributes(rows: list[dict[str, float | str]], keys: tuple[str, ...]) -> dict[str, float]:
-    """仅在每条分项均提供有效原生值时汇总可加字段，避免部分数据冒充完整合计。"""
-    result: dict[str, float] = {}
-    for key in keys:
-        values = [row.get(key) for row in rows]
-        if values and all(isinstance(value, float) for value in values):
-            total = sum(value for value in values if isinstance(value, float))
-            if math.isfinite(total):
-                result[key] = total
-    return result
-
-
 def field_float(row: Mapping, name: str) -> float:
     """无有效值时按零处理，仅用于不区分缺失与零的字段。"""
     return native_number(row.get(name)) or 0.0

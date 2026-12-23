@@ -62,36 +62,6 @@ def get_algorithm_directories() -> list[Path]:
     return list(_algorithm_directories)
 
 
-def get_directory_algorithm_modules(directory: Path) -> list[str]:
-    """
-    解析单个用户算法目录中可导入的模块名。
-
-    Parameters
-    ----------
-    directory : Path
-        用户提供的算法目录。
-
-    Returns
-    -------
-    list[str]
-        可以交给 ``load_algorithm_modules`` 加载的模块名列表。
-
-    Notes
-    -----
-    目录既可以是标准 Python 包，也可以只是若干平铺的 ``.py`` 文件。
-    两种场景都通过把父目录加入 ``sys.path`` 来保持导入路径一致。
-    """
-    package_dir = directory.expanduser().resolve(strict=False)
-
-    if not package_dir.exists():
-        logger.info("用户算法目录不存在，跳过加载: {}", package_dir)
-        return []
-    if not package_dir.is_dir():
-        raise NotADirectoryError(f"算法目录不是有效目录: {package_dir}")
-
-    return directory_modules(discover_directory(package_dir))
-
-
 def directory_modules(preview: dict[str, Any]) -> list[str]:
     """只加载当前层声明了算法的文件，辅助模块由脚本自己的 import 负责。"""
     if preview["discovery"]["issues"]:
