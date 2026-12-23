@@ -20,7 +20,7 @@ const identifiers = new Set(['order_sys_id', 'order_ref', 'cl_ord_id', 'exchange
 export function tradeDetails(trade: AccountTrade, broker_type?: string): TradeDetail[] {
   const fields = Object.entries(labels).flatMap(([key, label]) => {
     const value = trade.attributes?.[key]
-    if (!value || ((key === 'cl_ord_id' || key === 'exchange_order_id') && value === trade.order_id)) return []
+    if (!value || ((key === 'cl_ord_id' || key === 'exchange_order_id') && value === trade.orderId)) return []
     const text = key === 'event_date' ? value.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
       : key === 'execution_type' ? eventTypes[value] ?? value
       : key === 'order_status' ? statuses[value] ?? value : value

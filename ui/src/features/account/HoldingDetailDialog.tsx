@@ -1,3 +1,4 @@
+import type { Position } from '@/lib/api/runtime/account_pb'
 import { EstimatedHoldings } from '@/features/account/EstimatedHoldings'
 import type { Estimate } from '@/features/account/equityStream'
 import { useId, useState } from 'react'
@@ -10,7 +11,7 @@ import { holdingActions, holdingBook, holdingTarget, projectHolding, sameHolding
 import { executableTargetFallbackText, quantityText, sizingAvailabilityText, sizingFormulas, sizingNumber, sizingReasonText, weightText } from '@/features/account/sizingEvidenceModel'
 import type { OrdersState } from '@/features/account/useCurrentOrders'
 import { displayCurrencyUnit } from '@/lib/format'
-import type { BrokerCapability, Position, TargetSizingRow, TargetWeightSnapshot } from '@/types/api'
+import type { BrokerCapability, TargetSizingRow, TargetWeightSnapshot } from '@/types/api'
 
 interface HoldingDetailProps {
   estimate: Estimate | null

@@ -1,11 +1,11 @@
 import { command, Fact } from '@/lib/api/runtime'
 import { useRef, useState } from 'react'
 import { useReadWarningDelay } from '@/features/account/useReadWarningDelay'
-import type { AccountAssets } from '@/types/api'
+import type { AccountAssets } from '@/lib/api/runtime/account_pb'
 import type { AccountAssetRefresh } from '@/lib/api/orders'
 
 export function usePositionRecords(accountId: number, instanceId: string, assets: AccountAssets | undefined, enabled: boolean, connectionReady: boolean, onReconcile?: () => (result: AccountAssetRefresh) => void) {
-  const snapshot = assets ? { assets, created_at: typeof assets.update_time === 'string' ? assets.update_time : null } : null
+  const snapshot = assets ? { assets, created_at: assets.updateTime } : null
   const identity = `${accountId}:${instanceId}`
   const readUnavailable = !assets || !connectionReady
   const updateDelayed = useReadWarningDelay(identity, readUnavailable, enabled)

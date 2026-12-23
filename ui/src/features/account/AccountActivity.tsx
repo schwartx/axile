@@ -29,9 +29,9 @@ const time = (value: string | null) => {
 
 function ActivityTable({ data, tab, units, broker_type, loading, emptyText }: { data: AccountActivity | null; tab: ActivityTab; units?: BrokerCapability['units']; broker_type?: string; loading?: boolean; emptyText?: string }) {
   if (tab === 'operations') return <OperationFailuresTable data={data} formatTime={time} loading={loading} emptyText={emptyText} />
-  if (tab === 'failures') return <OrderRecordsTable showAverage={false} orders={data ? endedActivityOrders(data) : []} broker_type={data?.broker_type ?? broker_type} units={units} formatTime={time} loading={loading} emptyText={emptyText ?? '暂无撤销、拒绝或过期委托'} />
+  if (tab === 'failures') return <OrderRecordsTable showAverage={false} orders={data ? endedActivityOrders(data) : []} broker_type={data?.brokerType ?? broker_type} units={units} formatTime={time} loading={loading} emptyText={emptyText ?? '暂无撤销、拒绝或过期委托'} />
   const trades = tab === 'trades'
-  return <ActivityRecordsTable trades={trades ? data?.trades ?? [] : undefined} orders={trades ? undefined : data?.orders ?? []} broker_type={data?.broker_type ?? broker_type} units={units} formatTime={time} loading={loading} emptyText={emptyText} />
+  return <ActivityRecordsTable trades={trades ? data?.trades ?? [] : undefined} orders={trades ? undefined : data?.orders ?? []} broker_type={data?.brokerType ?? broker_type} units={units} formatTime={time} loading={loading} emptyText={emptyText} />
 }
 
 export function AccountActivityContent({ state, units, broker_type, pendingContent }: { broker_type?: string; state: OrdersState; units?: BrokerCapability['units']; pendingContent: ReactNode }) {
@@ -49,7 +49,7 @@ export function AccountActivityContent({ state, units, broker_type, pendingConte
   const [manual, setManual] = useState(false)
   const [checking, setChecking] = useState(false)
   const [reconcileFailure, setReconcileFailure] = useState<{ key: string; message: string } | null>(null)
-  const key = `${state.accountId}:${state.query.data?.instance_id ?? ''}:${symbol}`
+  const key = `${state.accountId}:${state.query.data?.instanceId ?? ''}:${symbol}`
   const { beginAssetRefresh, ledger, setScope } = state
   const enabled = state.open && tab !== 'pending' && tab !== 'positions'
   useEffect(() => {
@@ -68,7 +68,7 @@ export function AccountActivityContent({ state, units, broker_type, pendingConte
       setReconcileFailure({ key: `${key}:${limit}`, message: '记录核对未完成' })
     } finally { setChecking(false) }
   }
-  const holdings = usePositionRecords(state.accountId, state.query.data?.instance_id ?? '', ledger?.assets, state.open && tab === 'positions', state.connectionReady, beginAssetRefresh)
+  const holdings = usePositionRecords(state.accountId, state.query.data?.instanceId ?? '', ledger?.assets, state.open && tab === 'positions', state.connectionReady, beginAssetRefresh)
   const assets = holdings.snapshot?.assets
   const positionNotice = [
     holdings.reconcileError != null ? '本次核对未完成。' : '',
@@ -76,7 +76,7 @@ export function AccountActivityContent({ state, units, broker_type, pendingConte
     holdings.snapshot ? '当前显示上次读取结果。' : '尚未取得持仓快照，请稍后重试。',
   ].join('')
   const positionUnavailable = holdings.readUnavailable || holdings.reconcileError != null
-  const observed = !!assets && assets.positions_known !== false && Array.isArray(assets.positions) && !['assumed', 'error', 'unavailable'].includes(String(assets.source))
+  const observed = !!assets && assets.positionsKnown !== false && Array.isArray(assets.positions) && !['assumed', 'error', 'unavailable'].includes(String(assets.source))
   const allPositions = observed ? assets.positions ?? [] : []
   const positions = allPositions.filter(position => (!symbol || position.symbol === symbol) && position.volume !== 0)
   const recordsLoading = enabled && !!ledger?.ready && (ledger.scope.activitySymbol !== symbol || ledger.scope.activityLimit !== limit)
@@ -129,19 +129,19 @@ export function AccountActivityContent({ state, units, broker_type, pendingConte
             </div>
           </div>
         </div>
-        <Tooltip content={tab === 'positions' ? holdings.snapshot ? `持仓观测：${time(typeof assets?.update_time === 'string' ? assets.update_time : holdings.snapshot.created_at)}` : '尚未取得持仓快照' : data?.queried_at ? `上次核对：${time(data.queried_at)}` : '尚未核对交易接口记录'}>
+        <Tooltip content={tab === 'positions' ? holdings.snapshot ? `持仓观测：${time(typeof assets?.updateTime === 'string' ? assets.updateTime : holdings.snapshot.created_at)}` : '尚未取得持仓快照' : data?.queriedAt ? `上次核对：${time(data.queriedAt)}` : '尚未核对交易接口记录'}>
         <button type="button" aria-label={tab === 'positions' ? '核对持仓' : '核对记录'} disabled={!state.connectionReady || loading || refreshing} onClick={() => { if (tab === 'positions') void holdings.reconcile(); else void reconcile() }} className="flex min-h-8 min-w-20 cursor-pointer items-center justify-end gap-1.5 text-accent disabled:cursor-default disabled:text-ink-3"><RefreshCw size={14} aria-hidden />{refreshing || loading ? '核对中' : tab === 'positions' ? '核对持仓' : '核对记录'}</button>
         </Tooltip>
       </div>
       <div className="shrink-0"><AssetRefreshStatus result={state.assetRefresh} /></div>
-      {tab !== 'positions' && tab !== 'pending' && <p className="mb-3 shrink-0 text-xs text-ink-3">记录观测：{data ? time(data.sampled_at) : '尚未读取'}
+      {tab !== 'positions' && tab !== 'pending' && <p className="mb-3 shrink-0 text-xs text-ink-3">记录观测：{data ? time(data.sampledAt) : '尚未读取'}
         {(recordsDelayed || recordFailure) && <ReadStatusDot label={recordFailure ? '本次核对未完成' : '记录更新暂不可用'}>{recordNotice}</ReadStatusDot>}
       </p>}
       <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={position.ref} onScrollCapture={position.onScrollCapture} inert={restoring} aria-hidden={restoring || undefined} className={`min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] ${restoring ? 'invisible' : ''}`} data-activity-scroll>
       <ContentSwap identity={tab} animateHeight={false}>
         {tab === 'positions' ? <>
-          <p className="mb-3 text-xs text-ink-3">持仓观测：{holdings.snapshot ? time(typeof assets?.update_time === 'string' ? assets.update_time : holdings.snapshot.created_at) : '尚未查询'}
+          <p className="mb-3 text-xs text-ink-3">持仓观测：{holdings.snapshot ? time(typeof assets?.updateTime === 'string' ? assets.updateTime : holdings.snapshot.created_at) : '尚未查询'}
             {(holdings.updateDelayed || holdings.reconcileError != null) && <ReadStatusDot label={holdings.reconcileError != null ? '本次核对未完成' : '持仓更新暂不可用'}>{positionNotice}</ReadStatusDot>}
           </p>
           <PositionRecordsTable positions={positions} broker_type={broker_type} units={units} currency={assets?.currency}

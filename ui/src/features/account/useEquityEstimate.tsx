@@ -1,15 +1,14 @@
-import { EquityEstimateSchema, OrderSnapshotSchema, WatchRequest_Topic as Topic } from '@/lib/api/runtime/account_pb'
+import { type AccountAssets, WatchRequest_Topic as Topic } from '@/lib/api/runtime/account_pb'
 import { CircleHelp } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { create } from 'zustand'
-import { valuationNotice, type Estimate, type Sample } from '@/features/account/equityStream'
+import { valuationNotice, type Estimate } from '@/features/account/equityStream'
 import { AccessibilitySwitch } from '@/components/ui/AccessibilitySwitch'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { currentEquity } from '@/features/dashboard/performance'
 import { shanghaiDay } from '@/features/history/costs'
 import { displayActivity, displayOrder, type AccountActivity, type CurrentOrdersSnapshot } from '@/lib/api/orders'
-import type { AccountAssets } from '@/types/api'
-import { subscribeAccount, view, type AccountUpdate } from '@/lib/api/runtime'
+import { subscribeAccount, type AccountUpdate } from '@/lib/api/runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import type { AccountOverview, BrokerCapability } from '@/types/api'
 
@@ -36,11 +35,8 @@ function useOrders(accountId: number, active: boolean) {
 
 function ordersOf(frame: AccountUpdate | null) {
   if (!frame?.currentOrders) return null
-  const orders = view<CurrentOrdersSnapshot>(OrderSnapshotSchema, frame.currentOrders)
-  orders.version = Number(frame.currentOrders.version)
-  orders.count ??= null
-  orders.data = orders.data.map(displayOrder)
-  return orders
+  const orders = frame.currentOrders
+  return { ...orders, data: orders.data.map(displayOrder) }
 }
 
 export function useExecutionOrders(accountId: number, active: boolean) {
@@ -76,7 +72,7 @@ export function useEquityEstimate(accountId: number, broker: BrokerCapability | 
   const id = useId()
   const enabled = usePreferences(state => state[accountId] ?? (supported && initialPreference(accountId)))
   const connected = useLiveConnection(state => state.connected)
-  const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: NonNullable<Sample>['status'] | null } | null>(null)
+  const [frame, setFrame] = useState<{ accountId: number; estimate: Estimate | null; status: Estimate['status'] | null } | null>(null)
   const currentLedger = useLedger(accountId, scope, assets)
   if (scope) ready = !!currentLedger?.ready
   const display = supported && enabled && (!!scope || ready || !connected)
@@ -87,7 +83,7 @@ export function useEquityEstimate(accountId: number, broker: BrokerCapability | 
     }
     return subscribeAccount(accountId, { topic: Topic.ESTIMATE }, update => {
       const estimate = update?.equity?.estimate
-      const next = estimate ? view<Sample>(EquityEstimateSchema, estimate) : null
+      const next = estimate ?? null
       setFrame({
         accountId,
         estimate: next?.status === 'ok' ? next : null,
@@ -123,11 +119,11 @@ export function useEquityEstimate(accountId: number, broker: BrokerCapability | 
 }
 
 export function displayedEquity(item: AccountOverview, estimate: Estimate | null, confirmed?: number | null) {
-  const equity = estimate ? estimate.equity : confirmed === undefined ? currentEquity(item) : confirmed
+  const equity = estimate ? estimate.equity ?? null : confirmed === undefined ? currentEquity(item) : confirmed
   const daily = item.live_daily_pnl
   const today = shanghaiDay(new Date().toISOString())
   if (equity == null || !daily || !item.asset_observed_at || shanghaiDay(item.asset_observed_at) !== today
-    || (estimate && shanghaiDay(estimate.observed_at) !== today)) {
+    || (estimate && shanghaiDay(estimate.observedAt) !== today)) {
     return { equity, pnl: null }
   }
   // 观测时的盈亏已扣除净入金，实时估值只补上此后的权益变动。

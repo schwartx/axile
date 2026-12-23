@@ -1,4 +1,5 @@
-import type { AccountRebalancePlan, AccountRebalancePlanRow, Position, TargetWeightSnapshot } from '@/types/api'
+import type { Position } from '@/lib/api/runtime/account_pb'
+import type { AccountRebalancePlan, AccountRebalancePlanRow, TargetWeightSnapshot } from '@/types/api'
 
 const EPS = 1e-9
 
@@ -24,15 +25,15 @@ export function compareHoldings(target: TargetWeightSnapshot | null, positions: 
   const current = new Map<string, { lots: number; value: number | null }>()
   for (const p of positions) {
     const symbol = p.symbol
-    const net = p.net_position
+    const net = p.netPosition
     const raw: unknown = net ?? p.volume
     const lots = typeof raw === 'string' && raw.trim() ? Number(raw) : raw
     if (!symbol || typeof lots !== 'number' || !Number.isFinite(lots)) return null
     const sign = /空|short/i.test(p.direction ?? '') ? -1 : 1
     const row = current.get(symbol) ?? { lots: 0, value: 0 }
     row.lots += net != null ? lots : sign * Math.abs(lots)
-    if (p.market_value == null && !quantity && !signal) return null
-    row.value = p.market_value == null || row.value == null ? null : row.value + sign * Math.abs(p.market_value)
+    if (p.marketValue == null && !quantity && !signal) return null
+    row.value = p.marketValue == null || row.value == null ? null : row.value + sign * Math.abs(p.marketValue)
     current.set(symbol, row)
   }
   const { weights, quantities } = target

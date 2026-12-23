@@ -1,4 +1,5 @@
 //! 账户订阅从同一份行情选择价格，账本核算后在这里组装展示字段。
+use crate::pb::{EquityEstimate, Position};
 use crate::runtime::{
     clock::{iso, local},
     ledger::Ledger,
@@ -11,11 +12,21 @@ use crate::runtime::{
 };
 use axile_accounting::{assets::Basis, resident::Marked, Market};
 use chrono::NaiveDate;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 // 估值与其有效截止时间（Unix 秒）。截止时间只用于唤醒订阅者。
-type Estimate = (Value, Option<f64>);
+type Estimate = (Option<EquityEstimate>, Option<f64>);
+
+fn waiting(status: &str) -> Estimate {
+    (
+        Some(EquityEstimate {
+            status: status.into(),
+            ..Default::default()
+        }),
+        None,
+    )
+}
 
 fn direction(long: bool) -> &'static str {
     if long {
@@ -25,7 +36,7 @@ fn direction(long: bool) -> &'static str {
     }
 }
 
-fn position(row: Marked<'_>, price: Option<f64>, stamp: Option<&str>, stock: bool) -> Value {
+fn position(row: Marked<'_>, price: Option<f64>, stamp: Option<&str>, stock: bool) -> Position {
     let (
         symbol,
         long,
@@ -34,21 +45,27 @@ fn position(row: Marked<'_>, price: Option<f64>, stamp: Option<&str>, stock: boo
         closed,
         _,
     ) = row;
-    let mut out = json!({"symbol":symbol,"direction":direction(long),"volume":volume,
-        "available_volume":available,"market_value":value,"price":price,"quote_time":stamp,
-        "closed":closed,"pnl":pnl,"today_volume":today,"yesterday_volume":yesterday,
-        "position_price":average,"position_cost":cost,"frozen":frozen});
-    out[if stock {
-        "unrealized_pnl"
-    } else {
-        "daily_holding_pnl"
-    }] = json!(profit);
-    if !stock {
-        out["position_profit"] = json!(profit);
-    } else {
-        out["avg_price"] = json!(average);
+    Position {
+        symbol: symbol.into(),
+        direction: direction(long).into(),
+        volume,
+        available_volume: Some(available),
+        market_value: value,
+        price,
+        quote_time: stamp.map(str::to_owned),
+        closed,
+        pnl,
+        today_volume: today,
+        yesterday_volume: yesterday,
+        position_price: average,
+        position_cost: cost,
+        frozen: Some(frozen),
+        unrealized_pnl: if stock { profit } else { None },
+        daily_holding_pnl: if stock { None } else { profit },
+        position_profit: if stock { None } else { profit },
+        avg_price: if stock { average } else { None },
+        ..Default::default()
     }
-    out
 }
 
 fn positions(
@@ -61,13 +78,13 @@ fn positions(
 ) -> Result<Estimate> {
     let mut book = ledger.lock();
     if revision.is_some_and(|r| r != book.revision()) {
-        return Ok((json!({"status":"quotes"}), None));
+        return Ok(waiting("quotes"));
     }
     if !book.valid() {
-        return Ok((json!({"status":"refresh"}), None));
+        return Ok(waiting("refresh"));
     }
     let Some(basis) = book.session.basis.as_ref() else {
-        return Ok((json!({"status":"refresh"}), None));
+        return Ok(waiting("refresh"));
     };
     let (base, observed) = basis.observation();
     let observed = if !stock {
@@ -91,7 +108,7 @@ fn positions(
                 }
             });
             let Some((market, stamp, expires)) = select(basis, symbol, q) else {
-                return Ok((json!({"status":"refresh"}), None));
+                return Ok(waiting("refresh"));
             };
             if let Some(end) = expires {
                 until = Some(until.map_or(end, |v| v.min(end)));
@@ -110,13 +127,21 @@ fn positions(
             position(row, market.price, stamp.as_deref(), stock)
         })
         .collect();
-    let mut result = json!({"status":"ok","base":base,"observed_at":observed,"available":available,
-        "equity":equity,"expired":expired,"projected":projected || (!stock && pending),
-        "reconciling":pending,"positions":positions});
-    if stock {
-        result["price_basis"] = json!("last");
-    }
-    Ok((result, until))
+    Ok((
+        Some(EquityEstimate {
+            status: "ok".into(),
+            base,
+            observed_at: observed,
+            available,
+            equity,
+            expired,
+            projected: projected || (!stock && pending),
+            reconciling: pending,
+            positions,
+            price_basis: stock.then(|| "last".into()),
+        }),
+        until,
+    ))
 }
 
 impl Account {
@@ -211,7 +236,7 @@ impl Account {
             .ledger
             .read(|book| (book.current_trading_day().to_owned(), book.revision()));
         if day.is_empty() {
-            return Ok((json!({"status":"refresh"}), None));
+            return Ok(waiting("refresh"));
         }
         let date = NaiveDate::parse_from_str(&day, "%Y%m%d")
             .map_err(|_| Error::invalid("无效的柜台交易日"))?;
@@ -265,7 +290,7 @@ impl Account {
             .ledger
             .read(|book| book.current_trading_day() != day || book.revision() != revision)
         {
-            return Ok((json!({"status":"quotes"}), None));
+            return Ok(waiting("quotes"));
         }
         Ok(result)
     }
@@ -284,7 +309,7 @@ fn wallet(quotes: &Quotes, ledger: &Ledger, now: i64) -> Result<Estimate> {
     let Some(((equity, rows, projected), (base, available, observed), pending)) =
         book.estimate_wallet(&marks, now, MARK_MAX_AGE_MS)
     else {
-        return Ok((json!({"status":if valid {"quotes"} else {"refresh"}}), None));
+        return Ok(waiting(if valid { "quotes" } else { "refresh" }));
     };
     let observed = axile_storage::parse_time_us(observed).map_err(Error::invalid)?;
     let until = marks
@@ -294,15 +319,37 @@ fn wallet(quotes: &Quotes, ledger: &Ledger, now: i64) -> Result<Estimate> {
         .map(|ms| (ms + MARK_MAX_AGE_MS as i64) as f64 / 1000.);
     let positions: Vec<_> = rows
         .into_iter()
-        .map(|(s, long, volume, free, avg, (price, time), value, profit, converted)| {
-            json!({"symbol":s,"direction":direction(long),"volume":volume,"available_volume":free,
-                "avg_price":avg,"price":price,"market_value":value,"quote_time":iso(local(time * 1000)),
-                "unrealized_pnl":converted,"closed":false,"pnl":null,"open_price":avg,"mark_price":price,
-                "native_unrealized_pnl":profit})
-        })
+        .map(
+            |(s, long, volume, free, avg, (price, time), value, profit, converted)| Position {
+                symbol: s.into(),
+                direction: direction(long).into(),
+                volume,
+                available_volume: Some(free),
+                avg_price: avg,
+                price: Some(price),
+                market_value: value,
+                quote_time: Some(iso(local(time * 1000))),
+                unrealized_pnl: converted,
+                open_price: avg,
+                mark_price: Some(price),
+                native_unrealized_pnl: profit,
+                ..Default::default()
+            },
+        )
         .collect();
-    let result = json!({"status":"ok","price_basis":"mark","base":base,"available":available,
-        "equity":equity,"observed_at":iso(local(observed)),"positions":positions,
-        "projected":projected,"expired":false,"reconciling":pending});
-    Ok((result, until))
+    Ok((
+        Some(EquityEstimate {
+            status: "ok".into(),
+            price_basis: Some("mark".into()),
+            base,
+            available,
+            equity,
+            observed_at: iso(local(observed)),
+            positions,
+            projected,
+            expired: false,
+            reconciling: pending,
+        }),
+        until,
+    ))
 }

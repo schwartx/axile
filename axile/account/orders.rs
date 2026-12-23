@@ -1,5 +1,5 @@
 //! 人工操作与策略共享额度和账本。提交成功只表示已发出，终态以委托回报为准。
-use super::{db, pb, Account, Broker, Error, Result, Topic};
+use super::{db, pb, watch::display_fields, Account, Broker, Error, Result, Topic};
 use axile_accounting::{
     activity::{self, OrderRow},
     resident::{Key, Resident},
@@ -15,7 +15,7 @@ mod activity_view;
 #[derive(Default)]
 pub(super) struct Cancellations {
     commands: HashMap<String, usize>,
-    receipts: Vec<Value>,
+    receipts: Vec<pb::CancelReceipt>,
 }
 
 impl Cancellations {
@@ -23,17 +23,16 @@ impl Cancellations {
         for row in self.receipts.iter_mut().filter(|r| pending(r)) {
             let key = order_key(row);
             if let Some(terminal) = ledger.terminal_order(&key) {
-                row["state"] = json!("terminal");
-                row["message"] = json!(format!("订单实际状态：{}", terminal.1 .4));
-                row["order"] = public_order(&terminal, None);
-            } else if let Some(reason) = ledger.cancel_rejection(&format!(
-                "{instance}:{}",
-                row["request_id"].as_str().unwrap()
-            )) {
-                row["state"] = json!("failed");
-                row["message"] = json!(reason);
+                row.state = "terminal".into();
+                row.message = format!("订单实际状态：{}", terminal.1 .4);
+                row.order = Some(public_order(&terminal, None));
+            } else if let Some(reason) =
+                ledger.cancel_rejection(&format!("{instance}:{}", row.request_id))
+            {
+                row.state = "failed".into();
+                row.message = reason.into();
                 if let Some(order) = ledger.order(&key) {
-                    row["order"] = public_order(&order, None);
+                    row.order = Some(public_order(&order, None));
                 }
             }
         }
@@ -42,18 +41,18 @@ impl Cancellations {
     fn pending_request(&self, symbol: &str, order_id: &str) -> Option<usize> {
         self.receipts
             .iter()
-            .position(|r| pending(r) && r["symbol"] == symbol && r["order_id"] == order_id)
+            .position(|r| pending(r) && r.symbol == symbol && r.order_id == order_id)
     }
 }
 
-fn order_key(data: &Value) -> Key {
-    (
-        data["symbol"].as_str().unwrap().into(),
-        data["order_id"].as_str().unwrap().into(),
-    )
+fn order_key(data: &pb::CancelReceipt) -> Key {
+    (data.symbol.clone(), data.order_id.clone())
 }
-fn pending(data: &Value) -> bool {
-    !matches!(data["state"].as_str(), Some("terminal" | "failed"))
+fn pending(data: &pb::CancelReceipt) -> bool {
+    !matches!(data.state.as_str(), "terminal" | "failed")
+}
+fn text(s: &str) -> Option<String> {
+    optional(s).map(str::to_owned)
 }
 fn optional(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
@@ -67,23 +66,48 @@ fn public_order(
         raw,
     ): &OrderRow,
     execution: Option<String>,
-) -> Value {
-    let mut identity = json!({"exchange_id":info.exchange_id,"trading_day":info.trading_day,"client_order_id":info.client_order_id,
-        "exchange_order_id":info.exchange_order_id,"native_symbol":info.native_symbol});
+) -> pb::LiveOrder {
+    let mut native_identity = std::collections::BTreeMap::from([
+        ("exchange_id".into(), info.exchange_id.clone()),
+        ("trading_day".into(), info.trading_day.clone()),
+        ("client_order_id".into(), info.client_order_id.clone()),
+        ("exchange_order_id".into(), info.exchange_order_id.clone()),
+        ("native_symbol".into(), info.native_symbol.clone()),
+    ]);
     if let Some(fields) = &info.native_identity {
-        for (name, value) in fields {
-            identity[name] = json!(value);
-        }
+        native_identity.extend(fields.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
-    identity.as_object_mut().unwrap().retain(|_, v| v != "");
+    native_identity.retain(|_, v| !v.is_empty());
     let priced = *filled > 0. && avg.is_finite() && *avg > 0.;
-    json!({"raw":raw.for_display(),"position_side":optional(&info.position_side),"avg_price":priced.then_some(avg),
-        "avg_price_source":priced.then_some(if info.avg_from_trades {"trades"}else{"native"}),
-        "order_id":order_id,"symbol":symbol,"direction":direction,"offset":optional(&info.offset),
-        "order_type":kind,"price":price,"volume":volume,"filled_volume":filled,"remaining_volume":(volume-filled).max(0.),
-        "status":status,"create_time":optional(created),"execution_id":execution,"native_identity":identity,
-        "uncertain":!activity::active(status) && !activity::terminal(status),
-        "update_time":info.native_identity.is_none().then_some(updated),"reason":optional(&info.last_msg)})
+    pb::LiveOrder {
+        raw: display_fields(raw.for_display()),
+        position_side: text(&info.position_side),
+        avg_price: priced.then_some(*avg),
+        avg_price_source: priced.then(|| {
+            if info.avg_from_trades {
+                "trades"
+            } else {
+                "native"
+            }
+            .into()
+        }),
+        order_id: order_id.clone(),
+        symbol: symbol.clone(),
+        direction: direction.clone(),
+        offset: text(&info.offset),
+        order_type: kind.clone(),
+        price: *price,
+        volume: *volume,
+        filled_volume: *filled,
+        remaining_volume: (volume - filled).max(0.),
+        status: status.clone(),
+        create_time: text(created),
+        execution_id: execution,
+        native_identity,
+        uncertain: !activity::active(status) && !activity::terminal(status),
+        update_time: info.native_identity.is_none().then(|| updated.clone()),
+        reason: text(&info.last_msg),
+    }
 }
 
 impl Account {
@@ -95,39 +119,24 @@ impl Account {
         )
     }
 
-    fn link_orders(&self, rows: &mut [Value]) -> Result<()> {
+    fn link_orders(&self, rows: &mut [pb::LiveOrder]) -> Result<()> {
         let identities: HashSet<Key> = rows
             .iter()
-            .filter(|o| o["execution_id"].is_null())
-            .map(order_key)
+            .filter(|o| o.execution_id.is_none())
+            .map(|o| (o.symbol.clone(), o.order_id.clone()))
             .collect();
         if identities.is_empty() {
             return Ok(());
         }
-        let links = db::order_execution_links(
-            &self.path,
-            &json!({"account_id":self.account_id,"identities":identities}),
-        )?;
+        let links =
+            db::account_order_links(&self.path, self.account_id, &Vec::from_iter(identities))?;
         let links: HashMap<_, _> = links
-            .as_array()
-            .unwrap()
             .iter()
-            .map(|row| {
-                (
-                    (row[0].as_str().unwrap(), row[1].as_str().unwrap()),
-                    &row[2],
-                )
-            })
+            .map(|(symbol, order, id)| ((symbol, order), id))
             .collect();
-        for row in rows {
-            let key = (
-                row["symbol"].as_str().unwrap(),
-                row["order_id"].as_str().unwrap(),
-            );
-            if row["execution_id"].is_null() {
-                if let Some(id) = links.get(&key) {
-                    row["execution_id"] = (*id).clone();
-                }
+        for row in rows.iter_mut().filter(|row| row.execution_id.is_none()) {
+            if let Some(id) = links.get(&(&row.symbol, &row.order_id)) {
+                row.execution_id = (*id).clone();
             }
         }
         Ok(())
@@ -140,11 +149,11 @@ impl Account {
         Some(format!(
             "{}:{}",
             self.session_id(),
-            commands.receipts[i]["request_id"].as_str()?
+            commands.receipts[i].request_id
         ))
     }
 
-    pub(super) fn current_orders(&self) -> Result<Value> {
+    pub(super) fn current_orders(&self) -> Result<pb::OrderSnapshot> {
         let mut commands = self.cancellations.lock().unwrap();
         let instance = self.session_id();
         let (orders, _, mut complete, error, version, sampled) = self.ledger.read(|book| {
@@ -169,30 +178,35 @@ impl Account {
         for row in items.iter_mut().filter(|r| pending(r)) {
             let key = order_key(row);
             if let Some(order) = active.get(&key) {
-                row["order"] = order.clone();
+                row.order = Some(order.clone());
             } else {
                 complete = false;
-                row["state"] = json!("unknown");
-                row["message"] = json!("未查询到订单终态，撤单结果待确认");
-                let mut uncertain = row["order"].clone();
-                if !uncertain.is_null() {
-                    uncertain["uncertain"] = json!(true);
+                row.state = "unknown".into();
+                row.message = "未查询到订单终态，撤单结果待确认".into();
+                if let Some(mut uncertain) = row.order.clone() {
+                    uncertain.uncertain = true;
                     active.insert(key, uncertain);
                 }
             }
         }
-        let mut rows: Vec<_> = active.into_values().collect();
-        rows.sort_by(|a, b| {
-            b["create_time"]
-                .as_str()
-                .cmp(&a["create_time"].as_str())
-                .then_with(|| b["order_id"].as_str().cmp(&a["order_id"].as_str()))
+        let mut data: Vec<_> = active.into_values().collect();
+        data.sort_by(|a, b| {
+            b.create_time
+                .cmp(&a.create_time)
+                .then_with(|| b.order_id.cmp(&a.order_id))
         });
-        self.link_orders(&mut rows)?;
-        Ok(
-            json!({"data":rows,"count":complete.then_some(rows.len()),"complete":complete,"instance_id":instance,
-            "sampled_at":sampled,"version":version,"error":error,"cancellations":&items[items.len().saturating_sub(50)..]}),
-        )
+        self.link_orders(&mut data)?;
+        items.drain(..items.len().saturating_sub(50));
+        Ok(pb::OrderSnapshot {
+            count: complete.then_some(data.len() as u32),
+            data,
+            complete,
+            instance_id: Some(instance),
+            sampled_at: sampled,
+            version,
+            error,
+            cancellations: items,
+        })
     }
 
     fn verify_orders(&self, broker: &Broker) -> Result<()> {
@@ -218,7 +232,11 @@ impl Account {
         Ok(())
     }
 
-    fn send_cancel(&self, key: &Key, event: &str) -> Result<(&'static str, &'static str, Value)> {
+    fn send_cancel(
+        &self,
+        key: &Key,
+        event: &str,
+    ) -> Result<(&'static str, &'static str, Option<pb::LiveOrder>)> {
         let broker = self.require_ready()?;
         self.risk.scoped(self, "manual_cancel", || {
             if !self.ledger.read(|ledger| ledger.complete()) {
@@ -230,11 +248,7 @@ impl Account {
                 order = self.ledger.lock().order(key);
             }
             let Some(order) = order else {
-                return Ok((
-                    "failed",
-                    "未找到当前委托，订单状态待确认；未提交撤单",
-                    Value::Null,
-                ));
+                return Ok(("failed", "未找到当前委托，订单状态待确认；未提交撤单", None));
             };
             let mut before = || {
                 let book = self.ledger.lock();
@@ -258,11 +272,11 @@ impl Account {
                 broker.cancel_order(key, Some(event), None, &mut before)?;
                 ("submitted", "撤单请求已提交，等待实际回报")
             };
-            Ok((state, message, public_order(&order, None)))
+            Ok((state, message, Some(public_order(&order, None))))
         })
     }
 
-    pub(super) fn cancel_order(&self, request: pb::CancelRequest) -> Result<Value> {
+    pub(super) fn cancel_order(&self, request: pb::CancelRequest) -> Result<pb::CancelReceipt> {
         self.current()?;
         let order = request.order.unwrap_or_default();
         let id = request.command_id;
@@ -292,30 +306,35 @@ impl Account {
         // 先占用命令标识，再向柜台报撤。网络断开不释放标识。
         let index = commands.receipts.len();
         commands.commands.insert(id.clone(), index);
-        commands.receipts.push(
-            json!({"request_id":id,"symbol":key.0,"order_id":key.1,"requested_at":self.clock.now(),
-            "state":"submitting","message":"正在提交撤单请求","order":null}),
-        );
+        commands.receipts.push(pb::CancelReceipt {
+            request_id: id.clone(),
+            symbol: key.0.clone(),
+            order_id: key.1.clone(),
+            requested_at: self.clock.now(),
+            state: "submitting".into(),
+            message: "正在提交撤单请求".into(),
+            order: None,
+        });
         drop(commands);
         let (state, message, order) = match self
             .send_cancel(&key, &format!("{}:{id}", request.instance_id))
         {
             Ok((state, message, order)) => (state, message.to_string(), order),
             Err(e) if e.details["cancel_unknown"] == true || e.code == tonic::Code::Internal => {
-                ("unknown", "撤单结果待确认，未自动重发".into(), Value::Null)
+                ("unknown", "撤单结果待确认，未自动重发".into(), None)
             }
-            Err(e) => ("failed", e.message, Value::Null),
+            Err(e) => ("failed", e.message, None),
         };
         let mut commands = self.cancellations.lock().unwrap();
         // 柜台回报可能先于撤单调用返回。终态或明确拒绝优先于发送结果。
         commands.settle(&request.instance_id, &self.ledger.lock());
         let row = &mut commands.receipts[index];
         if pending(row) {
-            row["state"] = json!(state);
-            row["message"] = json!(message);
+            row.state = state.into();
+            row.message = message;
         }
-        if row["order"].is_null() {
-            row["order"] = order;
+        if row.order.is_none() {
+            row.order = order;
         }
         self.notify(Topic::Orders);
         Ok(row.clone())

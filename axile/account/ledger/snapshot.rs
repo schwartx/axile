@@ -1,6 +1,6 @@
 //! Rust 查询和 Python 视图共用字段映射。序列化在释放账本锁之后进行。
 use super::Ledger;
-use crate::runtime::{Error, Result};
+use crate::runtime::{pb, Error, Result};
 use axile_accounting::{
     activity::OrderRow,
     assets::{BasisRow, Conversion, Detail, FeeRow, Header, Index},
@@ -8,6 +8,7 @@ use axile_accounting::{
     resident::{AssetView, LedgerResult, PositionRow, Resident},
 };
 use axile_storage::number_value;
+use axile_storage::quota::Field;
 use serde_json::{json, Map, Value};
 
 // 与交易模型的 Python 导出保持相同的非有限数值表示。
@@ -354,13 +355,65 @@ fn symbol_results(
     Value::Object(symbols)
 }
 
+// 与 Python 导出共用账本列号。直接移交字符串和数值，不构造动态字段表。
+macro_rules! wire_field {
+    (cash_balance, $v:expr) => {
+        $v.map(|(first, second)| pb::CashBalance { first, second })
+    };
+    ($key:ident, $v:expr) => {
+        $v.into()
+    };
+}
+macro_rules! wire {
+    ($row:ident { $($key:ident: $ty:ident $(<$param:tt>)? = ($i:tt $(,$j:tt)*),)* } => $msg:ident { $($extra:ident),* }) => {
+        pb::$msg { $($extra,)* $($key:wire_field!($key, $row.$i $(.$j)*),)* ..Default::default() }
+    };
+}
+fn wire_fee(row: FeeRow) -> pb::PositionFee {
+    fee_fields! { wire row => PositionFee {} }
+}
+
 impl Ledger {
     pub fn assets(&self, symbol: Option<&str>, execution: Option<&str>) -> LedgerResult<BasisRow> {
         self.lock().read_assets(symbol, execution).map(own_assets)
     }
 
-    pub fn assets_snapshot(&self) -> Result<Value> {
-        Ok(basis_json(&self.assets(None, None)?))
+    pub fn assets_snapshot(&self, raw: fn(&str) -> Option<Field>) -> Result<pb::AccountAssets> {
+        let (header, rows) = self.assets(None, None)?;
+        let positions = rows
+            .into_iter()
+            .map(|row| {
+                let direction = if row.1 { "多头" } else { "空头" }.into();
+                let raw = raw(row.6.for_display());
+                let fee_rows = row.9 .5.into_iter().map(wire_fee).collect();
+                position_fields! { wire row => Position {direction,raw,fee_rows} }
+            })
+            .collect();
+        let raw = raw(header.6 .0.for_display());
+        let closed_position_fees = header.6 .5.into_iter().map(wire_fee).collect();
+        let asset_indices = header
+            .6
+             .7
+            .into_iter()
+            .map(|(key, row)| {
+                (
+                    key,
+                    pb::AssetIndex {
+                        symbol: row.0,
+                        index: row.1,
+                        ask_rate: row.2,
+                        time_ms: row.3,
+                        received_at: row.4,
+                        source: row.5,
+                        valuation_type: row.6,
+                        assumed_at: row.7,
+                    },
+                )
+            })
+            .collect();
+        Ok(
+            assets_fields! { wire header => AccountAssets {positions,raw,closed_position_fees,asset_indices} },
+        )
     }
 
     pub fn order_results(&self, key: &str) -> Option<Value> {

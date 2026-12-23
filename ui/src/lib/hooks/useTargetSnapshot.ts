@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRead } from '@/lib/hooks/useRead'
 import { refreshAccountTargetSnapshot } from '@/lib/api/accounts'
-import type { AccountAssets, AccountOverview, TargetWeightSnapshot } from '@/types/api'
+import type { AccountAssets } from '@/lib/api/runtime/account_pb'
+import type { AccountOverview, TargetWeightSnapshot } from '@/types/api'
 
 export function targetSnapshotIdentity(snapshot: TargetWeightSnapshot | null): string | null {
   if (!snapshot?.calculated_at) return null

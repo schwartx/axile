@@ -1,12 +1,22 @@
-import { AccountActivitySchema, CancelReceiptSchema, type AccountActivity as Activity } from './runtime/account_pb'
-import { command, view } from '@/lib/api/runtime'
-import { unpackObject, type FieldView } from './fields'
+import type { AccountActivity, LiveOrder, LiveTrade, OrderSnapshot } from './runtime/account_pb'
+import type { Field } from './runtime/quota_pb'
+import { command } from '@/lib/api/runtime'
+import { unpackObject } from './fields'
 
-export function brokerFields(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === 'object') {
-    const { object } = raw as FieldView
-    return object ? unpackObject(object) : {}
-  }
+export type { AccountActivity, CancelReceipt, OperationFailure } from './runtime/account_pb'
+export type CurrentOrder = LiveOrder & { attributes?: Record<string, string | number | boolean> }
+export type CurrentOrdersSnapshot = OrderSnapshot
+export type AccountTrade = LiveTrade & {
+  attributes?: Record<string, string>
+  exchange_trade_id?: string
+  amount?: number | null
+  cost?: number | null
+  realized_pnl?: number | null
+  is_maker?: boolean | null
+}
+
+export function brokerFields(raw: string | Field | undefined): Record<string, unknown> {
+  if (raw && typeof raw === 'object') return raw.kind.case === 'object' ? unpackObject(raw.kind.value) : {}
   if (typeof raw !== 'string' || !raw) return {}
   try {
     const value: unknown = JSON.parse(raw)
@@ -17,114 +27,13 @@ export function brokerFields(raw: unknown): Record<string, unknown> {
   return {}
 }
 
-export interface CurrentOrder {
-  raw?: string | FieldView
-  position_side?: string | null
-  avg_price?: number | null
-  avg_price_source?: 'native' | 'trades' | null
-  attributes?: Record<string, string | number | boolean>
-  order_id: string
-  symbol: string
-  direction: string
-  offset: string | null
-  order_type: string
-  price: number
-  volume: number
-  filled_volume: number
-  remaining_volume: number
-  status: string
-  create_time: string | null
-  execution_id: string | null
-  native_identity: Record<string, string>
-  uncertain: boolean
-  update_time?: string | null
-  reason?: string | null
-}
-
-export interface CancelReceipt {
-  request_id: string
-  order_id: string
-  symbol: string
-  state: 'submitting' | 'submitted' | 'unknown' | 'failed' | 'terminal'
-  message: string
-  requested_at: string
-  order: CurrentOrder | null
-}
-
 export interface AccountAssetRefresh {
   status: 'updated' | 'pending' | 'failed'
   message?: string | null
 }
 
-export interface CurrentOrdersSnapshot {
-  data: CurrentOrder[]
-  count: number | null
-  complete: boolean
-  sampled_at: string
-  instance_id?: string | null
-  version?: number
-  error?: string | null
-  cancellations: CancelReceipt[]
-}
-
-export async function cancelCurrentOrder(accountId: number, order: CurrentOrder, commandId: string, instanceId: string): Promise<CancelReceipt> {
-  const reply = await command(accountId, 'cancelOrder', { commandId, instanceId, order: { orderId: order.order_id, symbol: order.symbol } })
-  return view<CancelReceipt>(CancelReceiptSchema, reply)
-}
-
-export interface AccountTrade {
-  exchange_order_id?: string | null
-  native_symbol?: string | null
-  raw?: string | FieldView
-  exchange_id?: string | null
-  order_sys_id?: string | null
-  client_order_id?: string | null
-  trade_id: string
-  attributes?: Record<string, string>
-  order_id: string
-  symbol: string
-  direction: string
-  offset: string | null
-  time: string
-  price: number
-  volume: number
-  value: number
-  trading_day?: string | null
-  hedge_flag?: string | null
-  exchange_trade_id?: string | null
-  amount?: number | null
-  commission?: number | null
-  commission_asset?: string | null
-  cost?: number | null
-  realized_pnl?: number | null
-  is_maker?: boolean | null
-  position_side?: string | null
-}
-
-export interface OperationFailure {
-  event_id: string
-  operation: string
-  outcome?: string
-  symbol: string
-  order_id: string | null
-  time: string
-  message: string
-}
-
-export interface AccountActivity {
-  broker_type?: string
-  orders: CurrentOrder[]
-  ended_orders?: CurrentOrder[]
-  trades: AccountTrade[]
-  failures: OperationFailure[]
-  scope: string
-  started_at: string
-  sampled_at: string
-  queried_at: string | null
-  errors: string[]
-  symbols: string[]
-  limit: number
-  truncated: boolean
+export function cancelCurrentOrder(accountId: number, order: CurrentOrder, commandId: string, instanceId: string) {
+  return command(accountId, 'cancelOrder', { commandId, instanceId, order: { orderId: order.orderId, symbol: order.symbol } })
 }
 
 function scalar(value: unknown) {
@@ -144,7 +53,7 @@ export function displayOrder(order: CurrentOrder): CurrentOrder {
   const fields = brokerFields(order.raw)
   const attributes: NonNullable<CurrentOrder['attributes']> = {}
   for (const [key, value] of Object.entries(fields)) {
-    if (Object.hasOwn(order.native_identity, key)) continue
+    if (Object.hasOwn(order.nativeIdentity, key)) continue
     if (typeof value === 'boolean') attributes[key] = value
     else if (scalar(value) != null) attributes[key] = String(value)
   }
@@ -153,10 +62,10 @@ export function displayOrder(order: CurrentOrder): CurrentOrder {
     if (value == null) delete attributes[key]
     else attributes[key] = value
   }
-  if (order.position_side) attributes.position_side = order.position_side
-  if (order.native_identity.trading_day) attributes.trading_day = order.native_identity.trading_day
+  if (order.positionSide) attributes.position_side = order.positionSide
+  if (order.nativeIdentity.trading_day) attributes.trading_day = order.nativeIdentity.trading_day
   const reason = [fields.error_msg, fields.ord_rej_reason_detail, fields.cancel_reason, fields.status_msg].find(v => typeof v === 'string' && v)
-  return { ...order, attributes, reason: order.reason || (typeof reason === 'string' ? reason : null) }
+  return { ...order, attributes, reason: order.reason || (typeof reason === 'string' ? reason : undefined) }
 }
 
 function displayTrade(trade: AccountTrade): AccountTrade {
@@ -165,17 +74,16 @@ function displayTrade(trade: AccountTrade): AccountTrade {
   for (const [key, value] of Object.entries(fields)) {
     if (scalar(value) != null) attributes[key] = String(value)
   }
-  if (trade.native_symbol) attributes.native_symbol = trade.native_symbol
-  if (trade.exchange_order_id) attributes.exchange_order_id = trade.exchange_order_id
-  if (trade.order_sys_id) attributes.order_sys_id = trade.order_sys_id
-  if (trade.exchange_id) attributes.exchange_id = trade.exchange_id
-  if (trade.client_order_id) attributes.client_order_id = trade.client_order_id
+  if (trade.nativeSymbol) attributes.native_symbol = trade.nativeSymbol
+  if (trade.exchangeOrderId) attributes.exchange_order_id = trade.exchangeOrderId
+  if (trade.orderSysId) attributes.order_sys_id = trade.orderSysId
+  if (trade.exchangeId) attributes.exchange_id = trade.exchangeId
+  if (trade.clientOrderId) attributes.client_order_id = trade.clientOrderId
   return { ...trade, attributes, exchange_trade_id: attributes.exchange_trade_id,
     amount: numeric(fields.amount), cost: numeric(fields.cost), realized_pnl: numeric(fields.realized_pnl),
     is_maker: typeof fields.is_maker === 'boolean' ? fields.is_maker : null }
 }
 
-export function displayActivity(activity: Activity): AccountActivity {
-  const result = view<AccountActivity>(AccountActivitySchema, activity)
-  return { ...result, orders: result.orders.map(displayOrder), ended_orders: result.ended_orders?.map(displayOrder), trades: result.trades.map(displayTrade) }
+export function displayActivity(activity: AccountActivity): AccountActivity {
+  return { ...activity, orders: activity.orders.map(displayOrder), endedOrders: activity.endedOrders.map(displayOrder), trades: activity.trades.map(displayTrade) }
 }

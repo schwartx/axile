@@ -32,9 +32,9 @@ export function Exposure({ estimate }: { estimate: Estimate }) {
   let gross = 0
   let net = 0
   for (const pos of estimate.positions) {
-    if (pos.market_value == null) return null
-    gross += pos.market_value
-    net += pos.direction === '多头' ? pos.market_value : -pos.market_value
+    if (pos.marketValue == null) return null
+    gross += pos.marketValue
+    net += pos.direction === '多头' ? pos.marketValue : -pos.marketValue
   }
   return <span className="num text-xs text-ink-2">
     估算杠杆 {(gross / estimate.equity).toFixed(2)}× · 净敞口 {(100 * net / estimate.equity).toFixed(1)}%
@@ -42,8 +42,8 @@ export function Exposure({ estimate }: { estimate: Estimate }) {
 }
 
 export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Estimate | null; symbol?: string; currency: string }) {
-  const mark = estimate?.price_basis === 'mark'
-  const shares = estimate?.price_basis === 'last'
+  const mark = estimate?.priceBasis === 'mark'
+  const shares = estimate?.priceBasis === 'last'
   const pnlLabel = !estimate ? '持仓盈亏' : mark || shares ? '浮动盈亏' : '当日持仓盈亏'
   const positions = estimate?.positions ?? []
   const rows = symbol ? positions.filter(pos => sameHoldingSymbol(pos.symbol, symbol)) : positions
@@ -52,7 +52,7 @@ export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Es
     {estimate && <div className="mb-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-ink-3">
       {!symbol && <><span className="num text-sm text-ink-1">估算权益 {positionDecimalText(estimate.equity)} {displayCurrencyUnit(currency)}</span>
         <Exposure estimate={estimate} /></>}
-      <span>权益基准 · {formatObservedAt(estimate.observed_at, Date.now(), 'second')}</span>
+      <span>权益基准 · {formatObservedAt(estimate.observedAt, Date.now(), 'second')}</span>
       <span>{pnlLabel}合计 <EstimatePnl value={totalPnl(rows)} /></span>
     </div>}
     <div className="overflow-x-auto">
@@ -64,12 +64,12 @@ export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Es
           <td colSpan={symbol ? 6 : 7} className="text-center">等待实时估值</td>
         </tr> : rows.map(pos => {
           const long = pos.direction === '多头'
-          const signed = pos.market_value == null ? null : long ? pos.market_value : -pos.market_value
+          const signed = pos.marketValue == null ? null : long ? pos.marketValue : -pos.marketValue
           return <tr key={pos.symbol + pos.direction} className="border-t border-line">
             {!symbol && <td className="text-left">{pos.symbol}</td>}
             <td className={long ? 'text-up' : 'text-down'}>{long ? '多' : '空'} {pos.volume}{shares ? ' 股' : !mark && ' 手'}</td>
-            <td title={pos.quote_time ? formatObservedAt(pos.quote_time, Date.now(), 'second') : undefined}>{pos.price ?? '—'}{pos.closed && <span className="ml-1 text-xs text-ink-3">休市</span>}</td>
-            <td>{positionDecimalText(pos.market_value)}</td>
+            <td title={pos.quoteTime ? formatObservedAt(pos.quoteTime, Date.now(), 'second') : undefined}>{pos.price ?? '—'}{pos.closed && <span className="ml-1 text-xs text-ink-3">休市</span>}</td>
+            <td>{positionDecimalText(pos.marketValue)}</td>
             <td>{signed != null && estimate.equity != null && estimate.equity > 0 ? (100 * signed / estimate.equity).toFixed(2) + '%' : '—'}</td>
             <td><EstimatePnl value={holdingPnl(pos)} /></td>
             {!mark && <td className={pos.pnl == null ? undefined : returnColor(pos.pnl)}>{pos.pnl != null && estimate.base > 0 ? (100 * pos.pnl / estimate.base).toFixed(3) + '%' : '—'}</td>}

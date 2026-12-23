@@ -1,6 +1,5 @@
-import { RuntimeError, command, view } from '@/lib/api/runtime'
-import { ConfigResultSchema } from './runtime/account_pb'
-import { packObject, unpack, unpackObject, type FieldView, type ObjectView } from './fields'
+import { RuntimeError, command } from '@/lib/api/runtime'
+import { packObject, unpack, unpackObject } from './fields'
 import type { GMSessions } from '@/features/setup/cron'
 /** 账户相关接口。 */
 import { apiGet, apiSend } from '@/lib/api/client'
@@ -294,12 +293,13 @@ export async function updateAccount(id: number, patch: AccountUpdatePayload) {
   const saved = command(id, 'waitConfig', receipt).catch(() => {
     throw new Error('保存结果未确认，请刷新账户核对')
   }).then(reply => {
-    const result = view<{ account: ObjectView } | { error: FieldView }>(ConfigResultSchema, reply)
-    if ('error' in result) {
-      const error = unpack(result.error) as string | { message: string }
+    const { outcome } = reply
+    if (outcome.case === 'error') {
+      const error = unpack(outcome.value) as string | { message: string }
       throw new Error(typeof error === 'string' ? error : error.message)
     }
-    return unpackObject(result.account) as unknown as Account
+    if (outcome.case !== 'account') throw new Error('保存结果未确认，请刷新账户核对')
+    return unpackObject(outcome.value) as unknown as Account
   })
   return { deferred: receipt.deferred, saved }
 }

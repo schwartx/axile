@@ -5,6 +5,7 @@
  * 现有字段做诚实的粗粒度派生：能确定的说确定，不能确定的不编。
  */
 import { formatPlannedAt } from '@/lib/scheduleTime'
+import type { Position as LivePosition } from '@/lib/api/runtime/account_pb'
 import type { AccountAssets, AccountOverview, AccountRebalancePlan, Position } from '@/types/api'
 
 /**
@@ -146,6 +147,10 @@ export function formatMoney(v: number, digits = Math.abs(v) >= 1 ? 2 : 4): strin
   })
 }
 
+export function isLivePosition(position: Position | LivePosition): position is LivePosition {
+  return position.$typeName === 'axile.account.v1.Position'
+}
+
 /** 从独立账户资产快照读取持仓；载荷不完整时返回空列表。 */
 export function positionsOfAssets(assets: AccountAssets | null | undefined): Position[] {
   return Array.isArray(assets?.positions) ? assets.positions : []
@@ -158,10 +163,10 @@ export function positionsOfAssets(assets: AccountAssets | null | undefined): Pos
  * 两块会对不齐。快照里的 0 是有效值（清仓后），不能当缺失。
  */
 export function observedTotalAsset(
-  snapshotAssets: AccountAssets | null | undefined,
+  snapshotAssets: { totalAsset: number } | null | undefined,
   dashboardTotal: number | null | undefined,
 ): number {
-  const snapshot = snapshotAssets?.total_asset
+  const snapshot = snapshotAssets?.totalAsset
   if (typeof snapshot === 'number' && Number.isFinite(snapshot)) return snapshot
   if (typeof dashboardTotal === 'number' && Number.isFinite(dashboardTotal)) return dashboardTotal
   return 0

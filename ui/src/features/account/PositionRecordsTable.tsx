@@ -3,8 +3,9 @@ import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 import { positionAttributes, positionEvidence, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject } from '@/features/account/positionRecordsModel'
-import type { PositionColumn } from '@/features/account/positionRecordsModel'
-import type { BrokerCapability, Position } from '@/types/api'
+import type { PositionColumn, Position } from '@/features/account/positionRecordsModel'
+import { isLivePosition } from '@/lib/derive'
+import type { BrokerCapability } from '@/types/api'
 
 interface Props {
   positions: Position[]
@@ -29,12 +30,17 @@ function PositionRow({ position, broker_type, units, currency, columns }: Omit<P
   const value = positionDecimalText(positionCommonNumber(position, 'market_value', broker_type))
   const currencyUnit = positionCurrencyUnit(currency)
   const fields = positionDetails(position, broker_type)
+  const detail = isLivePosition(position) ? position : {
+    nativeSymbol: position.native_symbol, quoteAsset: position.quote_asset, combinationOrigin: position.combination_origin,
+    lastPrice: position.last_price, volumeMultiple: position.volume_multiple, quoteUpdateTime: position.quote_update_time,
+    valuationSource: position.valuation_source, valuationReason: position.valuation_reason,
+  }
   const evidence = [
-    ['原生品种代码', position.native_symbol || extra.gm_symbol || extra.tq_symbol], ['计价币种', positionCurrencyUnit(position.quote_asset ?? extra.quote_asset)],
-    ['组合持仓来源', position.combination_origin ?? extra.combination_origin],
-    ['估值价格', position.last_price != null ? positionDecimalText(position.last_price) : extra.valuation_status === 'priced' ? positionDecimalText(extra.last_price) : provenance.source === 'tq_last_price' ? positionDecimalText(provenance.price) : null], ['合约乘数', position.volume_multiple ?? extra.volume_multiple ?? provenance.multiplier],
-    ['行情时间', position.quote_update_time ?? extra.quote_update_time ?? provenance.quote_time], ['估值来源', position.valuation_source ?? extra.valuation_source ?? provenance.source],
-    ['估值状态', extra.valuation_status], ['估值缺失原因', position.valuation_reason ?? extra.valuation_reason ?? provenance.reason],
+    ['原生品种代码', detail.nativeSymbol || extra.gm_symbol || extra.tq_symbol], ['计价币种', positionCurrencyUnit(detail.quoteAsset ?? extra.quote_asset)],
+    ['组合持仓来源', detail.combinationOrigin ?? extra.combination_origin],
+    ['估值价格', detail.lastPrice != null ? positionDecimalText(detail.lastPrice) : extra.valuation_status === 'priced' ? positionDecimalText(extra.last_price) : provenance.source === 'tq_last_price' ? positionDecimalText(provenance.price) : null], ['合约乘数', detail.volumeMultiple ?? extra.volume_multiple ?? provenance.multiplier],
+    ['行情时间', detail.quoteUpdateTime ?? extra.quote_update_time ?? provenance.quote_time], ['估值来源', detail.valuationSource ?? extra.valuation_source ?? provenance.source],
+    ['估值状态', extra.valuation_status], ['估值缺失原因', detail.valuationReason ?? extra.valuation_reason ?? provenance.reason],
   ].filter(([, value]) => value != null && value !== '')
   return <tbody className="border-b border-line" data-activity-record>
     <tr className={RECORD_ROW} data-activity-row>

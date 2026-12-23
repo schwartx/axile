@@ -1,5 +1,5 @@
 //! protobuf 边界。受理和终止一经提交，客户端断开不会取消账户操作。
-use super::{db, execution::Command, pb, watch::display_fields, Account, Error, Result};
+use super::{db, execution::Command, pb, Account, Error, Result};
 use prost::Message;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -94,14 +94,13 @@ async fn dispatch(
         "CancelOrder" => {
             let request = read(input)?;
             let permit = account.orders.clone().lock_owned().await;
-            let mut receipt = account
+            let receipt = account
                 .blocking(move |a| {
                     let _permit = permit;
                     a.cancel_order(request)
                 })
                 .await?;
-            display_fields(&mut receipt);
-            serde_json::from_value::<CancelReceipt>(receipt)?.encode_to_vec()
+            receipt.encode_to_vec()
         }
         "GetValuationQuotes" => {
             let request: Symbols = read(input)?;
@@ -200,7 +199,13 @@ impl Account {
                     return Err(Error::unavailable("账户账本尚未就绪"));
                 }
                 Assets {
-                    assets: Some(serde_json::from_value(self.ledger.assets_snapshot()?)?),
+                    assets: Some(self.ledger.assets_snapshot(|text| {
+                        Some(
+                            serde_json::from_str::<Value>(text)
+                                .unwrap_or_else(|_| Value::String(text.into()))
+                                .into(),
+                        )
+                    })?),
                 }
                 .encode_to_vec()
             }

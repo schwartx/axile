@@ -3,10 +3,9 @@ use serde_json::from_value;
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::atomic::Ordering};
 
-fn fields(data: &Value) -> Value {
-    let mut result = json!({});
-    for (name, v) in data.as_object().into_iter().flatten() {
-        if matches!(
+fn retain_fields(fields: &mut serde_json::Map<String, Value>) {
+    fields.retain(|name, v| {
+        matches!(
             name.as_str(),
             "min_volume"
                 | "stop_price"
@@ -67,32 +66,26 @@ fn fields(data: &Value) -> Value {
                 | "short_yd"
                 | "quote_asset"
         ) && matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_))
-        {
-            result[name] = v.clone();
-        }
-    }
-    result
+    });
 }
 
 // SDK 原始报文不出网。嵌套记录也只能保留表格允许的标量字段。
-pub(in crate::runtime) fn display_fields(value: &mut Value) {
-    match value {
-        Value::Array(items) => items.iter_mut().for_each(display_fields),
-        Value::Object(row) => {
-            let raw = row.remove("raw");
-            row.values_mut().for_each(display_fields);
-            if let Some(raw) = raw.and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok()) {
-                let mut kept = fields(&raw);
-                if let Some(attributes) = raw.get("position_attributes") {
-                    kept["position_attributes"] = fields(attributes);
-                }
-                if !kept.as_object().unwrap().is_empty() {
-                    row.insert("raw".into(), kept);
-                }
-            }
-        }
-        _ => (),
+pub(in crate::runtime) fn display_fields(text: &str) -> Option<axile_storage::quota::Field> {
+    if text.is_empty() {
+        return None;
     }
+    let mut raw = serde_json::from_str::<serde_json::Map<String, Value>>(text).ok()?;
+    let attributes = raw.remove("position_attributes");
+    retain_fields(&mut raw);
+    if let Some(value) = attributes {
+        let mut fields = match value {
+            Value::Object(fields) => fields,
+            _ => Default::default(),
+        };
+        retain_fields(&mut fields);
+        raw.insert("position_attributes".into(), Value::Object(fields));
+    }
+    (!raw.is_empty()).then(|| Value::Object(raw).into())
 }
 
 type Frame = (pb::AccountUpdate, u64, Option<i64>);
@@ -122,7 +115,7 @@ impl Account {
         }
         let mut expires = None;
         let mut sequence = 0;
-        let args = json!({"account_id":self.account_id});
+        let args = || json!({"account_id":self.account_id});
         match topic {
             Topic::Connection => {
                 let mut connection = self.connection_frame()?;
@@ -139,8 +132,8 @@ impl Account {
             Topic::Estimate => {
                 let (value, until) = self.estimate()?;
                 expires = until.map(|end| (end * 1e6).round() as i64 + 1000);
-                let estimate = if !value.is_null() && self.ready()? {
-                    from_value(value)?
+                let estimate = if value.is_some() && self.ready()? {
+                    value
                 } else {
                     None
                 };
@@ -151,26 +144,15 @@ impl Account {
             }
             Topic::Assets | Topic::Activity | Topic::Orders if !self.ready()? => (),
             Topic::Assets => {
-                if let Ok(mut assets) = self.ledger.assets_snapshot() {
-                    display_fields(&mut assets);
-                    Self::positions(&mut assets, false);
-                    frame.assets = from_value(assets)?;
-                }
+                frame.assets = self.ledger.assets_snapshot(display_fields).ok();
             }
-            Topic::Orders => {
-                let mut orders = self.current_orders()?;
-                display_fields(&mut orders);
-                frame.current_orders = from_value(orders)?;
-            }
+            Topic::Orders => frame.current_orders = Some(self.current_orders()?),
             Topic::Activity => {
                 let limit = match request.activity_limit {
                     0 => 100,
                     n => n as usize,
                 };
-                let mut data = self.activity(&request.activity_symbol, limit)?;
-                display_fields(&mut data);
-                data.as_object_mut().unwrap().remove("sampled_at");
-                frame.activity = from_value(data)?;
+                frame.activity = Some(self.activity(&request.activity_symbol, limit)?);
             }
             Topic::Basic => frame.basic = Some(self.basic()),
             Topic::Schedule => frame.schedule = Some(self.schedule_frame()),
@@ -180,11 +162,11 @@ impl Account {
                     &json!({"account_id":self.account_id,"include_unit_values":false,"follow_only":false}),
                 )?;
                 if !snapshot.is_null() {
-                    let assets = &mut snapshot["assets"];
-                    Self::positions(assets, true);
-                    snapshot = json!({"id":snapshot["id"],"created_at":snapshot["created_at"],"positions":snapshot["assets"]["positions"],
-                        "total_asset":snapshot["assets"]["total_asset"],"available_cash":snapshot["assets"]["available_cash"],
-                        "currency":snapshot["assets"]["currency"],"positions_known":snapshot["assets"]["positions_known"]});
+                    let mut assets = snapshot["assets"].take();
+                    Self::summary_positions(&mut assets);
+                    assets["id"] = snapshot["id"].take();
+                    assets["created_at"] = snapshot["created_at"].take();
+                    snapshot = assets;
                 }
                 frame.observation = from_value(snapshot)?;
             }
@@ -196,7 +178,7 @@ impl Account {
                     &json!({"account_id":self.account_id,"follow":follow}),
                 )?)?;
             }
-            Topic::Result => frame.result = from_value(db::last_execution(&self.path, &args)?)?,
+            Topic::Result => frame.result = from_value(db::last_execution(&self.path, &args())?)?,
             Topic::Target => frame.target = from_value(self.target()?)?,
             Topic::Recording => frame.recording = Some(self.replay_status()),
             Topic::Repair => {
@@ -210,12 +192,12 @@ impl Account {
                 )
             }
             Topic::Journal => {
-                frame.journal_event_id = db::latest_execution_event(&self.path, &args)?
+                frame.journal_event_id = db::latest_execution_event(&self.path, &args())?
                     .as_i64()
                     .unwrap_or_default()
             }
             Topic::Flows => {
-                frame.flow_updated_at_us = db::latest_cash_flow_change(&self.path, &args)?
+                frame.flow_updated_at_us = db::latest_cash_flow_change(&self.path, &args())?
                     .as_i64()
                     .unwrap_or_default()
             }
@@ -244,7 +226,7 @@ impl Account {
         }
     }
 
-    fn positions(assets: &mut Value, summary: bool) {
+    fn summary_positions(assets: &mut Value) {
         for position in assets
             .get_mut("positions")
             .and_then(Value::as_array_mut)
@@ -252,14 +234,12 @@ impl Account {
             .flatten()
         {
             let net = position["extra"]["net_position"].clone();
-            if summary {
-                position.as_object_mut().unwrap().retain(|k, _| {
-                    matches!(
-                        k.as_str(),
-                        "symbol" | "direction" | "volume" | "market_value"
-                    )
-                });
-            }
+            position.as_object_mut().unwrap().retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "symbol" | "direction" | "volume" | "market_value"
+                )
+            });
             if !net.is_null() {
                 position["net_position"] = net;
             }

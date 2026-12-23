@@ -1,6 +1,9 @@
+import { isLivePosition } from '@/lib/derive'
+import type { Position as RecordedPosition } from '@/types/api'
+import type { Position } from '@/lib/api/runtime/account_pb'
 import { currentHoldingPreview, type CurrentHoldingPreview } from '@/features/account/holdingPreview'
 import type { CancelReceipt, CurrentOrder, CurrentOrdersSnapshot } from '@/lib/api/orders'
-import type { AccountRebalancePlanRow, Position, TargetSizingRow, TargetWeightSnapshot } from '@/types/api'
+import type { AccountRebalancePlanRow, TargetSizingRow, TargetWeightSnapshot } from '@/types/api'
 
 const EPS = 1e-9
 const CN_EXCHANGES = new Set(['SHFE', 'DCE', 'CZCE', 'CFFEX', 'INE', 'GFEX'])
@@ -103,25 +106,30 @@ export interface HoldingBook {
   short: SideHolding
 }
 
-function positionIsShort(position: Position): boolean {
+type Holding = Position | RecordedPosition
+
+function positionIsShort(position: Holding): boolean {
   return typeof position.direction === 'string' && /空|short/i.test(position.direction)
 }
 
 /** 今昨仓只读取统一模型保存的分项，不从可用量或净仓倒推。 */
-export function holdingBook(positions: Position[], symbol: string, observed: boolean): HoldingBook {
+export function holdingBook(positions: Holding[], symbol: string, observed: boolean): HoldingBook {
   const side = (short: boolean): SideHolding => {
     const rows = positions.filter(row => row.symbol && sameHoldingSymbol(row.symbol, symbol) && positionIsShort(row) === short)
-    const sum = (read: (position: Position) => unknown): number | null => {
+    const sum = (read: (position: Holding) => unknown): number | null => {
       if (!observed) return null
       const values = rows.map(row => nonnegative(read(row)))
       return values.some(value => value == null) ? null : values.reduce<number>((total, value) => total + (value ?? 0), 0)
     }
-    const extra = (position: Position, key: string): unknown =>
-      position.extra && typeof position.extra === 'object' ? (position.extra as Record<string, unknown>)[key] : undefined
-    return { volume: sum(row => row.volume), available: sum(row => row.available_volume),
-      today: sum(row => row.today_volume ?? extra(row, short ? 'short_td' : 'long_td')),
-      yesterday: sum(row => typeof row.today_volume === 'number' && row.volume != null
-        ? row.volume - row.today_volume : extra(row, short ? 'short_yd' : 'long_yd')) }
+    const extra = (row: Holding, key: string) =>
+      !isLivePosition(row) && row.extra && typeof row.extra === 'object' ? (row.extra as Record<string, unknown>)[key] : undefined
+    const today = (row: Holding) => isLivePosition(row) ? row.todayVolume : row.today_volume
+    return { volume: sum(row => row.volume), available: sum(row => isLivePosition(row) ? row.availableVolume : row.available_volume),
+      today: sum(row => today(row) ?? extra(row, short ? 'short_td' : 'long_td')),
+      yesterday: sum(row => {
+        const qty = today(row)
+        return typeof qty === 'number' && row.volume != null ? row.volume - qty : extra(row, short ? 'short_yd' : 'long_yd')
+      }) }
   }
   return { long: side(false), short: side(true) }
 }
@@ -189,9 +197,9 @@ function observationIssue({ orders, receipts, observedAt, stale }: ProjectionInp
   if (orders.data.some(order => order.uncertain || !['待成交', '已报', '部分成交'].includes(order.status))) return '部分委托或撤单结果尚未确认'
   if (receipts.some(receipt => ['submitting', 'unknown'].includes(receipt.state))) return '部分委托或撤单结果尚未确认'
   if (receipts.some(receipt => receipt.state === 'terminal' && orders.data.some(order =>
-    order.order_id === receipt.order_id && order.symbol === receipt.symbol))) return '委托列表与撤单终态回执尚未同步'
+    order.orderId === receipt.orderId && order.symbol === receipt.symbol))) return '委托列表与撤单终态回执尚未同步'
   const observed = observedAt ? Date.parse(observedAt) : NaN
-  const sampled = Date.parse(orders.sampled_at)
+  const sampled = Date.parse(orders.sampledAt)
   if (!Number.isFinite(observed) || !Number.isFinite(sampled) || observed !== sampled) {
     return '持仓与委托采样时间不同，无法确认成交是否已计入持仓'
   }
@@ -216,7 +224,7 @@ function projectionEffect(book: HoldingBook, projected: HoldingBook, target: num
 }
 
 function applyRemaining(book: HoldingBook, order: CurrentOrder): boolean {
-  const remaining = nonnegative(order.remaining_volume)
+  const remaining = nonnegative(order.remainingVolume)
   if (remaining == null) return false
   if (remaining <= EPS) return true
   const buy = ['BUY', '买入'].includes(order.direction)

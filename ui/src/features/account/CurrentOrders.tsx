@@ -30,29 +30,29 @@ function OrderRow({ order: snapshotOrder, receipt, state, quantityLabel, compact
   const order = receipt?.state === 'terminal' && receipt.order ? receipt.order : snapshotOrder
   const [expanded, setExpanded] = useState(false)
   const instanceId = useId()
-  const panel = `current-order-${encodeURIComponent(order.order_id)}${instanceId}`
+  const panel = `current-order-${encodeURIComponent(order.orderId)}${instanceId}`
   const qty = (value: number) => `${value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })}${quantityLabel ? ` ${quantityLabel}` : ''}`
   const uncertain = order.uncertain || receipt?.state === 'unknown'
   return <div className="border-t border-line">
     <div className={`${orderColumns(compact)} items-center py-3 text-[13px]`}>
-      <button type="button" aria-expanded={expanded} aria-controls={panel} aria-label={`${expanded ? '收起' : '展开'}委托 ${order.order_id}`}
+      <button type="button" aria-expanded={expanded} aria-controls={panel} aria-label={`${expanded ? '收起' : '展开'}委托 ${order.orderId}`}
         onClick={() => setExpanded(!expanded)} className="flex min-h-8 min-w-0 cursor-pointer items-center gap-1.5 text-left font-medium">
         <ChevronDown size={14} aria-hidden className={`shrink-0 transition-transform motion-reduce:transition-none ${expanded ? 'rotate-180' : '-rotate-90'}`} />
         <OverflowText text={order.symbol} className="min-w-0" />
       </button>
       <span>{orderDirection(order.direction)}<small className="block text-ink-3">{orderOffset(order.offset)}</small></span>
-      <span className="num">{order.order_type === 'MARKET' || order.order_type === '市价' ? '市价' : order.price.toLocaleString('zh-CN', { maximumFractionDigits: 8 })}</span>
-      <span className="num">{qty(order.volume)}<small className="block text-ink-3">已成 {qty(order.filled_volume)}</small></span>
+      <span className="num">{order.orderType === 'MARKET' || order.orderType === '市价' ? '市价' : order.price.toLocaleString('zh-CN', { maximumFractionDigits: 8 })}</span>
+      <span className="num">{qty(order.volume)}<small className="block text-ink-3">已成 {qty(order.filledVolume)}</small></span>
       <span className={uncertain || receipt?.state === 'failed' ? 'text-warn' : 'text-ink-2'}><InkRewrite text={orderState(order, receipt)} tone="label" /></span>
-      <button type="button" aria-label={`撤单 ${order.symbol} ${order.order_id}`} disabled={!canCancelOrder(order, receipt, orderQueryUncertain(state))}
+      <button type="button" aria-label={`撤单 ${order.symbol} ${order.orderId}`} disabled={!canCancelOrder(order, receipt, orderQueryUncertain(state))}
         onClick={() => void state.cancel(order)} className="min-h-8 cursor-pointer text-accent hover:underline disabled:cursor-default disabled:text-ink-3 disabled:no-underline">撤单</button>
     </div>
     <div id={panel} inert={!expanded} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
       <div className="min-h-0 overflow-hidden"><dl className="grid grid-cols-[90px_minmax(0,1fr)] gap-x-3 gap-y-1.5 pb-4 pl-5 text-[12.5px] text-ink-2 [&_dd]:break-all [&_dt]:text-ink-3">
-        <dt>订单编号</dt><dd>{order.order_id}</dd><dt>下单时间</dt><dd>{order.create_time?.replace('T', ' ') ?? '未知'}</dd>
-        <dt>剩余数量</dt><dd>{qty(order.remaining_volume)}{order.uncertain ? '（最后已知值）' : ''}</dd>
-        <dt>关联执行</dt><dd>{order.execution_id ?? '未关联'}</dd>
-        {Object.entries(order.native_identity).map(([key, value]) => <div key={key} className="contents"><dt>{key}</dt><dd>{value}</dd></div>)}
+        <dt>订单编号</dt><dd>{order.orderId}</dd><dt>下单时间</dt><dd>{order.createTime?.replace('T', ' ') ?? '未知'}</dd>
+        <dt>剩余数量</dt><dd>{qty(order.remainingVolume)}{order.uncertain ? '（最后已知值）' : ''}</dd>
+        <dt>关联执行</dt><dd>{order.executionId ?? '未关联'}</dd>
+        {Object.entries(order.nativeIdentity).map(([key, value]) => <div key={key} className="contents"><dt>{key}</dt><dd>{value}</dd></div>)}
         <OrderDetails order={order} />
         {receipt && <><dt>撤单结果</dt><dd>{receipt.message}</dd></>}
       </dl></div>
@@ -73,10 +73,10 @@ function orderColumns(compact = false): string {
 }
 
 function OrdersTable({ rows, state, units, compact, broker_type, loading, emptyText }: { loading?: boolean; emptyText?: string; rows: CurrentOrder[]; state: OrdersState; units?: BrokerCapability['units']; compact?: boolean; broker_type?: string }) {
-  const receiptOf = (order: CurrentOrder) => state.receipts.find(r => r.order_id === order.order_id && r.symbol === order.symbol)
+  const receiptOf = (order: CurrentOrder) => state.receipts.find(r => r.orderId === order.orderId && r.symbol === order.symbol)
   if (!compact) return <OrderRecordsTable orders={rows.map(order => { const receipt = receiptOf(order); return receipt?.state === 'terminal' && receipt.order ? receipt.order : order })} broker_type={broker_type} units={units} loading={loading} emptyText={emptyText}
     formatTime={value => { const timestamp = shanghaiTime(value ?? ''); return value && Number.isFinite(timestamp) ? new Date(timestamp + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ') : '未知' }} statusText={order => orderState(order, receiptOf(order))}
-    action={order => <button type="button" aria-label={`撤单 ${order.symbol} ${order.order_id}`} disabled={!canCancelOrder(order, receiptOf(order), orderQueryUncertain(state))}
+    action={order => <button type="button" aria-label={`撤单 ${order.symbol} ${order.orderId}`} disabled={!canCancelOrder(order, receiptOf(order), orderQueryUncertain(state))}
       onClick={() => void state.cancel(order)} className="min-h-8 cursor-pointer text-accent disabled:cursor-default disabled:text-ink-3">撤单</button>} />
   return <div className="overflow-x-auto"><div className={compact ? 'min-w-[408px]' : 'min-w-[650px]'}>
     <div className={`${orderColumns(compact)} py-2 text-[12px] text-ink-3`}><span>合约</span><span>{compact ? '买卖/开平' : '买卖 / 开平'}</span><span>委托价</span><span>委托 / 已成</span><span>状态</span><span>操作</span></div>
@@ -95,7 +95,7 @@ function ReceiptResult({ receipt }: { receipt: CancelReceipt }) {
       {receipt.symbol} · {label}
     </button>
     <div id={panel} inert={!expanded} aria-hidden={!expanded} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
-      <div className="min-h-0 overflow-hidden"><p className="break-words py-1 text-ink-2">{receipt.message}{receipt.order && receipt.state === 'terminal' ? ` · 已成 ${receipt.order.filled_volume} / ${receipt.order.volume}` : ''}</p></div>
+      <div className="min-h-0 overflow-hidden"><p className="break-words py-1 text-ink-2">{receipt.message}{receipt.order && receipt.state === 'terminal' ? ` · 已成 ${receipt.order.filledVolume} / ${receipt.order.volume}` : ''}</p></div>
     </div>
   </div>
 }
@@ -109,7 +109,7 @@ export function CurrentOrdersContent({ state, units, symbolFilter, broker_type, 
   compact?: boolean
 }) {
   const data = state.query.data
-  const delayed = useReadWarningDelay(`${state.accountId}:${data?.instance_id ?? ''}`, state.query.stale || data?.complete === false)
+  const delayed = useReadWarningDelay(`${state.accountId}:${data?.instanceId ?? ''}`, state.query.stale || data?.complete === false)
   const reconcileFailed = state.query.refreshError != null
   const notice = `${reconcileFailed ? '本次核对未完成。' : '在途委托更新暂不可用。'}${data ? '当前显示上次读取结果。' : '尚未取得委托记录，请稍后重试。'}${state.query.error ? `原因：${state.query.error.message}` : ''}`
   const rows = data?.data.filter(order => !symbolFilter || symbolFilter(order.symbol)) ?? []
@@ -126,6 +126,6 @@ export function CurrentOrdersContent({ state, units, symbolFilter, broker_type, 
     {compact && state.connectionReady && data && rows.length === 0 && data.complete && !state.query.stale && <p className={compact ? 'py-2 text-[13px] text-ink-3' : 'py-8 text-center text-sm text-ink-3'}>{symbolFilter ? '该品种当前无在途委托' : '当前无在途委托'}</p>}
     {(!compact || rows.length > 0) && <OrdersTable rows={rows} state={state} units={units} compact={compact} broker_type={broker_type} loading={state.query.loading}
       emptyText={data?.complete && !state.query.stale ? '当前无在途委托' : '委托状态待确认'} />}
-    {feedback.length > 0 && <div className="mt-3 border-t border-line py-3 text-[12.5px]">{feedback.map(receipt => <ReceiptResult key={receipt.request_id} receipt={receipt} />)}</div>}
+    {feedback.length > 0 && <div className="mt-3 border-t border-line py-3 text-[12.5px]">{feedback.map(receipt => <ReceiptResult key={receipt.requestId} receipt={receipt} />)}</div>}
   </>
 }

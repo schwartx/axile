@@ -1,46 +1,20 @@
-import type { Position } from '@/types/api'
+import type { EquityEstimate as Estimate, Position } from '@/lib/api/runtime/account_pb'
 
-export interface EstimatedPosition extends Position {
-  symbol: string
-  direction: '多头' | '空头'
-  volume: number
-  market_value: number | null
-  price: number | null
-  quote_time: string | null
-  closed: boolean
-  pnl: number | null
-  daily_holding_pnl?: number | null
-  unrealized_pnl?: number | null
-}
+export type { Estimate, Position as EstimatedPosition }
 
-export interface Estimate {
-  status: 'ok'
-  price_basis?: 'mark' | 'last'
-  base: number
-  equity: number | null
-  projected: boolean
-  reconciling: boolean
-  expired: boolean
-  available: number
-  observed_at: string
-  positions: EstimatedPosition[]
-}
-
-export function holdingPnl(position: EstimatedPosition) {
-  return position.unrealized_pnl ?? position.daily_holding_pnl
+export function holdingPnl(position: Position) {
+  return position.unrealizedPnl ?? position.dailyHoldingPnl
 }
 
 export function valuationNotice(estimate: Estimate): string | null {
   if (estimate.expired) return '交易日已切换 · 估值不完整'
   const { positions } = estimate
   const closed = positions.filter(position => position.closed).length
-  const incomplete = estimate.equity == null || positions.some(p => holdingPnl(p) == null || p.market_value == null)
+  const incomplete = estimate.equity == null || positions.some(p => holdingPnl(p) == null || p.marketValue == null)
   const labels = []
   if (closed) labels.push(closed === positions.length ? '休市 · 快照估值' : '部分休市 · 快照估值')
-  if (estimate.price_basis === 'last' && positions.some(p => !p.closed && !p.quote_time)) labels.push('等待行情 · 快照估值')
+  if (estimate.priceBasis === 'last' && positions.some(p => !p.closed && !p.quoteTime)) labels.push('等待行情 · 快照估值')
   if (incomplete) labels.push('估值不完整')
   if (estimate.reconciling) labels.push('持仓待对齐 · 沿用原基准估值')
   return labels.join(' · ') || null
 }
-
-export type Sample = Estimate | { status: 'refresh' | 'quotes' } | null

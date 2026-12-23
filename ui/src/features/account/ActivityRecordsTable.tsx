@@ -30,7 +30,7 @@ function TradeRow({ trade, broker_type, units, formatTime, extraColumns }: {
       {extraColumns.map(column => <td key={column.key} data-numeric={column.numeric || undefined} className={`${column.numeric ? 'num text-right' : ''} ${column.color?.(trade) ?? ''}`}>
         <OverflowText text={column.text(trade)} />
       </td>)}
-      <td className="sticky right-0 w-8 bg-dialog"><button type="button" aria-expanded={expanded} aria-controls={panelId} aria-label={`${expanded ? '收起' : '展开'}成交 ${trade.trade_id}`}
+      <td className="sticky right-0 w-8 bg-dialog"><button type="button" aria-expanded={expanded} aria-controls={panelId} aria-label={`${expanded ? '收起' : '展开'}成交 ${trade.tradeId}`}
         onClick={() => setExpanded(value => !value)} className="flex min-h-8 w-full cursor-pointer items-center justify-end text-ink-3 hover:text-ink-1">
         <ChevronDown size={15} aria-hidden className={`transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} />
       </button></td>
@@ -64,7 +64,7 @@ export function ActivityRecordsTable({ trades, orders, units, formatTime, broker
     { key: 'details', label: '详情' },
   ]
   if (trades) return <RecordTable columns={columns} kind="trade" loading={loading} empty={!trades.length} emptyText={emptyText ?? '暂无成交记录'}>
-    {trades.map(trade => <TradeRow key={JSON.stringify(['trade', trade.symbol, trade.trade_id, trade.time])} trade={trade} broker_type={broker_type} units={units} formatTime={formatTime} extraColumns={extraColumns} />)}
+    {trades.map(trade => <TradeRow key={JSON.stringify(['trade', trade.symbol, trade.tradeId, trade.time])} trade={trade} broker_type={broker_type} units={units} formatTime={formatTime} extraColumns={extraColumns} />)}
   </RecordTable>
   return <OrderRecordsTable orders={orders ?? []} broker_type={broker_type} units={units} formatTime={formatTime} loading={loading} emptyText={emptyText} />
 }

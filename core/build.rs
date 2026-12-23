@@ -73,19 +73,10 @@ fn main() {
             "PresentationField",
             "PresentationAction",
             "LastExecution",
-            "OrderSnapshot",
-            "LiveOrder",
-            "CancelReceipt",
-            "LiveTrade",
-            "OperationFailure",
-            "AccountActivity",
-            "EquityEstimate",
             "Observation",
             "Position",
             "PositionFee",
             "AssetIndex",
-            "CashBalance",
-            "AccountAssets",
             "AccountReturns",
             "DailyPnl",
             "SignalDailyPnl",
@@ -107,12 +98,12 @@ fn main() {
                 config.message_attribute(&path, "#[serde(default)]");
             }
         }
-        for name in ["LiveOrder", "LiveTrade", "Position", "AccountAssets"] {
-            config.field_attribute(
-                format!("{name}.raw"),
-                r#"#[serde(deserialize_with = "broker_fields")]"#,
-            );
+        // 通知样例将账户资产写入脚本上下文。
+        for name in ["AccountAssets", "CashBalance"] {
+            config.message_attribute(name, "#[derive(serde::Serialize)]");
         }
+        // 持仓观测只含摘要，账本订阅自行筛选扩展字段。
+        config.field_attribute("Position.raw", "#[serde(skip_deserializing)]");
         config.enum_attribute(
             ".axile.account.v1.ConnectionCell.value",
             "#[derive(serde::Serialize, serde::Deserialize)] #[serde(untagged)]",
@@ -122,8 +113,8 @@ fn main() {
             "TargetSnapshot",
             "TargetSizing",
             "SymbolValues",
-            "LiveOrder",
-            "AccountAssets",
+            ".axile.account.v1.LiveOrder.native_identity",
+            ".axile.account.v1.AccountAssets.asset_indices",
         ]);
         config.compile_fds(compiler.file_descriptor_set()).unwrap();
     }

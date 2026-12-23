@@ -600,7 +600,7 @@ export function ExecutionDetailPage() {
   const rawEvents = events.data?.data ?? []
   const hasAnyData = status.data != null || events.data != null || artifacts.data != null
   const orderSnapshot = useExecutionOrders(accountId, active && isLive)
-  const liveOrders = orderSnapshot?.data.filter(order => order.execution_id === executionId) ?? []
+  const liveOrders = orderSnapshot?.data.filter(order => order.executionId === executionId) ?? []
   const model = hasAnyData ? buildExecutionDetail(rawEvents, artifacts.data?.data ?? [], status.data, detail.data, liveOrders) : null
   const sessionClosed = model?.conclusion.sessionScope === 'all'
   const eventPhase = executionEventPhase(rawEvents, sessionClosed)

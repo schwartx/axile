@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { AccountAssetsSchema, AccountReturnsSchema, ObservationSchema, PresentationSchema, TargetSnapshotSchema, type TargetSnapshot, WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
+import { type AccountReturns, type AssetIndex, type Observation, type SizingRow, type TargetSnapshot, WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
 import { connectionRun } from './connectionProgress'
-import { subscribeAccount, view } from './runtime'
+import { subscribeAccount } from './runtime'
 import { useLiveConnection } from '@/stores/liveConnection'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useDomainStore } from '@/stores/domain'
 import { performanceChanged } from '@/features/history/performanceCache'
 import { compareHoldings, displayTarget } from '@/lib/holdingComparison'
-import type { AccountAssets, TargetWeightSnapshot, AccountConnectionDetail, AccountOverview, MarketDataStatus, Position } from '@/types/api'
+import type { TargetSizingRow, TargetSizingAvailability, TargetWeightSnapshot, AccountConnectionDetail, AccountOverview, MarketDataStatus } from '@/types/api'
 
 export { Topic }
 
@@ -31,8 +31,7 @@ function detail(value: NonNullable<AccountUpdate['connection']>): AccountConnect
   const trading = value.trading
   const session = trading?.session
   const status = trading?.status === 'ok' && !value.ready ? 'recovering' : statuses[trading?.status ?? ''] ?? 'unknown'
-  const presentation = status === 'unavailable' && session?.presentation
-    ? view<AccountConnectionDetail['presentation']>(PresentationSchema, session.presentation) : null
+  const presentation = status === 'unavailable' ? session?.presentation ?? null : null
   return {
     status, worker_alive: true,
     observed_at: session?.observedAt ?? null, sampled_at: new Date(Number(value.sampledAtMs)).toISOString(),
@@ -62,25 +61,69 @@ function execution(id: number, update: AccountUpdate | null) {
   }
 }
 
-type Observation = {
-  id: number; created_at: string; currency: string | null; total_asset: number; available_cash: number | null
-  positions_known: boolean | null; positions: Position[] | null
-}
 type Returns = Pick<AccountOverview, 'performance' | 'live_daily_pnl' | 'signal_daily_pnl' | 'live_daily_return' | 'observation_id'>
 type Result = Pick<AccountOverview, 'last_exec_at' | 'last_is_success' | 'last_output_status'>
 
+// 目标和绩效与历史页面共用展示模型。数值映射直接引用解码结果。
+function indexFields(index?: AssetIndex) {
+  if (!index) return
+  return {
+    symbol: index.symbol, index: index.index, ask_rate: index.askRate, time_ms: index.timeMs,
+    received_at: index.receivedAt, source: index.source, valuation_type: index.valuationType, assumed_at: index.assumedAt,
+  }
+}
+
+function sizingRow(row: SizingRow): TargetSizingRow {
+  const fx = row.valueConversion
+  return {
+    symbol: row.symbol, sizing_mode: row.sizingMode ?? '', status: row.status ?? '', reason_code: row.reasonCode ?? '',
+    strategy_weight: row.strategyWeight ?? null, account_weight: row.accountWeight ?? null,
+    account_multiplier: row.accountMultiplier ?? null, weight_precision: row.weightPrecision ?? null,
+    equity: row.equity ?? null, reference_price: row.referencePrice ?? null, unit_multiplier: row.unitMultiplier ?? null,
+    unit_notional: row.unitNotional ?? null, target_notional: row.targetNotional ?? null,
+    raw_quantity: row.rawQuantity ?? null, target_quantity: row.targetQuantity ?? null, current_quantity: row.currentQuantity ?? null,
+    quantity_step: row.quantityStep ?? null, min_quantity: row.minQuantity ?? null, min_notional: row.minNotional ?? null,
+    value_conversion: fx && { price_currency: fx.priceCurrency, value_currency: fx.valueCurrency, rate: fx.rate,
+      reference: { quote_index: indexFields(fx.reference?.quoteIndex), base_index: indexFields(fx.reference?.baseIndex), generation: fx.reference?.generation?.toString() } },
+  }
+}
+
 function targetSnapshot(data: TargetSnapshot): TargetWeightSnapshot {
-  const target = view<TargetWeightSnapshot>(TargetSnapshotSchema, data)
-  target.portfolio_id = data.portfolioId == null ? null : Number(data.portfolioId)
-  target.context_account_id = data.contextAccountId == null ? null : Number(data.contextAccountId)
-  target.quantities = data.quantities?.values ?? null
-  target.account_weights = data.accountWeights?.values ?? null
-  target.strategy_weights = data.strategyWeights?.values ?? null
-  target.calculated_at ??= null
-  target.execution_id ??= null
-  target.source ??= null
-  if (data.previous) target.previous = targetSnapshot(data.previous)
-  return target
+  const { sizing } = data
+  return {
+    portfolio_id: data.portfolioId == null ? null : Number(data.portfolioId),
+    context_account_id: data.contextAccountId == null ? null : Number(data.contextAccountId),
+    weights: data.weights, raw_targets: data.rawTargets, quantities: data.quantities?.values ?? null,
+    account_weights: data.accountWeights?.values ?? null, strategy_weights: data.strategyWeights?.values ?? null,
+    calculated_at: data.calculatedAt ?? null, execution_id: data.executionId ?? null,
+    source: (data.source ?? null) as TargetWeightSnapshot['source'], target_mode: data.targetMode as TargetWeightSnapshot['target_mode'],
+    portfolio_closed_symbols: data.portfolioClosedSymbols, strategy_quantity: data.strategyQuantity,
+    reference_quote_times: data.referenceQuoteTimes, previous: data.previous && targetSnapshot(data.previous),
+    sizing: sizing && { status: sizing.status as TargetSizingAvailability, execution_id: sizing.executionId ?? null,
+      calculated_at: sizing.calculatedAt ?? null, rows: Object.fromEntries(Object.entries(sizing.rows).map(([k, row]) => [k, sizingRow(row)])) },
+  }
+}
+
+function accountReturns(data: AccountReturns): Returns {
+  const { performance: p, signalDailyPnl: signal } = data
+  return {
+    observation_id: data.observationId == null ? null : Number(data.observationId),
+    live_daily_return: data.liveDailyReturn, live_daily_pnl: data.liveDailyPnl,
+    signal_daily_pnl: signal && (signal.unavailableReason === 'cash_flow' ? { unavailable_reason: signal.unavailableReason }
+      : { amount: signal.amount!, basis: signal.basis as 'opening' | 'previous_mark', daily_return: signal.dailyReturn ?? null, baseline_at: signal.baselineAt! }),
+    performance: p && {
+      status: p.status as NonNullable<Returns['performance']>['status'], version: p.version ?? null,
+      computed_at: p.computedAt ?? null, observed_at: p.observedAt ?? null, account_equity: p.accountEquity ?? null,
+      account_daily_return: p.accountDailyReturn ?? null, points: p.points.map(point => ({
+        date: point.date, observed_at: point.observedAt, record_id: point.recordId == null ? null : Number(point.recordId),
+        execution_id: point.executionId, sizing_fallback: point.sizingFallback, account_equity: point.accountEquity,
+        account_return: point.accountReturn ?? null, portfolio_return: point.portfolioReturn ?? null,
+        account_daily_return: point.accountDailyReturn ?? null, portfolio_daily_return: point.portfolioDailyReturn ?? null,
+        target_portfolio_return: point.targetPortfolioReturn, target_portfolio_daily_return: point.targetPortfolioDailyReturn,
+        difference: point.difference ?? null,
+      })),
+    },
+  }
 }
 
 function overview(id: number, publish: (row: AccountOverview | null) => void) {
@@ -108,12 +151,11 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
     if (update.schedule) schedule = update.schedule
     if (topic === Topic.ASSETS) ledger = {
       instanceId: update.instanceId, generation: update.generation,
-      assets: update.assets ? view<AccountAssets>(AccountAssetsSchema, update.assets) : undefined,
+      assets: update.assets,
     }
     if (update.target) target = targetSnapshot(update.target)
     if (topic === Topic.OBSERVATION) {
-      observation = update.observation ? view<Observation>(ObservationSchema, update.observation) : null
-      if (observation) observation.id = Number(observation.id)
+      observation = update.observation ?? null
     }
     if (update.result) result = {
       last_exec_at: update.result.lastExecAt ?? null,
@@ -121,27 +163,23 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
       last_output_status: update.result.lastOutputStatus ?? null,
     }
     if (update.performance) {
-      returns = view<Returns>(AccountReturnsSchema, update.performance)
-      returns.observation_id = update.performance.observationId == null ? null : Number(update.performance.observationId)
-      for (const point of returns.performance?.points ?? []) {
-        if (point.record_id != null) point.record_id = Number(point.record_id)
-      }
+      returns = accountReturns(update.performance)
       performanceChanged(id)
     }
     if (missing.size || !basic || !schedule || observation === undefined || !result || !returns || !target) return
     const portfolioId = basic.portfolioId == null ? null : Number(basic.portfolioId)
     if (target.portfolio_id !== portfolioId) return
     const signal = basic.brokerType === 'rebalance_signal'
-    const positions = signal && !observation?.positions_known ? null : observation?.positions ?? null
-    const weights = positions?.every(p => p.market_value != null)
-      ? positions.map(p => Math.abs(p.market_value!)).sort((a, b) => b - a).slice(0, 12) : []
-    const observationId = observation?.id ?? null
+    const positions = signal && !observation?.positionsKnown ? null : observation?.positions ?? null
+    const weights = positions?.every(p => p.marketValue != null)
+      ? positions.map(p => Math.abs(p.marketValue!)).sort((a, b) => b - a).slice(0, 12) : []
+    const observationId = observation ? Number(observation.id) : null
     const assets = ledger?.assets
-    const current = signal ? positions : assets?.positions_known === false ? null : assets?.positions ?? null
+    const current = signal ? positions : assets?.positionsKnown === false ? null : assets?.positions ?? null
     const selected = displayTarget(target, current)
-    const observedAt = typeof assets?.update_time === 'string' ? assets.update_time : null
-    const comparison = compareHoldings(selected, current, signal ? observation?.total_asset : assets?.total_asset,
-      signal ? observation?.created_at ?? null : observedAt, signal)
+    const observedAt = assets?.updateTime ?? null
+    const comparison = compareHoldings(selected, current, signal ? observation?.totalAsset : assets?.totalAsset,
+      signal ? observation?.createdAt ?? null : observedAt, signal)
     const sameReturns = returns.observation_id === observationId
     publish({
       account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, broker_type: basic.brokerType,
@@ -149,8 +187,8 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
       long_leverage: basic.longLeverage, short_leverage: basic.shortLeverage,
       portfolio_id: portfolioId,
       is_started: schedule.isStarted, is_scheduled: schedule.isScheduled, next_run_time: schedule.nextRunTime ?? null,
-      observation_id: observationId, total_asset: observation?.total_asset ?? 0, available_cash: observation?.available_cash,
-      asset_observed_at: observation?.created_at, positions, holdings_count: positions?.length ?? null, position_weights: weights,
+      observation_id: observationId, total_asset: observation?.totalAsset ?? 0, available_cash: observation?.availableCash,
+      asset_observed_at: observation?.createdAt, positions, holdings_count: positions?.length ?? null, position_weights: weights,
       ...result, performance: returns.performance,
       live_daily_return: sameReturns ? returns.live_daily_return : null,
       live_daily_pnl: sameReturns ? returns.live_daily_pnl : null,

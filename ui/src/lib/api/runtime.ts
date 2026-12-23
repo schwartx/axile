@@ -1,13 +1,8 @@
-import { create, toJson, type DescMessage, fromBinary, toBinary, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf'
+import { create, fromBinary, toBinary, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf'
 import { AccountService, AccountUpdateSchema, WatchRequestSchema, type WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
 
 export type { AccountUpdate }
 export { Fact } from './runtime/account_pb'
-
-// 复用 HTTP 视图的 snake_case 字段。直接得到对象，不经过 JSON 文本。
-export function view<T>(schema: DescMessage, message: MessageShape<DescMessage>): T {
-  return toJson(schema, message, { useProtoFieldName: true, alwaysEmitImplicit: true }) as T
-}
 
 export type RuntimeRequest = { type: 'runtime'; id: number; accountId: number; method: string; payload?: Uint8Array }
 export type RuntimeReply = { type: 'runtime'; id: number; payload?: Uint8Array; status: number }

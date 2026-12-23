@@ -44,7 +44,7 @@ export function useCurrentOrders(accountId: number, ledger: Ledger | null, setSc
   const open = openFor === accountId
   const query = { data, error, refreshError: failure?.accountId === accountId ? failure.error : null, stale: !connected || !connectionReady || !!error,
     loading: false, refreshing: checking === accountId,
-    updatedAt: data && (data.complete || data.data.length > 0 || data.count != null) ? Date.parse(data.sampled_at) : null, refresh }
+    updatedAt: data && (data.complete || data.data.length > 0 || data.count != null) ? Date.parse(data.sampledAt) : null, refresh }
   const snapshot = query.data
   useEffect(() => {
     if (!snapshot?.cancellations.length) return
@@ -59,20 +59,20 @@ export function useCurrentOrders(accountId: number, ledger: Ledger | null, setSc
     setOpenFor(accountId)
   }
   const cancel = async (order: CurrentOrder) => {
-    if (query.stale || !snapshot?.complete || !snapshot.instance_id) return
+    if (query.stale || !snapshot?.complete || !snapshot.instanceId) return
     const key = `${accountId}:${currentOrderKey(order)}`
     if (pending.current.has(key)) return
     pending.current.add(key)
     const requestId = crypto.randomUUID()
-    const receipt: CancelReceipt = { request_id: requestId, order_id: order.order_id, symbol: order.symbol,
-      state: 'submitting', message: '正在提交撤单请求', requested_at: new Date().toISOString(), order }
+    const receipt: CancelReceipt = { $typeName: 'axile.account.v1.CancelReceipt', requestId, orderId: order.orderId, symbol: order.symbol,
+      state: 'submitting', message: '正在提交撤单请求', requestedAt: new Date().toISOString(), order }
     const save = (value: CancelReceipt) => {
       if (currentAccount.current !== accountId) return
       setLocal(previous => ({ accountId, values: updateLocalReceipt(previous.accountId === accountId ? previous.values : [], value) }))
     }
     save(receipt)
     try {
-      save(await cancelCurrentOrder(accountId, order, requestId, snapshot.instance_id))
+      save(await cancelCurrentOrder(accountId, order, requestId, snapshot.instanceId))
     } catch {
       // HTTP 失败也可能发生在柜台收到请求之后；保留未知状态，等待回报或人工核对。
       save({ ...receipt, state: 'unknown', message: '撤单结果待确认，请刷新核对；未自动重试' })

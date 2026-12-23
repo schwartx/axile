@@ -1,25 +1,5 @@
-import { command, view } from '@/lib/api/runtime'
-import { RatesSchema } from '@/lib/api/runtime/account_pb'
+import { command } from '@/lib/api/runtime'
 import { apiGet, apiSend } from '@/lib/api/client'
-
-export interface MarginRates {
-  instrument_id: string
-  is_relative: boolean
-  long_ratio: number
-  long_per_lot: number
-  short_ratio: number
-  short_per_lot: number
-}
-
-export interface CommissionRates {
-  instrument_id: string
-  open_ratio: number
-  open_per_lot: number
-  close_ratio: number
-  close_per_lot: number
-  close_today_ratio: number
-  close_today_per_lot: number
-}
 
 export interface SettlementDocument {
   trading_day: string
@@ -30,11 +10,17 @@ export interface SettlementDocument {
 }
 
 export async function getMarginRates(id: number, symbol: string, signal: AbortSignal) {
-  return view<MarginRates>(RatesSchema, await command(id, 'getMarginRates', { symbol }, { signal }))
+  const rates = await command(id, 'getMarginRates', { symbol }, { signal })
+  const { longRatio, longPerLot, shortRatio, shortPerLot } = rates
+  if (longRatio == null || longPerLot == null || shortRatio == null || shortPerLot == null) throw new Error('费率数据不完整')
+  return { instrumentId: rates.instrumentId, isRelative: rates.isRelative, longRatio, longPerLot, shortRatio, shortPerLot }
 }
 
 export async function getCommissionRates(id: number, symbol: string, signal: AbortSignal) {
-  return view<CommissionRates>(RatesSchema, await command(id, 'getCommissionRates', { symbol }, { signal }))
+  const rates = await command(id, 'getCommissionRates', { symbol }, { signal })
+  const { openRatio, openPerLot, closeRatio, closePerLot, closeTodayRatio, closeTodayPerLot } = rates
+  if (openRatio == null || openPerLot == null || closeRatio == null || closePerLot == null || closeTodayRatio == null || closeTodayPerLot == null) throw new Error('费率数据不完整')
+  return { instrumentId: rates.instrumentId, openRatio, openPerLot, closeRatio, closePerLot, closeTodayRatio, closeTodayPerLot }
 }
 
 export function getSettlementStatement(id: number, day: string, signal: AbortSignal, refresh = false) {
