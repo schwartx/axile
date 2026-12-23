@@ -1,11 +1,10 @@
 """原生业务阶段的真实 SQLite 回滚和重启恢复契约。"""
 
-import asyncio
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
-from axile.main.execution import receipts, supplements
 from axile.shared._native import _core, _trading
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows as _rows
@@ -36,14 +35,31 @@ _RESULT = {
 }
 
 
+@contextmanager
+def _rollback_on(database, stage):
+    """在指定写入点中断事务，核对回滚后整库与写入前一致。"""
+    trigger = {
+        "outbox_insert": "INSERT ON notification_event",
+        "group_settlement": "UPDATE OF status ON supplement_group",
+        "asset_history": "INSERT ON account_asset_snapshot",
+        "facts_complete": "UPDATE OF facts_complete ON executerecord",
+        "recovery-terminal": "INSERT ON executerecord",
+    }[stage]
+    _sql(database, f"CREATE TRIGGER fail_write BEFORE {trigger} BEGIN SELECT RAISE(ABORT,'{stage}'); END")
+    before = _snapshot(database)
+    with pytest.raises(_core.NativeError, match=stage):
+        yield
+    assert _snapshot(database) == before
+    _sql(database, "DROP TRIGGER fail_write")
+
+
 def _snapshot(path):
     return online(snapshot, path)
 
 
 @pytest.fixture
-def database(native_database: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def database(native_database: Path) -> Path:
     scheduled_account(native_database)
-    monkeypatch.setattr("axile.shared.core.db.database_path", lambda: str(native_database))
     return native_database
 
 
@@ -95,20 +111,14 @@ def test_terminal_transition_supplement_and_outbox_are_atomic(database: Path, st
     accepted = seed_execution(database, execution_id, _NOW, supplement=True)
     # 迟到的唤醒不能撤销其他回调已认领、即将结算的步骤。
     step_id = accepted["supplement_step_id"]
-    assert not asyncio.run(supplements.cancel_groups(1, "schedule_interrupted", pending_step=step_id))
-    table, event = {
-        "outbox_insert": ("notification_event", "INSERT"),
-        "group_settlement": ("supplement_group", "UPDATE OF status"),
-        "asset_history": ("account_asset_snapshot", "INSERT"),
-        "facts_complete": ("executerecord", "UPDATE OF facts_complete"),
-    }[stage]
-    _sql(database, f"CREATE TRIGGER fail_finish BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'{stage}'); END")
-    before = _snapshot(database)
-    with pytest.raises(_core.NativeError, match=stage):
+    cancelled = native_store_call(
+        database,
+        "supplement_cancel_groups",
+        {"account_id": 1, "reason": "schedule_interrupted", "pending_step": step_id, "now": _NOW},
+    )
+    assert cancelled is False
+    with _rollback_on(database, stage):
         _terminal(database, execution_id)
-    assert _snapshot(database) == before
-
-    _sql(database, "DROP TRIGGER fail_finish")
     _terminal(database, execution_id)
     assert not _rows(database, "account_trade")
     assert _rows(database, "execution_receipt")[0]["outcome"] == "SUCCEEDED"
@@ -146,20 +156,13 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, interrupt
     # 旧库可能同时遗留两笔未收尾凭据；升级后仍应全部收尾。
     _sql(
         database,
-        "INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,created_at_us) VALUES('waiting',1,'rebalance','manual',1)",
+        "INSERT INTO execution_receipt(execution_id,account_id,kind,trigger_source,created_at_us) "
+        "VALUES('waiting',1,'rebalance','manual',1)",
     )
-    _sql(
-        database,
-        "CREATE TRIGGER fail_recovery BEFORE INSERT ON executerecord "
-        "BEGIN SELECT RAISE(ABORT,'recovery-terminal'); END",
-    )
-    before = _snapshot(database)
-    with pytest.raises(_core.NativeError, match="recovery-terminal"):
+    with _rollback_on(database, "recovery-terminal"):
         native_store_call(database, "recover_executions_on_startup", {"created_at": _NOW})
-    assert _snapshot(database) == before
-    _sql(database, "DROP TRIGGER fail_recovery")
     native_store_call(database, "recover_executions_on_startup", {"created_at": _NOW})
-    assert asyncio.run(receipts.open_receipts(1)) == []
+    assert native_store_call(database, "execution_receipts", {"account_id": 1}) == []
     assert {row["execution_id"] for row in _rows(database, "executerecord")} == {"interrupted", "waiting"}
     committed = _snapshot(database)
     native_store_call(database, "recover_executions_on_startup", {"created_at": _NOW})

@@ -1,6 +1,5 @@
 """在隔离库创建账户、补发组和受理记录。"""
 
-import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from uuid import uuid4
@@ -66,18 +65,14 @@ def scheduled_account(path):
     create_account(path, portfolio_id=1, cron_expr="*/15 * * * *", supplement={"count": 1, "interval_minutes": 1})
 
 
-async def seed_group(path, base):
-    from axile.main.execution import supplements
-    from axile.shared.repositories import get_account
-
-    account = await get_account(1)
-    assert account is not None and account.supplement is not None
+def seed_group(path, base):
+    """固定 scheduled_account 的历史指纹，验证 Rust 仍能接受已有排程。"""
     group = {
         "id": "group",
-        "fingerprint": supplements.fingerprint(account),
+        "fingerprint": "37ed27a0b099843cecfa8dade610ad8eca3c7e4c06bcffb90728e0b0290ee9b9",
         "base_scheduled_at": base.isoformat(),
         "expires_at": (base + timedelta(minutes=15)).isoformat(),
-        "configured_count": account.supplement.count,
+        "configured_count": 1,
         "effective_count": 0,
     }
     step = {"id": "first", "group_id": group["id"], "index": 0, "scheduled_at": base.isoformat()}
@@ -88,25 +83,14 @@ async def seed_group(path, base):
 
 def seed_execution(path, execution_id, now, *, supplement=False):
     account = native_store_call(path, "account_get", {"account_id": 1})
-    binding = native_store_call(
-        path,
-        "connection_begin",
-        {
-            "account_id": 1,
-            "instance_id": uuid4().hex,
-            "broker_type": account["broker_type"],
-            "account_config": account["account_config"],
-        },
-    )
-    assert binding is not None
-    step_id = asyncio.run(seed_group(path, datetime.fromisoformat(now))) if supplement else None
+    identity = dict(account_id=1, broker_type=account["broker_type"], instance_id=uuid4().hex)
+    assert native_store_call(path, "connection_begin", {**identity, "account_config": account["account_config"]})
+    step_id = seed_group(path, datetime.fromisoformat(now)) if supplement else None
     request = {
-        "account_id": 1,
+        **identity,
         "execution_id": execution_id,
-        "instance_id": binding["instance_id"],
         "kind": "rebalance",
         "trigger_source": "supplement" if step_id else "manual",
-        "broker_type": "ctp",
         "algorithm": "SINGLE-MAKER",
         "supplement_step_id": step_id,
         "created_at": now,

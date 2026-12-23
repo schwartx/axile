@@ -62,8 +62,6 @@ struct Budget {
     cancelled: Arc<AtomicBool>,
     rows: u64,
     bytes: u64,
-    log_files: usize,
-    log_scan_bytes: u64,
 }
 
 impl Budget {
@@ -73,8 +71,6 @@ impl Budget {
             cancelled: Arc::default(),
             rows: 0,
             bytes: 0,
-            log_files: 32,
-            log_scan_bytes: MAX_BYTES,
         }
     }
 

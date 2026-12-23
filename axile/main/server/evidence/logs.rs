@@ -13,7 +13,9 @@ use flate2::read::MultiGzDecoder;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::{Budget, Result};
+use super::{Budget, Result, MAX_BYTES};
+
+const MAX_LOG_FILES: usize = 32;
 
 #[derive(Default)]
 struct Logs {
@@ -51,12 +53,12 @@ pub(super) fn collect(
                     && entry.file_type().is_ok_and(|kind| kind.is_file())
             })
             .map(|entry| entry.path())
-            .take(budget.log_files.saturating_add(1))
+            .take(MAX_LOG_FILES + 1)
             .collect::<Vec<_>>();
         if files.is_empty() {
             logs.issues.insert("log_files_unavailable");
         }
-        if files.len() > budget.log_files {
+        if files.len() > MAX_LOG_FILES {
             logs.issues.insert("log_file_limit");
             files.pop();
         }
@@ -137,7 +139,7 @@ impl Logs {
         let mut line = Vec::new();
         while remaining != Some(0) {
             budget.check(0, 0)?;
-            let available = budget.log_scan_bytes - self.scanned_bytes;
+            let available = MAX_BYTES - self.scanned_bytes;
             if available == 0 {
                 self.issues.insert("log_scan_limit");
                 break;

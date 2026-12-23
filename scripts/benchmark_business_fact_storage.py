@@ -551,7 +551,8 @@ def write_assets(item: dict) -> None:
     persist_post_execute_assets_sync(account_id=1, execution_id=item["execution_id"], payload=item["raw_result"])
 
 
-async def _write_target(item: dict, sessions) -> None:
+async def _write_legacy_target(item: dict, sessions) -> None:
+    """Only the historical SQLAlchemy checkout supplies this session-based writer."""
     from axile.main.target_weight_snapshots import append_target_weight_snapshot
 
     options = {
@@ -562,9 +563,6 @@ async def _write_target(item: dict, sessions) -> None:
         "source": "execution",
         "execution_id": item["execution_id"],
     }
-    if sessions is None:
-        await append_target_weight_snapshot(**options)
-        return
     async with sessions() as session:
         await append_target_weight_snapshot(session, **options)
 
@@ -884,7 +882,7 @@ def _write_fixture_row(item: dict, sessions, scope: str, phases: dict) -> None:
     start = time.perf_counter()
     if scope == "lifecycle":
         for phase, action in (
-            ("target", lambda: asyncio.run(_write_target(item, sessions))),
+            ("target", lambda: asyncio.run(_write_legacy_target(item, sessions))),
             ("input", lambda: write_input(item)),
             ("assets", lambda: write_assets(item)),
         ):

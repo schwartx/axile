@@ -16,7 +16,6 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("read_raw", "read_gzip", "timeline", "tree", "evidence")
@@ -153,23 +152,18 @@ def worker(case: str, directory: Path) -> dict:
     from axile.shared import log_files
 
     if case == "evidence":
-        from axile.main.evidence.logs import collect_logs
-        from axile.main.evidence.models import ExportBudget
+        from axile.shared._native import _core
     imported = time.perf_counter()
     assert Path(log_files.__file__).resolve().is_relative_to(ROOT)
     paths = sorted((directory / ("gzip" if case == "read_gzip" else "raw")).iterdir())
-    snapshot = SimpleNamespace(
-        account={"id": 7},
-        iter_contexts=lambda: [SimpleNamespace(execution_id=f"bench-E{index}") for index in range(1, 4)],
-    )
     expected_count = json.loads((directory / "dataset.json").read_text())["events"]
     entrypoint = "read_logs"
     started_work = time.perf_counter()
     if case == "evidence":
-        rows, report = collect_logs(directory / "evidence", snapshot, ExportBudget())
+        rows, report = json.loads(_core.evidence_logs(directory / "evidence", 7, ["bench-E1", "bench-E2", "bench-E3"]))
         result = {"rows": rows, "report": report}
         count = len(rows)
-        entrypoint = "collect_logs"
+        entrypoint = "evidence_logs"
     elif case in ("timeline", "tree") and callable(getattr(log_files, "format_logs", None)):
         result = log_files.format_logs(paths, case)
         count = expected_count
@@ -203,11 +197,9 @@ def source_hashes() -> dict[str, str]:
         ROOT / name
         for name in (
             "axile/shared/log_files.py",
-            "axile/main/evidence/logs.py",
             "axile/main/server/evidence.rs",
             "axile/main/server/evidence/logs.rs",
             "axile/main/server/evidence/bindings.rs",
-            "axile/main/evidence/models.py",
             "axile/algorithms/utils/clock.py",
         )
     ]

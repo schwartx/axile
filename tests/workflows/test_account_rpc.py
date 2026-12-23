@@ -11,9 +11,9 @@ import pytest
 
 from axile.account.process import _settings
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, get_default_clock, set_default_clock
-from axile.main.execution import receipts
 from axile.shared._native import _core
 from axile.shared.core import db
+from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
 from axile.shared.protocol.account_pb2_grpc import AccountServiceStub
 from tests.support._execution_test_support import create_account
@@ -86,17 +86,14 @@ async def test_busy_account_never_queues_or_replaces_execution(native_database, 
         first = await stub.Execute(request, metadata=web)
         known = await stub.GetExecution(pb.ExecutionQuery(execution_id=request.command_id), metadata=web)
         assert known.execution_id == first.execution_id != request.command_id
-        clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
-        with pytest.raises(grpc.aio.AioRpcError) as busy:
-            await stub.Execute(clear)
-        assert busy.value.code() == grpc.StatusCode.ABORTED
-        with pytest.raises(grpc.aio.AioRpcError) as busy:
-            await stub.Execute(
-                pb.ExecuteRequest(kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual", command_id="new")
-            )
-        assert busy.value.code() == grpc.StatusCode.ABORTED
+        for command, kind in (("clear", pb.ExecuteRequest.CLEAR_POSITIONS), ("new", pb.ExecuteRequest.REBALANCE)):
+            with pytest.raises(grpc.aio.AioRpcError) as busy:
+                await stub.Execute(pb.ExecuteRequest(command_id=command, kind=kind, trigger_source="manual"))
+            assert busy.value.code() == grpc.StatusCode.ABORTED
         assert await stub.Execute(request, metadata=web) == first
-        assert [r.execution_id for r in await receipts.open_receipts(1)] == [first.execution_id]
+        active = await native_operation("execution_receipts", {"account_id": 1})
+        assert [row["execution_id"] for row in active] == [first.execution_id]
         await stub.Terminate(pb.TerminateRequest(execution_id=first.execution_id))
         release.set()
-        assert (await receipts.receipt(first.execution_id)).status.value == "TERMINATED"
+        receipt = await native_operation("execution_receipt", {"execution_id": first.execution_id})
+        assert receipt["status"] == "TERMINATED"

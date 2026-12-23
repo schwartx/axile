@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from axile.shared.trading_calendar import night_session
+from axile.shared._native._trading import night_session
 
 
 def test_no_night_session_before_holiday_or_with_missing_calendar():

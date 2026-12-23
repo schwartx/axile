@@ -8,8 +8,8 @@ import pytest
 from axile.algorithms.utils.clock import clock_now_ms
 from axile.shared._native._trading import PriceData
 from axile.shared.db.models import now_str
+from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
-from axile.shared.repositories import get_account
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import signal_account
 from tests.workflows.test_account_rpc import account_rpc
@@ -105,7 +105,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
 
         clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
         await finish(stub, clock, await stub.Execute(clear))
-        stopped = await get_account(1)
-        assert stopped and not stopped.is_started
+        stopped = await native_operation("account_get", {"account_id": 1})
+        assert not stopped["is_started"]
         closed = await assets(stub)
         assert not closed["positions"] and closed["total_asset"] == pytest.approx(9997.001)
