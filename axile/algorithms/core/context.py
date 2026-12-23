@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 from math import isfinite
 from threading import Thread
-from typing import Any, NamedTuple, Self
+from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 from axile.algorithms.exceptions import AlgorithmParamsError, OrderInputValidationError
 from axile.shared._native import _trading
@@ -234,7 +234,14 @@ class OrderHandle:
         return self
 
 
-class AlgorithmContext(_trading.Leg):
+# 实盘从原生执行腿获得这些成员，仿真由自己的虚拟时钟和账本提供。
+if TYPE_CHECKING:
+    _Leg = _trading.Leg
+else:
+    _Leg = object
+
+
+class AlgorithmContext(_Leg):
     """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
     def __init__(self, leg):
@@ -372,6 +379,10 @@ class AlgorithmContext(_trading.Leg):
         return await asyncio.get_running_loop().run_in_executor(_models, partial(function, *args, **kwargs))
 
 
+class _AccountContext(AlgorithmContext, _trading.Leg):
+    """账户进程由原生执行腿提供报价、回报及等待条件。"""
+
+
 class _AlgorithmLoop:
     """每轮执行用一个事件循环运行策略协程，账户推进和 SDK 请求由 Rust 调度。"""
 
@@ -423,7 +434,7 @@ class _AlgorithmLoop:
 
     @staticmethod
     async def _invoke(leg):
-        await AlgorithmContext(leg)._invoke()
+        await _AccountContext(leg)._invoke()
 
     def suspend(self, run, leg, ticket):
         future = self.loop.create_future()

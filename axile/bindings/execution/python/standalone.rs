@@ -1,0 +1,370 @@
+//! 单品种数量增量实验。调用方推进时钟并提交回报，规划、额度与核清复用账户引擎。
+use super::{algorithm_error, error, views, PyOrderState, PyProgress, PyTrade};
+use crate::bindings::ledger::{facts::PyOrder, Ledger, StandaloneReports};
+use axile_accounting::{
+    control::{ControlSession, Progress, Risk},
+    engine::{
+        Action, Cleanup, Command, Condition, Driver, Intent, Plan, QuoteRequest, Reply, Rules,
+        Start, Watch,
+    },
+};
+use pyo3::{
+    exceptions::{PyRuntimeError, PyValueError},
+    prelude::*,
+};
+
+const RUN: &str = "sim";
+type Receipt = (&'static str, u64, Option<PyTrade>);
+type Failure = (String, String, bool, Option<f64>);
+type Notice = (u64, Receipt, Option<Failure>);
+
+#[pyclass(module = "axile.shared._native._trading")]
+pub(super) struct StandaloneExecution {
+    driver: Driver,
+    ledger: Ledger,
+    risk: Risk,
+    leg: u64,
+    step: f64,
+    tick: f64,
+    pending: Option<Command>,
+}
+
+#[pymethods]
+impl StandaloneExecution {
+    #[new]
+    fn new(
+        reports: &StandaloneReports,
+        policy: &Bound<'_, PyAny>,
+        symbol: String,
+        delta: f64,
+        step: f64,
+        tick: f64,
+        deadline: f64,
+    ) -> PyResult<Self> {
+        let mut risk = Risk::default();
+        let session =
+            ControlSession::from_policy(axile_storage::flow_input(policy)?, "algorithm".into())
+                .map_err(error)?;
+        risk.controls.insert(RUN.into(), session);
+        let ledger = reports.ledger.clone();
+        let mut input = axile_accounting::engine::Input::default();
+        input.0.push((symbol, delta));
+        let start = Start {
+            targets: input.into(),
+            clearing: false,
+        };
+        let driver = Driver::start_engine(
+            &mut ledger.lock(),
+            &risk,
+            RUN,
+            Some(deadline),
+            true,
+            1,
+            start,
+            RUN.into(),
+        )
+        .map_err(error)?;
+        Ok(Self {
+            driver,
+            ledger,
+            risk,
+            leg: 0,
+            step,
+            tick,
+            pending: None,
+        })
+    }
+
+    fn advance(&mut self, py: Python<'_>, now: f64, ms: i64) -> PyResult<(Vec<Notice>, Py<PyAny>)> {
+        let mut book = self.ledger.lock();
+        let mut notices = Vec::new();
+        loop {
+            let batch = self
+                .driver
+                .advance(&mut book, &mut self.risk, RUN, now, ms)
+                .map_err(error)?;
+            notices.extend(batch.completed.into_iter().map(|n| {
+                (
+                    n.ticket,
+                    (n.status, n.handle, n.trade.map(PyTrade::from)),
+                    n.error
+                        .map(|f| (f.code, f.message, f.blocked, f.retry_after)),
+                )
+            }));
+            debug_assert!(batch.commands.len() <= 1);
+            let Some(cmd) = batch.commands.into_iter().next() else {
+                let state = if batch.finished { "finished" } else { "wait" };
+                return Ok((
+                    notices,
+                    (state, batch.wake).into_pyobject(py)?.into_any().unbind(),
+                ));
+            };
+            let mut response = Reply::default();
+            if matches!(&cmd.action, Action::Submit(_) | Action::Cancel(..)) {
+                let allowed = self
+                    .driver
+                    .authorize_command(&book, &self.risk, RUN, &cmd, now, ms, None);
+                if !matches!(allowed, Ok(true)) {
+                    response.failure = allowed.err();
+                    self.driver
+                        .respond(&mut book, &mut self.risk, RUN, &cmd, response, now)
+                        .map_err(error)?;
+                    continue;
+                }
+            }
+            match &cmd.action {
+                Action::Plan(rows) => {
+                    response.plans = Some(
+                        rows.iter()
+                            .map(|(symbol, ..)| Plan {
+                                symbol: symbol.clone(),
+                                pricing: (
+                                    "units".into(),
+                                    "delta".into(),
+                                    0.,
+                                    1.,
+                                    Some(self.step),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                ),
+                                rules: Rules {
+                                    step: Some(self.step),
+                                    tick: Some(self.tick),
+                                    ..Default::default()
+                                },
+                                option: false,
+                            })
+                            .collect(),
+                    );
+                }
+                Action::Launch => {
+                    self.leg = cmd.leg;
+                    return Ok((notices, ("launch",).into_pyobject(py)?.into_any().unbind()));
+                }
+                Action::Stop(..) => {
+                    return Ok((
+                        notices,
+                        ("deadline",).into_pyobject(py)?.into_any().unbind(),
+                    ))
+                }
+                Action::Submit(sub) => {
+                    if sub.market {
+                        return Err(PyValueError::new_err("现金仿真只支持限价单"));
+                    }
+                    charge(
+                        &self.driver,
+                        &cmd,
+                        &mut self.risk,
+                        "place_order",
+                        None,
+                        now,
+                        ms,
+                    )?;
+                    book.sending(&cmd.symbol, cmd.ticket, "", Some(1.))
+                        .map_err(error)?;
+                    let action = ("submit", cmd.ticket, sub.quantity, sub.price, sub.intent);
+                    self.pending = Some(cmd);
+                    return Ok((notices, action.into_pyobject(py)?.into_any().unbind()));
+                }
+                Action::Cancel(key, _) | Action::Cleanup(Cleanup::Cancel(key)) => {
+                    if matches!(cmd.action, Action::Cancel(..)) {
+                        charge(
+                            &self.driver,
+                            &cmd,
+                            &mut self.risk,
+                            "cancel_order",
+                            Some(&key.1),
+                            now,
+                            ms,
+                        )?;
+                    }
+                    let action = ("cancel", key.1.as_str())
+                        .into_pyobject(py)?
+                        .into_any()
+                        .unbind();
+                    self.pending = Some(cmd);
+                    return Ok((notices, action));
+                }
+                Action::Exercise(..) | Action::QueryExercise(_) => {
+                    return Err(PyValueError::new_err("现金仿真不支持行权"))
+                }
+                // 同步交易所已在下一步之前交付全部成交和委托。
+                Action::Subscribe(_)
+                | Action::CheckOrders
+                | Action::QueryOrders
+                | Action::RefreshCash
+                | Action::Reconcile(_)
+                | Action::Trades(_)
+                | Action::Cleanup(_) => {}
+            }
+            self.driver
+                .respond(&mut book, &mut self.risk, RUN, &cmd, response, now)
+                .map_err(error)?;
+        }
+    }
+
+    fn respond(&mut self, now: f64, id: Option<String>) -> PyResult<()> {
+        let cmd = self
+            .pending
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("没有待确认的操作"))?;
+        self.driver
+            .respond(
+                &mut self.ledger.lock(),
+                &mut self.risk,
+                RUN,
+                &cmd,
+                Reply {
+                    id,
+                    ..Default::default()
+                },
+                now,
+            )
+            .map_err(error)
+    }
+    fn finished(&mut self, py: Python<'_>, exc: Option<Py<PyAny>>) -> PyResult<()> {
+        let issue = exc
+            .map(|e| algorithm_error::failure(py, &PyErr::from_value(e.into_bound(py))))
+            .transpose()?;
+        self.driver
+            .strategy_finished(RUN, self.leg, issue)
+            .map_err(error)
+    }
+    fn submit(&mut self, order: QuoteRequest, deadline: Option<f64>) -> PyResult<u64> {
+        self.request(Intent::Submit(order), deadline)
+    }
+    fn replace(&mut self, handle: u64, order: QuoteRequest, deadline: f64) -> PyResult<u64> {
+        self.request(Intent::Replace(handle, order), Some(deadline))
+    }
+    fn cancel(&mut self, handle: u64, replace: bool, deadline: f64) -> PyResult<u64> {
+        self.request(
+            if replace {
+                Intent::PrepareReplace(handle)
+            } else {
+                Intent::Cancel(handle)
+            },
+            Some(deadline),
+        )
+    }
+    fn watch(
+        &mut self,
+        now: f64,
+        kind: &str,
+        deadline: Option<f64>,
+        handle: u64,
+        quote: Option<bool>,
+    ) -> PyResult<(u64, Option<Receipt>)> {
+        let condition = match kind {
+            "order" => Condition::Order(handle, quote),
+            "quote" => Condition::Quote(quote.unwrap_or_default()),
+            "trade" => Condition::Trade,
+            "until" => Condition::Until,
+            _ => return Err(PyValueError::new_err("无效等待条件")),
+        };
+        match self
+            .driver
+            .watch(
+                &mut self.ledger.lock(),
+                RUN,
+                self.leg,
+                condition,
+                deadline,
+                Some(now),
+            )
+            .map_err(error)?
+        {
+            Watch::Ready(status, t) => Ok((0, Some((status, 0, t.map(|t| PyTrade::from(*t)))))),
+            Watch::Pending(id) => Ok((id, None)),
+        }
+    }
+    fn withdraw(&mut self, ticket: u64) {
+        self.driver.withdraw(RUN, self.leg, ticket);
+    }
+    fn quote(&mut self) {
+        self.driver.market_event(RUN, self.leg, false);
+    }
+    fn progress(&self) -> PyResult<PyProgress> {
+        self.driver
+            .strategy_position(&self.ledger.lock(), RUN, self.leg)
+            .map(|row| PyProgress { row })
+            .map_err(error)
+    }
+    fn orders(&self) -> PyResult<Vec<u64>> {
+        self.driver
+            .strategy_orders(&self.ledger.lock(), RUN, self.leg)
+            .map_err(error)
+    }
+    fn order(&self, handle: u64) -> PyResult<PyOrderState> {
+        self.driver
+            .strategy_order(&self.ledger.lock(), RUN, self.leg, handle)
+            .map(|row| PyOrderState { row })
+            .map_err(error)
+    }
+    fn trades(&self, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
+        self.driver
+            .strategy_trades(&self.ledger.lock(), RUN, self.leg, handle)
+            .map(views)
+            .map_err(error)
+    }
+    fn result(
+        &self,
+    ) -> PyResult<(
+        &'static str,
+        (
+            Option<f64>,
+            Option<f64>,
+            Option<f64>,
+            Option<f64>,
+            Option<bool>,
+        ),
+        Option<(String, String)>,
+        Vec<PyOrder>,
+    )> {
+        let mut rows = self
+            .driver
+            .engine_results(&self.ledger.lock(), RUN)
+            .map_err(error)?
+            .rows;
+        let ((_, status, qty, issue, orders), _, _) = rows
+            .pop()
+            .ok_or_else(|| PyRuntimeError::new_err("缺少执行结果"))?;
+        Ok((status, qty, issue, views(orders)))
+    }
+}
+
+impl StandaloneExecution {
+    fn request(&mut self, intent: Intent, deadline: Option<f64>) -> PyResult<u64> {
+        self.driver
+            .request(&mut self.ledger.lock(), RUN, self.leg, intent, deadline)
+            .map_err(error)
+    }
+}
+
+fn charge(
+    driver: &Driver,
+    cmd: &Command,
+    risk: &mut Risk,
+    op: &str,
+    order: Option<&str>,
+    now: f64,
+    ms: i64,
+) -> PyResult<()> {
+    let symbol = Some(cmd.symbol.as_str());
+    let (deadline, _, reserved) = driver
+        .authorize_request(cmd, RUN, false, symbol, Some(cmd.ticket), order)
+        .map_err(error)?;
+    let ticket = risk
+        .enqueue_operation(RUN, reserved, op, symbol, ms, deadline)
+        .map_err(error)?;
+    let Progress::Complete(index) = risk
+        .progress_operation(RUN, ticket, "algorithm", order, ms, now)
+        .map_err(error)?
+    else {
+        return Err(PyRuntimeError::new_err("操作未获额度"));
+    };
+    let session = risk.controls.get_mut(RUN).unwrap();
+    risk.quota.confirm(session, index, ms, now).map_err(error)?;
+    session.outcome(index, false, None).map_err(error)
+}

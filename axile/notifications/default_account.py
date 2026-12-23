@@ -9,11 +9,10 @@ from zoneinfo import ZoneInfo
 
 from axile.brokers import CN_STOCK, find_market
 
-# 已保存的默认通知按源码哈希识别，保留模板中的原始导入路径。
 DEFAULT_ACCOUNT_NOTIFICATION_CODE = '''import os
 
-from axile.shared.feishu import push_feishu_card
-from axile.shared.notification_context import AccountNotificationContext
+from axile.notifications.feishu import push_feishu_card
+from axile.notifications.context import AccountNotificationContext
 
 
 def notify(context: AccountNotificationContext) -> None:
@@ -320,17 +319,3 @@ def build_signal_feishu_context_card(context: dict[str, Any]) -> dict[str, objec
         follow_ledger=context.get("follow_ledger"),
         settlement_prices=context.get("settlement_prices"),
     )
-
-
-SIGNAL_NOTIFICATION_CODE = """import os
-
-from axile.notifications.default_account import build_signal_feishu_context_card
-from axile.notifications.feishu import push_feishu_card
-
-
-def notify(context):
-    key = os.environ.get("AXILE_ACCOUNT_FEISHU_KEY")
-    if not key:
-        return
-    push_feishu_card(build_signal_feishu_context_card(context), key)
-"""

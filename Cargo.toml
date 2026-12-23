@@ -14,6 +14,7 @@ path = "axile/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
 [features]
+simulation = ["python"]
 python = ["runtime", "dep:pyo3", "dep:pyo3-async-runtimes", "axile-storage/python",
     "dep:axum", "dep:tower-http", "dep:futures-util", "dep:tokio-util", "dep:form_urlencoded", "dep:tempfile",
     "dep:zip", "dep:chrono-tz", "dep:flate2", "dep:toml_edit",

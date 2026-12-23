@@ -3,6 +3,8 @@ mod algorithm;
 mod algorithm_error;
 mod context;
 pub(in crate::bindings) mod sizing;
+#[cfg(feature = "simulation")]
+mod standalone;
 
 use super::{driver::Leg, feed, pricing};
 use crate::bindings::{
@@ -199,6 +201,8 @@ pub(in crate::bindings) fn register(
     m.add_function(wrap_pyfunction!(execution_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(is_success_status, m)?)?;
     m.add_function(wrap_pyfunction!(position_targets, m)?)?;
+    #[cfg(feature = "simulation")]
+    m.add_class::<standalone::StandaloneExecution>()?;
     m.add_class::<PyOrderState>()?;
     m.add_class::<PyProgress>()?;
     m.add_function(wrap_pyfunction!(futures_scope, m)?)?;
