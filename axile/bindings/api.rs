@@ -417,13 +417,6 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<assets::PyPosition>()?;
     m.add_class::<assets::PyAssets>()?;
     m.add_class::<facts::PyOrderStatus>()?;
-    m.add(
-        "DEGRADED_SOURCES",
-        pyo3::types::PyTuple::new(
-            m.py(),
-            axile_accounting::assets::DEGRADED_SOURCES.iter().copied(),
-        )?,
-    )?;
     m.add_class::<ledger::PyTurnover>()?;
     m.add_function(wrap_pyfunction!(start_account_storage, m)?)?;
     m.add_class::<ledger::StandaloneReports>()?;

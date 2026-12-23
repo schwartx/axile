@@ -84,7 +84,6 @@ _COMPONENT_PREFIXES: tuple[tuple[str, LogComponent], ...] = (
     ("axile.account", LogComponent.EXECUTION),
     ("sqlalchemy", LogComponent.DATABASE),
     ("aiosqlite", LogComponent.DATABASE),
-    ("axile.shared.scheduler", LogComponent.SCHEDULER),
 )
 
 
