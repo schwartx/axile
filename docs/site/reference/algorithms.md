@@ -121,7 +121,9 @@ algorithm = {
 
 ### 持续运行
 
-普通算法默认为 `execution_mode="rebalance"`。在 `@register_algorithm("MY-ALGO", slots=["trade"], execution_mode="continuous")` 中声明持续模式后，账户执行器为每个合约保留一个算法实例，即使当前持仓等于目标也会启动。调仓批次的 `COMMON.CONTINUOUS.ACCEPTED` 仅表示目标已交付，实际持仓仍看 `final_volume`。
+普通算法默认为 `execution_mode="rebalance"`。在 `@register_algorithm("MY-ALGO", slots=["trade"], execution_mode="continuous")` 中声明持续模式后，账户执行器为每个合约保留一个算法实例，即使当前持仓等于目标也会启动。
+
+账户核清旧单后，先把目标交给持续任务，再执行普通调仓。其他合约减仓失败时，持续任务仍保留窗口和挂单。账户风控、清仓和委托终态核对继续生效。调仓批次的 `COMMON.CONTINUOUS.ACCEPTED` 仅表示目标已交付，实际持仓仍看 `final_volume`。
 
 1. 算法自行维护行情窗口和库存。用 `executor.sleep_or_terminate(seconds)` 或终止检查点配合停止。函数返回即退出。
 2. `AlgorithmInput.target_volume` 是启动快照。每次决策先调用 `executor.get_target_volume()`。重复目标保留挂单，目标变化时先撤销并核清本实例旧单，再原地更新。用旧目标发单会被拒绝。

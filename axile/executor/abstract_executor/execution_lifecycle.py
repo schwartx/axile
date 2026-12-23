@@ -107,7 +107,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
 
             # 非交易时间直接在入口层返回休市结果，避免继续进入规划和下单阶段。
             if not executor._check_trading_time():
-                executor.continuous.stop_excluded(standard_input)
+                executor.continuous.reconcile(standard_input)
                 executor.logger.info("非交易时段")
                 output = executor._create_non_trading_output(standard_input)
             else:

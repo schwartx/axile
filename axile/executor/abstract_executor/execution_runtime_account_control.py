@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from axile.executor.abstract_executor.execution_runtime_host import _executor
@@ -9,6 +10,7 @@ from axile.executor.account_control.models import (
     AccountControlCounterDeltaWrite,
     AccountControlEventWrite,
 )
+from axile.executor.account_control.quota_state import AccountControlQuotaState
 from axile.executor.account_control.scope import scoped_guard
 
 if TYPE_CHECKING:
@@ -25,6 +27,11 @@ class AbstractExecutorExecutionAccountControlFacadeMixin:
     runtime 宿主初始化逻辑。
     """
 
+    @cached_property
+    def _control_quota_state(self) -> AccountControlQuotaState:
+        """同一账户的人工操作、调仓与持续任务共享额度，审计按各自的 guard 归属。"""
+        return AccountControlQuotaState()
+
     def get_account_control_guard(self) -> AccountControlGuard | None:
         """
         返回当前 execution 绑定的账户控制 guard。
@@ -37,6 +44,7 @@ class AbstractExecutorExecutionAccountControlFacadeMixin:
         executor = _executor(self)
         local = scoped_guard(executor)
         if local is not None:
+            local.share_quota_state(self._control_quota_state)
             return local
         runtime = executor.get_active_execution_runtime()
         if runtime is not None:
@@ -52,6 +60,8 @@ class AbstractExecutorExecutionAccountControlFacadeMixin:
         guard : AccountControlGuard | None
             账户控制防护层；传入 ``None`` 表示解除绑定。
         """
+        if guard is not None:
+            guard.share_quota_state(self._control_quota_state)
         _executor(self)._update_runtime_binding("account_control_guard", guard)
         # guard 也需要感知 terminate checkpoint，否则等待/节流中的操作无法协作式退出。
         set_termination_checkpoint = getattr(guard, "set_termination_checkpoint", None)

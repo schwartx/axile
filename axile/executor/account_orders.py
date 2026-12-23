@@ -21,6 +21,8 @@ class AccountOrderBook:
         self.activity = AccountActivityBook()
         self._lock = RLock()
         self._orders: OrderedDict[tuple[str, str], UnifiedOrder] = OrderedDict()
+        # 持续委托只索引在途键，状态、累计成交与终态统一读账户账本。
+        self._continuous: set[tuple[str, str]] = set()
         self._terminal_keys: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._changed: dict[tuple[str, str], int] = {}
         self._metadata: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
@@ -52,16 +54,18 @@ class AccountOrderBook:
         with self._lock:
             return self.version
 
-    def apply(self, order: UnifiedOrder) -> bool:
+    def apply(self, order: UnifiedOrder, *, continuous: bool = False) -> bool:
         """应用原生回报，返回是否接纳；累计成交和终态回退时返回 False。"""
         with self._lock:
             key = order.symbol, order.order_id
             previous = self._orders.get(key)
             value = merge_order(previous, order)
             completed = value.is_completed()
+            if key in self._terminal_keys and not completed:
+                return False
+            if continuous and not completed:
+                self._continuous.add(key)
             if previous is not None:
-                if key in self._terminal_keys and not completed:
-                    return False
                 if value.filled_volume < previous.filled_volume:
                     return False
                 if value == previous:
@@ -73,6 +77,7 @@ class AccountOrderBook:
             self._orders.move_to_end(key)
             self._changed[key] = self.version
             if completed:
+                self._continuous.discard(key)
                 self._terminal_keys[key] = None
                 self._terminal_keys.move_to_end(key)
                 self._trim()
@@ -92,7 +97,7 @@ class AccountOrderBook:
                     and previous.filled_volume > incoming[key].filled_volume
                 ):
                     incoming[key] = previous
-                elif key not in incoming and not drop_missing:
+                elif key not in incoming and (not drop_missing or key in self._continuous):
                     incoming[key] = copy_data(previous, update={"status": "状态未知"}, deep=True)
             self._orders = OrderedDict(
                 (key, merge_order(self._orders.get(key), value)) for key, value in incoming.items()
@@ -100,6 +105,7 @@ class AccountOrderBook:
             self._terminal_keys = OrderedDict.fromkeys(
                 key for key, order in self._orders.items() if order.is_completed()
             )
+            self._continuous.difference_update(self._terminal_keys)
             for order in self._orders.values():
                 self.activity.observe_order(order)
             if self._invalidated_at <= watermark:
@@ -110,10 +116,14 @@ class AccountOrderBook:
             self.sampled_at = clock_now_iso()
             self._trim()
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, exclude_continuous: bool = False) -> dict[str, Any]:
         """复制订单与可信状态，不调用渠道、guard 或执行期 runtime。"""
         with self._lock:
-            active = [order for order in self._orders.values() if not order.is_completed()]
+            active = [
+                order
+                for key, order in self._orders.items()
+                if not order.is_completed() and not (exclude_continuous and key in self._continuous)
+            ]
             terminal = [order for order in self._orders.values() if order.is_completed()]
             projected, trade_version = self.activity.enrich_orders(active + terminal[-512:])
             active_count = len(active)
@@ -137,6 +147,11 @@ class AccountOrderBook:
             if len(symbols) > 4096:
                 raise ValueError("replay_interest_budget")
             return symbols
+
+    def continuous_orders(self, symbol: str) -> list[UnifiedOrder]:
+        """仅返回该合约持续任务尚未核清的委托。"""
+        with self._lock:
+            return [self._orders[key] for key in self._continuous if key[0] == symbol]
 
     def terminal_order(self, symbol: str, order_id: str) -> UnifiedOrder | None:
         """读取指定订单已观察到的终态。"""

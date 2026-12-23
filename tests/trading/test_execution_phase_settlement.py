@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
 from axile.executor.algorithms.core import base
 from axile.executor.algorithms.utils.outcome import (
@@ -135,7 +136,10 @@ def test_continuous_unconfirmed_cancel_blocks_takeover(monkeypatch):
     ExecutionEngine(owner).run(request)
     assert submitted.wait(2)
     owner.clear_execution_runtime()
-    ExecutionEngine(owner).run(request)
+    frozen = copy_data(owner._assets.positions[0], update={"symbol": BUY, "available_volume": 0})
+    owner._assets.positions.append(frozen)
+    results = ExecutionEngine(owner).run(request).symbol_results
+    assert results[BUY].status == ExecutionStatus.BLOCKED
     broker.cancel.assert_not_called()
     request.symbol_algorithms.clear()
     with pytest.raises(RuntimeError, match="终态未确认"):

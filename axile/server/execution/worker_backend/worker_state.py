@@ -21,7 +21,6 @@ from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.account_control.presets import resolve_account_control_policy
-from axile.executor.account_control.quota_state import AccountControlQuotaState
 from axile.executor.connection_state import connection_observer_scope
 from axile.executor.continuous import ContinuousAlgorithms
 from axile.executor.termination import ExecutionTerminationController
@@ -247,12 +246,6 @@ def _prepare_executor(
             account, execution_id, context_kind=context_kind, source=source, register_monitor=resident is None
         )
     )
-    if guard is not None and isinstance(continuous, ContinuousAlgorithms):
-        # CTP 已经按连接共享额度；其余渠道也要让跨批次任务与本轮请求共用计数。
-        if not hasattr(executor, "_control_quota_state"):
-            if continuous.quota is None:
-                continuous.quota = AccountControlQuotaState()
-            guard.share_quota_state(continuous.quota)
     if guard is not None and quota_client is not None:
         guard.counter_mirror = quota_client
     set_account_control_guard = getattr(executor, "set_account_control_guard", None)
