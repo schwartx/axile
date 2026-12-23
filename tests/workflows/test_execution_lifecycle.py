@@ -9,8 +9,6 @@ import pytest
 
 from axile.algorithms.utils.clock import clock_now_iso
 from axile.shared._native._core import NativeError
-from axile.shared.core import db
-from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
@@ -53,8 +51,8 @@ def test_target_refresh_rejects_changed_account_binding(native_database):
 
 
 @pytest.mark.anyio
-async def test_offline_account_does_not_publish_trusted_orders(native_database, monkeypatch):
-    signal_account(native_database, monkeypatch)
+async def test_offline_account_does_not_publish_trusted_orders(native_database):
+    signal_account(native_database)
     async with account_rpc(native_database) as (stub, sdk, *_):
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         assert not hasattr(sdk, "ledger")
@@ -84,14 +82,12 @@ async def test_cancel_is_bound_to_one_order_and_session(native_database):
         assert error.value.code() == grpc.StatusCode.INVALID_ARGUMENT
 
 
-@pytest.mark.anyio
-async def test_timeout_alert_recovers_as_unknown_without_repeating(native_database, monkeypatch):
-    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+def test_timeout_alert_recovers_as_unknown_without_repeating(native_database):
     create_account(native_database, portfolio_id=None)
     key = "timeout"
     now = clock_now_iso(tz=UTC)
-    accepted = await asyncio.to_thread(seed_execution, native_database, key, now)
-    await native_operation("execution_started", {**accepted, "started_at": now})
+    accepted = seed_execution(native_database, key, now)
+    native_store_call(native_database, "execution_started", {**accepted, "started_at": now})
     for _ in range(2):
         persist_terminal(
             native_database,
@@ -101,8 +97,8 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(native_databa
             created_at=now,
             timeout_notification={"event_id": f"system:{key}:execution_timeout", "execution_id": key},
         )
-    await native_operation("notifications_claim", {"account_id": 1})
-    await native_operation("notifications_recover", {"finished_at": clock_now_iso(tz=UTC)})
+    native_store_call(native_database, "notifications_claim", {"account_id": 1})
+    native_store_call(native_database, "notifications_recover", {"finished_at": clock_now_iso(tz=UTC)})
 
     (event,) = rows(native_database, "notification_event")
     assert (event["event_type"], event["status"]) == ("execution_timeout", "unknown")
@@ -141,7 +137,7 @@ async def test_futures_watch_uses_session_day_and_quote_age(native_database, mon
     from axile.brokers.tq.converters import to_price_data
     from tests.support.account_snapshot import account_snapshot
 
-    tq_account(native_database, monkeypatch)
+    tq_account(native_database)
     launch = Mock()
     runtime = launch.return_value
     runtime.configure_mock(synchronized=True, market_synchronized=True, connection_revision=1)

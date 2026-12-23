@@ -5,18 +5,36 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
 from threading import Event
+from types import SimpleNamespace
 
 import grpc
 import pytest
+from google.protobuf import symbol_database
 
 from axile.account.process import _settings
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, get_default_clock, set_default_clock
 from axile.shared._native import _core
-from axile.shared.core import db
-from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
-from axile.shared.protocol.account_pb2_grpc import AccountServiceStub
+from tests.conftest import native_store_call
 from tests.support._execution_test_support import create_account
+
+
+def account_stub(channel):
+    """从协议描述绑定测试用 RPC，生产包无需 Python gRPC 客户端。"""
+    service = pb.DESCRIPTOR.services_by_name["AccountService"]
+    symbols = symbol_database.Default()
+    stub = SimpleNamespace()
+    for method in service.methods:
+        request = "stream" if method.client_streaming else "unary"
+        response = "stream" if method.server_streaming else "unary"
+        bind = getattr(channel, f"{request}_{response}")
+        call = bind(
+            f"/{service.full_name}/{method.name}",
+            request_serializer=symbols.GetSymbol(method.input_type.full_name).SerializeToString,
+            response_deserializer=symbols.GetSymbol(method.output_type.full_name).FromString,
+        )
+        setattr(stub, method.name, call)
+    return stub
 
 
 async def shutdown(stub):
@@ -44,7 +62,7 @@ async def account_rpc(path, *, scheduled=False):
             grpc.local_channel_credentials(), grpc.access_token_call_credentials("test")
         )
         async with grpc.aio.secure_channel(f"127.0.0.1:{runtime.port}", credentials) as channel:
-            stub = AccountServiceStub(channel)
+            stub = account_stub(channel)
             try:
                 yield stub, runtime, clock, runtime.instance_id
             finally:
@@ -54,9 +72,8 @@ async def account_rpc(path, *, scheduled=False):
         set_default_clock(before)
 
 
-def tq_account(native_database, monkeypatch):
+def tq_account(native_database):
     """为隔离账户服务提供本地模拟配置。"""
-    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     create_account(
         native_database,
         broker_type="tq",
@@ -73,7 +90,7 @@ def hold_connection(release):
 
 @pytest.mark.anyio
 async def test_busy_account_never_queues_or_replaces_execution(native_database, monkeypatch):
-    tq_account(native_database, monkeypatch)
+    tq_account(native_database)
     release = Event()
     monkeypatch.setattr("axile.brokers.tq.broker.TQBroker.connect", partial(hold_connection, release))
     async with account_rpc(native_database) as (stub, *_):
@@ -91,9 +108,11 @@ async def test_busy_account_never_queues_or_replaces_execution(native_database, 
                 await stub.Execute(pb.ExecuteRequest(command_id=command, kind=kind, trigger_source="manual"))
             assert busy.value.code() == grpc.StatusCode.ABORTED
         assert await stub.Execute(request, metadata=web) == first
-        active = await native_operation("execution_receipts", {"account_id": 1})
+        active = await asyncio.to_thread(native_store_call, native_database, "execution_receipts", {"account_id": 1})
         assert [row["execution_id"] for row in active] == [first.execution_id]
         await stub.Terminate(pb.TerminateRequest(execution_id=first.execution_id))
         release.set()
-        receipt = await native_operation("execution_receipt", {"execution_id": first.execution_id})
+        receipt = await asyncio.to_thread(
+            native_store_call, native_database, "execution_receipt", {"execution_id": first.execution_id}
+        )
         assert receipt["status"] == "TERMINATED"

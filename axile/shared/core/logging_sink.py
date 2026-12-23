@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import threading
+import traceback
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import Any
 from loguru import _string_parsers
 
 from axile.shared.log_files import render_record, template_fields
-from axile.shared.logging import LOG_CONTEXT_FIELDS, current_log_context
+from axile.shared.logging import LOG_CONTEXT_FIELDS, LogComponent, current_log_context
 
 
 def _rotation_limits(value: str) -> dict[str, Any]:
@@ -72,10 +73,45 @@ def compress_log(path: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
+# 规则按具体到宽泛排列。显式 ``component`` 始终优先于这里的源码归类。
+_COMPONENT_PREFIXES: tuple[tuple[str, LogComponent], ...] = (
+    ("axile.algorithms", LogComponent.ALGORITHM),
+    ("axile.brokers.gm", LogComponent.GM),
+    ("axile.brokers.tq", LogComponent.TQ),
+    ("axile.main.adapters", LogComponent.API),
+    ("axile.account.process", LogComponent.WORKER),
+    ("axile.account", LogComponent.EXECUTION),
+)
+
+
+def _component_label(name: str | None, extra: dict[str, Any]) -> str:
+    """根据显式绑定或源码命名空间解析稳定业务组件."""
+    explicit = extra.get("component")
+    if explicit:
+        return str(explicit)
+
+    logger_name = name or ""
+    for prefix, component in _COMPONENT_PREFIXES:
+        if logger_name.startswith(prefix):
+            return component.value
+    if logger_name.startswith("axile."):
+        return LogComponent.SYSTEM.value
+    return LogComponent.EXTERNAL.value
+
+
+def _exception_payload(exception: Any) -> dict[str, str] | None:
+    """把 Loguru 异常记录转换为 JSON 可序列化结构."""
+    if exception is None:
+        return None
+    return {
+        "type": exception.type.__name__,
+        "message": str(exception.value),
+        "traceback": "".join(traceback.format_exception(exception.type, exception.value, exception.traceback)),
+    }
+
+
 def event_payload(record: dict[str, Any]) -> dict[str, Any]:
     """将 Python 对象在调用线程中快照为纯 JSON 值，后台不保留 Python 引用。"""
-    from axile.shared.core.log_config import _component_label, _exception_payload
-
     extra = record["extra"]
     context, spans = current_log_context()
     context.update({field: extra[field] for field in LOG_CONTEXT_FIELDS if extra.get(field) is not None})

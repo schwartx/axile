@@ -43,10 +43,7 @@ def account_reports(path):
         close()
 
 
-def signal_account(path, monkeypatch, *, portfolio_id=None):
-    from axile.shared.core import db
-
-    monkeypatch.setattr(db, "database_path", lambda: str(path))
+def signal_account(path, *, portfolio_id=None):
     create_account(
         path,
         portfolio_id=portfolio_id,

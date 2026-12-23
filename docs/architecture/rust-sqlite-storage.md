@@ -8,7 +8,7 @@ SQLite 初始化、迁移、查询和业务写入由 Rust 负责。`scripts/buil
 
 Axum 路由直接调用 Rust 存储层。主进程从服务配置取得数据库路径，通过 Tokio 的 `spawn_blocking` 执行同步 SQLite 操作。前端不能指定数据库路径。存储错误通过 `AnalysisError` 传递，API 将其映射为 HTTP 错误响应。
 
-Python 调用方通过 `native_operation()` 或 `native_operation_sync()` 提交一个完整业务阶段。PyO3 入口在持有 GIL 时提取请求和路径，执行数据库操作、计算和编码时释放 GIL。异步调用在线程中执行，避免阻塞 Python 事件循环。
+迁移、回放和测试工具用 `native_operation_sync()` 编码请求，向 Rust 提交完整业务阶段。需要异步调用时，`native_call()` 将同步操作交给工作线程。任务收到取消信号后先等待原生调用结束，避免在写入完成前释放调用方持有的锁。
 
 原始回放的 Axum 路由直接打开 Rust `ReplayIndex`，调用固定的只读查询获取元数据和分块位置。每次请求持有独立读快照，发送响应前结束索引事务。每 100 条 SQLite 指令检查一次取消和预算。页面缓存为 2 MiB，预编译语句缓存最多 64 项，关闭 mmap。单次查询最多返回 256 行和 1 MiB，HTTP 元数据另有响应预算。
 

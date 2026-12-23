@@ -8,8 +8,8 @@ import pytest
 
 from axile.algorithms.utils.clock import clock_now_iso, clock_now_ms
 from axile.shared._native._trading import PriceData
-from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
+from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import signal_account
 from tests.workflows.test_account_rpc import account_rpc
@@ -41,7 +41,7 @@ def portfolio(native_database, monkeypatch):
         "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
         ("test", "cn_futures", code, 0, 0),
     )
-    signal_account(native_database, monkeypatch, portfolio_id=1)
+    signal_account(native_database, portfolio_id=1)
     monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", quotes)
     rules = native_database.parent / f"{native_database.name}.product-rules"
     rules.mkdir(exist_ok=True)
@@ -105,7 +105,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
 
         clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
         await finish(stub, clock, await stub.Execute(clear))
-        stopped = await native_operation("account_get", {"account_id": 1})
+        stopped = await asyncio.to_thread(native_store_call, portfolio, "account_get", {"account_id": 1})
         assert not stopped["is_started"]
         closed = await assets(stub)
         assert not closed["positions"] and closed["total_asset"] == pytest.approx(9997.001)

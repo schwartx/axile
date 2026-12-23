@@ -6,8 +6,7 @@ from pathlib import Path
 
 from axile.main.execution_trace import trace_environment
 from axile.shared._native import _core
-from axile.shared.core.db import database_path
-from axile.shared.native_store import native_call
+from axile.shared.native_store import database_path, native_call
 
 _supervisor = None
 

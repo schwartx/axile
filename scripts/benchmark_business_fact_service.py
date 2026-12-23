@@ -271,7 +271,7 @@ def request(config: dict, endpoint: str, phase: str, payload: dict | None = None
 
 def run_client(config: dict) -> dict:
     """Drive reads, terminal writes and mixed read/write from a sibling process."""
-    from axile.shared.core.db import database_path
+    from axile.shared.native_store import database_path
 
     imported_sources(Path(config["root"]).resolve())
     if Path(database_path()).resolve() != Path(config["database"]).resolve():

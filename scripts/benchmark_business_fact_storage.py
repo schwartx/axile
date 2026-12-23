@@ -508,8 +508,7 @@ def native_target(item: dict) -> None:
 def native_terminal(item: dict) -> dict:
     """Commit execution results and submit fills to the independent account ledger."""
     from axile.shared._native import _trading
-    from axile.shared.core.db import database_path
-    from axile.shared.native_store import native_operation_sync
+    from axile.shared.native_store import database_path, native_operation_sync
 
     execution_id = item["execution_id"]
     result = native_operation_sync(
@@ -581,7 +580,7 @@ def _timestamp_us(value: str) -> int:
 async def _verify_records(sessions, items: list[dict], layout: str) -> str:
     if sessions is None:
         from axile.shared._native import _core
-        from axile.shared.core.db import database_path
+        from axile.shared.native_store import database_path
 
         with sqlite3.connect(database_path()) as connection:
             microseconds = any(
@@ -671,14 +670,21 @@ def harness_manifest(script: Path) -> dict[str, str]:
 
 def initialize_benchmark_database(path: Path) -> None:
     """Initialize only the candidate's isolated copy, before measured requests."""
-    from axile.shared.core import db
+    from axile.shared._native import _core
 
-    engine = getattr(db, "engine", None)
-    configured = engine.url.database if engine is not None else db.database_path()
+    native = hasattr(_core, "migration_upgrade")
+    if native:
+        from axile.shared.native_store import database_path
+
+        configured = database_path()
+    else:
+        from axile.shared.core.db import engine
+
+        configured = engine.url.database
     if not configured or Path(configured).resolve() != path.resolve():
         raise RuntimeError("Benchmark config points outside its isolated database copy")
-    if engine is None:
-        db.initialize_database()
+    if native:
+        _core.migration_upgrade(str(configured), "{}")
 
 
 def native_artifact(root: Path) -> dict:
@@ -920,10 +926,10 @@ def _verify_lifecycle_counts(connection: sqlite3.Connection, records: int) -> No
 @contextmanager
 def writer_connections(items: list[dict], path: Path, layout: str):
     """Adapt only the benchmark harness to each checkout's actual write API."""
-    from axile.shared.core import db
+    from axile.shared._native import _core
 
     commits, settings = Counter(), []
-    if not hasattr(db, "SessionLocal"):
+    if hasattr(_core, "migration_upgrade"):
         yield None, commits, settings
         return
 
@@ -931,10 +937,11 @@ def writer_connections(items: list[dict], path: Path, layout: str):
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     # Only historical SQLAlchemy checkouts reach this branch.
+    from axile.shared.core.db import register_sqlite_concurrency_pragmas
     from axile.shared.db.models import ExecuteRecord, TargetWeightSnapshot
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
-    db.register_sqlite_concurrency_pragmas(engine)
+    register_sqlite_concurrency_pragmas(engine)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     created = {item["execution_id"]: item["created_at"] for item in items}
 
@@ -990,12 +997,12 @@ def run_measurement(args) -> dict:
     manifest = json.loads(args.fixture.with_suffix(args.fixture.suffix + ".manifest.json").read_text())
     prepare_database(args.database, checkout)
 
-    from axile.shared.core import db
+    from axile.shared._native import _core
 
-    if hasattr(db, "SessionLocal"):
-        from axile.main.execution import records
-    else:
+    if hasattr(_core, "migration_upgrade"):
         from axile.shared import native_store as records
+    else:
+        from axile.main.execution import records
 
     actual_module = Path(records.__file__).resolve()
     if not actual_module.is_relative_to(checkout):

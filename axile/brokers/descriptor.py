@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import KW_ONLY, dataclass, field
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
 from msgspec import Meta
 
 from axile.portfolio.simulation import SimulationAccount
 from axile.shared.constants import DEFAULT_CLEAR_TIMEOUT_SECONDS
-from axile.shared.order_param_model import OrderParamModel
 
 
 class MarketSchedule(StrEnum):
@@ -53,14 +51,6 @@ class FuturesCloseCapability:
     preset_version: str
     notice: str
     avoid_close_today_products: list[str] = field(default_factory=list)
-
-
-type AlgorithmScopeKey = Callable[[str], str]
-
-
-def _symbol_scope(symbol: str) -> str:
-    """默认按完整标的代码选取算法。"""
-    return symbol
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -416,32 +406,3 @@ class BrokerDescriptor:
     connection_validation: BrokerConnectionValidation | None = None
     portfolio: BrokerPortfolioPreset | None
     simulation_account: SimulationAccount | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class BrokerInfo:
-    """管理端只读的交易接口描述。原生接口的安装状态由 Rust 提供。"""
-
-    descriptor: BrokerDescriptor
-    _: KW_ONLY
-    native: ClassVar[bool] = True
-    installed: bool = True
-    instrument_kind: Literal["spot", "stock", "futures", "integer_futures", "linear"] = "spot"
-    install_extra: str | None = None
-    order_param_model: OrderParamModel = OrderParamModel.UNKNOWN
-    algorithm_scope_key: AlgorithmScopeKey = _symbol_scope
-    signal_quotes: bool = False
-    signal_parameters: bool = False
-    market_fields: tuple[str, ...] | None = None
-    income_history: bool = False
-    history_prices: bool = False
-    history_trades: bool = False
-    settlement_queries: bool = False
-    reference_quotes: bool = False
-
-    def check_market(self, other: "BrokerInfo") -> None:
-        """同一市场的接口须共用名称与交易时段。"""
-        market = self.descriptor.market
-        peer = other.descriptor.market
-        if market and peer and market.id == peer.id and market != peer:
-            raise ValueError(f"市场 {market.id!r} 的名称或交易时段规则不一致")

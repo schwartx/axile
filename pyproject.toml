@@ -5,7 +5,6 @@ description = "通过 Web UI 配置和运行的交易执行服务，支持多种
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "grpcio>=1.62.3,<2",
     "protobuf>=3.20.3,<8",
     "httpx>=0.23,<1",
     "loguru>=0.7.3",
@@ -24,6 +23,7 @@ dependencies = [
 # CTP 插件从官方 SDK 单独构建。
 ctp = ["nlohmann-json==3.12.0"]
 gm = [
+    "grpcio>=1.62.3,<2; sys_platform != 'darwin'",
     "gm==3.0.193; sys_platform != 'darwin'",
     "psutil>=7.0.0",
     "six>=1.16.0", # GM SDK 运行时导入 six，但未声明该依赖。
@@ -33,6 +33,7 @@ all = ["axile[ctp]", "axile[gm]", "axile[tqsdk]"]
 
 [dependency-groups]
 dev = [
+    "grpcio>=1.62.3,<2",
     "aiosqlite>=0.21.0",
     "alembic>=1.15.2",
     "greenlet>=3.3.0",

@@ -209,7 +209,6 @@ name = "axile"
 version = "0.41.0"
 source = { editable = "." }
 dependencies = [
-    { name = "grpcio" },
     { name = "httpx" },
     { name = "loguru" },
     { name = "msgspec" },
@@ -227,6 +226,7 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "gm", marker = "sys_platform != 'darwin'" },
+    { name = "grpcio", marker = "sys_platform != 'darwin'" },
     { name = "nlohmann-json" },
     { name = "psutil" },
     { name = "six" },
@@ -237,6 +237,7 @@ ctp = [
 ]
 gm = [
     { name = "gm", marker = "sys_platform != 'darwin'" },
+    { name = "grpcio", marker = "sys_platform != 'darwin'" },
     { name = "psutil" },
     { name = "six" },
 ]
@@ -251,6 +252,7 @@ dev = [
     { name = "basedpyright" },
     { name = "commitizen" },
     { name = "greenlet" },
+    { name = "grpcio" },
     { name = "hatchling" },
     { name = "pandas-stubs" },
     { name = "pre-commit" },
@@ -270,7 +272,7 @@ requires-dist = [
     { name = "axile", extras = ["gm"], marker = "extra == 'all'" },
     { name = "axile", extras = ["tqsdk"], marker = "extra == 'all'" },
     { name = "gm", marker = "sys_platform != 'darwin' and extra == 'gm'", specifier = "==3.0.193" },
-    { name = "grpcio", specifier = ">=1.62.3,<2" },
+    { name = "grpcio", marker = "sys_platform != 'darwin' and extra == 'gm'", specifier = ">=1.62.3,<2" },
     { name = "httpx", specifier = ">=0.23,<1" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "msgspec", specifier = ">=0.19,<1" },
@@ -296,6 +298,7 @@ dev = [
     { name = "basedpyright", specifier = ">=1.29.1" },
     { name = "commitizen", specifier = ">=4.11.1" },
     { name = "greenlet", specifier = ">=3.3.0" },
+    { name = "grpcio", specifier = ">=1.62.3,<2" },
     { name = "hatchling", specifier = ">=1.27.0" },
     { name = "pandas-stubs", specifier = ">=2.3.3.251201" },
     { name = "pre-commit", specifier = ">=4.2.0" },

@@ -43,7 +43,7 @@ def register_broker(plugin: BrokerPlugin) -> BrokerPlugin:
     from axile.shared.serialization import to_payload
 
     broker_type = plugin.descriptor.broker_type
-    if _core.native_manifest(broker_type) is not None:
+    if _core.is_native_broker(broker_type):
         raise DuplicateBrokerError(f"交易接口 {broker_type!r} 已由原生插件提供")
     if plugin.descriptor.market:
         _core.check_broker_market(to_payload(plugin.descriptor.market, mode="json"))

@@ -265,6 +265,22 @@ pub(super) async fn run_script(
                 };
             }
         }
+        if let Some(id) = context["execution"]["broker_type"]
+            .as_str()
+            .or_else(|| context["account"]["broker_type"].as_str())
+        {
+            let plugins = app.plugins().await.unwrap_or(&Value::Null);
+            if let Some(broker) = plugins["brokers"].get(id) {
+                context["broker"] = json!({
+                    "label": broker["label"],
+                    "market_label": broker["market"]["label"].as_str().unwrap_or_default(),
+                    "currency": broker["currency"],
+                    "quantity_label": broker["units"]["quantity_label"],
+                    "price_label": broker["units"]["price_label"],
+                    "position_value_label": broker["ui"]["position_value_label"],
+                });
+            }
+        }
         let mut request =
             json!({"code":code,"account_id":account,"key":key,"deadline_us":deadline});
         request["context"] = context;

@@ -16,10 +16,9 @@ from axile.notifications.default_account import DEFAULT_ACCOUNT_NOTIFICATION_COD
 from axile.notifications.default_system import DEFAULT_SYSTEM_NOTIFICATION_CODE
 from axile.shared._native import _core
 from axile.shared.config import CONFIG_TOML_PATH, is_configured, settings
-from axile.shared.core.db import database_path
 from axile.shared.core.log_config import setup_logging
 from axile.shared.core.single_worker import ensure_single_worker
-from axile.shared.native_store import native_call
+from axile.shared.native_store import database_path, native_call
 
 
 def _configuration(headless: bool) -> dict:

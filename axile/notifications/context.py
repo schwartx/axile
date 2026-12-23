@@ -73,6 +73,7 @@ class AccountNotificationContext(TypedDict):
     is_test: NotRequired[bool]
     event_id: str | None
     account: dict[str, object]
+    broker: NotRequired[dict[str, str]]
     event_type: NotRequired[Literal["execution.finished", "supplement.cancelled", "signal.calculated"]]
     quantity_unit: NotRequired[str]
     scheduled_at: NotRequired[str | None]

@@ -332,7 +332,7 @@ pub fn is_native(id: &str) -> Result<bool> {
             .is_some_and(|p| p.metadata["adapter"].is_null()))
 }
 
-pub fn native_manifest(id: &str) -> Result<Option<Value>> {
+fn native_manifest(id: &str) -> Result<Option<Value>> {
     let (mut info, installed) = match catalog()?.get(id) {
         Some(p) if p.metadata["adapter"].is_null() => (p.metadata.clone(), p.library.is_file()),
         None if id == "ctp" => (ctp_profile()?, false),
@@ -340,19 +340,6 @@ pub fn native_manifest(id: &str) -> Result<Option<Value>> {
     };
     info["installed"] = json!(installed);
     Ok(Some(info))
-}
-
-pub fn market(id: &str) -> Result<Option<Value>> {
-    for plugin in catalog()?.values() {
-        let market = &plugin.metadata["descriptor"]["market"];
-        if market["id"] == id {
-            return Ok(Some(market.clone()));
-        }
-    }
-    Ok(manifests(true)?
-        .into_iter()
-        .find(|info| info["descriptor"]["market"]["id"] == id)
-        .map(|mut info| info["descriptor"]["market"].take()))
 }
 
 pub fn check_market(items: &[Value], market: &Value) -> Result<()> {

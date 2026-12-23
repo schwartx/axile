@@ -48,13 +48,6 @@ class Context:
         self._use_reference_quotes = use_reference_quotes
         self._quotes: dict[tuple[str, bool], _trading.PriceData] = {}
 
-    @property
-    def executor(self) -> Context:
-        """旧脚本仍可通过 context.executor 调用查询方法。"""
-        if self._runtime is None and self._read_quotes is None:
-            raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
-        return self
-
     def _require_account(self, data: str) -> StrategyAccount:
         if self._runtime is None:
             if self._read_quotes is None:

@@ -54,8 +54,8 @@ def main(clock_for=None):
             return
         hello = json.loads(line)
         from axile.algorithms.utils.clock import set_default_clock
-        from axile.shared.core.db import database_path
         from axile.shared.core.log_config import setup_logging
+        from axile.shared.native_store import database_path
 
         if str(Path(database_path()).resolve(strict=True)) != hello["database"]:
             raise RuntimeError("主进程和账户数据库不一致")
