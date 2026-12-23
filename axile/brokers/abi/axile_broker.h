@@ -206,7 +206,8 @@ typedef struct {
     /* config is {broker_type,account_config,account_id?,market?,market_only?}.
        Public prices only receive the declared market_fields. income_start and
        signal_contract use an empty account_config. Never resolve a filename
-       or module from account input. On failure return NULL. */
+       or module from account input. On failure return NULL. Configuration
+       errors can report code "CONNECTION.INVALID_CONFIG" for draft editing. */
     void *(*create)(const AxHost *, AxStr config, const AxCall *);
     void (*destroy)(void *);
     int32_t (*request)(void *, AxStr name, AxStr params, const AxCall *);

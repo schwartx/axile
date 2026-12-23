@@ -4,6 +4,8 @@ mod assets;
 mod events;
 mod operations;
 mod probe;
+mod validation;
+pub use validation::run_validation_worker;
 pub mod public;
 mod rows;
 

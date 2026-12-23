@@ -344,6 +344,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(native_account_config, m)?)?;
     m.add_function(wrap_pyfunction!(ctp_market_config, m)?)?;
     m.add_function(wrap_pyfunction!(validate_connection, m)?)?;
+    m.add_function(wrap_pyfunction!(run_validation_worker, m)?)?;
+    m.add_function(wrap_pyfunction!(connection_checks, m)?)?;
     m.add_function(wrap_pyfunction!(public_quotes, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_account, m)?)?;
     m.add_function(wrap_pyfunction!(public_query, m)?)?;
@@ -451,6 +453,17 @@ fn native_account_config(
 #[pyfunction]
 fn broker_manifests() -> PyResult<String> {
     crate::broker_registry::manifests().map_err(to_py)
+}
+
+#[pyfunction]
+fn connection_checks(settlement_queries: bool) -> Vec<(&'static str, &'static str)> {
+    axile_core::runtime::connection_checks(settlement_queries).to_vec()
+}
+
+// Python SDK 需要由解释器启动。两种宿主执行相同的 Rust 验证入口。
+#[pyfunction]
+fn run_validation_worker(py: Python<'_>) -> PyResult<()> {
+    Ok(py.detach(axile_core::runtime::broker::run_validation_worker)?)
 }
 
 #[pyfunction]

@@ -35,6 +35,19 @@ fn redact(step: &mut Value) {
     }
 }
 
+pub fn connection_checks(settlement_queries: bool) -> &'static [(&'static str, &'static str)] {
+    const CHECKS: &[(&str, &str)] = &[
+        ("account_assets", "核对账户资产"),
+        ("pending_orders", "核对未完成委托"),
+        ("ready", "账户就绪"),
+    ];
+    if settlement_queries {
+        &CHECKS[2..]
+    } else {
+        CHECKS
+    }
+}
+
 impl Account {
     fn begin_progress(&self, recovery: bool) {
         let mut steps = if recovery {
@@ -45,11 +58,7 @@ impl Account {
                 .cloned()
                 .unwrap_or_default()
         };
-        for (id, label) in [
-            ("account_assets", "核对账户资产"),
-            ("pending_orders", "核对未完成委托"),
-            ("ready", "账户就绪"),
-        ] {
+        for (id, label) in connection_checks(false) {
             steps.push(json!({"id":id,"label":label}));
         }
         for step in &mut steps {

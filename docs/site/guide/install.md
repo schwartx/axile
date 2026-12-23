@@ -13,7 +13,7 @@ git clone https://github.com/zengbin93/axile.git
 cd axile
 ```
 
-构建 Rust 核心和独立的 Python 交易接口适配器。构建目录放在工作树之外。
+构建 Rust 核心、连接验证程序、本地模拟柜台和 Python 交易接口适配器。构建目录放在工作树之外。
 
 ```bash
 export CARGO_TARGET_DIR="${TMPDIR:-/tmp}/axile-native-target"

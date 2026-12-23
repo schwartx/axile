@@ -77,6 +77,7 @@ exclude = ["**/*.rs", "**/Cargo.*", "**/target/**", "**/*.sql", "**/*.csv", "**/
 artifacts = [
     "axile/main/_static/**",
     "share/axile/brokers/*/*",
+    "axile/shared/_native/axile-validate*",
 ]
 
 [tool.hatch.build.targets.wheel.shared-data]

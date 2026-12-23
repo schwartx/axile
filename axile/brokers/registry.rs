@@ -29,6 +29,10 @@ impl Plugin {
         &self.manifest["descriptor"]
     }
 
+    pub fn adapter(&self) -> Option<&str> {
+        self.installation.metadata["adapter"].as_str()
+    }
+
     pub fn id(&self) -> &str {
         self.descriptor()["broker_type"].as_str().unwrap()
     }
@@ -213,7 +217,7 @@ fn catalog() -> Result<&'static Catalog> {
     PLUGINS.as_ref().map_err(Clone::clone)
 }
 
-fn find(target: &str) -> Result<Option<Plugin>> {
+pub fn find(target: &str) -> Result<Option<Plugin>> {
     let plugins = catalog()?;
     if let Some(plugin) = plugins.get(target) {
         return Ok(plugin.metadata["adapter"].is_null().then_some(Plugin {

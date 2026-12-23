@@ -63,6 +63,7 @@ jobs:
         name: axile-native-core-${{ matrix.platform }}
         path: |
           axile/shared/_native/_core.*
+          axile/shared/_native/axile-validate*
           axile/shared/_native/brokers/*/*
         if-no-files-found: error
 

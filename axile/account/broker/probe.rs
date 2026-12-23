@@ -42,11 +42,20 @@ impl Broker {
     ) -> Result<Value> {
         let plugin = crate::broker_registry::resolve(id)?;
         let (broker, session) = Self::standalone(&plugin, &config, false)?;
-        *broker.host.progress.lock().unwrap() = Some(progress);
-        let query = |name: &str, args: Value| broker.request(name, &args, Some(&session), None);
+        broker.check(&plugin, session, progress)
+    }
+
+    pub(super) fn check(
+        &self,
+        plugin: &Plugin,
+        session: Session,
+        progress: std::sync::mpsc::Sender<Value>,
+    ) -> Result<Value> {
+        *self.host.progress.lock().unwrap() = Some(progress);
+        let query = |name: &str, args: Value| self.request(name, &args, Some(&session), None);
         query("connect", json!({"validation":true,"login":true}))?;
         let probe = |step: &str, name: &str| -> Result<()> {
-            broker.host.step(step, "running", &Value::Null);
+            self.host.step(step, "running", &Value::Null);
             let args = match name {
                 "assets" => json!({}),
                 "positions" => Value::Null,
@@ -58,7 +67,7 @@ impl Broker {
                 "recent_trades" => response.trades.as_ref().map_or(0, Vec::len),
                 _ => response.value.as_array().map_or(1, Vec::len),
             };
-            broker.host.step(
+            self.host.step(
                 step,
                 "passed",
                 &json!({"title":"账户核对","rows":[{"key":"记录数","value":rows}]}),
@@ -78,11 +87,11 @@ impl Broker {
             probe("account_assets", "assets")?;
             probe("pending_orders", "open_orders")?;
         }
-        let state = broker.state()?;
+        let state = self.state()?;
         if !state.connected || state.recovering {
             return Err(Error::unavailable("核对期间账户已断开"));
         }
-        broker.host.step("ready", "passed", &Value::Null);
+        self.host.step("ready", "passed", &Value::Null);
         Ok(json!(state))
     }
 }

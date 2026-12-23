@@ -63,14 +63,20 @@ fn decode<'py>(py: Python<'py>, data: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("msgspec.json")?.call_method1("decode", (data,))
 }
 
-fn report(py: Python<'_>, call: &AxCall, error: PyErr) {
+fn report(py: Python<'_>, call: &AxCall, error: PyErr, invalid_config: bool) {
     let exc = error.value(py);
     let details = || -> PyResult<String> {
         let info = py
             .import("axile.shared.error_details")?
             .call_method1("exception_details", (exc,))?;
-        if error.is_instance_of::<pyo3::exceptions::PyTimeoutError>(py) {
+        if invalid_config {
+            info.set_item("code", "CONNECTION.INVALID_CONFIG")?;
+        } else if error.is_instance_of::<pyo3::exceptions::PyTimeoutError>(py) {
             info.set_item("timed_out", true)?;
+        } else if error.is_instance_of::<pyo3::exceptions::PyImportError>(py)
+            || error.is_instance_of::<pyo3::exceptions::PyOSError>(py)
+        {
+            info.call_method1("setdefault", ("code", "CONNECTION.SDK_UNAVAILABLE"))?;
         }
         for key in [
             "not_initialized",
@@ -126,7 +132,7 @@ impl Adapter {
 
 unsafe extern "C" fn create(host: *const AxHost, config: AxStr, call: *const AxCall) -> Handle {
     let mut handle = std::ptr::null_mut();
-    invoke(call, |py, _| {
+    invoke(call, |py, reply| {
         let spec = json_arg(&config)?;
         let kind = spec["broker_type"]
             .as_str()
@@ -145,10 +151,16 @@ unsafe extern "C" fn create(host: *const AxHost, config: AxStr, call: *const AxC
             }
         } else {
             data.set_item("broker_type", kind)?;
-            let cfg = py.import("axile.shared.serialization")?.call_method1(
+            let cfg = match py.import("axile.shared.serialization")?.call_method1(
                 "parse_input",
                 (plugin.getattr("account_config_model")?, data),
-            )?;
+            ) {
+                Ok(cfg) => cfg,
+                Err(error) => {
+                    report(py, reply, error, true);
+                    return Ok(());
+                }
+            };
             let events = Py::new(py, Events(RwLock::new(Some(*host))))?;
             let broker = plugin.call_method1("create_broker", (cfg,))?;
             let result = bind(&broker, events.bind(py), &plugin);
@@ -180,7 +192,7 @@ unsafe fn invoke(call: *const AxCall, f: impl FnOnce(Python<'_>, &AxCall) -> PyR
     Python::try_attach(|py| match f(py, &*call) {
         Ok(()) => 0,
         Err(error) => {
-            report(py, &*call, error);
+            report(py, &*call, error, false);
             -1
         }
     })

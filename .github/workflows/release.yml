@@ -53,6 +53,8 @@ jobs:
       with:
         name: axile-native-core-linux-x86_64
         path: axile/shared/_native
+    - if: runner.os != 'Windows'
+      run: chmod +x axile/shared/_native/axile-validate
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
@@ -73,6 +75,8 @@ jobs:
       with:
         name: axile-native-core-linux-x86_64
         path: axile/shared/_native
+    - if: runner.os != 'Windows'
+      run: chmod +x axile/shared/_native/axile-validate
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -115,6 +119,8 @@ jobs:
       with:
         name: axile-native-core-${{ matrix.platform }}
         path: axile/shared/_native
+    - if: runner.os != 'Windows'
+      run: chmod +x axile/shared/_native/axile-validate
     - name: Use manylinux CPython
       if: runner.os == 'Linux'
       shell: bash
@@ -167,6 +173,8 @@ jobs:
       with:
         name: axile-native-core-${{ matrix.platform }}
         path: axile/shared/_native
+    - if: runner.os != 'Windows'
+      run: chmod +x axile/shared/_native/axile-validate
 
     - uses: actions/download-artifact@v4
       with:

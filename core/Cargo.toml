@@ -7,7 +7,12 @@ publish = false
 [lib]
 path = "../axile/core.rs"
 
+[[bin]]
+name = "axile-validate"
+path = "../axile/main/validate.rs"
+
 [dependencies]
+libc = "0.2"
 axile-broker-abi = { path = "../axile/brokers/abi" }
 libloading = { version = "0.8" }
 regex = { version = "1" }

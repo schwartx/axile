@@ -50,6 +50,8 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 `Running.port` 提供 [AccountService](https://github.com/schwartx/axile/blob/next/axile/shared/protocol/account.proto)，请求携带 `authorization: Bearer <令牌>`。退出时调用 `Running.stop()`，等待 `Running.worker` 完成。此构建无需 Python 解释器。
 
+管理端的「验证连接」在独立进程中执行。原生接口由 `axile-validate` 直接加载，Python 接口由解释器启动同一套 Rust 验证逻辑。配置通过标准输入传递。验证只进行连接和只读查询，取消或超时后回收进程。
+
 ## Python 策略和交易接口
 
 Python 宿主启动账户时注册 `run_account_portfolio` 和 `_AlgorithmLoop`，主服务启动时注册自定义通知入口。入口保持固定，组合和通知使用每次请求的代码，算法按本次执行的配置选择。`axile-core` 不加载解释器，也不查找 Python 模块。天勤和掘金通过独立的 PyO3 动态库接入。官方 wheel 把它安装到 `share/axile/brokers/python/`，源码构建步骤见[安装与启动](/guide/install)。

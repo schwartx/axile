@@ -5,10 +5,9 @@ from typing import Any
 
 from axile.algorithms.scopes import futures_algorithm_scope, uppercase_algorithm_scope
 from axile.brokers import BrokerInfo, BrokerPlugin, list_brokers, market_schedules
-from axile.shared._native import _trading
+from axile.shared._native import _core, _trading
 from axile.shared.account_fields import public_fields
 from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
-from axile.shared.connection_progress import connection_plan
 from axile.shared.market import CN_STOCK
 from axile.shared.models.broker import AlgorithmScopeKey, _symbol_scope
 from axile.shared.serialization import to_payload
@@ -87,9 +86,9 @@ def _capabilities(plugin: BrokerInfo) -> dict[str, Any]:
             schedule["phases"] = STOCK_SPECIAL_WINDOWS
         public["market"]["schedule"] = schedule
     if descriptor.connection_validation is not None:
-        public["connection_validation"]["steps"] = [
-            to_payload(step, mode="json") for step in connection_plan(descriptor.broker_type, "validation")
-        ]
+        public["connection_validation"]["steps"].extend(
+            {"id": key, "label": label} for key, label in _core.connection_checks(plugin.settlement_queries)
+        )
     missing = _missing_packages(plugin)
     public.update(available=not missing, missing_packages=missing, install_extra=plugin.install_extra)
     public["supports_trading"] = not isinstance(plugin, BrokerPlugin) or plugin.create_broker is not None

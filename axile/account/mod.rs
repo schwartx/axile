@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod clock;
 mod config;
 mod connection;
+pub use connection::connection_checks;
 mod error;
 pub mod execution;
 pub mod ledger;

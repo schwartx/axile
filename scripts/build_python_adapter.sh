@@ -19,3 +19,8 @@ stage() {
 
 stage python python
 stage local rebalance_signal
+
+cargo build --locked --release -p axile-core --bin axile-validate
+worker=axile-validate
+if [[ "$suffix" == dll ]]; then worker+=.exe; fi
+cp "$CARGO_TARGET_DIR/release/$worker" axile/shared/_native/

@@ -133,6 +133,7 @@ dependencies = [
  "chrono",
  "getrandom 0.4.3",
  "http",
+ "libc",
  "libloading",
  "prost",
  "prost-build",
