@@ -8,14 +8,13 @@ use axile_storage::server as db;
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
-    response::Response,
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{now, raw_json, App, Error, Params, Result, Service};
+use super::{now, App, Error, Params, Result, Service};
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -82,20 +81,29 @@ impl Service {
         }))
     }
 
-    async fn account_fields(&self) -> Result<Value> {
-        Ok(self.plugins().await?["public_fields"].clone())
-    }
-
-    async fn public_account(&self, account: Value, mut request: Value) -> Result<Json<Value>> {
-        request["live_sessions"] = self.manager()?.sessions();
-        request["account"] = account;
-        Ok(Json(self.operation(db::account_public, request).await?))
+    async fn public_account(&self, account: Value) -> Result<Json<Value>> {
+        let sessions = self.manager()?.sessions();
+        let hash = crate::notification_hash(
+            self.config["default_account_notification_code"]
+                .as_str()
+                .unwrap(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let id = account["broker_type"].as_str().unwrap();
+            let fields = crate::broker_registry::account_fields(id)
+                .map_err(|e| Error::invalid(*e.details))?;
+            let request = json!({
+                "live_sessions": sessions, "default_notification_hash": hash,
+                "broker_fields": {id: fields},
+            });
+            Ok(Json(db::public_account(account, &request)?))
+        })
+        .await?
     }
 
     async fn created(
         &self,
         account: Value,
-        fields: Value,
         prepared: Option<tokio::process::Child>,
     ) -> Result<(StatusCode, Json<Value>)> {
         if account["archived_at"].is_null() {
@@ -105,23 +113,14 @@ impl Service {
             let _gate = slot.gate.lock().await;
             manager.ensure(id, &slot, prepared).await;
         }
-        Ok((
-            StatusCode::CREATED,
-            self.public_account(account, fields).await?,
-        ))
+        Ok((StatusCode::CREATED, self.public_account(account).await?))
     }
 }
 
-async fn info(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
+async fn info(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>> {
     // 此路径的 DELETE 允许一般路径参数，GET 仅匹配十进制 ID。
     let id = super::params::decimal_id(&id).ok_or_else(|| Error::new(405, "Method Not Allowed"))?;
-    let manager = app.manager()?;
-    let mut request = app.account_fields().await?;
-    request["live_sessions"] = manager.sessions();
-    request["account_id"] = id.into();
-    Ok(raw_json(
-        app.operation(db::account_info_json, request).await?,
-    ))
+    app.public_account(app.account(id).await?).await
 }
 
 async fn prepare(
@@ -170,9 +169,8 @@ async fn create(
         Value::Null
     };
     let (mut account, algorithms) = prepare(&app, body, !existing.is_null(), false).await?;
-    let fields = app.account_fields().await?;
     if !existing.is_null() {
-        return app.created(existing, fields, None).await;
+        return app.created(existing, None).await;
     }
     if let Some(code) = account["execution_notification_code"].as_str() {
         if account["execution_notification_code"] != app.config["default_account_notification_code"]
@@ -202,7 +200,7 @@ async fn create(
                 .await?;
             let account = result["account"].take();
             app.jobs.notify(account["id"].as_i64().unwrap());
-            app.created(account, fields, Some(child)).await
+            app.created(account, Some(child)).await
         })
         .await?
 }
@@ -222,7 +220,6 @@ async fn copy(
     if name.is_empty() {
         return Err(Error::invalid("新账户名称不能为空"));
     }
-    let fields = app.account_fields().await?;
     let gate = app.manager()?.slot(id).gate.clone().lock_owned().await;
     let source = app.account(id).await?;
     if source["is_started"] == true {
@@ -243,7 +240,7 @@ async fn copy(
         .spawn(async move {
             let account = app.operation(db::account_copy, request).await?;
             drop(gate);
-            app.created(account, fields, Some(child)).await
+            app.created(account, Some(child)).await
         })
         .await?
 }
@@ -278,7 +275,6 @@ async fn restore(State(app): State<App>, Path(id): Path<i64>) -> Result<Json<Val
 
 async fn set_archived(app: App, id: i64, archived: bool) -> Result<Json<Value>> {
     let slot = app.manager()?.slot(id);
-    let fields = app.account_fields().await?;
     let gate = slot.gate.clone().lock_owned().await;
     app.jobs
         .in_flight
@@ -301,7 +297,7 @@ async fn set_archived(app: App, id: i64, archived: bool) -> Result<Json<Value>> 
             } else {
                 manager.ensure(id, &slot, None).await;
             }
-            app.public_account(account, fields).await
+            app.public_account(account).await
         })
         .await?
 }

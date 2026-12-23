@@ -320,7 +320,8 @@ fn preview_time() -> String {
 
 async fn default_card(app: &App, key: &str, context: &Value) -> Delivery {
     if context["event_type"] == "signal.calculated" {
-        let plugins = app.plugins.get().unwrap_or(&Value::Null);
+        // 市场名称不可用时仍按市场代码发卡。
+        let plugins = app.plugins().await.unwrap_or(&Value::Null);
         let card = signal::card(context, &plugins["brokers"])?;
         post_card(key, card, 15).await
     } else {

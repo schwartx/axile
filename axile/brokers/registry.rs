@@ -16,7 +16,9 @@ use std::{
 mod config;
 #[path = "local/config.rs"]
 mod local;
-pub use config::{algorithm_context, ctp_market_config, validate_config, validate_schedule};
+pub use config::{
+    account_fields, algorithm_context, ctp_market_config, validate_config, validate_schedule,
+};
 pub use local::quote_source;
 
 type Catalog = BTreeMap<String, Installation>;
@@ -303,23 +305,96 @@ pub fn market_schedule(id: &str) -> Result<Option<&'static str>> {
     }))
 }
 
-pub fn manifests() -> Result<String> {
-    let mut items = catalog()?
-        .iter()
-        .filter(|(_, p)| p.metadata["adapter"].is_null())
-        .map(|(id, plugin)| {
-            let mut metadata = plugin.metadata.clone();
-            metadata["installed"] = json!(plugin.library.is_file());
-            (id.as_str(), metadata)
-        })
-        .collect::<BTreeMap<_, _>>();
-    // 安装 SDK 前仍展示 CTP 表单。未安装的接口不进入核心加载路径。
-    if !items.contains_key("ctp") {
-        let mut ctp = ctp_profile()?;
-        ctp["installed"] = json!(false);
-        items.insert("ctp", ctp);
+pub(crate) fn form_fields(descriptor: &Value, include_secrets: bool) -> Vec<Value> {
+    descriptor["account_form"]["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|field| include_secrets || field["kind"] != "secret")
+        .map(|field| field["name"].clone())
+        .collect()
+}
+
+pub fn is_native(id: &str) -> Result<bool> {
+    Ok(id == "ctp"
+        || catalog()?
+            .get(id)
+            .is_some_and(|p| p.metadata["adapter"].is_null()))
+}
+
+pub fn native_manifest(id: &str) -> Result<Option<Value>> {
+    let (mut info, installed) = match catalog()?.get(id) {
+        Some(p) if p.metadata["adapter"].is_null() => (p.metadata.clone(), p.library.is_file()),
+        None if id == "ctp" => (ctp_profile()?, false),
+        _ => return Ok(None),
+    };
+    info["installed"] = json!(installed);
+    Ok(Some(info))
+}
+
+pub fn market(id: &str) -> Result<Option<Value>> {
+    for plugin in catalog()?.values() {
+        let market = &plugin.metadata["descriptor"]["market"];
+        if market["id"] == id {
+            return Ok(Some(market.clone()));
+        }
     }
-    Ok(serde_json::to_string(
-        &items.into_values().collect::<Vec<_>>(),
-    )?)
+    Ok(manifests(true)?
+        .into_iter()
+        .find(|info| info["descriptor"]["market"]["id"] == id)
+        .map(|mut info| info["descriptor"]["market"].take()))
+}
+
+pub fn check_market(items: &[Value], market: &Value) -> Result<()> {
+    if let Some(id) = market["id"].as_str() {
+        for item in items {
+            let peer = &item["descriptor"]["market"];
+            if peer["id"] == id && peer != market {
+                return Err(Error::invalid(format!(
+                    "市场 {id} 的名称或交易时段规则不一致"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn manifests(include_adapters: bool) -> Result<Vec<Value>> {
+    let plugins = catalog()?;
+    let mut ids = plugins
+        .keys()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    // 安装 SDK 前仍展示 CTP 表单，不进入核心加载路径。
+    ids.insert("ctp".into());
+    let mut items = Vec::new();
+    for id in &ids {
+        if let Some(info) = native_manifest(id)? {
+            check_market(&items, &info["descriptor"]["market"])?;
+            items.push(info);
+        }
+    }
+    if include_adapters {
+        for adapter in plugins
+            .values()
+            .filter(|p| p.metadata["adapter"].is_string())
+        {
+            let entries: Vec<Value> =
+                serde_json::from_value(adapter.request("manifest", &Value::Null)?)?;
+            for mut info in entries {
+                let id = info["descriptor"]["broker_type"]
+                    .as_str()
+                    .ok_or_else(|| Error::invalid("适配器未提供交易接口标识"))?
+                    .to_owned();
+                if !ids.insert(id.clone()) {
+                    return Err(Error::invalid(format!("交易接口重复安装 {id}")));
+                }
+                validate_profile(&id, &mut info)?;
+                check_market(&items, &info["descriptor"]["market"])?;
+                info["adapter"] = adapter.metadata["adapter"].clone();
+                items.push(info);
+            }
+        }
+    }
+    Ok(items)
 }

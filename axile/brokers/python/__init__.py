@@ -1,14 +1,34 @@
 """Python 适配器的无会话请求。"""
 
-from axile.brokers.python.registry import find_broker_plugin, get_broker_plugin
+import importlib.util
+
+from axile.brokers.python.registry import find_broker_plugin, get_broker_plugin, list_brokers
 from axile.shared.serialization import parse_input, to_payload
 
 
-def manifest(broker_type: str) -> dict | None:
-    """只在 Rust 解析到 Python 交易接口时加载其元数据。"""
+def manifest(broker_type: str | None) -> dict | list | None:
+    """仅列举接口时探测依赖，单个账户查询不扫描其他 SDK。"""
+    if broker_type is None:
+        return [dict(_manifest(p), missing_packages=_missing_packages(p)) for p in list_brokers()]
     plugin = find_broker_plugin(broker_type)
     if plugin is None or plugin.create_broker is None:
         return None
+    return _manifest(plugin)
+
+
+def _missing_packages(plugin):
+    missing = []
+    for package in plugin.required_modules:
+        try:
+            found = importlib.util.find_spec(package) is not None
+        except (ImportError, ValueError):
+            found = False
+        if not found:
+            missing.append(package)
+    return missing
+
+
+def _manifest(plugin) -> dict:
     return {
         "descriptor": to_payload(plugin.descriptor, mode="json"),
         "select_equity": plugin.descriptor.valuation == "stock",
@@ -20,6 +40,12 @@ def manifest(broker_type: str) -> dict | None:
         "max_parallel_symbols": plugin.max_parallel_symbols,
         "manual_quantities": plugin.manual_quantities,
         "history_trades": plugin.history_trades,
+        "history_prices": plugin.history_prices,
+        "income_history": plugin.income_history,
+        "install_extra": plugin.install_extra,
+        "supports_trading": plugin.create_broker is not None,
+        "signal_quotes": plugin.signal_quotes,
+        "signal_parameters": plugin.signal_parameters,
         "market_fields": plugin.market_fields,
     }
 

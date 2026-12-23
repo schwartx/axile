@@ -143,6 +143,7 @@ typedef struct {
    A broker.json with {"adapter":"<id>"} supplies multiple broker types.
    Before create, adapters receive request(NULL, operation, args, call).
    Only result/error are available. These operations never open a session.
+   manifest null -> array of broker.json objects for the adapter catalog
    manifest broker_type -> matching broker.json object or JSON null
    validate_config {broker_type,account_config} -> normalized account_config
    validate_schedule {broker_type,target,market,settings} -> normalized settings

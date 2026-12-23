@@ -420,15 +420,7 @@ async fn validate(app: App, account_id: Option<i64>, request: Request) -> Result
     .await?
     .map_err(|e| Error::invalid(*e.details))?
     .ok_or_else(|| Error::invalid("交易接口不支持连接验证"))?;
-    let mut steps = plugin.descriptor()["connection_validation"]["steps"]
-        .as_array()
-        .cloned()
-        .ok_or_else(|| Error::invalid("交易接口不支持连接验证"))?;
-    for (id, label) in
-        crate::runtime::connection_checks(plugin.manifest["settlement_queries"] == true)
-    {
-        steps.push(json!({"id":id,"label":label}));
-    }
+    let steps = super::validation_steps(&plugin.manifest)?;
     let command = app.broker_command(&plugin);
     let steps: Vec<_> = steps
         .iter()

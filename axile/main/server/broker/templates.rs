@@ -3,8 +3,6 @@ use axile_accounting::{
     china_futures::{MARKET_WINDOWS, NIGHT},
     china_stock::{REGULAR, SPECIAL},
 };
-use axile_storage::python::json_to_py;
-use pyo3::prelude::*;
 use serde_json::{json, Value};
 
 const FUTURES_BAR_CLOSE: u16 = 15 * 60;
@@ -54,7 +52,7 @@ fn day(windows: &[(u16, u16)], close: u16, futures: bool) -> Value {
     })
 }
 
-pub(in crate::bindings) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(super) fn schedules() -> Value {
     let stock = [
         (SPECIAL[0].1, SPECIAL[1].2),
         REGULAR[0],
@@ -72,13 +70,12 @@ pub(in crate::bindings) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             "m60": rhythm(&[NIGHT], 60, true)
         }
     });
-    let schedules = json!({
+    json!({
         "cn_stock": {
             "kind": "cn_stock", "windows": windows(&stock),
             "day": day(&REGULAR, SPECIAL[2].2 - 10, false),
         },
         "cn_futures": futures,
         "unrestricted": {"kind": "unrestricted"},
-    });
-    m.add("MARKET_SCHEDULES", json_to_py(m.py(), &schedules)?)
+    })
 }

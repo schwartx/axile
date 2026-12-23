@@ -37,6 +37,16 @@ def _register(plugins: dict[str, BrokerPlugin], plugin: BrokerPlugin, *, source:
 
 def register_broker(plugin: BrokerPlugin) -> BrokerPlugin:
     """在当前进程注册 Python 交易接口。"""
+    if not isinstance(plugin, BrokerPlugin):
+        raise TypeError(f"plugin 必须是 BrokerPlugin，实际为 {type(plugin).__name__}")
+    from axile.shared._native import _core
+    from axile.shared.serialization import to_payload
+
+    broker_type = plugin.descriptor.broker_type
+    if _core.native_manifest(broker_type) is not None:
+        raise DuplicateBrokerError(f"交易接口 {broker_type!r} 已由原生插件提供")
+    if plugin.descriptor.market:
+        _core.check_broker_market(to_payload(plugin.descriptor.market, mode="json"))
     with _lock:
         _register(_registry(), plugin, source="register_broker")
     return plugin

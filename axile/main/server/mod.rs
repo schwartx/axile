@@ -79,7 +79,7 @@ pub(super) struct Service {
 impl Service {
     async fn plugins(&self) -> Result<&Value> {
         self.plugins
-            .get_or_try_init(|| self.python.call("capabilities", serde_json::json!({})))
+            .get_or_try_init(|| broker::capabilities(&self.config))
             .await
     }
 

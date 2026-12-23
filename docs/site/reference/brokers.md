@@ -58,7 +58,7 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 Python 宿主启动账户时注册 `run_account_portfolio` 和 `_AlgorithmLoop`，主服务启动时注册自定义通知入口。入口保持固定，组合和通知使用每次请求的代码，算法按本次执行的配置选择。`axile-core` 不加载解释器，也不查找 Python 模块。天勤和掘金通过独立的 PyO3 动态库接入。官方 wheel 把它安装到 `share/axile/brokers/python/`，源码构建步骤见[安装与启动](/guide/install)。
 
-Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加载对应动态库。适配器的 `broker.json` 声明 `{"adapter":"python"}`，通过同一张函数表上的 `request(NULL, "manifest", ...)` 返回目标接口的描述。适配器在运行中的解释器内创建 Python 交易接口并调用 SDK。管理界面通过 Rust 获取原生插件清单，Python 入口点只用于 Python 插件。账户关闭时销毁实例，动态库保留到进程退出。
+Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加载对应动态库。适配器的 `broker.json` 声明 `{"adapter":"python"}`，通过同一张函数表上的 `request(NULL, "manifest", ...)` 返回目标接口的描述。参数为 JSON null 时，适配器返回全部接口描述的数组，供 Rust 生成管理界面的能力清单。适配器在运行中的解释器内创建 Python 交易接口并调用 SDK。管理界面通过 Rust 获取原生插件清单，Python 入口点只用于 Python 插件。账户关闭时销毁实例，动态库保留到进程退出。
 
 ### Python 插件与管理端查询
 

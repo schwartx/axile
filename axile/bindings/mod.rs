@@ -24,7 +24,6 @@ mod quota {
 }
 mod schedule {
     pub(crate) mod preview;
-    pub(crate) mod templates;
 }
 mod execution {
     pub use axile_core::runtime::execution::{driver, feed, output, pricing};

@@ -445,7 +445,7 @@ pub fn account_get(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     })
 }
 
-fn public_account(mut account: Value, request: &Value) -> Result<Value, AnalysisError> {
+pub fn public_account(mut account: Value, request: &Value) -> Result<Value, AnalysisError> {
     account["account_control_override"] =
         crate::control_policy::public_override(&account["account_control_override"])
             .map_err(|error| AnalysisError::caused_by("ACCOUNT_DATA", error))?;
@@ -512,16 +512,6 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, AnalysisError> {
 
 pub fn account_public(_path: &str, request: &Value) -> Result<Value, AnalysisError> {
     public_account(request["account"].clone(), request)
-}
-
-pub fn account_info_json(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {
-    let account_id = id(request)?;
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        json_bytes(&public_account(
-            require_on(connection, account_id)?,
-            request,
-        )?)
-    })
 }
 
 pub fn account_connection_json(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {

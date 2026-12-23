@@ -20,6 +20,11 @@ fn profile(
     Ok((plugin.manifest, adapter))
 }
 
+pub fn account_fields(id: &str) -> Result<Vec<Value>> {
+    let (manifest, _) = profile(id)?;
+    Ok(super::form_fields(&manifest["descriptor"], true))
+}
+
 pub fn validate_config(id: &str, market: Option<&str>, config: &Value) -> Result<Value> {
     let (manifest, adapter) = profile(id)?;
     if let Some(expected) = manifest["descriptor"]["market"]["id"].as_str() {

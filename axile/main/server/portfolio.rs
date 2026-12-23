@@ -207,7 +207,7 @@ async fn controls(
         HashSet::new(),
         body.forbidden_symbols,
         body.risk_symbols,
-        app.plugins().await?["scope_keys"][&body.broker_type] == "futures",
+        app.plugins().await?["futures"][&body.broker_type] == true,
     ));
     Ok(Json(
         plan.candidates(&HashSet::new(), |_| true)
@@ -371,7 +371,7 @@ async fn calculate(
         leverage("long_leverage")?,
         leverage("short_leverage")?,
         precision,
-        plugins["scope_keys"][broker] == "futures",
+        plugins["futures"][broker] == true,
     )
     .map_err(|e| calculation_error(&e.details))?;
     let mut fields = json!({

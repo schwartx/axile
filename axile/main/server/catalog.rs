@@ -109,7 +109,7 @@ async fn source_account(app: &App, id: i64, source: &str) -> Result<Value> {
 
 async fn download(State(app): State<App>, Input(body): Input<Download>) -> Result<Json<Value>> {
     if body.account_id <= 0
-        || app.plugins().await?["scope_keys"][&body.source] != "futures"
+        || app.plugins().await?["futures"][&body.source] != true
         || !(1..=8).contains(&body.products.len())
     {
         return Err(Error::invalid("请选择期货账户和 1 至 8 个品种"));

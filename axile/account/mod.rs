@@ -141,15 +141,7 @@ impl Account {
         let broker_type = config["broker_type"].as_str().unwrap();
         let plugin = crate::broker_registry::resolve(broker_type)?;
         let descriptor = plugin.descriptor();
-        let fields = Value::Array(
-            descriptor["account_form"]["fields"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|field| field["kind"] != "secret")
-                .map(|field| field["name"].clone())
-                .collect(),
-        );
+        let fields = crate::broker_registry::form_fields(descriptor, false);
         let public_fields = json!({
             "default_notification_hash": notification_hash,
             "broker_fields": {broker_type: fields},

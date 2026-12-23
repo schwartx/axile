@@ -203,3 +203,9 @@ mod python {
         m.add_function(wrap_pyfunction!(mark_contracts, m)?)
     }
 }
+
+#[cfg(feature = "python")]
+fn notification_hash(code: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(code.trim().as_bytes()))
+}

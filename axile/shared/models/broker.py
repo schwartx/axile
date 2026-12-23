@@ -382,7 +382,7 @@ class BrokerDescriptor:
 
     def __post_init__(self) -> None:
         """补齐内置交易接口的试算示例。"""
-        if self.simulation_account is None and self.broker_type in {"ctp", "tq", "gm"}:
+        if self.simulation_account is None and self.broker_type in {"tq", "gm"}:
             object.__setattr__(self, "simulation_account", simulation_account_preset(self))
 
 

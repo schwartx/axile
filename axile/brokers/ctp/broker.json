@@ -1,4 +1,5 @@
 {
+  "install_extra": "ctp",
   "config_patterns": {
     "broker_id": "^[a-zA-Z0-9]{1,10}$",
     "investor_id": "^[a-zA-Z0-9]{1,12}$",
@@ -8,6 +9,138 @@
   },
   "descriptor": {
     "broker_type": "ctp",
+    "simulation_account": {
+      "account": {
+        "total_asset": 1000000.0,
+        "available_cash": 1000000.0,
+        "market_value": 0.0,
+        "currency": "CNY",
+        "update_time": "2026-01-01T00:00:00+00:00",
+        "source": "simulation",
+        "broker_type": "",
+        "trading_day": "",
+        "commission": null,
+        "commission_currency": null,
+        "cash_balance": null,
+        "index_generation": null,
+        "positions_known": true,
+        "positions": [],
+        "closed_position_fees": [],
+        "asset_indices": {},
+        "contract_state": null,
+        "raw": ""
+      },
+      "quotes": [
+        {
+          "symbol": "rb2610",
+          "last_price": 3500.0,
+          "bids": [
+            [
+              3499.0,
+              100.0
+            ]
+          ],
+          "asks": [
+            [
+              3501.0,
+              100.0
+            ]
+          ],
+          "volume": 1000.0,
+          "turnover": 35000000.0,
+          "timestamp": 1767225600000,
+          "update_time": "2026-01-01T00:00:00+00:00",
+          "volume_known": true,
+          "volume_is_cumulative": false,
+          "source": "",
+          "time_basis": "",
+          "native_symbol": "",
+          "exchange_id": "",
+          "trading_day": "",
+          "received_at": 0.0,
+          "lower_limit_price": 0.0,
+          "upper_limit_price": 0.0,
+          "pre_settlement_price": null,
+          "volume_multiple": 10.0,
+          "price_tick": 1.0,
+          "valuation_reference": false,
+          "valuation_source": null,
+          "event_date": "",
+          "event_clock": "",
+          "event_millisec": 0,
+          "event_time_source": "",
+          "event_time_status": "",
+          "event_time_reason": "",
+          "raw_trading_day": "",
+          "normalized_date": "",
+          "price_basis": "",
+          "last_trade_price": null,
+          "mark_price": null,
+          "quote_to_base_rate": null,
+          "follow_events": null,
+          "sim_time_us": null,
+          "sim_seq": null,
+          "valid_until_us": null,
+          "field_quality": null,
+          "error": null
+        },
+        {
+          "symbol": "ag2612",
+          "last_price": 8000.0,
+          "bids": [
+            [
+              7999.0,
+              100.0
+            ]
+          ],
+          "asks": [
+            [
+              8001.0,
+              100.0
+            ]
+          ],
+          "volume": 1000.0,
+          "turnover": 120000000.0,
+          "timestamp": 1767225600000,
+          "update_time": "2026-01-01T00:00:00+00:00",
+          "volume_known": true,
+          "volume_is_cumulative": false,
+          "source": "",
+          "time_basis": "",
+          "native_symbol": "",
+          "exchange_id": "",
+          "trading_day": "",
+          "received_at": 0.0,
+          "lower_limit_price": 0.0,
+          "upper_limit_price": 0.0,
+          "pre_settlement_price": null,
+          "volume_multiple": 15.0,
+          "price_tick": 1.0,
+          "valuation_reference": false,
+          "valuation_source": null,
+          "event_date": "",
+          "event_clock": "",
+          "event_millisec": 0,
+          "event_time_source": "",
+          "event_time_status": "",
+          "event_time_reason": "",
+          "raw_trading_day": "",
+          "normalized_date": "",
+          "price_basis": "",
+          "last_trade_price": null,
+          "mark_price": null,
+          "quote_to_base_rate": null,
+          "follow_events": null,
+          "sim_time_us": null,
+          "sim_seq": null,
+          "valid_until_us": null,
+          "field_quality": null,
+          "error": null
+        }
+      ],
+      "long_leverage": 1,
+      "short_leverage": 1
+    },
     "label": "CTP",
     "description": "通过期货公司柜台连接国内期货市场",
     "icon": "chart-candlestick",

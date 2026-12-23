@@ -30,7 +30,6 @@ use axile_core::runtime::execution::driver::{Forms, Strategy};
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
 struct Callbacks {
-    notification_hash: String,
     default_notification: String,
     notify_timeout: bool,
     algorithm: Py<PyAny>,
@@ -113,7 +112,7 @@ impl AccountWorker {
             token,
             socket,
             diagnostic,
-            notification_hash: settings.notification_hash,
+            notification_hash: crate::notification_hash(&settings.default_notification),
             notify_timeout: settings.notify_timeout,
             clock: clock.0.clone(),
             strategy: Strategy {
@@ -350,13 +349,12 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .thread_name("axile-account");
     pyo3_async_runtimes::tokio::init(builder);
     m.add_function(wrap_pyfunction!(broker_manifests, m)?)?;
+    m.add_function(wrap_pyfunction!(native_manifest, m)?)?;
+    m.add_function(wrap_pyfunction!(check_broker_market, m)?)?;
+    m.add_function(wrap_pyfunction!(broker_market, m)?)?;
     m.add_function(wrap_pyfunction!(algorithm_context, m)?)?;
     m.add_function(wrap_pyfunction!(validate_connection, m)?)?;
     m.add_function(wrap_pyfunction!(run_validation_worker, m)?)?;
-    m.add_function(wrap_pyfunction!(connection_checks, m)?)?;
-    m.add_function(wrap_pyfunction!(public_quotes, m)?)?;
-    m.add_function(wrap_pyfunction!(public_query, m)?)?;
-    m.add_function(wrap_pyfunction!(close_markets, m)?)?;
     m.add_class::<AccountWorker>()?;
     m.add_class::<StrategyAccount>()?;
     m.add_class::<AccountClock>()?;
@@ -387,7 +385,6 @@ fn start_account_storage(
 
 pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     super::schedule::preview::register(m)?;
-    super::schedule::templates::register(m)?;
     m.add(
         "COMMON_SESSION_CLOSED",
         axile_accounting::conclusion::CLOSED,
@@ -439,8 +436,34 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn broker_manifests() -> PyResult<String> {
-    crate::broker_registry::manifests().map_err(to_py)
+#[pyo3(signature = (include_adapters=false))]
+fn broker_manifests(py: Python<'_>, include_adapters: bool) -> PyResult<String> {
+    let items = py
+        .detach(|| crate::broker_registry::manifests(include_adapters))
+        .map_err(to_py)?;
+    Ok(serde_json::Value::Array(items).to_string())
+}
+
+#[pyfunction]
+fn native_manifest(py: Python<'_>, id: &str) -> PyResult<Option<Py<PyAny>>> {
+    crate::broker_registry::native_manifest(id)
+        .map_err(to_py)?
+        .map(|info| json_to_py(py, &info))
+        .transpose()
+}
+
+#[pyfunction]
+fn broker_market(py: Python<'_>, id: &str) -> PyResult<Option<Py<PyAny>>> {
+    py.detach(|| crate::broker_registry::market(id))
+        .map_err(to_py)?
+        .map(|market| json_to_py(py, &market))
+        .transpose()
+}
+
+#[pyfunction]
+fn check_broker_market(market: &Bound<'_, PyAny>) -> PyResult<()> {
+    let items = crate::broker_registry::manifests(false).map_err(to_py)?;
+    crate::broker_registry::check_market(&items, &codec::payload(market)?).map_err(to_py)
 }
 
 #[pyfunction]
@@ -452,11 +475,6 @@ fn algorithm_context(
 ) -> PyResult<(Option<String>, Vec<String>)> {
     py.detach(|| crate::broker_registry::algorithm_context(broker, market, codes))
         .map_err(to_py)
-}
-
-#[pyfunction]
-fn connection_checks(settlement_queries: bool) -> Vec<(&'static str, &'static str)> {
-    axile_core::runtime::connection_checks(settlement_queries).to_vec()
 }
 
 // Python SDK 需要由解释器启动。两种宿主执行相同的 Rust 验证入口。
@@ -503,53 +521,10 @@ fn validate_connection(
     json_to_py(py, &state)
 }
 
-fn public_data(
-    py: Python<'_>,
-    id: &str,
-    config: &Bound<'_, PyAny>,
-    op: &str,
-    args: &Bound<'_, PyAny>,
-) -> PyResult<super::broker::Response> {
-    let config = codec::payload(config)?;
-    let args = codec::payload(args)?;
-    Ok(py
-        .detach(|| {
-            let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-            let plugin = crate::broker_registry::resolve(id)?;
-            super::broker::public::read(&plugin, &config, op, &args)
-        })
-        .map_err(to_py)?)
-}
-#[pyfunction]
-fn public_quotes(
-    py: Python<'_>,
-    id: &str,
-    config: &Bound<'_, PyAny>,
-    op: &str,
-    args: &Bound<'_, PyAny>,
-) -> PyResult<HashMap<String, PriceData>> {
-    Ok(quote_map(public_data(py, id, config, op, args)?))
-}
-
 fn quote_map(response: super::broker::Response) -> HashMap<String, PriceData> {
     response
         .quotes
         .into_iter()
         .map(|q| (q.row.0.clone(), PriceData(q)))
         .collect()
-}
-
-#[pyfunction]
-fn public_query(
-    py: Python<'_>,
-    id: &str,
-    config: &Bound<'_, PyAny>,
-    op: &str,
-    args: &Bound<'_, PyAny>,
-) -> PyResult<Py<PyAny>> {
-    json_to_py(py, &public_data(py, id, config, op, args)?.value)
-}
-#[pyfunction]
-fn close_markets(py: Python<'_>) {
-    py.detach(super::broker::public::close)
 }
