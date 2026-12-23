@@ -57,7 +57,7 @@ from axile.shared._native._trading import (
     PriceData,
     Trade,
 )
-from axile.shared.constants.order_status import OrderStatus
+from axile.shared.constants import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.shared.serialization import encode_fields
 

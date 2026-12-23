@@ -10,9 +10,9 @@ from typing import Any
 
 from loguru import logger
 
-from axile.algorithms.algorithm_discovery import discover_directory
 from axile.algorithms.core.base import list_algorithms_metadata
 from axile.algorithms.core.loader import load_algorithm_modules
+from axile.shared._native import _core
 from axile.shared.config import settings
 
 ALGORITHM_DIRECTORIES_ENV = "AXILE_ALGORITHM_DIRECTORIES"
@@ -62,6 +62,21 @@ def get_algorithm_directories() -> list[Path]:
     return list(_algorithm_directories)
 
 
+def _discover_directory(directory: Path) -> dict[str, Any]:
+    """只读扫描指定层级，不导入 Python 模块或寻找项目配置。"""
+    path = directory.expanduser().resolve(strict=True)
+    if not path.is_dir():
+        raise NotADirectoryError(f"路径不是目录：{path}")
+    preview = _core.scan_algorithm_directory(str(path))
+    if os.name == "nt":
+        # Rust canonicalize 使用 Windows 扩展路径，界面继续展示普通盘符路径。
+        preview["path"] = str(path)
+        preview["parent"] = str(path.parent) if path.parent != path else None
+        for entry in preview["entries"]:
+            entry["path"] = str(path / entry["name"])
+    return preview
+
+
 def directory_modules(preview: dict[str, Any]) -> list[str]:
     """只加载当前层声明了算法的文件，辅助模块由脚本自己的 import 负责。"""
     if preview["discovery"]["issues"]:
@@ -90,7 +105,7 @@ def load_configured_algorithm_directories() -> list[str]:
     for directory in _algorithm_directories:
         if not directory.expanduser().exists():
             continue
-        preview = discover_directory(directory)
+        preview = _discover_directory(directory)
         modules = directory_modules(preview)
         if not modules:
             continue

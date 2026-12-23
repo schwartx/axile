@@ -5,7 +5,7 @@
 """
 
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import Enum, StrEnum
 from typing import Annotated, cast
 
 from msgspec import UNSET, Meta
@@ -13,8 +13,19 @@ from msgspec import UNSET, Meta
 from axile.shared._native import _bind, native_model
 from axile.shared._native._trading import AccountAssets, Order, PriceData, execution_outcome
 from axile.shared._native._trading import is_success_status as is_success_status
-from axile.shared.domain.execution import ExecutionReasonFamily
 from axile.shared.models import value_conversion
+
+
+class ExecutionReasonFamily(str, Enum):
+    """执行事件使用的高层原因分类."""
+
+    INPUT = "INPUT"
+    RISK = "RISK"
+    MARKET_RULE = "MARKET_RULE"
+    ACCOUNT_STATE = "ACCOUNT_STATE"
+    EXECUTION_STRATEGY = "EXECUTION_STRATEGY"
+    EXCHANGE = "EXCHANGE"
+    SYSTEM = "SYSTEM"
 
 
 class ExecutionStatus(StrEnum):

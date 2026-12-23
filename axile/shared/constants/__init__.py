@@ -1,6 +1,6 @@
 """共享的订单状态及账户超时默认值。"""
 
-from axile.shared.constants.order_status import OrderStatus
+from axile.shared._native._trading import OrderStatus
 
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
 DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
