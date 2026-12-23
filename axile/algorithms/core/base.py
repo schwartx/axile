@@ -174,7 +174,7 @@ def register_algorithm(
         支持的交易接口列表；为空时表示所有交易接口都可使用。
     order_param_models : list[OrderParamModel] | None, default=None
         算法适配的订单参数模型列表；为空时表示全模型通用。
-        供账户配置期与交易接口的 ``BrokerPlugin.order_param_model`` 配对校验。
+        供账户配置期与``broker.json`` 中的 ``order_param_model`` 配对校验。
     params_class : type | None, default=None
         单参数入口可显式指定只读参数模型。双参数入口从第二个参数的类型注解取得模型。
     slots : list[AlgorithmSlot] | None, default=None

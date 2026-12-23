@@ -31,6 +31,9 @@ pub fn account_fields(id: &str) -> Result<Vec<Value>> {
 
 pub fn validate_config(id: &str, market: Option<&str>, config: &Value) -> Result<Value> {
     let (manifest, adapter) = profile(id)?;
+    if manifest["supports_trading"] == false {
+        return Err(Error::invalid(format!("交易接口 {id} 仅提供行情")));
+    }
     if let Some(expected) = manifest["descriptor"]["market"]["id"].as_str() {
         if market.is_some_and(|m| m != expected) {
             return Err(Error::invalid(format!(
@@ -89,17 +92,31 @@ pub fn algorithm_context(
     if codes.is_empty() {
         return Ok((model, codes));
     }
-    let count = codes.len();
-    let keys = match adapter {
-        Some(adapter) => serde_json::from_value(adapter.request(
-            "algorithm_scopes",
-            &json!({"broker_type":id, "codes":codes}),
-        )?)?,
-        None => native_scopes(&manifest, codes)?,
-    };
-    if keys.len() != count {
-        return Err(Error::invalid("品种算法代码数量不符"));
+    let pattern = manifest["descriptor"]["algorithm_scope"]["pattern"]
+        .as_str()
+        .ok_or_else(|| Error::invalid("交易接口未声明品种算法代码格式"))?;
+    let re = regex::Regex::new(&format!("(?i)^(?:{pattern})$"))
+        .map_err(|_| Error::invalid("品种算法代码规则无效"))?;
+    for code in &codes {
+        if code.chars().count() > 80 || !re.is_match(code.trim()) {
+            return Err(Error::invalid(format!(
+                "品种代码格式不符合交易接口: {code}"
+            )));
+        }
     }
+    let keys =
+        if let Some(adapter) = adapter.filter(|_| manifest["custom_algorithm_scopes"] == true) {
+            let keys: Vec<String> = serde_json::from_value(adapter.request(
+                "algorithm_scopes",
+                &json!({"broker_type":id, "codes":codes}),
+            )?)?;
+            if keys.len() != codes.len() {
+                return Err(Error::invalid("品种算法代码数量不符"));
+            }
+            keys
+        } else {
+            standard_scopes(&manifest, codes)?
+        };
     let mut seen = std::collections::HashSet::new();
     for key in &keys {
         if !seen.insert(key) {
@@ -109,22 +126,12 @@ pub fn algorithm_context(
     Ok((model, keys))
 }
 
-fn native_scopes(manifest: &Value, codes: Vec<String>) -> Result<Vec<String>> {
-    let pattern = manifest["descriptor"]["algorithm_scope"]["pattern"]
-        .as_str()
-        .ok_or_else(|| Error::invalid("交易接口未声明品种算法代码格式"))?;
-    let re = regex::Regex::new(&format!("(?i)^(?:{pattern})$"))
-        .map_err(|_| Error::invalid("品种算法代码规则无效"))?;
+fn standard_scopes(manifest: &Value, codes: Vec<String>) -> Result<Vec<String>> {
     let futures =
         crate::instrument::is_domestic_future(manifest["instrument_kind"].as_str().unwrap());
     codes
         .into_iter()
         .map(|code| {
-            if code.chars().count() > 80 || !re.is_match(code.trim()) {
-                return Err(Error::invalid(format!(
-                    "品种代码格式不符合交易接口: {code}"
-                )));
-            }
             if futures {
                 axile_accounting::engine::futures_scope(&code)
                     .ok_or_else(|| Error::invalid(format!("期货品种未知或交易所不明确: {code}")))
@@ -159,6 +166,38 @@ pub fn ctp_market_config(config: &Value) -> Result<Value> {
         }
     }
     Ok(result)
+}
+
+/// 所有插件的表单使用相同的展示和约束语义。
+pub(super) fn validate_field_definition(field: &Value) -> Result<()> {
+    let endpoint = &field["constraints"]["endpoint"];
+    let number = &field["constraints"]["number"];
+    let kind = &field["kind"];
+    if kind != "select"
+        && field["presentation"]
+            .as_str()
+            .is_some_and(|p| p != "segmented")
+    {
+        return Err(Error::invalid("非默认展示模式只能用于 select 字段"));
+    }
+    if kind != "endpoint" && (!endpoint.is_null() || !field["clipboard"].is_null()) {
+        return Err(Error::invalid("地址约束和剪贴板设置只能用于 endpoint 字段"));
+    }
+    let schemes = endpoint["allowed_schemes"]
+        .as_array()
+        .is_some_and(|s| !s.is_empty());
+    if (endpoint["scheme"] == "required" && !schemes)
+        || (endpoint["scheme"] == "forbidden" && schemes)
+    {
+        return Err(Error::invalid("地址协议要求与允许的协议列表冲突"));
+    }
+    if !number.is_null() && kind != "money" {
+        return Err(Error::invalid("数值约束只能用于 money 字段"));
+    }
+    if !number["gt"].is_null() && !number["gte"].is_null() {
+        return Err(Error::invalid("gt 与 gte 不能同时声明"));
+    }
+    Ok(())
 }
 
 fn validate_fields(manifest: &Value, config: &Value, only: Option<&[Value]>) -> Result<Value> {

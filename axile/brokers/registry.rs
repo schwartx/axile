@@ -165,7 +165,24 @@ fn roots() -> Vec<PathBuf> {
     roots
 }
 
+fn validate_id(id: &str) -> Result<()> {
+    if !id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return Err(Error::invalid(format!("交易接口标识无效: {id}")));
+    }
+    Ok(())
+}
+
 fn validate_profile(id: &str, metadata: &mut Value) -> Result<()> {
+    validate_id(id)?;
+    if let Some(fields) = metadata["descriptor"]["account_form"]["fields"].as_array() {
+        for field in fields {
+            config::validate_field_definition(field)?;
+        }
+    }
     if !matches!(
         metadata["instrument_kind"].as_str(),
         Some("stock" | "integer_futures" | "futures" | "spot" | "linear")
@@ -193,18 +210,10 @@ fn install(path: &Path, mut metadata: Value, plugins: &mut Catalog) -> Result<()
     }
     .as_str()
     .unwrap_or_default();
-    if !id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-    {
-        return Err(Error::invalid(format!(
-            "交易接口标识无效 {}",
-            path.display()
-        )));
-    }
     let id = id.to_owned();
-    if !adapter {
+    if adapter {
+        validate_id(&id)?;
+    } else {
         validate_profile(&id, &mut metadata)?;
     }
     let library = path.join(format!(
@@ -342,7 +351,7 @@ fn native_manifest(id: &str) -> Result<Option<Value>> {
     Ok(Some(info))
 }
 
-pub fn check_market(items: &[Value], market: &Value) -> Result<()> {
+fn check_market(items: &[Value], market: &Value) -> Result<()> {
     if let Some(id) = market["id"].as_str() {
         for item in items {
             let peer = &item["descriptor"]["market"];

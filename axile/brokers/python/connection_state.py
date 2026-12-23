@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -28,23 +28,10 @@ class ConnectionObservation:
     message: str | None = None
     error: dict[str, object] | None = None
     label: str | None = None
-    presentation: PresentationInput = None
+    presentation: dict[str, object] | None = None
     kind: Literal["connection", "access", "session", "progress"] = "connection"
 
     progress: dict[str, object] | None = None
-
-    def __post_init__(self) -> None:
-        """旧位置参数保持原义，正常结果清除故障内容。"""
-        label = self.label.strip() if isinstance(self.label, str) else None
-        object.__setattr__(self, "label", (label or None) if self.status != "ok" else None)
-        object.__setattr__(
-            self,
-            "presentation",
-            presentation_snapshot(self.presentation) if self.status in {"error", "cooldown"} else None,
-        )
-        if self.status == "ok":
-            object.__setattr__(self, "message", None)
-            object.__setattr__(self, "error", None)
 
 
 def _failure_observation(error: BaseException) -> ConnectionObservation | None:
@@ -171,7 +158,9 @@ class ConnectionMonitor:
             self._observer = None
 
     @contextmanager
-    def connecting(self, *, label: str | None = None, presentation: PresentationInput = None) -> Iterator[None]:
+    def connecting(
+        self, *, label: str | None = None, presentation: PresentationInput = None
+    ) -> Generator[None, None, None]:
         """仅包围实际连接建立代码，业务查询和转换不进入此边界。"""
         try:
             yield
@@ -184,7 +173,7 @@ class ConnectionMonitor:
         self._publish(ConnectionObservation("ok", clock_now_iso()))
 
     @contextmanager
-    def accessing(self) -> Iterator[None]:
+    def accessing(self) -> Generator[None, None, None]:
         """实际账户访问成功即恢复；失败分类仍由交易接口负责，业务转换放在边界外。"""
         with self._lock:
             revision = self._failure_revision
@@ -198,7 +187,7 @@ class ConnectionMonitor:
         """连接故障发生处标记归属并固定完整异常链。"""
         if not self._active:
             return
-        error.error_scope = CONNECTION_ERROR_SCOPE  # type: ignore[attr-defined]
+        setattr(error, "error_scope", CONNECTION_ERROR_SCOPE)
         previous = _failure_observation(error)
         if previous is not None:
             # 外层连接边界的通用文案不能覆盖内层已确认的故障。
@@ -209,7 +198,14 @@ class ConnectionMonitor:
         raw = str(getattr(error, "technical_detail", None) or error)
         message = str(getattr(error, "execution_error", None) or raw or type(error).__name__)
         details = _failure_evidence(error, message, raw)
-        observation = ConnectionObservation("error", clock_now_iso(), message, details, label, presentation)
+        observation = ConnectionObservation(
+            "error",
+            clock_now_iso(),
+            message,
+            details,
+            label=(label or "").strip() or None,
+            presentation=presentation_snapshot(presentation),
+        )
         setattr(error, "_connection_observation", observation)
         self._publish(observation)
 

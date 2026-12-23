@@ -33,8 +33,8 @@ from axile.brokers.gm.connection import (
 )
 from axile.brokers.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMApiBridge, GMBridgeOperation
 from axile.brokers.gm.core.bridge_context import GMStrategyRuntimeContext, get_gm_strategy_runtime_context
-from axile.brokers.python.market_data import MarketDataUnavailableError
 from axile.shared._native._trading import Order, PriceData, Trade
+from axile.shared.market_data import MarketDataUnavailableError
 
 GMRuntimeLogLevel: TypeAlias = Literal["info", "warning", "error"]
 _StartupDetailValue: TypeAlias = str | int | float | bool | None

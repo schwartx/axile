@@ -345,8 +345,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .thread_name("axile-account");
     pyo3_async_runtimes::tokio::init(builder);
     m.add_function(wrap_pyfunction!(broker_manifests, m)?)?;
-    m.add_function(wrap_pyfunction!(is_native_broker, m)?)?;
-    m.add_function(wrap_pyfunction!(check_broker_market, m)?)?;
     m.add_function(wrap_pyfunction!(algorithm_context, m)?)?;
     m.add_function(wrap_pyfunction!(validate_connection, m)?)?;
     m.add_function(wrap_pyfunction!(run_validation_worker, m)?)?;
@@ -429,17 +427,6 @@ fn broker_manifests(py: Python<'_>, include_adapters: bool) -> PyResult<String> 
         .detach(|| crate::broker_registry::manifests(include_adapters))
         .map_err(to_py)?;
     Ok(serde_json::Value::Array(items).to_string())
-}
-
-#[pyfunction]
-fn is_native_broker(id: &str) -> PyResult<bool> {
-    crate::broker_registry::is_native(id).map_err(to_py)
-}
-
-#[pyfunction]
-fn check_broker_market(market: &Bound<'_, PyAny>) -> PyResult<()> {
-    let items = crate::broker_registry::manifests(false).map_err(to_py)?;
-    crate::broker_registry::check_market(&items, &codec::payload(market)?).map_err(to_py)
 }
 
 #[pyfunction]

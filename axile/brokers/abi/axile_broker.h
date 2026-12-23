@@ -148,6 +148,9 @@ typedef struct {
    validate_config {broker_type,account_config} -> normalized account_config
    validate_schedule {broker_type,target,market,settings} -> normalized settings
    algorithm_scopes {broker_type,codes} -> normalized keys in input order
+     Only for adapters declaring custom_algorithm_scopes:true. The host
+     checks algorithm_scope.pattern and handles standard futures and
+     uppercase_symbols normalization without an additional request.
 
    connect {login,validation?} for a trading session. For a public session,
    the host calls market_connect null once after create, before any queries.

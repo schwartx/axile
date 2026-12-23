@@ -2,13 +2,70 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field, is_dataclass
 from functools import cache
-from importlib import metadata
+from importlib import metadata, resources
 from threading import RLock
 
-from axile.brokers.python.contracts import BrokerPlugin
+from axile.brokers.python.broker import Broker
+from axile.brokers.python.config import BaseAccountConfig
+from axile.brokers.python.market_data import MarketDataFactory
+from axile.shared.order_param_model import OrderParamModel
 
 ENTRY_POINT_GROUP = "axile.brokers"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BrokerPlugin:
+    """从插件包读取静态清单，工厂仅负责运行时行为。"""
+
+    module: str
+    account_config_model: type[BaseAccountConfig]
+    create_broker: Callable[[BaseAccountConfig], Broker] | None = None
+    configure_market_data: MarketDataFactory | None = None
+    connect_account: Callable[[BaseAccountConfig], None] | None = None
+    schedule_settings_model: type | None = None
+    algorithm_scope_key: Callable[[str], str] | None = None
+    max_parallel_symbols: int | None = None
+    manifest: dict = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """拒绝适配器无法履行的能力声明。"""
+        if not issubclass(self.account_config_model, BaseAccountConfig):
+            raise TypeError("account_config_model 必须继承 BaseAccountConfig")
+        if self.schedule_settings_model is not None and not is_dataclass(self.schedule_settings_model):
+            raise TypeError("schedule_settings_model 必须是 dataclass")
+        data = json.loads(resources.files(self.module).joinpath("broker.json").read_bytes())
+        if self.create_broker is None and self.configure_market_data is None:
+            raise ValueError("插件必须提供交易或独立行情工厂")
+        fields = data.get("market_fields")
+        if fields is not None and not isinstance(fields, list):
+            raise ValueError("market_fields 必须是字段名列表")
+        if (self.configure_market_data is None) != (fields is None):
+            raise ValueError("独立行情工厂和 market_fields 必须一起声明")
+        for key in (
+            "history_trades",
+            "history_prices",
+            "income_history",
+            "signal_quotes",
+            "signal_parameters",
+            "settlement_queries",
+        ):
+            if data.get(key):
+                raise ValueError(f"Python 适配器不支持 {key}")
+        data["supports_trading"] = self.create_broker is not None
+        data["custom_algorithm_scopes"] = self.algorithm_scope_key is not None
+        data["select_equity"] = data["descriptor"].get("valuation") == "stock"
+        if self.max_parallel_symbols is not None:
+            data["max_parallel_symbols"] = self.max_parallel_symbols
+        object.__setattr__(self, "manifest", data)
+
+    @property
+    def order_param_model(self) -> OrderParamModel:
+        """供适配器在建连前注入委托模型。"""
+        return OrderParamModel(self.manifest.get("order_param_model", "unknown"))
 
 
 class DuplicateBrokerError(ValueError):
@@ -23,30 +80,17 @@ _lock = RLock()
 
 
 def _register(plugins: dict[str, BrokerPlugin], plugin: BrokerPlugin, *, source: str) -> None:
-    """检查接口标识和市场声明后登记插件。"""
-    broker_type = plugin.descriptor.broker_type
-    existing = plugins.get(broker_type)
-    if existing is not None:
-        raise DuplicateBrokerError(
-            f"交易接口 {broker_type!r} 重复注册：已有 {existing.descriptor.label!r}，新来源为 {source}"
-        )
-    for item in plugins.values():
-        item.check_market(plugin)
+    """避免 Python 工厂相互覆盖，跨插件的清单校验由 Rust 负责。"""
+    if not isinstance(plugin, BrokerPlugin):
+        raise TypeError(f"{source} 必须提供 BrokerPlugin")
+    broker_type = plugin.manifest["descriptor"]["broker_type"]
+    if broker_type in plugins:
+        raise DuplicateBrokerError(f"Python 交易接口 {broker_type!r} 重复注册，来源为 {source}")
     plugins[broker_type] = plugin
 
 
 def register_broker(plugin: BrokerPlugin) -> BrokerPlugin:
     """在当前进程注册 Python 交易接口。"""
-    if not isinstance(plugin, BrokerPlugin):
-        raise TypeError(f"plugin 必须是 BrokerPlugin，实际为 {type(plugin).__name__}")
-    from axile.shared._native import _core
-    from axile.shared.serialization import to_payload
-
-    broker_type = plugin.descriptor.broker_type
-    if _core.is_native_broker(broker_type):
-        raise DuplicateBrokerError(f"交易接口 {broker_type!r} 已由原生插件提供")
-    if plugin.descriptor.market:
-        _core.check_broker_market(to_payload(plugin.descriptor.market, mode="json"))
     with _lock:
         _register(_registry(), plugin, source="register_broker")
     return plugin
@@ -81,8 +125,6 @@ def _load_entry_points() -> None:
                     plugin = plugin()
                     if plugin is None:  # 工厂已调用 register_broker。
                         continue
-                if not isinstance(plugin, BrokerPlugin):
-                    raise TypeError("入口点必须导出 BrokerPlugin 或返回 BrokerPlugin/None 的无参函数")
                 _register(plugins, plugin, source=source)
             except DuplicateBrokerError:
                 raise

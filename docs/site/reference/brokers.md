@@ -64,9 +64,35 @@ Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加�
 
 ### Python 插件与管理端查询
 
-第三方 Python 插件通过 `axile.brokers` 入口点提供 `BrokerPlugin`。从 `axile.brokers` 导入 `BaseAccountConfig`、`BrokerPlugin`、`BrokerDescriptor` 和 `ConnectionStepDefinition`，从 `axile.brokers.python.broker` 导入会话基类 `Broker`。旧的 `axile.shared.models.account_config` 和 `axile.shared.models.broker` 导入路径已移除。
+天勤和掘金的 `broker.json` 与原生插件使用相同的清单结构。可参考 `axile/brokers/tq/` 和 `axile/brokers/gm/`。表单、市场、连接步骤、默认值、组合试算样例和所需模块 `required_modules` 放入清单。`config.py` 校验账户参数，`plugin.py` 绑定 SDK 工厂。旧的 `BrokerDescriptor` 等 Python 描述类已移除。
 
-天勤和掘金分别在 `axile/brokers/tq/` 和 `axile/brokers/gm/` 下实现。每个插件的 `config.py` 校验账户参数，`plugin.py` 声明表单、市场、连接步骤和工厂。读取插件描述时无需安装柜台 SDK，创建会话时再加载。
+第三方包要将 `broker.json` 打入 wheel，放在 `plugin.py` 旁边。在 `pyproject.toml` 注册入口点。
+
+```toml
+[project.entry-points."axile.brokers"]
+example = "example_broker.plugin:plugin"
+```
+
+在 `example_broker/plugin.py` 返回 `BrokerPlugin`。`module=__name__` 让适配器从该模块所在目录读取清单。只在创建会话时导入依赖交易 SDK 的代码。
+
+```python
+from axile.brokers import BrokerPlugin
+from example_broker.config import AccountConfig
+
+
+def create_broker(config):
+    from example_broker.broker import ExampleBroker
+
+    return ExampleBroker(config)
+
+
+def plugin():
+    return BrokerPlugin(module=__name__, account_config_model=AccountConfig, create_broker=create_broker)
+```
+
+账户配置继承 `axile.brokers.BaseAccountConfig`，交易会话基类为 `axile.brokers.Broker`。清单的 `descriptor.broker_type` 必须全局唯一。独立行情须同时提供 `market_fields` 和 `configure_market_data` 工厂。纯行情插件可省略 `create_broker`，此时不能作为交易账户保存。Python 适配器当前不支持历史成交、历史价格、收入、信号行情、信号参数和结算查询，声明这些能力会使插件注册失败。
+
+品种代码先按 `descriptor.algorithm_scope.pattern` 使用 Rust 正则校验。国内期货按交易所和品种归一化，`uppercase_symbols: true` 将其他市场的代码转大写。只有需要自定义归一化时才提供 `algorithm_scope_key` 回调。
 
 原生插件由 Rust 发现和管理。`axile.brokers` 仅提供 Python 插件开发接口。账户通知从 `context.get("broker", {})` 读取接口名称、市场、币种和单位。Python 插件不能覆盖同名原生接口。
 

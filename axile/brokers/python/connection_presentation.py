@@ -3,7 +3,9 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from axile.shared.serialization import from_payload, to_payload
+import msgspec
+
+from axile.shared.serialization import to_payload
 
 
 @dataclass(kw_only=True)
@@ -51,7 +53,7 @@ def presentation_snapshot(value: object) -> dict[str, object] | None:
         content = value() if callable(value) else value
         if content is None:
             return None
-        model = from_payload(ConnectionPresentation, content)
+        model = msgspec.convert(content, type=ConnectionPresentation)
         if not (
             (model.title and model.title.strip())
             or (model.summary and model.summary.strip())

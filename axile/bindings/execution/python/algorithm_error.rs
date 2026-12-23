@@ -29,7 +29,7 @@ pub(super) fn failure(py: Python<'_>, err: &PyErr) -> PyResult<Failure> {
     }
     if err.matches(
         py,
-        py.import("axile.brokers.python.market_data")?
+        py.import("axile.shared.market_data")?
             .getattr("MarketDataUnavailableError")?,
     )? {
         return Ok(Failure::blocked(
