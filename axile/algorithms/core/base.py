@@ -7,16 +7,38 @@ from enum import Enum
 from functools import wraps
 from inspect import Parameter, iscoroutinefunction, signature
 from types import MappingProxyType
-from typing import Literal, get_type_hints
+from typing import Literal, get_args, get_origin, get_type_hints
+
+import msgspec
 
 from axile.algorithms.core.context import AlgorithmContext
 from axile.shared.order_param_model import OrderParamModel
-from axile.shared.serialization import parameter_schema, parse_input, to_payload
+from axile.shared.serialization import parse_input, to_payload
 
 AlgorithmFunc = Callable[[AlgorithmContext], Awaitable[None]]
 
 AlgorithmSlot = Literal["trade", "empty"]
 """算法可用槽位：``trade`` 为主交易（调仓到目标），``empty`` 为清仓（目标清空时平仓）."""
+
+
+def _parameter_schema(cls: type) -> dict:
+    """从参数类型生成现有表单使用的 JSON Schema。"""
+    schema = msgspec.json.schema(cls)
+    if "$ref" in schema:
+        root = dict(schema["$defs"][schema["$ref"].rsplit("/", 1)[-1]])
+        root["$defs"] = schema["$defs"]
+        schema = root
+    hints = get_type_hints(cls)
+    for name, item in schema.get("properties", {}).items():
+        annotation = hints.get(name)
+        if get_origin(annotation) is Literal:
+            values = [to_payload(value, mode="json") for value in get_args(annotation)]
+            item["enum"] = values
+            kind = type(values[0])
+            if all(type(value) is kind for value in values):
+                if wire_type := {str: "string", int: "integer", float: "number", bool: "boolean"}.get(kind):
+                    item["type"] = wire_type
+    return schema
 
 
 def _readonly(value: object) -> object:
@@ -212,7 +234,7 @@ def register_algorithm(
         resolved_defaults = dict(default_params or {})
         params_schema: dict[str, object] = {}
         if model is not None:
-            params_schema = parameter_schema(model)
+            params_schema = _parameter_schema(model)
             if default_params is None:
                 try:
                     resolved_defaults = dict(to_payload(model(), mode="json"))

@@ -52,32 +52,20 @@ def main(clock_for=None):
         line = sys.stdin.buffer.readline(4096)
         if not line:
             return
-        hello = json.loads(line)
         from axile.algorithms.utils.clock import set_default_clock
         from axile.shared.core.log_config import setup_logging
         from axile.shared.native_store import database_path
 
-        if str(Path(database_path()).resolve(strict=True)) != hello["database"]:
-            raise RuntimeError("主进程和账户数据库不一致")
-        setup_logging()
-        account_id = hello["account_id"]
-        clock = clock_for(account_id) if clock_for else _core.AccountClock()
-        set_default_clock(clock)
-        runtime = _core.AccountWorker.start(
-            hello["database"],
-            account_id,
-            hello["token"],
-            _settings(),
-            clock,
-            socket=hello.get("socket"),
-            diagnostic=hello.get("diagnostic", False),
-            parent=True,
-        )
-        if runtime is None:
-            output.write(b"missing\n")
-            return
-        output.write(f"{runtime.port} {runtime.instance_id} {runtime.config_key}\n".encode())
-    runtime.wait()
+        def initialize(account_id):
+            setup_logging()
+            clock = clock_for(account_id) if clock_for else _core.AccountClock()
+            set_default_clock(clock)
+            return _settings(), clock
+
+        database = str(Path(database_path()).resolve(strict=True))
+        runtime = _core.AccountWorker.handshake(line, database, initialize, output)
+    if runtime is not None:
+        runtime.wait()
 
 
 if __name__ == "__main__":

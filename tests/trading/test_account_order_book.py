@@ -2,7 +2,7 @@
 
 from axile.shared._native._trading import Order, StandaloneReports
 from axile.shared.constants import OrderStatus
-from axile.shared.serialization import copy_data
+from tests.support.snapshots import copy_data
 
 
 def test_missing_order_stays_unknown_until_terminal_callback_despite_stale_query():

@@ -176,7 +176,7 @@ fn clock_time(time_us: u64) -> Option<NaiveTime> {
     )
 }
 
-fn local_datetime(micros: u64) -> Option<NaiveDateTime> {
+pub(crate) fn local_datetime(micros: u64) -> Option<NaiveDateTime> {
     let seconds: libc::time_t = (micros / 1_000_000).try_into().ok()?;
     let mut result = MaybeUninit::<libc::tm>::uninit();
     #[cfg(unix)]

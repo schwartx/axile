@@ -24,6 +24,7 @@ use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::sleep;
 use tonic::{Code, Status};
 
+pub(crate) use process::Hello;
 use process::{Options, Process};
 use streams::{Events, Watch};
 

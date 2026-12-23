@@ -13,8 +13,8 @@ from axile.shared._native._trading import (
     Trade,
     Turnover,
 )
-from axile.shared.serialization import copy_data
 from tests.support.account_snapshot import account_snapshot
+from tests.support.snapshots import copy_data
 
 
 @pytest.fixture

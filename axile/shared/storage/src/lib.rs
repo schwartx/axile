@@ -78,6 +78,7 @@ pub(crate) mod fact_transactions;
 pub mod instrument_catalog;
 pub mod journal;
 pub(crate) mod json_codec;
+pub mod log_reader;
 pub mod logging;
 #[cfg(feature = "python")]
 mod logging_python;

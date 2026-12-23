@@ -5,9 +5,9 @@ import json
 import pytest
 
 from axile.shared._native import _core, _trading
-from axile.shared.serialization import copy_data
 from tests.support._business_facts_test_support import rows
 from tests.support._execution_test_support import account_reports, create_account
+from tests.support.snapshots import copy_data
 
 
 @pytest.mark.parametrize("early", [False, True])

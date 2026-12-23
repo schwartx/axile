@@ -120,25 +120,12 @@ def prepare(directory: Path) -> dict:
             (directory / "gzip" / (name + ".gz")).write_bytes(compressed)
             (directory / "evidence" / name).write_bytes(content)
             (directory / "evidence" / (name + ".gz")).write_bytes(compressed)
-    legacy = [
-        {
-            "timestamp": f"2026-10-27T08:00:00.{index:06d}+08:00",
-            "context": {"account_id": 7, "execution_id": "bench-E1"},
-            "message": f"历史字典记录{index}",
-            "level": "WARNING",
-        }
-        for index in range(20)
-    ]
-    content = b"".join(canonical(row) + b"\n" for row in legacy)
-    (directory / "raw" / "axile-legacy.jsonl").write_bytes(content)
-    (directory / "gzip" / "axile-legacy.jsonl.gz").write_bytes(gzip.compress(content, mtime=0))
-    (directory / "evidence" / "axile-legacy.jsonl").write_bytes(content)
     files = {
         str(path.relative_to(directory)): {"sha256": digest(path), "bytes": path.stat().st_size}
         for name in ("raw", "gzip", "evidence")
         for path in sorted((directory / name).iterdir())
     }
-    data = {"seed": SEED, "runs": 3, "fragments": 6, "events": count + len(legacy), "files": files}
+    data = {"seed": SEED, "runs": 3, "fragments": 6, "events": count, "files": files}
     data["sha256"] = hashlib.sha256(canonical(data)).hexdigest()
     manifest.write_text(json.dumps(data, indent=2) + "\n")
     return data
@@ -164,19 +151,14 @@ def worker(case: str, directory: Path) -> dict:
         result = {"rows": rows, "report": report}
         count = len(rows)
         entrypoint = "evidence_logs"
-    elif case in ("timeline", "tree") and callable(getattr(log_files, "format_logs", None)):
+    elif case in ("timeline", "tree"):
         result = log_files.format_logs(paths, case)
         count = expected_count
         entrypoint = "format_logs"
     else:
         rows = log_files.read_logs(paths)
         count = len(rows)
-        if case == "timeline":
-            result = "\n".join(log_files.render_record(row) for row in rows)
-        elif case == "tree":
-            result = log_files.render_tree(rows)
-        else:
-            result = rows
+        result = rows
     elapsed = time.perf_counter() - started_work
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
     if case == "evidence":
@@ -212,7 +194,7 @@ def main() -> None:
     """Run five independent processes per case and save comparable, immutable results."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--label", required=True)
-    parser.add_argument("--directory", type=Path, default=ROOT / "dist/log-reader-benchmark-20261027")
+    parser.add_argument("--directory", type=Path, default=ROOT / "dist/log-reader-benchmark-v1")
     parser.add_argument(
         "--cpu", default=platform.processor(), help="CPU model when sandboxed host inspection is restricted"
     )

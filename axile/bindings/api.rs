@@ -90,6 +90,44 @@ fn monitor_parent(account: Weak<Account>) -> mpsc::Sender<()> {
 
 #[pymethods]
 impl AccountWorker {
+    /// 宿主只提供回调和时钟，启动参数及握手响应与主管共用协议。
+    #[staticmethod]
+    fn handshake(
+        py: Python<'_>,
+        line: &[u8],
+        database: &str,
+        initialize: &Bound<'_, PyAny>,
+        output: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<Py<Self>>> {
+        let hello: crate::supervisor::Hello = serde_json::from_slice(line)
+            .map_err(|err| PyRuntimeError::new_err(format!("账户启动消息无效: {err}")))?;
+        if hello.database != database {
+            return Err(PyRuntimeError::new_err("主进程和账户数据库不一致"));
+        }
+        let init = initialize.call1((hello.account_id,))?;
+        let (settings, clock): (Callbacks, PyRef<'_, AccountClock>) = init.extract()?;
+        let worker = Self::start(
+            py,
+            hello.database,
+            hello.account_id,
+            hello.token,
+            settings,
+            &clock,
+            hello.socket,
+            hello.diagnostic,
+            true,
+        )?;
+        let reply = match &worker {
+            Some(worker) => {
+                let run = worker.get();
+                format!("{} {} {}\n", run.port, run.instance_id, run.config_key)
+            }
+            None => "missing\n".to_owned(),
+        };
+        output.call_method1("write", (pyo3::types::PyBytes::new(py, reply.as_bytes()),))?;
+        Ok(worker)
+    }
+
     #[staticmethod]
     #[pyo3(signature=(database,account_id,token,settings,clock,*,socket=None,diagnostic=false,parent=false))]
     #[allow(clippy::too_many_arguments)]
