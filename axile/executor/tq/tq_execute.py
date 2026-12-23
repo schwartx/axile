@@ -1002,6 +1002,7 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
 
     def close(self) -> None:
         """关闭 TqSdk owner thread 与 API."""
+        self.continuous.stop()
         connection_monitor(self).close()
         if self._closed:
             return

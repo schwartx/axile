@@ -3422,6 +3422,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def close(self):
         """按行情、交易顺序幂等释放 API。"""
+        self.continuous.stop()
         with self._market_start_lock, self._lock:
             if self._closed:
                 return

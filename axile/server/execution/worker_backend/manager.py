@@ -1109,6 +1109,20 @@ class WorkerBackendManager:
         if response.kind != "result":
             raise WorkerBackendExecutionError.from_payload(response.error, "账户连接断开失败")
 
+    async def stop_continuous(self, account_id: int) -> bool:
+        """只联系已有账户进程，不为终止操作创建连接。"""
+        with self._lock:
+            handle = self._workers.get(account_id)
+        if handle is None or handle.orders is None or not self._is_handle_healthy(handle):
+            return False
+        orders = handle.orders
+
+        def stop() -> bool:
+            with handle.request_lock:
+                return bool(orders.request({"command": "stop_continuous"})["stopped"])
+
+        return await asyncio.to_thread(stop)
+
     async def order_command(self, account: AccountContext, payload: dict[str, object]) -> dict[str, object]:
         """通过独立通路查询或撤销委托，不占用调仓命令锁。"""
         return await asyncio.to_thread(self._order_command_blocking, account, payload)

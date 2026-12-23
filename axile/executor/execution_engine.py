@@ -24,11 +24,12 @@ from axile.executor.algorithms.core.base import (
     AlgorithmFunc,
     AlgorithmInput,
     ExecutorProtocol,
-    get_algorithm_metadata,
+    is_continuous_algorithm,
     resolve_algorithm,
 )
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
+from axile.executor.continuous import CONTINUOUS_ACCEPTED
 from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.futures_close_policy import futures_product
@@ -46,7 +47,7 @@ from axile.executor.models.unified_account_assets import (
     UnifiedAccountAssets,
     is_degraded_snapshot_source,
 )
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import TradeAlgorithm, UnifiedStandardInput
 from axile.executor.models.unified_order import UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
@@ -214,6 +215,7 @@ class _PreparedSymbolAlgorithm:
     audit_context: AuditContext | None = None
     sizing: TargetSizingDecision | None = None
     reduction_basis: tuple[TargetVolumeValue, float] | None = None
+    continuous: bool = False
 
 
 @dataclass(frozen=True)
@@ -228,6 +230,7 @@ class _PlannedSymbolAlgorithm:
     current_volume: float
     final_target_volume: TargetVolumeValue
     sizing: TargetSizingDecision
+    continuous: bool = False
 
 
 @dataclass(frozen=True)
@@ -292,7 +295,19 @@ class ExecutionEngine:
         """执行通用编排流程."""
         self._reference_quotes = {}
         self._quantity_only = None
-        results = self._run_symbol_algorithms(standard_input)
+        continuous = self._owner.continuous
+        try:
+            continuous.stop_excluded(standard_input)
+            results = self._run_symbol_algorithms(standard_input)
+        except Exception:
+            continuous.stop()
+            raise
+        # 减仓失败等情况会跳过第二阶段，不能继续执行已失效的旧目标。
+        if continuous.tasks:
+            accepted = {
+                row.symbol for row in results if row.reason_code in {CONTINUOUS_ACCEPTED, COMMON_SESSION_CLOSED}
+            }
+            continuous.stop(continuous.tasks.keys() - accepted)
         output = self._create_standard_output_from_results(standard_input, results)
         self._attach_replay_references(standard_input, output)
         return output
@@ -345,6 +360,8 @@ class ExecutionEngine:
                     "algorithm": task.algorithm_name,
                 },
             )
+        if task.continuous:
+            return self._owner.continuous.apply(task, self._runtime)
         return self._run_algorithm_with_session(session, task.algorithm_name, task.algorithm_input)
 
     def _run_algorithm_with_session(
@@ -354,10 +371,12 @@ class ExecutionEngine:
         algorithm_input: AlgorithmInput,
     ) -> AlgorithmResult:
         """在单品种执行会话上运行算法."""
+        session.target_volume = algorithm_input.target_volume
         session.trade_rule = dict(algorithm_input.trade_rule)
         algorithm_func = self._resolve_session_algorithm(algorithm_name, session)
 
         def run_leg(executor: ExecutorProtocol, leg_input: AlgorithmInput) -> AlgorithmResult:
+            session.target_volume = leg_input.target_volume
             return self._run_symbol_algorithm_with_error_capture(
                 _PreparedSymbolAlgorithm(
                     symbol=session.symbol,
@@ -403,6 +422,13 @@ class ExecutionEngine:
         # planning 阶段只做“算清楚每个 symbol 应该做什么”，不真正触发算法执行。
         self._runtime.report_progress("planning")
         planning = self._build_symbol_algorithm_plans(standard_input)
+        if self._owner.continuous.retire(planning):
+            # 旧实例退出时可能有迟到成交，重新读取持仓再决定新算法的差额。
+            self._quantity_only = None
+            self._reference_quotes = {}
+            planning = self._build_symbol_algorithm_plans(
+                standard_input, self._read_execution_account_assets(initial=False)
+            )
         previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
         clearing = standard_input.extra.get("close_all_positions") is True
         # dispatch 阶段把计划拆成可直接返回的 NOOP、第一阶段减仓、第二阶段开仓三类。
@@ -942,6 +968,19 @@ class ExecutionEngine:
         trade_rule = dict(standard_input.trade_rules.get(symbol, {}))
         futures_supported = isinstance(self._owner, FuturesCloseRuntimeMixin)
         risk_symbol = standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
+        continuous = is_continuous_algorithm(algorithm_name)
+        if continuous and (
+            risk_symbol or symbol not in standard_input.curr_target or standard_input.extra.get("close_all_positions")
+        ):
+            # 风控和移除合约产生的补零不能启动做市，即使账户默认算法为持续模式。
+            empty = cast(
+                TradeAlgorithm, standard_input.extra.get("empty_algorithm") or self._owner._get_default_algorithm()
+            )
+            algorithm_name = str(empty["method"])
+            if is_continuous_algorithm(algorithm_name):
+                raise ValueError("清仓算法不能使用持续模式")
+            resolved_algorithm = standard_input._parse_algorithm_config_params(empty, algorithm_name)
+            continuous = False
         avoid_close_today = (
             futures_supported
             and futures_product(symbol) in standard_input.futures_close_policy.avoid_close_today
@@ -960,6 +999,7 @@ class ExecutionEngine:
             symbol=symbol,
             algorithm_name=algorithm_name,
             params=resolved_algorithm.get("params"),
+            continuous=continuous,
             trade_rule=trade_rule,
             audit_context=self._build_symbol_audit_context(standard_input, symbol, algorithm_name),
             current_volume=current_volume,
@@ -1117,6 +1157,9 @@ class ExecutionEngine:
         """判断单个品种属于哪个阶段，并返回阶段目标."""
         current_volume = plan.current_volume
         final_target_volume = plan.final_target_volume
+        if plan.continuous:
+            # 交付完整净目标，不能把反向调仓的中间目标 0 传给持续任务。
+            return _DispatchDecision(phase_one_target_volume=None, run_phase_two=True, is_noop=False)
         futures_dispatch = self._futures_dispatch(plan, assets)
         if futures_dispatch is not None:
             return futures_dispatch
@@ -1147,10 +1190,6 @@ class ExecutionEngine:
 
         return _DispatchDecision(phase_one_target_volume=0, run_phase_two=True, is_noop=False)
 
-    def _run_at_target(self, algorithm_name: str, target: TargetVolumeValue) -> bool:
-        """零目标沿用清仓语义。"""
-        return not self._is_zero_volume(target) and get_algorithm_metadata(algorithm_name).run_at_target
-
     def _build_dispatch_phases(self, planning: _DispatchPlanningResult) -> _DispatchPhases:
         """将按品种计划拆分为第一阶段、第二阶段与直接结果。"""
         phase_one_tasks: list[_PreparedSymbolAlgorithm] = []
@@ -1160,9 +1199,6 @@ class ExecutionEngine:
         for plan in planning.plans:
             try:
                 decision = self._classify_symbol_dispatch_phases(plan, planning.account_assets)
-                if decision.is_noop and self._run_at_target(plan.algorithm_name, plan.final_target_volume):
-                    phase_two_plans.append(plan)
-                    continue
             except ValueError as exc:
                 direct_results.append(
                     self._build_failed_algorithm_result(
@@ -1202,6 +1238,8 @@ class ExecutionEngine:
     def _prepare_account_for_symbol_dispatch(self) -> dict[tuple[str, str], float]:
         """撤销账户旧委托，并保留撤单期间新增的成交。"""
         self._owner.handle_termination_checkpoint()
+        if self._owner.continuous.tasks:
+            return self._owner.cancel_all_orders(keep=self._owner.continuous.owns)
         return self._owner.cancel_all_orders()
 
     def _run_phase_one_dispatch(
@@ -1256,8 +1294,6 @@ class ExecutionEngine:
 
         current = self._owner.get_current_volume(task.symbol, assets)
         if self._is_same_volume(current, target):
-            if self._run_at_target(task.algorithm_name, target):
-                return task
             return AlgorithmResult(
                 symbol=task.symbol,
                 algorithm=task.algorithm_name,
@@ -1386,6 +1422,9 @@ class ExecutionEngine:
                 continue
             values = {name: getattr(result, name) for name in (item.name for item in fields(AlgorithmResult))}
             values.update(final_volume=final, account_assets=assets)
+            if result.reason_code == CONTINUOUS_ACCEPTED:
+                reconciled.append(AlgorithmResult(**values))
+                continue
             if result.expected_volume is not None:
                 confirmed = self._is_same_volume(final, result.expected_volume)
                 values.update(position_confirmed=confirmed, final_volume=final if confirmed else None)
@@ -1425,6 +1464,7 @@ class ExecutionEngine:
             ),
             audit_context=plan.audit_context,
             sizing=sizing or plan.sizing,
+            continuous=plan.continuous,
         )
 
     def _build_noop_algorithm_result(

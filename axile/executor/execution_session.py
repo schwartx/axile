@@ -67,6 +67,7 @@ class ExecutionSession:
         self._owner = owner
         self._runtime = runtime
         self.symbol = symbol
+        self.target_volume: int | float | None = None
         self.channel_type = owner.channel_type
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
         self.memory: ObjectDict = {}
@@ -97,6 +98,12 @@ class ExecutionSession:
                 self._runtime = active_runtime
                 return self._runtime
         return None
+
+    def get_target_volume(self) -> int | float:
+        """读取当前执行目标。"""
+        if self.target_volume is None:
+            raise RuntimeError("尚未分配目标")
+        return self.target_volume
 
     def get_current_volume(self, account_assets: UnifiedAccountAssets) -> float:
         """获取当前 symbol 的净持仓数量."""

@@ -47,6 +47,7 @@ def _to_public(meta: AlgorithmMetadata) -> dict[str, Any]:
     module = getattr(meta.func, "__module__", "") or ""
     return {
         "name": meta.name,
+        "execution_mode": meta.execution_mode,
         "label": meta.label,
         "description": meta.description,
         "default_params": meta.default_params,

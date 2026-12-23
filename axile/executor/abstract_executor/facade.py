@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from axile.common.order_param_model import OrderParamModel
@@ -198,7 +199,7 @@ class AbstractExecutorFacadeMixin:
         executor = _executor(self)
         return executor._query_trades_impl(executor._normalize_symbol(symbol), order_id)
 
-    def cancel_all_orders(self) -> dict[tuple[str, str], float]:
+    def cancel_all_orders(self, *, keep: Callable[[UnifiedOrder], bool] | None = None) -> dict[tuple[str, str], float]:
         """
         撤销当前账户全部未完成订单，返回撤单期间各委托新增成交的有符号数量，含零成交。
 
@@ -210,6 +211,8 @@ class AbstractExecutorFacadeMixin:
         executor = _executor(self)
         executor.get_pending_orders(None)
         active = executor.account_orders.snapshot()["data"]
+        if keep is not None:
+            active = [order for order in active if not keep(order)]
         result = cancel_orders(
             active,
             cancel=executor.cancel_order,
@@ -555,6 +558,7 @@ class AbstractExecutorFacadeMixin:
             当账户配置缺失时抛出。
         """
         executor = _executor(self)
+        executor.continuous.stop()
         notification_snapshot = kwargs.pop("notification_snapshot", None)
         if not isinstance(notification_snapshot, dict):
             notification_snapshot = None

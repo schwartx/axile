@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from datetime import date, datetime
+from functools import cached_property
 from typing import TYPE_CHECKING, cast
 
 from loguru import logger
@@ -16,12 +18,16 @@ from axile.executor.models.unified_input import AccountConfig, UnifiedStandardIn
 
 if TYPE_CHECKING:
     from axile.executor.abstract_executor.base import AbstractExecutor
+    from axile.executor.continuous import ContinuousAlgorithms
     from axile.executor.trading_calendar import TradingCalendar
 
 
 def _executor(owner: object) -> AbstractExecutor:
     """将 mixin 宿主收窄为 `AbstractExecutor`."""
     return cast("AbstractExecutor", owner)
+
+
+_task_runtime: ContextVar[ExecutionRuntime | None] = ContextVar("task_runtime", default=None)
 
 
 class AbstractExecutorExecutionRuntimeHostMixin:
@@ -123,6 +129,13 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         """
         return standard_input.execution_timeout
 
+    @cached_property
+    def continuous(self) -> ContinuousAlgorithms:
+        """同一账户执行器跨批次保留持续算法。"""
+        from axile.executor.continuous import ContinuousAlgorithms
+
+        return ContinuousAlgorithms(_executor(self))
+
     def _ensure_runtime_host(self) -> None:
         """为绕过 `__init__` 的轻量实例补齐 runtime 宿主字段。"""
         executor = _executor(self)
@@ -174,6 +187,9 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         """
         executor = _executor(self)
         executor._ensure_runtime_host()
+        local = _task_runtime.get()
+        if local is not None and local.owner is executor:
+            return local
         return cast("ExecutionRuntime | None", getattr(executor, "_active_execution_runtime", None))
 
     def require_execution_runtime(self) -> ExecutionRuntime:

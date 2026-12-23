@@ -30,6 +30,7 @@ from axile.server.db.models.account import AccountContext, AccountSnapshot
 from axile.server.error_details import exception_details
 from axile.server.execution.execution_algorithms import (
     resolve_account_leverages,
+    resolve_empty_positions_algorithm,
     resolve_execution_algorithm_name,
     select_rebalance_algorithm,
 )
@@ -294,6 +295,7 @@ def _build_rebalance_standard_input(
             "execution_timeout": account.execution_timeout,
             "channel_type": str(account.trade_channel),
             "extra": {
+                "empty_algorithm": resolve_empty_positions_algorithm(account),
                 "audit": {
                     "execution_id": execution_id,
                     "account_id": account.id,
