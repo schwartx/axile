@@ -371,12 +371,10 @@ class ExecutionEngine:
         algorithm_input: AlgorithmInput,
     ) -> AlgorithmResult:
         """在单品种执行会话上运行算法."""
-        session.target_volume = algorithm_input.target_volume
         session.trade_rule = dict(algorithm_input.trade_rule)
         algorithm_func = self._resolve_session_algorithm(algorithm_name, session)
 
         def run_leg(executor: ExecutorProtocol, leg_input: AlgorithmInput) -> AlgorithmResult:
-            session.target_volume = leg_input.target_volume
             return self._run_symbol_algorithm_with_error_capture(
                 _PreparedSymbolAlgorithm(
                     symbol=session.symbol,
@@ -421,10 +419,9 @@ class ExecutionEngine:
         self._owner.handle_termination_checkpoint()
         # planning 阶段只做“算清楚每个 symbol 应该做什么”，不真正触发算法执行。
         self._runtime.report_progress("planning")
-        planning = self._build_symbol_algorithm_plans(standard_input)
+        planning, dispatch_phases = self._plan_dispatch(standard_input)
         previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
         clearing = standard_input.extra.get("close_all_positions") is True
-        dispatch_phases = self._build_dispatch_phases(planning)
         # 全部被拒绝时保留原有行为，只有正常的空计划才按缓存检查余单。
         dispatch = dispatch_phases.has_tasks or clearing
         eligible = dispatch or (
@@ -469,15 +466,15 @@ class ExecutionEngine:
                 return blocked
             self._quantity_only = None
             self._reference_quotes = {}
-            planning = self._build_symbol_algorithm_plans(standard_input, assets)
-            dispatch_phases = self._build_dispatch_phases(planning)
+            planning, dispatch_phases = self._plan_dispatch(standard_input, assets)
         if dispatch_phases.has_tasks:
             self._runtime.report_progress("executing")
         # 旧单核清后独立交付持续目标，不受其他合约的减仓结果影响。
-        if dispatch_phases.continuous_tasks:
-            dispatch_phases.direct_results.extend(
-                self._run_prepared_symbol_algorithms(dispatch_phases.continuous_tasks)
-            )
+        if tasks := dispatch_phases.continuous_tasks:
+            new_symbols = [task.symbol for task in tasks if task.symbol not in self._owner.continuous.tasks]
+            if new_symbols:
+                self._owner.initialize_websocket(new_symbols)
+            dispatch_phases.direct_results.extend(self._run_symbol_algorithms_serially(tasks))
         phase_one_results = self._run_phase_one_dispatch(dispatch_phases.phase_one_tasks)
         # 第二阶段只有在第一阶段没有未成功结果时才继续，避免边减仓失败边开新仓。
         phase_two_results = self._run_phase_two_dispatch(
@@ -817,6 +814,19 @@ class ExecutionEngine:
         _ = symbol
         return None
 
+    def _plan_dispatch(
+        self, standard_input: UnifiedStandardInput, assets: UnifiedAccountAssets | None = None
+    ) -> tuple[_DispatchPlanningResult, _DispatchPhases]:
+        while True:
+            planning = self._build_symbol_algorithm_plans(standard_input, assets)
+            phases = self._build_dispatch_phases(planning)
+            if not self._owner.continuous.retire_changed(phases.continuous_tasks, planning.planning_failures):
+                return planning, phases
+            # 接管前重读持仓，把撤单期间的成交计入新计划。
+            self._quantity_only = None
+            self._reference_quotes = {}
+            assets = self._read_execution_account_assets(initial=False)
+
     def _build_symbol_algorithm_plans(
         self,
         standard_input: UnifiedStandardInput,
@@ -827,23 +837,16 @@ class ExecutionEngine:
             account_assets = self._read_execution_account_assets(initial=True)
             if self.on_planning_assets is not None:
                 self.on_planning_assets(account_assets)
-        while True:
-            effective_curr_target = self._build_effective_curr_target(standard_input, account_assets)
-            symbols = self._owner.get_all_symbols(effective_curr_target, standard_input.last_target)
-            closed_symbols = cast("list[str]", standard_input.extra.get("portfolio_closed_symbols", []))
-            planning = self._build_symbol_algorithm_plans_for_symbols(
-                standard_input=standard_input,
-                account_assets=account_assets,
-                symbols=list(dict.fromkeys([*symbols, *closed_symbols])),
-                effective_curr_target=effective_curr_target,
-                closed_symbols=set(closed_symbols),
-            )
-            if not self._owner.continuous.reconcile(standard_input, planning):
-                return planning
-            # 仅在有实例退出时重算，旧单撤销期间的成交必须计入接管仓位。
-            self._quantity_only = None
-            self._reference_quotes = {}
-            account_assets = self._read_execution_account_assets(initial=False)
+        effective_curr_target = self._build_effective_curr_target(standard_input, account_assets)
+        symbols = self._owner.get_all_symbols(effective_curr_target, standard_input.last_target)
+        closed_symbols = cast("list[str]", standard_input.extra.get("portfolio_closed_symbols", []))
+        return self._build_symbol_algorithm_plans_for_symbols(
+            standard_input=standard_input,
+            account_assets=account_assets,
+            symbols=list(dict.fromkeys([*symbols, *closed_symbols])),
+            effective_curr_target=effective_curr_target,
+            closed_symbols=set(closed_symbols),
+        )
 
     def _read_execution_account_assets(self, *, initial: bool) -> UnifiedAccountAssets:
         """读取规划或收尾使用的账户快照。"""

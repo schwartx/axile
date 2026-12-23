@@ -134,7 +134,7 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         """同一账户执行器跨批次保留持续算法。"""
         from axile.executor.continuous import ContinuousAlgorithms
 
-        return ContinuousAlgorithms(_executor(self))
+        return ContinuousAlgorithms()
 
     def _ensure_runtime_host(self) -> None:
         """为绕过 `__init__` 的轻量实例补齐 runtime 宿主字段。"""

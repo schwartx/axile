@@ -106,10 +106,6 @@ class ExecutorProtocol(Protocol):
         """当前执行会话绑定的品种代码."""
         ...
 
-    def get_target_volume(self) -> int | float:
-        """读取当前目标。持续算法每次决策前重新读取，启动输入仅为快照。"""
-        ...
-
     def get_current_volume(self, account_assets: UnifiedAccountAssets) -> float:
         """获取当前品种的净持仓数量（支持小数精度）."""
         ...

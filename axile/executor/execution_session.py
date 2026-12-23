@@ -68,7 +68,6 @@ class ExecutionSession:
         self._owner = owner
         self._runtime = runtime
         self.symbol = symbol
-        self.target_volume: int | float | None = None
         self.continuous: ContinuousTask | None = None
         self.channel_type = owner.channel_type
         self.logger = bind_log_context(owner.logger, component=LogComponent.ALGORITHM, symbol=symbol)
@@ -80,7 +79,7 @@ class ExecutionSession:
         self.futures_order: tuple[OrderDirection, str, bool] | None = None
         self.audit_context: AuditContext = {}
         self._market_data: ContextVar[UnifiedPriceData | None] = ContextVar("session_market_data", default=None)
-        self._callbacks: dict[tuple[str, Callable], Callable] = {}
+        self._callbacks: dict[tuple[Callable, Callable], Callable] = {}
         self._audit_seq = 0
         self._audit_seq_lock = threading.Lock()
 
@@ -100,16 +99,6 @@ class ExecutionSession:
                 self._runtime = active_runtime
                 return self._runtime
         return None
-
-    def get_target_volume(self) -> int | float:
-        """读取当前执行目标。"""
-        task = self.continuous
-        with task.lock if task else nullcontext():
-            if self.target_volume is None:
-                raise RuntimeError("尚未分配目标")
-            if task:
-                task.observed.set(task.revision)
-            return self.target_volume
 
     def get_current_volume(self, account_assets: UnifiedAccountAssets) -> float:
         """获取当前 symbol 的净持仓数量."""
@@ -215,10 +204,14 @@ class ExecutionSession:
 
     @contextmanager
     def _submission(self, validate: Callable[[], None] | None = None) -> Iterator[None]:
+        task = self.continuous
         with (
-            self.continuous.submitting() if self.continuous else nullcontext(),
+            task.lock if task else nullcontext(),
+            task.scope() if task else nullcontext(),
             order_submission_context(self.audit_context, validate=validate),
         ):
+            if task:
+                self.handle_termination_checkpoint()
             yield
 
     def get_pending_orders(self, *, timeout: float | None = None) -> list[UnifiedOrder]:
@@ -402,62 +395,84 @@ class ExecutionSession:
         """获取当前 symbol 下单的最小名义价值."""
         return self._owner.get_min_notional(self.symbol)
 
-    def _register(self, kind: str, callback: Callable, *, bind_order_context: bool = False) -> None:
-        key = kind, callback
+    def _register(
+        self, register: Callable, unregister: Callable, callback: Callable, handler: Callable | None = None
+    ) -> None:
+        task = self.continuous
+        key = unregister, callback
         if key in self._callbacks:
             return
-        task = self.continuous
+        invoke = handler or callback
 
-        def invoke(value):
-            if task and (task.stop.is_set() or value.symbol != self.symbol):
-                return
-            with task.scope() if task else nullcontext():
-                if kind != "price":
-                    return callback(value)
-                # 报价证据仅供当前同步回调使用。
-                token = self._market_data.set(clone_price_data(value) if bind_order_context else None)
-                try:
-                    callback(value)
-                finally:
-                    self._market_data.reset(token)
+        def bound(value):
+            if task is not None and not task.stop.is_set() and value.symbol == self.symbol:
+                with task.scope():
+                    invoke(value)
 
-        wrapped = invoke if task or kind == "price" else callback
+        wrapped = bound if task else invoke
         self._callbacks[key] = wrapped
-        getattr(self._owner, f"register_{kind}_callback_for_symbol")(wrapped, self.symbol)
+        register(wrapped, self.symbol)
 
-    def _unregister(self, kind: str, callback: Callable) -> None:
-        wrapped = self._callbacks.pop((kind, callback), None)
+    def _unregister(self, unregister: Callable, callback: Callable) -> None:
+        wrapped = self._callbacks.pop((unregister, callback), None)
         if wrapped is not None:
-            getattr(self._owner, f"unregister_{kind}_callback_for_symbol")(wrapped, self.symbol)
+            unregister(wrapped, self.symbol)
 
     def clear_callbacks(self) -> None:
         """退出时移除该会话尚未注销的订阅。"""
-        for kind, callback in list(self._callbacks):
-            self._unregister(kind, callback)
+        for unregister, callback in list(self._callbacks):
+            self._unregister(unregister, callback)
 
     def register_order_callback(self, callback: OrderUpdateCallback) -> None:
-        """注册当前合约的订单回调。"""
-        self._register("order", callback)
+        """注册当前 symbol 的订单回调."""
+        self._register(
+            self._owner.register_order_callback_for_symbol, self._owner.unregister_order_callback_for_symbol, callback
+        )
 
     def register_price_callback(self, callback: PriceDataCallback, *, bind_order_context: bool = True) -> None:
-        """纯统计回调可关闭盘口绑定，下单时需显式提供行情证据。"""
-        self._register("price", callback, bind_order_context=bind_order_context)
+        """注册当前 symbol 的行情回调。
+
+        Parameters
+        ----------
+        callback : PriceDataCallback
+            接收原始行情的回调函数。
+        bind_order_context : bool, default True
+            是否冻结盘口并绑定回调内下单的隐式报价证据。纯统计回调可关闭；
+            关闭后若需下单，必须显式提供行情证据。
+        """
+
+        def on_price(price_data: UnifiedPriceData) -> None:
+            # 回调只能为自身的同步下单提供证据，不能替换另一个调用正在使用的报价。
+            token = self._market_data.set(clone_price_data(price_data) if bind_order_context else None)
+            try:
+                callback(price_data)
+            finally:
+                self._market_data.reset(token)
+
+        self._register(
+            self._owner.register_price_callback_for_symbol,
+            self._owner.unregister_price_callback_for_symbol,
+            callback,
+            on_price,
+        )
 
     def register_trade_callback(self, callback: TradeRecordCallback) -> None:
-        """注册当前合约的成交回调。"""
-        self._register("trade", callback)
+        """注册当前 symbol 的成交回调."""
+        self._register(
+            self._owner.register_trade_callback_for_symbol, self._owner.unregister_trade_callback_for_symbol, callback
+        )
 
     def unregister_order_callback(self, callback: OrderUpdateCallback) -> None:
-        """注销订单回调。"""
-        self._unregister("order", callback)
+        """注销当前 symbol 的订单回调."""
+        self._unregister(self._owner.unregister_order_callback_for_symbol, callback)
 
     def unregister_price_callback(self, callback: PriceDataCallback) -> None:
-        """注销行情回调。"""
-        self._unregister("price", callback)
+        """注销当前 symbol 的价格回调."""
+        self._unregister(self._owner.unregister_price_callback_for_symbol, callback)
 
     def unregister_trade_callback(self, callback: TradeRecordCallback) -> None:
-        """注销成交回调。"""
-        self._unregister("trade", callback)
+        """注销当前 symbol 的成交回调."""
+        self._unregister(self._owner.unregister_trade_callback_for_symbol, callback)
 
     def is_monitoring(self) -> bool:
         """检查共享 runtime 是否正在监控."""
