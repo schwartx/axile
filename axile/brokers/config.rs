@@ -12,11 +12,14 @@ pub fn validate_config(id: &str, market: Option<&str>, config: &Value) -> Result
             &ctp
         }
         Some(p) if p.metadata["adapter"].is_null() => &p.metadata,
-        _ => return Ok(None),
+        _ => {
+            // 只有适配器确认支持的接口才能把账户配置交给它。
+            super::resolve(id)?;
+            return Ok(None);
+        }
     };
-    // 模拟账户的期初持仓与行情来源是嵌套表单，由管理端校验。
-    if manifest["signal"] == true {
-        return Ok(None);
+    if id == "rebalance_signal" {
+        return super::local::validate(config, market).map(Some);
     }
     let descriptor = &manifest["descriptor"];
     if let Some(expected) = descriptor["market"]["id"].as_str() {
@@ -161,7 +164,7 @@ fn valid(field: &Value, v: &Value) -> bool {
     }
 }
 
-fn endpoint(s: &str, rules: &Value) -> bool {
+pub(super) fn endpoint(s: &str, rules: &Value) -> bool {
     let scheme = s.split_once("://");
     let rest = if let Some((name, rest)) = scheme {
         if rules["scheme"] == "forbidden"

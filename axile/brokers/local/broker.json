@@ -67,5 +67,5 @@
   "max_parallel_symbols": 1,
   "manual_quantities": false,
   "history_trades": false,
-  "market_fields": null
+  "market_fields": ["url", "token"]
 }

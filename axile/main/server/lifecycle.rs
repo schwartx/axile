@@ -124,6 +124,25 @@ async fn info(State(app): State<App>, Path(id): Path<String>) -> Result<Response
     ))
 }
 
+async fn prepare(
+    app: &App,
+    mut account: Value,
+    replay: bool,
+    copy: bool,
+) -> Result<(Value, Value)> {
+    let path = app.database()?;
+    let default = app.config["default_account_notification_code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::task::spawn_blocking(move || {
+        let fields = crate::runtime::prepare_creation(&path, &mut account, replay, copy, &default)
+            .map_err(|e| Error::invalid(e.message))?;
+        Ok((account, fields))
+    })
+    .await?
+}
+
 fn check_preset(account: &Value) -> Result<()> {
     db::ensure_compatible(
         account["account_control_preset"].as_str().unwrap(),
@@ -150,13 +169,17 @@ async fn create(
     } else {
         Value::Null
     };
-    let request = json!({"op":"create","body":body,"replay":!existing.is_null()});
+    let (mut account, plugins) = prepare(&app, body, !existing.is_null(), false).await?;
     let fields = app.account_fields().await?;
     if !existing.is_null() {
-        app.query_plugin(existing["id"].as_i64(), request).await?;
         return app.created(existing, fields, None).await;
     }
-    let (mut account, child) = app.prepare_account(request).await?;
+    let (mut result, child) = app.prepare_account(plugins).await?;
+    account.as_object_mut().unwrap().append(
+        result
+            .as_object_mut()
+            .ok_or_else(|| Error::new(500, "插件配置响应无效"))?,
+    );
     check_preset(&account)?;
     if account["broker_type"] == "rebalance_signal"
         && (account["initial_deposit"].is_null()
@@ -205,9 +228,15 @@ async fn copy(
         return Err(Error::new(409, "请先暂停来源账户的自动调度"));
     }
     check_preset(&source)?;
-    let (config, child) = app
-        .prepare_account(json!({"op":"copy","source":source,"name":name}))
-        .await?;
+    let mut draft = db::copy_settings(&source);
+    draft["name"] = json!(name);
+    draft["is_started"] = json!(false);
+    draft["replay_recording_enabled"] = json!(false);
+    let (account, plugins) = prepare(&app, draft, false, true).await?;
+    let (result, child) = app.prepare_account(plugins).await?;
+    let config = result
+        .get("account_config")
+        .unwrap_or(&account["account_config"]);
     let request = json!({"account_id":id, "name":name, "source_updated_at":source["updated_at"], "account_config":config, "now":now()});
     app.jobs
         .in_flight

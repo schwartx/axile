@@ -1,6 +1,7 @@
 //! 已受理的配置依次落库。浏览器关闭不撤销保存，交易和人工撤单都结束后才切换配置。
 mod patch;
 use super::{db, id, pb, Account, Error, Result, Topic};
+pub use patch::prepare_creation;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
@@ -144,6 +145,19 @@ impl Account {
             self.uses_catalog(),
         )?;
         let data = patch.as_object().unwrap();
+        if data.get("broker_type").unwrap_or(&current["broker_type"]) == "rebalance_signal"
+            && (data.contains_key("account_config") || data.contains_key("market"))
+        {
+            super::signal::validate_sources(
+                &self.path,
+                data.get("account_config")
+                    .unwrap_or(&current["account_config"]),
+                data.get("market")
+                    .unwrap_or(&current["market"])
+                    .as_str()
+                    .ok_or_else(|| Error::invalid("账户市场无效"))?,
+            )?;
+        }
         if data.contains_key("broker_type") || data.contains_key("account_control_preset") {
             let field = |key: &str| data.get(key).unwrap_or(&current[key]).as_str().unwrap();
             if let Err(error) =

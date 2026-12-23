@@ -1,4 +1,4 @@
-//! 文件浏览和插件能力由主服务提供，行情草稿交给账户进程。
+//! 主服务校验行情草稿，复用账户会话或启动只读查询进程。
 mod validation;
 
 use crate::supervisor::server::params::Input;
@@ -261,19 +261,54 @@ async fn test_quotes(
             symbols.push(symbol);
         }
     }
-    let source = payload.quote_source;
-    let id = match source["kind"].as_str() {
-        Some("ctp") => source["account_id"].as_i64(),
-        Some("broker") => payload.follow_account_id,
-        _ => None,
+    let input = payload.quote_source;
+    let follow = payload.follow_account_id;
+    let path = app.database()?;
+    let (source, market) = tokio::task::spawn_blocking(move || {
+        let source = crate::broker_registry::quote_source(input)?;
+        let market = if source["kind"] == "custom" {
+            None
+        } else {
+            Some(crate::runtime::signal_market(&path, &source, follow)?)
+        };
+        Ok::<_, crate::runtime::Error>((source, market))
+    })
+    .await?
+    .map_err(|e| Error::invalid(*e.details))?;
+    let kind = source["kind"].as_str().unwrap();
+    let quotes = if let Some((id, plugin, config)) = market {
+        let op = if kind == "broker" {
+            "signal_quotes"
+        } else {
+            "quotes"
+        };
+        let request = json!({"op":op,"broker_type":plugin.id(),"config":config,"symbols":symbols,"timeout":5.0,"allow_partial":kind=="gm"});
+        app.query_plugin(id, request).await?
+    } else {
+        app.python
+            .call(
+                "custom_quotes",
+                json!({"code":source["code"],"symbols":symbols}),
+            )
+            .await?
     };
-    let request = json!({"op":"signal", "source":source,"symbols":symbols,"follow_account_id":payload.follow_account_id});
-    let mut data = app.query_plugin(id, request).await?;
+    let missing = match kind {
+        "broker" => "交易接口未返回该标的行情",
+        "gm" => "掘金未返回该标的行情",
+        "tushare" => "Tushare 暂无行情",
+        "custom" => "行情函数未返回该标的行情",
+        _ => "未返回该合约行情",
+    };
     let items: Vec<_> = symbols
         .into_iter()
         .map(|symbol| {
-            let quote = data["quotes"].get_mut(&symbol).map(Value::take);
-            let error = quote.is_none().then_some(&data["missing"]);
+            let quote = quotes.get(&symbol).map(|q| {
+                json!({
+                    "last_price": q["last_price"], "timestamp": q["timestamp"],
+                    "bids": q["bids"], "asks": q["asks"]
+                })
+            });
+            let error = quote.is_none().then_some(missing);
             json!({"symbol":symbol,"quote":quote,"error":error})
         })
         .collect();

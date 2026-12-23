@@ -18,35 +18,6 @@ fn result(value: &Value) -> Vec<u8> {
     .encode_to_vec()
 }
 
-// 常驻进程只能查询自身接口。一次性进程只按安装标识解析，不建立账户连接。
-pub fn query_plugin(
-    draft: Option<super::execution::driver::Draft>,
-    bound: Option<&crate::broker_registry::Plugin>,
-    data: &[u8],
-) -> Result<Vec<u8>> {
-    let request: Value = serde_json::from_slice(data)?;
-    match request["op"].as_str() {
-        Some("quotes" | "history" | "income") => {
-            let id = request["broker_type"].as_str().unwrap_or_default();
-            let installed;
-            let plugin = match bound {
-                Some(plugin) if plugin.id() == id => plugin,
-                Some(_) => return Err(Error::invalid("查询的交易接口与账户不匹配")),
-                None => {
-                    installed = crate::broker_registry::resolve(id)?;
-                    &installed
-                }
-            };
-            Ok(encode(&super::broker::public::query(plugin, &request)))
-        }
-        Some("create" | "copy" | "signal") => {
-            let draft = draft.ok_or_else(|| Error::unsupported("插件表单校验需要管理服务"))?;
-            draft(&request, bound.is_none())
-        }
-        _ => Err(Error::invalid("未知账户插件请求")),
-    }
-}
-
 pub(super) async fn unary(
     account: Arc<Account>,
     method: String,
@@ -200,12 +171,12 @@ impl Account {
         let response = match method {
             "QueryPlugin" => {
                 let request = read::<PluginQuery>(input)?;
+                let args: Value = serde_json::from_slice(&request.request_json)?;
+                if args["broker_type"] != self.plugin.id() {
+                    return Err(Error::invalid("查询的交易接口与账户不匹配"));
+                }
                 CommandResult {
-                    result_json: query_plugin(
-                        self.strategy.forms.as_ref().map(|forms| forms.draft),
-                        Some(&self.plugin),
-                        &request.request_json,
-                    )?,
+                    result_json: encode(&super::broker::public::query(&self.plugin, &args)),
                 }
                 .encode_to_vec()
             }

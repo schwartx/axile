@@ -429,22 +429,7 @@ async fn validate(app: App, account_id: Option<i64>, request: Request) -> Result
     {
         steps.push(json!({"id":id,"label":label}));
     }
-    let mut command = if plugin.adapter() == Some("python") {
-        let mut cmd = Command::new(app.config["executable"].as_str().unwrap());
-        cmd.args([
-            "-c",
-            "from axile.shared._native import _core; _core.run_validation_worker()",
-        ]);
-        cmd
-    } else {
-        let bin = std::path::Path::new(app.config["package_root"].as_str().unwrap())
-            .join("axile/shared/_native")
-            .join(format!("axile-validate{}", std::env::consts::EXE_SUFFIX));
-        Command::new(bin)
-    };
-    if std::env::var_os("VIRTUAL_ENV").is_none() {
-        command.env("VIRTUAL_ENV", app.config["prefix"].as_str().unwrap());
-    }
+    let command = app.broker_command(&plugin);
     let steps: Vec<_> = steps
         .iter()
         .map(|step| {

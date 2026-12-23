@@ -14,22 +14,25 @@ pub fn close() {
     drop(sessions);
 }
 
-pub fn read(plugin: &Plugin, source: &Value, operation: &str, args: &Value) -> Result<Response> {
+pub(crate) fn market_config(plugin: &Plugin, source: &Value) -> Result<Value> {
+    let fields = plugin.manifest["market_fields"]
+        .as_array()
+        .ok_or_else(|| Error::invalid("该交易接口不支持独立行情"))?;
     let mut config = json!({});
-    match operation {
-        "income_start" | "signal_contract" => (),
-        "subscribe" | "signal_quotes" | "history_prices" => {
-            let fields = plugin.manifest["market_fields"]
-                .as_array()
-                .ok_or_else(|| Error::invalid("该交易接口不支持独立行情"))?;
-            for key in fields.iter().filter_map(Value::as_str) {
-                if let Some(v) = source.get(key) {
-                    config[key] = v.clone();
-                }
-            }
+    for key in fields.iter().filter_map(Value::as_str) {
+        if let Some(value) = source.get(key) {
+            config[key] = value.clone();
         }
-        _ => return Err(Error::invalid("未知的公开行情查询")),
     }
+    Ok(config)
+}
+
+pub fn read(plugin: &Plugin, source: &Value, operation: &str, args: &Value) -> Result<Response> {
+    let config = match operation {
+        "income_start" | "signal_contract" => json!({}),
+        "subscribe" | "signal_quotes" | "history_prices" => market_config(plugin, source)?,
+        _ => return Err(Error::invalid("未知的公开行情查询")),
+    };
     let key = (plugin.id().to_owned(), config);
     // 相同配置只创建一次会话，调用插件时不持有全局锁。
     let market = MARKETS
@@ -67,10 +70,19 @@ pub(in crate::runtime) fn query(plugin: &Plugin, req: &Value) -> Value {
     let result = (|| -> Result<Value> {
         match op {
             "income" => Ok(read(plugin, &Value::Null, "income_start", &Value::Null)?.value),
-            "quotes" => {
-                let args =
-                    json!({"symbols":req["symbols"],"contracts":{},"timeout":req["timeout"]});
-                let response = read(plugin, &req["config"], "subscribe", &args)?;
+            "signal_quotes" | "quotes" => {
+                let (operation, args) = if op == "signal_quotes" {
+                    (
+                        "signal_quotes",
+                        json!({"symbols":req["symbols"],"starts":{}}),
+                    )
+                } else {
+                    (
+                        "subscribe",
+                        json!({"symbols":req["symbols"],"contracts":{},"timeout":req["timeout"],"allow_partial":req["allow_partial"]}),
+                    )
+                };
+                let response = read(plugin, &req["config"], operation, &args)?;
                 let mut rows = json!({});
                 for row in response.quotes {
                     rows[&row.row.0] = row.payload();

@@ -14,7 +14,10 @@ use std::{
 
 #[path = "config.rs"]
 mod config;
+#[path = "local/config.rs"]
+mod local;
 pub use config::{ctp_market_config, validate_config};
+pub use local::quote_source;
 
 type Catalog = BTreeMap<String, Installation>;
 

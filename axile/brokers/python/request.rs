@@ -176,6 +176,9 @@ fn request(
                     .ok_or_else(|| PyValueError::new_err("缺少行情超时"))?;
                 let options = PyDict::new(py);
                 options.set_item("timeout", timeout)?;
+                if args["allow_partial"] == true {
+                    options.set_item("allow_partial", true)?;
+                }
                 b.call_method("snapshot", (symbols,), Some(&options))?
             } else {
                 b.call_method1("get_market_data", (symbols,))?

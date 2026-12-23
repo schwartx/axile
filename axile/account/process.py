@@ -11,9 +11,11 @@ from pathlib import Path
 def _settings():
     from axile.algorithms.core.context import _AlgorithmLoop
     from axile.brokers.local.quotes import custom_quote_payload
+    from axile.shared.account_config import validate_trading_plugins
     from axile.shared.account_fields import DEFAULT_NOTIFICATION_HASH
     from axile.shared.config import settings
     from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
+    from axile.shared.notification_function import validate_notification_function
     from axile.shared.portfolio_runner import run_account_portfolio
 
     return {
@@ -23,6 +25,8 @@ def _settings():
         "algorithm": _AlgorithmLoop,
         "portfolio": run_account_portfolio,
         "custom_quotes": custom_quote_payload,
+        "validate_plugins": validate_trading_plugins,
+        "validate_notification": validate_notification_function,
     }
 
 
@@ -30,11 +34,18 @@ def main(clock_for=None):
     """将主管管道与 SDK 输出隔离，握手后由 Rust 管理账户。"""
     with os.fdopen(os.dup(1), "wb") as output:
         os.dup2(2, 1)
+        from axile.algorithms.algorithm_loading import (
+            load_configured_algorithm_directories,
+            load_configured_algorithm_modules,
+        )
         from axile.shared._native import _core
 
-        prepared = sys.argv[1:] == ["--prepare"]
-        if prepared:
-            output.write(_core.prepare_account() + b"\n")
+        load_configured_algorithm_directories()
+        load_configured_algorithm_modules()
+        if sys.argv[1:] == ["--prepare"]:
+            from axile.shared.account_config import prepare_plugins
+
+            output.write(prepare_plugins(json.loads(sys.stdin.buffer.readline())) + b"\n")
             output.flush()
         line = sys.stdin.buffer.readline(4096)
         if not line:
@@ -47,10 +58,6 @@ def main(clock_for=None):
         if str(Path(database_path()).resolve(strict=True)) != hello["database"]:
             raise RuntimeError("主进程和账户数据库不一致")
         setup_logging()
-        if not prepared:
-            from axile.account.queries import load_algorithms
-
-            load_algorithms()
         account_id = hello["account_id"]
         clock = clock_for(account_id) if clock_for else _core.AccountClock()
         set_default_clock(clock)

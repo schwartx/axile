@@ -206,6 +206,16 @@ impl Local {
         }
         let mut book = self.book.lock().unwrap();
         match op {
+            "market_connect" => {}
+            "subscribe" if self.market.is_empty() => {
+                let symbols: Vec<String> = serde_json::from_value(args["symbols"].clone())?;
+                let rows = tushare::read(&self.config, &symbols)?;
+                for key in symbols {
+                    if let Some(row) = rows.get(&key) {
+                        quotes::emit(row, c)?;
+                    }
+                }
+            }
             "connect" => {
                 let mut assets = self.lookup("signal_restore", &Value::Null)?;
                 if assets.is_null() {
@@ -276,15 +286,20 @@ unsafe extern "C" fn create(host: *const AxHost, config: S, call: *const AxCall)
     let mut handle = std::ptr::null_mut();
     invoke(&*call, || {
         let mut spec: Value = serde_json::from_str(config.text().map_err(|e| anyhow!(e))?)?;
-        let id = spec["account_id"]
-            .as_i64()
-            .context("本地柜台需要绑定账户")?;
-        let market = spec["market"].as_str().context("缺少模拟市场")?.to_owned();
+        let (market, mark) = if spec["market_only"] == true {
+            (String::new(), String::new())
+        } else {
+            let id = spec["account_id"]
+                .as_i64()
+                .context("本地柜台需要绑定账户")?;
+            let market = spec["market"].as_str().context("缺少模拟市场")?.to_owned();
+            (market, format!("本地模拟 {id}"))
+        };
         let local = Local {
             host: *host,
             config: spec["account_config"].take(),
             market,
-            mark: format!("本地模拟 {id}"),
+            mark,
             connected: AtomicBool::new(false),
             book: Mutex::default(),
         };

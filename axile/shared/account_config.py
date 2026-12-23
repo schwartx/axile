@@ -2,30 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
-from typing import Any, cast
+from typing import Any
 
 from msgspec import UNSET
 
-from axile.algorithms.scopes import normalize_algorithm_scope
-from axile.brokers import get_broker_plugin
 from axile.brokers.gm.sessions import GMSessionSettings
-from axile.brokers.local.signal import (
-    SIGNAL_BROKER,
-    SignalAccountConfig,
-    signal_market_descriptor,
-)
-from axile.brokers.local.sources import validate_signal_sources
+from axile.brokers.local.signal import SIGNAL_BROKER
 from axile.brokers.python import registry
-from axile.shared._native import _core
-from axile.shared.db.models import AccountCreate, AccountUpdate
+from axile.shared.db.models import AccountUpdate
 from axile.shared.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_brokers
 from axile.shared.db.models.account_validation import _check_algorithm_broker_compat
 from axile.shared.db.models.algorithm_schedule import AlgorithmSchedule, ProductAlgorithm
-from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.shared.market import CN_STOCK
 from axile.shared.notification_function import validate_notification_function
-from axile.shared.serialization import from_payload, parse_input, provided_fields, to_payload
+from axile.shared.serialization import from_payload, parse_input, to_payload
 
 
 def validate_gm_schedule(broker_type: str, market: str, options: dict[str, Any]) -> None:
@@ -35,36 +25,16 @@ def validate_gm_schedule(broker_type: str, market: str, options: dict[str, Any])
         sessions.validate_broker(broker_type)
 
 
-async def validate_broker_account_config(
-    broker_type: str, config: dict[str, object], market: str, check_sources: bool = True
-) -> dict[str, object]:
-    """按交易接口模型校验账户配置并返回可直接持久化的规范化结果。"""
-    from axile.shared._native import _core
-
-    native = _core.native_account_config(broker_type, config, market)
-    if native is not None:
-        return native
-    plugin = get_broker_plugin(broker_type)
+def _python_broker_config(broker_type: str, config: dict, market: str) -> dict:
+    """只有 Python SDK 的配置需要调用 Python 模型。"""
+    plugin = registry.get_broker_plugin(broker_type)
     if plugin.descriptor.market and market != plugin.descriptor.market.id:
         raise ValueError(f"账户市场与交易接口不匹配，应为 {plugin.descriptor.market.id}")
     try:
-        model = (
-            SignalAccountConfig
-            if broker_type == SIGNAL_BROKER
-            else registry.get_broker_plugin(broker_type).account_config_model
-        )
-        validated = parse_input(model, config)
-        if isinstance(validated, SignalAccountConfig):
-            descriptor = signal_market_descriptor(market)
-            validated.quote_source.validate_market(descriptor)
-            if check_sources:
-                await validate_signal_sources(validated, descriptor)
+        validated = parse_input(plugin.account_config_model, config)
     except ValueError as exc:
         raise ValueError(f"account_config: {exc}") from exc
-    normalized = cast(
-        "dict[str, object]",
-        to_payload(validated, mode="json", exclude_none=broker_type != SIGNAL_BROKER, exclude={"broker_type"}),
-    )
+    normalized = to_payload(validated, mode="json", exclude_none=True, exclude={"broker_type"})
     for field in plugin.descriptor.account_form.fields:
         condition = field.visible_when
         if condition is not None and normalized.get(condition.field) != condition.equals:
@@ -72,42 +42,22 @@ async def validate_broker_account_config(
     return normalized
 
 
-def account_input_error_detail(
-    error: AccountControlConfigError | ValueError | TypeError, override: object
-) -> dict[str, object] | str:
-    """仅在编码失败时复用原生校验定位配置错误，正常请求不重复解析。"""
-    if isinstance(error, UnicodeEncodeError) and override is not None:
-        try:
-            from_payload(_core.AccountControlOverride, override)
-        except AccountControlConfigError as config_error:
-            return config_error.details
-    return error.details if isinstance(error, AccountControlConfigError) else str(error)
+def prepare_plugins(fields: dict) -> bytes:
+    """账户进程只接收算法、Python 插件参数及用户通知函数。"""
+    from axile.shared.protocol.transport import encode
 
-
-def normalize_notification(data: dict[str, Any], source: AccountCreate) -> None:
-    """仅在首次绑定飞书且未填写通知函数时启用默认值，显式留空表示停用。"""
-    field = "execution_notification_code"
-    if field in provided_fields(source):
-        code = data[field]
-        if code and code.strip():
+    code = fields.pop("execution_notification_code", None)
+    try:
+        result = validate_trading_plugins(fields.copy(), fields)
+        if code:
             names = validate_notification_function(code)
             if "NOTIFICATION_REQUIRES" in code:
-                data["_notification_requires"] = names
-        else:
-            data[field] = None
-    elif data.get("feishu_key"):
-        data[field] = DEFAULT_ACCOUNT_NOTIFICATION_CODE
-
-
-def normalize_futures_controls(data: dict[str, Any], broker_type: str) -> None:
-    """创建账户时按交易接口规范化品种。"""
-    plugin = get_broker_plugin(broker_type)
-    if plugin.instrument_kind not in {"futures", "integer_futures"}:
-        return
-    for field in ("forbidden_symbols", "risk_symbols"):
-        if not (values := data.get(field)):
-            continue
-        data[field] = list(dict.fromkeys(normalize_algorithm_scope(plugin, code) for code in values))
+                result["_notification_requires"] = names
+        return encode({"result": result})
+    except AccountControlConfigError as exc:
+        return encode({"status": 422, "detail": exc.details})
+    except (ValueError, TypeError, KeyError) as exc:
+        return encode({"status": 422, "detail": str(exc)})
 
 
 def validate_trading_plugins(current: dict, fields: dict) -> dict:
@@ -116,13 +66,8 @@ def validate_trading_plugins(current: dict, fields: dict) -> dict:
     data = _validate_algorithms(current, fields) if fields else {}
     if "account_config" in current:
         config = current["account_config"]
-        validated = asyncio.run(
-            validate_broker_account_config(
-                data.get("broker_type", current["broker_type"]),
-                config,
-                data.get("market", current["market"]),
-                check_sources=submitted is not None,
-            )
+        validated = _python_broker_config(
+            data.get("broker_type", current["broker_type"]), config, data.get("market", current["market"])
         )
         if submitted is not None or "broker_type" in data:
             data["account_config"] = validated

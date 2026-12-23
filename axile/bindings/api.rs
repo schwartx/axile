@@ -36,6 +36,8 @@ struct Callbacks {
     algorithm: Py<PyAny>,
     portfolio: Py<PyAny>,
     custom_quotes: Py<PyAny>,
+    validate_plugins: Py<PyAny>,
+    validate_notification: Py<PyAny>,
 }
 
 pub(crate) fn strategy_view(account: &Account, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -46,22 +48,6 @@ pub(crate) fn strategy_view(account: &Account, py: Python<'_>) -> PyResult<Py<Py
         },
     )?
     .into_any())
-}
-
-fn forms(default_notification: String, custom_quotes: Py<PyAny>) -> Forms {
-    Forms {
-        custom_quotes: Box::new(move |code, symbols| {
-            Python::attach(|py| {
-                let rows = custom_quotes.call1(py, (code, symbols))?;
-                codec::payload(rows.bind(py))
-            })
-            .map_err(from_py)
-        }),
-        draft,
-        validate: validate_trading_plugins,
-        notification: validate_notification,
-        default_notification,
-    }
 }
 
 #[pyclass(frozen, module = "axile.shared._native._core")]
@@ -141,7 +127,30 @@ impl AccountWorker {
                     })
                     .map_err(from_py)
                 }),
-                forms: Some(forms(settings.default_notification, settings.custom_quotes)),
+                forms: Some(Forms {
+                    default_notification: settings.default_notification,
+                    custom_quotes: Box::new(move |code, symbols| {
+                        Python::attach(|py| {
+                            let rows = settings.custom_quotes.call1(py, (code, symbols))?;
+                            codec::payload(rows.bind(py))
+                        })
+                        .map_err(from_py)
+                    }),
+                    validate: Box::new(move |current, fields| {
+                        Python::attach(|py| {
+                            let result = settings
+                                .validate_plugins
+                                .call1(py, (json_to_py(py, current)?, json_to_py(py, fields)?))?;
+                            codec::payload(result.bind(py))
+                        })
+                        .map_err(from_py)
+                    }),
+                    notification: Box::new(move |code| {
+                        Python::attach(|py| settings.validate_notification.call1(py, (code,)))
+                            .map(|_| ())
+                            .map_err(from_py)
+                    }),
+                }),
             },
         };
         let running = py
@@ -341,13 +350,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .thread_name("axile-account");
     pyo3_async_runtimes::tokio::init(builder);
     m.add_function(wrap_pyfunction!(broker_manifests, m)?)?;
-    m.add_function(wrap_pyfunction!(native_account_config, m)?)?;
-    m.add_function(wrap_pyfunction!(ctp_market_config, m)?)?;
     m.add_function(wrap_pyfunction!(validate_connection, m)?)?;
     m.add_function(wrap_pyfunction!(run_validation_worker, m)?)?;
     m.add_function(wrap_pyfunction!(connection_checks, m)?)?;
     m.add_function(wrap_pyfunction!(public_quotes, m)?)?;
-    m.add_function(wrap_pyfunction!(prepare_account, m)?)?;
     m.add_function(wrap_pyfunction!(public_query, m)?)?;
     m.add_function(wrap_pyfunction!(close_markets, m)?)?;
     m.add_class::<AccountWorker>()?;
@@ -429,25 +435,6 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<super::quotes::Quotes>()?;
     execution::python::register(m)
-}
-
-#[pyfunction]
-fn ctp_market_config(py: Python<'_>, config: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let value =
-        crate::broker_registry::ctp_market_config(&codec::payload(config)?).map_err(to_py)?;
-    json_to_py(py, &value)
-}
-
-#[pyfunction]
-fn native_account_config(
-    py: Python<'_>,
-    id: &str,
-    config: &Bound<'_, PyAny>,
-    market: Option<&str>,
-) -> PyResult<Py<PyAny>> {
-    let config = codec::payload(config)?;
-    let value = crate::broker_registry::validate_config(id, market, &config).map_err(to_py)?;
-    json_to_py(py, &value.unwrap_or_default())
 }
 
 #[pyfunction]
@@ -553,50 +540,4 @@ fn public_query(
 #[pyfunction]
 fn close_markets(py: Python<'_>) {
     py.detach(super::broker::public::close)
-}
-
-#[pyfunction]
-fn prepare_account(py: Python<'_>) -> PyResult<Vec<u8>> {
-    Ok(py
-        .detach(|| -> Result<_> {
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line)?;
-            let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-            let reply = super::service::query_plugin(Some(draft), None, line.as_bytes());
-            super::broker::public::close();
-            reply
-        })
-        .map_err(to_py)?)
-}
-
-pub(super) fn validate_trading_plugins(
-    current: &serde_json::Value,
-    fields: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    Ok(Python::attach(|py| {
-        codec::payload(&py.import("axile.shared.account_config")?.call_method1(
-            "validate_trading_plugins",
-            (json_to_py(py, current)?, json_to_py(py, fields)?),
-        )?)
-    })
-    .map_err(from_py)?)
-}
-
-pub(super) fn validate_notification(text: &str) -> Result<()> {
-    Python::attach(|py| -> PyResult<()> {
-        py.import("axile.shared.notification_function")?
-            .call_method1("validate_notification_function", (text,))?;
-        Ok(())
-    })
-    .map_err(from_py)?;
-    Ok(())
-}
-
-pub(super) fn draft(request: &serde_json::Value, standalone: bool) -> Result<Vec<u8>> {
-    Ok(Python::attach(|py| -> PyResult<Vec<u8>> {
-        py.import("axile.account.queries")?
-            .call_method1("query", (json_to_py(py, request)?, standalone))?
-            .extract()
-    })
-    .map_err(from_py)?)
 }

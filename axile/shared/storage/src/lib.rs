@@ -149,7 +149,7 @@ pub mod server {
 
     pub use crate::accounts::{
         account_archive, account_copy, account_create, account_create_replay, account_delete,
-        account_info_json, account_next_run_context, account_public,
+        account_info_json, account_next_run_context, account_public, copy_settings,
     };
     pub use crate::algorithm_discovery::scan_directory as scan_algorithm_directory;
     pub use crate::analysis::{

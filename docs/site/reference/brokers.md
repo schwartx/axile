@@ -52,6 +52,8 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 管理端的「验证连接」在独立进程中执行。原生接口由 `axile-validate` 直接加载，Python 接口由解释器启动同一套 Rust 验证逻辑。配置通过标准输入传递。验证只进行连接和只读查询，取消或超时后回收进程。
 
+创建、复制和编辑账户共用 Rust 字段校验。原生交易接口的凭据由 Rust 按插件清单校验，算法校验只接收算法和市场等参数。行情试价优先复用关联账户，未绑定账户时通过独立进程查询。原生行情查询直接运行 `axile-validate`，自定义行情函数由 Python 子进程执行。
+
 ## Python 策略和交易接口
 
 Python 宿主启动账户时注册 `run_account_portfolio` 和 `_AlgorithmLoop`，主服务启动时注册自定义通知入口。入口保持固定，组合和通知使用每次请求的代码，算法按本次执行的配置选择。`axile-core` 不加载解释器，也不查找 Python 模块。天勤和掘金通过独立的 PyO3 动态库接入。官方 wheel 把它安装到 `share/axile/brokers/python/`，源码构建步骤见[安装与启动](/guide/install)。

@@ -37,13 +37,10 @@ pub struct Strategy {
 
 pub type Portfolio = dyn Fn(&Account, &str, Option<&str>, &Value) -> Result<Value> + Send + Sync;
 
-pub type Draft = fn(&Value, bool) -> Result<Vec<u8>>;
-
 pub struct Forms {
     pub custom_quotes: Box<dyn Fn(&str, Vec<String>) -> Result<Value> + Send + Sync>,
-    pub draft: Draft,
-    pub validate: fn(&Value, &Value) -> Result<Value>,
-    pub notification: fn(&str) -> Result<()>,
+    pub validate: Box<dyn Fn(&Value, &Value) -> Result<Value> + Send + Sync>,
+    pub notification: Box<dyn Fn(&str) -> Result<()> + Send + Sync>,
     pub default_notification: String,
 }
 

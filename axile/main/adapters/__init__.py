@@ -13,6 +13,7 @@ __all__ = ["AdapterError", "callbacks", "parse_body"]
 
 def callbacks():
     """在主服务启动时绑定入口，每次执行仍使用请求携带的用户代码。"""
+    from axile.brokers.local.quotes import test_custom_quotes
     from axile.main.adapters import account_feishu, algorithms, capabilities, editor, init, portfolio
 
     return {
@@ -20,6 +21,7 @@ def callbacks():
         "notification_requirements": partial(_invoke, account_feishu.requirements),
         "validate_notification": partial(_invoke, init.validate_notification),
         "capabilities": partial(_invoke, capabilities.snapshot),
+        "custom_quotes": partial(_invoke, test_custom_quotes),
         "portfolio_sample": partial(_invoke, portfolio.sample),
         "editor_contract": partial(_invoke, editor.contract),
         "list_algorithms": partial(_algorithm, algorithms.list_registered_algorithms),

@@ -106,10 +106,7 @@ fn validate(
             .ok_or_else(|| Error::invalid("交易接口标识必须是非空字符串"))?;
         let name = name.to_lowercase();
         if controls && current["broker_type"] != name {
-            let plugin = crate::broker_registry::resolve(&name)?;
-            futures = crate::instrument::is_domestic_future(
-                plugin.manifest["instrument_kind"].as_str().unwrap(),
-            );
+            futures = crate::broker_registry::product_controls(&name)?;
         }
         *broker = name.into();
     }
@@ -274,4 +271,106 @@ pub(super) fn prepare(
         );
     }
     Ok(dependent)
+}
+
+/// 创建和复制沿用编辑入口的字段约束。只把需要插件解释的字段交给账户进程。
+pub fn prepare_creation(
+    path: &str,
+    account: &mut Value,
+    replay: bool,
+    copy: bool,
+    default_notification: &str,
+) -> Result<Value> {
+    let data = account
+        .as_object_mut()
+        .ok_or_else(|| Error::invalid("账户配置必须是对象"))?;
+    for key in [
+        "name",
+        "market",
+        "broker_type",
+        "account_control_preset",
+        "account_config",
+        "is_started",
+        "cron_expr",
+        "remark",
+        "brokerage",
+        "weight_precision",
+        "algorithm",
+        "trade_rules",
+        "forbidden_symbols",
+        "risk_symbols",
+        "feishu_key",
+    ] {
+        if !data.contains_key(key) {
+            return Err(Error::invalid(format!("缺少账户字段 {key}")));
+        }
+    }
+    let initial = data.remove("initial_deposit").unwrap_or_default();
+    for (key, value) in [
+        ("backtest_weight_type", json!("cs")),
+        ("backtest_fee_rate", json!(0.0)),
+        ("broker_options", json!({})),
+        ("algorithm_schedule", json!([])),
+        ("product_algorithms", json!({})),
+        ("empty_positions_algorithm", Value::Null),
+        ("futures_close_policy", json!({})),
+        ("execution_timeout", json!(180)),
+        ("clear_timeout", json!(120)),
+        ("replay_recording_enabled", json!(false)),
+    ] {
+        data.entry(key).or_insert(value);
+    }
+    let current = if copy {
+        json!({"broker_type":data["broker_type"],"risk_symbols":data["risk_symbols"],"forbidden_symbols":data["forbidden_symbols"]})
+    } else {
+        Value::Null
+    };
+    let mut fields = validate(data, &current, false)?;
+    if !fields["market"].is_string() || !fields["algorithm"].is_object() {
+        return Err(Error::invalid("market 必须是字符串，algorithm 必须是对象"));
+    }
+    if !initial.is_null() {
+        if fields["broker_type"] != "rebalance_signal"
+            || initial["direction"] != "deposit"
+            || !initial.as_object().is_some_and(|m| {
+                m.keys()
+                    .all(|k| matches!(k.as_str(), "direction" | "amount" | "occurred_at" | "note"))
+            })
+        {
+            return Err(Error::invalid("首次入金只用于创建调仓信号账户"));
+        }
+        data.insert("initial_deposit".into(), initial);
+    }
+    if replay {
+        return Ok(Value::Null);
+    }
+    let broker = fields["broker_type"].as_str().unwrap();
+    if let Some(config) = crate::broker_registry::validate_config(
+        broker,
+        fields["market"].as_str(),
+        &fields["account_config"],
+    )? {
+        if broker == "rebalance_signal" {
+            crate::runtime::signal::validate_sources(
+                path,
+                &config,
+                fields["market"].as_str().unwrap(),
+            )?;
+        }
+        fields.remove("account_config");
+        data.insert("account_config".into(), config);
+    }
+    if !copy {
+        let code = "execution_notification_code";
+        if let Some(value) = data.get_mut(code) {
+            if value.as_str().is_some_and(|s| !s.trim().is_empty()) {
+                fields.insert(code.into(), value.clone());
+            } else {
+                *value = Value::Null;
+            }
+        } else if data["feishu_key"].as_str().is_some_and(|s| !s.is_empty()) {
+            data.insert(code.into(), json!(default_notification));
+        }
+    }
+    Ok(Value::Object(fields))
 }

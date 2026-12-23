@@ -604,6 +604,16 @@ pub fn account_create(path: &str, request: &Value) -> Result<Value, AnalysisErro
     })
 }
 
+/// 复制只提取可编辑字段，运行状态和历史记录不参与校验。
+pub fn copy_settings(source: &Value) -> Value {
+    EDITABLE_IDENTITY
+        .into_iter()
+        .chain(["account_config"])
+        .chain(GROUPS.iter().flat_map(|(_, keys)| keys.iter().copied()))
+        .map(|k| (k.to_owned(), source[k].clone()))
+        .collect()
+}
+
 pub fn account_copy(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let source_id = id(request)?;
     let name = request

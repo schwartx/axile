@@ -40,12 +40,19 @@ pub fn run_validation_worker() -> io::Result<()> {
         .as_str()
         .ok_or(io::ErrorKind::InvalidData)?
         .to_owned();
-    let config = input["account_config"].take();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
+    if input.get("op").is_some() {
+        let plugin =
+            crate::broker_registry::resolve(&id).map_err(|e| io::Error::other(e.message))?;
+        let result = public::query(&plugin, &input);
+        public::close();
+        return writeln!(pipe, "{result}");
+    }
+    let config = input["account_config"].take();
     let prepare = || -> Result<_> {
         let plugin = crate::broker_registry::resolve(&id)?;
         if !plugin.descriptor()["connection_validation"]["steps"].is_array() {
