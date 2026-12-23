@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import threading
 import traceback
+from functools import partial
 from multiprocessing.connection import Connection
 from typing import cast
 
@@ -298,6 +299,7 @@ def _handle_calculate_portfolio(
         watchdog.start()
         long_leverage, short_leverage = resolve_account_leverages(account)
         overrides = cast("dict[str, float]", request.payload.get("leverage_overrides", {}))
+        is_trial = request.payload.get("trial") is True
         reference_quote_reader = None
         session_closed_symbol = None
         if str(account.trade_channel) == "ctp":
@@ -305,13 +307,13 @@ def _handle_calculate_portfolio(
 
             ctp = cast(CTPExecutor, executor)
             if is_account_operation:
-                reference_quote_reader = ctp.get_valuation_quote
+                reference_quote_reader = partial(ctp.get_valuation_quote, require_specs=is_trial)
             else:
                 session_closed_symbol = ctp.closed_portfolio_symbol
         context = Context(
             cast("PortfolioExecutor", executor),
             reference_quote_reader=reference_quote_reader,
-            use_reference_quotes=reference_quote_reader is not None and request.payload.get("trial") is not True,
+            use_reference_quotes=reference_quote_reader is not None and not is_trial,
             session_closed_symbol=session_closed_symbol,
             settings=ContextSettings(
                 long_leverage=overrides.get("long_leverage", long_leverage),
