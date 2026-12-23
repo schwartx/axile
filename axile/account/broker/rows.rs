@@ -4,6 +4,37 @@ use crate::runtime::{clock, price::PriceData};
 use axile_accounting::{activity as a, calendar, china_futures};
 use chrono::{FixedOffset, NaiveDate, NaiveTime, TimeZone, Timelike};
 
+pub(super) fn wallet_balance(r: &AxWalletBalance) -> Result<(String, f64)> {
+    if r.asset.len == 0 || !r.balance.is_finite() {
+        return Err(Error::invalid("钱包资产或余额无效"));
+    }
+    Ok((text(&r.asset)?.to_owned(), r.balance))
+}
+
+pub(super) fn wallet_position(r: &AxWalletPosition) -> Result<axile_accounting::WalletRow> {
+    if r.symbol.len == 0 || r.quote_asset.len == 0 || !r.amount.is_finite() {
+        return Err(Error::invalid("钱包合约、计价资产或数量无效"));
+    }
+    let side = match u32::from(r.side) {
+        AX_WALLET_NET => None,
+        AX_WALLET_LONG => Some(true),
+        AX_WALLET_SHORT => Some(false),
+        _ => return Err(Error::invalid("钱包持仓方向无效")),
+    };
+    let entry = match r.has_entry_price {
+        0 => None,
+        1 if r.entry_price.is_finite() && r.entry_price > 0. => Some(r.entry_price),
+        _ => return Err(Error::invalid("钱包持仓成本无效")),
+    };
+    Ok((
+        text(&r.symbol)?.to_owned(),
+        side,
+        r.amount,
+        entry,
+        text(&r.quote_asset)?.to_owned(),
+    ))
+}
+
 fn optional(s: &S) -> Result<Option<String>> {
     let v = text(s)?;
     Ok((!v.is_empty()).then(|| v.into()))

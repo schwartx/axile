@@ -121,6 +121,35 @@ typedef struct {
     uint8_t is_maker; /* 1 if buyer is maker, 0 otherwise */
 } AxMarketTrade;
 
+/* Absolute values for changed rows only. Amount is signed, zero clears
+   the indicated side. Entry price is positive when present. */
+#define AX_WALLET_NET 0u
+#define AX_WALLET_LONG 1u
+#define AX_WALLET_SHORT 2u
+typedef struct {
+    AxStr asset;
+    double balance;
+} AxWalletBalance;
+
+typedef struct {
+    AxStr symbol, quote_asset;
+    double amount, entry_price;
+    uint8_t side; /* AX_WALLET_* */
+    uint8_t has_entry_price; /* 0: ignore entry_price, 1: present */
+} AxWalletPosition;
+
+/* Borrow both arrays and their nonempty UTF-8 strings until callback return.
+   Counts are elements. Either array may be empty (NULL only for zero count).
+   Numbers must be finite. Both arrays share one transaction and timestamp. */
+typedef struct {
+    const AxWalletBalance *balances;
+    size_t balance_count;
+    const AxWalletPosition *positions;
+    size_t position_count;
+    int64_t timestamp_ms; /* positive Unix transaction time */
+    uint8_t is_order; /* 1 for order-related changes, otherwise 0 */
+} AxWalletUpdate;
+
 /* Valid through destroy(). Callbacks may run on foreign threads, including
    before send_order returns. A nonzero callback result is failure. Use the
    same order and trade identifiers in callbacks and query results.
@@ -132,7 +161,6 @@ typedef struct {
      observation {status,observed_at,kind,...}
      invalidate, market_changed, clear_books, clear_trades null
      clear_marks symbol or null
-     wallet [balances,positions,timestamp_ms,is_order]
    Publish trading_day before returning from connect when the venue supplies it. */
 typedef struct {
     void *ctx;
@@ -150,6 +178,7 @@ typedef struct {
     int32_t (*lookup)(void *, AxStr name, AxStr params, const AxCall *call);
     int32_t (*mark)(void *, const AxMark *);
     int32_t (*market_trade)(void *, const AxMarketTrade *);
+    int32_t (*wallet)(void *, const AxWalletUpdate *);
 } AxHost;
 
 /* request receives a UTF-8 operation and a JSON argument (null if unused).
@@ -239,6 +268,7 @@ typedef struct {
     int32_t (*send_cancel)(void *, const AxCancelRequest *, const AxCall *);
     /* Plugin sizeof values, verified by the loader before any API call. */
     uint32_t host_size, mark_size, market_trade_size;
+    uint32_t wallet_update_size, wallet_balance_size, wallet_position_size;
 } AxBrokerApi;
 
 #ifdef _WIN32

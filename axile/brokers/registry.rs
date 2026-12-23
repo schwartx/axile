@@ -2,7 +2,8 @@
 //! Account data selects an id, never a filename or search directory.
 use crate::runtime::{Error, Result};
 use axile_broker_abi::{
-    json_reply, AxBrokerApi, AxBrokerInit, AxHost, AxMark, AxMarketTrade, AxStr, AX_BROKER_ABI,
+    json_reply, AxBrokerApi, AxBrokerInit, AxHost, AxMark, AxMarketTrade, AxStr, AxWalletBalance,
+    AxWalletPosition, AxWalletUpdate, AX_BROKER_ABI,
 };
 use libloading::Library;
 use serde_json::{json, Value};
@@ -128,8 +129,11 @@ impl Installation {
             if (*p).host_size as usize != size_of::<AxHost>()
                 || (*p).mark_size as usize != size_of::<AxMark>()
                 || (*p).market_trade_size as usize != size_of::<AxMarketTrade>()
+                || (*p).wallet_update_size as usize != size_of::<AxWalletUpdate>()
+                || (*p).wallet_balance_size as usize != size_of::<AxWalletBalance>()
+                || (*p).wallet_position_size as usize != size_of::<AxWalletPosition>()
             {
-                return Err(Error::invalid("交易接口 ABI 宿主或行情结构体大小不匹配"));
+                return Err(Error::invalid("交易接口 ABI 宿主或回调结构体大小不匹配"));
             }
             *p
         };

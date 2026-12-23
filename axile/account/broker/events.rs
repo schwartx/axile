@@ -198,6 +198,40 @@ unsafe extern "C" fn on_market_trade(ctx: Ptr, row: *const AxMarketTrade) -> i32
     })
 }
 
+unsafe extern "C" fn on_wallet(ctx: Ptr, row: *const AxWalletUpdate) -> i32 {
+    deliver(ctx, |_, a| {
+        let row = row.as_ref().ok_or_else(|| Error::invalid("缺少钱包增量"))?;
+        if row.timestamp_ms <= 0 || row.is_order > 1 {
+            return Err(Error::invalid("钱包增量时间或订单标志无效"));
+        }
+        // The ledger filters stale rows in place. Own the strings before locking it.
+        let assets = slice(row.balances, row.balance_count)?;
+        let changes = slice(row.positions, row.position_count)?;
+        let mut balances = Vec::with_capacity(assets.len());
+        for asset in assets {
+            balances.push(rows::wallet_balance(asset)?);
+        }
+        let mut positions = Vec::with_capacity(changes.len());
+        for change in changes {
+            positions.push(rows::wallet_position(change)?);
+        }
+        let mut book = a.ledger.lock();
+        if book.wallet_update(
+            &mut balances,
+            &mut positions,
+            row.timestamp_ms,
+            row.is_order == 1,
+        )? {
+            if let Some(r) = a.ledger.replay() {
+                r.capture_wallet(&positions, &balances);
+            }
+            drop(book);
+            a.balances_changed();
+        }
+        Ok(())
+    })
+}
+
 unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
     if matches!(text(&name), Ok("step")) {
         let h = &*ctx.cast::<Host>();
@@ -258,17 +292,6 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                 ));
                 a.activity_changed();
             }
-            "wallet" => {
-                let (mut balances, mut positions, time, order) = serde_json::from_value(data)?;
-                let mut book = a.ledger.lock();
-                if book.wallet_update(&mut balances, &mut positions, time, order)? {
-                    if let Some(r) = a.ledger.replay() {
-                        r.capture_wallet(&positions, &balances);
-                    }
-                    drop(book);
-                    a.balances_changed();
-                }
-            }
             "clear_marks" => {
                 host.quotes.clear_marks(data.as_str());
                 a.notify(Topic::Estimate);
@@ -299,6 +322,7 @@ pub(super) fn callbacks(ctx: Ptr) -> AxHost {
         quote: Some(on_quote),
         mark: Some(on_mark),
         market_trade: Some(on_market_trade),
+        wallet: Some(on_wallet),
         event: Some(event),
         lookup: Some(lookup),
     }
