@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 
 from axile.brokers import BrokerDescriptor, get_broker_plugin
-from axile.brokers.rebalance_signal import SignalAccountConfig, SignalQuoteSource
+from axile.brokers.local.signal import SignalAccountConfig, SignalQuoteSource
 from axile.shared.db.models.account import Account
 from axile.shared.market import CN_FUTURES, CN_STOCK
 from axile.shared.repositories import get_account
@@ -39,10 +39,13 @@ async def validate_signal_sources(config: SignalAccountConfig, descriptor: Broke
 async def signal_market_config(source: SignalQuoteSource, follow_account_id: int | None = None) -> Mapping[str, object]:
     """只提取行情凭据，交易账户配置不传给组合进程。"""
     if source.kind == "ctp" and source.account_id is not None:
-        from axile.brokers.ctp_market_data import ctp_market
+        from axile.shared._native import _core
 
         account = await _source(source.account_id, "ctp")
-        return ctp_market(account.account_config.get("md_front"), account.account_config)
+        fields = get_broker_plugin("ctp").market_fields
+        if not fields:
+            raise ValueError("CTP 尚未声明行情字段")
+        return _core.ctp_market_config({k: account.account_config.get(k) for k in fields})
     if source.kind in ("ctp", "tq"):
         return source.futures_config()
     if source.kind == "gm":

@@ -2,11 +2,14 @@
 
 from collections.abc import Mapping, Sequence
 
-from axile.brokers.market_data import MarketDataUnavailable
 from axile.shared._native import _core
 from axile.shared._native._trading import PriceData
 
 QUOTE_TIMEOUT = 5.0
+
+
+class MarketDataUnavailable(RuntimeError):
+    """行情源配置或运行失败。"""
 
 
 def read_configured_market_data(

@@ -2,9 +2,9 @@
 
 from collections.abc import Mapping, Sequence
 
-from axile.brokers.connection_presentation import connection_problem
-from axile.brokers.connection_state import ConnectionMonitor
 from axile.brokers.gm.common import AccConnectionState
+from axile.brokers.python.connection_presentation import connection_problem
+from axile.brokers.python.connection_state import ConnectionMonitor
 
 
 class GMAccountNotFoundError(RuntimeError):

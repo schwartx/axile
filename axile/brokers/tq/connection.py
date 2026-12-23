@@ -1,7 +1,7 @@
 """TQ 运行阶段的说明，不从整体工厂异常猜测凭证或账户根因。"""
 
-from axile.brokers.connection_presentation import connection_problem
-from axile.brokers.connection_state import ConnectionMonitor
+from axile.brokers.python.connection_presentation import connection_problem
+from axile.brokers.python.connection_state import ConnectionMonitor
 
 
 def report_tq_failure(monitor: ConnectionMonitor, error: BaseException, label: str, stage: str) -> None:

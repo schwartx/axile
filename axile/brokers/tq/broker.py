@@ -6,9 +6,9 @@ from typing import cast
 from uuid import uuid4
 
 from axile.algorithms.utils.clock import clock_monotonic
-from axile.brokers.broker import Broker
-from axile.brokers.market_data import MarketDataStatus
-from axile.brokers.position_attributes import native_number
+from axile.brokers.python.broker import Broker
+from axile.brokers.python.fields import native_number
+from axile.brokers.python.market_data import MarketDataStatus
 from axile.brokers.tq.converters import has_position, to_order, to_positions, to_trade
 from axile.brokers.tq.runtime import TQRuntime
 from axile.shared._native import _trading

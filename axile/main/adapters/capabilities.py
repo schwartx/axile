@@ -3,15 +3,14 @@
 import importlib.util
 from typing import Any
 
-from axile.brokers import list_brokers
-from axile.brokers.algorithm_scopes import futures_algorithm_scope, uppercase_algorithm_scope
-from axile.brokers.connection_progress import connection_plan
-from axile.brokers.contracts import AlgorithmScopeKey, BrokerPlugin, _symbol_scope
-from axile.brokers.registry import market_schedules
+from axile.algorithms.scopes import futures_algorithm_scope, uppercase_algorithm_scope
+from axile.brokers import BrokerInfo, BrokerPlugin, list_brokers, market_schedules
 from axile.shared._native import _trading
 from axile.shared.account_fields import public_fields
 from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
+from axile.shared.connection_progress import connection_plan
 from axile.shared.market import CN_STOCK
+from axile.shared.models.broker import AlgorithmScopeKey, _symbol_scope
 from axile.shared.serialization import to_payload
 
 
@@ -40,10 +39,10 @@ def snapshot() -> dict[str, Any]:
     }
 
 
-def _missing_packages(plugin: BrokerPlugin) -> list[str]:
+def _missing_packages(plugin: BrokerInfo) -> list[str]:
     missing: list[str] = []
-    if plugin.library_installed is False:
-        missing.append(plugin.descriptor.broker_type)
+    if not isinstance(plugin, BrokerPlugin):
+        return [] if plugin.installed else [plugin.descriptor.broker_type]
     for package in plugin.required_modules:
         try:
             found = importlib.util.find_spec(package) is not None
@@ -54,7 +53,7 @@ def _missing_packages(plugin: BrokerPlugin) -> list[str]:
     return missing
 
 
-def _capabilities(plugin: BrokerPlugin) -> dict[str, Any]:
+def _capabilities(plugin: BrokerInfo) -> dict[str, Any]:
     descriptor = plugin.descriptor
     public = to_payload(
         descriptor,
@@ -93,7 +92,7 @@ def _capabilities(plugin: BrokerPlugin) -> dict[str, Any]:
         ]
     missing = _missing_packages(plugin)
     public.update(available=not missing, missing_packages=missing, install_extra=plugin.install_extra)
-    public["supports_trading"] = plugin.library_installed is not None or plugin.create_broker is not None
+    public["supports_trading"] = not isinstance(plugin, BrokerPlugin) or plugin.create_broker is not None
     public["signal_quotes"] = plugin.signal_quotes
     public["signal_parameters"] = plugin.signal_parameters
     public["history_repair"] = [

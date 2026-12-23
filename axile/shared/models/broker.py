@@ -3,22 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field, is_dataclass
-from typing import TYPE_CHECKING, Annotated, Literal
+from dataclasses import KW_ONLY, dataclass, field
+from typing import Annotated, ClassVar, Literal
 
 from msgspec import Meta
 
-from axile.brokers.connection_progress import ConnectionStepDefinition as ConnectionStepDefinition
-from axile.brokers.market_data import MarketDataFactory
-from axile.brokers.simulation import SimulationAccount
+from axile.shared.connection_progress import ConnectionStepDefinition as ConnectionStepDefinition
 from axile.shared.futures_close_policy import FuturesCloseCapability
 from axile.shared.market import Market
-from axile.shared.models.account_config import BaseAccountConfig
 from axile.shared.order_param_model import OrderParamModel
-
-if TYPE_CHECKING:
-    from axile.brokers.broker import Broker
-    from axile.shared._native._trading import PriceData
+from axile.shared.simulation import SimulationAccount, simulation_account_preset
 
 DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
 DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
@@ -386,73 +380,35 @@ class BrokerDescriptor:
     portfolio: BrokerPortfolioPreset | None
     simulation_account: SimulationAccount | None = None
 
+    def __post_init__(self) -> None:
+        """补齐内置交易接口的试算示例。"""
+        if self.simulation_account is None and self.broker_type in {"ctp", "tq", "gm"}:
+            object.__setattr__(self, "simulation_account", simulation_account_preset(self))
+
 
 @dataclass(frozen=True, slots=True)
-class BrokerPlugin:
-    """
-    聚合一个交易接口的静态描述与运行时能力.
-
-    Attributes
-    ----------
-    descriptor : BrokerDescriptor
-        API 与前端可见的静态描述。
-    account_config_model : type[BaseAccountConfig] | None
-        Python 适配器使用的数据类。原生插件由 Rust 按清单校验。
-    create_broker : Callable | None
-        仅供 Python 适配器创建未登录的柜台实例。
-    instrument_kind : str
-        合约类型。账户按类型解释批量合约资料和交易规则。
-    required_modules : tuple[str, ...]
-        判断运行时可用性所需的顶层 Python 模块。
-    install_extra : str | None
-        公开包中对应的可选依赖 extra；外部插件通常为空。
-    max_parallel_symbols : int | None
-        单次执行允许并行处理的最大品种数；``None`` 表示交易接口不附加上限，
-        仅使用执行环境推导出的系统保护上限。
-    order_param_model : OrderParamModel
-        交易接口表达下单意图的参数模型；未声明时为 ``UNKNOWN``，
-        算法在未知模型上按"歧义即失败"拒绝猜测下单语义。
-    algorithm_scope_key : AlgorithmScopeKey
-        将用户输入的配置项转换为品种键。执行时按标准标的代码或国内期货品种查表。
-    connect_account : Callable[[BaseAccountConfig], None] | None
-        用户显式触发的交易账户登录能力；为空表示不支持，健康检查不会调用。
-    schedule_settings_model : type | None
-        交易接口专属调度配置的校验模型；为空表示不接受专属配置。
-    """
+class BrokerInfo:
+    """管理端只读的交易接口描述。原生接口的安装状态由 Rust 提供。"""
 
     descriptor: BrokerDescriptor
-    account_config_model: type[BaseAccountConfig] | None
-    create_broker: Callable[[BaseAccountConfig], Broker] | None = None
+    _: KW_ONLY
+    native: ClassVar[bool] = True
+    installed: bool = True
     instrument_kind: Literal["spot", "stock", "futures", "integer_futures", "linear"] = "spot"
-    # None 表示没有声明独立动态库。声明过但本机缺库的接口仍可展示交易表单。
-    library_installed: bool | None = None
-    required_modules: tuple[str, ...] = ()
     install_extra: str | None = None
-    max_parallel_symbols: int | None = 1
     order_param_model: OrderParamModel = OrderParamModel.UNKNOWN
     algorithm_scope_key: AlgorithmScopeKey = _symbol_scope
-    signal_contract: Callable[[str, PriceData, dict], dict] | None = None
     signal_quotes: bool = False
     signal_parameters: bool = False
-    connect_account: Callable[[BaseAccountConfig], None] | None = None
-    schedule_settings_model: type | None = None
-    configure_market_data: MarketDataFactory | None = None
     market_fields: tuple[str, ...] | None = None
     income_history: bool = False
     history_prices: bool = False
     history_trades: bool = False
-    trading_day_source: Literal["broker", "calendar", "date"] = "broker"
     settlement_queries: bool = False
-    check_orders: bool = False
-    manual_quantities: bool = False
 
-    def __post_init__(self) -> None:
-        """校验插件运行时契约中的基本不变量."""
-        if self.schedule_settings_model is not None and not is_dataclass(self.schedule_settings_model):
-            raise TypeError("schedule_settings_model 必须是 dataclass")
-        if self.library_installed is None and not (
-            self.account_config_model and issubclass(self.account_config_model, BaseAccountConfig)
-        ):
-            raise TypeError("account_config_model 必须继承 BaseAccountConfig")
-        if self.max_parallel_symbols is not None and self.max_parallel_symbols < 1:
-            raise ValueError("max_parallel_symbols 必须大于等于 1")
+    def check_market(self, other: "BrokerInfo") -> None:
+        """同一市场的接口须共用名称与交易时段。"""
+        market = self.descriptor.market
+        peer = other.descriptor.market
+        if market and peer and market.id == peer.id and market != peer:
+            raise ValueError(f"市场 {market.id!r} 的名称或交易时段规则不一致")

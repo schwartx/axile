@@ -8,10 +8,6 @@ from axile.shared._native._trading import PriceData
 type MarketDataStatus = Literal["uninitialized", "connecting", "ready", "unavailable", "disconnected"]
 
 
-class MarketDataUnavailable(RuntimeError):
-    """行情源配置或运行失败。"""
-
-
 class MarketDataSource(Protocol):
     """读取独立行情快照。"""
 

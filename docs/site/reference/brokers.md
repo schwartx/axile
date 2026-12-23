@@ -56,6 +56,12 @@ Python 宿主启动账户时注册 `run_account_portfolio` 和 `_AlgorithmLoop`�
 
 Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加载对应动态库。适配器的 `broker.json` 声明 `{"adapter":"python"}`，通过同一张函数表上的 `request(NULL, "manifest", ...)` 返回目标接口的描述。适配器在运行中的解释器内创建 Python 交易接口并调用 SDK。管理界面通过 Rust 获取原生插件清单，Python 入口点只用于 Python 插件。账户关闭时销毁实例，动态库保留到进程退出。
 
+### Python 插件与管理端查询
+
+第三方 Python 插件通过 `axile.brokers` 入口点提供 `BrokerPlugin`。SDK 基类从 `axile.brokers.python.broker` 导入，工厂只在 Python 适配器内创建会话。
+
+管理端从 `axile.brokers` 导入 `list_brokers` 或 `get_broker_plugin`。原生接口返回由 Rust 清单生成的只读 `BrokerInfo`。通过 `.descriptor` 读取表单和市场信息，使用 `.native`、`.installed` 查看原生插件的安装状态。Python 插件不能覆盖同名原生接口。
+
 ## 账户连接模式
 
 天勤三种模式共用天勤账号与密码。实盘模式另外填写期货公司和交易账户凭据；本地模拟另外填写初始资金。

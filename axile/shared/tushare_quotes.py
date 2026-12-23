@@ -9,8 +9,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from axile.algorithms.utils.clock import clock_monotonic
-from axile.brokers.market_data import MarketDataUnavailable
 from axile.shared._native._trading import PriceData
+from axile.shared.market_data import MarketDataUnavailable
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _QUOTE_FIELDS = "ts_code,close,vol,amount,trade_time"

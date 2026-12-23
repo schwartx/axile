@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 from threading import Lock
 
 from axile.algorithms.utils.clock import clock_monotonic
-from axile.brokers.market_data import MarketDataUnavailable
 from axile.brokers.tq.runtime import TQRuntime
 from axile.shared._native import Instrument, _trading
+from axile.shared.market_data import MarketDataUnavailable
 from axile.shared.models.account_config import TQAccountConfig
 
 

@@ -5,9 +5,7 @@ from functools import partial
 from multiprocessing.connection import Connection
 from typing import cast
 
-from axile.brokers.rebalance_signal import (
-    SignalQuoteSource,
-)
+from axile.brokers.local.signal import SignalQuoteSource
 from axile.shared._native._trading import PriceData
 from axile.shared.function_contract import accepts_context
 from axile.shared.market_data import QUOTE_TIMEOUT, read_configured_market_data

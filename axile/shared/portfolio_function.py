@@ -6,7 +6,7 @@ import sys
 import traceback
 from collections.abc import Callable
 
-from axile.brokers.connection_state import connection_error_scope
+from axile.shared.connection_state import connection_error_scope
 from axile.shared.context import Context
 from axile.shared.function_contract import accepts_context
 from axile.shared.models.portfolio_target import PortfolioTarget

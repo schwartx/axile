@@ -12,7 +12,7 @@ from axile.shared.native_store import native_operation
 
 async def read_account_target(account: Account, snapshot: dict[str, Any] | None) -> dict[str, Any]:
     """按确切目标快照读取并投影证据。"""
-    from axile.brokers.rebalance_signal import SIGNAL_BROKER
+    from axile.brokers.local.signal import SIGNAL_BROKER
 
     broker_type = account.broker_type
     if snapshot is None or (broker_type == SIGNAL_BROKER and snapshot.get("signal_quantities") is not None):

@@ -12,27 +12,11 @@ from typing import Literal
 from loguru import logger
 
 from axile.algorithms.utils.clock import clock_now_iso
-from axile.brokers.connection_presentation import PresentationInput, presentation_snapshot
-from axile.brokers.connection_progress import (
-    ConnectionStepUpdate,
-)
+from axile.brokers.python.connection_presentation import PresentationInput, presentation_snapshot
+from axile.shared.connection_progress import ConnectionStepUpdate
+from axile.shared.connection_state import CONNECTION_ERROR_SCOPE
 
-CONNECTION_ERROR_SCOPE = "account_connection"
 type ConnectionStatus = Literal["ok", "error", "connecting", "recovering", "cooldown", "disconnected"]
-
-
-def connection_error_scope(error: BaseException) -> str | None:
-    """沿显式异常链保留归属，不解释异常文本。"""
-    seen: set[int] = set()
-    while id(error) not in seen:
-        seen.add(id(error))
-        if getattr(error, "error_scope", None) == CONNECTION_ERROR_SCOPE:
-            return CONNECTION_ERROR_SCOPE
-        cause = error.__cause__ or error.__context__
-        if cause is None:
-            break
-        error = cause
-    return None
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-"""管理端读取交易接口描述。只有 Python 插件通过 Python 入口点注册。"""
+"""Python 适配器的 SDK 工厂注册表。"""
 
 from __future__ import annotations
 
@@ -6,8 +6,7 @@ from functools import cache
 from importlib import metadata
 from threading import RLock
 
-from axile.brokers.contracts import BrokerPlugin
-from axile.shared.market import Market, MarketSchedule
+from axile.brokers.python.contracts import BrokerPlugin
 
 ENTRY_POINT_GROUP = "axile.brokers"
 
@@ -31,38 +30,13 @@ def _register(plugins: dict[str, BrokerPlugin], plugin: BrokerPlugin, *, source:
         raise DuplicateBrokerError(
             f"交易接口 {broker_type!r} 重复注册：已有 {existing.descriptor.label!r}，新来源为 {source}"
         )
-    market = plugin.descriptor.market
-    if market is not None:
-        for registered in plugins.values():
-            other = registered.descriptor.market
-            if other and other.id == market.id and other != market:
-                raise ValueError(f"市场 {market.id!r} 的名称或交易时段规则不一致")
+    for item in plugins.values():
+        item.check_market(plugin)
     plugins[broker_type] = plugin
 
 
 def register_broker(plugin: BrokerPlugin) -> BrokerPlugin:
-    """
-    向当前进程注册一个交易接口插件.
-
-    Parameters
-    ----------
-    plugin : BrokerPlugin
-        待注册的完整交易接口插件。
-
-    Returns
-    -------
-    BrokerPlugin
-        原样返回插件，便于模块级声明直接赋值。
-
-    Raises
-    ------
-    TypeError
-        参数不是 ``BrokerPlugin`` 时抛出。
-    DuplicateBrokerError
-        交易接口标识已经存在时抛出。
-    """
-    if not isinstance(plugin, BrokerPlugin):
-        raise TypeError(f"plugin 必须是 BrokerPlugin，实际为 {type(plugin).__name__}")
+    """在当前进程注册 Python 交易接口。"""
     with _lock:
         _register(_registry(), plugin, source="register_broker")
     return plugin
@@ -71,7 +45,7 @@ def register_broker(plugin: BrokerPlugin) -> BrokerPlugin:
 @cache
 def _registry() -> dict[str, BrokerPlugin]:
     """在锁内初始化注册表，全部内置声明通过校验后才可见。"""
-    from axile.brokers.builtins import builtin_broker_plugins
+    from axile.brokers.python.builtins import builtin_broker_plugins
 
     plugins: dict[str, BrokerPlugin] = {}
     for plugin in builtin_broker_plugins():
@@ -110,24 +84,7 @@ def _load_entry_points() -> None:
 
 
 def get_broker_plugin(broker_type: str) -> BrokerPlugin:
-    """
-    返回指定标识对应的交易接口插件.
-
-    Parameters
-    ----------
-    broker_type : str
-        交易接口标识。
-
-    Returns
-    -------
-    BrokerPlugin
-        已注册的交易接口插件。
-
-    Raises
-    ------
-    KeyError
-        交易接口未注册时抛出。
-    """
+    """返回供适配器创建 SDK 实例的 Python 工厂。"""
     plugin = find_broker_plugin(broker_type)
     if plugin is None:
         raise KeyError(f"未注册交易接口: {str(broker_type).strip().lower()}")
@@ -147,36 +104,7 @@ def find_broker_plugin(broker_type: str) -> BrokerPlugin | None:
 
 
 def list_brokers() -> tuple[BrokerPlugin, ...]:
-    """
-    按稳定注册顺序返回当前进程的全部交易接口插件.
-
-    Returns
-    -------
-    tuple[BrokerPlugin, ...]
-        内置交易接口在前，外部入口点按入口点名称排序后追加。
-    """
+    """列出内置及第三方 Python 交易接口。"""
     with _lock:
         _load_entry_points()
         return tuple(_registry().values())
-
-
-def find_market(market_id: str | None) -> Market | None:
-    """展示历史记录时，原市场插件可能已卸载。"""
-    for plugin in list_brokers():
-        market = plugin.descriptor.market
-        if market and market.id == market_id:
-            return market
-    return None
-
-
-def get_market(market_id: str) -> Market:
-    """按稳定 ID 查找市场，未注册的市场不能按无规则限制处理。"""
-    market = find_market(market_id)
-    if market is None:
-        raise ValueError(f"未注册市场 {market_id!r}")
-    return market
-
-
-def market_schedules() -> dict[str, MarketSchedule]:
-    """账户、预览和绩效使用相同的市场规则。"""
-    return {market.id: market.schedule for plugin in list_brokers() if (market := plugin.descriptor.market)}

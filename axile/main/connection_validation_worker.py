@@ -28,8 +28,8 @@ def main() -> None:
 
 
 def _validate(request, output) -> None:
-    from axile.brokers import get_broker_plugin
-    from axile.brokers.connection_progress import ConnectionProgressTracker, ConnectionRun, connection_step_error
+    from axile.brokers import BrokerPlugin, get_broker_plugin
+    from axile.shared.connection_progress import ConnectionProgressTracker, ConnectionRun, connection_step_error
     from axile.shared.error_details import exception_details
     from axile.shared.serialization import from_payload, parse_input, to_payload
 
@@ -62,7 +62,7 @@ def _validate(request, output) -> None:
             raise ValueError("交易接口不支持连接验证")
         config = _core.native_account_config(run.broker_type, request["account_config"], None)
         if config is None:
-            assert plugin.account_config_model is not None
+            assert isinstance(plugin, BrokerPlugin)
             config = to_payload(parse_input(plugin.account_config_model, request["account_config"]), mode="json")
     except (TypeError, ValueError) as exc:
         output.write(json.dumps({"invalid": exception_details(exc)}).encode() + b"\n")

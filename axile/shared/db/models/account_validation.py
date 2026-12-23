@@ -89,7 +89,7 @@ def _check_algorithm_broker_compat(
 
     from axile.algorithms.core.base import get_algorithm_metadata
     from axile.brokers import get_broker_plugin
-    from axile.brokers.rebalance_signal import SIGNAL_BROKER, signal_market_descriptor, signal_order_model
+    from axile.brokers.local.signal import SIGNAL_BROKER, signal_market_descriptor, signal_order_model
     from axile.shared.order_param_model import OrderParamModel
 
     try:

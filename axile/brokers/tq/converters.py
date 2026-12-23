@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
-from axile.brokers.broker_fields import field_float as _float
-from axile.brokers.position_attributes import closeable_volume, native_number, native_position_attributes
+from axile.brokers.python.fields import closeable_volume, native_number, native_position_attributes
+from axile.brokers.python.fields import field_float as _float
 from axile.shared._native import _trading
 from axile.shared._native._core import tq_to_axile
 from axile.shared.china_futures import fill_offset

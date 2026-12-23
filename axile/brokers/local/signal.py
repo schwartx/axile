@@ -1,0 +1,178 @@
+"""调仓信号交易接口的账户配置与静态能力。"""
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from axile.brokers import BrokerPlugin, list_brokers
+from axile.brokers.gm.market_data import GMMarketDataConfig
+from axile.brokers.rebalance_signal import SignalAssets
+from axile.shared.market import CN_FUTURES, CN_STOCK
+from axile.shared.models.account_config import BaseAccountConfig, TQAccountConfig, validate_connection_endpoint
+from axile.shared.models.broker import (
+    AlgorithmReference,
+    BrokerAccountForm,
+    BrokerDefaults,
+    BrokerDescriptor,
+    BrokerLeverage,
+)
+from axile.shared.order_param_model import OrderParamModel
+
+SIGNAL_BROKER = "rebalance_signal"
+TUSHARE_API_URL = "https://api.tushare.pro"
+_QUOTE_MARKETS = {"gm": CN_STOCK, "tushare": CN_STOCK, "ctp": CN_FUTURES, "tq": CN_FUTURES}
+
+
+def signal_market_descriptor(market: str) -> BrokerDescriptor:
+    """按信号市场取得行情和合约参数能力。"""
+    for plugin in list_brokers():
+        descriptor = plugin.descriptor
+        if descriptor.market and descriptor.portfolio and descriptor.market.id == market:
+            return descriptor
+    raise ValueError("请选择已注册的调仓信号市场")
+
+
+def signal_order_model(descriptor: BrokerDescriptor) -> OrderParamModel:
+    """股票按买卖方向下单，合约按持仓方向下单。"""
+    return OrderParamModel.DIRECTIONAL if descriptor.market == CN_STOCK else OrderParamModel.POSITION_SIDE
+
+
+@dataclass(kw_only=True)
+class SignalQuoteSource:
+    """调仓信号使用的一种独立行情来源。"""
+
+    kind: Literal["gm", "tushare", "ctp", "tq", "custom", "broker"]
+    broker_type: str = ""
+    account_id: int | None = None
+    token: str = field(default="", repr=False)
+    connection_mode: Literal["terminal", "service"] = "terminal"
+    serv_addr: str | None = None
+    terminal_path: str | None = None
+    url: str = TUSHARE_API_URL
+    md_front: str = ""
+    tq_username: str = field(default="", repr=False)
+    tq_password: str = field(default="", repr=False)
+    code: str = ""
+
+    __forbid_unknown__ = True
+
+    def validate_market(self, descriptor: BrokerDescriptor) -> None:
+        """校验预置行情与所选市场一致。"""
+        if self.kind == "broker":
+            if self.broker_type != descriptor.broker_type:
+                raise ValueError("交易接口行情与组合市场不匹配")
+        elif self.kind != "custom" and _QUOTE_MARKETS[self.kind] != descriptor.market:
+            raise ValueError("所选行情来源不支持该市场")
+
+    def gm_values(self) -> dict[str, object]:
+        """使用与掘金独立行情相同的连接字段。"""
+        return {
+            "token": self.token,
+            "connection_mode": self.connection_mode,
+            "serv_addr": self.serv_addr,
+            "terminal_path": self.terminal_path,
+        }
+
+    def gm_config(self) -> GMMarketDataConfig:
+        """提取掘金行情终端设置。"""
+        return GMMarketDataConfig.from_account_config(self.gm_values(), terminal_path=self.terminal_path)
+
+    def futures_config(self) -> dict[str, str]:
+        """从行情草稿构建独立期货行情配置。"""
+        if self.kind == "ctp":
+            from axile.shared._native import _core
+
+            return _core.ctp_market_config({"md_front": self.md_front})
+
+        return {
+            "tq_username": TQAccountConfig.validate_tq_credential(self.tq_username, "tq_username"),
+            "tq_password": TQAccountConfig.validate_tq_credential(self.tq_password, "tq_password"),
+        }
+
+    def validate(self) -> None:
+        """在保存和试算时校验所选来源的配置。"""
+        if self.kind == "gm":
+            self.gm_config()
+        elif self.kind == "broker":
+            if not any(p.descriptor.broker_type == self.broker_type and p.signal_quotes for p in list_brokers()):
+                raise ValueError("该交易接口未提供调仓信号行情")
+        elif self.kind == "ctp" and self.account_id is not None:
+            if self.account_id <= 0:
+                raise ValueError("请选择 CTP 行情账户")
+        elif self.kind in ("ctp", "tq"):
+            self.futures_config()
+        elif self.kind == "tushare":
+            self.token = self.token.strip()
+            if not self.token or any(character.isspace() for character in self.token):
+                raise ValueError("请填写有效的 Tushare Token")
+            self.url = validate_connection_endpoint(
+                self.url,
+                scheme="required",
+                allowed_schemes=frozenset({"http", "https"}),
+                port="optional",
+                allow_path=True,
+            )
+        elif not self.code.strip():
+            raise ValueError("请提供自定义行情函数")
+
+
+@dataclass(kw_only=True)
+class SignalAccountConfig(BaseAccountConfig):
+    """账户数据和行情来源。"""
+
+    broker_type: str = SIGNAL_BROKER
+    manual_assets: SignalAssets | None = None
+    account_code: str | None = None
+    follow_target: bool = True
+    follow_fee_bps: float = 5
+    follow_hedge: bool = False
+    follow_account_id: int | None = None
+    follow_margin_mode: Literal["account", "cross", "isolated"] = "account"
+    follow_leverage: int | None = None
+    follow_today_first: bool = False
+    follow_single_margin: bool = False
+    quote_source: SignalQuoteSource
+
+    def validate(self) -> None:
+        """校验所选账户数据来源。"""
+        if not 0 <= self.follow_fee_bps <= 10_000:
+            raise ValueError("跟随手续费率必须在 0 到 10000 bp 之间")
+        if self.follow_account_id is not None and self.follow_account_id <= 0:
+            raise ValueError("请选择合约参数账户")
+        if self.follow_leverage is not None and self.follow_leverage < 1:
+            raise ValueError("合约杠杆须为正整数")
+        if self.account_code:
+            raise ValueError("请将旧账户函数改为期初资产配置，历史快照仍可查看")
+        if self.manual_assets is None:
+            raise ValueError("请提供期初资金")
+        self.follow_target = True
+
+
+def _local_broker(config):
+    from axile.brokers.local.broker import LocalBroker
+
+    return LocalBroker(config)
+
+
+def signal_plugin() -> BrokerPlugin:
+    """独立行情与本地虚拟柜台。"""
+    return BrokerPlugin(
+        descriptor=BrokerDescriptor(
+            broker_type=SIGNAL_BROKER,
+            label="调仓信号",
+            description="使用独立行情在本地模拟成交与结算",
+            icon="signal",
+            market=None,
+            currency="",
+            defaults=BrokerDefaults(
+                long_leverage=1,
+                short_leverage=1,
+                execution_timeout=30,
+                trade_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={}),
+            ),
+            leverage=BrokerLeverage(min=0, max=125, step=0.1),
+            account_form=BrokerAccountForm(),
+            portfolio=None,
+        ),
+        account_config_model=SignalAccountConfig,
+        create_broker=_local_broker,
+    )

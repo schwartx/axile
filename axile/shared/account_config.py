@@ -7,15 +7,16 @@ from typing import Any, cast
 
 from msgspec import UNSET
 
+from axile.algorithms.scopes import normalize_algorithm_scope
 from axile.brokers import get_broker_plugin
-from axile.brokers.algorithm_scopes import normalize_algorithm_scope
-from axile.brokers.gm_sessions import GMSessionSettings
-from axile.brokers.local.sources import validate_signal_sources
-from axile.brokers.rebalance_signal import (
+from axile.brokers.gm.sessions import GMSessionSettings
+from axile.brokers.local.signal import (
     SIGNAL_BROKER,
     SignalAccountConfig,
     signal_market_descriptor,
 )
+from axile.brokers.local.sources import validate_signal_sources
+from axile.brokers.python import registry
 from axile.shared._native import _core
 from axile.shared.db.models import AccountCreate, AccountUpdate
 from axile.shared.db.models.account import AccountControlConfigError, validate_scheduled_algorithm_brokers
@@ -43,11 +44,10 @@ async def validate_broker_account_config(
     native = _core.native_account_config(broker_type, config, market)
     if native is not None:
         return native
-    plugin = get_broker_plugin(broker_type)
+    plugin = registry.get_broker_plugin(broker_type)
     if plugin.descriptor.market and market != plugin.descriptor.market.id:
         raise ValueError(f"账户市场与交易接口不匹配，应为 {plugin.descriptor.market.id}")
     try:
-        assert plugin.account_config_model is not None
         validated = parse_input(plugin.account_config_model, config)
         if isinstance(validated, SignalAccountConfig):
             descriptor = signal_market_descriptor(market)

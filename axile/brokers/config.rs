@@ -22,11 +22,41 @@ pub fn validate_config(id: &str, market: Option<&str>, config: &Value) -> Result
             )));
         }
     }
+    validate_fields(manifest, config, None).map(Some)
+}
+
+/// An anonymous feed needs only md_front. A linked feed requires all market credentials.
+pub fn ctp_market_config(config: &Value) -> Result<Value> {
+    let manifest = ctp_profile()?;
+    let market = manifest["market_fields"].as_array().unwrap();
+    let anonymous = config
+        .as_object()
+        .is_some_and(|m| m.len() == 1 && m.contains_key("md_front"));
+    let front = [Value::from("md_front")];
+    let keys = if anonymous {
+        front.as_slice()
+    } else {
+        market.as_slice()
+    };
+    let mut result = validate_fields(&manifest, config, Some(keys))?;
+    if anonymous {
+        for name in market {
+            if name != "md_front" {
+                result[name.as_str().unwrap()] = Value::from("");
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn validate_fields(manifest: &Value, config: &Value, only: Option<&[Value]>) -> Result<Value> {
+    let descriptor = &manifest["descriptor"];
+    let id = &descriptor["broker_type"];
     let mut input = config
         .as_object()
         .ok_or_else(|| Error::invalid("account_config 必须是对象"))?
         .clone();
-    if input.remove("broker_type").is_some_and(|v| v != id) {
+    if input.remove("broker_type").is_some_and(|v| &v != id) {
         return Err(Error::invalid("账户配置与交易接口不匹配"));
     }
     let mut output = Map::new();
@@ -34,6 +64,9 @@ pub fn validate_config(id: &str, market: Option<&str>, config: &Value) -> Result
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     for field in fields {
+        if only.is_some_and(|keys| !keys.contains(&field["name"])) {
+            continue;
+        }
         let key = field["name"]
             .as_str()
             .ok_or_else(|| Error::invalid("账户表单缺少字段名"))?;
@@ -62,8 +95,10 @@ pub fn validate_config(id: &str, market: Option<&str>, config: &Value) -> Result
     // A plugin may accept non-UI text settings (e.g. CTP product_info).
     if let Some(patterns) = manifest["config_patterns"].as_object() {
         for (key, pattern) in patterns {
-            if let Some(v) = input.remove(key).filter(|v| !v.is_null()) {
-                output.insert(key.clone(), v);
+            if only.is_none() {
+                if let Some(v) = input.remove(key).filter(|v| !v.is_null()) {
+                    output.insert(key.clone(), v);
+                }
             }
             if let Some(value) = output.get(key) {
                 let re = regex::Regex::new(
@@ -91,7 +126,7 @@ pub fn validate_config(id: &str, market: Option<&str>, config: &Value) -> Result
             }
         }
     }
-    Ok(Some(Value::Object(output)))
+    Ok(Value::Object(output))
 }
 
 fn valid(field: &Value, v: &Value) -> bool {

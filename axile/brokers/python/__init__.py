@@ -1,12 +1,13 @@
 """为内置 PyO3 适配器提供请求的单个 Python 插件描述。"""
 
-from axile.brokers.rebalance_signal import SIGNAL_BROKER
-from axile.brokers.registry import find_broker_plugin, market_schedules
-from axile.shared.serialization import to_payload
-
 
 def manifest(broker_type: str) -> dict | None:
     """只在 Rust 解析到 Python 交易接口时加载其元数据。"""
+    from axile.brokers import market_schedules
+    from axile.brokers.local.signal import SIGNAL_BROKER
+    from axile.brokers.python.registry import find_broker_plugin
+    from axile.shared.serialization import to_payload
+
     plugin = find_broker_plugin(broker_type)
     if plugin is None or plugin.create_broker is None:
         return None

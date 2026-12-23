@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from axile.brokers.registry import get_broker_plugin
+from axile.brokers import BrokerPlugin, get_broker_plugin
 from axile.shared.serialization import parse_input, to_payload
 
 
@@ -12,7 +12,7 @@ def validate_schedule_options(options: dict[str, dict[str, Any]]) -> dict[str, d
     for broker_type, value in options.items():
         try:
             plugin = get_broker_plugin(broker_type)
-            model = plugin.schedule_settings_model
+            model = plugin.schedule_settings_model if isinstance(plugin, BrokerPlugin) else None
         except KeyError as exc:
             raise ValueError(f"未注册交易接口: {broker_type}") from exc
         if broker_type != plugin.descriptor.broker_type:

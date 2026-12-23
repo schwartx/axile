@@ -11,10 +11,23 @@ from uuid import uuid4
 
 from loguru import logger
 
-from axile.brokers.connection_state import (
-    CONNECTION_ERROR_SCOPE,
-)
 from axile.shared.native_store import native_operation_sync
+
+CONNECTION_ERROR_SCOPE = "account_connection"
+
+
+def connection_error_scope(error: BaseException) -> str | None:
+    """沿显式异常链保留归属，不解释异常文本。"""
+    seen: set[int] = set()
+    while id(error) not in seen:
+        seen.add(id(error))
+        if getattr(error, "error_scope", None) == CONNECTION_ERROR_SCOPE:
+            return CONNECTION_ERROR_SCOPE
+        cause = error.__cause__ or error.__context__
+        if cause is None:
+            break
+        error = cause
+    return None
 
 
 class AccountConnectionUnavailable(ConnectionError):

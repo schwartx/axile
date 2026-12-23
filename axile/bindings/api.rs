@@ -334,6 +334,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pyo3_async_runtimes::tokio::init(builder);
     m.add_function(wrap_pyfunction!(broker_manifests, m)?)?;
     m.add_function(wrap_pyfunction!(native_account_config, m)?)?;
+    m.add_function(wrap_pyfunction!(ctp_market_config, m)?)?;
     m.add_function(wrap_pyfunction!(validate_connection, m)?)?;
     m.add_function(wrap_pyfunction!(public_quotes, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_account, m)?)?;
@@ -418,6 +419,13 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<super::quotes::Quotes>()?;
     execution::python::register(m)
+}
+
+#[pyfunction]
+fn ctp_market_config(py: Python<'_>, config: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    let value =
+        crate::broker_registry::ctp_market_config(&codec::payload(config)?).map_err(to_py)?;
+    json_to_py(py, &value)
 }
 
 #[pyfunction]

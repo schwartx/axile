@@ -5,9 +5,7 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from msgspec import UNSET, Meta, UnsetType
 
-from axile.brokers.contracts import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
-from axile.brokers.rebalance_signal import SIGNAL_BROKER
-from axile.brokers.schedule_settings import validate_schedule_options
+from axile.brokers.local.signal import SIGNAL_BROKER
 from axile.shared.db.models.account_settings import SupplementSettings
 from axile.shared.db.models.account_validation import (
     _validate_algorithm_config,
@@ -20,7 +18,9 @@ from axile.shared.db.models.base import now_str
 from axile.shared.db.models.performance import FeeRate, WeightType
 from axile.shared.futures_close_policy import FuturesClosePolicy
 from axile.shared.models.account_config import prepare_broker_type
+from axile.shared.models.broker import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.shared.models.cash_flow import CashFlowInput
+from axile.shared.models.schedule_settings import validate_schedule_options
 from axile.shared.serialization import provided_fields
 
 # HTTP 外层保留 JSON；嵌套约束和公开形状均来自 Rust。
@@ -49,8 +49,8 @@ def validate_scheduled_algorithm_brokers(broker_type, market, schedule, products
     for rule in schedule:
         _check_algorithm_broker_compat(rule.algorithm, broker_type, market, "时段算法")
     if products:
+        from axile.algorithms.scopes import normalize_algorithm_scopes
         from axile.brokers import get_broker_plugin
-        from axile.brokers.algorithm_scopes import normalize_algorithm_scopes
 
         normalized = normalize_algorithm_scopes(get_broker_plugin(broker_type), products)
         for product, profile in normalized.items():

@@ -10,7 +10,7 @@ from axile.shared._native._trading import AccountAssets, Position, PriceData
 from axile.shared.constants.trading import PositionDirection
 
 if TYPE_CHECKING:
-    from axile.brokers.contracts import BrokerDescriptor
+    from axile.shared.models.broker import BrokerDescriptor
 
 
 def _finite_values(value: object) -> None:
@@ -103,14 +103,12 @@ class SimulationAccount:
                         raise ValueError(f"模拟期货行情 {quote.symbol} 需要正数 {name}")
 
 
-def simulation_account_preset(
-    currency: str,
-    instruments: tuple[tuple[str, float, float, float, float], ...],
-    *,
-    long_leverage: float,
-    short_leverage: float,
-) -> SimulationAccount:
-    """根据交易接口给定的标的、价格、数量、乘数与 tick 构造完整静态示例。"""
+def simulation_account_preset(descriptor: BrokerDescriptor) -> SimulationAccount:
+    """内置交易接口的组合试算示例。"""
+    if descriptor.broker_type == "gm":
+        instruments = (("600000.SH", 10, 1, 0.01), ("000001.SZ", 12, 1, 0.01))
+    else:
+        instruments = (("rb2610", 3500, 10, 1), ("ag2612", 8000, 15, 1))
     update_time = "2026-01-01T00:00:00+00:00"
     return SimulationAccount(
         account=AccountAssets(
@@ -118,7 +116,7 @@ def simulation_account_preset(
             total_asset=1_000_000,
             market_value=0,
             positions=[],
-            currency=currency,
+            currency=descriptor.currency,
             update_time=update_time,
             source="simulation",
         ),
@@ -135,8 +133,8 @@ def simulation_account_preset(
                 volume_multiple=multiplier,
                 price_tick=tick,
             )
-            for symbol, price, _, multiplier, tick in instruments
+            for symbol, price, multiplier, tick in instruments
         ],
-        long_leverage=long_leverage,
-        short_leverage=short_leverage,
+        long_leverage=descriptor.defaults.long_leverage,
+        short_leverage=descriptor.defaults.short_leverage,
     )

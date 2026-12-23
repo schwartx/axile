@@ -13,8 +13,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeAlias
 
-from axile.brokers.connection_state import ConnectionMonitor
 from axile.brokers.gm.equity import GMEquity
+from axile.brokers.python.connection_state import ConnectionMonitor
 
 if TYPE_CHECKING:
     from axile.brokers.gm.broker import GMBroker

@@ -143,7 +143,7 @@ unsafe extern "C" fn create(host: *const AxHost, config: AxStr, call: *const AxC
             .as_str()
             .ok_or_else(|| PyValueError::new_err("缺少交易接口标识"))?;
         let plugin = py
-            .import("axile.brokers")?
+            .import("axile.brokers.python.registry")?
             .call_method1("get_broker_plugin", (kind,))?;
         let data = decode(py, &spec["account_config"].to_string())?;
         let adapter = if spec["market_only"] == true {

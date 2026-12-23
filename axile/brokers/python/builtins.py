@@ -1,20 +1,27 @@
-"""根据原生插件清单与内置 Python 插件生成管理端描述。"""
+"""内置 Python 交易接口。"""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
-from dataclasses import replace
-from functools import partial
 from typing import cast
 
-from axile.brokers.algorithm_scopes import (
+from axile.algorithms.scopes import (
     FUTURES_SCOPE_PATTERN,
     GM_SCOPE_PATTERN,
     futures_algorithm_scope,
     uppercase_algorithm_scope,
 )
-from axile.brokers.contracts import (
+from axile.brokers.gm.sessions import GMSessionSettings
+from axile.brokers.local.contracts import signal_contract_rules
+from axile.brokers.python.contracts import BrokerPlugin
+from axile.shared.futures_close_policy import close_capability
+from axile.shared.market import CN_FUTURES, CN_STOCK
+from axile.shared.models.account_config import (
+    BaseAccountConfig,
+    GMAccountConfig,
+    TQAccountConfig,
+)
+from axile.shared.models.broker import (
     DEFAULT_EXECUTION_TIMEOUT_SECONDS,
     AlgorithmReference,
     BrokerAccountField,
@@ -31,22 +38,10 @@ from axile.brokers.contracts import (
     BrokerEndpointConstraints,
     BrokerLeverage,
     BrokerNumberConstraints,
-    BrokerPlugin,
     BrokerPortfolioPreset,
     BrokerUi,
     BrokerUnits,
     ConnectionStepDefinition,
-    _symbol_scope,
-)
-from axile.brokers.gm_sessions import GMSessionSettings
-from axile.brokers.local.contracts import signal_contract_rules
-from axile.brokers.simulation import simulation_account_preset
-from axile.shared.futures_close_policy import close_capability
-from axile.shared.market import CN_FUTURES, CN_STOCK
-from axile.shared.models.account_config import (
-    BaseAccountConfig,
-    GMAccountConfig,
-    TQAccountConfig,
 )
 from axile.shared.order_param_model import OrderParamModel
 
@@ -80,7 +75,7 @@ def _configure_tq_market_data(values: Mapping[str, object]):
 
 def _configure_gm_market_data(values: Mapping[str, object]):
     """配置隔离的掘金行情查询进程。"""
-    from axile.brokers.gm_market_data import GMMarketDataConfig
+    from axile.brokers.gm.market_data import GMMarketDataConfig
 
     return GMMarketDataConfig.from_account_config(values, terminal_path=cast(str | None, values.get("terminal_path")))
 
@@ -99,55 +94,6 @@ def _create_tq_broker(config: BaseAccountConfig):
     if not isinstance(config, TQAccountConfig):
         raise TypeError("TQ 交易接口需要 TQAccountConfig")
     return TQBroker(config)
-
-
-def _contract(broker_type, symbol, quote, params):
-    from axile.shared._native import _core
-
-    data = {"symbol": symbol, "mark": quote.mark_price, "rate": quote.quote_to_base_rate, "params": params}
-    return _core.public_query(broker_type, {}, "signal_contract", data)
-
-
-def _native_plugins():
-    """管理端仅读取 Rust 发现的公开元数据。"""
-    from axile.shared._native import _core
-    from axile.shared.serialization import from_payload, validate_input
-
-    for info in json.loads(_core.broker_manifests()):
-        descriptor = validate_input(from_payload(BrokerDescriptor, info["descriptor"]))
-        kind = descriptor.broker_type
-        ctp = kind == "ctp"
-        fields = info.get("market_fields")
-        scope = _symbol_scope
-        if info["instrument_kind"] in {"futures", "integer_futures"}:
-            scope = futures_algorithm_scope
-        elif info.get("uppercase_symbols") is True:
-            scope = uppercase_algorithm_scope
-        yield BrokerPlugin(
-            descriptor=descriptor,
-            algorithm_scope_key=scope,
-            library_installed=info["installed"],
-            account_config_model=None,
-            instrument_kind=info["instrument_kind"],
-            trading_day_source=info.get("trading_day_source", "broker"),
-            settlement_queries=info.get("settlement_queries", False),
-            check_orders=info.get("check_orders", False),
-            manual_quantities=info.get("manual_quantities", False),
-            market_fields=tuple(fields) if fields is not None else None,
-            signal_quotes=info.get("signal_quotes", False),
-            signal_parameters=info.get("signal_parameters", False),
-            history_prices=info.get("history_prices", False),
-            history_trades=info.get("history_trades", False),
-            income_history=info.get("income_history", False),
-            install_extra="ctp" if ctp else None,
-            max_parallel_symbols=info["max_parallel_symbols"],
-            order_param_model=OrderParamModel(info.get("order_param_model", OrderParamModel.UNKNOWN)),
-            signal_contract=signal_contract_rules
-            if ctp
-            else partial(_contract, kind)
-            if info.get("signal_parameters")
-            else None,
-        )
 
 
 def _connect_gm_account(config: BaseAccountConfig) -> None:
@@ -397,26 +343,7 @@ def _tq_plugin() -> BrokerPlugin:
 
 
 def builtin_broker_plugins() -> tuple[BrokerPlugin, ...]:
-    """读取已安装原生接口的描述和内置 Python 接口。"""
-    from axile.brokers.rebalance_signal import signal_plugin
+    """只注册需要 Python 适配器的内置交易接口。"""
+    from axile.brokers.local.signal import signal_plugin
 
-    plugins = (*_native_plugins(), _gm_plugin(), _tq_plugin())
-    futures = (("rb2610", 3500, 2, 10, 1), ("ag2612", 8000, 1, 15, 1))
-    stocks = (("600000.SH", 10, 1000, 1, 0.01), ("000001.SZ", 12, 1000, 1, 0.01))
-    return tuple(
-        replace(
-            plugin,
-            descriptor=replace(
-                plugin.descriptor,
-                simulation_account=simulation_account_preset(
-                    plugin.descriptor.currency,
-                    stocks if plugin.descriptor.broker_type == "gm" else futures,
-                    long_leverage=plugin.descriptor.defaults.long_leverage,
-                    short_leverage=plugin.descriptor.defaults.short_leverage,
-                ),
-            ),
-        )
-        if plugin.descriptor.broker_type in {"ctp", "tq", "gm"}
-        else plugin
-        for plugin in plugins
-    ) + (signal_plugin(),)
+    return _gm_plugin(), _tq_plugin(), signal_plugin()

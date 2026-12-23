@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from axile.brokers.contracts import BrokerPlugin
+    from axile.shared.models.broker import BrokerInfo
 
 _Value = TypeVar("_Value")
 FUTURES_SCOPE_PATTERN = r"(?:[A-Za-z]+\.)?[A-Za-z]+"
@@ -28,7 +28,7 @@ def uppercase_algorithm_scope(symbol: str) -> str:
     return symbol.strip().upper()
 
 
-def normalize_algorithm_scope(plugin: BrokerPlugin, code: str) -> str:
+def normalize_algorithm_scope(plugin: BrokerInfo, code: str) -> str:
     """配置输入只接受品种，避免将单合约扩大为整个品种。"""
     capability = plugin.descriptor.algorithm_scope
     if capability is None:
@@ -38,7 +38,7 @@ def normalize_algorithm_scope(plugin: BrokerPlugin, code: str) -> str:
     return plugin.algorithm_scope_key(code)
 
 
-def normalize_algorithm_scopes(plugin: BrokerPlugin, values: dict[str, _Value]) -> dict[str, _Value]:
+def normalize_algorithm_scopes(plugin: BrokerInfo, values: dict[str, _Value]) -> dict[str, _Value]:
     """拒绝不同写法指向同一品种。"""
     result = {}
     for raw, value in values.items():

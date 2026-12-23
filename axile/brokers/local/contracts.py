@@ -3,8 +3,8 @@
 from datetime import datetime, timedelta
 from typing import Any
 
-from axile.brokers import get_broker_plugin
-from axile.brokers.rebalance_signal import SignalAccountConfig, signal_market_descriptor
+from axile.brokers import BrokerPlugin, get_broker_plugin
+from axile.brokers.local.signal import SignalAccountConfig, signal_market_descriptor
 from axile.shared._native._trading import AccountAssets, Position, PriceData
 from axile.shared.constants.trading import PositionDirection
 from axile.shared.market import CN_FUTURES
@@ -108,6 +108,12 @@ class ContractSimulation:
             }
         return {"wallet": assets.total_asset, "legs": legs}
 
+    def _native_contract(self, symbol, quote, params):
+        from axile.shared._native import _core
+
+        data = {"symbol": symbol, "mark": quote.mark_price, "rate": quote.quote_to_base_rate, "params": params}
+        return _core.public_query(self.plugin.descriptor.broker_type, {}, "signal_contract", data)
+
     def contract(self, symbol: str) -> dict[str, Any]:
         """将独立行情与该合约的只读参数快照组合。"""
         if symbol in self._marked:
@@ -117,7 +123,12 @@ class ContractSimulation:
         quote = self.queries.quotes.get(symbol)
         if quote is None:
             raise ValueError(f"{symbol} 缺少信号行情")
-        adapter = self.plugin.signal_contract
+        if isinstance(self.plugin, BrokerPlugin):
+            adapter = self.plugin.signal_contract
+        elif self.plugin.descriptor.broker_type == "ctp":
+            adapter = signal_contract_rules
+        else:
+            adapter = self._native_contract if self.plugin.signal_parameters else None
         if adapter is None:
             raise ValueError(f"{symbol} 交易接口不支持合约模拟")
         params = self.parameters.get(symbol)

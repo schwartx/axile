@@ -3,13 +3,13 @@
 from typing import Any
 
 from axile.brokers import get_broker_plugin
-from axile.brokers.simulation import validate_leverage
 from axile.main.adapters import AdapterError, parse_body
 from axile.shared.db.models.portfolio import ValidateCustomCalcRequest
 from axile.shared.error_details import json_error_value
 from axile.shared.portfolio_function import PortfolioFunctionError, _error_from_exception
 from axile.shared.portfolio_runner import calculate_sample_portfolio
 from axile.shared.serialization import copy_data, to_payload
+from axile.shared.simulation import validate_leverage
 
 
 def sample(body: dict) -> dict[str, Any]:
