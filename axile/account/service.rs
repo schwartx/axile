@@ -42,7 +42,7 @@ async fn dispatch(
         "Identify" => {
             read::<Empty>(input)?;
             Identity {
-                protocol: 36,
+                protocol: super::PROTOCOL_VERSION,
                 signal_account: account.signals.is_some(),
                 account_id: account.account_id,
                 instance_id: account.instance.clone(),
@@ -107,24 +107,23 @@ async fn dispatch(
             account
                 .blocking(move |a| {
                     let _slot = permit;
-                    a.require_settlement_queries()?;
-                    a.query(|| {
+                    if !a.plugin.reference_quotes() {
+                        return Err(Error::unsupported("此账户不支持参考行情"));
+                    }
+                    a.with_query(|broker| {
                         let mut quotes = Quotes::default();
                         for symbol in request.symbols {
                             if cancelled.is_closed() {
                                 break;
                             }
-                            match a.broker.valuation_quote(&symbol) {
+                            match broker.reference_quote(&symbol) {
                                 Ok(quote) => {
-                                    quotes.quotes_json.insert(symbol, encode(&quote));
+                                    quotes.quotes_json.insert(symbol, encode(&quote.payload()));
                                 }
                                 Err(e)
                                     if e.code == tonic::Code::InvalidArgument
                                         || e.reason()
-                                            .is_some_and(|s| s.starts_with("CATALOG.")) =>
-                                {
-                                    ()
-                                }
+                                            .is_some_and(|s| s.starts_with("CATALOG.")) => {}
                                 Err(e) => return Err(e),
                             }
                         }
@@ -163,7 +162,7 @@ async fn dispatch(
 
 impl Account {
     fn require_settlement_queries(&self) -> Result<()> {
-        if self.descriptor()["settlement_queries"] != true {
+        if self.plugin.manifest["settlement_queries"] != true {
             return Err(Error::unsupported("此账户不支持该查询"));
         }
         Ok(())
@@ -173,14 +172,15 @@ impl Account {
         use pb::*;
         let response = match method {
             "QueryPlugin" => {
-                use pyo3::{prelude::*, types::PyBytes};
                 let request = read::<PluginQuery>(input)?;
-                let result_json = Python::attach(|py| -> PyResult<Vec<u8>> {
-                    py.import("axile.account.queries")?
-                        .call_method1("query", (PyBytes::new(py, &request.request_json),))?
-                        .extract()
-                })?;
-                CommandResult { result_json }.encode_to_vec()
+                let args: Value = serde_json::from_slice(&request.request_json)?;
+                if args["broker_type"] != self.plugin.id() {
+                    return Err(Error::invalid("查询的交易接口与账户不匹配"));
+                }
+                CommandResult {
+                    result_json: encode(&super::broker::public::query(&self.plugin, &args)),
+                }
+                .encode_to_vec()
             }
             "GetExecution" => self.status(read(input)?)?.encode_to_vec(),
             "GetConnectionTable" => self.connection_table(read(input)?)?.encode_to_vec(),
@@ -219,11 +219,14 @@ impl Account {
             "GetRepairTrades" => {
                 read::<Empty>(input)?;
                 self.current()?;
+                if !self.uses_catalog() {
+                    return Err(Error::unsupported("柜台成交补录需要期货合约资料"));
+                }
                 let _guard = self.resources.lock().unwrap();
-                self.require_ready()?;
+                let broker = self.require_ready()?;
                 let rows = self
                     .risk
-                    .scoped(self, "order_query", || self.broker.repair_trades())?;
+                    .scoped(self, "order_query", || broker.repair_trades())?;
                 Trades {
                     trades_json: rows.iter().map(encode).collect(),
                 }
@@ -253,14 +256,17 @@ impl Account {
             }
             "GetIncomeStatement" => {
                 let date: StatementDate = read(input)?;
-                let rows = self.query(|| self.broker.income(&date.day))?;
+                let rows =
+                    self.with_query(|broker| broker.query_json("income", json!(date.day)))?;
                 Ok(IncomeStatement { rows }.encode_to_vec())
             }
             "GetSignalParameters" => {
                 let request: Symbols = read(input)?;
-                let values = self.query(|| self.broker.signal_parameters(request.symbols))?;
+                let response = self.with_query(|broker| {
+                    broker.query("signal_parameters", json!(request.symbols))
+                })?;
                 Ok(SignalParameters {
-                    parameters_json: encode(&values),
+                    parameters_json: encode(&response.value),
                     ..Default::default()
                 }
                 .encode_to_vec())
@@ -279,11 +285,12 @@ impl Account {
                     }
                 }
                 self.require_settlement_queries()?;
-                let rates = self.query(|| match method {
-                    "GetMarginRates" => self.broker.margin_rates(&symbol),
-                    "GetCommissionRates" => self.broker.commission_rates(&symbol),
-                    _ => self.broker.signal_rates(&symbol),
-                })?;
+                let operation = match method {
+                    "GetMarginRates" => "margin_rates",
+                    "GetCommissionRates" => "commission_rates",
+                    _ => "signal_rates",
+                };
+                let rates = self.with_query(|broker| broker.rates(operation, &symbol))?;
                 Ok(Rates {
                     rates_json: encode(&rates),
                 }
@@ -301,20 +308,37 @@ impl Account {
         }
     }
 
-    pub(super) fn preheat_fees(&self)->Result<()> {
-        let result=self.statement("")?;
-        if let Some([document])=result["documents"].as_array().map(Vec::as_slice) {
-            db::settlement_fees(&self.path,&json!({"account_id":self.account_id,"config_key":self.key,
-                "trading_day":document["trading_day"],"currency":document["currency"],"content":document["content"]}))?;
+    pub(super) fn preheat_fees(&self) -> Result<()> {
+        let result = self.statement("")?;
+        if let Some([document]) = result["documents"].as_array().map(Vec::as_slice) {
+            db::settlement_fees(
+                &self.path,
+                &json!({"account_id":self.account_id,"config_key":self.key,
+                "trading_day":document["trading_day"],"currency":document["currency"],"content":document["content"]}),
+            )?;
         }
         Ok(())
     }
 
     fn statement(&self, day: &str) -> Result<Value> {
-        let mut result = self.query(|| self.broker.statement(day))?;
+        let mut result = self
+            .with_query(|broker| broker.query("statement", json!(day)))?
+            .value;
         let documents = result["documents"]
             .as_array_mut()
             .ok_or_else(|| Error::invalid("结算单缺少文档"))?;
+        for doc in documents.iter_mut() {
+            let parsed = axile_storage::settlement_trading_day(
+                doc["content"].as_str().unwrap_or_default(),
+                doc["trading_day"].as_str().unwrap_or_default(),
+            )
+            .map_err(Error::invalid)?;
+            doc["trading_day"] = json!(parsed);
+        }
+        documents.retain(|d| {
+            !d["content"].as_str().unwrap_or_default().trim().is_empty()
+                && (day.is_empty() || d["trading_day"] == day)
+        });
         if !documents.is_empty()
             && documents
                 .iter()

@@ -239,7 +239,7 @@ impl Driver {
                 for (symbol, ..) in &rejected {
                     self.evidence.entry(symbol.clone()).or_default().sizing = None;
                 }
-                for (symbol, _, _, closed, _) in candidates {
+                for (symbol, _, _, closed) in candidates {
                     if *closed {
                         rejected.push((
                             symbol.clone(),
@@ -339,7 +339,7 @@ impl Driver {
             Action::Cancel(..) | Action::Reconcile(_) | Action::Trades(_) => {
                 self.sweep.as_mut().unwrap().respond(reply.failure);
             }
-            Action::Subscribe(_) => self.subscribed = true,
+            Action::Subscribe(_) => {}
             Action::RefreshCash => {
                 self.refresh_error = reply.failure;
                 self.stage = Stage::Settle;
@@ -437,7 +437,10 @@ impl Driver {
                 Stage::Open
             };
         }
-        self.subscribed = false;
+    }
+
+    pub fn has_subscription(&self) -> bool {
+        self.subscribed.is_some()
     }
 
     fn drive_jobs(
@@ -446,7 +449,7 @@ impl Driver {
         now: f64,
         batch: &mut Batch,
     ) -> LedgerResult<bool> {
-        if !self.subscribed {
+        if self.subscribed != Some(self.stage) {
             let symbols: Vec<_> = self
                 .jobs
                 .iter()
@@ -456,6 +459,7 @@ impl Driver {
             if symbols.is_empty() {
                 return Ok(false);
             }
+            self.subscribed = Some(self.stage);
             self.issue(book, Action::Subscribe(symbols), batch);
             return Ok(true);
         }
@@ -651,7 +655,6 @@ impl Job {
         };
         self.leg = Leg {
             id,
-            market_volume: Some(0.),
             start,
             started: now,
             buy: target > start,

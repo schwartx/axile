@@ -3,33 +3,63 @@ use super::*;
 use axile_accounting::session::FillKey;
 use serde::Serializer;
 
-pub(super) fn quote(q: &crate::runtime::price::PyPrice, received: i64) -> Option<Value> {
-    use crate::runtime::watch::estimate::DEFAULT_QUOTE_MAX_AGE_SECONDS;
+pub(super) fn quote(q: &crate::runtime::price::PriceData, received: i64) -> Option<Value> {
+    use crate::runtime::price::validation::MAX_AGE;
     let (symbol, last, bids, asks, ..) = q.row.as_ref();
     let volume = q.known_volume();
-    let source = if q.source.is_empty() { "executor" } else { &q.source };
-    let kind = if q.price_basis.is_empty() { "trade" } else { &q.price_basis };
-    let volume_kind = if q.volume_is_cumulative { "cumulative" } else { "delta" };
+    let source = if q.source.is_empty() {
+        "executor"
+    } else {
+        &q.source
+    };
+    let kind = if q.price_basis.is_empty() {
+        "trade"
+    } else {
+        &q.price_basis
+    };
+    let volume_kind = if q.volume_is_cumulative {
+        "cumulative"
+    } else {
+        "delta"
+    };
     let stamp = q.timestamp.checked_mul(1000)?;
     let until = match q.valid_until_us {
-        None | Some(0) => received.checked_add((DEFAULT_QUOTE_MAX_AGE_SECONDS * 1e6) as i64)?,
+        None | Some(0) => received.checked_add((MAX_AGE * 1e6) as i64)?,
         Some(t) => t,
     };
-    // 与 freeze_json 相同的预算：固定字段 21 节点、451 字节，每档 3 节点、73 字节。
+    // 行情快照预算，固定字段 21 节点、451 字节，每档 3 节点、73 字节。
     let depth = bids.len() + asks.len();
-    let bytes = 451 + depth * 73 + symbol.len() + source.len() + kind.len() + volume_kind.len()
+    let bytes = 451
+        + depth * 73
+        + symbol.len()
+        + source.len()
+        + kind.len()
+        + volume_kind.len()
         + 24 * (usize::from(stamp != 0) + usize::from(volume.is_some()));
-    if symbol.is_empty() || symbol.ends_with('/') || symbol.len() > 1024
-        || 21 + depth * 3 > 16_384 || bytes > 512 * 1024
-        || [received, stamp, until].iter().any(|t| t.unsigned_abs() >= 1 << 53)
-        || !last.is_finite() || volume.is_some_and(|v| !v.is_finite())
-        || bids.iter().chain(asks).any(|(p, q)| !p.is_finite() || !q.is_finite())
+    if symbol.is_empty()
+        || symbol.ends_with('/')
+        || symbol.len() > 1024
+        || 21 + depth * 3 > 16_384
+        || bytes > 512 * 1024
+        || [received, stamp, until]
+            .iter()
+            .any(|t| t.unsigned_abs() >= 1 << 53)
+        || !last.is_finite()
+        || volume.is_some_and(|v| !v.is_finite())
+        || bids
+            .iter()
+            .chain(asks)
+            .any(|(p, q)| !p.is_finite() || !q.is_finite())
     {
         return None;
     }
-    let levels = |side: &[(f64, f64)]| Value::Array(side.iter().map(|(p, q)| {
-        json!({"price": p, "quantity": q})
-    }).collect());
+    let levels = |side: &[(f64, f64)]| {
+        Value::Array(
+            side.iter()
+                .map(|(p, q)| json!({"price": p, "quantity": q}))
+                .collect(),
+        )
+    };
     let mut value = json!({
         "symbol": symbol, "source": source, "source_time_us": (stamp != 0).then_some(stamp),
         "bids": null, "asks": null,
@@ -154,6 +184,7 @@ fn status(value: &str) -> &'static str {
 pub(super) struct Snapshot<'a> {
     pub policy: &'a mut axile_replay::CapturePolicy,
     pub bytes: usize,
+    pub paired: Option<Input>,
 }
 impl Snapshot<'_> {
     fn charge(&mut self, n: usize) -> Option<()> {
@@ -171,12 +202,30 @@ impl Snapshot<'_> {
         self.policy.seed(s).ok()?;
         self.text(s)
     }
-    pub fn order(&mut self, o: &PyOrder, phase: &'static str) -> Option<Input> {
-        let ((symbol, id), f, info, _) = &o.row;
+    pub fn order(
+        &mut self,
+        book: &Resident,
+        key: &Key,
+        original: Option<&OrderData>,
+        phase: &'static str,
+    ) -> Option<Input> {
+        let (symbol, id) = key;
+        let current = book.session.get(key);
+        let (f, info) = match current.as_deref() {
+            Some(order) => (&order.fields, &order.info),
+            // A large standalone batch may have evicted its earliest terminal orders.
+            None => {
+                let row = &original?.row;
+                (&row.1, &row.2)
+            }
+        };
+        let execution = book
+            .order_execution(key)
+            .or_else(|| original?.execution_id.as_deref());
         Some(Input::Order(Order {
             symbol: self.symbol(symbol)?,
             order_id: self.text(id)?,
-            execution_id: match o.execution_id.as_deref() {
+            execution_id: match execution {
                 Some(id) => Some(self.text(id)?),
                 None => None,
             },
@@ -204,12 +253,20 @@ impl Snapshot<'_> {
             confirmed_book: false,
         })
     }
-    pub fn trade(&mut self, t: &activity::TradeRow, paired: Option<&PyOrder>) -> Option<Input> {
+    pub fn trade(
+        &mut self,
+        book: &Resident,
+        t: &activity::TradeRow,
+        paired: Option<&OrderData>,
+    ) -> Option<Input> {
         let ((symbol, day, exchange, _), f, info, _) = t;
-        let execution_id = match paired
-            .filter(|o| o.row.0 .0 == *symbol && o.row.0 .1 == f.0)
-            .and_then(|o| o.execution_id.as_deref())
-        {
+        let execution_id = match book
+            .order_execution(&(symbol.clone(), f.0.clone()))
+            .or_else(|| {
+                paired
+                    .filter(|o| o.row.0 .0 == *symbol && o.row.0 .1 == f.0)
+                    .and_then(|o| o.execution_id.as_deref())
+            }) {
             Some(id) => Some(self.text(id)?),
             None => None,
         };
@@ -242,11 +299,8 @@ impl Snapshot<'_> {
             fee_currency: self.text(&info.commission_asset)?,
         }))
     }
-    pub fn assets(
-        &mut self,
-        (header, rows, live): axile_accounting::resident::AssetView<'_>,
-    ) -> Option<Input> {
-        self.charge((rows.len() + live.len()).checked_mul(size_of::<Position>())?)?;
+    pub fn assets(&mut self, (header, rows): &axile_accounting::assets::BasisRow) -> Option<Input> {
+        self.charge(rows.len().checked_mul(size_of::<Position>())?)?;
         let mut positions = Vec::with_capacity(rows.len());
         for p in rows {
             positions.push(Position {
@@ -256,16 +310,6 @@ impl Snapshot<'_> {
                 available_quantity: Some(p.3),
                 today_quantity: p.9 .0 .0,
                 frozen_quantity: p.9 .4,
-            });
-        }
-        for p in live {
-            positions.push(Position {
-                symbol: self.symbol(p.0)?,
-                position_side: if p.1 { "LONG" } else { "SHORT" },
-                quantity: p.2,
-                available_quantity: Some(p.7),
-                today_quantity: p.3,
-                frozen_quantity: Some(p.5),
             });
         }
         Some(Input::Account {

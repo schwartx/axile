@@ -4,7 +4,7 @@
 
 ## 准备环境
 
-需要 Python **3.12 或以上**、[uv](https://docs.astral.sh/uv/)、[Bun](https://bun.sh/)、Rust 和 C 编译环境。Rust 版本由仓库的 `rust-toolchain.toml` 固定，Bun 用于构建管理界面。
+需要 Python **3.12 或以上**、[uv](https://docs.astral.sh/uv/)、[Bun](https://bun.sh/)、Rust、libclang 和 C 编译环境。Rust 版本由仓库的 `rust-toolchain.toml` 固定，Bun 用于构建管理界面。
 
 克隆公共仓库：
 
@@ -13,12 +13,13 @@ git clone https://github.com/zengbin93/axile.git
 cd axile
 ```
 
-先构建并校验原生存储扩展，构建目录放在工作树之外：
+构建 Rust 核心、连接验证程序、本地模拟柜台和 Python 交易接口适配器。构建目录放在工作树之外。
 
 ```bash
 export CARGO_TARGET_DIR="${TMPDIR:-/tmp}/axile-native-target"
 uv run --no-project --with hatchling --with packaging python \
   scripts/build_native_analysis.py --target-dir "$CARGO_TARGET_DIR"
+bash scripts/build_python_adapter.sh
 ```
 
 然后安装所用交易接口的依赖。本指南使用天勤：

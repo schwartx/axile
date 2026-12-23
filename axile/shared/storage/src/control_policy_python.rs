@@ -16,7 +16,7 @@ impl From<ConfigError> for PyErr {
     fn from(error: ConfigError) -> Self {
         Python::attach(|py| {
             let result = py
-                .import("axile.shared.db.models.account")?
+                .import("axile.main.adapters.input")?
                 .getattr("AccountControlConfigError")?
                 .call1((error.code, error.path, error.message))?;
             Ok::<_, PyErr>(PyErr::from_value(result))

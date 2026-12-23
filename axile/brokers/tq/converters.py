@@ -2,63 +2,51 @@
 
 from __future__ import annotations
 
-import math
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from zoneinfo import ZoneInfo
 
-from axile.algorithms.utils.clock import clock_now
-from axile.brokers.broker_fields import field_float as _float
-from axile.brokers.broker_fields import field_value as _value
-from axile.brokers.position_attributes import closeable_volume, native_number, native_position_attributes
-from axile.shared._native._core import tq_to_axile
-from axile.shared._native._trading import AccountAssets, Order, Position, PriceData, Trade
-from axile.shared.china_futures import fill_offset
-from axile.shared.constants.order_status import OrderStatus
-from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
+from axile.brokers.python.fields import closeable_volume, native_number, native_position_attributes
+from axile.brokers.python.fields import field_float as _float
+from axile.shared._native import _trading
+from axile.shared._native._core import tq_to_axile, tq_trade_fields
+from axile.shared.constants.trading import OrderType, PositionDirection
 from axile.shared.serialization import encode_fields
 
 
-def _iso_from_nano(value: object) -> str:
+def _iso_from_nano(nanos: int) -> str:
     try:
-        nanos = int(value)
         return datetime.fromtimestamp(nanos / 1_000_000_000, UTC).isoformat() if nanos > 0 else ""
     except (TypeError, ValueError, OSError, OverflowError):
         return ""
 
 
-def _quote_time(value: object) -> tuple[str, int]:
-    if isinstance(value, str) and value:
-        try:
-            parsed = datetime.fromisoformat(value)
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-            return parsed.isoformat(), int(parsed.timestamp() * 1000)
-        except (ValueError, OverflowError, OSError):
-            pass
+def _quote_time(value: str | int) -> tuple[str, int]:
+    if isinstance(value, int):
+        return _iso_from_nano(value), value // 1_000_000
     try:
-        nanos = int(value)
-        update_time = datetime.fromtimestamp(nanos / 1_000_000_000, UTC).isoformat()
-        return update_time, nanos // 1_000_000
-    except (TypeError, ValueError, OSError, OverflowError):
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=SCHEDULER_TIMEZONE)
+        return parsed.isoformat(), int(parsed.timestamp() * 1000)
+    except (TypeError, ValueError, OverflowError, OSError):
         return "", 0
 
 
-def _native_code(row: object) -> tuple[str, str]:
-    exchange = str(_value(row, "exchange_id", "") or "")
-    local = str(_value(row, "instrument_id", "") or _value(row, "symbol", "") or "")
+def _native_code(row: Mapping) -> tuple[str, str]:
+    exchange = row.get("exchange_id") or ""
+    local = row.get("instrument_id") or row.get("symbol") or ""
     return exchange, f"{exchange}.{local}" if exchange and not local.startswith(f"{exchange}.") else local
 
 
-def to_price_data(row: object, *, source: str = "", **prices: float) -> PriceData:
+def to_price_data(row: Mapping) -> _trading.PriceData:
     """转换天勤行情快照."""
     exchange, full_symbol = _native_code(row)
-    timestamp_nano = _value(row, "datetime", 0)
-    update_time, timestamp = _quote_time(timestamp_nano)
-    last = _float(row, "last_price")
-    volume = native_number(_value(row, "volume", None))
-    return PriceData(
+    update_time, timestamp = _quote_time(row.get("datetime", ""))
+    volume = native_number(row.get("volume"))
+    return _trading.PriceData(
         symbol=tq_to_axile(full_symbol),
-        last_price=last,
+        last_price=_float(row, "last_price"),
         bids=[
             (price, _float(row, f"bid_volume{level}"))
             for level in range(1, 6)
@@ -78,159 +66,142 @@ def to_price_data(row: object, *, source: str = "", **prices: float) -> PriceDat
         volume_known=volume is not None,
         native_symbol=full_symbol,
         exchange_id=exchange,
-        source=source,
-        time_basis="exchange" if source else "",
+        source="tq.subscription",
+        time_basis="exchange",
         price_tick=_float(row, "price_tick"),
-        volume_multiple=_float(row, "volume_multiple"),
-        **prices,
+        volume_multiple=max(0.0, _float(row, "volume_multiple")) or None,
+        upper_limit_price=max(0.0, _float(row, "upper_limit")),
+        lower_limit_price=max(0.0, _float(row, "lower_limit")),
+        pre_settlement_price=max(0.0, _float(row, "pre_settlement")) or None,
     )
 
 
-def _order_status(row: object) -> str:
-    if _value(row, "is_error", None) is True:
-        return OrderStatus.REJECTED
-    status = str(_value(row, "status", "") or "")
-    volume = _float(row, "volume_orign")
-    left = _float(row, "volume_left")
-    filled = max(0.0, volume - left)
+def _order_status(row: Mapping, filled: float, volume: float) -> str:
+    error = row.get("is_error")
+    if error is True:
+        return _trading.OrderStatus.REJECTED
+    status = row.get("status") or ""
     if status == "ALIVE":
-        return OrderStatus.PARTIALLY_FILLED if filled else OrderStatus.PENDING
+        return _trading.OrderStatus.PARTIALLY_FILLED if filled else _trading.OrderStatus.PENDING
     if status != "FINISHED":
-        return OrderStatus.UNKNOWN
-    if left <= 0 and volume > 0:
-        return OrderStatus.FILLED
-    message = str(_value(row, "last_msg", "") or "")
-    if _value(row, "is_error", None) is None and any(word in message for word in ("拒绝", "失败", "错误", "不合法")):
-        return OrderStatus.REJECTED
-    return OrderStatus.CANCELED
+        return _trading.OrderStatus.UNKNOWN
+    if filled >= volume > 0:
+        return _trading.OrderStatus.FILLED
+    message = row.get("last_msg") or ""
+    if error is None and any(word in message for word in ("拒绝", "失败", "错误", "不合法")):
+        return _trading.OrderStatus.REJECTED
+    return _trading.OrderStatus.CANCELED
 
 
-def to_order(row: object) -> Order:
+def to_order(row: Mapping) -> _trading.Order:
     """转换天勤订单快照."""
     exchange, full_symbol = _native_code(row)
     volume = _float(row, "volume_orign")
-    left = _float(row, "volume_left")
-    return Order(
-        order_id=str(_value(row, "order_id", "") or ""),
+    filled = max(0.0, volume - _float(row, "volume_left"))
+    price_type = row.get("price_type")
+    return _trading.Order(
+        order_id=row.get("order_id") or "",
         symbol=tq_to_axile(full_symbol),
-        direction=OrderDirection.BUY.value if _value(row, "direction") == "BUY" else OrderDirection.SELL.value,
-        order_type=OrderType.MARKET.value if _value(row, "price_type") == "ANY" else OrderType.LIMIT.value,
+        direction=row.get("direction"),
+        order_type=OrderType.MARKET.value if price_type in ("ANY", "BEST", "FIVELEVEL") else price_type,
         volume=volume,
         price=_float(row, "limit_price"),
-        status=_order_status(row),
-        filled_volume=max(0.0, volume - left),
+        status=_order_status(row, filled, volume),
+        filled_volume=filled,
         avg_price=_float(row, "trade_price"),
-        create_time=_iso_from_nano(_value(row, "insert_date_time", 0)),
+        create_time=_iso_from_nano(row.get("insert_date_time", 0)),
         exchange_id=exchange,
-        offset=str(_value(row, "offset", "") or ""),
-        last_msg=str(_value(row, "last_msg", "") or ""),
-        exchange_order_id=str(_value(row, "exchange_order_id", "") or ""),
+        offset=row.get("offset") or "",
+        last_msg=row.get("last_msg") or "",
+        exchange_order_id=row.get("exchange_order_id") or "",
         native_symbol=full_symbol,
         raw=encode_fields(
             {
-                key: _value(row, key, None)
+                key: row.get(key)
                 for key in ("time_condition", "volume_condition", "offset_leg2", "is_online", "is_dead", "is_error")
             }
         ),
     )
 
 
-def to_trade(row: object) -> Trade:
+def to_trade(row: Mapping) -> _trading.Trade:
     """转换天勤成交快照."""
     exchange, full_symbol = _native_code(row)
-    return Trade(
-        trade_id=str(_value(row, "trade_id", "") or _value(row, "exchange_trade_id", "")),
-        symbol=tq_to_axile(full_symbol),
-        order_id=str(_value(row, "order_id", "") or ""),
-        trade_time=_iso_from_nano(_value(row, "trade_date_time", 0)),
+    commission = native_number(row.get("commission"))
+    symbol, offset = tq_trade_fields(full_symbol, exchange, row.get("offset") or "")
+    return _trading.Trade(
+        trade_id=row.get("trade_id") or row.get("exchange_trade_id") or "",
+        symbol=symbol,
+        order_id=row.get("order_id") or "",
+        trade_time=_iso_from_nano(row.get("trade_date_time", 0)),
         trade_volume=_float(row, "volume"),
         trade_price=_float(row, "price"),
         exchange_id=exchange,
-        direction=str(_value(row, "direction", "") or ""),
-        offset=fill_offset(exchange, str(_value(row, "offset", "") or "")),
+        direction=row.get("direction") or "",
+        offset=offset,
         native_symbol=full_symbol,
-        raw=encode_fields({"exchange_trade_id": str(_value(row, "exchange_trade_id", "") or "")}),
+        commission=commission,
+        commission_asset="CNY" if commission is not None else "",
+        raw=encode_fields({"exchange_trade_id": row.get("exchange_trade_id") or ""}),
     )
 
 
-def to_account_assets(
-    account: object,
-    position_rows: dict[str, object],
-    quotes: dict[str, dict[str, object]] | None = None,
-    instruments=None,
-) -> AccountAssets:
-    """聚合天勤资金与持仓快照，并按最新成交价计算持仓货值."""
-    positions: list[Position] = []
-    quotes = quotes or {}
+def has_position(row: Mapping | None) -> bool:
+    """多空对锁的净仓为零，两侧仍然需要估值。"""
+    return row is not None and any(
+        float(row.get(name, 0) or 0) != 0
+        for name in ("pos_long_today", "pos_long_his", "pos_short_today", "pos_short_his")
+    )
+
+
+def to_positions(
+    position_rows: Mapping[str, Mapping],
+    quotes: dict[str, _trading.PriceData],
+    multipliers: dict[str, float],
+) -> list[_trading.Position]:
+    """按最新成交价分别计算多空持仓货值。"""
+    positions: list[_trading.Position] = []
     for full_symbol, row in position_rows.items():
-        symbol = tq_to_axile(str(full_symbol))
+        symbol = tq_to_axile(full_symbol)
         quote = quotes.get(full_symbol)
-        price = _positive_number(_value(quote, "last_price", None)) if quote is not None else None
-        multiplier = (
-            instruments[full_symbol].multiplier
-            if instruments
-            else _positive_number(_value(quote, "volume_multiple", None))
-        )
-        quote_time = _value(quote, "datetime", None) if quote is not None else None
-        reason = (
-            "missing_quote"
-            if quote is None
-            else "invalid_price"
-            if price is None
-            else "invalid_multiplier"
-            if multiplier is None
-            else None
-        )
-        long_td = _float(row, "pos_long_today")
-        long_yd = _float(row, "pos_long_his")
-        short_td = _float(row, "pos_short_today")
-        short_yd = _float(row, "pos_short_his")
-        long_total = long_td + long_yd
-        short_total = short_td + short_yd
-        for direction, side, total in (
-            (PositionDirection.LONG, "long", long_total),
-            (PositionDirection.SHORT, "short", short_total),
-        ):
+        price = quote.last_price if quote is not None and quote.last_price > 0 else None
+        multiplier = multipliers.get(full_symbol)
+        for direction, side in ((PositionDirection.LONG, "long"), (PositionDirection.SHORT, "short")):
+            today = _float(row, f"pos_{side}_today")
+            total = today + _float(row, f"pos_{side}_his")
             if not total:
                 continue
             attrs = _position_attributes(row, side)
             frozen = float(attrs.get("frozen", 0.0))
-            value = Position.notional(total, price, multiplier)
+            value = _trading.Position.notional(total, price, multiplier)
             positions.append(
-                Position(
+                _trading.Position(
                     symbol=symbol,
                     volume=total,
                     available_volume=closeable_volume(total, frozen),
                     market_value=value,
                     direction=direction,
-                    avg_price=native_number(attrs.get("position_price")),
-                    today_volume=long_td if side == "long" else short_td,
+                    avg_price=attrs.get("position_price"),
+                    today_volume=today,
                     frozen=frozen,
-                    position_cost=native_number(attrs.get("position_cost")),
-                    position_profit=native_number(attrs.get("position_profit")),
-                    native_symbol=str(full_symbol),
+                    position_cost=attrs.get("position_cost"),
+                    position_profit=attrs.get("position_profit"),
+                    native_symbol=full_symbol,
                     exchange_id=str(attrs.get("exchange_id") or ""),
                     last_price=price,
                     volume_multiple=multiplier,
                     raw=encode_fields(
                         {
                             "position_attributes": attrs,
-                            "market_value_provenance": _valuation_provenance(
-                                price, multiplier, quote_time, reason, value
-                            ),
+                            "market_value_provenance": _valuation_provenance(quote, price, multiplier, value),
                         }
                     ),
                 )
             )
-    return AccountAssets.create(
-        available_cash=_float(account, "available"),
-        total_asset=_float(account, "balance"),
-        positions_data=positions,
-        broker_type="tq",
-    )
+    return positions
 
 
-def _position_attributes(row: object, side: str) -> dict[str, float | str]:
+def _position_attributes(row: Mapping, side: str) -> dict[str, float | str]:
     """保留本方向原生价格、盈亏和保证金；未知值不补零。"""
     return native_position_attributes(
         row,
@@ -253,45 +224,22 @@ def _position_attributes(row: object, side: str) -> dict[str, float | str]:
     )
 
 
-def _positive_number(value: object) -> float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) and number > 0 else None
-
-
-def _quote_is_reference(quote_time: object) -> bool:
-    try:
-        if isinstance(quote_time, (int, float)):
-            timestamp = float(quote_time) / 1_000_000_000
-        elif isinstance(quote_time, str):
-            timestamp = datetime.fromisoformat(quote_time).timestamp()
-        else:
-            return True
-        return clock_now().timestamp() - timestamp > 300
-    except (OverflowError, OSError, TypeError, ValueError):
-        return True
-
-
 def _valuation_provenance(
-    price: float | None, multiplier: float | None, quote_time: object, reason: str | None, value: float | None
+    quote: _trading.PriceData | None, price: float | None, multiplier: float | None, value: float | None
 ) -> dict[str, object]:
+    fields = {"price": price, "multiplier": multiplier, "quote_time": quote.update_time if quote is not None else None}
     if value is None:
-        return {
-            "source": "unavailable",
-            "reason": reason or "calculation_overflow",
-            "price": price,
-            "multiplier": multiplier,
-            "quote_time": quote_time,
-        }
-    return {
-        "source": "tq_last_price",
-        "price": price,
-        "multiplier": multiplier,
-        "quote_time": quote_time,
-        "price_status": "reference" if _quote_is_reference(quote_time) else "latest",
-    }
+        if quote is None:
+            reason = "missing_quote"
+        elif price is None:
+            reason = "invalid_price"
+        elif multiplier is None:
+            reason = "invalid_multiplier"
+        else:
+            reason = "calculation_overflow"
+        return {**fields, "source": "unavailable", "reason": reason}
+    stale = quote is None or quote.timestamp <= 0 or clock_now().timestamp() - quote.timestamp / 1000 > 300
+    return {**fields, "source": "tq_last_price", "price_status": "reference" if stale else "latest"}
 
 
-__all__ = ["to_account_assets", "to_order", "to_price_data", "to_trade"]
+__all__ = ["has_position", "to_order", "to_positions", "to_price_data", "to_trade"]

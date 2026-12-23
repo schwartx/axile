@@ -40,11 +40,21 @@ impl Error {
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(Code::FailedPrecondition, message)
     }
+    pub fn blocked(code: &str, message: impl Into<String>) -> Self {
+        let mut e = Self::unavailable(message);
+        e.details["code"] = json!(code);
+        e.details["blocked"] = json!(true);
+        e
+    }
     pub fn unsupported(message: impl Into<String>) -> Self {
         Self::new(Code::Unimplemented, message)
     }
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(Code::Internal, message)
+    }
+    pub fn interrupts_execution(&self) -> bool {
+        self.details["requires_session_recovery"] == true
+            || self.details.get("termination").is_some()
     }
     pub fn reason(&self) -> Option<&str> {
         self.details["code"].as_str()
@@ -52,9 +62,7 @@ impl Error {
 
     pub fn status(self) -> Status {
         let message = match self.code {
-            Code::FailedPrecondition if self.details["not_initialized"] == true => {
-                "柜台尚未初始化"
-            }
+            Code::FailedPrecondition if self.details["not_initialized"] == true => "柜台尚未初始化",
             Code::FailedPrecondition => "账户会话或合约来源不可用",
             Code::DeadlineExceeded => "交易接口操作超时",
             Code::Aborted => &self.message,
@@ -69,6 +77,24 @@ impl Error {
             MetadataValue::from_bytes(&super::encode(&self.details)),
         );
         status
+    }
+}
+
+impl From<&Error> for axile_accounting::engine::Failure {
+    fn from(e: &Error) -> Self {
+        let code = if e.details["order_rejected"] == true {
+            "COMMON.ORDER.REJECTED"
+        } else if e.details["cancel_rejected"] == true {
+            "COMMON.CANCEL.FAILED"
+        } else {
+            e.reason().unwrap_or("COMMON.EXECUTION.ERROR")
+        };
+        Self {
+            code: code.into(),
+            message: e.message.clone(),
+            blocked: e.details["blocked"] == true,
+            retry_after: e.details["retry_after"].as_f64(),
+        }
     }
 }
 
@@ -111,140 +137,7 @@ impl From<axile_accounting::resident::Error> for Error {
 }
 
 impl std::fmt::Display for Error {
-    fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
-    }
-}
-
-use super::codec::payload;
-pyo3::create_exception!(_core, Busy, PyRuntimeError);
-use axile_storage::python::json_to_py;
-use pyo3::{
-    exceptions::{
-        PyConnectionError, PyLookupError, PyNotImplementedError, PyRuntimeError, PyTimeoutError,
-        PyValueError,
-    },
-    prelude::*,
-    types::PyDict,
-};
-
-
-
-impl From<PyErr> for Error {
-    fn from(error: PyErr) -> Self {
-        Python::attach(|py| {
-            let value = error.value(py);
-            let name = value
-                .get_type()
-                .name()
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            let text = value
-                .str()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|_| name.clone());
-            let field = |key: &str| {
-                value
-                    .getattr(key)
-                    .ok()
-                    .and_then(|v| payload(&v).ok())
-                    .unwrap_or_default()
-            };
-            if name == "ExecutionTerminated" {
-                let mut fields = json!({});
-                for key in [
-                    "trigger",
-                    "reason",
-                    "mode",
-                    "acked_at",
-                    "cancel_failed_order_ids",
-                    "forced",
-                    "cancel_attempted",
-                    "cancel_unconfirmed",
-                    "cancel_details",
-                    "cancel_outcomes",
-                    "raw_result",
-                ] {
-                    fields[key] = field(key);
-                }
-                return Error::terminated(fields);
-            }
-            let reason = field("reason_code");
-            let code = if error.is_instance_of::<Busy>(py) {
-                Code::Aborted
-            } else if error.is_instance_of::<PyTimeoutError>(py) {
-                Code::DeadlineExceeded
-            } else if error.is_instance_of::<PyConnectionError>(py)
-                || name == "CatalogError"
-                || field("not_initialized") == true
-            {
-                Code::FailedPrecondition
-            } else if error.is_instance_of::<PyLookupError>(py) {
-                Code::NotFound
-            } else if error.is_instance_of::<PyNotImplementedError>(py) {
-                Code::Unimplemented
-            } else if error.is_instance_of::<PyValueError>(py) {
-                Code::InvalidArgument
-            } else {
-                Code::Internal
-            };
-            let mut e = Error::new(code, text);
-            e.details["exception_type"] = json!(name);
-            if !reason.is_null() {
-                e.details["code"] = reason.clone();
-                e.details["reason_code"] = reason;
-            }
-            for key in [
-                "not_initialized",
-                "trader_disconnected",
-                "technical_detail",
-                "execution_error",
-                "error_scope",
-                "retry_after",
-                "retryable",
-                "diagnostics",
-                "error_id",
-                "observation",
-            ] {
-                let data = field(key);
-                if !data.is_null() {
-                    e.details[key] = data;
-                }
-            }
-            e.details["traceback"] = field("formatted_traceback");
-            if e.details["traceback"].is_null() {
-                if let Some(traceback) = error.traceback(py) {
-                    if let Ok(text) = traceback.format() {
-                        e.details["traceback"] = json!(text);
-                    }
-                }
-            }
-            e
-        })
-    }
-}
-
-impl From<Error> for PyErr {
-    fn from(error: Error) -> Self {
-        if let Some(feedback) = error.details.get("termination") {
-            return Python::attach(|py| -> PyResult<PyErr> {
-                let args = json_to_py(py, feedback)?;
-                let kind = py
-                    .import("axile.shared.termination")?
-                    .getattr("ExecutionTerminated")?;
-                Ok(PyErr::from_value(
-                    kind.call((), Some(args.bind(py).cast::<PyDict>()?))?,
-                ))
-            })
-            .unwrap_or_else(|e| e);
-        }
-        match error.code {
-            Code::Aborted => Busy::new_err(error.message),
-            Code::DeadlineExceeded => PyTimeoutError::new_err(error.message),
-            Code::FailedPrecondition => PyConnectionError::new_err(error.message),
-            Code::InvalidArgument => PyValueError::new_err(error.message),
-            Code::Unimplemented => PyNotImplementedError::new_err(error.message),
-            _ => PyRuntimeError::new_err(error.message),
-        }
     }
 }

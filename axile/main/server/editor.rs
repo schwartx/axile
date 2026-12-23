@@ -29,7 +29,7 @@ use tokio::{
 };
 use url::Url;
 
-use super::{raw_json, websocket::check_origin, App, Error, Result};
+use super::{websocket::check_origin, App, Error, Result};
 
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 const MAX_PREVIEWS: usize = 128;
@@ -44,12 +44,11 @@ pub(super) fn routes() -> Router<App> {
         .route("/editor/lsp", get(language_server))
 }
 
-async fn contract(State(app): State<App>, Input(payload): Input<Value>) -> Result<Response> {
-    Ok(raw_json(
-        app.python
-            .bytes("editor.contract", json!({"payload":payload}))
-            .await?,
-    ))
+async fn contract(State(app): State<App>, Input(payload): Input<Value>) -> Result<Json<Value>> {
+    app.python
+        .call("editor_contract", json!({"payload":payload}))
+        .await
+        .map(Json)
 }
 
 fn command(app: &App, tool: &str) -> Result<Command> {

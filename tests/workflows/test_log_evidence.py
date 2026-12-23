@@ -1,14 +1,8 @@
 """新日志格式的证据导出归属与脱敏。"""
 
 import json
-from types import SimpleNamespace
 
-from axile.main.evidence.logs import collect_logs
-from axile.main.evidence.models import (
-    EvidenceProfile,
-    ExportBudget,
-)
-from axile.main.evidence.privacy import EvidenceRedactor
+from axile.shared._native import _core
 
 
 def test_shared_logs_exclude_other_accounts_and_redact_passwords(tmp_path):
@@ -20,10 +14,9 @@ def test_shared_logs_exclude_other_accounts_and_redact_passwords(tmp_path):
         ["E", 1, 1, 1, 1, None, ["password=log-secret"]],
         ["E", 2, 2, 1, 2, None, ["wrong-account"]],
     ]
-    snapshot = SimpleNamespace(account={"id": 7}, iter_contexts=lambda: [SimpleNamespace(execution_id="E1")])
     content = "".join(json.dumps(row) + "\n" for row in records).encode()
     (tmp_path / "axile-a.jsonl").write_bytes(content)
-    rows, _ = collect_logs(tmp_path, snapshot, ExportBudget())
+    rows, _ = json.loads(_core.evidence_logs(tmp_path, 7, ["E1"]))
     assert len(rows) == 1 and "log-secret" in json.dumps(rows)
-    shared = EvidenceRedactor(EvidenceProfile.SHAREABLE, 7, "account").clean(rows, "$logs")
-    assert "log-secret" not in json.dumps(shared)
+    shared = json.loads(_core.evidence_redact(False, 7, "account", json.dumps(rows), "$logs"))
+    assert len(shared) == 1 and "log-secret" not in json.dumps(shared)

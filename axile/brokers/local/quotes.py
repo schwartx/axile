@@ -5,19 +5,11 @@ from functools import partial
 from multiprocessing.connection import Connection
 from typing import cast
 
-from axile.brokers import get_broker_plugin
-from axile.brokers.market_data import MarketDataConfiguration
-from axile.brokers.rebalance_signal import (
-    SignalQuoteSource,
-)
+from axile.portfolio.function import PortfolioFunctionError, _error_from_exception
+from axile.portfolio.runner import run_portfolio_child
 from axile.shared._native._trading import PriceData
 from axile.shared.function_contract import accepts_context
-from axile.shared.market_data import QUOTE_TIMEOUT, read_configured_market_data
-from axile.shared.portfolio_function import PortfolioFunctionError, _error_from_exception
-from axile.shared.portfolio_runner import (
-    run_portfolio_child,
-)
-from axile.shared.tushare_quotes import read_tushare_quotes
+from axile.shared.market_data import QUOTE_TIMEOUT
 
 
 def source_function(code: str, name: str) -> Callable[[object], object]:
@@ -50,34 +42,6 @@ def _custom_quotes(
     return quotes
 
 
-def _read_broker_quotes(
-    source: SignalQuoteSource,
-    symbols: list[str],
-    *,
-    market_config: MarketDataConfiguration | None = None,
-    starts: dict[str, int] | None = None,
-) -> dict[str, PriceData]:
-    if source.kind == "broker":
-        fetch = get_broker_plugin(source.broker_type).signal_quotes
-        assert fetch is not None
-        return _custom_quotes(lambda codes: fetch(codes, market_config, starts or {}), symbols)
-    if source.kind == "gm":
-        return read_configured_market_data(("gm", source.gm_config()), symbols)
-    if source.kind in ("ctp", "tq"):
-        rows = read_configured_market_data((source.kind, market_config or source.futures_config()), symbols)
-        if source.kind == "tq":
-            from datetime import datetime
-
-            from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE
-            from axile.shared.trading_calendar import trading_day
-
-            for key, quote in rows.items():
-                local = datetime.fromtimestamp(quote.timestamp / 1000, SCHEDULER_TIMEZONE)
-                rows[key] = quote.updated(trading_day=trading_day(local.replace(tzinfo=None)).strftime("%Y%m%d"))
-        return rows
-    return read_tushare_quotes(source.url, source.token, symbols, QUOTE_TIMEOUT)
-
-
 def _read_quote_test(code: str, symbols: list[str]) -> dict[str, PriceData]:
     return _custom_quotes(source_function(code, "fetch_quotes"), symbols, allow_partial=True)
 
@@ -100,3 +64,21 @@ def read_custom_quotes(code: str, symbols: list[str]) -> dict[str, PriceData]:
         raise TimeoutError("自定义行情查询超时") from error
     except (EOFError, BrokenPipeError) as error:
         raise ValueError("调仓信号计算进程异常退出") from error
+
+
+def custom_quote_payload(code: str, symbols: list[str]) -> dict:
+    """仅在用户选择自定义 Python 行情源时执行。"""
+    from axile.shared.serialization import to_payload
+
+    return {key: to_payload(row, mode="json") for key, row in read_custom_quotes(code, symbols).items()}
+
+
+def test_custom_quotes(code: str, symbols: list[str]) -> dict:
+    """编辑时和交易时共用隔离执行入口，编辑时允许部分标的没有行情。"""
+    from axile.main.adapters.input import AdapterError
+    from axile.shared.error_details import exception_details
+
+    try:
+        return custom_quote_payload(code, symbols)
+    except (ValueError, TimeoutError) as exc:
+        raise AdapterError(422, detail=exception_details(exc, "行情测试失败")) from exc

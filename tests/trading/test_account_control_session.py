@@ -2,43 +2,29 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
-import pytest
-
 from axile.shared._native import _core
 from axile.shared._native._trading import AccountControlBlockedError, Quota
 
 
-def order_guard(limits, clock):
-    """按给定时钟和限制创建委托流控。"""
-    override = {"operations": {"place_order": {"account": limits}}}
-    return Quota(
-        account_id=1,
-        execution_id="guard",
-        broker_type="ctp",
-        policy=_core.resolve_control_policy("default", override),
-        wait_clock=clock,
-    )
-
-
 def _reserve(guard):
-    def submit(confirm):
-        confirm()
-
     try:
-        guard.dispatch("place_order", submit, symbol="rb2610")
+        guard.dispatch("place_order", lambda confirm: confirm(), symbol="rb2610")
     except AccountControlBlockedError:
         return "blocked"
     return "allowed"
 
 
-@pytest.fixture
-def quota_guard():
-    """提供共享的账户额度。"""
-    return order_guard({"per_day": {"limit": 1, "on_trigger": "block"}}, _core.AccountClock(0))
-
-
-def test_guard_atomically_checks_and_reserves_concurrent_account_quota(quota_guard):
+def test_guard_atomically_checks_and_reserves_concurrent_account_quota():
     """并发申请额度时检查与预留必须原子完成。"""
+    limits = {"per_day": {"limit": 1, "on_trigger": "block"}}
+    override = {"operations": {"place_order": {"account": limits}}}
+    guard = Quota(
+        account_id=1,
+        execution_id="guard",
+        broker_type="ctp",
+        policy=_core.resolve_control_policy("default", override),
+        wait_clock=_core.AccountClock(0),
+    )
     with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(_reserve, [quota_guard, quota_guard]))
+        outcomes = list(pool.map(_reserve, [guard, guard]))
     assert sorted(outcomes) == ["allowed", "blocked"]

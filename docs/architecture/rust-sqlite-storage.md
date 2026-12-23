@@ -1,14 +1,14 @@
 # Rust SQLite 存储边界
 
-Python CLI 通过 PyO3（`abi3-py312`）在主进程启动 Rust 服务。Axum 处理 HTTP、WebSocket、SSE 和静态资源。Tokio 运行后台任务和通知投递，Supervisor 管理各账户子进程。脚本校验、算法元数据、交易接口插件和自定义通知脚本按需调用 Python。首次需要交易接口信息时，Rust 缓存插件声明、市场和账户字段。启动监听、读取静态资源和健康检查均不依赖插件加载。
+Python CLI 通过 PyO3（`abi3-py312`）在主进程启动 Rust 服务。Axum 处理 HTTP、WebSocket、SSE 和静态资源。Tokio 运行后台任务和通知投递，Supervisor 管理各账户子进程。脚本校验、算法元数据、Python 交易接口和自定义通知脚本按需调用 Python。首次需要交易接口信息时，Rust 缓存插件声明、市场和账户字段。启动监听、读取静态资源和健康检查均不依赖插件加载。
 
-SQLite 初始化、迁移、查询和业务写入由 Rust 负责。`scripts/build_native_analysis.py` 构建一个 `_core` 扩展，其中的 `_trading` 子模块提供实盘与仿真共用的账户账本、执行引擎、流控、模拟撮合和跟随结算。
+SQLite 初始化、迁移、查询和业务写入由 Rust 负责。`scripts/build_native_analysis.py` 构建一个 `_core` 扩展，其中的 `_trading` 子模块提供独立账本、策略上下文和离线校验接口。账户进程由 Rust 核心管理账本、执行引擎、流控和回放，所有柜台通过 `axile_broker.h` 加载。`scripts/build_python_adapter.sh` 分别构建 Rust 本地模拟柜台和 Python 交易接口的 PyO3 适配器，两者各自提供独立的动态库。
 
 ## 调用与事务
 
 Axum 路由直接调用 Rust 存储层。主进程从服务配置取得数据库路径，通过 Tokio 的 `spawn_blocking` 执行同步 SQLite 操作。前端不能指定数据库路径。存储错误通过 `AnalysisError` 传递，API 将其映射为 HTTP 错误响应。
 
-Python 调用方通过 `native_operation()` 或 `native_operation_sync()` 提交一个完整业务阶段。PyO3 入口在持有 GIL 时提取请求和路径，执行数据库操作、计算和编码时释放 GIL。异步调用在线程中执行，避免阻塞 Python 事件循环。
+迁移、回放和测试工具用 `native_operation_sync()` 编码请求，向 Rust 提交完整业务阶段。需要异步调用时，`native_call()` 将同步操作交给工作线程。任务收到取消信号后先等待原生调用结束，避免在写入完成前释放调用方持有的锁。
 
 原始回放的 Axum 路由直接打开 Rust `ReplayIndex`，调用固定的只读查询获取元数据和分块位置。每次请求持有独立读快照，发送响应前结束索引事务。每 100 条 SQLite 指令检查一次取消和预算。页面缓存为 2 MiB，预编译语句缓存最多 64 项，关闭 mmap。单次查询最多返回 256 行和 1 MiB，HTTP 元数据另有响应预算。
 
@@ -61,7 +61,7 @@ Rust 业务入口拥有连接和事务，内部辅助函数接收同一个 `&Con
 
 业务写连接使用 WAL、`synchronous=FULL` 和 30 秒 busy timeout，写事务使用 `BEGIN IMMEDIATE`。事务只包住本阶段数据库工作，不能持锁等待策略、worker 或网络。业务读写只打开已有文件，路径错误不能悄悄创建空库。主进程的服务时间由 Rust 生成。执行和算法使用可替换的 Clock，以支持仿真。
 
-连接复用由 Rust 统一管理，所有数据库路径合计最多缓存 8 条空闲连接；读连接、写连接和不同 `foreign_keys` 模式分别复用。Python 的 `analysis_store()` 按当前数据库路径缓存一个只保存路径的 `Store` 句柄，避免重复调用原生构造器；Python 不缓存 SQLite 连接。借用连接时核对数据库文件身份，文件替换后不沿用旧连接；迁移会使对应路径的连接缓存失效。Windows 替换或删除数据库文件前，需先关闭服务或调用 `close_database` 释放缓存句柄。
+连接复用由 Rust 统一管理，所有数据库路径合计最多缓存 8 条空闲连接；读连接、写连接和不同 `foreign_keys` 模式分别复用。借用连接时核对数据库文件身份，文件替换后不沿用旧连接；迁移会使对应路径的连接缓存失效。Windows 替换或删除数据库文件前，需先关闭服务或调用 `close_database` 释放缓存句柄。
 
 连接归还前重置未结束的事务；不能重置，或留有附加数据库、临时对象的连接不再复用。分析计算不占用全局独占写入租约，写入互斥由实际的 `BEGIN IMMEDIATE` 事务保证。SDK 日历评估仍在数据库租约和事务之外完成。服务关闭时先停止后台任务、调度与 worker，再通过 `close_database` 释放对应数据库的空闲连接，避免句柄和 WAL 文件继续占用。
 

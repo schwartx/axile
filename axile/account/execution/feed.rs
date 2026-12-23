@@ -1,161 +1,258 @@
 //! 交易算法订阅的逐笔行情与决策快照。
-use super::{executor::Executor, ledger::error};
-use crate::runtime::price::PyPrice;
-use axile_accounting::engine::Intent;
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
+use super::{driver::Run, executor::Executor};
+use crate::runtime::price::PriceData;
+use axile_accounting::engine::{Command, Intent};
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+type MarketTrade = (i64, f64, f64, bool);
+
+enum Volume {
+    Idle,
+    Delta(f64),
+    Trades(f64),
+    Cumulative { start: f64, last: f64, time: i64 },
+    Lost,
+}
+
+pub type SharedFeed = Arc<Mutex<Feed>>;
+
+// 同一账户一次只执行一轮。每个品种上一条腿结束后才能启动下一条。
+#[derive(Default)]
+pub struct Streams(Mutex<HashMap<String, SharedFeed>>);
+
+impl Streams {
+    pub fn register(&self, run: &Run, cmd: &Command) -> SharedFeed {
+        let feed = Arc::new(Mutex::new(Feed::new(run, cmd)));
+        self.0
+            .lock()
+            .unwrap()
+            .insert(cmd.symbol.clone(), feed.clone());
+        feed
+    }
+    pub fn remove(&self, symbol: &str) {
+        self.0.lock().unwrap().remove(symbol);
+    }
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+    fn get(&self, symbol: &str) -> Option<SharedFeed> {
+        self.0.lock().unwrap().get(symbol).cloned()
+    }
+    pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<PriceData> {
+        let feed = self.get(symbol)?;
+        let feed = feed.lock().unwrap();
+        if feed.leg != leg {
+            return None;
+        }
+        feed.decisions.get(&ticket).cloned()
+    }
+    pub fn quote(&self, q: &PriceData) {
+        if let Some(feed) = self.get(&q.row.0) {
+            feed.lock().unwrap().quote(q);
+        }
+    }
+    pub fn trade(&self, symbol: &str, t: MarketTrade) {
+        if let Some(feed) = self.get(symbol) {
+            feed.lock().unwrap().trade(t);
+        }
+    }
+    pub fn volume_lost(&self, trades: bool) {
+        for feed in self.0.lock().unwrap().values() {
+            let mut feed = feed.lock().unwrap();
+            if matches!(
+                (trades, &feed.volume),
+                (true, Volume::Trades(_)) | (false, Volume::Delta(_))
+            ) {
+                feed.volume = Volume::Lost;
+            }
+        }
+    }
+}
 
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
-pub(super) struct Feed {
+pub struct Feed {
     run: String,
     leg: u64,
     symbol: String,
-    quotes: crate::runtime::quotes::Quotes,
+    engine: Arc<Executor>,
+    wake: Arc<tokio::sync::Notify>,
     unread: bool,
-    incremental: bool,
+    volume: Volume,
     serial: u64,
-    streams: HashMap<u64, VecDeque<Py<PyPrice>>>,
-    market: Option<VecDeque<Py<PyAny>>>,
-    decisions: HashMap<u64, Py<PyPrice>>,
+    streams: HashMap<u64, VecDeque<PriceData>>,
+    market: Option<VecDeque<MarketTrade>>,
+    decisions: HashMap<u64, PriceData>,
 }
 
 impl Feed {
-    pub(super) fn new(
-        run: String,
-        leg: u64,
-        symbol: String,
-        quotes: crate::runtime::quotes::Quotes,
-    ) -> Self {
+    fn new(run: &Run, cmd: &Command) -> Self {
         Self {
-            run,
-            leg,
-            symbol,
-            quotes,
+            run: run.key.clone(),
+            leg: cmd.leg,
+            symbol: cmd.symbol.clone(),
+            engine: run.engine.clone(),
+            wake: run.control.wake.clone(),
             unread: false,
-            incremental: false,
+            volume: Volume::Idle,
             serial: 0,
             streams: HashMap::new(),
             market: None,
             decisions: HashMap::new(),
         }
     }
-    pub(super) fn quote(&mut self, engine: &Executor, quote: &Bound<'_, PyPrice>) -> bool {
-        let data = quote.get();
+    fn notify(&self, trade: bool) {
+        if self
+            .engine
+            .driver()
+            .market_event(&self.run, self.leg, trade)
+        {
+            self.wake.notify_one();
+        }
+    }
+    fn quote(&mut self, data: &PriceData) {
         debug_assert_eq!(data.row.0, self.symbol);
-        let volume = if self.incremental {
-            data.known_volume()
-        } else {
-            Some(0.)
-        };
-        let mut notify = !self.unread || self.incremental;
+        if let Volume::Delta(total) = &mut self.volume {
+            match data.known_volume() {
+                Some(n) if !data.volume_is_cumulative && n >= 0. => *total += n,
+                _ => self.volume = Volume::Lost,
+            }
+        }
+        let mut notify = !self.unread;
         for queue in self.streams.values_mut() {
             notify |= queue.is_empty();
-            queue.push_back(quote.clone().unbind());
+            queue.push_back(data.clone());
         }
         self.unread = true;
-        notify
-            && engine
-                .driver()
-                .market_event(&self.run, self.leg, false, volume)
+        if notify {
+            self.notify(false);
+        }
     }
-    pub(super) fn trade(&mut self, engine: &Executor, trade: Py<PyAny>) -> bool {
-        let Some(queue) = self.market.as_mut() else {
-            return false;
-        };
-        queue.push_back(trade);
-        queue.len() == 1
-            && engine
-                .driver()
-                .market_event(&self.run, self.leg, true, Some(0.))
+    fn trade(&mut self, trade: MarketTrade) {
+        if let Volume::Trades(total) = &mut self.volume {
+            *total += trade.2;
+        }
+        if let Some(queue) = self.market.as_mut() {
+            queue.push_back(trade);
+            if queue.len() == 1 {
+                self.notify(true);
+            }
+        }
     }
-    pub(super) fn latest(&mut self, py: Python<'_>) -> Option<Py<PyPrice>> {
+    pub fn latest(&mut self) -> Option<PriceData> {
         self.unread = false;
-        self.quotes.get(py, &self.symbol)
+        self.engine.quotes.get(&self.symbol)
     }
-    pub(super) fn open_stream(&mut self) -> u64 {
+    pub fn open_stream(&mut self) -> u64 {
         self.serial += 1;
         self.streams.insert(self.serial, VecDeque::new());
         self.serial
     }
-    pub(super) fn close_stream(&mut self, id: u64) {
+    pub fn close_stream(&mut self, id: u64) {
         self.streams.remove(&id);
     }
-    pub(super) fn pop_quote(&mut self, id: u64) -> Option<Py<PyPrice>> {
+    pub fn pop_quote(&mut self, id: u64) -> Option<PriceData> {
         self.streams.get_mut(&id)?.pop_front()
     }
-    pub(super) fn open_market(&mut self) -> bool {
+    pub fn open_market(&mut self) -> bool {
         if self.market.is_some() {
             return false;
         }
         self.market = Some(VecDeque::new());
         true
     }
-    pub(super) fn close_market(&mut self) -> bool {
-        self.market.take().is_some()
+    pub fn close_market(&mut self) {
+        self.market = None;
     }
-    pub(super) fn close(&mut self) -> bool {
+    pub fn close(&mut self) {
         self.streams.clear();
-        self.close_market()
+        self.close_market();
     }
-    pub(super) fn pop_trade(&mut self) -> Option<Py<PyAny>> {
+    pub fn pop_trade(&mut self) -> Option<MarketTrade> {
         self.market.as_mut()?.pop_front()
     }
 
-    pub(super) fn quote_ready(&self, stream: Option<u64>) -> bool {
+    pub fn quote_ready(&self, stream: Option<u64>) -> bool {
         match stream {
             Some(id) => self.streams.get(&id).is_some_and(|q| !q.is_empty()),
             None => self.unread,
         }
     }
-    pub(super) fn market_ready(&self) -> bool {
+    pub fn market_ready(&self) -> bool {
         self.market.as_ref().is_some_and(|q| !q.is_empty())
     }
-    pub(super) fn volume(
-        &mut self,
-        py: Python<'_>,
-        engine: &Executor,
-    ) -> PyResult<(Option<f64>, bool)> {
-        let data = self
-            .quotes
-            .get(py, &self.symbol)
-            .ok_or_else(|| PyValueError::new_err("无市场量观测起点"))?;
-        let q = data.get();
-        let (value, at) = if q.volume_is_cumulative {
-            (q.known_volume(), Some(q.timestamp))
-        } else {
-            (Some(0.), None)
-        };
-        let total = engine.strategy_volume(&self.run, self.leg, value, at)?;
-        self.incremental = at.is_none();
-        Ok((total, self.incremental))
+    pub fn abort_volume(&mut self) {
+        self.volume = Volume::Idle;
     }
-    pub(super) fn request(
+    pub fn volume(&mut self) -> Result<Option<f64>, &'static str> {
+        match self.volume {
+            Volume::Trades(total) | Volume::Delta(total) => return Ok(Some(total)),
+            Volume::Lost => return Err("市场成交量观测已中断"),
+            _ => {}
+        }
+        let q = self
+            .engine
+            .quotes
+            .get(&self.symbol)
+            .ok_or("无市场量观测起点")?;
+        if !q.volume_is_cumulative && matches!(self.volume, Volume::Idle) {
+            if !q.volume_known {
+                // 确认订阅期间也会收到成交或断流，先记下本腿的观测起点。
+                self.volume = Volume::Trades(0.);
+                return Ok(None);
+            }
+            self.volume = Volume::Delta(0.);
+            return Ok(Some(0.));
+        }
+        // 累计量从本腿首次取数开始，迟到帧不能倒退起点，新帧回退后本腿不再可用。
+        if let Some(n) = q
+            .known_volume()
+            .filter(|n| q.volume_is_cumulative && *n >= 0.)
+        {
+            let at = q.timestamp;
+            match &mut self.volume {
+                Volume::Idle => {
+                    self.volume = Volume::Cumulative {
+                        start: n,
+                        last: n,
+                        time: at,
+                    };
+                    return Ok(Some(0.));
+                }
+                Volume::Cumulative { start, last, time } => {
+                    if at < *time || at == *time && n <= *last {
+                        return Ok(Some(*last - *start));
+                    }
+                    if n >= *last {
+                        *last = n;
+                        *time = at;
+                        return Ok(Some(n - *start));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.volume = Volume::Lost;
+        Err("市场成交量缺失或累计量已重置")
+    }
+    pub fn request(
         &mut self,
-        engine: &Executor,
         intent: Intent,
         deadline: Option<f64>,
-        quote: Option<Py<PyPrice>>,
-    ) -> PyResult<u64> {
-        let ticket = engine
-            .driver()
-            .request(
-                &mut engine.ledger.lock(),
-                &self.run,
-                self.leg,
-                intent,
-                deadline,
-            )
-            .map_err(error)?;
+        quote: Option<PriceData>,
+    ) -> crate::runtime::Result<u64> {
+        let ticket = self.engine.driver().request(
+            &mut self.engine.ledger.lock(),
+            &self.run,
+            self.leg,
+            intent,
+            deadline,
+        )?;
         if let Some(data) = quote {
             self.decisions.insert(ticket, data);
         }
         Ok(ticket)
     }
-    pub(super) fn decision(&self, py: Python<'_>, ticket: u64) -> Option<Py<PyPrice>> {
-        self.decisions.get(&ticket).map(|q| q.clone_ref(py))
-    }
-    pub(super) fn forget(&mut self, ticket: u64) {
+    pub fn forget(&mut self, ticket: u64) {
         self.decisions.remove(&ticket);
     }
 }

@@ -1,5 +1,7 @@
 //! Only explicit plugin/script calls enter the Python event loop.
-use pyo3::{prelude::*, types::PyBytes};
+use crate::bindings::codec::payload;
+use axile_storage::python::json_to_py;
+use pyo3::prelude::*;
 use pyo3_async_runtimes::{into_future_with_locals, TaskLocals};
 use serde_json::Value;
 
@@ -10,36 +12,34 @@ fn with_python<T>(run: impl for<'py> FnOnce(Python<'py>) -> T) -> T {
     tokio::task::block_in_place(|| Python::attach(run))
 }
 
-pub(super) struct Runtime {
+pub(super) struct Callbacks {
     locals: TaskLocals,
-    invoke: Py<PyAny>,
+    callbacks: std::collections::HashMap<String, Py<PyAny>>,
 }
 
-impl Runtime {
-    pub fn new(py: Python<'_>, invoke: Py<PyAny>) -> PyResult<Self> {
+impl Callbacks {
+    pub fn new(
+        py: Python<'_>,
+        callbacks: std::collections::HashMap<String, Py<PyAny>>,
+    ) -> PyResult<Self> {
         Ok(Self {
             locals: TaskLocals::with_running_loop(py)?,
-            invoke,
+            callbacks,
         })
-    }
-
-    pub async fn invoke(&self, action: &'static str, request: Value) -> Result<Py<PyAny>> {
-        let bytes = serde_json::to_vec(&request)?;
-        let future = with_python(|py| {
-            let coroutine = self.invoke.call1(py, (action, PyBytes::new(py, &bytes)))?;
-            into_future_with_locals(&self.locals, coroutine.into_bound(py))
-        })
-        .map_err(exception)?;
-        future.await.map_err(exception)
-    }
-
-    pub async fn bytes(&self, action: &'static str, request: Value) -> Result<Vec<u8>> {
-        let data = self.invoke(action, request).await?;
-        with_python(|py| data.extract(py)).map_err(exception)
     }
 
     pub async fn call(&self, action: &'static str, request: Value) -> Result<Value> {
-        serde_json::from_slice(&self.bytes(action, request).await?).map_err(Error::internal)
+        let future = with_python(|py| {
+            let coroutine = self
+                .callbacks
+                .get(action)
+                .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(action))?
+                .call1(py, (json_to_py(py, &request)?,))?;
+            into_future_with_locals(&self.locals, coroutine.into_bound(py))
+        })
+        .map_err(exception)?;
+        let result = future.await.map_err(exception)?;
+        with_python(|py| payload(result.bind(py))).map_err(exception)
     }
 }
 

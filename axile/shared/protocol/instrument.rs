@@ -3,18 +3,13 @@ use crate::{pb::Instrument, runtime::clock};
 use axile_storage::{
     error::AnalysisError,
     instrument_catalog::{self, params},
-    python::json_to_py,
 };
-use pyo3::{exceptions::PyValueError, prelude::*};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-#[pyfunction]
-pub(crate) fn catalog_products(py: Python<'_>) -> PyResult<Py<PyAny>> {
-    json_to_py(py, &products())
-}
+pub const FUTURES_EXCHANGES: [&str; 6] = ["CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"];
 
-pub(crate) fn products() -> Value {
+pub fn products() -> Value {
     let rows = axile_storage::instrument_catalog::PRODUCTS
         .iter()
         .map(|p| json!({"code":p.0,"name":p.3}))
@@ -22,7 +17,7 @@ pub(crate) fn products() -> Value {
     Value::Array(rows)
 }
 
-pub(crate) fn product_keys(codes: Vec<String>) -> Result<Vec<String>, &'static str> {
+pub fn product_keys(codes: Vec<String>) -> Result<Vec<String>, &'static str> {
     let mut keys = Vec::new();
     for code in codes {
         let p = axile_storage::instrument_catalog::PRODUCTS
@@ -37,23 +32,23 @@ pub(crate) fn product_keys(codes: Vec<String>) -> Result<Vec<String>, &'static s
     Ok(keys)
 }
 
-pub(crate) fn catalog_now() -> clock::Local {
+pub fn catalog_now() -> clock::Local {
     clock::installed()
         .unwrap_or_else(|| clock::Clock::new(None))
         .shanghai()
 }
 
-pub(crate) fn catalog_date() -> String {
+pub fn catalog_date() -> String {
     catalog_now().format("%Y%m%d").to_string()
 }
 
-pub(crate) fn domestic(broker: &str) -> bool {
-    matches!(broker, "ctp" | "tq")
+pub fn is_domestic_future(kind: &str) -> bool {
+    matches!(kind, "futures" | "integer_futures")
 }
 
-pub(crate) type Rows = HashMap<String, Instrument>;
+pub type Rows = HashMap<String, Instrument>;
 
-pub(crate) fn load(path: &str, date: &str, keys: &[String]) -> Result<Rows, AnalysisError> {
+pub fn load(path: &str, date: &str, keys: &[String]) -> Result<Rows, AnalysisError> {
     if keys.is_empty() {
         return Ok(Rows::new());
     }
@@ -84,7 +79,7 @@ pub(crate) fn load(path: &str, date: &str, keys: &[String]) -> Result<Rows, Anal
     Ok(rows)
 }
 
-pub(crate) fn save(
+pub fn save(
     path: &str,
     rows: &[Instrument],
     source: &str,
@@ -118,7 +113,7 @@ pub(crate) fn save(
     )
 }
 
-fn unique<T>(key: &str, mut matches: impl Iterator<Item = T>) -> Result<Option<T>, String> {
+pub fn unique<T>(key: &str, mut matches: impl Iterator<Item = T>) -> Result<Option<T>, String> {
     let first = matches.next();
     if matches.next().is_some() {
         return Err(format!("合约代码存在交易所歧义: {key}"));
@@ -127,22 +122,20 @@ fn unique<T>(key: &str, mut matches: impl Iterator<Item = T>) -> Result<Option<T
 }
 
 impl Instrument {
-    pub(crate) fn lookup<'a>(rows: &'a Rows, key: &str) -> Result<Option<&'a Self>, String> {
+    pub fn lookup<'a>(rows: &'a Rows, key: &str) -> Result<Option<&'a Self>, String> {
         if let Some(row) = rows.get(key) {
             return Ok(Some(row));
         }
         unique(key, rows.values().filter(|r| r.symbol == key))
     }
 
-    pub(crate) fn current(&self, date: &str) -> bool {
+    pub fn current(&self, date: &str) -> bool {
         self.expiry.is_empty() || self.expiry.as_str() >= date
     }
 
-    pub(crate) fn validate_at(&self, date: &str) -> Result<(), String> {
-        if !matches!(
-            self.exchange.as_str(),
-            "CFFEX" | "SHFE" | "DCE" | "CZCE" | "INE" | "GFEX"
-        ) || self.symbol.is_empty()
+    pub fn validate_at(&self, date: &str) -> Result<(), String> {
+        if !FUTURES_EXCHANGES.contains(&self.exchange.as_str())
+            || self.symbol.is_empty()
             || !matches!(self.kind.as_str(), "FUTURE" | "OPTION")
         {
             return Err(format!("无效合约标识或类型: {}", self.key()));
@@ -161,70 +154,10 @@ impl Instrument {
         }
         Ok(())
     }
-
-    pub(crate) fn dependency(&self) -> Option<String> {
-        (self.kind == "OPTION" && !self.underlying.is_empty())
-            .then(|| format!("{}.{}", self.exchange, self.underlying))
-    }
 }
 
-#[pymethods]
 impl Instrument {
-    // 独立行情与连接检测只解析 SDK 返回的在市代码，不构造缺少规格的合约。
-    #[staticmethod]
-    fn resolve_keys(symbols: Vec<String>, keys: Vec<String>) -> PyResult<Vec<String>> {
-        symbols
-            .into_iter()
-            .map(|symbol| {
-                let matches = keys.iter().filter(|k| {
-                    **k == symbol || k.split_once('.').is_some_and(|(_, local)| local == symbol)
-                });
-                unique(&symbol, matches)
-                    .map_err(PyValueError::new_err)?
-                    .cloned()
-                    .ok_or_else(|| PyValueError::new_err(format!("合约资料不存在: {symbol}")))
-            })
-            .collect()
-    }
-
-    #[new]
-    #[pyo3(signature=(exchange,symbol,kind,multiplier,tick,expiry="",*,product="",underlying="",strike=None,option_type="",min_limit=None,max_limit=None,min_market=None,max_market=None))]
-    fn new(
-        exchange: String,
-        symbol: String,
-        kind: &str,
-        multiplier: f64,
-        tick: f64,
-        expiry: &str,
-        product: &str,
-        underlying: &str,
-        strike: Option<f64>,
-        option_type: &str,
-        min_limit: Option<i32>,
-        max_limit: Option<i32>,
-        min_market: Option<i32>,
-        max_market: Option<i32>,
-    ) -> Self {
-        Self {
-            exchange,
-            symbol,
-            kind: kind.into(),
-            multiplier,
-            tick,
-            expiry: expiry.into(),
-            product: product.into(),
-            underlying: underlying.into(),
-            strike,
-            option_type: option_type.into(),
-            min_limit,
-            max_limit,
-            min_market,
-            max_market,
-            ..Default::default()
-        }
-    }
-    #[getter]
-    pub(crate) fn key(&self) -> String {
+    pub fn key(&self) -> String {
         format!("{}.{}", self.exchange, self.symbol)
     }
 }

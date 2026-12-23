@@ -1,8 +1,8 @@
 //! 只保留当前未落库的累计额度。慢订阅者和重连订阅者都从最新快照继续。
+pub mod charge;
 pub(super) mod counters;
 pub(super) mod dispatch;
-pub(super) mod risk;
-pub(super) mod session;
+pub mod session;
 
 use super::{pb::QuotaPacket, server::Replies};
 use axile_storage::QuotaMessage;

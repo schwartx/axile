@@ -6,7 +6,7 @@
 Examples
 --------
 >>> from axile.brokers.gm.broker import GMBroker
->>> from axile.shared.models.account_config import GMAccountConfig
+>>> from axile.brokers.gm.config import GMAccountConfig
 >>> config = GMAccountConfig(
 ...     connection_mode="terminal",
 ...     account_id="your_account_id",
@@ -35,20 +35,20 @@ from gm.api import (  # type: ignore
 )
 from loguru import logger
 
-from axile.brokers.broker import Broker
-from axile.brokers.broker_fields import is_positive_integer_volume
-from axile.brokers.connection_state import preserve_connection_failure
 from axile.brokers.gm.common import (
     convert_gm_trade_to_trade_record,
     from_gm_current,
     from_gm_order,
 )
+from axile.brokers.gm.config import GMAccountConfig
 from axile.brokers.gm.connection import report_gm_failure
 from axile.brokers.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperation
 from axile.brokers.gm.core.strategy_bridge import GMStrategyBridge
-from axile.brokers.gm_terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
-from axile.brokers.market_data import MarketDataStatus
-from axile.brokers.position_attributes import native_number, native_position_attributes
+from axile.brokers.gm.terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
+from axile.brokers.python.broker import Broker
+from axile.brokers.python.connection_state import preserve_connection_failure
+from axile.brokers.python.fields import is_positive_integer_volume, native_number, native_position_attributes
+from axile.brokers.python.market_data import MarketDataStatus
 from axile.shared._native._core import gm_tick_size, gm_to_axile, to_gm
 from axile.shared._native._trading import (
     AccountAssets,
@@ -57,9 +57,8 @@ from axile.shared._native._trading import (
     PriceData,
     Trade,
 )
-from axile.shared.constants.order_status import OrderStatus
+from axile.shared.constants import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.shared.models.account_config import GMAccountConfig
 from axile.shared.serialization import encode_fields
 
 
@@ -230,11 +229,6 @@ class GMBroker(Broker):
                     raise error
                 return cash
         return bridge.call(operation, timeout=timeout, **kwargs)
-
-    def is_monitoring(self) -> bool:
-        """检查是否正在监控."""
-        bridge = self.bridge
-        return bridge is not None and bridge.is_running()
 
     def before_close(self) -> None:
         """停止回调客户端并清理资源."""
@@ -482,28 +476,6 @@ class GMBroker(Broker):
         )
         return provisional_order
 
-    def _get_available_long_volume(self, symbol: str) -> float:
-        """获取指定标的当前可平的多头数量."""
-        if not self.account_id:
-            return 0.0
-
-        positions = cast(
-            "list[Any]",
-            self._query_positions(),
-        )
-        if not positions:
-            return 0.0
-        available_long_volume = 0.0
-        gm_symbol = to_gm(symbol)
-        for pos in positions:  # pyright: ignore[reportUnknownVariableType]
-            pos_dict = cast("dict[str, Any]", pos)
-            if pos_dict.get("symbol") != gm_symbol:
-                continue
-            if int(pos_dict.get("side", 1)) != 1:
-                continue
-            available_long_volume += _gm_available_volume(pos_dict)
-        return available_long_volume
-
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""
         return self._query_order_records(symbol, unfinished=True)
@@ -568,44 +540,20 @@ class GMBroker(Broker):
             logger.exception(f"启动掘金终端失败: {e}")
             raise
 
-    def read_assets(self, *, positions="broker", execution=None):
-        """读取账户资产及持仓。"""
-        if positions == "broker" and self.reports.execution is not None:
-            return self.reports.read_assets(None, execution=execution)
-        return super().read_assets(positions=positions, execution=execution)
+    def account_snapshot(self, refresh, execution):
+        """在同一轮对账中读取成交、持仓和资金。"""
+        if refresh:
+            return self._assets([], self._query_cash()), ()
+        fills = self.query_recent_trades()
+        return self.get_account_assets(), fills
 
-    def _read_order(self, symbol, order_id):
-        from axile.brokers.gm import reports
-
-        return reports.reconcile_terminal_order(self.account, symbol, order_id)
-
-    def _read_pending(self, symbol):
-        from axile.brokers.gm import reports
-
-        return reports.get_pending_orders(self.account, symbol)
-
-    def _read_trades(self, symbol, order_id):
-        from axile.brokers.gm import reports
-
-        return reports.query_trades(self.account, symbol, order_id)
-
-    def _read_recent_orders(self, symbol):
-        from axile.brokers.gm import reports
-
-        return reports.query_recent_orders(self.account, symbol)
-
-    def _read_recent_trades(self, symbol):
-        from axile.brokers.gm import reports
-
-        return reports.query_recent_trades(self.account, symbol)
+    def reconcile_terminal_order(self, symbol, order_id, **kwargs):
+        """只采纳柜台返回的委托状态。"""
+        return next((o for o in self.query_recent_orders(symbol) if o.order_id == order_id), None)
 
     def send_order(self, authorize, symbol, direction, order_type, volume, price, **kwargs):
         """在实际发送委托时确认授权。"""
-        from axile.brokers.gm import reports
-
-        if direction == OrderDirection.SELL:
-            reports.check_sell(self.account, symbol, volume)
-        order = self.place_order(
+        return self.place_order(
             symbol=symbol,
             direction=direction,
             order_type=order_type,
@@ -614,7 +562,6 @@ class GMBroker(Broker):
             authorize=authorize,
             **kwargs,
         )
-        return reports.identify(self.reports, order)
 
     def send_cancel(self, symbol, order_id, authorize, event_id):
         """提交撤单并返回柜台受理结果。"""

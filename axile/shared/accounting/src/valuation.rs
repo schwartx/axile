@@ -1,20 +1,6 @@
 //! 行情选择、估值和增量输出在同一次账本借用中完成。
-use crate::{
-    assets::{Detail, Header},
-    resident::{invalid, LedgerResult, Resident},
-};
+use crate::{assets::Detail, resident::Resident};
 use std::collections::HashMap;
-
-pub type FuturesQuote = (
-    f64,
-    Option<f64>,
-    Option<String>,
-    Option<String>,
-    bool,
-    Option<String>,
-    Option<i64>,
-    Option<String>,
-);
 
 // 原生均价、行情与浮盈保留计价币，市值和展示浮盈用同一基准折算。
 type WalletPosition<'a> = (
@@ -93,43 +79,6 @@ pub fn value(
         price.map(|p| crate::notional(qty, p, multiple)),
         cost.filter(|_| units > 0.).map(|v| v / units),
     )
-}
-
-pub fn futures_position(
-    position: &Detail,
-    quotes: &HashMap<String, FuturesQuote>,
-) -> LedgerResult<Detail> {
-    let (multiple, price, reason, source, reference, day, timestamp, time) = quotes
-        .get(&position.0)
-        .ok_or_else(|| invalid(format!("{} 缺少估值观测", position.0)))?;
-    let mut row = position.clone();
-    let (snapshot, _, _, _, _, _, observation) = &mut row.9;
-    snapshot.4 = (*multiple > 0.).then_some(*multiple);
-    row.7 = *price;
-    (row.4, row.5) = value(row.2, *multiple, snapshot.1, *price);
-    *observation = (
-        observation.0.take(),
-        reason.clone(),
-        source.clone(),
-        *reference,
-        day.clone(),
-        *timestamp,
-        time.clone(),
-    );
-    Ok(row)
-}
-
-pub fn local_positions(header: &mut Header, source: String, day: String, stamp: Option<String>) {
-    header.5 = source;
-    if let Some(stamp) = stamp {
-        // 本地成交后未刷新资金，原快照的费用已不再对应这些仓位。
-        header.4 = (stamp, 0.);
-        let funds = &mut header.6;
-        funds.2 = day;
-        funds.3 = None;
-        funds.4 = None;
-        funds.5.clear();
-    }
 }
 
 pub fn with_unit_value(position: &Detail, values: &HashMap<String, f64>) -> Option<Detail> {

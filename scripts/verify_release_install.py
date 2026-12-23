@@ -82,7 +82,10 @@ def main() -> None:
     assert not package.is_relative_to(repository), f"必须从隔离环境导入 wheel: {package}"
     assert version("axile") == expected
     assert not hasattr(_trading, "AccountLedger")
-    assert callable(_core.AccountRuntime.size_weights)
+    assert not hasattr(_core, "AccountRuntime")
+    assert callable(_core.AccountWorker.start)
+    assert callable(_core.StrategyAccount.size_weights)
+    assert callable(_core.broker_manifests)
     assert _trading.InstrumentRules(tick=0.1, quantity_step=0.005).quantity_step == 0.005
     reports = _trading.StandaloneReports()
     assets = _trading.AccountAssets(
@@ -111,6 +114,7 @@ def main() -> None:
         _trading.PriceData(
             symbol="A",
             last_price=102,
+            mark_price=96,
             timestamp=1,
             update_time="",
             trading_day="day",
@@ -130,7 +134,6 @@ def main() -> None:
     rates = ({}, "USDT", indices, {"USDT": 1, "USDC": 1.25}, None, {"USDC"})
     assert wallet.wallet_snapshot(rates, funds, [detail], wallet.revision, ("run", False))
     assert wallet.execution_position("A", "run").net == -2
-    quotes.mark("A", 96, 1, 1)
     assert quotes["A"].mark_price == 96 and quotes["A"].last_price == 102
     assert not hasattr(_trading, "Risk")
     assert _trading.Quota.standalone("sim").dispatch("query_account", lambda: True)

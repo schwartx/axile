@@ -9,9 +9,9 @@ from pathlib import Path
 
 async def _run(args):
     from axile.main.supervisor import account_services
-    from axile.shared.core.db import initialize_database
+    from axile.shared._native import _core
     from axile.shared.core.log_config import setup_logging
-    from axile.shared.native_store import native_call
+    from axile.shared.native_store import database_path, native_call
 
     if args.serve:
         from axile.main.main import _run as run_server
@@ -19,7 +19,7 @@ async def _run(args):
         await run_server("127.0.0.1", 0, None, headless=True)
         return
     setup_logging()
-    await native_call(initialize_database)
+    await native_call(_core.migration_upgrade, database_path(), "{}")
     async with account_services(diagnostic=True) as supervisor:
         print(json.dumps(await supervisor.diagnose(args.account_id, args.connect)))
 

@@ -13,7 +13,7 @@ from axile.shared._native import _core
 
 def trace_root() -> Path:
     """每个业务数据库使用独立的 Trace 目录。"""
-    from axile.shared.core.db import database_path
+    from axile.shared.native_store import database_path
 
     if directory := os.environ.get("AXILE_TRACE_DIR"):
         return Path(directory)

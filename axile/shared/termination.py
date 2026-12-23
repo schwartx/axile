@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 TERMINATION_TRIGGER_OPERATOR = "operator"
-TERMINATION_TRIGGER_DISCONNECT = "disconnect"
-TERMINATION_TRIGGER_EXTERNAL_ORDER = "external_order"
-TERMINATION_TRIGGER_TIMEOUT = "timeout"
 
 
 class ExecutionTerminated(RuntimeError):

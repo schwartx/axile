@@ -343,7 +343,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
 }
 
 business_operations! { register_bytes_operations, business_bytes_operation, PyBytes;
-    account_info_json => crate::accounts::account_info_json,
     account_connection_json => crate::accounts::account_connection_json,
     account_changes_json => crate::accounts::changes::list_json,
 }

@@ -1,70 +1,33 @@
-"""导出交易接口插件契约与进程内注册表 API."""
+"""仅在使用 Python Broker SDK 时加载交易接口和注册表。"""
 
-from axile.brokers.contracts import (
-    AlgorithmReference,
-    BrokerAccountField,
-    BrokerAccountFieldClipboard,
-    BrokerAccountFieldCondition,
-    BrokerAccountFieldConstraints,
-    BrokerAccountForm,
-    BrokerAccountNotice,
-    BrokerAccountOption,
-    BrokerAlgorithmScope,
-    BrokerDefaults,
-    BrokerDescriptor,
-    BrokerEndpointConstraints,
-    BrokerLeverage,
-    BrokerNumberConstraints,
-    BrokerPlugin,
-    BrokerPortfolioPreset,
-    BrokerUi,
-    BrokerUnits,
-    ExecutionBackend,
-)
-from axile.brokers.registry import (
-    ENTRY_POINT_GROUP,
-    BrokerPluginLoadError,
-    DuplicateBrokerError,
-    find_market,
-    get_broker_plugin,
-    get_market,
-    list_brokers,
-    register_broker,
-)
-from axile.brokers.simulation import SimulationAccount
-from axile.shared.market import CN_FUTURES, CN_STOCK, Market, MarketSchedule
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from axile.brokers.python.broker import Broker
+    from axile.brokers.python.config import BaseAccountConfig
+    from axile.brokers.python.registry import (
+        ENTRY_POINT_GROUP,
+        BrokerPlugin,
+        BrokerPluginLoadError,
+        DuplicateBrokerError,
+        register_broker,
+    )
 
 __all__ = [
-    "CN_FUTURES",
-    "CN_STOCK",
     "ENTRY_POINT_GROUP",
-    "Market",
-    "MarketSchedule",
-    "AlgorithmReference",
-    "BrokerAccountField",
-    "BrokerAccountFieldClipboard",
-    "BrokerAccountFieldCondition",
-    "BrokerAccountFieldConstraints",
-    "BrokerAccountForm",
-    "BrokerAccountNotice",
-    "BrokerAccountOption",
-    "BrokerAlgorithmScope",
-    "BrokerDefaults",
-    "BrokerDescriptor",
-    "BrokerLeverage",
-    "BrokerEndpointConstraints",
-    "BrokerNumberConstraints",
+    "BaseAccountConfig",
+    "Broker",
     "BrokerPlugin",
-    "BrokerPortfolioPreset",
-    "BrokerUi",
-    "BrokerUnits",
     "BrokerPluginLoadError",
     "DuplicateBrokerError",
-    "ExecutionBackend",
-    "SimulationAccount",
-    "find_market",
-    "get_broker_plugin",
-    "get_market",
-    "list_brokers",
     "register_broker",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """访问公开 SDK 类型时再加载，Local 行情无需 Python Broker。"""
+    if name not in __all__:
+        raise AttributeError(name)
+    from axile.brokers.python import registry
+
+    return getattr(registry, name)

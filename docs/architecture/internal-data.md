@@ -4,8 +4,8 @@
 
 ## 对象与载荷
 
-- 已有对象在同一进程中直接传递。快照需要独立修改时用 `copy_data(value, deep=True)`，更新普通对象可用标准库 `dataclasses.replace()`。
-- Python 对象在 HTTP、IPC 和存储出口用 `to_payload(value, mode="json")` 导出字段。内部字段的 `field(metadata={"exclude": True})`、公开投影和嵌套字段裁剪继续生效。
+- 已有对象在同一进程中直接传递。原生快照只读，更新普通对象可用标准库 `dataclasses.replace()`。
+- Python 对象在 HTTP、IPC 和存储出口用 `to_payload(value, mode="json")` 导出字段。内部字段的 `field(metadata={"exclude": True})`与顶层字段排除规则生效。
 - 本程序生成的字典用 `from_payload(Type, value)` 恢复嵌套对象。恢复不重复运行业务校验；传入已经符合类型的对象时复用它。
 - 枚举、日期、缺省值及派生字段的出口行为由序列化函数负责。非有限数值事实保留原值，任意元数据中的非有限数值导出为 JSON `null`。
 
@@ -17,7 +17,7 @@
 
 Axum 解析路径、查询参数和 JSON 请求体。需要 Python 领域模型时，Rust 路由指定要调用的函数，由 `axile.main.adapters` 中的适配器复用 `parse_input()`。输入校验失败返回 HTTP 422。
 
-Python PATCH 对象用 `msgspec.UNSET` 区分省略字段与显式 `null`。`to_payload(..., exclude_unset=True)` 只导出实际更新项，`false`、`0` 和空数组都是明确提供的值。
+账户修改请求由 Rust 区分省略字段和显式空值。Python 参数解析只负责构造和校验扩展对象。
 
 ## 算法参数与前端表单
 
@@ -41,6 +41,6 @@ async def execute(ctx, params: SliceParams):
 
 ## SDK 调用迁移
 
-原来的 `model_validate()`、`model_dump()`、`model_copy()` 不再是 Python 数据对象的方法。对应入口为 `parse_input()` 或 `from_payload()`、`to_payload()`、`copy_data()`。构造 dataclass 时应传入已经确定类型的字段；嵌套字典需要先恢复对象，不能依赖构造器隐式转换。用户算法的参数子类使用 `@parameters` 或 `@dataclass(kw_only=True, frozen=True)`。
+原来的 `model_validate()`、`model_dump()`、`model_copy()` 不再是 Python 数据对象的方法。对应入口为 `parse_input()` 或 `from_payload()`、`to_payload()`。构造 dataclass 时应传入已经确定类型的字段；嵌套字典需要先恢复对象，不能依赖构造器隐式转换。用户算法的参数子类使用 `@parameters` 或 `@dataclass(kw_only=True, frozen=True)`。
 
 账户控制配置的 Rust 快照继续保留其原生 `model_validate()`、`model_dump()` 和 `model_copy()` 接口；这些类型本来就不继承 Pydantic。此改动不迁移数据库，也不修改外部 SDK 的模型实现。

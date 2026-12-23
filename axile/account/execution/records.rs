@@ -104,9 +104,7 @@ impl Account {
             }
         }
         let mut request = record(row, result, false, &at);
-        if request["raw_result"]["termination"]["trigger"] == "timeout"
-            && self.settings["notify_timeout"] == true
-        {
+        if request["raw_result"]["termination"]["trigger"] == "timeout" && self.notify_timeout {
             let key = row["execution_id"].as_str().unwrap();
             let reason = request["raw_result"]["termination"]["reason"]
                 .as_str()
@@ -186,7 +184,12 @@ fn evidence(row: &Value) -> conclusion::Evidence {
 
 impl Account {
     pub(super) fn stage_result(
-        &self, row: &Value, facts: &Value, mut raw: Value, elapsed: f64, notification: Value,
+        &self,
+        row: &Value,
+        facts: &Value,
+        mut raw: Value,
+        elapsed: f64,
+        notification: Value,
     ) -> Result<(Value, String)> {
         let key = &row["execution_id"];
         let status = raw["status"]
@@ -194,7 +197,7 @@ impl Account {
             .ok_or_else(|| Error::invalid("缺少执行状态"))?
             .to_string();
         raw["execution_kind"] = row["kind"].clone();
-        raw["broker_type"] = json!(self.broker_type);
+        raw["broker_type"] = json!(self.plugin.id());
         raw["execution_time"] = json!(elapsed);
         raw["success"] = json!(conclusion::success(&status));
         raw["outcome"] = json!(conclusion::outcome_from_status(&status)
@@ -251,6 +254,6 @@ impl Account {
                 }
             }
         }
-        json!({"inputs":inputs,"assets":current,"now":self.clock.now(),"account_mark":self.broker.account_mark().unwrap_or_default()})
+        json!({"inputs":inputs,"assets":current,"now":self.clock.now(),"account_mark":self.broker_state().ok().flatten().map(|s| s.account_mark)})
     }
 }

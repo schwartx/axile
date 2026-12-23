@@ -16,7 +16,6 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("read_raw", "read_gzip", "timeline", "tree", "evidence")
@@ -121,25 +120,12 @@ def prepare(directory: Path) -> dict:
             (directory / "gzip" / (name + ".gz")).write_bytes(compressed)
             (directory / "evidence" / name).write_bytes(content)
             (directory / "evidence" / (name + ".gz")).write_bytes(compressed)
-    legacy = [
-        {
-            "timestamp": f"2026-10-27T08:00:00.{index:06d}+08:00",
-            "context": {"account_id": 7, "execution_id": "bench-E1"},
-            "message": f"历史字典记录{index}",
-            "level": "WARNING",
-        }
-        for index in range(20)
-    ]
-    content = b"".join(canonical(row) + b"\n" for row in legacy)
-    (directory / "raw" / "axile-legacy.jsonl").write_bytes(content)
-    (directory / "gzip" / "axile-legacy.jsonl.gz").write_bytes(gzip.compress(content, mtime=0))
-    (directory / "evidence" / "axile-legacy.jsonl").write_bytes(content)
     files = {
         str(path.relative_to(directory)): {"sha256": digest(path), "bytes": path.stat().st_size}
         for name in ("raw", "gzip", "evidence")
         for path in sorted((directory / name).iterdir())
     }
-    data = {"seed": SEED, "runs": 3, "fragments": 6, "events": count + len(legacy), "files": files}
+    data = {"seed": SEED, "runs": 3, "fragments": 6, "events": count, "files": files}
     data["sha256"] = hashlib.sha256(canonical(data)).hexdigest()
     manifest.write_text(json.dumps(data, indent=2) + "\n")
     return data
@@ -153,36 +139,26 @@ def worker(case: str, directory: Path) -> dict:
     from axile.shared import log_files
 
     if case == "evidence":
-        from axile.main.evidence.logs import collect_logs
-        from axile.main.evidence.models import ExportBudget
+        from axile.shared._native import _core
     imported = time.perf_counter()
     assert Path(log_files.__file__).resolve().is_relative_to(ROOT)
     paths = sorted((directory / ("gzip" if case == "read_gzip" else "raw")).iterdir())
-    snapshot = SimpleNamespace(
-        account={"id": 7},
-        iter_contexts=lambda: [SimpleNamespace(execution_id=f"bench-E{index}") for index in range(1, 4)],
-    )
     expected_count = json.loads((directory / "dataset.json").read_text())["events"]
     entrypoint = "read_logs"
     started_work = time.perf_counter()
     if case == "evidence":
-        rows, report = collect_logs(directory / "evidence", snapshot, ExportBudget())
+        rows, report = json.loads(_core.evidence_logs(directory / "evidence", 7, ["bench-E1", "bench-E2", "bench-E3"]))
         result = {"rows": rows, "report": report}
         count = len(rows)
-        entrypoint = "collect_logs"
-    elif case in ("timeline", "tree") and callable(getattr(log_files, "format_logs", None)):
+        entrypoint = "evidence_logs"
+    elif case in ("timeline", "tree"):
         result = log_files.format_logs(paths, case)
         count = expected_count
         entrypoint = "format_logs"
     else:
         rows = log_files.read_logs(paths)
         count = len(rows)
-        if case == "timeline":
-            result = "\n".join(log_files.render_record(row) for row in rows)
-        elif case == "tree":
-            result = log_files.render_tree(rows)
-        else:
-            result = rows
+        result = rows
     elapsed = time.perf_counter() - started_work
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
     if case == "evidence":
@@ -203,11 +179,9 @@ def source_hashes() -> dict[str, str]:
         ROOT / name
         for name in (
             "axile/shared/log_files.py",
-            "axile/main/evidence/logs.py",
             "axile/main/server/evidence.rs",
             "axile/main/server/evidence/logs.rs",
             "axile/main/server/evidence/bindings.rs",
-            "axile/main/evidence/models.py",
             "axile/algorithms/utils/clock.py",
         )
     ]
@@ -220,7 +194,7 @@ def main() -> None:
     """Run five independent processes per case and save comparable, immutable results."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--label", required=True)
-    parser.add_argument("--directory", type=Path, default=ROOT / "dist/log-reader-benchmark-20261027")
+    parser.add_argument("--directory", type=Path, default=ROOT / "dist/log-reader-benchmark-v1")
     parser.add_argument(
         "--cpu", default=platform.processor(), help="CPU model when sandboxed host inspection is restricted"
     )

@@ -8,7 +8,7 @@ import traceback
 from dataclasses import is_dataclass
 from typing import Any
 
-from axile.brokers.connection_state import connection_error_scope
+from axile.shared.connection_state import connection_error_scope
 from axile.shared.serialization import to_payload
 
 

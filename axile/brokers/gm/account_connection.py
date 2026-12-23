@@ -6,7 +6,8 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from axile.shared.models.account_config import BaseAccountConfig, GMAccountConfig
+from axile.brokers.gm.config import GMAccountConfig
+from axile.brokers.python.config import BaseAccountConfig
 
 
 class GMAccountConnectError(ValueError):

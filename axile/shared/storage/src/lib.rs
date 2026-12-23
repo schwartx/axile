@@ -33,13 +33,14 @@ pub use control_monitor::effective_window;
 pub use control_monitor::quota_rules;
 pub use control_policy::{is_cleanup_operation, operation_label, operations};
 #[cfg(feature = "python")]
-pub use control_policy_python::{flow_input, input as control_input};
+pub use control_policy_python::flow_input;
 pub use control_store::{flush_records, load_baseline};
 #[cfg(feature = "runtime")]
 pub use quota_mirror::{QuotaMessage, QuotaMirror};
 pub(crate) mod cost_summary;
 mod ctp_fees;
 mod ctp_settlement;
+pub use ctp_settlement::trading_day as settlement_trading_day;
 mod ctp_statements;
 pub(crate) mod database_probe;
 pub mod error;
@@ -77,6 +78,7 @@ pub(crate) mod fact_transactions;
 pub mod instrument_catalog;
 pub mod journal;
 pub(crate) mod json_codec;
+pub mod log_reader;
 pub mod logging;
 #[cfg(feature = "python")]
 mod logging_python;
@@ -101,7 +103,9 @@ pub mod account {
         account_returns, manual_quotes::save as save_corrections, query as analysis_query,
     };
     pub use crate::changes::{listen_database, unlisten_database};
-    pub use crate::control_policy::{ensure_compatible, parse_override, resolve, EffectiveAccountControlPolicy};
+    pub use crate::control_policy::{
+        ensure_compatible, parse_override, resolve, EffectiveAccountControlPolicy,
+    };
     pub use crate::ctp_statements::operation as statements;
     pub use crate::portfolio_ops::portfolio_query;
 
@@ -122,6 +126,7 @@ pub mod account {
 pub mod history;
 #[cfg(feature = "python")]
 pub mod server {
+    pub use crate::migrations::migration_upgrade;
     pub use crate::evidence_ops::{
         collect_evidence_with_control, evidence_local_time, evidence_naive_time,
     };
@@ -145,7 +150,7 @@ pub mod server {
 
     pub use crate::accounts::{
         account_archive, account_copy, account_create, account_create_replay, account_delete,
-        account_info_json, account_next_run_context, account_public,
+        account_next_run_context, copy_settings, public_account,
     };
     pub use crate::algorithm_discovery::scan_directory as scan_algorithm_directory;
     pub use crate::analysis::{

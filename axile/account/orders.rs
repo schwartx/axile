@@ -1,8 +1,8 @@
 //! 人工操作与策略共享额度和账本。提交成功只表示已发出，终态以委托回报为准。
-use super::{db, pb, Account, Error, Result, Topic};
+use super::{db, pb, Account, Broker, Error, Result, Topic};
 use axile_accounting::{
     activity::{self, OrderRow},
-    resident::Key,
+    resident::{Key, Resident},
 };
 use serde_json::{json, Value};
 use std::{
@@ -16,6 +16,34 @@ mod activity_view;
 pub(super) struct Cancellations {
     commands: HashMap<String, usize>,
     receipts: Vec<Value>,
+}
+
+impl Cancellations {
+    fn settle(&mut self, instance: &str, ledger: &Resident) {
+        for row in self.receipts.iter_mut().filter(|r| pending(r)) {
+            let key = order_key(row);
+            if let Some(terminal) = ledger.terminal_order(&key) {
+                row["state"] = json!("terminal");
+                row["message"] = json!(format!("订单实际状态：{}", terminal.1 .4));
+                row["order"] = public_order(&terminal, None);
+            } else if let Some(reason) = ledger.cancel_rejection(&format!(
+                "{instance}:{}",
+                row["request_id"].as_str().unwrap()
+            )) {
+                row["state"] = json!("failed");
+                row["message"] = json!(reason);
+                if let Some(order) = ledger.order(&key) {
+                    row["order"] = public_order(&order, None);
+                }
+            }
+        }
+    }
+
+    fn pending_request(&self, symbol: &str, order_id: &str) -> Option<usize> {
+        self.receipts
+            .iter()
+            .position(|r| pending(r) && r["symbol"] == symbol && r["order_id"] == order_id)
+    }
 }
 
 fn order_key(data: &Value) -> Key {
@@ -105,37 +133,39 @@ impl Account {
         Ok(())
     }
 
-    fn settle(&self, commands: &mut Cancellations) {
-        let instance = self.session_id();
-        self.ledger.read(|ledger| {
-            for row in commands.receipts.iter_mut().filter(|r| pending(r)) {
-                if let Some(terminal) = ledger.terminal_order(order_key(row)) {
-                    row["state"] = json!("terminal");
-                    row["message"] = json!(format!("订单实际状态：{}", terminal.1 .4));
-                    row["order"] = public_order(&terminal, None);
-                } else if let Some(reason) = ledger.cancel_rejection(&format!(
-                    "{instance}:{}",
-                    row["request_id"].as_str().unwrap()
-                )) {
-                    row["state"] = json!("failed");
-                    row["message"] = json!(reason);
-                }
-            }
-        });
+    // 部分柜台只回传委托键。同一会话每笔委托最多有一个待确认的手工撤单。
+    pub(super) fn pending_cancel_id(&self, symbol: &str, order_id: &str) -> Option<String> {
+        let commands = self.cancellations.lock().unwrap();
+        let i = commands.pending_request(symbol, order_id)?;
+        Some(format!(
+            "{}:{}",
+            self.session_id(),
+            commands.receipts[i]["request_id"].as_str()?
+        ))
     }
 
     pub(super) fn current_orders(&self) -> Result<Value> {
         let mut commands = self.cancellations.lock().unwrap();
-        self.settle(&mut commands);
-        let (orders, _, mut complete, error, version, sampled) =
-            self.ledger.read(|ledger| ledger.order_snapshot());
+        let instance = self.session_id();
+        let (orders, _, mut complete, error, version, sampled) = self.ledger.read(|book| {
+            commands.settle(&instance, book);
+            book.order_snapshot(false)
+        });
+        // 历史回执留作幂等判定。页面只显示最近 50 条，较早的未决请求仍影响完整性。
+        let (older, recent) = commands
+            .receipts
+            .split_at(commands.receipts.len().saturating_sub(50));
+        let mut items: Vec<_> = older
+            .iter()
+            .filter(|r| pending(r))
+            .chain(recent)
+            .cloned()
+            .collect();
+        drop(commands);
         let mut active: HashMap<_, _> = orders
             .into_iter()
             .map(|(o, execution)| (o.0.clone(), public_order(&o, execution)))
             .collect();
-        let mut items = commands.receipts.clone();
-        let instance = self.session_id();
-        drop(commands);
         for row in items.iter_mut().filter(|r| pending(r)) {
             let key = order_key(row);
             if let Some(order) = active.get(&key) {
@@ -165,71 +195,68 @@ impl Account {
         )
     }
 
-    fn verify_orders(&self) -> Result<()> {
-        self.broker.refresh_orders()?;
-        let active: HashSet<_> = self
-            .ledger
-            .read(|ledger| ledger.pending(None))
-            .into_iter()
-            .map(|o| o.0)
-            .collect();
-        let tracked: Vec<_> = self
-            .cancellations
-            .lock()
-            .unwrap()
-            .receipts
-            .iter()
-            .filter(|r| pending(r))
-            .map(order_key)
-            .collect();
+    fn verify_orders(&self, broker: &Broker) -> Result<()> {
+        broker.refresh_orders(None, None)?;
+        let tracked: Vec<_> = {
+            let mut commands = self.cancellations.lock().unwrap();
+            let book = self.ledger.lock();
+            commands.settle(&self.session_id(), &book);
+            commands
+                .receipts
+                .iter()
+                .filter(|r| pending(r))
+                .map(order_key)
+                .filter(|key| book.session.missing(key) || book.session.get(key).is_none())
+                .collect()
+        };
         for key in tracked {
-            if !active.contains(&key) && self.broker.reconcile_order(&key).is_err() {
+            if broker.reconcile_order(&key, None).is_err() {
                 eprintln!("撤单终态待核实 {key:?}");
             }
         }
-        self.settle(&mut self.cancellations.lock().unwrap());
         self.notify(Topic::Orders);
         Ok(())
     }
 
     fn send_cancel(&self, key: &Key, event: &str) -> Result<(&'static str, &'static str, Value)> {
-        self.require_ready()?;
+        let broker = self.require_ready()?;
         self.risk.scoped(self, "manual_cancel", || {
             if !self.ledger.read(|ledger| ledger.complete()) {
-                self.broker.refresh_orders()?;
+                broker.refresh_orders(None, None)?;
             }
-            let order = self
-                .ledger
-                .read(|ledger| ledger.order_snapshot().0)
-                .into_iter()
-                .map(|(row, _)| row)
-                .find(|o| &o.0 == key);
+            let mut order = self.ledger.lock().order(key);
+            if order.is_none() {
+                broker.reconcile_order(key, None)?;
+                order = self.ledger.lock().order(key);
+            }
             let Some(order) = order else {
-                self.broker.reconcile_order(key)?;
-                return Ok(
-                    match self
-                        .ledger
-                        .read(|ledger| ledger.terminal_order(key.clone()))
-                    {
-                        Some(row) => (
-                            "terminal",
-                            "订单已结束，未提交撤单",
-                            public_order(&row, None),
-                        ),
-                        None => (
-                            "failed",
-                            "未找到当前委托，订单状态待确认；未提交撤单",
-                            Value::Null,
-                        ),
-                    },
-                );
+                return Ok((
+                    "failed",
+                    "未找到当前委托，订单状态待确认；未提交撤单",
+                    Value::Null,
+                ));
             };
-            let (state, message) = if !activity::active(&order.1 .4) {
+            let mut before = || {
+                let book = self.ledger.lock();
+                if book.complete()
+                    && !book.session.missing(key)
+                    && book
+                        .session
+                        .get(key)
+                        .is_some_and(|o| activity::active(&o.fields.4))
+                {
+                    Ok(())
+                } else {
+                    Err(Error::unavailable("等待撤单期间原单已结束或状态待核对"))
+                }
+            };
+            let (state, message) = if activity::terminal(&order.1 .4) {
+                ("terminal", "订单已结束，未提交撤单")
+            } else if !activity::active(&order.1 .4) {
                 ("failed", "订单状态未知，未提交撤单")
-            } else if self.broker.cancel(key, event)? {
-                ("submitted", "撤单请求已提交，等待实际回报")
             } else {
-                ("failed", "撤单请求未提交成功")
+                broker.cancel_order(key, Some(event), None, &mut before)?;
+                ("submitted", "撤单请求已提交，等待实际回报")
             };
             Ok((state, message, public_order(&order, None)))
         })
@@ -245,13 +272,12 @@ impl Account {
             }
         }
         let key = (order.symbol, order.order_id);
-        self.broker.validate_cancel(&key)?;
         let _resources = self.resources.lock().unwrap();
         let mut commands = self.cancellations.lock().unwrap();
         if request.instance_id != self.session_id() {
             return Err(Error::invalid("委托会话已变化"));
         }
-        self.settle(&mut commands);
+        commands.settle(&request.instance_id, &self.ledger.lock());
         if let Some(i) = commands.commands.get(&id) {
             let receipt = &commands.receipts[*i];
             if key != order_key(receipt) {
@@ -259,11 +285,7 @@ impl Account {
             }
             return Ok(receipt.clone());
         }
-        if let Some(i) = commands
-            .receipts
-            .iter()
-            .position(|r| pending(r) && order_key(r) == key)
-        {
+        if let Some(i) = commands.pending_request(&key.0, &key.1) {
             commands.commands.insert(id, i);
             return Ok(commands.receipts[i].clone());
         }
@@ -275,48 +297,51 @@ impl Account {
             "state":"submitting","message":"正在提交撤单请求","order":null}),
         );
         drop(commands);
-        let result = self.send_cancel(&key, &format!("{}:{id}", request.instance_id));
+        let (state, message, order) = match self
+            .send_cancel(&key, &format!("{}:{id}", request.instance_id))
+        {
+            Ok((state, message, order)) => (state, message.to_string(), order),
+            Err(e) if e.details["cancel_unknown"] == true || e.code == tonic::Code::Internal => {
+                ("unknown", "撤单结果待确认，未自动重发".into(), Value::Null)
+            }
+            Err(e) => ("failed", e.message, Value::Null),
+        };
         let mut commands = self.cancellations.lock().unwrap();
+        // 柜台回报可能先于撤单调用返回。终态或明确拒绝优先于发送结果。
+        commands.settle(&request.instance_id, &self.ledger.lock());
         let row = &mut commands.receipts[index];
         if pending(row) {
-            let (state, message, order) = match result {
-                Ok((state, message, order)) => (state, message.to_string(), order),
-                Err(e)
-                    if e.code == tonic::Code::FailedPrecondition
-                        || matches!(
-                            e.details["exception_type"].as_str(),
-                            Some("AccountControlBlockedError" | "CancelNotAllowedError")
-                        ) =>
-                {
-                    ("failed", e.message, Value::Null)
-                }
-                Err(_) => ("unknown", "撤单结果待确认，未自动重发".into(), Value::Null),
-            };
             row["state"] = json!(state);
             row["message"] = json!(message);
+        }
+        if row["order"].is_null() {
             row["order"] = order;
         }
-        self.settle(&mut commands);
         self.notify(Topic::Orders);
-        Ok(commands.receipts[index].clone())
+        Ok(row.clone())
     }
 
     fn balances(&self, assets: bool, flows: bool) -> Result<String> {
-        if flows && self.settings["brokers"][&self.broker_type]["cash_flow_sync"] != true {
+        if flows && self.plugin.descriptor()["cash_flow_sync"] != true {
             return Err(Error::unsupported("该交易接口暂不支持流水同步，请手工录入"));
         }
         if assets {
-            let data = self.query(|| self.broker.assets())?;
+            let data = self.with_query(|broker| broker.assets(None, false))?;
             db::asset_snapshot_write(
                 &self.path,
-                &json!({"account_id":self.account_id,"created_at":self.clock.now(),"account_assets":data}),
+                &json!({"account_id":self.account_id,"created_at":self.clock.now(),"account_assets":super::ledger::snapshot::basis_json(&data)}),
             )?;
         }
         if !flows {
             return Ok(String::new());
         }
-        let result=self.query(||self.broker.cash_flows()).and_then(|rows|Ok(db::cash_flows(&self.path,&json!({
-            "op":"sync","account_id":self.account_id,"rows":rows,"now":self.clock.now(),"config_key":self.key}))?));
+        let result = self
+            .with_query(|broker| broker.query("cash_flows", Value::Null))
+            .and_then(|response| {
+                let request = json!({"op":"sync","account_id":self.account_id,"rows":response.value,
+                    "now":self.clock.now(),"config_key":self.key});
+                Ok(db::cash_flows(&self.path, &request)?)
+            });
         match result {
             Ok(_) => Ok("updated".into()),
             Err(e) if assets => {
@@ -360,13 +385,13 @@ impl Account {
                 .map_err(|_| Error::busy("账户正在处理委托"))?;
             self.current()?;
             let _guard = self.resources.lock().unwrap();
-            self.require_ready()?;
+            let broker = self.require_ready()?;
             result.errors = self.risk.scoped(self, "order_query", || {
                 if open {
-                    self.verify_orders()?;
+                    self.verify_orders(&broker)?;
                 }
                 if orders || trades {
-                    self.sync_activity(symbol, orders, trades)
+                    self.sync_activity(&broker, symbol, orders, trades)
                 } else {
                     Ok(Vec::new())
                 }

@@ -199,19 +199,12 @@ fn script_result(value: Result<Value>) -> Delivery {
 #[derive(Default)]
 pub(super) struct Requirements(std::sync::Mutex<HashMap<[u8; 32], Value>>);
 
-impl Requirements {
-    pub(super) fn register(&self, data: &mut Value) {
-        if let Some(names) = data
-            .as_object_mut()
-            .and_then(|obj| obj.remove("_notification_requires"))
-        {
-            let code = data["execution_notification_code"].as_str().unwrap();
-            self.0
-                .lock()
-                .unwrap()
-                .insert(Sha256::digest(code).into(), names);
-        }
+pub(super) async fn validate_notification(app: &App, code: &str) -> Result<()> {
+    let names = requirements(app, code, !code.contains("NOTIFICATION_REQUIRES")).await?;
+    if let Some(error) = names.get("error") {
+        return Err(Error::invalid(error.clone()));
     }
+    Ok(())
 }
 
 async fn requirements(app: &App, code: &str, trial: bool) -> Result<Value> {
@@ -221,7 +214,7 @@ async fn requirements(app: &App, code: &str, trial: bool) -> Result<Value> {
     }
     let names = app
         .python
-        .call("account_feishu.requirements", json!({"code":code}))
+        .call("notification_requirements", json!({"code":code}))
         .await?;
     if !trial && names.is_array() {
         app.requirements
@@ -272,10 +265,26 @@ pub(super) async fn run_script(
                 };
             }
         }
+        if let Some(id) = context["execution"]["broker_type"]
+            .as_str()
+            .or_else(|| context["account"]["broker_type"].as_str())
+        {
+            let plugins = app.plugins().await.unwrap_or(&Value::Null);
+            if let Some(broker) = plugins["brokers"].get(id) {
+                context["broker"] = json!({
+                    "label": broker["label"],
+                    "market_label": broker["market"]["label"].as_str().unwrap_or_default(),
+                    "currency": broker["currency"],
+                    "quantity_label": broker["units"]["quantity_label"],
+                    "price_label": broker["units"]["price_label"],
+                    "position_value_label": broker["ui"]["position_value_label"],
+                });
+            }
+        }
         let mut request =
             json!({"code":code,"account_id":account,"key":key,"deadline_us":deadline});
         request["context"] = context;
-        app.python.call("account_feishu.run", request).await
+        app.python.call("notification", request).await
     };
     match timeout(Duration::from_secs(seconds as u64), run).await {
         Ok(Ok(Value::Null)) | Err(_) => {
@@ -327,7 +336,8 @@ fn preview_time() -> String {
 
 async fn default_card(app: &App, key: &str, context: &Value) -> Delivery {
     if context["event_type"] == "signal.calculated" {
-        let plugins = app.plugins.get().unwrap_or(&Value::Null);
+        // 市场名称不可用时仍按市场代码发卡。
+        let plugins = app.plugins().await.unwrap_or(&Value::Null);
         let card = signal::card(context, &plugins["brokers"])?;
         post_card(key, card, 15).await
     } else {

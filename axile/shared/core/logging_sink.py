@@ -2,24 +2,17 @@
 
 from __future__ import annotations
 
-import gzip
-import hashlib
 import json
 import math
-import os
 import re
-import shutil
-import sys
 import threading
-from collections.abc import Callable
-from functools import partial
+import traceback
 from pathlib import Path
 from typing import Any
 
 from loguru import _string_parsers
 
-from axile.shared.log_files import render_record, template_fields
-from axile.shared.logging import LOG_CONTEXT_FIELDS, current_log_context
+from axile.shared.logging import LOG_CONTEXT_FIELDS, LogComponent, current_log_context
 
 
 def _rotation_limits(value: str) -> dict[str, Any]:
@@ -47,35 +40,45 @@ def _rotation_limits(value: str) -> dict[str, Any]:
     return {"rotation_json": json.dumps(rule, separators=(",", ":"))}
 
 
-def compress_log(path: Path) -> None:
-    """验证 gzip 可完整还原后发布归档，再移除原文件；失败保留原件。"""
-    temporary = path.with_name(path.name + ".gz.tmp")
-    target = path.with_name(path.name + ".gz")
-    created = False
-    try:
-        with (
-            path.open("rb") as source,
-            os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output,
-        ):
-            created = True
-            with gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as compressed:
-                shutil.copyfileobj(source, compressed)
-            output.flush()
-            os.fsync(output.fileno())
-        with path.open("rb") as original, gzip.open(temporary, "rb") as restored:
-            if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(restored, "sha256").digest():
-                raise ValueError("日志压缩校验失败")
-        os.link(temporary, target)
-        path.unlink()
-    finally:
-        if created:
-            temporary.unlink(missing_ok=True)
+# 规则按具体到宽泛排列。显式 ``component`` 始终优先于这里的源码归类。
+_COMPONENT_PREFIXES: tuple[tuple[str, LogComponent], ...] = (
+    ("axile.algorithms", LogComponent.ALGORITHM),
+    ("axile.brokers.gm", LogComponent.GM),
+    ("axile.brokers.tq", LogComponent.TQ),
+    ("axile.main.adapters", LogComponent.API),
+    ("axile.account.process", LogComponent.WORKER),
+    ("axile.account", LogComponent.EXECUTION),
+)
+
+
+def _component_label(name: str | None, extra: dict[str, Any]) -> str:
+    """根据显式绑定或源码命名空间解析稳定业务组件."""
+    explicit = extra.get("component")
+    if explicit:
+        return str(explicit)
+
+    logger_name = name or ""
+    for prefix, component in _COMPONENT_PREFIXES:
+        if logger_name.startswith(prefix):
+            return component.value
+    if logger_name.startswith("axile."):
+        return LogComponent.SYSTEM.value
+    return LogComponent.EXTERNAL.value
+
+
+def _exception_payload(exception: Any) -> dict[str, str] | None:
+    """把 Loguru 异常记录转换为 JSON 可序列化结构."""
+    if exception is None:
+        return None
+    return {
+        "type": exception.type.__name__,
+        "message": str(exception.value),
+        "traceback": "".join(traceback.format_exception(exception.type, exception.value, exception.traceback)),
+    }
 
 
 def event_payload(record: dict[str, Any]) -> dict[str, Any]:
     """将 Python 对象在调用线程中快照为纯 JSON 值，后台不保留 Python 引用。"""
-    from axile.shared.core.log_config import _component_label, _exception_payload
-
     extra = record["extra"]
     context, spans = current_log_context()
     context.update({field: extra[field] for field in LOG_CONTEXT_FIELDS if extra.get(field) is not None})
@@ -85,7 +88,6 @@ def event_payload(record: dict[str, Any]) -> dict[str, Any]:
         args["exception"] = exception
     template = extra.get("_log_template", "{message}")
     fields = list(args)
-    template_fields(template, fields)
     return {
         "level": record["level"].name,
         "template": template,
@@ -118,39 +120,13 @@ class NativeLogSink:
         self.local_dropped = 0
         self.counter_lock = threading.Lock()
         self.error: str | None = None
-        self.stdout = sys.stdout
-        self.stop_event = threading.Event()
-        self.threads: list[threading.Thread] = []
         try:
             from axile.shared._native import _core
 
             self.core = _core
-            self.core.logging_start(str(directory), minimum=level, **_rotation_limits(rotation))
-            run_id = json.loads(self.core.logging_stats())["run_id"]
+            self.core.logging_start(str(directory), minimum=level, managed=True, **_rotation_limits(rotation))
         except Exception as error:
             self.error = str(error)
-            return
-        for name, poll, consume, failed in (
-            ("console", self.core.logging_console, self._write_console, self.core.logging_console_failed),
-            (
-                "archive",
-                self.core.logging_archive,
-                lambda path: compress_log(Path(path)),
-                self.core.logging_archive_failed,
-            ),
-        ):
-            try:
-                thread = threading.Thread(
-                    target=self._consume,
-                    args=(partial(poll, run_id), consume, partial(failed, run_id)),
-                    name=f"axile-log-{name}",
-                    daemon=True,
-                )
-                thread.start()
-                self.threads.append(thread)
-            except Exception as error:
-                self.error = str(error)
-                failed(run_id)
 
     def __call__(self, message: Any) -> None:
         """日志失败只更新计数，不改变调用方的结果。"""
@@ -181,38 +157,6 @@ class NativeLogSink:
             result["initialization_error"] = self.error
         return result
 
-    def _consume(
-        self, poll: Callable[[], str | None], consume: Callable[[str], None], failed: Callable[[], None]
-    ) -> None:
-        """两个独立消费者共用排空和停止规则，固定读取各自的运行。"""
-        while True:
-            payload = poll()
-            if payload is None:
-                if self.stop_event.is_set():
-                    return
-                self.stop_event.wait(0.02)
-                continue
-            try:
-                consume(payload)
-            except Exception:
-                failed()
-
-    def _write_console(self, payload: str) -> None:
-        record = json.loads(payload)
-        text = render_record(record, color=bool(self.stdout.isatty())) + "\n"
-        try:
-            descriptor = self.stdout.fileno()
-        except (AttributeError, OSError):
-            self.stdout.write(text)
-            self.stdout.flush()
-            return
-        data = memoryview(text.encode(self.stdout.encoding or "utf-8"))
-        while data:
-            written = os.write(descriptor, data)
-            if written <= 0:
-                raise OSError("console write made no progress")
-            data = data[written:]
-
     def stop(self) -> None:
         """正常退出限时排空；慢终端或压缩不延长业务清理。"""
         if self.closed:
@@ -220,9 +164,6 @@ class NativeLogSink:
         self.closed = True
         try:
             if self.core is not None:
-                self.core.logging_close(200)
+                self.core.logging_close(400)
         except Exception as error:
             self.error = str(error)
-        self.stop_event.set()
-        for thread in self.threads:
-            thread.join(0.1)

@@ -40,5 +40,5 @@ export function portfolioMarketDescriptor(brokers: BrokerCapability[], market: s
 export function portfolioTemplate(option: PortfolioMarketOption): string {
   const weight = 1 / option.exampleSymbols.length
   const entries = option.exampleSymbols.map((symbol) => `${JSON.stringify(symbol)}: ${Number(weight.toFixed(6))}`)
-  return `from axile.shared.context import Context\n\ndef calculate_portfolio(context: Context) -> dict[str, float]:\n    # 返回 {品种: 目标权重}\n    return {${entries.join(', ')}}`
+  return `from axile.portfolio.context import Context\n\ndef calculate_portfolio(context: Context) -> dict[str, float]:\n    # 返回 {品种: 目标权重}\n    return {${entries.join(', ')}}`
 }

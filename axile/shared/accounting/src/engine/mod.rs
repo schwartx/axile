@@ -13,12 +13,14 @@ pub use stop::{Cancellation, Cleanup};
 use crate::control::Risk;
 use crate::execution::same;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
-pub use orders::{position_side, Condition, Intent, OrderView, PositionView, Submission, Watch};
+pub use orders::{
+    position_side, Condition, Intent, OrderView, PositionView, QuoteRequest, Submission, Watch,
+};
 pub use results::{ResultRow, Summary};
 use std::collections::{HashMap, HashSet, VecDeque};
 pub use targets::{
     futures_scope, pricing_rejection, session_end, Candidate, Deadlines, Input, PricingIssue,
-    QuoteFacts, QuoteRequests, Targets,
+    Targets,
 };
 #[derive(Default)]
 struct PlanEvidence {
@@ -224,8 +226,6 @@ struct Leg {
     leave: std::collections::HashMap<u64, LeaveOrder>,
     waits: Vec<orders::Wait>,
     operations: VecDeque<orders::Operation>,
-    market_volume: Option<f64>,
-    market_counter: Option<(i64, f64)>,
     fills_read: HashSet<usize>,
     exercise_done: bool,
     next_check: Option<f64>,
@@ -284,10 +284,9 @@ pub struct Driver {
     parallel: usize,
     clearing: bool,
     prechecked: bool,
-    allow_resting: bool,
     replan: bool,
     reduced: bool,
-    subscribed: bool,
+    subscribed: Option<Stage>,
     targets: Targets,
     evidence: HashMap<String, PlanEvidence>,
     rejections: Vec<Rejection>,
@@ -332,7 +331,7 @@ impl Driver {
         risk: &Risk,
         execution: &str,
         deadline: Option<f64>,
-        (prechecked, allow_resting): (bool, bool),
+        prechecked: bool,
         parallel: usize,
         Start { targets, clearing }: Start,
         control: String,
@@ -357,10 +356,9 @@ impl Driver {
             parallel,
             clearing,
             prechecked,
-            allow_resting,
             replan: false,
             reduced: false,
-            subscribed: false,
+            subscribed: None,
             targets,
             evidence: HashMap::new(),
             rejections: vec![],
@@ -478,26 +476,6 @@ impl Driver {
             );
             error.retry_after = wait.is_finite().then_some(wait);
             return Err(error);
-        }
-        if cancel.is_none() {
-            if let Some((id, fill)) = book
-                .session
-                .execution
-                .reservations
-                .get(&job.symbol)
-                .and_then(|r| r.parent.as_ref())
-            {
-                let key = (job.symbol.clone(), id.clone());
-                let o = book.account.orders[&key].read();
-                let state = o.fill_state();
-                if !o.terminal()
-                    || !state.aligned
-                    || !crate::execution::same_fill(state.effective, *fill)
-                {
-                    return Err(runtime("撤单后成交变化，补单额度已失效").into());
-                }
-            }
-            book.check_submission(&job.symbol)?;
         }
         Ok(true)
     }

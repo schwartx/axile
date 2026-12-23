@@ -1,12 +1,12 @@
 //! 天勤按交易所限定合约。郑商所回报按参考年份还原本地合约。
-use crate::instrument::catalog_now;
+use crate::instrument::{catalog_now, FUTURES_EXCHANGES};
 use pyo3::prelude::*;
 
 #[pyfunction]
 pub(crate) fn tq_to_axile(symbol: &str) -> String {
     let local = match symbol.split_once('.') {
         Some(("CZCE", local)) => local,
-        Some(("SHFE" | "CFFEX" | "INE" | "DCE" | "GFEX", local)) => return local.into(),
+        Some((exchange, local)) if FUTURES_EXCHANGES.contains(&exchange) => return local.into(),
         Some(_) => return symbol.into(),
         None => symbol,
     };
@@ -37,4 +37,18 @@ pub(crate) fn tq_to_axile(symbol: &str) -> String {
         return local.into();
     }
     format!("{}{}", &local[..n], &rest[1..])
+}
+
+/// 上期所、能源中心的普通平仓成交只冲减昨仓。
+#[pyfunction]
+pub(crate) fn tq_trade_fields<'a>(
+    symbol: &str,
+    exchange: &str,
+    offset: &'a str,
+) -> (String, &'a str) {
+    let offset = match (exchange, offset) {
+        ("SHFE" | "INE", "CLOSE") => "CLOSEYESTERDAY",
+        _ => offset,
+    };
+    (tq_to_axile(symbol), offset)
 }

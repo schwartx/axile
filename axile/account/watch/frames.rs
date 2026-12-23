@@ -100,7 +100,12 @@ type Frame = (pb::AccountUpdate, [u8; 32], Option<i64>);
 
 impl Account {
     pub(crate) fn execution_frame(&self) -> pb::Progress {
-        self.execution.lock().unwrap().as_ref().map(|e| e.progress.clone()).unwrap_or_default()
+        self.execution
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|e| e.progress.clone())
+            .unwrap_or_default()
     }
 
     pub(super) fn frame(&self, request: pb::WatchRequest) -> Result<Frame> {
@@ -134,18 +139,9 @@ impl Account {
                 frame.execution = Some(self.execution_frame());
             }
             Topic::Estimate => {
-                let _guard = self.watch.estimates.lock().unwrap();
-                let active = self.ready()?;
-                let mut value = self.estimate(active).unwrap_or_default();
-                if let Some(until) = value
-                    .as_object_mut()
-                    .and_then(|row| row.remove("valid_until"))
-                    .and_then(|v| v.as_f64())
-                {
-                    expires = Some((until * 1e6) as i64 + 1000);
-                }
-                let estimate_json =
-                    (active && !value.is_null() && self.ready()?).then(|| encode(&value));
+                let (value, until) = self.estimate()?;
+                expires = until.map(|end| (end * 1e6).round() as i64 + 1000);
+                let estimate_json = (!value.is_null() && self.ready()?).then(|| encode(&value));
                 frame.equity = Some(pb::Equity {
                     sampled_at_ms: 0,
                     estimate_json,
@@ -192,7 +188,7 @@ impl Account {
                 frame.observation_json = Some(encode(&snapshot));
             }
             Topic::Performance => {
-                let follow = self.descriptor()["signal"] == true
+                let follow = self.plugin.manifest["signal"] == true
                     && self.config.lock().unwrap()["account_config"]["follow_target"] == true;
                 frame.performance_json = Some(encode(&db::account_returns(
                     &self.path,
@@ -203,7 +199,7 @@ impl Account {
                 frame.result_json = Some(encode(&db::last_execution(&self.path, &args)?))
             }
             Topic::Target => frame.target_json = Some(encode(&self.target()?)),
-            Topic::Recording => frame.recording = Some(self.replay.status()),
+            Topic::Recording => frame.recording = Some(self.replay_status()),
             Topic::Repair => {
                 frame.repair = Some(
                     self.repair
@@ -250,15 +246,15 @@ impl Account {
 
     fn basic(&self) -> pb::AccountBasic {
         let data = self.config.lock().unwrap();
-        let currency = if self.descriptor()["signal"] == true {
+        let currency = if self.plugin.manifest["signal"] == true {
             &data["account_config"]["manual_assets"]["currency"]
         } else {
-            &self.settings["brokers"][&self.broker_type]["currency"]
+            &self.plugin.descriptor()["currency"]
         };
         pb::AccountBasic {
             name: data["name"].as_str().unwrap_or_default().into(),
             remark: data["remark"].as_str().map(String::from),
-            broker_type: self.broker_type.clone(),
+            broker_type: self.plugin.id().to_owned(),
             market: data["market"].as_str().unwrap_or_default().into(),
             currency: currency.as_str().unwrap_or_default().into(),
             long_leverage: data["long_leverage"].as_f64(),
@@ -293,7 +289,7 @@ impl Account {
     fn project(&self, portfolio: &Value, snapshot: &Value) -> Result<Value> {
         Ok(db::account_target_view(
             &self.path,
-            &json!({"account_id":self.account_id,"broker_type":self.broker_type,
+            &json!({"account_id":self.account_id,"broker_type":self.plugin.id(),
             "portfolio_id":portfolio,"snapshot_id":snapshot["id"]}),
         )?)
     }
@@ -314,7 +310,7 @@ impl Account {
             return Ok(target);
         }
         let quotes = &snapshot["reference_quotes"];
-        if self.descriptor()["manual_quantities"] == true
+        if self.plugin.manifest["manual_quantities"] == true
             && target["source"] == "manual"
             && target["target_mode"] == "quantity"
         {

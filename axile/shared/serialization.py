@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Mapping
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import fields, is_dataclass
 from datetime import date, datetime
 from enum import Enum
 from functools import cache
 from math import isfinite
 from pathlib import Path
 from types import MappingProxyType, UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, Union, get_args, get_origin, get_type_hints
 
 import msgspec
 
@@ -36,8 +35,8 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
         Position,
         PositionFee,
         PriceData,
+        PriceValueConversion,
     )
-    from axile.shared.models.value_conversion import PriceValueConversion
 
     raw = value if isinstance(value, Mapping) else vars(value)
     data = {name: raw[name] for name in getattr(cls, "__snapshot_fields__") if name in raw}
@@ -83,14 +82,13 @@ def from_payload(cls: Any, value: Any) -> Any:
             value = prepare(value)
         raw = value if isinstance(value, Mapping) else vars(value)
         hints = _hints(cls)
-        obj = cls(
+        return cls(
             **{
                 field.name: from_payload(hints[field.name], raw[field.name])
                 for field in fields(cls)
                 if field.name in raw
             }
         )
-        return obj
     if cls in (datetime, date) and isinstance(value, str):
         return cls.fromisoformat(value.replace("Z", "+00:00"))
     if isinstance(cls, type) and issubclass(cls, (Enum, Path)):
@@ -111,76 +109,40 @@ def _union_payload(types: tuple[Any, ...], value: Any) -> Any:
     return value
 
 
-def to_payload(
-    value: Any, *, mode: str = "python", include=None, exclude=None, exclude_none=False, exclude_unset=False
-) -> Any:
+def to_payload(value: Any, *, mode: str = "python", exclude: set[str] | None = None, exclude_none=False) -> Any:
     """在 HTTP、IPC 或存储出口导出所需字段，不深拷贝运行时对象。"""
     if type(value) in (str, int, bool, type(None)):
         return value
     if isinstance(value, float):
         return None if mode == "json" and not isfinite(value) else value
     if hasattr(type(value), "__snapshot_fields__") or (is_dataclass(value) and not isinstance(value, type)):
-        selected = None if include is None else set(include)
-        omitted = (
-            set()
-            if exclude is None
-            else {
-                key
-                for key in exclude
-                if not isinstance(exclude, dict) or exclude[key] is True or exclude[key] is Ellipsis
-            }
-        )
-        provided = provided_fields(value) if exclude_unset and is_dataclass(value) else None
         result = {}
         for name in _export_fields(type(value)):
-            if (
-                name in omitted
-                or (selected is not None and name not in selected)
-                or (provided is not None and name not in provided)
-            ):
+            if exclude and name in exclude:
                 continue
             item = getattr(value, name)
-            if item is msgspec.UNSET:
+            if item is msgspec.UNSET or (exclude_none and item is None):
                 continue
-            if exclude_none and item is None:
-                continue
-            nested = exclude.get(name) if isinstance(exclude, dict) else None
             # 数值事实保留 NaN/Inf；任意元数据中的非有限数值才转为 JSON null。
             result[name] = (
                 item
                 if type(item) in (str, int, bool, float, type(None))
-                else to_payload(item, mode=mode, exclude=nested, exclude_none=exclude_none)
+                else to_payload(item, mode=mode, exclude_none=exclude_none)
             )
         return result
     if isinstance(value, dict | MappingProxyType):
-        omitted = (
-            set()
-            if exclude is None
-            else {
-                key
-                for key in exclude
-                if not isinstance(exclude, dict) or exclude[key] is True or exclude[key] is Ellipsis
-            }
-        )
         return {
-            key: to_payload(
-                item,
-                mode=mode,
-                exclude=exclude.get(key, exclude.get("__all__")) if isinstance(exclude, dict) else None,
-                exclude_none=exclude_none,
-            )
+            key: to_payload(item, mode=mode, exclude_none=exclude_none)
             for key, item in value.items()
-            if key not in omitted and (include is None or key in include) and (not exclude_none or item is not None)
+            if not (exclude and key in exclude) and not (exclude_none and item is None)
         }
     if isinstance(value, (list, tuple)):
-        nested = exclude.get("__all__") if isinstance(exclude, dict) else None
-        items = [to_payload(item, mode=mode, exclude=nested, exclude_none=exclude_none) for item in value]
+        items = [to_payload(item, mode=mode, exclude_none=exclude_none) for item in value]
         return tuple(items) if mode == "python" and isinstance(value, tuple) else items
     if hasattr(value, "model_dump"):
         return to_payload(
             getattr(value, "model_dump")(mode=mode),
             mode=mode,
-            include=include,
             exclude=exclude,
             exclude_none=exclude_none,
         )
@@ -192,33 +154,6 @@ def to_payload(
         if isinstance(value, Path):
             return str(value)
     return value
-
-
-def copy_data(value: Any, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Any:
-    """复制数据对象，保留调用方要求的快照隔离。"""
-    if hasattr(type(value), "__snapshot_fields__"):
-        if not update:
-            return value
-        data = {key: getattr(value, key) for key in value.__snapshot_fields__ if key not in update}
-        return type(value)(**data, **update)
-    if not is_dataclass(value) and callable(native_copy := getattr(value, "model_copy", None)):
-        return native_copy(update=update, deep=deep)
-    result = copy.deepcopy(value) if deep else copy.copy(value)
-    if update:
-        if not is_dataclass(result) or isinstance(result, type):
-            return getattr(result, "model_copy")(update=update, deep=False)
-        result = replace(result, **update)
-        if hasattr(value, "_provided_fields"):
-            object.__setattr__(result, "_provided_fields", provided_fields(value) | update.keys())
-    return result
-
-
-def provided_fields(value: Any) -> frozenset[str]:
-    """区分请求中省略的字段与显式提供的空值。"""
-    provided = getattr(value, "_provided_fields", msgspec.UNSET)
-    if provided is not msgspec.UNSET:
-        return provided
-    return frozenset(field.name for field in fields(value) if getattr(value, field.name) is not msgspec.UNSET)
 
 
 def validate_input(value: Any) -> Any:
@@ -247,34 +182,12 @@ def parse_input(cls: type, value: Any, *, strict: bool = True) -> Any:
     value = _prepare_input(cls, value)
 
     def decode(target: type, item: Any) -> Any:
-        if schema := getattr(target, "__input_schema__", None):
-            return target(**vars(msgspec.convert(item, type=schema, strict=strict)))
         if hasattr(target, "__snapshot_fields__"):
             return _snapshot_from_payload(target, item)
         return target(item)
 
     result = msgspec.convert(value, type=cls, strict=strict, dec_hook=decode)
-    _mark_provided(result, value)
     return validate_input(result)
-
-
-def parameter_schema(cls: type) -> dict[str, Any]:
-    """从参数类型生成现有表单使用的 JSON Schema。"""
-    schema = msgspec.json.schema(getattr(cls, "__input_schema__", cls))
-    if "$ref" in schema:
-        root = dict(schema["$defs"][schema["$ref"].rsplit("/", 1)[-1]])
-        root["$defs"] = schema["$defs"]
-        schema = root
-    for name, item in schema.get("properties", {}).items():
-        annotation = _hints(cls).get(name)
-        if get_origin(annotation) is Literal:
-            values = [to_payload(value, mode="json") for value in get_args(annotation)]
-            item["enum"] = values
-            kind = type(values[0])
-            if all(type(value) is kind for value in values):
-                if wire_type := {str: "string", int: "integer", float: "number", bool: "boolean"}.get(kind):
-                    item["type"] = wire_type
-    return schema
 
 
 def _prepare_input(cls, value):
@@ -300,20 +213,6 @@ def _prepare_input(cls, value):
     if origin is dict and isinstance(value, dict):
         return {key: _prepare_input(args[1], item) for key, item in value.items()}
     return value
-
-
-def _mark_provided(value, raw):
-    if is_dataclass(value) and isinstance(raw, dict):
-        object.__setattr__(value, "_provided_fields", frozenset(raw))
-        for field in fields(value):
-            if field.name in raw:
-                _mark_provided(getattr(value, field.name), raw[field.name])
-    elif isinstance(value, dict) and isinstance(raw, dict):
-        for key, item in value.items():
-            _mark_provided(item, raw[key])
-    elif isinstance(value, (list, tuple)) and isinstance(raw, (list, tuple)):
-        for item, source in zip(value, raw, strict=True):
-            _mark_provided(item, source)
 
 
 def _broker_field(value: object) -> str:

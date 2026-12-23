@@ -401,22 +401,27 @@ def prepare_database(path: Path, checkout: Path) -> None:
     from axile.shared._native import _core
 
     if callable(getattr(_core, "migration_upgrade", None)):
-        from axile.shared.db.models import Account, Portfolio
         from axile.shared.native_store import native_operation_sync
-        from axile.shared.serialization import to_payload
 
         initialize_benchmark_database(path)
-        portfolio = Portfolio(
+        portfolio = dict(
             name="synthetic",
             market="cn_futures",
             custom_calc_py_code="def calc(): return {}",
             created_at="2025-01-01T09:00:00",
             updated_at="2025-01-01T09:00:00",
         )
-        native_operation_sync(
-            "portfolio_operation", {"op": "create", "portfolio": to_payload(portfolio, mode="json")}, database=str(path)
-        )
-        account = Account(
+        native_operation_sync("portfolio_operation", {"op": "create", "portfolio": portfolio}, database=str(path))
+        account = dict(
+            is_started=False,
+            account_config={},
+            broker_options={},
+            account_control_preset="default",
+            cron_expr="",
+            weight_precision=0.01,
+            algorithm={},
+            execution_timeout=180,
+            futures_close_policy={},
             name="synthetic",
             market="cn_futures",
             broker_type="ctp",
@@ -429,7 +434,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
         )
         native_operation_sync(
             "account_create",
-            {"account": to_payload(account, mode="json"), "now": "2025-01-01T09:00:00"},
+            {"account": account, "now": "2025-01-01T09:00:00"},
             database=str(path),
         )
         return
@@ -503,8 +508,7 @@ def native_target(item: dict) -> None:
 def native_terminal(item: dict) -> dict:
     """Commit execution results and submit fills to the independent account ledger."""
     from axile.shared._native import _trading
-    from axile.shared.core.db import database_path
-    from axile.shared.native_store import native_operation_sync
+    from axile.shared.native_store import database_path, native_operation_sync
 
     execution_id = item["execution_id"]
     result = native_operation_sync(
@@ -551,7 +555,8 @@ def write_assets(item: dict) -> None:
     persist_post_execute_assets_sync(account_id=1, execution_id=item["execution_id"], payload=item["raw_result"])
 
 
-async def _write_target(item: dict, sessions) -> None:
+async def _write_legacy_target(item: dict, sessions) -> None:
+    """Only the historical SQLAlchemy checkout supplies this session-based writer."""
     from axile.main.target_weight_snapshots import append_target_weight_snapshot
 
     options = {
@@ -562,9 +567,6 @@ async def _write_target(item: dict, sessions) -> None:
         "source": "execution",
         "execution_id": item["execution_id"],
     }
-    if sessions is None:
-        await append_target_weight_snapshot(**options)
-        return
     async with sessions() as session:
         await append_target_weight_snapshot(session, **options)
 
@@ -578,7 +580,7 @@ def _timestamp_us(value: str) -> int:
 async def _verify_records(sessions, items: list[dict], layout: str) -> str:
     if sessions is None:
         from axile.shared._native import _core
-        from axile.shared.core.db import database_path
+        from axile.shared.native_store import database_path
 
         with sqlite3.connect(database_path()) as connection:
             microseconds = any(
@@ -668,14 +670,21 @@ def harness_manifest(script: Path) -> dict[str, str]:
 
 def initialize_benchmark_database(path: Path) -> None:
     """Initialize only the candidate's isolated copy, before measured requests."""
-    from axile.shared.core import db
+    from axile.shared._native import _core
 
-    engine = getattr(db, "engine", None)
-    configured = engine.url.database if engine is not None else db.database_path()
+    native = hasattr(_core, "migration_upgrade")
+    if native:
+        from axile.shared.native_store import database_path
+
+        configured = database_path()
+    else:
+        from axile.shared.core.db import engine
+
+        configured = engine.url.database
     if not configured or Path(configured).resolve() != path.resolve():
         raise RuntimeError("Benchmark config points outside its isolated database copy")
-    if engine is None:
-        db.initialize_database()
+    if native:
+        _core.migration_upgrade(str(configured), "{}")
 
 
 def native_artifact(root: Path) -> dict:
@@ -884,7 +893,7 @@ def _write_fixture_row(item: dict, sessions, scope: str, phases: dict) -> None:
     start = time.perf_counter()
     if scope == "lifecycle":
         for phase, action in (
-            ("target", lambda: asyncio.run(_write_target(item, sessions))),
+            ("target", lambda: asyncio.run(_write_legacy_target(item, sessions))),
             ("input", lambda: write_input(item)),
             ("assets", lambda: write_assets(item)),
         ):
@@ -917,10 +926,10 @@ def _verify_lifecycle_counts(connection: sqlite3.Connection, records: int) -> No
 @contextmanager
 def writer_connections(items: list[dict], path: Path, layout: str):
     """Adapt only the benchmark harness to each checkout's actual write API."""
-    from axile.shared.core import db
+    from axile.shared._native import _core
 
     commits, settings = Counter(), []
-    if not hasattr(db, "SessionLocal"):
+    if hasattr(_core, "migration_upgrade"):
         yield None, commits, settings
         return
 
@@ -928,10 +937,11 @@ def writer_connections(items: list[dict], path: Path, layout: str):
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     # Only historical SQLAlchemy checkouts reach this branch.
+    from axile.shared.core.db import register_sqlite_concurrency_pragmas
     from axile.shared.db.models import ExecuteRecord, TargetWeightSnapshot
 
     engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
-    db.register_sqlite_concurrency_pragmas(engine)
+    register_sqlite_concurrency_pragmas(engine)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     created = {item["execution_id"]: item["created_at"] for item in items}
 
@@ -987,12 +997,12 @@ def run_measurement(args) -> dict:
     manifest = json.loads(args.fixture.with_suffix(args.fixture.suffix + ".manifest.json").read_text())
     prepare_database(args.database, checkout)
 
-    from axile.shared.core import db
+    from axile.shared._native import _core
 
-    if hasattr(db, "SessionLocal"):
-        from axile.main.execution import records
-    else:
+    if hasattr(_core, "migration_upgrade"):
         from axile.shared import native_store as records
+    else:
+        from axile.main.execution import records
 
     actual_module = Path(records.__file__).resolve()
     if not actual_module.is_relative_to(checkout):

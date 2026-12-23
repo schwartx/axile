@@ -1,29 +1,24 @@
 //! 手动、定时、补发共用一条路径。占位发生在第一次等待之前，回执提交后交易独立于 RPC。
-mod algorithm;
 mod commands;
-mod context;
-mod dispatcher;
-pub(crate) mod engine;
-pub(super) mod executor;
-pub(super) mod orders;
-pub(super) mod output;
-mod feed;
-pub(crate) mod planning;
-pub(crate) mod pricing;
-pub(crate) mod driver;
-mod trade;
-pub(crate) use trade::normalize;
+pub mod executor;
+pub mod feed;
+pub mod output;
+pub(super) use feed::Streams;
 mod control;
+pub mod driver;
+pub(crate) mod planning;
+pub mod pricing;
+mod trade;
 pub(crate) use control::Control;
+pub use trade::normalize;
 mod records;
 
+use super::{db, id, pb, Account, Error, Permit, Result, Topic};
 use super::{
-    codec::{self, payload},
-    ledger::{self, assets, facts::{self, PyOrder, PyTrade}, Ledger},
+    ledger::{self, Ledger},
     price,
     quota::dispatch,
 };
-use super::{db, id, pb, Account, Error, Permit, Result, Topic};
 use axile_accounting::market::MarketSession;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -149,7 +144,7 @@ impl Account {
         let control = Arc::new(Control::new(self.clock.clone()));
         let mut data = json!({
             "account_id":self.account_id,"instance_id":self.instance,"execution_id":key,
-            "command_id":request.command_id,"kind":command.kind,"created_at":timestamp,"broker_type":self.broker_type,
+            "command_id":request.command_id,"kind":command.kind,"created_at":timestamp,"broker_type":self.plugin.id(),
             "trigger_source":if clear {"empty_positions"} else {request.trigger_source.as_str()},
             "supplement_step_id":request.supplement_step_id,"algorithm":self.admission_algorithm(clear),
         });
@@ -325,7 +320,8 @@ impl Account {
     }
 
     pub(super) fn orders_changed(&self) {
-        self.changed("ORDER");
+        self.activity_changed();
+        self.balances_changed();
         if let Some(run) = self.execution.lock().unwrap().as_ref() {
             run.control.wake.notify_one();
         }
@@ -337,12 +333,7 @@ impl Account {
         }
     }
 
-    fn run_execution(
-        &self,
-        key: &str,
-        market: MarketSession,
-        control: Arc<Control>,
-    ) -> Result<()> {
+    fn run_execution(&self, key: &str, market: MarketSession, control: Arc<Control>) -> Result<()> {
         let row = self.receipt(key)?;
         if row.is_null() {
             return Err(Error::internal("找不到已受理的执行"));
@@ -353,19 +344,4 @@ impl Account {
         let mut trade = trade::Trade::new(self, &row, control);
         trade.run(market)
     }
-}
-
-pub(super) fn register(m: &pyo3::Bound<'_, pyo3::types::PyModule>) -> pyo3::PyResult<()> {
-    use pyo3::{types::PyModuleMethods, wrap_pyfunction};
-    m.add_function(wrap_pyfunction!(output::execution_outcome, m)?)?;
-    m.add_function(wrap_pyfunction!(output::is_success_status, m)?)?;
-    m.add_function(wrap_pyfunction!(planning::position_targets, m)?)?;
-    m.add_class::<engine::PyOrderState>()?;
-    m.add_class::<engine::PyProgress>()?;
-    m.add_function(wrap_pyfunction!(executor::futures_scope, m)?)?;
-    m.add_class::<context::Leg>()?;
-    m.add_class::<context::StockSession>()?;
-    m.add_class::<dispatcher::CallbackDispatcher>()?;
-    m.add_function(wrap_pyfunction!(commands::cancel_all_orders, m)?)?;
-    Ok(())
 }

@@ -56,10 +56,7 @@ async fn delete_entry(
     State(app): State<App>,
     Path((exchange, symbol)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
-    if !matches!(
-        exchange.as_str(),
-        "CFFEX" | "SHFE" | "DCE" | "CZCE" | "INE" | "GFEX"
-    ) {
+    if !instrument::FUTURES_EXCHANGES.contains(&exchange.as_str()) {
         return Err(Error::invalid("不支持的交易所代码"));
     }
     if !(1..=96).contains(&symbol.len())
@@ -102,18 +99,17 @@ async fn source_account(app: &App, id: i64, source: &str) -> Result<Value> {
         .operation(account::account_get, json!({"account_id":id}))
         .await?;
     if account["broker_type"] != source || !account["archived_at"].is_null() {
-        let label = if source == "ctp" { "CTP" } else { "天勤" };
-        return Err(Error::invalid(format!("请选择有效的 {label} 账户")));
+        return Err(Error::invalid(format!("请选择有效的 {source} 账户")));
     }
     Ok(account)
 }
 
 async fn download(State(app): State<App>, Input(body): Input<Download>) -> Result<Json<Value>> {
     if body.account_id <= 0
-        || !instrument::domestic(&body.source)
+        || app.plugins().await?["futures"][&body.source] != true
         || !(1..=8).contains(&body.products.len())
     {
-        return Err(Error::invalid("请选择 CTP 或天勤账户和 1 至 8 个品种"));
+        return Err(Error::invalid("请选择期货账户和 1 至 8 个品种"));
     }
     let account = source_account(&app, body.account_id, &body.source).await?;
     let keys = instrument::product_keys(body.products).map_err(Error::invalid)?;
@@ -316,7 +312,13 @@ async fn quotes(
     let timeout = Duration::from_secs_f64(body.timeout_seconds);
     let manager = app.manager()?;
     let mut rows = Map::new();
-    if body.allow_stale && broker == "ctp" {
+    let plugin = tokio::task::spawn_blocking({
+        let broker = broker.to_owned();
+        move || crate::broker_registry::resolve(&broker)
+    })
+    .await?
+    .map_err(|e| Error::invalid(*e.details))?;
+    if body.allow_stale && plugin.reference_quotes() {
         if let Ok(process) = manager.existing((id, account::config_key(broker, config)?)) {
             rows = valuation_quotes(&process, &body.symbols, timeout).await?;
         }
@@ -332,7 +334,11 @@ async fn quotes(
         })).await?;
         rows.extend(serde_json::from_value::<Map<String, Value>>(data).map_err(Error::internal)?);
     }
-    if broker == "ctp" {
+    if plugin.reference_quotes()
+        && crate::instrument::is_domestic_future(
+            plugin.manifest["instrument_kind"].as_str().unwrap(),
+        )
+    {
         let process = manager
             .existing((id, account::config_key(broker, config)?))
             .ok();

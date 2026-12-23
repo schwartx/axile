@@ -378,10 +378,10 @@ pub type WalletSnapshot = (
     Option<HashSet<String>>,
     HashSet<String>,
 );
-pub type WalletFunds<R = crate::RawPayload> = (f64, f64, (String, f64), R, Option<u64>);
+pub type WalletFunds = (f64, f64, (String, f64), String, Option<u64>);
 pub type BalanceUpdate = (String, f64);
 // 原生持仓、浮盈、持仓更新时间、名义金额、展示字段。
-pub type WalletDetail<R = crate::RawPayload> = (WalletRow, f64, Option<i64>, f64, R);
+pub type WalletDetail = (WalletRow, f64, Option<i64>, f64, String);
 
 impl Resident {
     pub fn wallet_snapshot(
@@ -391,9 +391,9 @@ impl Resident {
         details: Vec<WalletDetail>,
         revision: u64,
         (execution, refresh): (Option<String>, bool),
-    ) -> LedgerResult<Option<crate::resident::AssetView<'_>>> {
+    ) -> LedgerResult<bool> {
         if revision != self.account.revision || (!refresh && self.execution().is_some()) {
-            return Ok(None);
+            return Ok(false);
         }
         if refresh {
             self.require_execution(execution.as_deref())?;
@@ -476,7 +476,7 @@ impl Resident {
                 crate::resident::quantities(leg).4,
                 Some(value),
                 leg.position.average(leg.data.unit),
-                fields,
+                fields.as_str().into(),
                 None,
                 leg.data.wallet_asset.clone(),
                 Default::default(),
@@ -490,7 +490,7 @@ impl Resident {
             observed,
             "real".into(),
             (
-                evidence,
+                evidence.as_str().into(),
                 String::new(),
                 String::new(),
                 None,
@@ -508,7 +508,7 @@ impl Resident {
         } else {
             self.install_basis(basis, execution)?;
         }
-        self.read_assets(None, None).map(Some)
+        Ok(true)
     }
 
     pub fn wallet_update(
@@ -587,21 +587,16 @@ impl Resident {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // 归零持仓比平仓成交晚写入一毫秒。重复减仓会使账本失效并阻断其余品种。
-    #[test]
-    fn wallet_covers_only_unmatched_fills_since_the_previous_observation() {
-        let mut wallet = Wallet::default();
-        let key = ("A".to_owned(), Some(true));
-        wallet.latest.insert(key.clone(), 10);
-        wallet.observe(&key, 20, -3.);
-        assert!(!wallet.covered(&key, 10, -3.));
-        assert!(wallet.covered(&key, 19, -1.));
-        assert!(!wallet.covered(&key, 19, -3.));
-        assert!(wallet.covered(&key, 19, -2.));
-        assert!(!wallet.covered(&key, 19, -1.));
-    }
+// 归零持仓比平仓成交晚写入一毫秒。重复减仓会使账本失效并阻断其余品种。
+#[test]
+fn wallet_covers_only_unmatched_fills_since_the_previous_observation() {
+    let mut wallet = Wallet::default();
+    let key = ("A".to_owned(), Some(true));
+    wallet.latest.insert(key.clone(), 10);
+    wallet.observe(&key, 20, -3.);
+    assert!(!wallet.covered(&key, 10, -3.));
+    assert!(wallet.covered(&key, 19, -1.));
+    assert!(!wallet.covered(&key, 19, -3.));
+    assert!(wallet.covered(&key, 19, -2.));
+    assert!(!wallet.covered(&key, 19, -1.));
 }

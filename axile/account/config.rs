@@ -1,6 +1,7 @@
 //! 已受理的配置依次落库。浏览器关闭不撤销保存，交易和人工撤单都结束后才切换配置。
 mod patch;
 use super::{db, id, pb, Account, Error, Result, Topic};
+pub use patch::prepare_creation;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
@@ -137,8 +138,26 @@ impl Account {
         self.require_active()?;
         let mut patch: Value = serde_json::from_slice(bytes)?;
         let current = self.config.lock().unwrap().clone();
-        let dependent = patch::prepare(&current, &mut patch)?;
+        let dependent = patch::prepare(
+            self.strategy.forms.as_ref(),
+            &current,
+            &mut patch,
+            self.uses_catalog(),
+        )?;
         let data = patch.as_object().unwrap();
+        if data.get("broker_type").unwrap_or(&current["broker_type"]) == "rebalance_signal"
+            && (data.contains_key("account_config") || data.contains_key("market"))
+        {
+            super::signal::validate_sources(
+                &self.path,
+                data.get("account_config")
+                    .unwrap_or(&current["account_config"]),
+                data.get("market")
+                    .unwrap_or(&current["market"])
+                    .as_str()
+                    .ok_or_else(|| Error::invalid("账户市场无效"))?,
+            )?;
+        }
         if data.contains_key("broker_type") || data.contains_key("account_control_preset") {
             let field = |key: &str| data.get(key).unwrap_or(&current[key]).as_str().unwrap();
             if let Err(error) =
@@ -158,7 +177,7 @@ impl Account {
         ]);
         let recording = changed(&["replay_recording_enabled"]);
         let target = changed(&["portfolio_id", "market", "account_config"]);
-        let mut request = self.settings["public_fields"].clone();
+        let mut request = self.public_fields.clone();
         request["account_id"] = json!(self.account_id);
         request["instance_id"] = json!(self.instance);
         request["now"] = json!(self.clock.now());
@@ -177,13 +196,12 @@ impl Account {
 
     fn reload(&self, scheduling: bool, recording: bool, target: bool) -> Result<()> {
         let config = db::account_get(&self.path, &json!({"account_id":self.account_id}))?;
-        let enabled = config["replay_recording_enabled"] == true;
         *self.config.lock().unwrap() = config;
         if scheduling {
             self.configure()?;
         }
         if recording {
-            self.replay.configure(self, enabled);
+            self.configure_replay();
         }
         self.notify(Topic::Basic);
         if target {

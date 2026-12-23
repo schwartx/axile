@@ -1,8 +1,7 @@
-"""账户子进程。启动前可校验一次草稿，取得账户 ID 后进入常驻握手。"""
+"""账户子进程。启动前可校验一次算法参数，取得账户 ID 后进入常驻握手。"""
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sys
@@ -10,105 +9,63 @@ from pathlib import Path
 
 
 def _settings():
-    from axile.brokers import list_brokers
-    from axile.brokers.rebalance_signal import SIGNAL_BROKER
-    from axile.brokers.registry import market_schedules
-    from axile.shared.account_fields import public_fields
+    from axile.algorithms.config import validate_algorithms
+    from axile.algorithms.core.context import _AlgorithmLoop
+    from axile.brokers.local.quotes import custom_quote_payload
+    from axile.notifications.default_account import DEFAULT_ACCOUNT_NOTIFICATION_CODE
+    from axile.notifications.function import validate_notification_function
+    from axile.portfolio.runner import run_account_portfolio
     from axile.shared.config import settings
-    from axile.shared.protocol.transport import encode
-    from axile.shared.serialization import to_payload
 
-    brokers = {}
-    for plugin in list_brokers():
-        descriptor = plugin.descriptor
-        brokers[descriptor.broker_type] = {
-            "valuation": descriptor.valuation,
-            "instrument_kind": plugin.instrument_kind,
-            "signal": descriptor.broker_type == SIGNAL_BROKER,
-            "trading_day_source": plugin.trading_day_source,
-            "settlement_queries": plugin.settlement_queries,
-            "check_orders": plugin.check_orders,
-            "max_parallel_symbols": plugin.max_parallel_symbols,
-            "manual_quantities": plugin.manual_quantities,
-            "currency": descriptor.currency,
-            "units": to_payload(descriptor.units, mode="json"),
-            "defaults": to_payload(descriptor.defaults, mode="json"),
-            "history_trades": plugin.history_trades is not None,
-            "cash_flow_sync": descriptor.cash_flow_sync,
-        }
-    return encode(
-        {
-            "brokers": brokers,
-            "markets": market_schedules(),
-            "public_fields": public_fields(),
-            "notify_timeout": settings.system_execution_notification_mode != "default"
-            or bool(settings.exe_err_feishu_key),
-        }
-    )
+    return {
+        "default_notification": DEFAULT_ACCOUNT_NOTIFICATION_CODE,
+        "notify_timeout": settings.notify_timeout,
+        "algorithm": _AlgorithmLoop,
+        "portfolio": run_account_portfolio,
+        "custom_quotes": custom_quote_payload,
+        "validate_algorithms": validate_algorithms,
+        "validate_notification": validate_notification_function,
+    }
 
 
-def start(account_id, handshake, *, clock=None, parent=False):
-    """加载插件后将账户生命周期交给原生运行时。"""
-    from axile.algorithms.utils.clock import set_default_clock
-    from axile.shared._native import _core
-
-    clock = clock or _core.AccountClock()
-    set_default_clock(clock)
-    return _core.AccountRuntime.start(
-        handshake["database"],
-        account_id,
-        handshake["token"],
-        _settings(),
-        clock,
-        socket=handshake.get("socket"),
-        diagnostic=bool(handshake.get("diagnostic")),
-        parent=parent,
-    )
-
-
-def main():
-    """隔离启动通道和所有 SDK 标准输出。"""
-    parser = argparse.ArgumentParser()
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--account-id", type=int)
-    mode.add_argument("--prepare", action="store_true")
-    args = parser.parse_args()
-    with os.fdopen(os.dup(1), "w", encoding="ascii") as output:
+def main(clock_for=None):
+    """将主管管道与 SDK 输出隔离，握手后由 Rust 管理账户。"""
+    with os.fdopen(os.dup(1), "wb") as output:
         os.dup2(2, 1)
-        if args.prepare:
-            from axile.account.queries import query
+        from axile.algorithms.algorithm_loading import (
+            load_configured_algorithm_directories,
+            load_configured_algorithm_modules,
+        )
+        from axile.shared._native import _core
 
-            output.buffer.write(query(sys.stdin.buffer.readline(), standalone=True) + b"\n")
+        load_configured_algorithm_directories()
+        load_configured_algorithm_modules()
+        if sys.argv[1:] == ["--prepare"]:
+            from axile.algorithms.config import validate_algorithms
+
+            try:
+                reply = {"result": validate_algorithms(json.loads(sys.stdin.buffer.readline()))}
+            except (ValueError, TypeError, KeyError) as exc:
+                reply = {"status": 422, "detail": str(exc)}
+            output.write(json.dumps(reply, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() + b"\n")
             output.flush()
-            line = sys.stdin.buffer.readline(4096)
-            if not line:
-                return
-            handshake = json.loads(line)
-        else:
-            handshake = json.loads(sys.stdin.buffer.readline(4096))
-        from axile.shared.core.db import database_path
-        from axile.shared.core.log_config import setup_logging
-
-        database = Path(database_path()).resolve(strict=True)
-        if str(database) != handshake["database"]:
-            raise RuntimeError("主进程和账户数据库不一致")
-        setup_logging()
-        if not args.prepare:
-            from axile.account.queries import load_algorithms
-
-            load_algorithms()
-        runtime = start(handshake["account_id"] if args.prepare else args.account_id, handshake, parent=True)
-        if runtime is None:
-            output.write("missing\n")
+        line = sys.stdin.buffer.readline(4096)
+        if not line:
             return
-        output.write(f"{runtime.port} {runtime.instance_id} {runtime.config_key}\n")
-        output.close()
-        try:
-            runtime.wait()
-        finally:
-            from axile.shared.market_data import close_market_data
+        from axile.algorithms.utils.clock import set_default_clock
+        from axile.shared.core.log_config import setup_logging
+        from axile.shared.native_store import database_path
 
-            close_market_data()
+        def initialize(account_id):
+            setup_logging()
+            clock = clock_for(account_id) if clock_for else _core.AccountClock()
+            set_default_clock(clock)
+            return _settings(), clock
+
+        database = str(Path(database_path()).resolve(strict=True))
+        runtime = _core.AccountWorker.handshake(line, database, initialize, output)
+    if runtime is not None:
+        runtime.wait()
 
 
 if __name__ == "__main__":

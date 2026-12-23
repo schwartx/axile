@@ -28,7 +28,6 @@ pub struct Summary {
     pub error: Option<String>,
     pub reason_code: Option<String>,
     pub outcome_reason: Option<String>,
-    pub refresh_error: Option<String>,
     pub unavailable: bool,
     pub empty_clear: bool,
 }
@@ -302,8 +301,7 @@ impl Driver {
             error,
             reason_code: code,
             outcome_reason,
-            refresh_error: refresh.map(|e| e.message.clone()),
-            unavailable: unavailable.is_some(),
+            unavailable: refresh.is_some(),
             empty_clear,
         })
     }

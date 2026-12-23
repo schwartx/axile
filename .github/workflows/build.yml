@@ -44,20 +44,27 @@ jobs:
           ~/.cargo/registry
           ~/.cargo/git
           ${{ runner.temp }}/axile-storage-target
-        key: native-manylinux228-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock') }}-${{ github.sha }}
+        key: native-manylinux228-v2-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'axile/brokers/python/Cargo.lock', 'axile/shared/**/Cargo.lock') }}-${{ github.sha }}
         restore-keys: |
-          native-manylinux228-v1-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock') }}-
+          native-manylinux228-v2-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-python-3.12-${{ hashFiles('Cargo.lock', 'axile/brokers/python/Cargo.lock', 'axile/shared/**/Cargo.lock') }}-
+    - name: Install libclang for the C ABI bindings
+      if: runner.os == 'Linux'
+      run: dnf install -y clang-devel
     - name: Build native extension
       run: |
         export CARGO_TARGET_DIR="$RUNNER_TEMP/axile-storage-target"
         echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
         cargo build --manifest-path Cargo.toml --release --locked --lib --features python
+        bash scripts/build_python_adapter.sh
     - name: Stage and verify native extension
       run: uv run --no-project --with hatchling --with packaging python scripts/build_native_analysis.py --no-build --target-dir "$CARGO_TARGET_DIR"
     - uses: actions/upload-artifact@v4
       with:
         name: axile-native-core-${{ matrix.platform }}
-        path: axile/shared/_native/_core.*
+        path: |
+          axile/shared/_native/_core.*
+          axile/shared/_native/axile-validate*
+          axile/shared/_native/brokers/*/*
         if-no-files-found: error
 
   editor-ui:

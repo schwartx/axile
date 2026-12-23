@@ -8,7 +8,7 @@ from msgspec import Meta
 from axile.algorithms.core.base import register_algorithm
 from axile.algorithms.core.context import AlgorithmContext, ExecutionError
 from axile.algorithms.defaults.prev_close_auction.reference import ReferenceUnavailable, load_percent_limit
-from axile.shared.china_stock import AUCTION_PHASES
+from axile.shared._native._trading import AUCTION_PHASES
 from axile.shared.order_param_model import OrderParamModel
 
 _OFFSET_DESCRIPTION = "填 2 表示买入比昨收高 2%，卖出比昨收低 2%。"

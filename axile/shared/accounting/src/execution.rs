@@ -298,7 +298,11 @@ impl Resident {
         }
         Ok(())
     }
-    pub(crate) fn check_reservation(&self, symbol: &str, token: u64) -> LedgerResult<&Reservation> {
+    pub(crate) fn check_reservation(
+        &self,
+        symbol: &str,
+        token: u64,
+    ) -> LedgerResult<(f64, Option<Key>)> {
         self.check_submission(symbol)?;
         let order = self
             .session
@@ -311,13 +315,7 @@ impl Resident {
         if order.state != SendState::Reserved {
             return Err(runtime("委托已经开始发送"));
         }
-        Ok(order)
-    }
-
-    /// 发送前按预留数量占用原单的剩余量，拆单共享同一额度。
-    pub fn sending(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
-        let order = self.check_reservation(symbol, token)?;
-        if let Some((id, expected)) = &order.parent {
+        let replacement = if let Some((id, expected)) = &order.parent {
             let key = (symbol.to_owned(), id.clone());
             let (filled, remaining) = self
                 .account
@@ -328,14 +326,41 @@ impl Resident {
             {
                 return Err(runtime("原委托成交已变化或可补数量不足"));
             }
-            self.account.orders[&key].write().replaced += order.qty;
+            Some(key)
+        } else {
+            None
+        };
+        Ok((order.qty, replacement))
+    }
+
+    /// 发送前按预留数量占用原单的剩余量，拆单共享同一额度。
+    pub fn sending(
+        &mut self,
+        symbol: &str,
+        token: u64,
+        id: &str,
+        unit: Option<f64>,
+    ) -> LedgerResult<()> {
+        let (qty, replacement) = self.check_reservation(symbol, token)?;
+        let state = if id.is_empty() {
+            SendState::Sending
+        } else {
+            let key = (symbol.to_owned(), id.to_owned());
+            if !self.account.submit(key.clone(), qty, unit) {
+                return Err(crate::resident::invalid("报单编号重复或补单额度不足"));
+            }
+            self.register_submission(key);
+            SendState::Registered(id.to_owned())
+        };
+        if let Some(key) = replacement {
+            self.account.orders[&key].write().replaced += qty;
         }
         self.session
             .execution
             .reservations
             .get_mut(symbol)
             .unwrap()
-            .state = SendState::Sending;
+            .state = state;
         Ok(())
     }
 
@@ -347,12 +372,23 @@ impl Resident {
             .get(symbol)
             .filter(|r| r.token == token)
             .ok_or_else(|| runtime("委托占用已失效"))?;
-        let state = order.state;
-        if rejected && state != SendState::Reserved {
-            order.release_replacement(symbol, &self.account);
+        let mut unknown = !rejected && order.state != SendState::Reserved;
+        if rejected && order.state != SendState::Reserved {
+            if let SendState::Registered(id) = &order.state {
+                let key = (symbol.to_owned(), id.clone());
+                if self.account.not_sent(&key) {
+                    self.session.execution.owned.remove(&key);
+                } else {
+                    // 回报已到，不能按同步拒单释放补单额度。
+                    unknown = true;
+                }
+            }
+            if !unknown {
+                order.release_replacement(symbol, &self.account);
+            }
         }
-        self.session.execution.reservations.remove(symbol);
-        if !rejected && state != SendState::Reserved {
+        self.session.execution.finish_send(symbol);
+        if unknown {
             self.unknown.insert(symbol.into());
             self.invalidate_orders("发送结果未知，等待柜台核对".into());
             return Ok(true);
@@ -430,11 +466,11 @@ impl SymbolExecution {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) enum SendState {
     Reserved,
     Sending,
-    Registered,
+    Registered(String),
 }
 
 pub(crate) struct Reservation {
@@ -506,24 +542,28 @@ impl Resident {
             let r = reservation
                 .filter(|r| r.token == token)
                 .ok_or_else(|| runtime("委托占用已失效"))?;
-            let native = r.state == SendState::Registered;
-            // 原生登记可以先于回执，其他交易接口也可先收到推送，但旧单号不能再次认领。
+            let registered = match &r.state {
+                SendState::Reserved => return Err(runtime("委托尚未开始发送")),
+                SendState::Sending => false,
+                SendState::Registered(id) if id == &key.1 => true,
+                SendState::Registered(_) => return Err(runtime("报单回执编号不一致")),
+            };
+            // 柜台推送可以先于回执。仅本次发送已登记的委托号可被再次认领。
             let owner = self.session.execution.owned.get(key);
-            if r.state == SendState::Reserved
-                || fields.0
-                    != if r.buy {
-                        crate::activity::BUY
-                    } else {
-                        crate::activity::SELL
-                    }
+            if fields.0
+                != if r.buy {
+                    crate::activity::BUY
+                } else {
+                    crate::activity::SELL
+                }
                 || !same_fill(fields.2, r.qty)
                 || !fields.5.is_finite()
                 || fields.5 < 0.
                 || fields.5 > r.qty && !same_fill(fields.5, r.qty)
-                || owner.map(|o| o.seq) != native.then_some(token)
+                || owner.map(|o| o.seq) != registered.then_some(token)
                 || self.account.orders.get(key).is_some_and(|o| {
                     let old = o.read();
-                    old.submitted != native
+                    old.submitted != registered
                         || old.reported
                             && (old.fields.0 != fields.0 || !same_fill(old.fields.2, r.qty))
                 })
@@ -535,7 +575,7 @@ impl Resident {
         let closing = reservation.filter(|r| !r.opening).map(|r| !r.buy);
         let split = reservation.and_then(|r| r.split);
         let conversion = row.2.conversion.take();
-        self.accept_report(row, closing, false, true, None, sampled)?;
+        self.accept_report(row, closing, true, None, sampled)?;
         {
             let o = self
                 .account
@@ -553,7 +593,7 @@ impl Resident {
         self.refresh_order_trades(&key);
         self.register_submission(key);
         if token.is_some() {
-            self.session.execution.reservations.remove(symbol);
+            self.session.execution.finish_send(symbol);
         }
         Ok(())
     }

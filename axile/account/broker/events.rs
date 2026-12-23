@@ -1,0 +1,303 @@
+//! Vendor threads publish directly into the account's native ledger and price cache.
+use super::*;
+use crate::runtime::{price::PriceData, Topic};
+use axile_accounting::resident::TradeTerms;
+
+impl Host {
+    pub(super) fn accept_quote(
+        &self,
+        a: &Account,
+        mut q: PriceData,
+        pushed: bool,
+    ) -> Result<Option<PriceData>> {
+        let settlement = a.plugin.manifest["settlement_queries"] == true;
+        if settlement {
+            let day = a.ledger.lock().current_trading_day().to_owned();
+            if q.trading_day != day {
+                if !day.is_empty() && q.trading_day > day {
+                    return Err(Error::unavailable("行情交易日变化，需要重建会话"));
+                }
+                return Ok(None);
+            }
+        }
+        if !self.quotes.apply(&mut q, settlement) {
+            return Ok(self.quotes.get(&q.row.0));
+        }
+        if let Some(r) = a.ledger.replay() {
+            r.quote(&q);
+        }
+        // 查询快照可以更新参考价，不能重复推送或重复计入市场增量。
+        if pushed {
+            self.streams.quote(&q);
+        }
+        // 钱包按标记价估值，盘口推送不会改变权益。
+        if a.plugin.descriptor()["valuation"] != "wallet" {
+            a.notify(Topic::Estimate);
+        }
+        Ok(Some(q))
+    }
+
+    pub(super) fn step(&self, name: &str, status: &str, details: &Value) {
+        if let Some(account) = self.account.read().unwrap().upgrade() {
+            account.progress_step(name, status, details);
+        } else if let Some(sender) = self.progress.lock().unwrap().as_ref() {
+            let _ = sender.send(json!({"id":name,"status":status,"details":details}));
+        }
+    }
+}
+
+fn disconnect(a: &Account, reason: &str) {
+    a.ledger.disconnect(Some(reason.into()), a.clock.now());
+    a.disconnect_execution(reason.into());
+    a.risk.interrupt();
+    a.session_changed();
+}
+
+unsafe fn deliver(ctx: Ptr, f: impl FnOnce(&Host, &Arc<Account>) -> Result<()>) -> i32 {
+    let host = &*ctx.cast::<Host>();
+    let owner = host.account.read().unwrap();
+    let Some(account) = owner.upgrade() else {
+        return 0;
+    };
+    if let Err(issue) = f(host, &account) {
+        disconnect(&account, &issue.message);
+        return -1;
+    }
+    0
+}
+
+pub(super) fn check_day(book: &axile_accounting::resident::Resident, day: &str) -> Result<()> {
+    if !day.is_empty() && day != book.current_trading_day() {
+        return Err(Error::unavailable("回报交易日与当前会话不一致"));
+    }
+    Ok(())
+}
+
+pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -> Result<()> {
+    let (mut book, before) = a.ledger.begin_report();
+    check_day(&book, &row.2.trading_day)?;
+    let snapshot = a.ledger.replay().map(|r| (r, row.0.clone()));
+    let accepted = book.accept_report(row, None, false, watermark, a.clock.now())?;
+    if let Some((r, key)) = snapshot.filter(|_| accepted) {
+        r.capture_order(&book, &key, None, "report");
+    }
+    if a.ledger.finish_report(book, before)? {
+        a.orders_changed();
+    }
+    Ok(())
+}
+
+pub(super) fn accept_trade(
+    a: &Account,
+    Fill {
+        row: fill,
+        quote_asset,
+        unit,
+    }: Fill,
+    order: Option<OrderRow>,
+) -> Result<()> {
+    let (mut book, mut before) = a.ledger.begin_report();
+    check_day(&book, &fill.0 .1)?;
+    if let Some(o) = &order {
+        check_day(&book, &o.2.trading_day)?;
+    }
+    let terms = if a.plugin.descriptor()["valuation"] == "wallet" {
+        TradeTerms::Wallet(quote_asset)
+    } else {
+        if a.plugin.manifest["settlement_queries"] == true && fill.0 .2.is_empty() {
+            return Err(Error::invalid("成交缺少交易所编号"));
+        }
+        TradeTerms::Instrument {
+            unit,
+            cash_stock: a.market_schedule == axile_accounting::market::MarketSchedule::CnStock,
+            require_close_split: a.plugin.manifest["settlement_queries"] == true,
+        }
+    };
+    let snapshot = a
+        .ledger
+        .replay()
+        .map(|r| (r, fill.clone(), order.as_ref().map(|o| o.0.clone())));
+    let accepted = book.record_trade(fill, terms, order.map(|o| (o, a.clock.now())))?;
+    if let Some((r, fill, order)) = snapshot {
+        r.capture_fill(&book, &fill, order.as_ref(), None, accepted, &mut before.1);
+    }
+    if a.ledger.finish_report(book, before)? {
+        a.orders_changed();
+    }
+    Ok(())
+}
+
+unsafe extern "C" fn on_order(ctx: Ptr, r: *const AxOrder) -> i32 {
+    deliver(ctx, |host, a| {
+        let row = r.as_ref().ok_or_else(|| Error::invalid("缺少委托回报"))?;
+        accept_order(a, rows::order(row, &host.clock)?, None)
+    })
+}
+unsafe extern "C" fn on_trade(ctx: Ptr, r: *const AxTrade, o: *const AxOrder) -> i32 {
+    deliver(ctx, |host, a| {
+        let fill = r.as_ref().ok_or_else(|| Error::invalid("缺少成交回报"))?;
+        accept_trade(
+            a,
+            rows::trade(fill)?,
+            o.as_ref()
+                .map(|v| rows::order(v, &host.clock))
+                .transpose()?,
+        )
+    })
+}
+unsafe extern "C" fn on_quote(ctx: Ptr, r: *const AxQuote) -> i32 {
+    deliver(ctx, |host, a| {
+        let q = r.as_ref().ok_or_else(|| Error::invalid("缺少行情回报"))?;
+        host.accept_quote(a, rows::quote(q, &host.clock)?, true)
+            .map(drop)
+    })
+}
+unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
+    if matches!(text(&name), Ok("step")) {
+        let h = &*ctx.cast::<Host>();
+        return match decode(&data).and_then(|data| {
+            let id = data["id"]
+                .as_str()
+                .ok_or_else(|| Error::invalid("缺少步骤"))?;
+            let status = data["status"]
+                .as_str()
+                .ok_or_else(|| Error::invalid("缺少步骤状态"))?;
+            h.step(id, status, &data["details"]);
+            Ok(())
+        }) {
+            Ok(()) => 0,
+            Err(_) => -1,
+        };
+    }
+    deliver(ctx, |host, a| {
+        let data = decode(&data)?;
+        let string = |key: &str| {
+            data[key]
+                .as_str()
+                .ok_or_else(|| Error::invalid("交易接口事件字段缺失"))
+        };
+        match text(&name)? {
+            "observation" => a.observe(data),
+            "market_changed" => {
+                a.notify(Topic::Connection);
+                a.notify(Topic::Estimate);
+            }
+            "trading_day" => a.trading_day(string("day")?.into())?,
+            "disconnected" => disconnect(a, string("message")?),
+            "uncertain" => {
+                a.ledger.invalidate_orders(string("message")?);
+                a.session_changed();
+            }
+            "invalidate" => {
+                a.ledger.lock().invalidate();
+                a.balances_changed();
+            }
+            "cancel_rejected" => {
+                let symbol = string("symbol")?;
+                let order = string("order_id")?;
+                let id = data["event_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(String::from)
+                    .or_else(|| a.pending_cancel_id(symbol, order))
+                    .unwrap_or_else(crate::runtime::id);
+                a.ledger.lock().record_failure((
+                    id,
+                    "cancel_order".into(),
+                    "rejected".into(),
+                    symbol.into(),
+                    Some(order.into()),
+                    string("message")?.into(),
+                    a.clock.now(),
+                ));
+                a.activity_changed();
+            }
+            "wallet" => {
+                let (mut balances, mut positions, time, order) = serde_json::from_value(data)?;
+                let mut book = a.ledger.lock();
+                if book.wallet_update(&mut balances, &mut positions, time, order)? {
+                    if let Some(r) = a.ledger.replay() {
+                        r.capture_wallet(&positions, &balances);
+                    }
+                    drop(book);
+                    a.balances_changed();
+                }
+            }
+            "mark" => {
+                let (symbol, price, time) = serde_json::from_value(data)?;
+                if host.quotes.mark(symbol, price, time, a.clock.ms()) {
+                    a.notify(Topic::Estimate);
+                }
+            }
+            "clear_marks" => {
+                host.quotes.clear_marks(data.as_str());
+                a.notify(Topic::Estimate);
+            }
+            "clear_books" => {
+                host.quotes.clear_books();
+                host.streams.volume_lost(false);
+                a.notify(Topic::Connection);
+                a.notify(Topic::Estimate);
+            }
+            "clear_trades" => host.streams.volume_lost(true),
+            "market_trade" => {
+                let (symbol, time, price, quantity, maker): (String, i64, f64, f64, bool) =
+                    serde_json::from_value(data)?;
+                if quantity <= 0. || price <= 0. || time <= 0 || symbol.is_empty() {
+                    return Err(Error::invalid("逐笔行情缺少合约或成交价量、时间无效"));
+                }
+                if let Some(r) = a.ledger.replay() {
+                    r.observe(&format!("/market_trade/{symbol}"),|_|Some(json!({"symbol":symbol,"price":price,"quantity":quantity,"source_time_us":time.checked_mul(1000)?,"is_maker":maker})));
+                }
+                host.streams.trade(&symbol, (time, price, quantity, maker));
+            }
+            _ => return Err(Error::invalid("未知交易接口事件")),
+        }
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn now_ms(ctx: Ptr) -> i64 {
+    (*ctx.cast::<Host>()).clock.ms()
+}
+
+pub(super) fn callbacks(ctx: Ptr) -> AxHost {
+    AxHost {
+        ctx,
+        now_ms: Some(now_ms),
+        order: Some(on_order),
+        trade: Some(on_trade),
+        quote: Some(on_quote),
+        event: Some(event),
+        lookup: Some(lookup),
+    }
+}
+
+unsafe extern "C" fn lookup(ctx: Ptr, name: S, data: S, reply: *const AxCall) -> i32 {
+    let host = &*ctx.cast::<Host>();
+    let read = || -> Result<Value> {
+        let a = host
+            .account
+            .read()
+            .unwrap()
+            .upgrade()
+            .ok_or_else(|| Error::unavailable("账户已关闭"))?;
+        let args = decode(&data)?;
+        let name = text(&name)?;
+        if name == "catalog" {
+            let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
+            return Ok(json!(a.resolve(&symbols, "", true)?));
+        }
+        a.signal_lookup(name, args)
+    };
+    match read() {
+        Ok(v) => {
+            (*reply).result.unwrap()((*reply).ctx, S::borrow(&v.to_string()));
+            0
+        }
+        Err(e) => {
+            (*reply).error.unwrap()((*reply).ctx, S::borrow(&e.details.to_string()));
+            -1
+        }
+    }
+}

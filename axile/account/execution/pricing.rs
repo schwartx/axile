@@ -1,28 +1,23 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
 use super::planning::{volume_bounds, Bounds};
-use super::{
-    assets::PyAssets,
-    price::{validation::Validation, PyPrice},
-};
+use super::price::{validation::Validation, PriceData};
 use crate::runtime::catalog::InstrumentRules;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
-use axile_accounting::market::MarketSchedule;
 use axile_accounting::sizing::{Sizing, Specification};
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
-pub(in crate::runtime) type Quotes = HashMap<String, Option<Py<PyPrice>>>;
+pub type Quotes = HashMap<String, PriceData>;
 
 pub(in crate::runtime) type PricedTarget = (String, f64, Specification, Option<Box<Conversion>>);
 
-pub(in crate::runtime) enum Price {
+pub enum Price {
     Ready(Specification, Option<Box<Conversion>>, Option<f64>),
     Rejected(Sizing, Option<&'static str>),
 }
 
-pub(in crate::runtime) fn rules(rule: Option<&Value>, quantity: bool) -> Cow<'_, Value> {
+pub fn rules(rule: Option<&Value>, quantity: bool) -> Cow<'_, Value> {
     static EMPTY: LazyLock<Value> = LazyLock::new(|| json!({}));
     static QUANTITY: LazyLock<Value> = LazyLock::new(|| json!({"sizing_mode":"quantity"}));
     let Some(rule) = rule else {
@@ -35,7 +30,7 @@ pub(in crate::runtime) fn rules(rule: Option<&Value>, quantity: bool) -> Cow<'_,
     rule
 }
 
-pub(in crate::runtime) fn order_cap(value: &Value) -> PyResult<Option<u64>> {
+pub(in crate::runtime) fn order_cap(value: &Value) -> crate::runtime::Result<Option<u64>> {
     if value.is_null() {
         return Ok(None);
     }
@@ -43,7 +38,9 @@ pub(in crate::runtime) fn order_cap(value: &Value) -> PyResult<Option<u64>> {
         .as_i64()
         .or_else(|| value.as_str()?.trim().parse().ok())
         .or_else(|| value.as_f64().filter(|n| n.fract() == 0.).map(|n| n as i64))
-        .ok_or_else(|| PyValueError::new_err("max_single_order_size: 数量限制必须是整数"))?;
+        .ok_or_else(|| {
+            crate::runtime::Error::invalid("max_single_order_size: 数量限制必须是整数")
+        })?;
     Ok((limit > 0).then_some(limit as u64))
 }
 
@@ -63,26 +60,27 @@ pub(in crate::runtime) fn check_volume(
     quantity: f64,
     market: bool,
     cap: Option<u64>,
-) -> PyResult<()> {
+) -> crate::runtime::Result<()> {
     if quantity <= 0. || quantity.fract() != 0. {
-        return Err(PyValueError::new_err("委托数量必须为正整数手"));
+        return Err(crate::runtime::Error::invalid("委托数量必须为正整数手"));
     }
     let lots = quantity as u64;
-    let (min, max) = volume_bounds(row.bounds(market), cap).map_err(PyValueError::new_err)?;
+    let (min, max) =
+        volume_bounds(row.bounds(market), cap).map_err(crate::runtime::Error::invalid)?;
     if let Some(low) = min.filter(|n| lots < *n) {
-        return Err(PyValueError::new_err(format!(
+        return Err(crate::runtime::Error::invalid(format!(
             "下单数量 {lots} 低于合约最小数量 {low}"
         )));
     }
     if let Some(high) = max.filter(|n| lots > *n) {
-        return Err(PyValueError::new_err(format!(
+        return Err(crate::runtime::Error::invalid(format!(
             "下单数量 {lots} 超过单笔上限 {high}"
         )));
     }
     Ok(())
 }
 
-pub(in crate::runtime) struct Pricing<'a> {
+pub struct Pricing<'a> {
     assets: &'a Header,
     checks: Validation,
     kind: &'a str,
@@ -96,7 +94,12 @@ enum Stock {
 }
 
 impl Stock {
-    fn specification(&self, symbol: &str, rule: &Value, price: f64) -> PyResult<Specification> {
+    fn specification(
+        &self,
+        symbol: &str,
+        rule: &Value,
+        price: f64,
+    ) -> crate::runtime::Result<Specification> {
         let lot = match self {
             Self::Gm => rule.get("一手数量"),
             Self::Local => rule.get("最小交易单位"),
@@ -109,7 +112,7 @@ impl Stock {
             Some(v) => v
                 .as_str()
                 .and_then(|s| s.trim().parse().ok())
-                .ok_or_else(|| PyValueError::new_err("最小交易单位必须是数字"))?,
+                .ok_or_else(|| crate::runtime::Error::invalid("最小交易单位必须是数字"))?,
         };
         let kind = match symbol.rsplit_once('.') {
             Some((_, "SH" | "SZ" | "BJ")) => "stock",
@@ -129,12 +132,12 @@ impl Stock {
     }
 }
 
-fn precision(rule: &Value) -> PyResult<Option<i32>> {
+fn precision(rule: &Value) -> crate::runtime::Result<Option<i32>> {
     rule["quantity_precision"]
         .as_i64()
         .map(i32::try_from)
         .transpose()
-        .map_err(|_| PyValueError::new_err("数量精度超出范围"))
+        .map_err(|_| crate::runtime::Error::invalid("数量精度超出范围"))
 }
 
 fn mode(rule: &Value) -> &'static str {
@@ -151,7 +154,7 @@ impl Instrument {
         kind: &str,
         rule: &Value,
         price: f64,
-    ) -> PyResult<Specification> {
+    ) -> crate::runtime::Result<Specification> {
         let (mode, step, precision) = if kind == "integer_futures" {
             (rule["sizing_mode"].as_str().unwrap_or("weight"), 1., None)
         } else {
@@ -176,7 +179,7 @@ impl Instrument {
 }
 
 // 只使用本轮资产快照。即使规划期间指数刷新，委托与审计也保留同一份证据。
-fn conversion(assets: &Header, quote: &str) -> PyResult<Conversion> {
+fn conversion(assets: &Header, quote: &str) -> crate::runtime::Result<Conversion> {
     let base = &assets.3;
     if quote == base {
         return Ok((quote.into(), base.clone(), 1., None));
@@ -184,12 +187,12 @@ fn conversion(assets: &Header, quote: &str) -> PyResult<Conversion> {
     let funds = &assets.6;
     let index = |asset: &str| {
         let row = funds.7.get(asset).ok_or_else(|| {
-            PyValueError::new_err(format!(
+            crate::runtime::Error::invalid(format!(
                 "{asset}USD: missing reference valuation in account snapshot"
             ))
         })?;
         if !row.1.is_finite() || row.1 <= 0. {
-            return Err(PyValueError::new_err(format!(
+            return Err(crate::runtime::Error::invalid(format!(
                 "{asset}USD.index: non-finite or non-positive number"
             )));
         }
@@ -236,47 +239,32 @@ fn rejected(
     )
 }
 
-impl Account {
-    pub(super) fn instrument_kind(&self) -> &str {
-        if self.descriptor()["signal"] != true {
-            return self.descriptor()["instrument_kind"].as_str().unwrap();
-        }
-        match self.market_schedule {
-            MarketSchedule::CnStock => "stock",
-            MarketSchedule::CnFutures => "futures",
-            MarketSchedule::Unrestricted => "spot",
-        }
-    }
-}
-
 impl<'a> Pricing<'a> {
-    pub(in crate::runtime) fn new<'s>(
+    pub fn new<'s>(
         account: &'a Account,
-        broker: &Bound<'_, PyAny>,
         assets: &'a Header,
         symbols: impl Iterator<Item = (&'s str, f64)>,
         quotes: &Quotes,
-    ) -> PyResult<Self> {
-        let signal = account.descriptor()["signal"] == true;
+    ) -> crate::runtime::Result<Self> {
+        let signal = account.plugin.manifest["signal"] == true;
         let kind = account.instrument_kind();
         let mut session = HashMap::new();
         if kind == "linear" || kind == "spot" || (signal && kind == "futures") {
             // 缺行情的品种逐项拒绝，不让模拟合约再次查询或中断整批。
             let requested: Vec<_> = symbols
                 .filter_map(|(symbol, weight)| {
-                    (weight == 0. || quotes.get(symbol).is_some_and(Option::is_some))
-                        .then_some(symbol)
+                    (weight == 0. || quotes.contains_key(symbol)).then_some(symbol)
                 })
                 .collect();
             if !requested.is_empty() {
-                session = broker
-                    .call_method1("instrument_rules", (requested,))?
-                    .extract()?;
+                session = account
+                    .broker()?
+                    .query_json("instrument_rules", json!(requested))?;
             }
         }
         Ok(Self {
             assets,
-            checks: Validation::new(account, broker)?,
+            checks: Validation::new(account),
             kind,
             signal,
             session,
@@ -286,7 +274,7 @@ impl<'a> Pricing<'a> {
     fn reference(
         &self,
         symbol: &str,
-        quote: Option<&PyPrice>,
+        quote: Option<&PriceData>,
     ) -> Result<f64, (&'static str, &'static str)> {
         let Some(q) = quote else {
             return Err(("COMMON.SIZING.MISSING_MARKET_DATA", "缺少行情数据"));
@@ -307,16 +295,15 @@ impl<'a> Pricing<'a> {
         Ok(price)
     }
 
-    pub(in crate::runtime) fn price(
+    pub fn price(
         &self,
         symbol: &str,
         weight: f64,
         rule: &Value,
         instrument: Option<&Instrument>,
-        quote: Option<&Py<PyPrice>>,
+        quote: Option<&PriceData>,
         fixed: Option<f64>,
-    ) -> PyResult<Price> {
-        let quote = quote.map(Py::get);
+    ) -> crate::runtime::Result<Price> {
         let price = match fixed {
             Some(price) => price,
             None if weight == 0. => 0.,
@@ -361,7 +348,7 @@ impl<'a> Pricing<'a> {
         let row = self
             .session
             .get(symbol)
-            .ok_or_else(|| PyValueError::new_err(format!("缺少合约资料: {symbol}")))?;
+            .ok_or_else(|| crate::runtime::Error::invalid(format!("缺少合约资料: {symbol}")))?;
         let notional = if weight == 0. { None } else { row.min_notional };
         if self.kind == "linear" {
             let Some(step) = row.quantity_step.filter(|n| *n > 0.) else {
@@ -378,12 +365,12 @@ impl<'a> Pricing<'a> {
                 .as_deref()
                 .filter(|q| !q.is_empty())
                 .ok_or_else(|| {
-                    PyValueError::new_err(format!("{symbol}: missing quoteAsset metadata"))
+                    crate::runtime::Error::invalid(format!("{symbol}: missing quoteAsset metadata"))
                 })?;
             let evidence = conversion(self.assets, quote)?;
             let converted = price * evidence.2;
             if price != 0. && (!converted.is_finite() || converted <= 0.) {
-                return Err(PyValueError::new_err(format!(
+                return Err(crate::runtime::Error::invalid(format!(
                     "price in {}: non-finite or non-positive number",
                     evidence.1
                 )));
@@ -438,97 +425,4 @@ fn stock_sizing_keeps_broker_lots_and_target_mode() {
         (&*other.0, &*other.1, other.4),
         ("board_lot", "weight", Some(100.))
     );
-}
-
-pub(in crate::runtime) fn quotes(
-    broker: &Bound<'_, PyAny>,
-    symbols: Vec<&str>,
-    prepared: bool,
-) -> PyResult<Quotes> {
-    if symbols.is_empty() {
-        return Ok(Quotes::new());
-    }
-    let method = if prepared {
-        "get_market_data"
-    } else {
-        "read_quotes"
-    };
-    broker.call_method1(method, (symbols,))?.extract()
-}
-
-pub(in crate::runtime) fn size_weights<'py>(
-    py: Python<'py>,
-    account: &Account,
-    weights: &Bound<'py, PyDict>,
-    assets: &PyAssets,
-    cache: &Bound<'py, PyDict>,
-    reference: bool,
-) -> PyResult<Bound<'py, PyDict>> {
-    let owner = account.broker.runtime.get().unwrap().bind(py);
-    let rows = weights
-        .iter()
-        .map(|(symbol, weight)| Ok((symbol.extract::<String>()?, weight.extract::<f64>()?)))
-        .collect::<PyResult<Vec<_>>>()?;
-    let instruments = account
-        .broker
-        .catalog
-        .get()
-        .unwrap()
-        .prepare(py, rows.iter().map(|(symbol, _)| symbol.as_str()))?;
-    let broker = owner.getattr("broker")?;
-    let mut data = Quotes::new();
-    let mut pending = Vec::new();
-    for (symbol, weight) in &rows {
-        if *weight == 0. {
-            continue;
-        }
-        if let Some(tick) = cache.get_item((symbol, reference))? {
-            data.insert(symbol.clone(), tick.extract()?);
-        } else {
-            pending.push(symbol.as_str());
-        }
-    }
-    if !pending.is_empty() {
-        let fresh = if reference {
-            let requested = PyDict::new(py);
-            for symbol in pending {
-                let row = instruments
-                    .get(symbol)
-                    .ok_or_else(|| PyValueError::new_err(format!("缺少合约资料: {symbol}")))?;
-                requested.set_item(symbol, row.clone())?;
-            }
-            broker
-                .call_method1("valuation_references", (requested,))?
-                .extract::<Quotes>()?
-        } else {
-            quotes(&broker, pending, !instruments.is_empty())?
-        };
-        for (symbol, tick) in fresh {
-            cache.set_item((&symbol, reference), tick.as_ref())?;
-            data.insert(symbol, tick);
-        }
-    }
-    let mut inputs = Vec::new();
-    let empty = json!({});
-    let pricing = Pricing::new(
-        account,
-        &broker,
-        &assets.row,
-        rows.iter().map(|r| (r.0.as_str(), r.1)),
-        &data,
-    )?;
-    for (symbol, weight) in rows {
-        let tick = data.remove(&symbol).flatten();
-        let instrument = instruments.get(&symbol);
-        match pricing.price(&symbol, weight, &empty, instrument, tick.as_ref(), None)? {
-            Price::Ready(spec, conversion, _) => inputs.push((symbol, weight, spec, conversion)),
-            Price::Rejected(row, _) => {
-                return Err(PyValueError::new_err(format!(
-                    "{symbol} 无法换算账户权重，{}",
-                    super::output::sizing_reason(&account.broker_type, row.values.8)
-                )))
-            }
-        }
-    }
-    super::executor::preview_weights(py, account, inputs)
 }

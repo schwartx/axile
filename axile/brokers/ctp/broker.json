@@ -1,0 +1,406 @@
+{
+  "install_extra": "ctp",
+  "config_patterns": {
+    "broker_id": "^[a-zA-Z0-9]{1,10}$",
+    "investor_id": "^[a-zA-Z0-9]{1,12}$",
+    "app_id": "^[a-zA-Z0-9_.-]{1,32}$",
+    "auth_code": "^[a-zA-Z0-9]{1,16}$",
+    "product_info": "^[^\\x00-\\x1f\\x7f]*$"
+  },
+  "descriptor": {
+    "broker_type": "ctp",
+    "simulation_account": {
+      "account": {
+        "total_asset": 1000000.0,
+        "available_cash": 1000000.0,
+        "market_value": 0.0,
+        "currency": "CNY",
+        "update_time": "2026-01-01T00:00:00+00:00",
+        "source": "simulation",
+        "broker_type": "",
+        "trading_day": "",
+        "commission": null,
+        "commission_currency": null,
+        "cash_balance": null,
+        "index_generation": null,
+        "positions_known": true,
+        "positions": [],
+        "closed_position_fees": [],
+        "asset_indices": {},
+        "contract_state": null,
+        "raw": ""
+      },
+      "quotes": [
+        {
+          "symbol": "rb2610",
+          "last_price": 3500.0,
+          "bids": [
+            [
+              3499.0,
+              100.0
+            ]
+          ],
+          "asks": [
+            [
+              3501.0,
+              100.0
+            ]
+          ],
+          "volume": 1000.0,
+          "turnover": 35000000.0,
+          "timestamp": 1767225600000,
+          "update_time": "2026-01-01T00:00:00+00:00",
+          "volume_known": true,
+          "volume_is_cumulative": false,
+          "source": "",
+          "time_basis": "",
+          "native_symbol": "",
+          "exchange_id": "",
+          "trading_day": "",
+          "received_at": 0.0,
+          "lower_limit_price": 0.0,
+          "upper_limit_price": 0.0,
+          "pre_settlement_price": null,
+          "volume_multiple": 10.0,
+          "price_tick": 1.0,
+          "valuation_reference": false,
+          "valuation_source": null,
+          "event_date": "",
+          "event_clock": "",
+          "event_millisec": 0,
+          "event_time_source": "",
+          "event_time_status": "",
+          "event_time_reason": "",
+          "raw_trading_day": "",
+          "normalized_date": "",
+          "price_basis": "",
+          "last_trade_price": null,
+          "mark_price": null,
+          "quote_to_base_rate": null,
+          "follow_events": null,
+          "sim_time_us": null,
+          "sim_seq": null,
+          "valid_until_us": null,
+          "field_quality": null,
+          "error": null
+        },
+        {
+          "symbol": "ag2612",
+          "last_price": 8000.0,
+          "bids": [
+            [
+              7999.0,
+              100.0
+            ]
+          ],
+          "asks": [
+            [
+              8001.0,
+              100.0
+            ]
+          ],
+          "volume": 1000.0,
+          "turnover": 120000000.0,
+          "timestamp": 1767225600000,
+          "update_time": "2026-01-01T00:00:00+00:00",
+          "volume_known": true,
+          "volume_is_cumulative": false,
+          "source": "",
+          "time_basis": "",
+          "native_symbol": "",
+          "exchange_id": "",
+          "trading_day": "",
+          "received_at": 0.0,
+          "lower_limit_price": 0.0,
+          "upper_limit_price": 0.0,
+          "pre_settlement_price": null,
+          "volume_multiple": 15.0,
+          "price_tick": 1.0,
+          "valuation_reference": false,
+          "valuation_source": null,
+          "event_date": "",
+          "event_clock": "",
+          "event_millisec": 0,
+          "event_time_source": "",
+          "event_time_status": "",
+          "event_time_reason": "",
+          "raw_trading_day": "",
+          "normalized_date": "",
+          "price_basis": "",
+          "last_trade_price": null,
+          "mark_price": null,
+          "quote_to_base_rate": null,
+          "follow_events": null,
+          "sim_time_us": null,
+          "sim_seq": null,
+          "valid_until_us": null,
+          "field_quality": null,
+          "error": null
+        }
+      ],
+      "long_leverage": 1,
+      "short_leverage": 1
+    },
+    "label": "CTP",
+    "description": "通过期货公司柜台连接国内期货市场",
+    "icon": "chart-candlestick",
+    "market": {
+      "id": "cn_futures",
+      "label": "期货",
+      "schedule": "cn_futures"
+    },
+    "currency": "CNY",
+    "cash_flow_sync": true,
+    "valuation": "futures",
+    "equity_help": "按已有快照、成交回报和已订阅行情估算持仓与权益，不额外查询柜台。休市使用同交易日最后有效行情，缺价时可显示柜台快照中的持仓盈亏。持仓未对齐时，继续按上一次已对齐的快照估值。权益含平仓价差，未扣快照后的手续费。当日持仓盈亏按昨仓昨结价和今仓开仓价计算，仅计未平仓部分，不扣手续费。收益贡献为基准以来的盈亏变化除以基准权益。可用资金和资金使用率沿用上次查询值。执行期间继续更新，估值仅供展示。",
+    "units": {
+      "quantity_kind": "contract",
+      "quantity_label": "手",
+      "quantity_max_decimals": 0,
+      "price_label": "",
+      "notional_label": ""
+    },
+    "ui": {
+      "account_connect_lead": "填写凭据后可验证账户连接；验证通过仅代表本次接入成功。",
+      "leverage_title": "杠杆",
+      "leverage_note": "多空可分设",
+      "long_leverage_label": "做多杠杆",
+      "short_leverage_label": "做空杠杆",
+      "show_short_leverage": true,
+      "position_value_label": "货值",
+      "position_value_decimals": 0
+    },
+    "futures_close": true,
+    "algorithm_scope": {
+      "pattern": "(?:[A-Za-z]+\\.)?[A-Za-z]+",
+      "example": "ag",
+      "description": "只需品种代码，如 ag；自动识别交易所，适用于所有月份期货合约。"
+    },
+    "defaults": {
+      "account_control_preset": "ctp",
+      "long_leverage": 1,
+      "short_leverage": 1,
+      "execution_timeout": 180,
+      "clear_timeout": 120,
+      "trade_algorithm": {
+        "method": "SINGLE-MAKER",
+        "params": {}
+      },
+      "empty_positions_algorithm": {
+        "method": "SINGLE-MAKER",
+        "params": {
+          "max_wait_seconds": 10
+        }
+      }
+    },
+    "leverage": {
+      "min": 0,
+      "max": 125,
+      "step": 0.1
+    },
+    "account_form": {
+      "fields": [
+        {
+          "name": "broker_id",
+          "label": "期货公司代码",
+          "kind": "identifier",
+          "width": "half",
+          "required": true,
+          "placeholder": "9999",
+          "fillable_placeholder": true,
+          "options": [],
+          "presentation": "segmented"
+        },
+        {
+          "name": "investor_id",
+          "label": "投资者号",
+          "kind": "identifier",
+          "width": "half",
+          "required": true,
+          "fillable_placeholder": false,
+          "options": [],
+          "presentation": "segmented"
+        },
+        {
+          "name": "password",
+          "label": "密码",
+          "kind": "secret",
+          "width": "full",
+          "required": true,
+          "fillable_placeholder": false,
+          "options": [],
+          "presentation": "segmented"
+        },
+        {
+          "name": "td_front",
+          "label": "交易前置",
+          "kind": "endpoint",
+          "width": "full",
+          "required": true,
+          "placeholder": "tcp://...",
+          "fillable_placeholder": false,
+          "options": [],
+          "presentation": "segmented",
+          "constraints": {
+            "endpoint": {
+              "scheme": "required",
+              "allowed_schemes": [
+                "tcp"
+              ],
+              "port": "required",
+              "allow_path": false
+            }
+          },
+          "clipboard": {
+            "role": "trading",
+            "group": "ctp-fronts"
+          }
+        },
+        {
+          "name": "md_front",
+          "label": "行情前置",
+          "kind": "endpoint",
+          "width": "full",
+          "required": true,
+          "placeholder": "tcp://...",
+          "fillable_placeholder": false,
+          "options": [],
+          "presentation": "segmented",
+          "constraints": {
+            "endpoint": {
+              "scheme": "required",
+              "allowed_schemes": [
+                "tcp"
+              ],
+              "port": "required",
+              "allow_path": false
+            }
+          },
+          "clipboard": {
+            "role": "market-data",
+            "group": "ctp-fronts"
+          }
+        },
+        {
+          "name": "app_id",
+          "label": "应用 ID",
+          "kind": "identifier",
+          "width": "half",
+          "required": true,
+          "fillable_placeholder": false,
+          "options": [],
+          "presentation": "segmented"
+        },
+        {
+          "name": "auth_code",
+          "label": "授权码",
+          "kind": "secret",
+          "width": "half",
+          "required": true,
+          "fillable_placeholder": false,
+          "options": [],
+          "presentation": "segmented"
+        }
+      ],
+      "notices": []
+    },
+    "connection_steps": [
+      {
+        "id": "trader_connection",
+        "label": "交易前置连接"
+      },
+      {
+        "id": "authenticate",
+        "label": "授权码认证"
+      },
+      {
+        "id": "trader_login",
+        "label": "交易账户登录"
+      },
+      {
+        "id": "settlement",
+        "label": "结算确认"
+      },
+      {
+        "id": "market_login",
+        "label": "行情登录"
+      },
+      {
+        "id": "broker_ready",
+        "label": "交易接口会话就绪"
+      }
+    ],
+    "connection_validation": {
+      "steps": [
+        {
+          "id": "trader_connection",
+          "label": "交易前置连接"
+        },
+        {
+          "id": "authenticate",
+          "label": "授权码认证"
+        },
+        {
+          "id": "trader_login",
+          "label": "交易账户登录"
+        },
+        {
+          "id": "settlement",
+          "label": "结算确认"
+        },
+        {
+          "id": "market_login",
+          "label": "行情登录"
+        },
+        {
+          "id": "instruments",
+          "label": "合约查询"
+        },
+        {
+          "id": "broker_ready",
+          "label": "交易接口会话就绪"
+        },
+        {
+          "id": "query_orders",
+          "label": "订单查询"
+        },
+        {
+          "id": "query_trades",
+          "label": "成交查询"
+        },
+        {
+          "id": "query_positions",
+          "label": "持仓查询"
+        },
+        {
+          "id": "query_account",
+          "label": "资金查询"
+        }
+      ],
+      "notice": "使用当前凭据连接柜台，查询账户并确认当日结算；不创建账户、不下单。"
+    },
+    "portfolio": {
+      "example_symbols": [
+        "rb2610",
+        "ag2612"
+      ]
+    }
+  },
+  "instrument_kind": "futures",
+  "daily_limits": true,
+  "trading_day_source": "broker",
+  "check_orders": true,
+  "settlement_queries": true,
+  "reference_quotes": true,
+  "manual_quantities": true,
+  "max_parallel_symbols": null,
+  "order_param_model": "offset",
+  "select_equity": false,
+  "market_fields": [
+    "md_front",
+    "broker_id",
+    "investor_id",
+    "password"
+  ],
+  "history_trades": false
+}

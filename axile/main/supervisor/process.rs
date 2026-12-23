@@ -10,7 +10,7 @@ use axile_storage::QuotaMirror;
 use prost::bytes::Bytes;
 use prost::Message;
 use pyo3::FromPyObject;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
@@ -21,6 +21,16 @@ use super::proto::Identity;
 use super::rpc::Client;
 use super::{streams, Manager, Slot};
 
+/// 父进程与账户宿主共用同一份启动消息。
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Hello {
+    pub database: String,
+    pub account_id: i64,
+    pub token: String,
+    pub socket: Option<String>,
+    pub diagnostic: bool,
+}
+
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
 pub(super) struct Options {
@@ -28,7 +38,6 @@ pub(super) struct Options {
     module: String,
     env: HashMap<OsString, OsString>,
     pub database: String,
-    protocol: u32,
     unix_socket: bool,
     pub diagnostic: bool,
 }
@@ -62,7 +71,7 @@ impl Options {
     ) -> Result<(Arc<Process>, Child), Status> {
         let mut child = match prepared {
             Some(child) => child,
-            None => self.spawn(&["--account-id", &id.to_string()])?,
+            None => self.spawn(&[])?,
         };
         let result = timeout(Duration::from_secs(15), self.bootstrap(&mut child, id))
             .await
@@ -81,20 +90,21 @@ impl Options {
         let mut bytes = [0_u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| Status::internal(e.to_string()))?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let mut hello = json!({"token": token, "database": self.database, "account_id": id});
-        if self.diagnostic {
-            hello["diagnostic"] = json!(true);
-        }
-        if self.unix_socket {
-            let path = std::env::current_dir()?.join(format!("account-{pid}.sock"));
-            hello["socket"] = json!(format!("unix:{}", path.display()));
-        }
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(format!("{hello}\n").as_bytes())
-            .await?;
+        let hello = Hello {
+            token,
+            database: self.database.clone(),
+            account_id: id,
+            diagnostic: self.diagnostic,
+            socket: if self.unix_socket {
+                let path = std::env::current_dir()?.join(format!("account-{pid}.sock"));
+                Some(format!("unix:{}", path.display()))
+            } else {
+                None
+            },
+        };
+        let mut data = serde_json::to_vec(&hello).map_err(super::internal)?;
+        data.push(b'\n');
+        child.stdin.as_mut().unwrap().write_all(&data).await?;
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap().take(4096))
             .read_line(&mut line)
@@ -108,7 +118,7 @@ impl Options {
                 "账户进程启动失败，请检查数据库、插件或账户占用",
             ));
         };
-        let endpoint = match hello["socket"].as_str() {
+        let endpoint = match hello.socket.as_deref() {
             Some(address) => address.to_owned(),
             None => format!(
                 "http://127.0.0.1:{}",
@@ -116,7 +126,7 @@ impl Options {
                     .map_err(|_| Status::internal("无效账户端口"))?
             ),
         };
-        let client = Client::connect(endpoint, &token)
+        let client = Client::connect(endpoint, &hello.token)
             .await
             .map_err(|e| Status::internal(e.to_string()))?;
         let data = client
@@ -128,7 +138,7 @@ impl Options {
             )
             .await?;
         let identity = Identity::decode(data).map_err(|_| Status::internal("无效账户身份"))?;
-        if identity.protocol != self.protocol
+        if identity.protocol != crate::runtime::PROTOCOL_VERSION
             || identity.account_id != id
             || identity.instance_id != *instance
             || identity.config_key != *config

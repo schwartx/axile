@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
-pub(crate) struct Repair {
+pub struct Repair {
     pub progress: Option<pb::RepairProgress>,
     version: Value,
     trades: HashMap<String, Value>,
@@ -72,7 +72,7 @@ impl Repair {
         Ok(())
     }
 
-    pub(crate) fn selected(&self, data: &mut Value, now: String) -> Result<()> {
+    pub fn selected(&self, data: &mut Value, now: String) -> Result<()> {
         let trades = keys(data, "trades")?;
         let settlements = keys(data, "settlements")?;
         let removals = keys(data, "remove_trades")?;
@@ -179,10 +179,7 @@ impl Account {
             match name.as_str() {
                 "version" | "range" | "preview_id" if values.is_string() => (),
                 "quotes" | "assets" | "fees" | "trades" | "remove_trades" | "settlements"
-                    if values.is_array() =>
-                {
-                    ()
-                }
+                    if values.is_array() => {}
                 _ => return Err(Error::invalid("历史修正字段无效")),
             }
         }
@@ -236,9 +233,12 @@ impl Account {
             if scope.is_empty() {
                 Vec::new()
             } else {
-                self.broker
-                    .history_trades(&scope)
-                    .map_err(|e| history_error(e, "成交"))?
+                let rows = self
+                    .broker()?
+                    .query_json("history_trades", json!(scope))
+                    .map_err(|e| history_error(e, "成交"))?;
+                self.advance_repair(scope.len() as u32);
+                rows
             }
         };
         if !rows.is_empty() {
@@ -274,9 +274,13 @@ impl Account {
         let mut result = Vec::new();
         for (symbol, closes) in groups {
             let prices = self
-                .broker
-                .history_prices(symbol, closes.keys().copied().collect())
+                .broker()?
+                .query_json::<HashMap<i64, f64>>(
+                    "history_prices",
+                    json!({"symbol":symbol,"closes":closes.keys().collect::<Vec<_>>()}),
+                )
                 .map_err(|e| history_error(e, "行情"))?;
+            self.advance_repair(closes.len() as u32);
             for (at, times) in closes {
                 if let Some(price) = prices.get(&at).filter(|p| p.is_finite() && **p > 0.) {
                     result.extend(

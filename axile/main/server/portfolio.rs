@@ -1,4 +1,4 @@
-//! 组合配置、试跑与目标刷新。模拟账户试跑使用 Python。
+//! 组合配置、试跑与目标刷新。
 use crate::supervisor::server::params::Input;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -197,21 +197,24 @@ struct Controls {
     risk_symbols: HashSet<String>,
 }
 
-async fn controls(Input(body): Input<Controls>) -> Json<BTreeMap<String, f64>> {
+async fn controls(
+    State(app): State<App>,
+    Input(body): Input<Controls>,
+) -> Result<Json<BTreeMap<String, f64>>> {
     let plan = Targets::from((
         body.target.into_iter().collect(),
         Vec::new(),
         HashSet::new(),
         body.forbidden_symbols,
         body.risk_symbols,
-        crate::instrument::domestic(&body.broker_type),
+        app.plugins().await?["futures"][&body.broker_type] == true,
     ));
-    Json(
+    Ok(Json(
         plan.candidates(&HashSet::new(), |_| true)
             .into_iter()
             .map(|(s, w, ..)| (s, w))
             .collect(),
-    )
+    ))
 }
 
 fn existing(app: &App, account: &Value) -> Result<Arc<Process>> {
@@ -346,8 +349,9 @@ async fn calculate(
     if let Some(error) = script_error(&result)? {
         return Err(calculation_error(&error));
     }
-    let defaults =
-        &app.plugins().await?["brokers"][account["broker_type"].as_str().unwrap()]["defaults"];
+    let plugins = app.plugins().await?;
+    let broker = account["broker_type"].as_str().unwrap();
+    let defaults = &plugins["brokers"][broker]["defaults"];
     let leverage = |key: &str| {
         account[key]
             .as_f64()
@@ -360,13 +364,16 @@ async fn calculate(
     if result.targets.values().any(|n| !n.is_finite()) {
         return Err(Error::invalid("组合目标必须为有限数值"));
     }
-    let raw = json!({"targets":result.targets,"mode":result.mode});
+    let raw =
+        json!({"targets":result.targets,"mode":result.mode,"closed_symbols":result.closed_symbols});
     let normalized = normalize(
         &raw,
         leverage("long_leverage")?,
         leverage("short_leverage")?,
         precision,
-    );
+        plugins["futures"][broker] == true,
+    )
+    .map_err(|e| calculation_error(&e.details))?;
     let mut fields = json!({
         "op":"append", "portfolio_id":portfolio_id, "account_id":account["id"], "source":"manual",
         "by_account":by_account, "calculated_at":now(), "target_mode":result.mode,
@@ -419,8 +426,8 @@ fn rpc_error(status: tonic::Status) -> Value {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LiveTrial {
-    account_id: i64,
+struct Trial {
+    account_id: Option<i64>,
     custom_calc_py_code: String,
     leverage_overrides: Option<Value>,
     simulation_broker: Option<String>,
@@ -428,18 +435,198 @@ struct LiveTrial {
 }
 
 async fn trial(State(app): State<App>, Input(body): Input<Value>) -> Result<Json<Value>> {
-    if body["account_id"].is_null() {
-        let result = app
-            .python
-            .call("portfolio.sample", json!({"body":body}))
+    let input: Trial = serde_json::from_value(body)?;
+    if let Some(id) = input.account_id {
+        return app
+            .jobs
+            .in_flight
+            .clone()
+            .spawn(live_trial(app, id, input))
             .await?;
-        return Ok(trial_result(&result, Value::Null));
     }
-    app.jobs
-        .in_flight
-        .clone()
-        .spawn(live_trial(app, serde_json::from_value(body)?))
-        .await?
+    let broker = input
+        .simulation_broker
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    if broker.is_empty() {
+        return Err(Error::invalid("请选择真实账户或模拟交易接口"));
+    }
+    let sample = tokio::task::spawn_blocking(move || {
+        let info = crate::broker_registry::profile_manifest(&broker)
+            .map_err(|e| Error::invalid(*e.details))?;
+        let descriptor = &info["descriptor"];
+        let mut sample = input
+            .simulation_account
+            .unwrap_or_else(|| descriptor["simulation_account"].clone());
+        if sample.is_null() {
+            return Err(Error::invalid("该交易接口未提供模拟账户预设"));
+        }
+        validate_sample(&sample, descriptor)?;
+        if let Some(overrides) = input.leverage_overrides {
+            validate_overrides(&overrides, &descriptor["leverage"])?;
+            for key in ["long_leverage", "short_leverage"] {
+                if !overrides[key].is_null() {
+                    sample[key] = overrides[key].clone();
+                }
+            }
+        }
+        Ok::<_, Error>(sample)
+    })
+    .await??;
+    let result = app
+        .python
+        .call(
+            "portfolio_sample",
+            json!({
+                "code":input.custom_calc_py_code, "simulation_account":sample
+            }),
+        )
+        .await?;
+    Ok(trial_result(&result, Value::Null))
+}
+
+fn sample_symbol(row: &Value) -> Result<&str> {
+    row["symbol"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.trim() == *s)
+        .ok_or_else(|| Error::invalid("模拟标的不能为空或包含首尾空白"))
+}
+
+fn validate_sample(sample: &Value, descriptor: &Value) -> Result<()> {
+    let account = &sample["account"];
+    let currency = descriptor["currency"].as_str().unwrap_or_default();
+    if currency.trim().is_empty() || account["currency"].as_str().unwrap_or("CNY") != currency {
+        return Err(Error::invalid(format!("模拟账户币种必须为 {currency}")));
+    }
+    for field in ["available_cash", "total_asset"] {
+        if account[field].as_f64().is_none_or(|n| n < 0.) {
+            return Err(Error::invalid("模拟账户资金必须为非负数"));
+        }
+    }
+    for key in ["long_leverage", "short_leverage"] {
+        let n = sample[key]
+            .as_f64()
+            .ok_or_else(|| Error::invalid(format!("模拟账户需要数值 {key}")))?;
+        validate_leverage(key, n, &descriptor["leverage"])?;
+    }
+    let mut symbols = HashSet::new();
+    for quote in sample["quotes"]
+        .as_array()
+        .ok_or_else(|| Error::invalid("模拟行情必须为数组"))?
+    {
+        let symbol = sample_symbol(quote)?;
+        if !symbols.insert(symbol) {
+            return Err(Error::invalid(format!("重复模拟行情: {symbol}")));
+        }
+        validate_sample_quote(
+            quote,
+            symbol,
+            descriptor["units"]["quantity_kind"] == "contract",
+        )?;
+    }
+    validate_sample_positions(&account["positions"], &symbols)
+}
+
+fn validate_sample_positions(rows: &Value, symbols: &HashSet<&str>) -> Result<()> {
+    if rows.is_null() {
+        return Ok(());
+    }
+    let mut positions = HashSet::new();
+    for row in rows
+        .as_array()
+        .ok_or_else(|| Error::invalid("模拟持仓必须为数组"))?
+    {
+        let symbol = sample_symbol(row)?;
+        if !symbols.contains(symbol) {
+            return Err(Error::invalid(format!("缺少模拟行情: {symbol}")));
+        }
+        let direction = row["direction"]
+            .as_str()
+            .ok_or_else(|| Error::invalid("模拟持仓方向无效"))?;
+        if !positions.insert((symbol, direction)) {
+            return Err(Error::invalid(format!(
+                "重复模拟持仓: {symbol} {direction}"
+            )));
+        }
+        let volume = row["volume"]
+            .as_f64()
+            .ok_or_else(|| Error::invalid("模拟持仓数量必须为数值"))?;
+        if !row["available_volume"]
+            .as_f64()
+            .is_some_and(|n| (0.0..=volume).contains(&n))
+        {
+            return Err(Error::invalid(format!(
+                "模拟持仓数量需非负，可用量不能超过持仓量: {symbol}"
+            )));
+        }
+        if !row["avg_price"].is_null() && row["avg_price"].as_f64().is_none_or(|n| n < 0.) {
+            return Err(Error::invalid(format!(
+                "模拟持仓成本价不能为负数: {symbol}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_sample_quote(quote: &Value, symbol: &str, contract: bool) -> Result<()> {
+    if quote["last_price"].as_f64().is_none_or(|n| n <= 0.)
+        || quote["volume"].as_f64().is_none_or(|n| n < 0.)
+        || quote
+            .get("turnover")
+            .is_some_and(|v| v.as_f64().is_none_or(|n| n < 0.))
+        || quote["timestamp"].as_i64().is_none_or(|n| n < 0)
+    {
+        return Err(Error::invalid(format!(
+            "模拟行情价格需为正数，成交量、成交额和时间戳不能为负数: {symbol}"
+        )));
+    }
+    for side in ["bids", "asks"] {
+        for level in quote[side]
+            .as_array()
+            .ok_or_else(|| Error::invalid("模拟盘口必须为数组"))?
+        {
+            if !level.as_array().is_some_and(|pair| pair.len() == 2)
+                || level[0].as_f64().is_none_or(|p| p <= 0.)
+                || level[1].as_f64().is_none_or(|n| n < 0.)
+            {
+                return Err(Error::invalid(format!(
+                    "模拟盘口价格需为正数、数量不能为负数: {symbol}"
+                )));
+            }
+        }
+    }
+    if contract {
+        for key in ["volume_multiple", "price_tick"] {
+            if quote[key].as_f64().is_none_or(|n| n <= 0.) {
+                return Err(Error::invalid(format!(
+                    "模拟期货行情 {symbol} 需要正数 {key}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_leverage(name: &str, value: f64, limits: &Value) -> Result<()> {
+    let min = limits["min"]
+        .as_f64()
+        .ok_or_else(|| Error::invalid("缺少杠杆下限"))?;
+    let max = limits["max"]
+        .as_f64()
+        .ok_or_else(|| Error::invalid("缺少杠杆上限"))?;
+    let step = limits["step"]
+        .as_f64()
+        .filter(|n| *n > 0.)
+        .ok_or_else(|| Error::invalid("无效杠杆步进"))?;
+    let steps = (value - min) / step;
+    if !(min..=max).contains(&value) || (steps - steps.round()).abs() > 1e-9 {
+        return Err(Error::invalid(format!(
+            "{name} 需在 {min}..{max} 之间，步进 {step}"
+        )));
+    }
+    Ok(())
 }
 
 fn value_type(value: &Value) -> &'static str {
@@ -480,9 +667,6 @@ fn validate_overrides(values: &Value, limits: &Value) -> Result<()> {
             format!("extra_forbidden: 不支持的字段: {}", unknown.join(", ")),
         ));
     }
-    let min = limits["min"].as_f64().unwrap();
-    let max = limits["max"].as_f64().unwrap();
-    let step = limits["step"].as_f64().unwrap();
     for name in FIELDS {
         let raw = &values[name];
         if raw.is_null() {
@@ -504,22 +688,16 @@ fn validate_overrides(values: &Value, limits: &Value) -> Result<()> {
         if value < 0. {
             return Err(error("Expected `float` >= 0.0".into()));
         }
-        let steps = (value - min) / step;
-        if !(min..=max).contains(&value) || (steps - steps.round()).abs() > 1e-9 {
-            return Err(Error::invalid(format!(
-                "{name} 需在 {min}..{max} 之间，步进 {step}"
-            )));
-        }
+        validate_leverage(name, value, limits)?;
     }
     Ok(())
 }
 
 // 客户端断开时，账户进程仍在试跑，等 RPC 结束再释放刷新锁。
-async fn live_trial(app: App, input: LiveTrial) -> Result<Json<Value>> {
+async fn live_trial(app: App, id: i64, input: Trial) -> Result<Json<Value>> {
     if input.simulation_broker.is_some() || input.simulation_account.is_some() {
         return Err(Error::invalid("真实账户与模拟账户不能同时指定"));
     }
-    let id = input.account_id;
     let account = app
         .operation(
             portfolio_operation,

@@ -13,7 +13,7 @@ def calculate_portfolio(context):
 
 旧字典返回原始目标权重，之后应用账户杠杆和权重精度；显式数量模式直接给出目标数量，两种模式均保留执行控制。调用时机见[组合函数指南](/guide/functions#什么时候会调用函数)。
 
-需要自行分配目标数量时，可调用 `context.size_weights(weights)`。它按本次调用的行情和读取时的账本状态返回换算证据，不冻结资金或持仓。零权重无需行情。缺少行情或交易规则会中止换算，返回结果时仍应检查每项的 `status` 和 `target_quantity`。提交数量目标后，执行引擎按最新账户状态重新检查。仅提供独立行情或示例快照的试跑环境没有交易账本。
+需要自行分配目标数量时，可调用 `context.size_weights(weights)`。它按本次调用的行情和读取时的账本状态返回换算证据，不冻结资金或持仓。零权重无需行情。缺少行情或交易规则会中止换算，返回结果时仍应检查每项的 `status` 和 `target_quantity`。每项都是只读快照。状态为 `SIZED` 时，目标数量可以是零。状态为 `UNAVAILABLE` 时，目标数量为 `None`，可查看 `reason_code`。提交数量目标后，执行引擎按最新账户状态重新检查。仅提供独立行情或示例快照的试跑环境没有交易账本。
 
 ## 查询方法
 
@@ -34,7 +34,7 @@ def calculate_portfolio(context):
 
 ## 常用模型字段
 
-`context.settings` 固定为本次计算的配置快照，不包含交易接口凭据。无账户试跑默认使用多空杠杆 `1.0`、权重精度 `0.01`，多空杠杆可在工作台临时调整并还原，不提供保存到账户或连接操作。无账户试跑不提供虚构的资产、持仓、行情或订单；实际读取这些数据或 `context.executor` 时会报错，提示先选择账户。不依赖账户的函数可自行读取外部信号并返回权重或目标数量。权重模式仍会在执行层应用对应方向的账户杠杆和权重精度；数量模式直接指定最终目标数量，跳过这两项缩放。
+`context.settings` 固定为本次计算的配置快照，不包含交易接口凭据。无账户试跑默认使用多空杠杆 `1.0`、权重精度 `0.01`，多空杠杆可在工作台临时调整并还原，不提供保存到账户或连接操作。无账户试跑不提供虚构的资产、持仓、行情或订单；实际读取这些数据 时会报错，提示先选择账户。不依赖账户的函数可自行读取外部信号并返回权重或目标数量。权重模式仍会在执行层应用对应方向的账户杠杆和权重精度；数量模式直接指定最终目标数量，跳过这两项缩放。
 
 组合工作台的临时杠杆只覆盖本次试跑的 `settings.long_leverage` 和 `settings.short_leverage`，不修改账户配置或已保存目标。调整后可直接试跑，确认后再显式保存到账户。未读取这两个字段的组合函数，其原始输出不会因临时杠杆而自动缩放。
 
@@ -63,8 +63,8 @@ quote = context.get_quote("rb2701")
 
 ## 查询边界
 
-组合脚本直接通过 `context` 查询资产、行情、挂单和成交。旧脚本的 `context.executor` 指向同一个 Context。依赖常驻账户内部属性或交易方法的脚本需要调整。
+组合脚本直接通过 `context` 查询资产、行情、挂单和成交。依赖常驻账户内部属性或交易方法的脚本需要调整。
 
 预览从已核对的账本读取资产。试跑不会自动执行返回的目标。Python 代码仍在受信任的环境运行，请勿调用外部交易接口或遗留后台任务。
 
-完整定义见 [Context 源码](https://github.com/zengbin93/axile/blob/main/axile/shared/context.py) 和[统一模型目录](https://github.com/zengbin93/axile/tree/main/axile/shared/models)。
+完整定义见 [Context 源码](https://github.com/schwartx/axile/blob/next/axile/portfolio/context.py) 和[统一模型目录](https://github.com/schwartx/axile/tree/next/axile/shared/models)。

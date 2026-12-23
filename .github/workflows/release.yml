@@ -38,7 +38,7 @@ jobs:
         run_suite analysis-core
         run_suite accounting
         run_suite replay
-        run_suite trading
+        run_suite trading --features runtime
         run_suite storage
         run_suite replay-heat --features raw-only
         run_suite storage --features python
@@ -53,14 +53,14 @@ jobs:
       with:
         name: axile-native-core-linux-x86_64
         path: axile/shared/_native
+    - if: runner.os != 'Windows'
+      run: chmod +x axile/shared/_native/axile-validate
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
     - uses: astral-sh/setup-uv@v6
-    - name: Generate the locale required by OpenCTP
-      run: sudo localedef -i zh_CN -f GB18030 zh_CN.GB18030
-    - run: uv sync --locked --group dev --extra ctp --extra gm
-    - run: uv run --no-sync python -c "import gm.api, openctp_ctp"
+    - run: uv sync --locked --group dev --extra tqsdk --extra gm
+    - run: uv run --no-sync python -c "import gm.api, tqsdk"
     - run: uv run --no-sync python -m pytest tests -q --durations=10
 
   type-check:
@@ -75,6 +75,8 @@ jobs:
       with:
         name: axile-native-core-linux-x86_64
         path: axile/shared/_native
+    - if: runner.os != 'Windows'
+      run: chmod +x axile/shared/_native/axile-validate
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -117,6 +119,8 @@ jobs:
       with:
         name: axile-native-core-${{ matrix.platform }}
         path: axile/shared/_native
+    - if: runner.os != 'Windows'
+      run: chmod +x axile/shared/_native/axile-validate
     - name: Use manylinux CPython
       if: runner.os == 'Linux'
       shell: bash
@@ -169,6 +173,8 @@ jobs:
       with:
         name: axile-native-core-${{ matrix.platform }}
         path: axile/shared/_native
+    - if: runner.os != 'Windows'
+      run: chmod +x axile/shared/_native/axile-validate
 
     - uses: actions/download-artifact@v4
       with:
@@ -213,6 +219,8 @@ jobs:
         fi
         uv pip install --python "$PYTHON" wheelhouse/*.whl
         "$PYTHON" -I scripts/verify_release_install.py
+        # Resolve the TQ manifest through the installed adapter without logging in.
+        "$PYTHON" -I -c "from axile.shared._native import _trading; assert _trading.position_targets({'m2701':1}, set(), ['DCE.m'], [], 'tq') == {}"
         "$AXILE" --help
 
     - uses: actions/upload-artifact@v4

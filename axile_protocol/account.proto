@@ -1,0 +1,370 @@
+syntax = "proto3";
+
+package axile.account.v1;
+
+import "axile_protocol/quota.proto";
+import "google/protobuf/descriptor.proto";
+
+enum RuntimeAccess {
+  INTERNAL = 0;
+  STANDARD = 1;
+  IMMEDIATE = 2;
+  IMMEDIATE_LARGE = 3;
+}
+extend google.protobuf.MethodOptions {
+  RuntimeAccess runtime_access = 51002;
+}
+
+// Regenerate with grpcio-tools 1.62.3 in an isolated environment:
+// python -m grpc_tools.protoc -I. --python_out=. --pyi_out=. axile_protocol/*.proto
+service AccountService {
+  rpc Identify(Empty) returns (Identity);
+  rpc Connect(ConnectRequest) returns (Connection) { option (runtime_access) = STANDARD; }
+  rpc Disconnect(Empty) returns (Connection) { option (runtime_access) = STANDARD; }
+  rpc Shutdown(Empty) returns (Empty);
+  rpc Execute(ExecuteRequest) returns (ExecutionAccepted) { option (runtime_access) = IMMEDIATE; }
+  rpc GetExecution(ExecutionQuery) returns (ExecutionStatus) { option (runtime_access) = STANDARD; }
+  rpc Terminate(TerminateRequest) returns (Termination) { option (runtime_access) = IMMEDIATE; }
+  rpc GetAssets(Empty) returns (Assets);
+  rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
+  rpc RepairHistory(HistoryRequest) returns (CommandResult) { option (runtime_access) = IMMEDIATE_LARGE; }
+  rpc SaveCorrections(HistoryRequest) returns (CommandResult) { option (runtime_access) = IMMEDIATE_LARGE; }
+  rpc StageCorrections(HistoryRequest) returns (Empty);
+  rpc GetSignalParameters(Symbols) returns (SignalParameters);
+  rpc GetRepairTrades(Empty) returns (Trades);
+  rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
+  rpc PlanRebalance(PortfolioRequest) returns (RebalancePlan);
+  rpc GetInstruments(InstrumentsRequest) returns (Instruments);
+  rpc QuerySignalParameters(stream SignalParameters) returns (stream SignalParameterRequest);
+  rpc GetMarginRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
+  rpc GetSignalRates(Symbol) returns (Rates);
+  rpc GetCommissionRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
+  rpc GetSettlementInfo(StatementDate) returns (Settlement);
+  rpc QueryPlugin(PluginQuery) returns (CommandResult);
+  rpc GetValuationQuotes(Symbols) returns (Quotes);
+  rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (runtime_access) = IMMEDIATE_LARGE; }
+  rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (runtime_access) = STANDARD; }
+  rpc ScheduleIdle(Empty) returns (IdleWindow);
+  rpc GetQuota(QuotaRequest) returns (Quota);
+  rpc MirrorQuota(Empty) returns (stream QuotaPacket);
+  rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (runtime_access) = STANDARD; }
+  rpc Watch(stream RuntimeFrame) returns (stream RuntimeFrame) { option (runtime_access) = STANDARD; }
+  rpc Sync(SyncRequest) returns (SyncResult) { option (runtime_access) = STANDARD; }
+  rpc CancelOrder(CancelRequest) returns (CommandResult) { option (runtime_access) = STANDARD; }
+}
+
+message Empty {}
+message IdleWindow { bool idle = 1; }
+message Identity {
+  uint32 protocol = 1;
+  int64 account_id = 2;
+  string instance_id = 3;
+  string config_key = 4;
+  reserved 5;
+  bool signal_account = 6;
+}
+message ConfigReceipt { string request_id = 1; bool deferred = 2; }
+message ConfigUpdate { bytes patch_json = 1; reserved 2; }
+message ConnectRequest {
+  bool force = 1;
+  reserved 2;
+  reserved "expected_trading_day";
+  bool connect_account = 3;
+}
+message Connection {
+  reserved 2;
+  reserved "trading_day";
+  bool ready = 3;
+  reserved 4;
+  bool needs_reconciliation = 5;
+  uint64 sequence = 6;
+  reserved 1, 7, 9, 10;
+  int64 sampled_at_ms = 8;
+  TradingConnection trading = 11;
+  MarketConnection market = 12;
+  optional string last_success_at = 13;
+  optional string last_failure_at = 14;
+}
+message TradingConnection {
+  string status = 1;
+  ConnectionSession session = 2;
+  optional bytes progress_json = 3;
+}
+message MarketConnection {
+  string status = 1;
+  int64 sampled_at_ms = 2;
+}
+message ConnectionSession {
+  string status = 1;
+  string observed_at = 2;
+  optional string message = 3;
+  optional string label = 4;
+  string kind = 5;
+  optional bytes error_json = 6;
+  optional bytes presentation_json = 7;
+}
+message ExecuteRequest {
+  enum Kind { UNSPECIFIED = 0; REBALANCE = 1; CLEAR_POSITIONS = 2; }
+  reserved 1, 5, 6;
+  string trigger_source = 2;
+  optional string supplement_step_id = 3;
+  bytes session_json = 4;
+  Kind kind = 7;
+  string command_id = 8; // Receipt lookup only; execution identity belongs to the account.
+}
+message ExecutionAccepted {
+  string execution_id = 1;
+  reserved 2;
+}
+message ExecutionQuery { string execution_id = 1; }
+message ExecutionStatus {
+  string execution_id = 1;
+  string status = 2;
+  string kind = 3;
+}
+message TerminateRequest {
+  enum Mode { GRACEFUL = 0; CANCEL_PENDING = 1; }
+  Mode mode = 1;
+  optional string reason = 2;
+  // Empty selects the whole account, including supplements.
+  optional string execution_id = 3;
+}
+message Termination {
+  optional string execution_id = 1;
+  optional string status = 2;
+  bool supplements_cancelled = 3;
+}
+message Assets {
+  reserved 1 to 6;
+  // Full public AccountAssets representation, including broker-specific positions.
+  bytes assets_json = 7;
+}
+message StatementDate { string day = 1; }
+message Income {
+  string external_id = 1;
+  string kind = 2;
+  string category = 3;
+  double amount = 4;
+  string currency = 5;
+  string occurred_at = 6;
+  string symbol = 7;
+  string trade_id = 8;
+}
+message IncomeStatement { repeated Income rows = 1; }
+message OrderKey { string symbol = 1; string order_id = 2; }
+message CancelRequest {
+  OrderKey order = 1;
+  string instance_id = 2;
+  string command_id = 3;
+}
+enum Fact {
+  FACT_UNSPECIFIED = 0;
+  ASSETS = 1;
+  OPEN_ORDERS = 2;
+  ORDERS = 3;
+  TRADES = 4;
+  CASH_FLOWS = 5;
+}
+message SyncRequest {
+  repeated Fact facts = 1; // Nonempty; explicitly select all supported facts for a full sync.
+  string symbol = 2; // Only for ORDERS and TRADES.
+}
+message SyncResult {
+  repeated string errors = 1;
+  string cash_flow_sync = 2;
+}
+message PluginQuery { bytes request_json = 1; }
+message HistoryRequest { bytes data_json = 1; string progress_id = 2; }
+message SignalParameters { bytes parameters_json = 1; string error = 2; }
+message SignalParameterRequest { int64 account_id = 1; repeated string symbols = 2; }
+message Trades { repeated bytes trades_json = 1; }
+message PortfolioRequest {
+  int64 portfolio_id = 1;
+  optional double long_leverage = 2;
+  optional double short_leverage = 3;
+  bool trial = 4;
+  bool capture_output = 5;
+  optional string draft_source = 6;
+}
+message RebalancePlan {
+  Portfolio portfolio = 1;
+  bytes rows_json = 2;
+  string planning_error = 3;
+}
+message Portfolio {
+  string mode = 1;
+  map<string, double> targets = 2;
+  repeated string closed_symbols = 3;
+  bytes reference_quotes_json = 4;
+  map<string, string> output = 5;
+  optional bytes validation_error_json = 6;
+}
+message Symbol { string symbol = 1; }
+message Symbols { repeated string symbols = 1; }
+message Rates { bytes rates_json = 1; }
+message Settlement { bytes statement_json = 1; }
+message Quotes { map<string, bytes> quotes_json = 1; }
+message Instrument {
+  string exchange = 1;
+  string symbol = 2;
+  string kind = 3;
+  double multiplier = 4;
+  double tick = 5;
+  string expiry = 6;
+  reserved 7;
+  string product = 8;
+  string underlying = 9;
+  optional double strike = 10;
+  string option_type = 11;
+  optional int32 min_limit = 12;
+  optional int32 max_limit = 13;
+  optional int32 min_market = 14;
+  optional int32 max_market = 15;
+  string limits_day = 16;
+}
+message InstrumentsRequest {
+  reserved 1, 3;
+  repeated string symbols = 2;
+  repeated string products = 4;
+  bool save_products = 5;
+}
+message Instruments {
+  repeated Instrument rows = 1;
+  reserved 2;
+  uint32 kept = 3;
+}
+message ReplayStatus {
+  bool desired = 1;
+  string state = 2;
+  reserved 3, 4;
+  optional string recording_id = 5;
+  optional string error = 6;
+  optional string reason = 7;
+}
+message ConnectionStep { string run_id = 1; string step_id = 2; }
+message ConnectionTable { bytes table_json = 1; }
+message WatchRequest {
+  enum Topic {
+    reserved "DETAIL", "SUMMARY";
+    reserved 1;
+    UNSPECIFIED = 0;
+    ESTIMATE = 2;
+    ORDERS = 3;
+    ASSETS = 4;
+    ACTIVITY = 5;
+    BASIC = 6;
+    CONNECTION = 7;
+    EXECUTION = 8;
+    SCHEDULE = 9;
+    OBSERVATION = 10;
+    PERFORMANCE = 11;
+    RESULT = 12;
+    reserved 13;
+    reserved "RECONCILIATION";
+    TARGET = 18;
+    RECORDING = 14;
+    REPAIR = 15;
+    JOURNAL = 16;
+    FLOWS = 17;
+  }
+  Topic topic = 9;
+  reserved 1, 2;
+  reserved "equity", "assets";
+  string activity_symbol = 3;
+  uint32 activity_limit = 4;
+  reserved 5, 6, 7, 8;
+}
+message CommandResult { bytes result_json = 1; }
+message Progress {
+  optional string execution_id = 1;
+  string phase = 2;
+  string changed_at = 3;
+  int64 sampled_at_ms = 4;
+  string status = 5;
+  string kind = 6;
+  reserved 7, 8;
+}
+message RepairProgress { string progress_id = 1; uint32 done = 2; uint32 total = 3; }
+message AccountBasic {
+  string name = 1;
+  optional string remark = 2;
+  string broker_type = 3;
+  string market = 4;
+  string currency = 5;
+  optional double long_leverage = 6;
+  optional double short_leverage = 7;
+  optional int64 portfolio_id = 8;
+  string updated_at = 9;
+}
+message AccountSchedule {
+  bool is_started = 1;
+  bool is_scheduled = 2;
+  optional string next_run_time = 3;
+}
+message Equity { int64 sampled_at_ms = 1; optional bytes estimate_json = 2; }
+message QuotaRequest { bool display = 1; }
+message Quota {
+  reserved 2;
+  reserved "control_json";
+  int64 sampled_at_ms = 1;
+  axile.quota.v1.Snapshot snapshot = 3;
+}
+message AccountUpdate {
+  int64 account_id = 14;
+  reserved 15, 16;
+  string instance_id = 1;
+  uint64 revision = 2;
+  bool reset = 3;
+  Connection connection = 4;
+  Progress execution = 5;
+  reserved 6, 8;
+  reserved "orders", "quota";
+  Equity equity = 7;
+  optional bytes assets_json = 9;
+  optional bytes activity_json = 10;
+  optional bytes current_orders_json = 11;
+  AccountBasic basic = 17;
+  AccountSchedule schedule = 18;
+  optional bytes observation_json = 19;
+  optional bytes performance_json = 20;
+  optional bytes result_json = 21;
+  reserved 22;
+  optional bytes target_json = 28;
+  uint64 generation = 23;
+  ReplayStatus recording = 24;
+  RepairProgress repair = 25;
+  int64 journal_event_id = 26;
+  int64 flow_updated_at_us = 27;
+  reserved 12, 13;
+}
+
+// ACK echoes the opaque identity only.
+message QuotaPacket {
+  reserved 1, 2;
+  reserved "payload";
+  string instance_id = 3;
+  axile.quota.v1.State state = 4;
+}
+
+// WatchAccounts is local to Runtime Proxy (account_id = 0, empty request).
+message ArchivedAccount {
+  int64 account_id = 1;
+  string name = 2;
+  string broker_type = 3;
+  string market = 4;
+  optional int64 portfolio_id = 5;
+  string archived_at = 6;
+}
+message AccountList {
+  repeated int64 ids = 1;
+  repeated ArchivedAccount archived = 2;
+}
+
+// Request IDs are scoped to one WebSocket or one internal Watch stream.
+message RuntimeFrame {
+  int64 account_id = 1;
+  uint32 request_id = 2;
+  optional bytes payload = 3; // 请求省略载荷表示取消，空字节仍是合法消息。
+  string method = 4;
+  uint32 status = 5; // 原生 gRPC 状态码。
+}

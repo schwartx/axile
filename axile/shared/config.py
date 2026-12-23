@@ -1,125 +1,15 @@
-"""定义从运行环境加载的公共配置模型.
-
-Notes
------
-主服务端配置**只有两个来源**：``config.toml``（由 Web 初始化 / 系统配置向导生成、维护，
-是唯一可编辑真源）与代码默认值。刻意**不从进程环境变量读取任何配置值**，避免用户在向导
-里改了却被 env var 静默覆盖。读取哪个 TOML 文件可由 ``AXILE_CONFIG_TOML`` 指定（仅为
-「指向哪个文件」的启动期指针，本身不承载配置值）。主服务端 **不读取** ``.env``
-（仿真服务端仍读取其自身的 ``.env``）。
-"""
+"""Python 宿主只指定 TOML 位置。字段、默认值与向导校验由 Rust 维护。"""
 
 import os
-import tomllib
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
-from msgspec import Meta
+from axile.shared._native._core import Settings
 
-from axile.shared.serialization import parse_input
-
-# 应用级常量：不再作为可配置项，硬编码于此。
-PROJECT_NAME = "AXILE"
-API_V1_STR = "/api/v1"
-
-# 账户 worker 内的交易接口 SDK 可能切换进程工作目录。
-STARTUP_DIRECTORY = Path.cwd()
-
-# 配置文件环境变量：仅指定「读取哪个 TOML 文件」的启动期指针，**不承载任何配置值本身**。
-# 默认 ``./config.toml``（由初始化 / 系统配置向导生成、维护，用户不应手改）；外部启动器可用它
-# 指向另一份独立配置而不污染默认文件。
 CONFIG_TOML_ENV = "AXILE_CONFIG_TOML"
-
-# 向导托管的配置文件路径（由初始化 / 系统配置向导生成、维护，用户不应手改）。
-CONFIG_TOML_PATH = Path(os.environ.get(CONFIG_TOML_ENV, "./config.toml"))
-
-SqliteDsn = str
-
-
-@dataclass(kw_only=True)
-class Settings:
-    """
-    定义 Axile 主服务端使用的应用配置.
-
-    Attributes
-    ----------
-    environment : Literal["local", "staging", "production"]
-        当前运行环境标识。
-    browser_title : str
-        浏览器标签标题；为空时根据访问地址生成。
-    sqlalchemy_database_uri : SqliteDsn
-        SQLite 文件地址，字段名保留旧配置兼容。
-    exe_err_feishu_key : str
-        执行异常通知使用的飞书机器人密钥。
-    app_log_dir : Path
-        应用日志目录。
-    axile_log_rotation : str
-        日志滚动策略。
-    algorithm_modules : list[str]
-        需要额外加载的算法模块列表（显式的可导入模块名，如 ``pkg.mod``）。
-    algorithm_directories : list[str]
-        用户算法目录列表。主进程按需读取元数据，账户进程在启动时加载算法。
-        为空时回退到默认目录 ``user_algorithms``。
-
-    Notes
-    -----
-    加载时按 ``config.toml > 类默认值`` 的优先级读取配置，见
-    :func:`load_settings`；**不读取任何进程环境变量作为配置值**。所有字段
-    均带默认值，因此在缺失 ``config.toml`` 时也能成功实例化，从而支持「未配置即进入初始化
-    向导」的启动流程；是否完成初始化由 :func:`is_configured` 判定（以 ``config.toml`` 是否
-        存在为准）。
-    """
-
-    environment: Literal["local", "staging", "production"] = "local"
-    browser_title: Annotated[str, Meta(max_length=120)] = ""
-
-    time_check_first_run: bool = False
-
-    sqlalchemy_database_uri: SqliteDsn = "sqlite+aiosqlite:///./axile.db"
-    exe_err_feishu_key: str = ""
-    system_execution_notification_mode: Literal["default", "function"] = "default"
-    system_execution_notification_code: str = ""
-    app_log_dir: Path = Path("./logs")
-    axile_log_rotation: str = "1 day"
-    algorithm_modules: list[str] = field(default_factory=list)
-    algorithm_directories: list[str] = field(default_factory=list)
-
-
-def validate_sqlite_dsn(value: str) -> str:
-    """验证应用使用的 SQLite URL 协议。"""
-    if not isinstance(value, str) or urlsplit(value).scheme != "sqlite+aiosqlite":
-        raise ValueError("数据库地址必须使用 sqlite+aiosqlite 协议")
-    return value
-
-
-def load_settings(**overrides) -> Settings:
-    """从唯一配置文件和显式覆盖加载设置，不读取环境配置值。"""
-    values = tomllib.loads(CONFIG_TOML_PATH.read_text(encoding="utf-8")) if CONFIG_TOML_PATH.exists() else {}
-    values.update(overrides)
-    if "app_log_dir" in values:
-        values["app_log_dir"] = Path(values["app_log_dir"])
-    result = parse_input(Settings, values)
-    validate_sqlite_dsn(result.sqlalchemy_database_uri)
-    return result
-
-
-settings = load_settings()
+CONFIG_TOML_PATH = Path(os.environ.get(CONFIG_TOML_ENV, "./config.toml")).resolve()
+settings = Settings(CONFIG_TOML_PATH)
 
 
 def is_configured() -> bool:
-    """
-    判断主服务端是否已完成初始化配置.
-
-    Returns
-    -------
-    bool
-        当 ``config.toml`` 存在时返回 ``True``；否则返回 ``False``，此时服务端应进入
-        初始化向导模式。
-
-    Notes
-    -----
-    初始化向导保存时由主进程写出 :data:`CONFIG_TOML_PATH`。
-    """
+    """配置文件存在时才启动账户服务。"""
     return CONFIG_TOML_PATH.exists()

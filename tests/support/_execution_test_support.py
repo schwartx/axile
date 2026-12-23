@@ -1,28 +1,59 @@
 """在隔离库创建账户、补发组和受理记录。"""
 
-import asyncio
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from uuid import uuid4
 
-from axile.shared.db.models import Account
-from axile.shared.serialization import to_payload
+from axile.shared._native import _trading
 from tests.conftest import native_store_call
 
 
 def create_account(path, *, broker_type="ctp", **overrides):
-    account = Account(
-        id=1,
-        name=f"{broker_type}-sim",
-        market="cn_futures",
-        broker_type=broker_type,
-        is_started=True,
-        brokerage=broker_type,
+    account = {
+        "name": f"{broker_type}-sim",
+        "market": "cn_futures",
+        "broker_type": broker_type,
+        "brokerage": broker_type,
+        "is_started": True,
+        "account_config": {},
+        "broker_options": {},
+        "account_control_preset": "default",
+        "cron_expr": "",
+        "weight_precision": 0.01,
+        "algorithm": {},
+        "execution_timeout": 180,
+        "futures_close_policy": {},
+        "backtest_weight_type": "cs",
+        "backtest_fee_rate": 0.0,
         **overrides,
-    )
-    result = native_store_call(
-        path, "account_create", {"account": to_payload(account, mode="json"), "now": "2026-10-23T10:00:00+08:00"}
-    )
+    }
+    result = native_store_call(path, "account_create", {"account": account, "now": "2026-10-23T10:00:00+08:00"})
     assert isinstance(result, dict)
     return result["account"]
+
+
+@contextmanager
+def account_reports(path):
+    """退出前写完所有成交，异常时也要释放记账线程。"""
+    ledger = _trading.StandaloneReports()
+    close = _trading.start_account_storage(ledger, path, 1)
+    try:
+        yield ledger
+    finally:
+        close()
+
+
+def signal_account(path, *, portfolio_id=None):
+    create_account(
+        path,
+        portfolio_id=portfolio_id,
+        broker_type="rebalance_signal",
+        account_config=dict(
+            quote_source=dict(kind="custom", code="test"),
+            manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
+        ),
+        algorithm={"method": "SINGLE-MAKER", "params": {}},
+    )
 
 
 def scheduled_account(path):
@@ -36,18 +67,14 @@ def scheduled_account(path):
     create_account(path, portfolio_id=1, cron_expr="*/15 * * * *", supplement={"count": 1, "interval_minutes": 1})
 
 
-async def seed_group(path, base):
-    from axile.main.execution import supplements
-    from axile.shared.repositories import get_account
-
-    account = await get_account(1)
-    assert account is not None and account.supplement is not None
+def seed_group(path, base):
+    """固定 scheduled_account 的历史指纹，验证 Rust 仍能接受已有排程。"""
     group = {
         "id": "group",
-        "fingerprint": supplements.fingerprint(account),
+        "fingerprint": "37ed27a0b099843cecfa8dade610ad8eca3c7e4c06bcffb90728e0b0290ee9b9",
         "base_scheduled_at": base.isoformat(),
         "expires_at": (base + timedelta(minutes=15)).isoformat(),
-        "configured_count": account.supplement.count,
+        "configured_count": 1,
         "effective_count": 0,
     }
     step = {"id": "first", "group_id": group["id"], "index": 0, "scheduled_at": base.isoformat()}
@@ -57,19 +84,15 @@ async def seed_group(path, base):
 
 
 def seed_execution(path, execution_id, now, *, supplement=False):
-    from axile.shared.connection_state import begin_connection_instance
-    from axile.shared.repositories import get_account
-
-    binding = begin_connection_instance(asyncio.run(get_account(1)))
-    assert binding is not None
-    step_id = asyncio.run(seed_group(path, datetime.fromisoformat(now))) if supplement else None
+    account = native_store_call(path, "account_get", {"account_id": 1})
+    identity = dict(account_id=1, broker_type=account["broker_type"], instance_id=uuid4().hex)
+    assert native_store_call(path, "connection_begin", {**identity, "account_config": account["account_config"]})
+    step_id = seed_group(path, datetime.fromisoformat(now)) if supplement else None
     request = {
-        "account_id": 1,
+        **identity,
         "execution_id": execution_id,
-        "instance_id": binding.instance_id,
         "kind": "rebalance",
         "trigger_source": "supplement" if step_id else "manual",
-        "broker_type": "ctp",
         "algorithm": "SINGLE-MAKER",
         "supplement_step_id": step_id,
         "created_at": now,
@@ -79,3 +102,4 @@ def seed_execution(path, execution_id, now, *, supplement=False):
     native_store_call(path, "execution_accepted", request)
     if supplement:
         assert native_store_call(path, "execution_started", {**request, "started_at": now})
+    return request

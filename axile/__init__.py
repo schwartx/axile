@@ -1,4 +1,4 @@
-"""CLI 帮助和日志命令不需要加载原生交易模型。"""
+"""按需加载交易模型，CLI 帮助无需加载原生扩展。"""
 
 from typing import TYPE_CHECKING, Any
 

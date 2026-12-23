@@ -7,25 +7,14 @@ Axile 统一 CLI 入口.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, NotRequired, Optional, TypedDict
+from typing import Annotated, Optional
 
 import typer
 
 
-class _ServerOptions(TypedDict):
-    host: str
-    port: int
-    algorithm_dir: Path
-    workers: int | None
-    reload: bool
-    reload_dirs: list[Path]
-    migration_runner: NotRequired[Callable[[], None]]
-
-
-def create_app(migration_runner: Callable[[], None] | None = None) -> typer.Typer:
-    """创建 CLI 应用，发行层可注入启动前迁移编排。"""
+def create_app(private_rules: dict | None = None) -> typer.Typer:
+    """发行层只提供迁移规则，启动和事务由 Rust 处理。"""
     app = typer.Typer(
         name="axile", help="Axile 量化交易框架 CLI 工具集", invoke_without_command=True, rich_markup_mode="rich"
     )
@@ -36,7 +25,7 @@ def create_app(migration_runner: Callable[[], None] | None = None) -> typer.Type
         host: Annotated[str, typer.Option(help="监听地址（仅允许回环地址）")] = "127.0.0.1",
         port: Annotated[int, typer.Option(help="监听端口")] = 8000,
         algorithm_dir: Annotated[Path, typer.Option(help="用户算法目录")] = Path("user_algorithms"),
-        workers: Annotated[Optional[int], typer.Option(help="工作进程数；当前仅支持 1，更大值会被拒绝")] = None,
+        workers: Annotated[Optional[int], typer.Option(help="工作进程数，仅支持 1")] = None,
         reload: Annotated[bool, typer.Option(help="启用后端热重载（开发模式）")] = False,
         reload_dir: Annotated[Optional[list[Path]], typer.Option(help="热重载监听目录，可多次传入")] = None,
     ) -> None:
@@ -44,17 +33,15 @@ def create_app(migration_runner: Callable[[], None] | None = None) -> typer.Type
         if ctx.invoked_subcommand is None:
             from axile.main.main import run_server
 
-            kwargs = _ServerOptions(
+            run_server(
                 host=host,
                 port=port,
                 algorithm_dir=algorithm_dir,
                 workers=workers,
                 reload=reload,
                 reload_dirs=reload_dir or [],
+                private_rules=private_rules,
             )
-            if migration_runner is not None:
-                kwargs["migration_runner"] = migration_runner
-            run_server(**kwargs)
 
     @app.command("logs")
     def logs(
@@ -62,7 +49,7 @@ def create_app(migration_runner: Callable[[], None] | None = None) -> typer.Type
         tree: Annotated[bool, typer.Option("--tree", help="按过程树查看")] = False,
         stats: Annotated[bool, typer.Option("--stats", help="显示各运行最后保存的累计丢弃计数")] = False,
     ) -> None:
-        """读取日志时间线、过程树或计数；无需启动服务或加载原生扩展。"""
+        """读取日志时间线、过程树或计数；使用本机原生扩展，无需启动服务。"""
         from axile.shared.log_files import LogDecodeError, format_logs
 
         try:

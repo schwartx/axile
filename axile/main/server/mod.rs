@@ -23,6 +23,7 @@ pub(super) mod trace;
 mod transfer;
 mod websocket;
 
+pub(crate) use init::Settings;
 use params::Params;
 
 use std::net::{IpAddr, Ipv4Addr};
@@ -58,7 +59,7 @@ pub(super) type App = Arc<Service>;
 
 pub(super) struct Service {
     supervisor: Option<Arc<Manager>>,
-    python: python::Runtime,
+    python: python::Callbacks,
     static_root: PathBuf,
     config: Value,
     requirements: notifications::Requirements,
@@ -77,12 +78,7 @@ pub(super) struct Service {
 
 impl Service {
     async fn plugins(&self) -> Result<&Value> {
-        self.plugins
-            .get_or_try_init(|| {
-                self.python
-                    .call("capabilities.snapshot", serde_json::json!({}))
-            })
-            .await
+        self.plugins.get_or_try_init(broker::capabilities).await
     }
 
     async fn account(&self, id: i64) -> Result<Value> {
@@ -323,16 +319,17 @@ fn startup_error(error: Error) -> PyErr {
 #[pymethods]
 impl Server {
     #[staticmethod]
-    #[pyo3(signature=(host, port, static_root, config, invoke, supervisor=None))]
+    #[pyo3(signature=(address, static_root, settings, config, callbacks, supervisor=None))]
     fn start<'py>(
         py: Python<'py>,
-        host: &str,
-        port: u16,
+        address: (&str, u16),
         static_root: PathBuf,
-        config: &[u8],
-        invoke: Py<PyAny>,
+        settings: &Settings,
+        config: &Bound<'_, pyo3::types::PyDict>,
+        callbacks: std::collections::HashMap<String, Py<PyAny>>,
         supervisor: Option<&AccountSupervisor>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let (host, port) = address;
         let ip = match host {
             "localhost" => IpAddr::V4(Ipv4Addr::LOCALHOST),
             _ => host
@@ -342,14 +339,17 @@ impl Server {
         if !ip.is_loopback() {
             return Err(pyo3::exceptions::PyValueError::new_err("仅允许回环地址"));
         }
-        let mut config: Value = serde_json::from_slice(config)
+        let mut config = crate::bindings::codec::payload(config.as_any())?;
+        let init = serde_json::to_value(settings)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        config["app_log_dir"] = init["app_log_dir"].clone();
+        config["time_check_first_run"] = init["time_check_first_run"].clone();
         let (jobs, receiver) = background::Jobs::new();
         let app = Arc::new(Service {
             supervisor: supervisor.map(|s| s.0.clone()),
-            python: python::Runtime::new(py, invoke)?,
+            python: python::Callbacks::new(py, callbacks)?,
             static_root: static_root.canonicalize().unwrap_or(static_root),
-            init: tokio::sync::RwLock::new(config["init"].take()),
+            init: tokio::sync::RwLock::new(init),
             config,
             requirements: Default::default(),
             plugins: Default::default(),

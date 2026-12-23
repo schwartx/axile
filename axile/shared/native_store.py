@@ -2,39 +2,32 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from typing import Any
 
 from axile.shared._native import _core
 from axile.shared.logging import native_log_scope
 
 
-def native_operation_sync(name: str, request: object, *native_args: Any, database: str | None = None) -> Any:
+def database_path() -> str:
+    """显式指定数据库的独立工具无需加载服务配置。"""
+    from axile.shared.config import settings
+
+    return str(settings.database_path)
+
+
+def native_operation_sync(name: str, request: object, *, database: str | None = None) -> Any:
     """序列化业务请求；事实阶段由原生编码器处理非有限数。"""
     if database is None:
-        from axile.shared.core.db import database_path
-
         database = database_path()
-    evidence_input = name in getattr(_core, "EVIDENCE_INPUT_STAGES", ())
+    evidence_input = name in _core.EVIDENCE_INPUT_STAGES
     with native_log_scope(request):
-        return getattr(_core, name)(
-            database, json.dumps(request, ensure_ascii=False, allow_nan=evidence_input), *native_args
-        )
-
-
-async def native_operation(name: str, request: object, *native_args: Any, database: str | None = None) -> Any:
-    """在线程中调用完整业务阶段，避免 SQLite 等待阻塞事件循环。"""
-    return await native_call(native_operation_sync, name, request, *native_args, database=database)
+        return getattr(_core, name)(database, json.dumps(request, ensure_ascii=False, allow_nan=evidence_input))
 
 
 async def native_call(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """等待原生调用结束再传播取消，保留调用方的锁和任务占用。"""
-    return await finish_before_cancel(asyncio.to_thread(call, *args, **kwargs))
-
-
-async def finish_before_cancel[T](operation: Coroutine[Any, Any, T]) -> T:
-    """已开始的写入及其收尾完成后，再向持锁调用方传播取消。"""
-    worker = asyncio.create_task(operation)
+    worker = asyncio.create_task(asyncio.to_thread(call, *args, **kwargs))
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:

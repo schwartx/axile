@@ -5,18 +5,47 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
 from threading import Event
+from types import SimpleNamespace
 
 import grpc
 import pytest
+from google.protobuf import symbol_database
 
 from axile.account.process import _settings
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, get_default_clock, set_default_clock
-from axile.main.execution import receipts
 from axile.shared._native import _core
-from axile.shared.core import db
-from axile.shared.protocol import account_pb2 as pb
-from axile.shared.protocol.account_pb2_grpc import AccountServiceStub
+from axile_protocol import account_pb2 as pb
+from tests.conftest import native_store_call
 from tests.support._execution_test_support import create_account
+
+
+def account_stub(channel):
+    """从协议描述绑定测试用 RPC，生产包无需 Python gRPC 客户端。"""
+    service = pb.DESCRIPTOR.services_by_name["AccountService"]
+    symbols = symbol_database.Default()
+    stub = SimpleNamespace()
+    for method in service.methods:
+        request = "stream" if method.client_streaming else "unary"
+        response = "stream" if method.server_streaming else "unary"
+        bind = getattr(channel, f"{request}_{response}")
+        call = bind(
+            f"/{service.full_name}/{method.name}",
+            request_serializer=symbols.GetSymbol(method.input_type.full_name).SerializeToString,
+            response_deserializer=symbols.GetSymbol(method.output_type.full_name).FromString,
+        )
+        setattr(stub, method.name, call)
+    return stub
+
+
+async def shutdown(stub):
+    """终止请求返回后，账户可能仍在提交执行结果。"""
+    await stub.Terminate(pb.TerminateRequest(), timeout=3)
+    async with asyncio.timeout(5):
+        call = stub.Shutdown(pb.Empty())
+        while await call.code() == grpc.StatusCode.ABORTED:
+            await asyncio.sleep(0.01)
+            call = stub.Shutdown(pb.Empty())
+        await call
 
 
 @asynccontextmanager
@@ -28,31 +57,32 @@ async def account_rpc(path, *, scheduled=False):
     settings = _settings()
     set_default_clock(clock)
     try:
-        runtime = _core.AccountRuntime.start(str(path), 1, "test", settings, clock, diagnostic=not scheduled)
+        runtime = _core.AccountWorker.start(str(path), 1, "test", settings, clock, diagnostic=not scheduled)
         credentials = grpc.composite_channel_credentials(
             grpc.local_channel_credentials(), grpc.access_token_call_credentials("test")
         )
         async with grpc.aio.secure_channel(f"127.0.0.1:{runtime.port}", credentials) as channel:
-            stub = AccountServiceStub(channel)
+            stub = account_stub(channel)
             try:
                 yield stub, runtime, clock, runtime.instance_id
             finally:
-                await stub.Terminate(pb.TerminateRequest(), timeout=3)
-                async with asyncio.timeout(5):
-                    while True:
-                        try:
-                            await stub.Shutdown(pb.Empty())
-                            break
-                        except grpc.aio.AioRpcError as exc:
-                            if exc.code() != grpc.StatusCode.ABORTED:
-                                raise
-                            await asyncio.sleep(0.01)
+                await shutdown(stub)
                 await asyncio.to_thread(runtime.wait)
     finally:
         set_default_clock(before)
 
 
-def hold_connection(release, runtime):
+def tq_account(native_database):
+    """为隔离账户服务提供本地模拟配置。"""
+    create_account(
+        native_database,
+        broker_type="tq",
+        portfolio_id=None,
+        account_config={"account_mode": "sim", "tq_username": "test", "tq_password": "test"},
+    )
+
+
+def hold_connection(release):
     """在连接阶段保持执行占用，直到测试发出终止命令。"""
     release.wait(5)
     raise ConnectionError("测试连接结束")
@@ -60,10 +90,9 @@ def hold_connection(release, runtime):
 
 @pytest.mark.anyio
 async def test_busy_account_never_queues_or_replaces_execution(native_database, monkeypatch):
-    monkeypatch.setattr(db, "database_path", lambda: str(native_database))
+    tq_account(native_database)
     release = Event()
-    monkeypatch.setattr("axile.brokers.registry.create", partial(hold_connection, release))
-    create_account(native_database, portfolio_id=None)
+    monkeypatch.setattr("axile.brokers.tq.broker.TQBroker.connect", partial(hold_connection, release))
     async with account_rpc(native_database) as (stub, *_):
         web = (("x-axile-transport", "websocket"),)
         request = pb.ExecuteRequest(kind=pb.ExecuteRequest.REBALANCE, trigger_source="scheduler", command_id="a" * 32)
@@ -74,17 +103,16 @@ async def test_busy_account_never_queues_or_replaces_execution(native_database, 
         first = await stub.Execute(request, metadata=web)
         known = await stub.GetExecution(pb.ExecutionQuery(execution_id=request.command_id), metadata=web)
         assert known.execution_id == first.execution_id != request.command_id
-        clear = pb.ExecuteRequest(command_id="clear", kind=pb.ExecuteRequest.CLEAR_POSITIONS, trigger_source="manual")
-        with pytest.raises(grpc.aio.AioRpcError) as busy:
-            await stub.Execute(clear)
-        assert busy.value.code() == grpc.StatusCode.ABORTED
-        with pytest.raises(grpc.aio.AioRpcError) as busy:
-            await stub.Execute(
-                pb.ExecuteRequest(kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual", command_id="new")
-            )
-        assert busy.value.code() == grpc.StatusCode.ABORTED
+        for command, kind in (("clear", pb.ExecuteRequest.CLEAR_POSITIONS), ("new", pb.ExecuteRequest.REBALANCE)):
+            with pytest.raises(grpc.aio.AioRpcError) as busy:
+                await stub.Execute(pb.ExecuteRequest(command_id=command, kind=kind, trigger_source="manual"))
+            assert busy.value.code() == grpc.StatusCode.ABORTED
         assert await stub.Execute(request, metadata=web) == first
-        assert [r.execution_id for r in await receipts.open_receipts(1)] == [first.execution_id]
+        active = await asyncio.to_thread(native_store_call, native_database, "execution_receipts", {"account_id": 1})
+        assert [row["execution_id"] for row in active] == [first.execution_id]
         await stub.Terminate(pb.TerminateRequest(execution_id=first.execution_id))
         release.set()
-        assert (await receipts.receipt(first.execution_id)).status.value == "TERMINATED"
+        receipt = await asyncio.to_thread(
+            native_store_call, native_database, "execution_receipt", {"execution_id": first.execution_id}
+        )
+        assert receipt["status"] == "TERMINATED"

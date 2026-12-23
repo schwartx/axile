@@ -10,9 +10,9 @@ from typing import Any
 
 from loguru import logger
 
-from axile.algorithms.algorithm_discovery import discover_directory
 from axile.algorithms.core.base import list_algorithms_metadata
 from axile.algorithms.core.loader import load_algorithm_modules
+from axile.shared._native import _core
 from axile.shared.config import settings
 
 ALGORITHM_DIRECTORIES_ENV = "AXILE_ALGORITHM_DIRECTORIES"
@@ -62,34 +62,19 @@ def get_algorithm_directories() -> list[Path]:
     return list(_algorithm_directories)
 
 
-def get_directory_algorithm_modules(directory: Path) -> list[str]:
-    """
-    解析单个用户算法目录中可导入的模块名。
-
-    Parameters
-    ----------
-    directory : Path
-        用户提供的算法目录。
-
-    Returns
-    -------
-    list[str]
-        可以交给 ``load_algorithm_modules`` 加载的模块名列表。
-
-    Notes
-    -----
-    目录既可以是标准 Python 包，也可以只是若干平铺的 ``.py`` 文件。
-    两种场景都通过把父目录加入 ``sys.path`` 来保持导入路径一致。
-    """
-    package_dir = directory.expanduser().resolve(strict=False)
-
-    if not package_dir.exists():
-        logger.info("用户算法目录不存在，跳过加载: {}", package_dir)
-        return []
-    if not package_dir.is_dir():
-        raise NotADirectoryError(f"算法目录不是有效目录: {package_dir}")
-
-    return directory_modules(discover_directory(package_dir))
+def _discover_directory(directory: Path) -> dict[str, Any]:
+    """只读扫描指定层级，不导入 Python 模块或寻找项目配置。"""
+    path = directory.expanduser().resolve(strict=True)
+    if not path.is_dir():
+        raise NotADirectoryError(f"路径不是目录：{path}")
+    preview = _core.scan_algorithm_directory(str(path))
+    if os.name == "nt":
+        # Rust canonicalize 使用 Windows 扩展路径，界面继续展示普通盘符路径。
+        preview["path"] = str(path)
+        preview["parent"] = str(path.parent) if path.parent != path else None
+        for entry in preview["entries"]:
+            entry["path"] = str(path / entry["name"])
+    return preview
 
 
 def directory_modules(preview: dict[str, Any]) -> list[str]:
@@ -120,7 +105,7 @@ def load_configured_algorithm_directories() -> list[str]:
     for directory in _algorithm_directories:
         if not directory.expanduser().exists():
             continue
-        preview = discover_directory(directory)
+        preview = _discover_directory(directory)
         modules = directory_modules(preview)
         if not modules:
             continue

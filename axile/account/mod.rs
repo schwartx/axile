@@ -1,36 +1,38 @@
-//! 单账户进程。只有券商、用户组合和交易算法跨越 Python 边界。
-pub(crate) mod catalog;
-pub(crate) mod clock;
+//! 单账户进程。所有交易接口使用相同的 ABI、额度与账本。
+pub mod broker;
+pub mod catalog;
+pub mod clock;
 mod config;
+pub use config::prepare_creation;
 mod connection;
+pub use connection::connection_checks;
 mod error;
-pub(crate) mod execution;
-pub(crate) mod ledger;
-pub(crate) mod api;
-mod broker;
-mod codec;
-pub(crate) mod price;
-mod quotes;
-mod replay;
+pub mod execution;
+pub mod ledger;
+pub mod price;
+pub mod quotes;
+pub mod replay;
 pub(crate) use execution::Control;
-pub(crate) mod history;
+pub mod history;
 mod orders;
-pub(crate) mod quota;
-pub(crate) mod schedule;
+pub mod quota;
+pub mod schedule;
 mod server;
-mod service;
+pub mod service;
 mod signal;
+pub use signal::signal_market;
 mod watch;
 
 pub(crate) use crate::pb;
+pub const PROTOCOL_VERSION: u32 = 36;
 
-use ledger::Ledger;
-use quota::session::Risk;
-use broker::Broker;
-use replay::Replay;
 use axile_storage::account as db;
-pub(crate) use error::{Error, Result};
+use broker::Broker;
+pub use error::{Error, Result};
+use ledger::Ledger;
 use pb::watch_request::Topic;
+use quota::session::Risk;
+use replay::Replay;
 use serde_json::{json, Value};
 use std::{
     fs::File,
@@ -43,7 +45,7 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard};
 use uuid::Uuid;
 
-pub(crate) fn id() -> String {
+pub fn id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
@@ -54,25 +56,27 @@ fn encode(value: &Value) -> Vec<u8> {
 type Permit = OwnedMutexGuard<()>;
 type Gate = Arc<AsyncMutex<()>>;
 
-pub(crate) struct Account {
+pub struct Account {
     pub path: String,
     pub account_id: i64,
     pub instance: String,
     pub key: String,
-    pub broker_type: String,
+    pub plugin: crate::broker_registry::Plugin,
     pub market_schedule: axile_accounting::market::MarketSchedule,
     pub clock: Arc<clock::Clock>,
+    pub runtime: tokio::runtime::Handle,
     pub config: Mutex<Value>,
-    pub broker: Broker,
+    broker: Mutex<Option<Arc<Broker>>>,
+    pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
-    quotes: Mutex<quotes::Quotes>,
     pub risk: Risk,
-    pub replay: Arc<Replay>,
+    replay: Mutex<Replay>,
     resources: Mutex<()>,
-    pub quota: quota::QuotaStream,
-    instrument_epoch: Mutex<String>,
+    pub(crate) quota: quota::QuotaStream,
     signals: Option<signal::Queries>,
-    pub(crate) settings: Value,
+    public_fields: Value,
+    notify_timeout: bool,
+    strategy: Strategy,
     // 从受理到最终提交独占 slot。终止只等 admission，不等交易结束。
     slot: Gate,
     admission: Gate,
@@ -93,79 +97,106 @@ pub(crate) struct Account {
     lost: AtomicBool,
 }
 
-pub(crate) struct Running {
+pub struct Running {
     pub account: Arc<Account>,
     pub port: u16,
     pub worker: tokio::task::JoinHandle<Result<()>>,
 }
 
-pub(crate) struct Startup {
+pub struct Startup {
     pub database: String,
     pub account_id: i64,
     pub token: String,
     pub socket: Option<String>,
     pub diagnostic: bool,
-    pub settings: Value,
+    pub notification_hash: String,
+    pub notify_timeout: bool,
+    pub strategy: Strategy,
     pub clock: Arc<clock::Clock>,
 }
 
 impl Account {
-    pub(crate) fn descriptor(&self) -> &Value {
-        &self.settings["brokers"][&self.broker_type]
-    }
-
-    pub fn start(startup: Startup, ledger: Ledger, broker: Broker) -> Result<Option<Running>> {
+    pub fn start(startup: Startup) -> Result<Option<Running>> {
         let Startup {
             database,
             account_id,
             token,
             socket,
             diagnostic,
-            settings,
+            notification_hash,
+            notify_timeout,
             clock,
+            strategy,
         } = startup;
+        if token.is_empty() {
+            return Err(Error::invalid("账户访问令牌不能为空"));
+        }
         let path = Path::new(&database);
-        let lock = axile_storage::lock_account(path,account_id).map_err(|_| Error::busy("账户进程已存在"))?;
+        let lock = axile_storage::lock_account(path, account_id)
+            .map_err(|_| Error::busy("账户进程已存在"))?;
         let config = db::account_get(&database, &json!({"account_id":account_id}))?;
         if config.is_null() || !config["archived_at"].is_null() {
             return Ok(None);
         }
-        let broker_type = config["broker_type"].as_str().unwrap().to_owned();
+        let broker_type = config["broker_type"].as_str().unwrap();
+        let plugin = crate::broker_registry::resolve(broker_type)?;
+        let descriptor = plugin.descriptor();
+        let fields = crate::broker_registry::form_fields(descriptor, false);
+        let public_fields = json!({
+            "default_notification_hash": notification_hash,
+            "broker_fields": {broker_type: fields},
+        });
         let market_id = config["market"].as_str().unwrap();
-        let market_schedule = settings["markets"][market_id].as_str()
-            .ok_or_else(|| Error::invalid(format!("未注册市场 {market_id}")))?
-            .parse().map_err(Error::invalid)?;
-        let key = db::config_key(&broker_type, &config["account_config"])?;
-        let instance = id();
-        let binding = json!({"account_id":account_id,"instance_id":instance,"config_key":key});
-        if db::connection_begin(&database, &binding)?.is_null() {
-            return Err(Error::internal("无法注册账户实例"));
+        let market = &descriptor["market"];
+        let market_schedule = match market["id"].as_str() {
+            Some(id) if id == market_id => market["schedule"].as_str(),
+            None => plugin.manifest["markets"][market_id]
+                .as_str()
+                .or(crate::broker_registry::market_schedule(market_id)?),
+            _ => None,
         }
+        .ok_or_else(|| Error::invalid(format!("未注册市场 {market_id}")))?
+        .parse()
+        .map_err(Error::invalid)?;
+        let instance = id();
+        let binding = db::connection_begin(
+            &database,
+            &json!({
+                "account_id":account_id, "instance_id":instance,
+                "broker_type":broker_type, "account_config":config["account_config"],
+            }),
+        )?;
+        let key = binding["config_key"]
+            .as_str()
+            .ok_or_else(|| Error::internal("无法注册账户实例"))?
+            .to_owned();
         db::control_monitor_recover(
             &database,
             &json!({"account_id":account_id,"now_ms":clock.ms()}),
         )?;
+        let ledger = Ledger::new(Some(clock.now()));
         clock.install();
-        let replay = Replay::new();
-        let account = Arc::new(Self {
+        let account = Arc::new_cyclic(|owner| Self {
+            owner: owner.clone(),
             path: database,
             account_id,
             quota: quota::QuotaStream::new(instance.clone()),
             instance,
             key,
-            signals: (settings["brokers"][&broker_type]["signal"] == true).then(signal::Queries::new),
-            broker_type,
+            signals: (plugin.manifest["signal"] == true).then(signal::Queries::new),
+            plugin,
             market_schedule,
             config: Mutex::new(config),
-            broker,
+            broker: Default::default(),
+            runtime: tokio::runtime::Handle::current(),
             clock,
-            settings,
+            public_fields,
+            notify_timeout,
+            strategy,
             ledger,
-            quotes: Default::default(),
             risk: Risk::default(),
-            replay,
+            replay: Mutex::default(),
             resources: Mutex::new(()),
-            instrument_epoch: Mutex::default(),
             slot: Gate::default(),
             admission: Gate::default(),
             terminating: Gate::default(),
@@ -184,8 +215,8 @@ impl Account {
             closing: AtomicBool::new(false),
             lost: AtomicBool::new(false),
         });
-        account.replay.bind(&account);
-        account.broker.bind(&account)?;
+        account.configure_replay();
+
         account.recover()?;
         if !diagnostic {
             account.configure()?;
@@ -304,6 +335,7 @@ impl Account {
         let result = self
             .blocking(move |account| {
                 let close = account.close();
+                broker::public::close();
                 let storage = account.ledger.close_writer(writer);
                 db::unlisten_database();
                 close.and(storage)
@@ -316,3 +348,19 @@ impl Account {
         result
     }
 }
+
+impl Account {
+    fn balances_changed(&self) {
+        self.notify(Topic::Assets);
+        self.notify(Topic::Estimate);
+    }
+
+    fn activity_changed(&self) {
+        self.notify(Topic::Orders);
+        self.notify(Topic::Activity);
+    }
+}
+
+mod standalone;
+pub use execution::driver::Strategy;
+pub use standalone::{start_account, validate_connection};

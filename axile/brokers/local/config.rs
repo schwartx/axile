@@ -1,0 +1,220 @@
+//! 本地模拟的账户草稿和行情测试共用输入边界。只读取清单和来源账户，不连接柜台。
+use super::{ctp_market_config, resolve, Error, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    #[serde(default)]
+    broker_type: Option<String>,
+    manual_assets: Assets,
+    account_code: Option<String>,
+    #[serde(default = "enabled")]
+    follow_target: bool,
+    #[serde(default = "fee")]
+    follow_fee_bps: f64,
+    #[serde(default)]
+    follow_hedge: bool,
+    follow_account_id: Option<i64>,
+    #[serde(default = "margin")]
+    follow_margin_mode: String,
+    follow_leverage: Option<u64>,
+    #[serde(default)]
+    follow_today_first: bool,
+    #[serde(default)]
+    follow_single_margin: bool,
+    quote_source: Source,
+}
+fn enabled() -> bool {
+    true
+}
+fn fee() -> f64 {
+    5.
+}
+fn margin() -> String {
+    "account".into()
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Assets {
+    total_asset: f64,
+    available_cash: f64,
+    currency: String,
+    positions: Option<Vec<Value>>,
+}
+
+impl Assets {
+    fn validate(&self) -> Result<()> {
+        if self.currency.trim().is_empty() {
+            return Err(Error::invalid("请指定计价币种"));
+        }
+        let mut keys = std::collections::HashSet::new();
+        for p in self.positions.iter().flatten() {
+            let symbol = p["symbol"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| Error::invalid("持仓缺少标的"))?;
+            let direction = p["direction"]
+                .as_str()
+                .filter(|s| matches!(*s, "多头" | "空头"))
+                .ok_or_else(|| Error::invalid("持仓方向无效"))?;
+            if !keys.insert((symbol, direction)) {
+                return Err(Error::invalid("持仓中有重复的标的和方向"));
+            }
+            if !matches!((p["available_volume"].as_f64(),p["volume"].as_f64()),(Some(a),Some(v)) if a>=0. && a<=v)
+            {
+                return Err(Error::invalid("持仓必须提供标的和有效数量"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    kind: String,
+    #[serde(default)]
+    broker_type: String,
+    account_id: Option<i64>,
+    #[serde(default)]
+    token: String,
+    #[serde(default = "terminal")]
+    connection_mode: String,
+    serv_addr: Option<String>,
+    terminal_path: Option<String>,
+    #[serde(default = "url")]
+    url: String,
+    #[serde(default)]
+    md_front: String,
+    #[serde(default)]
+    tq_username: String,
+    #[serde(default)]
+    tq_password: String,
+    #[serde(default)]
+    code: String,
+}
+fn terminal() -> String {
+    "terminal".into()
+}
+fn url() -> String {
+    "https://api.tushare.pro".into()
+}
+
+impl Source {
+    fn validate(&mut self, market: Option<&str>) -> Result<()> {
+        let valid = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
+        let expected = match self.kind.as_str() {
+            "ctp" => {
+                if let Some(id) = self.account_id {
+                    if id <= 0 {
+                        return Err(Error::invalid("请选择 CTP 行情账户"));
+                    }
+                } else {
+                    ctp_market_config(&json!({"md_front":self.md_front}))?;
+                }
+                "cn_futures".to_owned()
+            }
+            "broker" => {
+                let plugin = resolve(&self.broker_type)?;
+                if plugin.manifest["signal_quotes"] != true {
+                    return Err(Error::invalid("该交易接口未提供调仓信号行情"));
+                }
+                plugin.descriptor()["market"]["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            }
+            "tushare" => {
+                self.token = self.token.trim().to_owned();
+                if self.token.is_empty() || self.token.chars().any(char::is_whitespace) {
+                    return Err(Error::invalid("请填写有效的 Tushare Token"));
+                }
+                self.url = self.url.trim().to_owned();
+                if !valid(&self.url)
+                    || self.url.contains(['@', '?', '#'])
+                    || !super::config::endpoint(
+                        &self.url,
+                        &json!({"scheme":"required","allowed_schemes":["http","https"],"port":"optional","allow_path":true}),
+                    )
+                {
+                    return Err(Error::invalid("Tushare 行情地址无效"));
+                }
+                "cn_stock".to_owned()
+            }
+            "tq" => {
+                if !valid(&self.tq_username) || !valid(&self.tq_password) {
+                    return Err(Error::invalid("请填写有效的天勤账号和密码"));
+                }
+                "cn_futures".to_owned()
+            }
+            "gm" => {
+                let connection = match self.connection_mode.as_str() {
+                    "service" => self.serv_addr.as_deref().is_some_and(|s| {
+                        valid(s) && super::config::endpoint(s.trim(), &json!({"scheme":"forbidden","port":"required"}))
+                    }),
+                    "terminal" => self.terminal_path.as_deref().is_none_or(|s| {
+                        let path = s.trim();
+                        let unquoted = ['"', '\''].into_iter()
+                            .find_map(|q| path.strip_prefix(q)?.strip_suffix(q))
+                            .unwrap_or(path);
+                        valid(s) && regex::Regex::new(r#"^(?:[A-Za-z]:[\\/]|\\\\[^\\/:<>\"|?*]+[\\/][^\\/:<>\"|?*]+)[^<>:\"|?*]*$"#)
+                            .unwrap().is_match(unquoted)
+                    }),
+                    _ => false,
+                };
+                if !valid(&self.token) || !connection {
+                    return Err(Error::invalid("掘金行情配置无效"));
+                }
+                "cn_stock".to_owned()
+            }
+            "custom" if !self.code.trim().is_empty() => return Ok(()),
+            "custom" => return Err(Error::invalid("请提供自定义行情函数")),
+            _ => return Err(Error::invalid("未知的模拟行情来源")),
+        };
+        if market.is_some_and(|m| m != expected) {
+            return Err(Error::invalid("所选行情来源不支持该市场"));
+        }
+        Ok(())
+    }
+}
+
+pub fn quote_source(data: Value) -> Result<Value> {
+    let mut source: Source = serde_json::from_value(data)?;
+    source.validate(None)?;
+    Ok(json!(source))
+}
+
+pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
+    let mut data: Settings = serde_json::from_value(config.clone())?;
+    if data
+        .broker_type
+        .as_deref()
+        .is_some_and(|s| s != "rebalance_signal")
+    {
+        return Err(Error::invalid("账户配置与交易接口不匹配"));
+    }
+    if data.account_code.as_deref().is_some_and(|s| !s.is_empty()) {
+        return Err(Error::invalid("请将旧账户函数改为期初资产配置"));
+    }
+    if !(0.0..=10000.).contains(&data.follow_fee_bps) {
+        return Err(Error::invalid("跟随手续费率必须在 0 到 10000 bp 之间"));
+    }
+    if data.follow_account_id.is_some_and(|id| id <= 0)
+        || data.follow_leverage == Some(0)
+        || !matches!(
+            data.follow_margin_mode.as_str(),
+            "account" | "cross" | "isolated"
+        )
+    {
+        return Err(Error::invalid("合约参数账户、杠杆或保证金模式无效"));
+    }
+    data.manual_assets.validate()?;
+    data.quote_source.validate(market)?;
+    data.follow_target = true;
+    let mut normalized = json!(data);
+    normalized.as_object_mut().unwrap().remove("broker_type");
+    Ok(normalized)
+}

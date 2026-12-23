@@ -4,7 +4,14 @@ mod account;
 #[path = "shared/trading/exchange.rs"]
 mod exchange;
 #[cfg(feature = "runtime")]
-#[path = "shared/trading/futures_close.rs"]
+pub use axile_core::pb;
+#[cfg(feature = "python")]
+use axile_core::{broker_registry, instrument};
+#[cfg(feature = "python")]
+#[path = "bindings/mod.rs"]
+mod bindings;
+#[cfg(feature = "python")]
+#[path = "bindings/futures_close.rs"]
 mod futures_close;
 #[cfg(feature = "python")]
 #[path = "brokers/gm/symbols.rs"]
@@ -12,31 +19,28 @@ mod gm;
 #[cfg(feature = "python")]
 #[path = "shared/trading/input.rs"]
 mod input;
-#[cfg(feature = "python")]
-#[path = "shared/protocol/instrument.rs"]
-mod instrument;
 #[path = "shared/trading/market.rs"]
 mod market;
-#[cfg(feature = "runtime")]
-#[path = "shared/trading/product_index.rs"]
-mod product_index;
 #[cfg(feature = "python")]
 #[path = "brokers/tq/symbols.rs"]
 mod tq;
 #[cfg(feature = "runtime")]
-#[allow(dead_code)]
-pub(crate) mod pb {
-    include!(concat!(env!("OUT_DIR"), "/axile.account.v1.rs"));
-}
+use axile_core::runtime;
 #[cfg(feature = "python")]
 #[path = "main/supervisor/mod.rs"]
 mod supervisor;
-#[cfg(feature = "python")]
-#[path = "account/mod.rs"]
-mod runtime;
 pub use account::{settle_follow, Request, Summary};
+#[cfg(all(feature = "runtime", not(feature = "python")))]
+pub use axile_accounting::engine::{Failure, Notice, PositionView, QuoteRequest};
 pub use exchange::{Exchange, Fill, Order};
 pub use market::{Quote, Side, SCALE};
+#[cfg(all(feature = "runtime", not(feature = "python")))]
+pub use runtime::execution::driver::{Algorithms, Leg, Run};
+#[cfg(all(feature = "runtime", not(feature = "python")))]
+pub use runtime::{
+    clock::Clock as AccountClock, start_account, validate_connection, Error as AccountError,
+    Running, Strategy,
+};
 
 #[cfg(feature = "python")]
 mod python {
@@ -119,14 +123,19 @@ mod python {
     #[pymodule]
     fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         axile_storage::python::register(m)?;
-        m.add_class::<crate::pb::Instrument>()?;
-        m.add_function(pyo3::wrap_pyfunction!(crate::instrument::catalog_products,m)?)?;
+        m.add_class::<crate::bindings::instrument::Instrument>()?;
+        m.add("FUTURES_EXCHANGES", crate::instrument::FUTURES_EXCHANGES)?;
+        m.add_function(pyo3::wrap_pyfunction!(
+            crate::bindings::instrument::catalog_products,
+            m
+        )?)?;
         m.add_function(wrap_pyfunction!(crate::tq::tq_to_axile, m)?)?;
+        m.add_function(wrap_pyfunction!(crate::tq::tq_trade_fields, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::to_gm, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::gm_to_axile, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::gm_tick_size, m)?)?;
         crate::supervisor::register(m)?;
-        crate::runtime::api::register(m)?;
+        crate::bindings::api::register(m)?;
         m.add_wrapped(pyo3::wrap_pymodule!(_trading))
     }
 
@@ -151,26 +160,9 @@ mod python {
         calendar::night_session(start)
     }
 
-    #[pyfunction]
-    fn session_contains(start: chrono::NaiveTime, end: chrono::NaiveTime, clock: chrono::NaiveTime) -> bool {
-        use chrono::Timelike;
-        let minute = |t: chrono::NaiveTime| (t.num_seconds_from_midnight() / 60) as u16;
-        axile_accounting::engine::session_end(minute(start), minute(end), minute(clock)).is_some()
-    }
-
-    #[pyfunction]
-    fn stock_phase(minute: u16) -> &'static str {
-        axile_accounting::china_stock::phase(minute)
-    }
-
-    #[pyfunction]
-    fn stock_can_cancel(phase: &str) -> bool {
-        axile_accounting::china_stock::can_cancel(phase)
-    }
-
     #[pymodule]
     fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
-        crate::runtime::api::register_trading(m)?;
+        crate::bindings::api::register_trading(m)?;
         crate::futures_close::register(m)?;
         m.add("CHINA_COVERAGE_START", calendar::START)?;
         m.add("CHINA_COVERAGE_END", calendar::END)?;
@@ -178,15 +170,13 @@ mod python {
         m.add_function(wrap_pyfunction!(trading_day, m)?)?;
         m.add_function(wrap_pyfunction!(previous_trading_day, m)?)?;
         m.add_function(wrap_pyfunction!(night_session, m)?)?;
-        use axile_accounting::china_stock;
-        m.add("STOCK_REGULAR", china_stock::REGULAR)?;
-        m.add("STOCK_SPECIAL", china_stock::SPECIAL.map(|(name, start, end)| {
-            (name, start, end, china_stock::is_auction(name))
-        }))?;
-        m.add_function(wrap_pyfunction!(session_contains, m)?)?;
-        m.add_function(wrap_pyfunction!(stock_phase, m)?)?;
-        m.add_function(wrap_pyfunction!(stock_can_cancel, m)?)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;
         m.add_function(wrap_pyfunction!(mark_contracts, m)?)
     }
+}
+
+#[cfg(feature = "python")]
+fn notification_hash(code: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(code.trim().as_bytes()))
 }

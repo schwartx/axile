@@ -33,7 +33,6 @@ if TYPE_CHECKING:
 from loguru import logger
 
 from axile.algorithms.utils.clock import clock_monotonic, get_default_clock
-from axile.brokers.connection_state import CONNECTION_ERROR_SCOPE, ConnectionMonitor, preserve_connection_failure
 from axile.brokers.gm.common import AccConnectionState
 from axile.brokers.gm.connection import (
     GMAccountNotFoundError,
@@ -53,6 +52,8 @@ from axile.brokers.gm.core.bridge_context import (
     clear_gm_strategy_runtime_context,
     install_gm_strategy_runtime_context,
 )
+from axile.brokers.python.connection_state import ConnectionMonitor, preserve_connection_failure
+from axile.shared.connection_state import CONNECTION_ERROR_SCOPE
 
 GMBridgeScalar: TypeAlias = str | int | float | bool | None
 GMBridgeResultMapping: TypeAlias = dict[str, GMBridgeScalar]

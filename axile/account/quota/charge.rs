@@ -1,0 +1,173 @@
+//! 每次柜台请求扣额一次。下单和撤单还须在实际发送前消费许可。
+use super::{counters::Counters, dispatch::current_command, session::Session};
+use crate::runtime::{execution::executor::Executor, Account, Error, Result};
+use axile_accounting::{control::Progress, engine::Command};
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+pub struct Charge {
+    session: Session,
+    index: usize,
+}
+
+// 在发起请求的线程捕获来源和执行命令。柜台可在自己的线程上调用 meter。
+pub struct Meter<'a> {
+    session: &'a Session,
+    command: Option<(Arc<Executor>, Arc<Command>)>,
+    source: String,
+}
+
+impl<'a> Meter<'a> {
+    pub fn new(session: &'a Session) -> Self {
+        Self {
+            session,
+            command: current_command(&session.identity.instance_id),
+            source: session.operation_source(),
+        }
+    }
+
+    fn reserve(
+        &self,
+        op: &str,
+        symbol: Option<&str>,
+        order: Option<&str>,
+        ticket: Option<u64>,
+    ) -> Result<usize> {
+        if !axile_storage::operations().any(|name| name == op) {
+            return Err(Error::invalid(format!("未知账户指令: {op}")));
+        }
+        let session = self.session;
+        let id = &session.identity.instance_id;
+        let validate = || match &self.command {
+            Some((engine, cmd)) => {
+                Ok(engine.authorize_request(cmd, id, op, symbol, ticket, order)?)
+            }
+            None if ticket.is_some() => Err(Error::invalid("缺少预留额度凭据")),
+            None => Ok((None, false, None)),
+        };
+        let (deadline, cleanup, reserved) = validate()?;
+        let mut ms = session.clock.ms();
+        let key = session
+            .risk
+            .lock()
+            .unwrap()
+            .flow
+            .enqueue_operation(id, reserved, op, symbol, ms, deadline)?;
+        let mut waiter = None;
+        let result = (|| loop {
+            if !cleanup {
+                session.checkpoint()?;
+            }
+            if reserved.is_some() {
+                validate()?;
+            }
+            ms = session.clock.ms();
+            let now = session.clock.monotonic();
+            let mut state = session.risk.lock().unwrap();
+            match state
+                .flow
+                .progress_operation(id, key, &self.source, order, ms, now)?
+            {
+                Progress::Timeout => {
+                    return Err(Error::new(
+                        tonic::Code::DeadlineExceeded,
+                        "等待账户流控额度超时",
+                    ))
+                }
+                Progress::Complete(index) => return Ok(index),
+                Progress::Wait(delay) => {
+                    let event = waiter.get_or_insert_with(|| {
+                        let event = Arc::new(Notify::new());
+                        state.waiters.insert(key.1, event.clone());
+                        event
+                    });
+                    state.signal(state.flow.quota.next(ms));
+                    drop(state);
+                    session.runtime.block_on(Counters::wait(
+                        event,
+                        &session.clock,
+                        delay.map(|d| now + d),
+                    ));
+                }
+            }
+        })();
+        let mut state = session.risk.lock().unwrap();
+        let next = state.flow.quota.release(key, ms);
+        state.waiters.remove(&key.1);
+        state.signal(next);
+        result
+    }
+
+    pub fn acquire(
+        &self,
+        op: &str,
+        symbol: Option<&str>,
+        order: Option<&str>,
+        ticket: Option<u64>,
+    ) -> Result<Charge> {
+        let session = self.session;
+        let identity = &session.identity;
+        let index = self.reserve(op, symbol, order, ticket)?;
+        let risk = session.risk.lock().unwrap();
+        if let Some(message) = risk.blocked(identity, index)? {
+            return Err(Error::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message));
+        }
+        if let Some(account) = &session.account {
+            account
+                .stream
+                .publish(risk.control_mirror(identity, index)?);
+        }
+        Ok(Charge {
+            session: session.clone(),
+            index,
+        })
+    }
+}
+
+impl Charge {
+    pub fn confirm(&self) -> Result<()> {
+        let s = &self.session;
+        s.risk.lock().unwrap().confirm(
+            &s.identity.instance_id,
+            self.index,
+            s.clock.ms(),
+            s.clock.monotonic(),
+        )
+    }
+
+    pub fn finish(self, error: Option<&Error>, order_id: Option<String>) -> Result<()> {
+        let limit = error
+            .and_then(|e| e.details["limited_until"].as_i64())
+            .map(|t| ("*", t));
+        self.record(error.is_some(), order_id, limit)
+    }
+
+    pub fn record(
+        &self,
+        failed: bool,
+        order_id: Option<String>,
+        limit: Option<(&str, i64)>,
+    ) -> Result<()> {
+        let s = &self.session;
+        s.risk
+            .lock()
+            .unwrap()
+            .finish(&s.identity.instance_id, self.index, failed, order_id, limit)
+    }
+}
+
+pub fn with_session<T>(
+    account: &Account,
+    catalog: bool,
+    f: impl FnOnce(&Session) -> Result<T>,
+) -> Result<T> {
+    if !catalog {
+        if let Some(s) = account.risk.primary() {
+            return f(&s);
+        }
+    }
+    let session = account.risk.lease(account, catalog)?;
+    let result = f(&session);
+    account.risk.release_lease(account, session, catalog)?;
+    result
+}

@@ -1,391 +1,390 @@
+//! Owning side of the broker ABI. The library outlives all in-flight calls and
+//! destroy joins foreign callback threads before the host context is released.
+mod assets;
+mod events;
+mod operations;
+mod probe;
+mod validation;
+pub use validation::run_validation_worker;
+pub mod public;
+mod rows;
+
 use super::{
-    codec::payload,
-    execution::pricing::{self, Price},
-    ledger::{
-        assets::PyAssets,
-        facts::{PyOrder, PyTrade},
+    clock::Clock,
+    quota::{
+        charge::{with_session, Charge, Meter},
+        session::Session,
     },
-    pb, Error, Result,
+    Account, Error, Result,
 };
-use axile_accounting::engine::{Action, Cleanup};
-use axile_accounting::{
-    activity::{OrderRow, TradeRow},
-    assets::Header,
-    resident::Key,
-};
-use axile_storage::python::json_to_py;
-use pyo3::prelude::*;
-use serde_json::Value;
+use crate::broker_registry::{Installation, Plugin};
+use axile_accounting::activity::{OrderRow, TradeRow};
+use axile_broker_abi::*;
+use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
+    ffi::c_void,
+    sync::{Arc, Mutex, RwLock, Weak},
 };
 
-struct Session {
-    broker: Py<PyAny>,
-    select_equity: bool,
+type Ptr = *mut c_void;
+use AxStr as S;
+
+fn text(value: &S) -> Result<&str> {
+    unsafe { value.text() }.map_err(Error::invalid)
 }
 
-pub(crate) struct Broker {
-    pub(super) catalog: OnceLock<super::catalog::Instruments>,
-    pub(super) runtime: OnceLock<Py<PyAny>>,
-    session: Mutex<Option<Session>>,
+fn decode(data: &S) -> Result<Value> {
+    serde_json::from_str(text(data)?).map_err(|_| Error::invalid("交易接口返回的 JSON 无效"))
 }
 
-pub(crate) struct Progress(Py<PyAny>);
-impl Progress {
-    pub(super) fn finish(&self, issue: Option<&Error>) -> Result<()> {
-        Python::attach(|py| {
-            let args = issue.map(|e| json_to_py(py, &e.details)).transpose()?;
-            self.0.call1(py, (args,))?;
-            Ok(())
-        })
+pub enum QuoteUse {
+    Snapshot,
+    Execution,
+    Valuation,
+}
+
+pub(super) struct Host {
+    // 断开连接取得写锁，等在途回报入账后再清除账本。
+    account: RwLock<Weak<Account>>,
+    clock: Arc<Clock>,
+    callbacks: AxHost,
+    pub(super) quotes: crate::runtime::quotes::Quotes,
+    pub(super) streams: crate::runtime::execution::Streams,
+    progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(super) struct BrokerState {
+    pub connected: bool,
+    pub revision: u64,
+    pub recovering: bool,
+    pub market_status: Option<String>,
+    pub account_mark: String,
+    pub split_positions: bool,
+    pub parameter_model: String,
+}
+
+pub struct Broker {
+    api: AxBrokerApi,
+    handle: Ptr,
+    pub(super) host: Box<Host>,
+}
+
+// ABI v1 requires concurrent requests and synchronous, scoped AxCall replies.
+unsafe impl Send for Broker {}
+unsafe impl Sync for Broker {}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        unsafe { (self.api.destroy.unwrap())(self.handle) }
     }
 }
 
-pub(super) type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
+struct Fill {
+    row: TradeRow,
+    quote_asset: String,
+    unit: Option<f64>,
+}
+
+#[derive(Default)]
+pub struct Response {
+    pub value: Value,
+    pub orders: Vec<OrderRow>,
+    trades: Option<Vec<Fill>>,
+    pub quotes: Vec<crate::runtime::price::PriceData>,
+}
+
+type Authorize<'a> = &'a mut (dyn FnMut(&str) -> Result<()> + Send);
+
+struct Call<'a> {
+    host: &'a Host,
+    meter: Option<Meter<'a>>,
+    extra: Option<Charge>,
+    authorize: Option<Authorize<'a>>,
+    result: Response,
+    error: Option<Error>,
+}
+
+impl<'a> Call<'a> {
+    fn new(host: &'a Host, session: Option<&'a Session>, authorize: Option<Authorize<'a>>) -> Self {
+        Self {
+            host,
+            meter: session.map(Meter::new),
+            authorize,
+            extra: None,
+            result: Response::default(),
+            error: None,
+        }
+    }
+    fn callbacks(&mut self) -> AxCall {
+        AxCall {
+            ctx: std::ptr::from_mut(self).cast(),
+            meter: Some(meter),
+            authorize: Some(authorize),
+            receipt: Some(receipt),
+            result: Some(result),
+            error: Some(error),
+            orders: Some(orders),
+            trades: Some(trades),
+            quotes: Some(quotes),
+        }
+    }
+    fn finish(mut self, code: i32) -> Result<Response> {
+        if self.error.is_none() && (code != 0 || self.authorize.is_some()) {
+            self.error = Some(Error::unavailable("交易接口未完成请求或未确认发送许可"));
+        }
+        if let Some(extra) = self.extra.take() {
+            extra.finish(self.error.as_ref(), None)?;
+        }
+        match self.error {
+            Some(e) => Err(e),
+            None => Ok(self.result),
+        }
+    }
+}
+
+unsafe fn accept(ctx: Ptr, f: impl FnOnce(&mut Call<'_>) -> Result<()>) -> i32 {
+    let call = &mut *ctx.cast::<Call<'_>>();
+    if call.error.is_some() {
+        return -1;
+    }
+    call.error = f(call).err();
+    if call.error.is_none() {
+        0
+    } else {
+        -1
+    }
+}
+unsafe extern "C" fn meter(ctx: Ptr, op: S, symbol: S) -> i32 {
+    accept(ctx, |call| {
+        if let Some(extra) = call.extra.take() {
+            extra.finish(None, None)?;
+        }
+        let meter = call
+            .meter
+            .as_ref()
+            .ok_or_else(|| Error::invalid("交易接口缺少额度会话"))?;
+        let symbol = text(&symbol)?;
+        call.extra = Some(meter.acquire(
+            text(&op)?,
+            (!symbol.is_empty()).then_some(symbol),
+            None,
+            None,
+        )?);
+        Ok(())
+    })
+}
+unsafe extern "C" fn authorize(ctx: Ptr, id: S) -> i32 {
+    accept(ctx, |call| {
+        if call.host.account.read().unwrap().upgrade().is_none() {
+            return Err(Error::unavailable("交易接口已关闭"));
+        }
+        let confirm = call
+            .authorize
+            .take()
+            .ok_or_else(|| Error::invalid("缺少发送许可或重复发送"))?;
+        confirm(text(&id)?)
+    })
+}
+unsafe extern "C" fn receipt(ctx: Ptr, item: *const AxOrder) {
+    orders(ctx, item, 1);
+}
+unsafe fn slice<'a, T>(p: *const T, n: usize) -> Result<&'a [T]> {
+    if n == 0 {
+        return Ok(&[]);
+    }
+    if p.is_null() || n > isize::MAX as usize / size_of::<T>() {
+        return Err(Error::invalid("交易接口返回的数组无效"));
+    }
+    Ok(std::slice::from_raw_parts(p, n))
+}
+unsafe extern "C" fn orders(ctx: Ptr, items: *const AxOrder, n: usize) {
+    accept(ctx, |call| {
+        for r in slice(items, n)? {
+            call.result.orders.push(rows::order(r, &call.host.clock)?);
+        }
+        Ok(())
+    });
+}
+unsafe extern "C" fn trades(ctx: Ptr, items: *const AxTrade, n: usize) {
+    accept(ctx, |call| {
+        let fills = call.result.trades.get_or_insert_default();
+        for r in slice(items, n)? {
+            fills.push(rows::trade(r)?);
+        }
+        Ok(())
+    });
+}
+unsafe extern "C" fn quotes(ctx: Ptr, items: *const AxQuote, n: usize) {
+    accept(ctx, |call| {
+        for r in slice(items, n)? {
+            call.result.quotes.push(rows::quote(r, &call.host.clock)?);
+        }
+        Ok(())
+    });
+}
+unsafe extern "C" fn result(ctx: Ptr, data: S) {
+    accept(ctx, |call| {
+        call.result.value = decode(&data)?;
+        Ok(())
+    });
+}
+unsafe extern "C" fn error(ctx: Ptr, data: S) {
+    accept(ctx, |_| {
+        let details = decode(&data)?;
+        let message = details["message"].as_str().unwrap_or("交易接口请求失败");
+        let mut e = if details["timed_out"] == true {
+            Error::new(tonic::Code::DeadlineExceeded, message)
+        } else {
+            Error::unavailable(message)
+        };
+        if let Some(fields) = details.as_object() {
+            e.details.as_object_mut().unwrap().extend(fields.clone());
+        }
+        Err(e)
+    });
+}
 
 impl Broker {
-    pub fn new() -> Self {
-        Self {
-            runtime: OnceLock::new(),
-            catalog: OnceLock::new(),
-            session: Mutex::new(None),
+    pub(crate) fn open(
+        entry: &Installation,
+        config: &Value,
+        account: Weak<Account>,
+        clock: Arc<Clock>,
+    ) -> Result<Self> {
+        let api = entry.load()?;
+        let mut host = Box::new(Host {
+            account: RwLock::new(account),
+            clock,
+            callbacks: AxHost::default(),
+            quotes: Default::default(),
+            streams: Default::default(),
+            progress: Mutex::default(),
+        });
+        host.callbacks = events::callbacks(std::ptr::from_mut(&mut *host).cast());
+        let mut call = Call::new(&host, None, None);
+        let handle = unsafe {
+            api.create.unwrap()(
+                &host.callbacks,
+                S::borrow(&config.to_string()),
+                &call.callbacks(),
+            )
+        };
+        if handle.is_null() {
+            return Err(call
+                .error
+                .unwrap_or_else(|| Error::unavailable("交易接口初始化失败")));
         }
+        Ok(Self { api, handle, host })
     }
-
-    pub(super) fn current(&self, py: Python<'_>) -> Option<Py<PyAny>> {
-        self.session
-            .lock()
+    pub fn account(&self) -> Result<Arc<Account>> {
+        self.host
+            .account
+            .read()
             .unwrap()
-            .as_ref()
-            .map(|s| s.broker.clone_ref(py))
+            .upgrade()
+            .ok_or_else(|| Error::unavailable("账户已关闭"))
     }
-
-    fn call<T>(&self, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Result<T> {
-        Python::attach(|py| {
-            let session = self
-                .current(py)
-                .ok_or_else(|| Error::unavailable("交易账户未连接"))?;
-            Ok(f(session.bind(py))?)
+    pub fn request<'a>(
+        &'a self,
+        name: &str,
+        args: &Value,
+        session: Option<&'a Session>,
+        confirm: Option<Authorize<'a>>,
+    ) -> Result<Response> {
+        let mut call = Call::new(&self.host, session, confirm);
+        let code = unsafe {
+            self.api.request.unwrap()(
+                self.handle,
+                S::borrow(name),
+                S::borrow(&args.to_string()),
+                &call.callbacks(),
+            )
+        };
+        call.finish(code)
+    }
+    pub fn query(&self, name: &str, args: Value) -> Result<Response> {
+        let account = self.account()?;
+        with_session(&account, name == "instruments", |s| {
+            self.request(name, &args, Some(s), None)
         })
     }
-
-    fn account<T>(&self, f: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<T>) -> Result<T> {
-        Ok(Python::attach(|py| {
-            f(self.runtime.get().unwrap().bind(py))
-        })?)
+    pub fn query_json<T: serde::de::DeserializeOwned>(&self, name: &str, args: Value) -> Result<T> {
+        Ok(serde_json::from_value(self.query(name, args)?.value)?)
     }
-
-    pub(super) fn portfolio(
+    pub(super) fn state(&self) -> Result<BrokerState> {
+        Ok(serde_json::from_value(
+            self.request("state", &Value::Null, None, None)?.value,
+        )?)
+    }
+    pub fn send(
         &self,
-        code: &str,
-        key: Option<&str>,
-        settings: &Value,
-    ) -> Result<Value> {
-        self.account(|runtime| {
-            let py = runtime.py();
-            payload(&py.import("axile.shared.portfolio_runner")?.call_method1(
-                "run_account_portfolio",
-                (runtime, code, key, json_to_py(py, settings)?),
-            )?)
-        })
+        session: &Session,
+        request: &AxOrderRequest,
+        confirm: Authorize<'_>,
+    ) -> Result<OrderRow> {
+        let mut call = Call::new(&self.host, Some(session), Some(confirm));
+        let code = unsafe { self.api.send_order.unwrap()(self.handle, request, &call.callbacks()) };
+        let mut result = call.finish(code)?;
+        result
+            .orders
+            .pop()
+            .filter(|_| result.orders.is_empty())
+            .ok_or_else(|| Error::unavailable("柜台未返回唯一委托回执，等待核对"))
     }
-    pub(super) fn download_instruments(&self, keys: Vec<String>, by_product: bool) -> Result<Vec<pb::Instrument>> {
-        self.call(|broker| broker.call_method1("download_instruments", (keys, by_product))?.extract())
-    }
-    pub(super) fn login(&self) -> Result<()> {
-        self.account(|rt| {
-            rt.py()
-                .import("axile.brokers.registry")?
-                .call_method1("login", (rt,))
-                .map(drop)
-        })
-    }
-    pub(super) fn create(&self) -> Result<()> {
-        self.account(|rt| {
-            let broker = rt
-                .py()
-                .import("axile.brokers.registry")?
-                .call_method1("create", (rt,))?;
-            let account = super::api::account(rt)?;
-            broker.setattr("reports", super::ledger::BrokerReports::new(&account))?;
-            broker.setattr("quotes", rt.getattr("quotes")?)?;
-            *self.session.lock().unwrap() = Some(Session {
-                select_equity: broker.hasattr("select_equity")?,
-                broker: broker.clone().unbind(),
-            });
-            broker.call_method1("bind_account_runtime", (rt,))?;
-            Ok(())
-        })
-    }
-    pub(super) fn connect(&self) -> Result<()> {
-        self.call(|broker| broker.call_method0("connect_account").map(drop))
-    }
-    pub(super) fn connected(&self) -> Result<bool> {
-        self.call(|broker| broker.call_method0("is_connected")?.extract())
-    }
-    pub(super) fn close(&self) -> Result<()> {
-        self.account(|rt| {
-            let session = self.session.lock().unwrap().take();
-            if let Some(Session { broker, .. }) = session {
-                rt.call_method0("_reset_quotes")?;
-                broker.call_method0(rt.py(), "release_account")?;
-            }
-            Ok(())
-        })
-    }
-    pub(super) fn revision(&self) -> Result<Option<(u64, bool)>> {
-        self.account(|rt| {
-            let Some(broker) = self.current(rt.py()) else {
-                return Ok(None);
-            };
-            let broker = broker.bind(rt.py());
-            Ok(Some((
-                broker.call_method0("connection_revision")?.extract()?,
-                broker
-                    .call_method0("connection_recovery_in_progress")?
-                    .extract()?,
-            )))
-        })
-    }
-    pub(super) fn progress(&self, connected: bool) -> Result<Progress> {
-        self.account(|rt| {
-            Ok(Progress(
-                rt.py()
-                    .import("axile.brokers.connection_progress")?
-                    .call_method1("begin_progress", (rt, connected))?
-                    .unbind(),
-            ))
-        })
-    }
-    pub(super) fn step(&self, name: &str, status: &str, details: &Value) -> Result<()> {
-        self.call(|broker| {
-            broker
-                .getattr("connection")?
-                .call_method1("step", (name, status, json_to_py(broker.py(), details)?))?;
-            Ok(())
-        })
-    }
-    pub(super) fn market_status(&self) -> Result<Option<String>> {
-        self.account(|rt| match self.current(rt.py()) {
-            Some(b) => b.call_method0(rt.py(), "market_status")?.extract(rt.py()),
-            None => Ok(None),
-        })
-    }
-    pub(super) fn selects_equity(&self) -> bool {
-        self.session.lock().unwrap().as_ref().is_some_and(|s| s.select_equity)
-    }
-    pub(super) fn select_equity(&self, symbols: Option<std::collections::HashSet<String>>) -> Result<bool> {
-        self.call(|broker| broker.call_method1("select_equity", (symbols,))?.extract())
-    }
-
-    pub(super) fn initial_assets(
+    fn cancel(
         &self,
-        key: &str,
-        positions: bool,
-        quantity: bool,
-    ) -> Result<(Value, Py<PyAssets>)> {
-        self.call(|broker| {
-            let assets = broker.call_method1("initial_assets", (key, positions, quantity))?;
-            Ok((payload(&assets)?, assets.extract()?))
-        })
-    }
-
-    pub(super) fn assets(&self) -> Result<Value> {
-        self.call(|broker| payload(&broker.call_method0("read_assets")?))
-    }
-    pub(super) fn cash_flows(&self) -> Result<Value> {
-        self.call(|broker| payload(&broker.call_method0("cash_flows")?))
-    }
-    pub(super) fn income(&self, day: &str) -> Result<Vec<pb::Income>> {
-        self.call(|broker| {
-            broker
-                .call_method1("income", (day,))?
-                .try_iter()?
-                .map(|item| {
-                    let row = item?;
-                    let get = |key: &str| row.getattr(key);
-                    Ok(pb::Income {
-                        external_id: get("external_id")?.extract()?,
-                        kind: get("kind")?.extract()?,
-                        category: get("category")?.extract()?,
-                        amount: get("amount")?.extract()?,
-                        currency: get("currency")?.extract()?,
-                        occurred_at: get("occurred_at")?.call_method0("isoformat")?.extract()?,
-                        symbol: get("symbol")?.extract()?,
-                        trade_id: get("trade_id")?.extract()?,
-                    })
-                })
-                .collect()
-        })
-    }
-    pub(super) fn signal_parameters(&self, symbols: Vec<String>) -> Result<Value> {
-        self.call(|broker| payload(&broker.call_method1("signal_parameters", (symbols,))?))
-    }
-    pub(super) fn margin_rates(&self, symbol: &str) -> Result<Value> {
-        self.call(|broker| payload(&broker.call_method1("margin_rates", (symbol,))?))
-    }
-    pub(super) fn signal_rates(&self, symbol: &str) -> Result<Value> {
-        self.call(|broker| payload(&broker.call_method1("signal_rates", (symbol,))?))
-    }
-    pub(super) fn commission_rates(&self, symbol: &str) -> Result<Value> {
-        self.call(|broker| payload(&broker.call_method1("commission_rates", (symbol,))?))
-    }
-    pub(super) fn statement(&self, day: &str) -> Result<Value> {
-        self.call(|broker| payload(&broker.call_method1("statement", (day,))?))
-    }
-    pub(super) fn valuation_quote(&self, symbol: &str) -> Result<Value> {
-        self.call(|broker| payload(&broker.call_method1("valuation_quote", (symbol,))?))
-    }
-    pub(super) fn validate_cancel(&self, key: &Key) -> Result<()> {
-        self.account(|rt| super::execution::orders::validate_cancel(rt, key))
-    }
-    pub(super) fn cancel(&self, key: &Key, event: &str) -> Result<bool> {
-        self.account(|broker| super::execution::orders::manual_cancel(broker, key, event))
-    }
-    pub(super) fn refresh_orders(&self) -> Result<()> {
-        self.call(|broker| {
-            broker.call_method0("refresh_orders")?;
-            Ok(())
-        })
-    }
-    pub(super) fn reconcile_order(&self, key: &Key) -> Result<()> {
-        self.call(|broker| {
-            broker.call_method1("reconcile_order", (&key.0, &key.1))?;
-            Ok(())
-        })
-    }
-    pub(super) fn recent_orders(&self, symbol: Option<&str>) -> Result<Vec<OrderRow>> {
-        self.call(|broker| {
-            broker
-                .call_method1("recent_orders", (symbol,))?
-                .try_iter()?
-                .map(|row| Ok(row?.cast::<PyOrder>()?.get().row.clone()))
-                .collect()
-        })
-    }
-    pub(super) fn recent_trades(&self, symbol: Option<&str>) -> Result<Vec<TradeRow>> {
-        self.call(|broker| {
-            broker
-                .call_method1("recent_trades", (symbol,))?
-                .try_iter()?
-                .map(|row| Ok(row?.cast::<PyTrade>()?.get().row.clone()))
-                .collect()
-        })
-    }
-    pub(super) fn repair_trades(&self) -> Result<Vec<Value>> {
-        self.call(|broker| {
-            broker
-                .call_method0("repair_trades")?
-                .try_iter()?
-                .map(|row| payload(&row?))
-                .collect()
-        })
-    }
-    pub(super) fn history_prices(
-        &self,
-        symbol: &str,
-        closes: Vec<i64>,
-    ) -> Result<HashMap<i64, f64>> {
-        self.account(|broker| {
-            broker
-                .py()
-                .import("axile.brokers.registry")?
-                .call_method1("history_prices", (broker, symbol, closes))?
-                .extract()
-        })
-    }
-    pub(super) fn history_trades(&self, orders: &[Value]) -> Result<Vec<Value>> {
-        self.account(|broker| {
-            broker
-                .py()
-                .import("axile.brokers.registry")?
-                .call_method1(
-                    "history_trades",
-                    (
-                        broker,
-                        json_to_py(broker.py(), &Value::Array(orders.to_vec()))?,
-                    ),
-                )?
-                .try_iter()?
-                .map(|row| payload(&row?))
-                .collect()
-        })
-    }
-    pub(super) fn split_positions(&self) -> Result<bool> {
-        self.call(|broker| broker.call_method0("split_positions")?.extract())
-    }
-    pub(super) fn account_mark(&self) -> Result<Value> {
-        self.call(|broker| payload(&broker.getattr("account_mark")?))
-    }
-    pub(super) fn plan_prices(
-        &self,
-        assets: &Header,
-        prices: &[(&str, f64)],
-        facts: &Value,
-    ) -> Result<Prices> {
-        self.call(|broker| {
-            let py = broker.py();
-            let owner = self.runtime.get().unwrap().bind(py);
-            let account = super::api::account(owner)?;
-            let instruments = self
-                .catalog
-                .get()
-                .unwrap()
-                .prepare(py, prices.iter().map(|row| row.0))?;
-            let symbols = prices
-                .iter()
-                .filter(|(_, w)| *w != 0.)
-                .map(|(s, _)| *s)
-                .collect::<Vec<_>>();
-            let mut quotes = pricing::quotes(broker, symbols, !instruments.is_empty())?;
-            let pricing = pricing::Pricing::new(&account, broker, assets, prices.iter().copied(), &quotes)?;
-            let mut inputs = Vec::new();
-            let mut rejected = HashMap::new();
-            for &(symbol, weight) in prices {
-                let rule = pricing::rules(
-                    facts["trade_rules"].get(symbol),
-                    facts["target_mode"] == "quantity",
-                );
-                let quote = quotes.remove(symbol).flatten();
-                match pricing.price(
-                    symbol,
-                    weight,
-                    &rule,
-                    instruments.get(symbol),
-                    quote.as_ref(),
-                    None,
-                )? {
-                    Price::Ready(spec, conversion, _) => inputs.push((symbol.to_owned(), weight, spec, conversion)),
-                    Price::Rejected(row, _) => {
-                        let result = super::execution::output::sizing_row(symbol, &row, None, &account.broker_type);
-                        rejected.insert(symbol.to_owned(), result);
-                    }
-                }
-            }
-            Ok((inputs, rejected))
-        })
+        session: &Session,
+        request: &AxCancelRequest,
+        confirm: Authorize<'_>,
+    ) -> Result<Option<OrderRow>> {
+        let mut call = Call::new(&self.host, Some(session), Some(confirm));
+        let code =
+            unsafe { self.api.send_cancel.unwrap()(self.handle, request, &call.callbacks()) };
+        let mut response = call.finish(code)?;
+        if response.orders.len() > 1 {
+            return Err(Error::invalid("柜台返回了多条撤单回执"));
+        }
+        Ok(response.orders.pop())
     }
 }
 
-pub(super) fn query(
-    owner: &Bound<'_, PyAny>,
-    action: &Action,
-    ticket: Option<u64>,
-) -> PyResult<()> {
-    let broker = owner.getattr("broker")?;
-    match action {
-        Action::QueryOrders => {
-            broker.call_method1("refresh_orders", (owner.py().None(), ticket))?
+impl Account {
+    pub fn broker(&self) -> Result<Arc<Broker>> {
+        self.broker
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| Error::unavailable("交易账户未连接"))
+    }
+
+    pub(super) fn broker_state(&self) -> Result<Option<BrokerState>> {
+        let broker = self.broker.lock().unwrap().clone();
+        broker.map(|b| b.state()).transpose()
+    }
+
+    pub(super) fn open_broker(&self, login: bool) -> Result<Arc<Broker>> {
+        let config = {
+            let current = self.config.lock().unwrap();
+            json!({"broker_type":self.plugin.id(),"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"]})
+        };
+        let session = Broker::open(
+            self.plugin.installation,
+            &config,
+            self.owner.clone(),
+            self.clock.clone(),
+        )?;
+        // 连接完成前不对外提供实例，避免合约查询与登录交错。
+        session.query("connect", json!({"login":login}))?;
+        let broker = Arc::new(session);
+        *self.broker.lock().unwrap() = Some(broker.clone());
+        Ok(broker)
+    }
+
+    pub(super) fn close_broker(&self) {
+        let broker = self.broker.lock().unwrap().take();
+        if let Some(b) = broker {
+            *b.host.account.write().unwrap() = Weak::new();
         }
-        Action::Reconcile((s, id)) => broker.call_method1("reconcile_order", (s, id, ticket))?,
-        Action::Trades((s, id)) => broker.call_method1("repair_order_trades", (s, id, ticket))?,
-        Action::Cleanup(Cleanup::Query(s)) => broker.call_method1("refresh_orders", (s,))?,
-        Action::Cleanup(Cleanup::Reconcile((s, id))) => {
-            broker.call_method1("reconcile_order", (s, id))?
-        }
-        _ => unreachable!(),
-    };
-    Ok(())
+    }
 }

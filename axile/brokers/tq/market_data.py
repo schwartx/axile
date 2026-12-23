@@ -7,12 +7,10 @@ from dataclasses import dataclass, field
 from threading import Lock
 
 from axile.algorithms.utils.clock import clock_monotonic
-from axile.brokers.market_data import MarketDataStatus, MarketDataUnavailable
-from axile.brokers.tq.converters import to_price_data
+from axile.brokers.python.config import validate_single_line
 from axile.brokers.tq.runtime import TQRuntime
-from axile.shared._native import Instrument
-from axile.shared._native._trading import PriceData
-from axile.shared.models.account_config import TQAccountConfig
+from axile.shared._native import Instrument, _trading
+from axile.shared.market_data import MarketDataUnavailable
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,11 +27,11 @@ class TQMarketDataConfig:
         if not isinstance(username, str) or not isinstance(password, str):
             raise ValueError("缺少快期行情登录配置")
         return cls(
-            TQAccountConfig.validate_tq_credential(username, "tq_username"),
-            TQAccountConfig.validate_tq_credential(password, "tq_password"),
+            validate_single_line(username, "tq_username"),
+            validate_single_line(password, "tq_password"),
         )
 
-    def build_api(self) -> object:
+    def build_api(self):
         """使用 SDK 本地占位账户，禁止登录期货资金账户或云端模拟账户。"""
         from tqsdk import TqApi, TqAuth, TqSim
 
@@ -51,20 +49,9 @@ class TQMarketData:
         self._config = config
         self._io = Lock()
         self._runtime: TQRuntime | None = None
-        self._state: MarketDataStatus = "uninitialized"
+        self._closed = False
 
-    def status(self) -> MarketDataStatus:
-        """只读行情前置就绪状态。"""
-        runtime = self._runtime
-        if runtime is not None:
-            if not runtime.is_alive():
-                return "unavailable"
-            if runtime.startup_pending:
-                return "connecting"
-            return "ready" if runtime.market_synchronized else "disconnected"
-        return self._state
-
-    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, PriceData]:
+    def snapshot(self, symbols: Sequence[str], *, timeout: float) -> dict[str, _trading.PriceData]:
         """等待指定合约的行情快照。"""
         deadline = clock_monotonic() + timeout
         if not self._io.acquire(timeout=max(0.0, timeout)):
@@ -76,40 +63,30 @@ class TQMarketData:
             self._io.release()
 
     def _get_runtime(self, deadline: float) -> TQRuntime:
-        if self._state == "disconnected":
+        if self._closed:
             raise MarketDataUnavailable("天勤行情源已关闭")
         if self._runtime is None or not self._runtime.is_alive():
-            self._runtime = TQRuntime(self._config.build_api, market_only=True, wait_for_startup=False)
+            self._runtime = TQRuntime(self._config.build_api)
         try:
             self._runtime.wait_ready(self._remaining(deadline))
         except RuntimeError:
             raise MarketDataUnavailable("快期行情登录失败") from None
         return self._runtime
 
-    def _read(self, runtime: TQRuntime, symbols: Sequence[str], deadline: float) -> dict[str, PriceData]:
+    def _read(self, runtime: TQRuntime, symbols: Sequence[str], deadline: float) -> dict[str, _trading.PriceData]:
         requested = list(symbols)
         try:
-            keys = runtime.query_keys(requested, self._remaining(deadline))
+            keys = runtime.query_keys(requested, deadline)
             native = Instrument.resolve_keys(requested, keys)
             rows = runtime.quote_snapshots(native, timeout=self._remaining(deadline))
         except RuntimeError:
             raise MarketDataUnavailable("天勤行情查询失败") from None
-        if any(code not in rows for code in native):
-            self._remaining(deadline)
-            raise MarketDataUnavailable("天勤未收到所需行情")
         result = {}
         for code in native:
-            row = rows[code]
-            fields = {}
-            for source, field_name in (
-                ("pre_settlement", "pre_settlement_price"),
-                ("upper_limit", "upper_limit_price"),
-                ("lower_limit", "lower_limit_price"),
-            ):
-                value = row.get(source)
-                if isinstance(value, int | float) and 0 < value < float("inf"):
-                    fields[field_name] = value
-            quote = to_price_data(row, source="tq.subscription", **fields)
+            quote = rows.get(code)
+            if quote is None:
+                self._remaining(deadline)
+                raise MarketDataUnavailable("天勤未收到所需行情")
             if quote.last_price <= 0 or quote.timestamp <= 0:
                 raise MarketDataUnavailable(f"天勤暂无 {quote.symbol} 的有效报价")
             result[quote.symbol] = quote
@@ -125,7 +102,7 @@ class TQMarketData:
     def close(self) -> None:
         """释放独立行情事件泵。"""
         with self._io:
-            self._state = "disconnected"
+            self._closed = True
             runtime, self._runtime = self._runtime, None
             if runtime is not None:
                 runtime.close()

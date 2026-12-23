@@ -10,20 +10,13 @@ fn evidence_logs<'py>(
     directory: PathBuf,
     account_id: i64,
     ids: Vec<String>,
-    log_files: usize,
-    log_scan_bytes: u64,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let data = py.detach(move || {
-        let mut budget = Budget {
-            log_files,
-            log_scan_bytes,
-            ..Budget::new()
-        };
         let capture = logs::collect(
             &directory,
             account_id,
             ids.into_iter().collect(),
-            &mut budget,
+            &mut Budget::new(),
         )
         .map_err(|err| PyValueError::new_err(err.1.to_string()))?;
         serde_json::to_vec(&capture).map_err(|err| PyValueError::new_err(err.to_string()))

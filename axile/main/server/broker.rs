@@ -1,4 +1,5 @@
-//! 文件浏览和插件能力由主服务提供，行情草稿交给账户进程。
+//! 主服务校验行情草稿，复用账户会话或启动只读查询进程。
+mod templates;
 mod validation;
 
 use crate::supervisor::server::params::Input;
@@ -13,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fs, io, path::PathBuf};
 
-use super::{raw_json, App, Error, Params, Result};
+use super::{App, Error, Params, Result};
 pub(super) use validation::Validations;
 
 pub(super) fn routes() -> Router<App> {
@@ -111,28 +112,129 @@ struct AlgorithmFile {
     file: String,
 }
 
-async fn load(State(app): State<App>, Input(request): Input<AlgorithmFile>) -> Result<Response> {
+async fn load(State(app): State<App>, Input(request): Input<AlgorithmFile>) -> Result<Json<Value>> {
     let directory = request.directory;
     let mut preview = tokio::task::spawn_blocking(move || scan(&directory))
         .await?
         .map_err(|_| Error::new(400, "无法读取目录"))?;
     preview["entries"].take();
-    let result = app
-        .python
-        .bytes(
-            "algorithms.load_algorithm_file",
+    app.python
+        .call(
+            "load_algorithm",
             json!({"preview":preview,"file":request.file}),
         )
-        .await?;
-    Ok(raw_json(result))
+        .await
+        .map(Json)
 }
 
-async fn algorithms(State(app): State<App>) -> Result<Response> {
-    Ok(raw_json(
-        app.python
-            .bytes("algorithms.list_registered_algorithms", json!({}))
-            .await?,
-    ))
+async fn algorithms(State(app): State<App>) -> Result<Json<Value>> {
+    app.python
+        .call("list_algorithms", json!({}))
+        .await
+        .map(Json)
+}
+
+fn validation_steps(info: &Value) -> Result<Vec<Value>> {
+    let mut steps = info["descriptor"]["connection_validation"]["steps"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| Error::invalid("交易接口不支持连接验证"))?;
+    for (id, label) in crate::runtime::connection_checks(info["settlement_queries"] == true) {
+        steps.push(json!({"id":id,"label":label}));
+    }
+    Ok(steps)
+}
+
+pub(super) async fn capabilities() -> Result<Value> {
+    let items = tokio::task::spawn_blocking(|| crate::broker_registry::manifests(true))
+        .await?
+        .map_err(|e| Error::invalid(*e.details))?;
+    let schedules = templates::schedules();
+    let mut result = json!({
+        "brokers": {}, "broker_order": [], "futures": {}, "markets": {},
+        "cash_flow_brokers": {},
+    });
+    for info in items {
+        let descriptor = &info["descriptor"];
+        let id = descriptor["broker_type"].as_str().unwrap();
+        result["broker_order"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(id));
+        result["futures"][id] = json!(crate::instrument::is_domestic_future(
+            info["instrument_kind"].as_str().unwrap()
+        ));
+        result["cash_flow_brokers"][id] = json!({
+            "currency": descriptor["currency"], "sync_supported": descriptor["cash_flow_sync"],
+        });
+        if let Some(market) = descriptor["market"]["id"].as_str() {
+            result["markets"][market] = descriptor["market"]["schedule"].clone();
+        }
+        result["brokers"][id] = public_descriptor(&info, &schedules)?;
+    }
+    Ok(result)
+}
+
+fn public_descriptor(info: &Value, schedules: &Value) -> Result<Value> {
+    let descriptor = &info["descriptor"];
+    let mut public = json!({});
+    for key in [
+        "equity_help",
+        "futures_close",
+        "algorithm_scope",
+        "broker_type",
+        "label",
+        "description",
+        "icon",
+        "market",
+        "currency",
+        "units",
+        "ui",
+        "replay",
+        "defaults",
+        "leverage",
+        "account_form",
+        "portfolio",
+        "simulation_account",
+        "connection_steps",
+        "connection_validation",
+    ] {
+        if let Some(value) = descriptor.get(key) {
+            public[key] = value.clone();
+        }
+    }
+    if let Some(schedule) = descriptor["market"]["schedule"].as_str() {
+        public["market"]["schedule"] = schedules
+            .get(schedule)
+            .ok_or_else(|| Error::invalid(format!("未知市场时段 {schedule}")))?
+            .clone();
+    }
+    if !descriptor["connection_validation"].is_null() {
+        public["connection_validation"]["steps"] = Value::Array(validation_steps(info)?);
+    }
+    let missing = match info.get("missing_packages") {
+        Some(packages) => packages.clone(),
+        None if info["installed"] == false => json!([descriptor["broker_type"]]),
+        None => json!([]),
+    };
+    let available = missing == json!([]);
+    public["available"] = json!(available);
+    public["missing_packages"] = missing;
+    public["install_extra"] = info["install_extra"].clone();
+    public["realtime_equity"] = json!(!descriptor["valuation"].is_null());
+    public["supports_trading"] = json!(info["supports_trading"] != false);
+    public["signal_quotes"] = json!(info["signal_quotes"] == true);
+    public["signal_parameters"] = json!(info["signal_parameters"] == true);
+    public["independent_market_data"] = json!(available && !info["market_fields"].is_null());
+    public["history_repair"] = [
+        ("quotes", "history_prices"),
+        ("trades", "history_trades"),
+        ("income", "income_history"),
+    ]
+    .into_iter()
+    .filter_map(|(kind, key)| (info[key] == true).then(|| json!(kind)))
+    .collect();
+    Ok(public)
 }
 
 async fn brokers(State(app): State<App>) -> Result<Response> {
@@ -156,34 +258,19 @@ async fn scope(
     if !(1..=80).contains(&code.chars().count()) {
         return Err(Error::invalid("品种代码长度须为 1 至 80 个字符"));
     }
-    let plugins = app.plugins().await?;
     let broker = broker_type.trim().to_lowercase();
-    let descriptor = plugins["brokers"]
-        .get(&broker)
-        .ok_or_else(|| Error::new(404, "交易接口不存在"))?;
-    let label = descriptor["label"].as_str().unwrap();
-    let pattern = descriptor["algorithm_scope"]["pattern"]
-        .as_str()
-        .ok_or_else(|| Error::invalid(format!("{label} 尚未声明品种算法代码格式")))?;
-    // 先检查品种格式，防止 futures_scope 将月份合约扩大到整个品种。
-    let allowed = regex::Regex::new(&format!(r"(?i)\A(?:{pattern})\z")).map_err(Error::internal)?;
-    if !allowed.is_match(code.trim()) {
-        return Err(Error::invalid(format!(
-            "品种代码格式不符合 {label} 交易接口: {code}"
-        )));
+    if !crate::broker_registry::is_native(&broker).map_err(Error::internal)?
+        && app.plugins().await?["brokers"].get(&broker).is_none()
+    {
+        return Err(Error::new(404, "交易接口不存在"));
     }
-    let normalized = match plugins["scope_keys"][&broker].as_str() {
-        Some("futures") => axile_accounting::engine::futures_scope(code)
-            .ok_or_else(|| Error::invalid(format!("期货品种未知或交易所不明确: {code}")))?,
-        Some("uppercase") => code.trim().to_uppercase(),
-        Some("symbol") => code.to_owned(),
-        _ => {
-            return Err(Error::invalid(format!(
-                "{label} 的品种代码转换规则未受支持"
-            )))
-        }
-    };
-    Ok(Json(json!({"code":normalized})).into_response())
+    let code = code.to_owned();
+    let (_, normalized) = tokio::task::spawn_blocking(move || {
+        crate::broker_registry::algorithm_context(&broker, "", vec![code])
+    })
+    .await?
+    .map_err(|e| Error::invalid(*e.details))?;
+    Ok(Json(json!({"code":normalized[0]})).into_response())
 }
 
 // 预压缩文件小于全局压缩阈值，单独协商。质量相同时沿用 Zstd 预设。
@@ -263,19 +350,54 @@ async fn test_quotes(
             symbols.push(symbol);
         }
     }
-    let source = payload.quote_source;
-    let id = match source["kind"].as_str() {
-        Some("ctp") => source["account_id"].as_i64(),
-        Some("broker") => payload.follow_account_id,
-        _ => None,
+    let input = payload.quote_source;
+    let follow = payload.follow_account_id;
+    let path = app.database()?;
+    let (source, market) = tokio::task::spawn_blocking(move || {
+        let source = crate::broker_registry::quote_source(input)?;
+        let market = if source["kind"] == "custom" {
+            None
+        } else {
+            Some(crate::runtime::signal_market(&path, &source, follow)?)
+        };
+        Ok::<_, crate::runtime::Error>((source, market))
+    })
+    .await?
+    .map_err(|e| Error::invalid(*e.details))?;
+    let kind = source["kind"].as_str().unwrap();
+    let quotes = if let Some((id, plugin, config)) = market {
+        let op = if kind == "broker" {
+            "signal_quotes"
+        } else {
+            "quotes"
+        };
+        let request = json!({"op":op,"broker_type":plugin.id(),"config":config,"symbols":symbols,"timeout":5.0,"allow_partial":kind=="gm"});
+        app.query_plugin(id, request).await?
+    } else {
+        app.python
+            .call(
+                "custom_quotes",
+                json!({"code":source["code"],"symbols":symbols}),
+            )
+            .await?
     };
-    let request = json!({"op":"signal", "source":source,"symbols":symbols,"follow_account_id":payload.follow_account_id});
-    let mut data = app.query_plugin(id, request).await?;
+    let missing = match kind {
+        "broker" => "交易接口未返回该标的行情",
+        "gm" => "掘金未返回该标的行情",
+        "tushare" => "Tushare 暂无行情",
+        "custom" => "行情函数未返回该标的行情",
+        _ => "未返回该合约行情",
+    };
     let items: Vec<_> = symbols
         .into_iter()
         .map(|symbol| {
-            let quote = data["quotes"].get_mut(&symbol).map(Value::take);
-            let error = quote.is_none().then_some(&data["missing"]);
+            let quote = quotes.get(&symbol).map(|q| {
+                json!({
+                    "last_price": q["last_price"], "timestamp": q["timestamp"],
+                    "bids": q["bids"], "asks": q["asks"]
+                })
+            });
+            let error = quote.is_none().then_some(missing);
             json!({"symbol":symbol,"quote":quote,"error":error})
         })
         .collect();

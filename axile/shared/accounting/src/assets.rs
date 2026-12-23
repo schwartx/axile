@@ -29,8 +29,8 @@ pub type CashUpdate<R = crate::RawPayload> = (
     Option<String>,
     Option<(Option<f64>, Option<f64>)>,
 );
-pub type Funds = (
-    crate::RawPayload,
+pub type Funds<R = crate::RawPayload> = (
+    R,
     String,
     String,
     Option<f64>,
@@ -41,7 +41,15 @@ pub type Funds = (
     Option<u64>,
     bool,
 );
-pub type Header = (f64, f64, Option<f64>, String, (String, f64), String, Funds);
+pub type Header<R = crate::RawPayload> = (
+    f64,
+    f64,
+    Option<f64>,
+    String,
+    (String, f64),
+    String,
+    Funds<R>,
+);
 pub type Observation = (
     Option<String>,
     Option<String>,
@@ -60,19 +68,31 @@ pub type PositionFacts = (
     Vec<FeeRow>,
     Observation,
 );
-pub type Detail = (
+pub type Detail<R = crate::RawPayload> = (
     String,
     bool,
     f64,
     f64,
     Option<f64>,
     Option<f64>,
-    crate::RawPayload,
+    R,
     Option<f64>,
     Option<String>,
     PositionFacts,
 );
-pub type BasisRow = (Header, Vec<Detail>);
+pub type BasisRow<R = crate::RawPayload> = (Header<R>, Vec<Detail<R>>);
+
+/// Keep display-only broker payloads opaque at serialization boundaries.
+pub fn map_payload<R, S>(basis: BasisRow<R>, convert: impl Fn(R) -> S) -> BasisRow<S> {
+    let ((a, b, c, d, e, f, (raw, g, h, i, j, k, l, m, n, o)), positions) = basis;
+    (
+        (a, b, c, d, e, f, (convert(raw), g, h, i, j, k, l, m, n, o)),
+        positions
+            .into_iter()
+            .map(|(a, b, c, d, e, f, raw, g, h, i)| (a, b, c, d, e, f, convert(raw), g, h, i))
+            .collect(),
+    )
+}
 
 pub const DEGRADED_SOURCES: &[&str] = &["assumed", "error", "unavailable"];
 

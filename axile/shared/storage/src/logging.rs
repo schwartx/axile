@@ -15,6 +15,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::logging_rotation::Rotation;
+#[path = "log_output.rs"]
+mod output;
 
 static CURRENT: Mutex<Option<Arc<Logger>>> = Mutex::new(None);
 static NEXT_SPAN: AtomicU64 = AtomicU64::new(1);
@@ -118,10 +120,14 @@ pub struct Event {
 impl Event {
     fn validate(&self) -> bool {
         if self.fields.len() != self.args.len()
-            || self.fields.iter().any(String::is_empty)
-            || self.fields.iter().collect::<HashSet<_>>().len() != self.fields.len()
             || level(&self.level).is_none()
-            || !valid_template(&self.template, &self.fields)
+            || crate::log_reader::render(
+                &self.template,
+                self.fields.iter().map(|s| Some(s.as_str())),
+                None,
+                0,
+            )
+            .is_none()
             || self.metadata.get("kind").is_some_and(|kind| {
                 !matches!(kind.as_str(), Some("event" | "span_start" | "span_end"))
             })
@@ -158,39 +164,6 @@ impl Event {
         }
         true
     }
-}
-
-fn valid_template(template: &str, fields: &[String]) -> bool {
-    let mut chars = template.chars().peekable();
-    while let Some(character) = chars.next() {
-        match character {
-            '{' if chars.peek() == Some(&'{') => {
-                chars.next();
-            }
-            '}' if chars.peek() == Some(&'}') => {
-                chars.next();
-            }
-            '{' => {
-                let mut name = String::new();
-                loop {
-                    match chars.next() {
-                        Some('}') => break,
-                        Some(value) if value != '{' => name.push(value),
-                        _ => return false,
-                    }
-                }
-                if name.chars().all(char::is_numeric)
-                    || name.contains(['.', '[', ']', ':', '!'])
-                    || !fields.contains(&name)
-                {
-                    return false;
-                }
-            }
-            '}' => return false,
-            _ => {}
-        }
-    }
-    true
 }
 
 fn level(value: &str) -> Option<u8> {
@@ -290,8 +263,8 @@ impl Counters {
 
 pub struct Logger {
     sender: Mutex<Option<SyncSender<Event>>>,
-    console: Mutex<Receiver<String>>,
-    archives: Mutex<Receiver<PathBuf>>,
+    console: Mutex<Option<Receiver<Value>>>,
+    archives: Mutex<Option<Receiver<PathBuf>>>,
     stopped: AtomicBool,
     finished: Mutex<Receiver<()>>,
     counters: Counters,
@@ -310,7 +283,8 @@ impl Logger {
         rotation_seconds: u64,
         minimum: &str,
         rotation_json: Option<&str>,
-    ) -> Result<Arc<Self>, String> {
+        managed: bool,
+    ) -> Result<(Arc<Self>, io::Result<()>), String> {
         let minimum_level = level(minimum).ok_or("unknown logging level")?;
         if capacity == 0
             || max_bytes == 0
@@ -335,8 +309,8 @@ impl Logger {
         let (finished_sender, finished) = mpsc::sync_channel(1);
         let logger = Arc::new(Self {
             sender: Mutex::new(Some(sender)),
-            console: Mutex::new(console),
-            archives: Mutex::new(archives),
+            console: Mutex::new(Some(console)),
+            archives: Mutex::new(Some(archives)),
             stopped: AtomicBool::new(false),
             finished: Mutex::new(finished),
             counters: Counters::default(),
@@ -346,6 +320,25 @@ impl Logger {
             minimum_level,
             directory: directory.to_path_buf(),
         });
+        // 输出端故障只影响对应的队列，文件写入仍可启动。
+        let mut output_status = Ok(());
+        if managed {
+            let console = logger.consume(
+                "console",
+                &logger.console,
+                &finished_sender,
+                output::console,
+                |c| &c.console_dropped,
+            );
+            let archive = logger.consume(
+                "archive",
+                &logger.archives,
+                &finished_sender,
+                |path| output::archive(&path),
+                |c| &c.archive_errors,
+            );
+            output_status = console.and(archive);
+        }
         let worker_logger = Arc::clone(&logger);
         thread::Builder::new()
             .name("axile-log-writer".into())
@@ -359,10 +352,38 @@ impl Logger {
                 );
                 worker_logger.stopped.store(true, Ordering::Release);
                 worker_logger.recover_drops(saved_drops);
-                let _ = finished_sender.try_send(());
+                drop(finished_sender);
             })
             .map_err(|error| error.to_string())?;
-        Ok(logger)
+        Ok((logger, output_status))
+    }
+
+    // 每个线程保留一个发送端，全部退出后唤醒限时等待中的 close。
+    fn consume<T: Send + 'static>(
+        self: &Arc<Self>,
+        name: &str,
+        queue: &Mutex<Option<Receiver<T>>>,
+        finished: &SyncSender<()>,
+        write: fn(T) -> io::Result<()>,
+        errors: fn(&Counters) -> &AtomicU64,
+    ) -> io::Result<()> {
+        let queue = lock(queue).take().unwrap();
+        let owner = self.clone();
+        let done = finished.clone();
+        thread::Builder::new()
+            .name(format!("axile-log-{name}"))
+            .spawn(move || {
+                let _done = done;
+                for item in queue {
+                    if write(item).is_err() {
+                        errors(&owner.counters).fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            })
+            .inspect_err(|_| {
+                errors(&self.counters).fetch_add(1, Ordering::Relaxed);
+            })?;
+        Ok(())
     }
 
     fn emit(&self, event: Event) -> bool {
@@ -448,6 +469,7 @@ pub fn start(
     rotation_seconds: u64,
     minimum: &str,
     rotation_json: Option<&str>,
+    managed: bool,
 ) -> Result<(), String> {
     if capacity == 0
         || max_bytes == 0
@@ -463,16 +485,17 @@ pub fn start(
         return Ok(());
     }
     close(100);
-    let logger = Logger::open(
+    let (logger, output_status) = Logger::open(
         Path::new(directory),
         capacity,
         max_bytes,
         rotation_seconds,
         minimum,
         rotation_json,
+        managed,
     )?;
     *lock(&CURRENT) = Some(logger);
-    Ok(())
+    output_status.map_err(|e| e.to_string())
 }
 
 pub fn emit_json(payload: &str) -> bool {
@@ -521,11 +544,17 @@ pub fn stats() -> Value {
     )
 }
 pub fn console(run_id: Option<&str>) -> Option<String> {
-    current_for(run_id).and_then(|logger| lock(&logger.console).try_recv().ok())
+    current_for(run_id).and_then(|logger| {
+        lock(&logger.console)
+            .as_ref()?
+            .try_recv()
+            .ok()
+            .map(|value| value.to_string())
+    })
 }
 pub fn archive(run_id: Option<&str>) -> Option<String> {
     current_for(run_id)
-        .and_then(|logger| lock(&logger.archives).try_recv().ok())
+        .and_then(|logger| lock(&logger.archives).as_ref()?.try_recv().ok())
         .map(|path| path.to_string_lossy().into_owned())
 }
 
@@ -582,7 +611,7 @@ pub fn native_event(
 fn run(
     mut writer: Writer,
     receiver: Receiver<Event>,
-    console: SyncSender<String>,
+    console: SyncSender<Value>,
     archives: SyncSender<PathBuf>,
     logger: &Logger,
 ) -> DropCounts {
@@ -800,7 +829,7 @@ impl Writer {
     fn write(
         &mut self,
         event: &Event,
-        console: &SyncSender<String>,
+        console: &SyncSender<Value>,
         archives: &SyncSender<PathBuf>,
         counters: &Counters,
     ) -> io::Result<()> {
@@ -857,7 +886,7 @@ impl Writer {
             event.args
         ]))?;
         let record = json!({"run_id":self.run_id,"seq":self.sequence,"timestamp":iso_time(self.base_us+self.last_time),"level":event.level,"template":event.template,"fields":event.fields,"args":event.args,"metadata":event.metadata,"context":event.context,"span_id":event.spans.last().map(|span|span.id)});
-        if console.try_send(record.to_string()).is_err() {
+        if console.try_send(record).is_err() {
             counters.console_dropped.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
@@ -867,7 +896,7 @@ impl Writer {
         &mut self,
         stats: &Value,
         saved_drops: &mut DropCounts,
-        console: &SyncSender<String>,
+        console: &SyncSender<Value>,
         archives: &SyncSender<PathBuf>,
         counters: &Counters,
     ) -> io::Result<()> {

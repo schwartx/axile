@@ -36,8 +36,8 @@ impl State {
     }
 }
 
-pub(crate) struct Control {
-    pub(crate) clock: Arc<Clock>,
+pub struct Control {
+    pub clock: Arc<Clock>,
     state: Mutex<State>,
     pub wake: Arc<Notify>,
 }
@@ -72,7 +72,10 @@ impl Control {
     }
     // 推进引擎只需要知道是否停止，以及是否同时撤单。
     pub fn stop_requested(&self, interruption: Option<&str>) -> Option<bool> {
-        self.state.lock().unwrap().stop(interruption, &self.clock)
+        self.state
+            .lock()
+            .unwrap()
+            .stop(interruption, &self.clock)
             .map(|stop| matches!(stop, Stop::Operator("cancel_pending", _)))
     }
 
@@ -82,10 +85,18 @@ impl Control {
             return Ok(());
         };
         let mut fields = match stop {
-            Stop::Operator(mode, reason) => json!({"trigger":"operator","mode":mode,"reason":reason}),
-            Stop::Disconnect(reason) => json!({"trigger":"disconnect","mode":"graceful","reason":reason}),
-            Stop::ExternalOrder(reason) => json!({"trigger":"external_order","mode":"graceful","reason":reason}),
-            Stop::Timeout(seconds) => json!({"trigger":"timeout","mode":"graceful","reason":format!("执行总超时（{seconds}s）")}),
+            Stop::Operator(mode, reason) => {
+                json!({"trigger":"operator","mode":mode,"reason":reason})
+            }
+            Stop::Disconnect(reason) => {
+                json!({"trigger":"disconnect","mode":"graceful","reason":reason})
+            }
+            Stop::ExternalOrder(reason) => {
+                json!({"trigger":"external_order","mode":"graceful","reason":reason})
+            }
+            Stop::Timeout(seconds) => {
+                json!({"trigger":"timeout","mode":"graceful","reason":format!("执行总超时（{seconds}s）")})
+            }
         };
         let ack = if matches!(stop, Stop::Operator(..)) {
             &mut state.operator_ack

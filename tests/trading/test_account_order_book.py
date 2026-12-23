@@ -1,8 +1,8 @@
 """账户委托基线与并发回报的离线回归。"""
 
 from axile.shared._native._trading import Order, StandaloneReports
-from axile.shared.constants.order_status import OrderStatus
-from axile.shared.serialization import copy_data
+from axile.shared.constants import OrderStatus
+from tests.support.snapshots import copy_data
 
 
 def test_missing_order_stays_unknown_until_terminal_callback_despite_stale_query():

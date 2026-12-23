@@ -1,11 +1,11 @@
-//! 已绑定账户走内部 RPC。新账户先校验，再将生成的 ID 交给同一个子进程。
+//! 已绑定账户走内部 RPC。新账户先校验算法，再将生成的 ID 交给同一个子进程。
 use super::{Error, Result, Service};
 use crate::pb::{CommandResult, PluginQuery};
 use serde_json::Value;
-use std::time::Duration;
+use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::Child,
+    process::{Child, Command},
     time::timeout,
 };
 
@@ -16,19 +16,38 @@ fn reply(bytes: &[u8]) -> Result<Value> {
     }
     data.as_object_mut()
         .and_then(|v| v.remove("result"))
-        .ok_or_else(|| Error::internal("账户插件响应无效"))
+        .ok_or_else(|| Error::internal("请求响应缺少结果"))
 }
 
 impl Service {
-    pub(super) async fn prepare_account(&self, request: Value) -> Result<(Value, Child)> {
+    pub(super) fn broker_command(&self, plugin: &crate::broker_registry::Plugin) -> Command {
+        let mut command = if plugin.adapter() == Some("python") {
+            let mut cmd = Command::new(self.config["executable"].as_str().unwrap());
+            cmd.args([
+                "-c",
+                "from axile.shared._native import _core; _core.run_validation_worker()",
+            ]);
+            cmd
+        } else {
+            let bin = std::path::Path::new(self.config["package_root"].as_str().unwrap())
+                .join("axile/shared/_native")
+                .join(format!("axile-validate{}", std::env::consts::EXE_SUFFIX));
+            Command::new(bin)
+        };
+        if std::env::var_os("VIRTUAL_ENV").is_none() {
+            command.env("VIRTUAL_ENV", self.config["prefix"].as_str().unwrap());
+        }
+        command
+    }
+
+    pub(super) async fn prepare_algorithms(&self, request: Value) -> Result<Child> {
         let mut child = self
             .manager()?
             .options
             .spawn(&["--prepare"])
             .map_err(Error::internal)?;
         let mut line = Vec::new();
-        let custom = request["op"] == "signal" && request["source"]["kind"] == "custom";
-        timeout(Duration::from_secs(if custom { 5 } else { 15 }), async {
+        timeout(Duration::from_secs(15), async {
             let mut input = serde_json::to_vec(&request)?;
             input.push(b'\n');
             child.stdin.as_mut().unwrap().write_all(&input).await?;
@@ -37,28 +56,45 @@ impl Service {
                 .await
         })
         .await
-        .map_err(|_| if custom {
-            Error::invalid(serde_json::json!({"message":"行情测试失败：自定义行情查询超时","exception_type":"TimeoutError","technical_detail":"自定义行情查询超时"}))
-        } else {
-            Error::new(504, "账户插件请求超时")
-        })?
+        .map_err(|_| Error::new(504, "账户算法校验超时"))?
         .map_err(Error::internal)?;
-        if custom && line.is_empty() {
-            return Err(Error::invalid("调仓信号计算进程异常退出"));
-        }
-        Ok((reply(&line)?, child))
+        reply(&line)?;
+        Ok(child)
     }
 
     pub(super) async fn query_plugin(&self, id: Option<i64>, request: Value) -> Result<Value> {
         let manager = self.manager()?;
         let Some(process) = id.and_then(|id| manager.current(id)) else {
-            // 无归属的行情草稿、归档账户没有常驻实例，不启动交易会话。
-            let (result, mut child) = self.prepare_account(request).await?;
-            drop(child.stdin.take());
-            tokio::spawn(async move {
-                let _ = timeout(Duration::from_secs(1), child.wait()).await;
-            });
-            return Ok(result);
+            // 无常驻实例的公开查询复用只读验证进程，不启动账户或加载算法。
+            let broker = request["broker_type"]
+                .as_str()
+                .ok_or_else(|| Error::invalid("请指定交易接口"))?
+                .to_owned();
+            let plugin =
+                tokio::task::spawn_blocking(move || crate::broker_registry::resolve(&broker))
+                    .await?
+                    .map_err(|e| Error::invalid(*e.details))?;
+            let mut child = self
+                .broker_command(&plugin)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(Error::internal)?;
+            let output = timeout(Duration::from_secs(15), async {
+                let mut input = child.stdin.take().unwrap();
+                input.write_all(&serde_json::to_vec(&request)?).await?;
+                drop(input);
+                child.wait_with_output().await
+            })
+            .await
+            .map_err(|_| Error::new(504, "交易接口查询超时"))?
+            .map_err(Error::internal)?;
+            if !output.status.success() {
+                return Err(Error::new(502, "交易接口查询进程异常退出"));
+            }
+            return reply(&output.stdout);
         };
         let response: CommandResult = process
             .call(
