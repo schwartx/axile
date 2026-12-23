@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 from msgspec import Meta
 
-from axile.shared.db.models.account_validation import _validate_algorithm_config
+from axile.algorithms.config import validate_algorithm
 
 ClockTime = Annotated[str, Meta(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
 
@@ -22,7 +22,7 @@ class ScheduledAlgorithm:
 
     def validate(self) -> None:
         """全天配置由默认算法承担。"""
-        _validate_algorithm_config(self.algorithm, "时段算法")
+        validate_algorithm(self.algorithm, "时段算法")
         if self.start == self.end:
             raise ValueError("时段开始和结束不能相同")
 
@@ -58,6 +58,6 @@ class ProductAlgorithm:
     def validate(self) -> None:
         """校验品种时段和默认算法，补齐缺省参数。"""
         validate_algorithm_schedule(self.algorithm_schedule)
-        _validate_algorithm_config(self.algorithm, "品种默认算法")
+        validate_algorithm(self.algorithm, "品种默认算法")
         if self.algorithm.get("params") is None:
             self.algorithm = {**self.algorithm, "params": {}}

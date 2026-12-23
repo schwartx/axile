@@ -1,7 +1,9 @@
 //! 只接受客户端字段。配置版本来自本实例，插件只接收自身负责的变更。
 use super::super::schedule::Cron;
 use super::{Error, Result};
-use crate::futures_close::FuturesClosePolicy;
+use crate::{
+    broker_registry, futures_close::FuturesClosePolicy, runtime::execution::driver::Forms,
+};
 use serde_json::{json, Map, Value};
 
 fn close_policy(value: &mut Value) -> Result<()> {
@@ -81,22 +83,14 @@ fn symbols(value: &mut Value, old: &Value, futures: bool) -> Result<()> {
     Ok(())
 }
 
-const PLUGIN_FIELDS: &[&str] = &[
-    "market",
-    "broker_type",
-    "broker_options",
+const ALGORITHMS: &[&str] = &[
     "algorithm",
     "empty_positions_algorithm",
     "algorithm_schedule",
     "product_algorithms",
 ];
 
-fn validate(
-    data: &mut Map<String, Value>,
-    current: &Value,
-    mut futures: bool,
-) -> Result<Map<String, Value>> {
-    let mut plugins = Map::new();
+fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -> Result<()> {
     let controls = data.contains_key("forbidden_symbols") || data.contains_key("risk_symbols");
     if let Some(broker) = data.get_mut("broker_type") {
         let name = broker
@@ -154,73 +148,84 @@ fn validate(
                 symbols(value, &current[key], futures)?;
                 continue;
             }
-            "account_config" if !value.is_object() => false,
-            "account_config" => {
-                plugins.insert(key.clone(), value.take());
-                continue;
+            "broker_type" => continue, // 上方已规范化接口标识。
+            "market" => value.is_string(),
+            "account_config" | "broker_options" | "algorithm" | "product_algorithms" => {
+                value.is_object()
             }
-            field if PLUGIN_FIELDS.contains(&field) => {
-                plugins.insert(key.clone(), value.take());
-                continue;
-            }
+            "empty_positions_algorithm" => value.is_null() || value.is_object(),
+            "algorithm_schedule" => value.is_array(),
             _ => return Err(Error::invalid(format!("未知的账户字段 {key}"))),
         };
         if !valid {
             return Err(Error::invalid(format!("{key} 的类型或取值无效")));
         }
     }
-    Ok(plugins)
+    Ok(())
 }
 
-use crate::runtime::execution::driver::Forms;
-fn plugins(
-    forms: Option<&Forms>,
-    current: &Value,
-    data: &mut Map<String, Value>,
-    mut fields: Map<String, Value>,
-) -> Result<()> {
-    let mut settings = json!({});
-    for &key in PLUGIN_FIELDS {
-        settings[key] = current[key].clone();
-    }
-    if ["account_config", "market", "broker_type"]
-        .iter()
-        .any(|&k| fields.contains_key(k))
-    {
-        let id = fields.get("broker_type").unwrap_or(&current["broker_type"]);
-        let market = fields.get("market").unwrap_or(&current["market"]);
-        let mut config = if id == &current["broker_type"] {
+/// 创建、复制和编辑共享配置边界。算法只接收受影响的参数与委托模型。
+fn prepare_plugins(current: &Value, data: &mut Map<String, Value>) -> Result<Option<Value>> {
+    let changed = data.contains_key("broker_type") || data.contains_key("market");
+    let field = |key: &str| {
+        data.get(key)
+            .unwrap_or(&current[key])
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let broker = field("broker_type");
+    let market = field("market");
+    if changed || data.contains_key("account_config") {
+        let mut config = if current["broker_type"] == broker {
             current["account_config"].clone()
         } else {
             json!({})
         };
-        if let Some(submitted) = fields.get("account_config").and_then(Value::as_object) {
+        if let Some(mut input) = data.remove("account_config") {
             config
                 .as_object_mut()
                 .ok_or_else(|| Error::invalid("账户配置必须是对象"))?
-                .extend(submitted.clone());
+                .append(input.as_object_mut().unwrap());
         }
-        match crate::broker_registry::validate_config(
-            id.as_str()
-                .ok_or_else(|| Error::invalid("交易接口标识无效"))?,
-            market.as_str(),
-            &config,
-        )? {
-            Some(normalized) => {
-                if fields.remove("account_config").is_some() || fields.contains_key("broker_type") {
-                    data.insert("account_config".into(), normalized);
-                }
-                if fields.is_empty() {
-                    return Ok(());
-                }
-            }
-            None => settings["account_config"] = config,
+        let normalized = broker_registry::validate_config(&broker, Some(&market), &config)?;
+        data.insert("account_config".into(), normalized);
+    }
+    if changed || data.contains_key("broker_options") {
+        let mut options = data
+            .remove("broker_options")
+            .unwrap_or_else(|| current["broker_options"].clone());
+        broker_registry::validate_schedule(&broker, &market, &mut options)?;
+        data.insert("broker_options".into(), options);
+    }
+    let mut algorithms = Map::new();
+    for &key in ALGORITHMS {
+        if let Some(value) = data.get(key) {
+            algorithms.insert(key.into(), value.clone());
+        } else if changed {
+            algorithms.insert(key.into(), current[key].clone());
         }
     }
-    let forms = forms.ok_or_else(|| Error::unsupported("插件表单校验需要管理服务"))?;
-    let mut normalized = (forms.validate)(&settings, &Value::Object(fields))?;
-    data.append(normalized.as_object_mut().unwrap());
-    Ok(())
+    if algorithms.is_empty() {
+        return Ok(None);
+    }
+    let products = algorithms
+        .get_mut("product_algorithms")
+        .and_then(Value::as_object_mut);
+    let codes = products
+        .as_ref()
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default();
+    let (model, keys) = broker_registry::algorithm_context(&broker, &market, codes)?;
+    if let Some(profiles) = products {
+        *profiles = keys
+            .into_iter()
+            .zip(std::mem::take(profiles).into_iter().map(|(_, value)| value))
+            .collect();
+    }
+    Ok(Some(
+        json!({"broker_type":broker,"order_param_model":model,"algorithms":algorithms}),
+    ))
 }
 
 pub(super) fn prepare(
@@ -232,8 +237,11 @@ pub(super) fn prepare(
     let data = patch
         .as_object_mut()
         .ok_or_else(|| Error::invalid("配置必须是对象"))?;
-    let fields = validate(data, current, futures)?;
-    let has_plugins = !fields.is_empty();
+    validate(data, current, futures)?;
+    let has_plugins = ["market", "broker_type", "account_config", "broker_options"]
+        .iter()
+        .chain(ALGORITHMS)
+        .any(|&k| data.contains_key(k));
     let dependent = has_plugins
         || [
             "account_control_preset",
@@ -247,7 +255,13 @@ pub(super) fn prepare(
         data.insert("portfolio_id".into(), Value::Null);
     }
     if has_plugins {
-        plugins(forms, current, data, fields)?;
+        if let Some(input) = prepare_plugins(current, data)? {
+            let forms = forms.ok_or_else(|| Error::unsupported("算法校验需要管理服务"))?;
+            let products = (forms.algorithms)(&input)?;
+            if data.contains_key("product_algorithms") {
+                data.insert("product_algorithms".into(), products);
+            }
+        }
     }
     if let Some(code) = data.get_mut("execution_notification_code") {
         if let Some(text) = code.as_str().filter(|s| !s.trim().is_empty()) {
@@ -321,16 +335,16 @@ pub fn prepare_creation(
         data.entry(key).or_insert(value);
     }
     let current = if copy {
-        json!({"broker_type":data["broker_type"],"risk_symbols":data["risk_symbols"],"forbidden_symbols":data["forbidden_symbols"]})
+        json!({
+            "broker_type": data["broker_type"], "risk_symbols": data["risk_symbols"],
+            "forbidden_symbols": data["forbidden_symbols"]
+        })
     } else {
         Value::Null
     };
-    let mut fields = validate(data, &current, false)?;
-    if !fields["market"].is_string() || !fields["algorithm"].is_object() {
-        return Err(Error::invalid("market 必须是字符串，algorithm 必须是对象"));
-    }
+    validate(data, &current, false)?;
     if !initial.is_null() {
-        if fields["broker_type"] != "rebalance_signal"
+        if data["broker_type"] != "rebalance_signal"
             || initial["direction"] != "deposit"
             || !initial.as_object().is_some_and(|m| {
                 m.keys()
@@ -344,33 +358,23 @@ pub fn prepare_creation(
     if replay {
         return Ok(Value::Null);
     }
-    let broker = fields["broker_type"].as_str().unwrap();
-    if let Some(config) = crate::broker_registry::validate_config(
-        broker,
-        fields["market"].as_str(),
-        &fields["account_config"],
-    )? {
-        if broker == "rebalance_signal" {
-            crate::runtime::signal::validate_sources(
-                path,
-                &config,
-                fields["market"].as_str().unwrap(),
-            )?;
-        }
-        fields.remove("account_config");
-        data.insert("account_config".into(), config);
+    let algorithms = prepare_plugins(&Value::Null, data)?.unwrap();
+    if data["broker_type"] == "rebalance_signal" {
+        crate::runtime::signal::validate_sources(
+            path,
+            &data["account_config"],
+            data["market"].as_str().unwrap(),
+        )?;
     }
     if !copy {
         let code = "execution_notification_code";
         if let Some(value) = data.get_mut(code) {
-            if value.as_str().is_some_and(|s| !s.trim().is_empty()) {
-                fields.insert(code.into(), value.clone());
-            } else {
+            if !value.as_str().is_some_and(|s| !s.trim().is_empty()) {
                 *value = Value::Null;
             }
         } else if data["feishu_key"].as_str().is_some_and(|s| !s.is_empty()) {
             data.insert(code.into(), json!(default_notification));
         }
     }
-    Ok(Value::Object(fields))
+    Ok(algorithms)
 }

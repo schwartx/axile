@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from axile.shared.models.broker import BrokerInfo
 
-_Value = TypeVar("_Value")
 FUTURES_SCOPE_PATTERN = r"(?:[A-Za-z]+\.)?[A-Za-z]+"
 GM_SCOPE_PATTERN = r"[0-9]{6}\.(?:SH|SZ|BJ)"
 
@@ -36,14 +35,3 @@ def normalize_algorithm_scope(plugin: BrokerInfo, code: str) -> str:
     if len(code) > 80 or re.fullmatch(capability.pattern, code.strip(), re.IGNORECASE) is None:
         raise ValueError(f"品种代码格式不符合 {plugin.descriptor.label} 交易接口: {code}")
     return plugin.algorithm_scope_key(code)
-
-
-def normalize_algorithm_scopes(plugin: BrokerInfo, values: dict[str, _Value]) -> dict[str, _Value]:
-    """拒绝不同写法指向同一品种。"""
-    result = {}
-    for raw, value in values.items():
-        key = normalize_algorithm_scope(plugin, raw)
-        if key in result:
-            raise ValueError(f"品种算法配置重复: {raw} 对应 {key}")
-        result[key] = value
-    return result

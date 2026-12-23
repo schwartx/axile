@@ -36,7 +36,7 @@ struct Callbacks {
     algorithm: Py<PyAny>,
     portfolio: Py<PyAny>,
     custom_quotes: Py<PyAny>,
-    validate_plugins: Py<PyAny>,
+    validate_algorithms: Py<PyAny>,
     validate_notification: Py<PyAny>,
 }
 
@@ -136,11 +136,11 @@ impl AccountWorker {
                         })
                         .map_err(from_py)
                     }),
-                    validate: Box::new(move |current, fields| {
+                    algorithms: Box::new(move |fields| {
                         Python::attach(|py| {
                             let result = settings
-                                .validate_plugins
-                                .call1(py, (json_to_py(py, current)?, json_to_py(py, fields)?))?;
+                                .validate_algorithms
+                                .call1(py, (json_to_py(py, fields)?,))?;
                             codec::payload(result.bind(py))
                         })
                         .map_err(from_py)
@@ -350,6 +350,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .thread_name("axile-account");
     pyo3_async_runtimes::tokio::init(builder);
     m.add_function(wrap_pyfunction!(broker_manifests, m)?)?;
+    m.add_function(wrap_pyfunction!(algorithm_context, m)?)?;
     m.add_function(wrap_pyfunction!(validate_connection, m)?)?;
     m.add_function(wrap_pyfunction!(run_validation_worker, m)?)?;
     m.add_function(wrap_pyfunction!(connection_checks, m)?)?;
@@ -440,6 +441,17 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyfunction]
 fn broker_manifests() -> PyResult<String> {
     crate::broker_registry::manifests().map_err(to_py)
+}
+
+#[pyfunction]
+fn algorithm_context(
+    py: Python<'_>,
+    broker: &str,
+    market: &str,
+    codes: Vec<String>,
+) -> PyResult<(Option<String>, Vec<String>)> {
+    py.detach(|| crate::broker_registry::algorithm_context(broker, market, codes))
+        .map_err(to_py)
 }
 
 #[pyfunction]

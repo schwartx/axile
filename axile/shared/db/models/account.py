@@ -5,10 +5,11 @@ from typing import Annotated, Any, Dict, List, Optional
 
 from msgspec import UNSET, Meta, UnsetType
 
-from axile.brokers.local.signal import SIGNAL_BROKER
+from axile.algorithms.config import validate_algorithm
+from axile.brokers.local import SIGNAL_BROKER
+from axile.brokers.python import validate_schedule_options
 from axile.shared.db.models.account_settings import SupplementSettings
 from axile.shared.db.models.account_validation import (
-    _validate_algorithm_config,
     _validate_cron_expr,
     _validate_leverage,
     _validate_weight_precision,
@@ -20,7 +21,6 @@ from axile.shared.futures_close_policy import FuturesClosePolicy
 from axile.shared.models.account_config import prepare_broker_type
 from axile.shared.models.broker import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.shared.models.cash_flow import CashFlowInput
-from axile.shared.models.schedule_settings import validate_schedule_options
 from axile.shared.serialization import provided_fields
 
 # HTTP 外层保留 JSON；嵌套约束和公开形状均来自 Rust。
@@ -40,25 +40,6 @@ class AccountControlConfigError(Exception):
     def details(self) -> dict[str, object]:
         """返回 HTTP 配置错误载荷。"""
         return {"code": self.code, "path": self.path, "message": self.message}
-
-
-def validate_scheduled_algorithm_brokers(broker_type, market, schedule, products):
-    """创建、复制和局部更新后的完整账户统一校验时段算法交易接口。"""
-    from axile.shared.db.models.account_validation import _check_algorithm_broker_compat
-
-    for rule in schedule:
-        _check_algorithm_broker_compat(rule.algorithm, broker_type, market, "时段算法")
-    if products:
-        from axile.algorithms.scopes import normalize_algorithm_scopes
-        from axile.brokers import get_broker_plugin
-
-        normalized = normalize_algorithm_scopes(get_broker_plugin(broker_type), products)
-        for product, profile in normalized.items():
-            _check_algorithm_broker_compat(profile.algorithm, broker_type, market, f"{product} 默认算法")
-            for rule in profile.algorithm_schedule:
-                _check_algorithm_broker_compat(rule.algorithm, broker_type, market, f"{product} 时段算法")
-        return normalized
-    return products
 
 
 @dataclass(kw_only=True)
@@ -124,13 +105,13 @@ class AccountBase:
         """按注册表校验下单算法参数。"""
         if self.algorithm is None:
             raise ValueError("下单算法不能为空")
-        _validate_algorithm_config(self.algorithm, "下单算法")
+        validate_algorithm(self.algorithm, "下单算法")
 
     def validate(self) -> None:
         """在输入入口检查本对象的业务约束。"""
         fields = provided_fields(self)
         if "broker_options" in fields:
-            object.__setattr__(self, "broker_options", validate_schedule_options(self.broker_options))
+            self.broker_options = validate_schedule_options(self.broker_options, self.broker_type, self.market)
         if "weight_precision" in fields:
             object.__setattr__(self, "weight_precision", _validate_weight_precision(self.weight_precision))
         if "long_leverage" in fields:
@@ -142,11 +123,17 @@ class AccountBase:
         if "algorithm" in fields:
             self._check_algorithm_field()
         if "empty_positions_algorithm" in fields:
-            _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
+            validate_algorithm(self.empty_positions_algorithm, "清仓算法")
         validate_algorithm_schedule(self.algorithm_schedule)
-        self.product_algorithms = validate_scheduled_algorithm_brokers(
-            self.broker_type, self.market, self.algorithm_schedule, self.product_algorithms
-        )
+        if self.algorithm_schedule or self.product_algorithms:
+            from axile.algorithms.config import check_schedules
+            from axile.shared._native import _core
+            from axile.shared.order_param_model import OrderParamModel
+
+            param, keys = _core.algorithm_context(self.broker_type, self.market, list(self.product_algorithms))
+            model = OrderParamModel(param) if param else None
+            self.product_algorithms = dict(zip(keys, self.product_algorithms.values(), strict=True))
+            check_schedules(self.broker_type, model, self.algorithm_schedule, self.product_algorithms)
 
 
 @dataclass(kw_only=True)
@@ -250,6 +237,6 @@ class AccountUpdate:
         if self.cron_expr is not UNSET:
             _validate_cron_expr(self.cron_expr)
         if self.algorithm is not UNSET:
-            _validate_algorithm_config(self.algorithm, "下单算法")
+            validate_algorithm(self.algorithm, "下单算法")
         if self.empty_positions_algorithm is not UNSET:
-            _validate_algorithm_config(self.empty_positions_algorithm, "清仓算法")
+            validate_algorithm(self.empty_positions_algorithm, "清仓算法")

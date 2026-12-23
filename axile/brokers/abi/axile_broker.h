@@ -141,9 +141,12 @@ typedef struct {
    must fail rather than reporting an empty position or order collection.
 
    A broker.json with {"adapter":"<id>"} supplies multiple broker types.
-   Only such libraries receive request(NULL, "manifest", broker_type, call)
-   before create. Reply with the matching broker.json object or JSON null.
-   Only result/error are available during this request.
+   Before create, adapters receive request(NULL, operation, args, call).
+   Only result/error are available. These operations never open a session.
+   manifest broker_type -> matching broker.json object or JSON null
+   validate_config {broker_type,account_config} -> normalized account_config
+   validate_schedule {broker_type,target,market,settings} -> normalized settings
+   algorithm_scopes {broker_type,codes} -> normalized keys in input order
 
    connect {login,validation?} for a trading session. For a public session,
    the host calls market_connect null once after create, before any queries.

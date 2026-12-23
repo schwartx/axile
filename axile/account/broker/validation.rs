@@ -58,8 +58,7 @@ pub fn run_validation_worker() -> io::Result<()> {
         if !plugin.descriptor()["connection_validation"]["steps"].is_array() {
             return Err(Error::invalid("交易接口不支持连接验证"));
         }
-        // 原生配置由清单校验，适配器在创建会话时解析自己的配置模型。
-        let config = crate::broker_registry::validate_config(&id, None, &config)?.unwrap_or(config);
+        let config = crate::broker_registry::validate_config(&id, None, &config)?;
         let (broker, session) = Broker::standalone(&plugin, &config, false)?;
         Ok((plugin, broker, session))
     };

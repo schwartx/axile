@@ -1,4 +1,4 @@
-//! 已绑定账户走内部 RPC。新账户先校验，再将生成的 ID 交给同一个子进程。
+//! 已绑定账户走内部 RPC。新账户先校验算法，再将生成的 ID 交给同一个子进程。
 use super::{Error, Result, Service};
 use crate::pb::{CommandResult, PluginQuery};
 use serde_json::Value;
@@ -16,7 +16,7 @@ fn reply(bytes: &[u8]) -> Result<Value> {
     }
     data.as_object_mut()
         .and_then(|v| v.remove("result"))
-        .ok_or_else(|| Error::internal("账户插件响应无效"))
+        .ok_or_else(|| Error::internal("请求响应缺少结果"))
 }
 
 impl Service {
@@ -40,7 +40,7 @@ impl Service {
         command
     }
 
-    pub(super) async fn prepare_account(&self, request: Value) -> Result<(Value, Child)> {
+    pub(super) async fn prepare_algorithms(&self, request: Value) -> Result<(Value, Child)> {
         let mut child = self
             .manager()?
             .options
@@ -56,7 +56,7 @@ impl Service {
                 .await
         })
         .await
-        .map_err(|_| Error::new(504, "账户插件请求超时"))?
+        .map_err(|_| Error::new(504, "账户算法校验超时"))?
         .map_err(Error::internal)?;
         Ok((reply(&line)?, child))
     }

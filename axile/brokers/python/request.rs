@@ -10,20 +10,20 @@ pub(super) unsafe extern "C" fn query(
 ) -> i32 {
     invoke(call, |py, c| {
         let name = text(&name)?;
-        let args = json_arg(&args)?;
         if handle.is_null() {
-            if name != "manifest" {
+            if !matches!(
+                name,
+                "manifest" | "validate_config" | "validate_schedule" | "algorithm_scopes"
+            ) {
                 return Err(PyValueError::new_err("交易接口未初始化"));
             }
-            let target = args
-                .as_str()
-                .ok_or_else(|| PyValueError::new_err("缺少交易接口标识"))?;
-            let metadata = py
+            let result = py
                 .import("axile.brokers.python")?
-                .call_method1("manifest", (target,))?;
-            c.result.unwrap()(c.ctx, s(&encode(&metadata)?));
+                .call_method1(name, (decode(py, text(&args)?)?,))?;
+            c.result.unwrap()(c.ctx, s(&encode(&result)?));
             return Ok(());
         }
+        let args = json_arg(&args)?;
         let adapter = &*handle.cast::<Adapter>();
         request(
             adapter.broker.bind(py),

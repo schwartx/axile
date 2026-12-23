@@ -199,19 +199,12 @@ fn script_result(value: Result<Value>) -> Delivery {
 #[derive(Default)]
 pub(super) struct Requirements(std::sync::Mutex<HashMap<[u8; 32], Value>>);
 
-impl Requirements {
-    pub(super) fn register(&self, data: &mut Value) {
-        if let Some(names) = data
-            .as_object_mut()
-            .and_then(|obj| obj.remove("_notification_requires"))
-        {
-            let code = data["execution_notification_code"].as_str().unwrap();
-            self.0
-                .lock()
-                .unwrap()
-                .insert(Sha256::digest(code).into(), names);
-        }
+pub(super) async fn validate_notification(app: &App, code: &str) -> Result<()> {
+    let names = requirements(app, code, !code.contains("NOTIFICATION_REQUIRES")).await?;
+    if let Some(error) = names.get("error") {
+        return Err(Error::invalid(error.clone()));
     }
+    Ok(())
 }
 
 async fn requirements(app: &App, code: &str, trial: bool) -> Result<Value> {

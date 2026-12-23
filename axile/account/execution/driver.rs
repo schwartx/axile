@@ -39,7 +39,7 @@ pub type Portfolio = dyn Fn(&Account, &str, Option<&str>, &Value) -> Result<Valu
 
 pub struct Forms {
     pub custom_quotes: Box<dyn Fn(&str, Vec<String>) -> Result<Value> + Send + Sync>,
-    pub validate: Box<dyn Fn(&Value, &Value) -> Result<Value> + Send + Sync>,
+    pub algorithms: Box<dyn Fn(&Value) -> Result<Value> + Send + Sync>,
     pub notification: Box<dyn Fn(&str) -> Result<()> + Send + Sync>,
     pub default_notification: String,
 }

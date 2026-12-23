@@ -169,17 +169,19 @@ async fn create(
     } else {
         Value::Null
     };
-    let (mut account, plugins) = prepare(&app, body, !existing.is_null(), false).await?;
+    let (mut account, algorithms) = prepare(&app, body, !existing.is_null(), false).await?;
     let fields = app.account_fields().await?;
     if !existing.is_null() {
         return app.created(existing, fields, None).await;
     }
-    let (mut result, child) = app.prepare_account(plugins).await?;
-    account.as_object_mut().unwrap().append(
-        result
-            .as_object_mut()
-            .ok_or_else(|| Error::new(500, "插件配置响应无效"))?,
-    );
+    if let Some(code) = account["execution_notification_code"].as_str() {
+        if account["execution_notification_code"] != app.config["default_account_notification_code"]
+        {
+            super::notifications::validate_notification(&app, code).await?;
+        }
+    }
+    let (products, child) = app.prepare_algorithms(algorithms).await?;
+    account["product_algorithms"] = products;
     check_preset(&account)?;
     if account["broker_type"] == "rebalance_signal"
         && (account["initial_deposit"].is_null()
@@ -188,7 +190,6 @@ async fn create(
     {
         return Err(Error::invalid("虚拟柜台期初入金必须与期初权益一致"));
     }
-    app.requirements.register(&mut account);
     app.jobs
         .in_flight
         .clone()
@@ -232,11 +233,9 @@ async fn copy(
     draft["name"] = json!(name);
     draft["is_started"] = json!(false);
     draft["replay_recording_enabled"] = json!(false);
-    let (account, plugins) = prepare(&app, draft, false, true).await?;
-    let (result, child) = app.prepare_account(plugins).await?;
-    let config = result
-        .get("account_config")
-        .unwrap_or(&account["account_config"]);
+    let (account, algorithms) = prepare(&app, draft, false, true).await?;
+    let (_, child) = app.prepare_algorithms(algorithms).await?;
+    let config = &account["account_config"];
     let request = json!({"account_id":id, "name":name, "source_updated_at":source["updated_at"], "account_config":config, "now":now()});
     app.jobs
         .in_flight

@@ -1,4 +1,4 @@
-"""账户子进程。启动前可校验一次草稿，取得账户 ID 后进入常驻握手。"""
+"""账户子进程。启动前可校验一次算法参数，取得账户 ID 后进入常驻握手。"""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from pathlib import Path
 
 
 def _settings():
+    from axile.algorithms.config import validate_algorithms
     from axile.algorithms.core.context import _AlgorithmLoop
     from axile.brokers.local.quotes import custom_quote_payload
-    from axile.shared.account_config import validate_trading_plugins
     from axile.shared.account_fields import DEFAULT_NOTIFICATION_HASH
     from axile.shared.config import settings
     from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
@@ -25,7 +25,7 @@ def _settings():
         "algorithm": _AlgorithmLoop,
         "portfolio": run_account_portfolio,
         "custom_quotes": custom_quote_payload,
-        "validate_plugins": validate_trading_plugins,
+        "validate_algorithms": validate_algorithms,
         "validate_notification": validate_notification_function,
     }
 
@@ -43,9 +43,14 @@ def main(clock_for=None):
         load_configured_algorithm_directories()
         load_configured_algorithm_modules()
         if sys.argv[1:] == ["--prepare"]:
-            from axile.shared.account_config import prepare_plugins
+            from axile.algorithms.config import validate_algorithms
+            from axile.shared.protocol.transport import encode
 
-            output.write(prepare_plugins(json.loads(sys.stdin.buffer.readline())) + b"\n")
+            try:
+                reply = {"result": validate_algorithms(json.loads(sys.stdin.buffer.readline()))}
+            except (ValueError, TypeError, KeyError) as exc:
+                reply = {"status": 422, "detail": str(exc)}
+            output.write(encode(reply) + b"\n")
             output.flush()
         line = sys.stdin.buffer.readline(4096)
         if not line:

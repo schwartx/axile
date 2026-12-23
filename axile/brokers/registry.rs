@@ -16,7 +16,7 @@ use std::{
 mod config;
 #[path = "local/config.rs"]
 mod local;
-pub use config::{ctp_market_config, validate_config};
+pub use config::{algorithm_context, ctp_market_config, validate_config, validate_schedule};
 pub use local::quote_source;
 
 type Catalog = BTreeMap<String, Installation>;
@@ -49,6 +49,29 @@ pub(crate) struct Installation {
 }
 
 impl Installation {
+    fn request(&self, name: &str, args: &Value) -> Result<Value> {
+        let api = self.load()?;
+        let input = args.to_string();
+        let (rc, reply) = json_reply(|call| unsafe {
+            api.request.unwrap()(
+                std::ptr::null_mut(),
+                AxStr::borrow(name),
+                AxStr::borrow(&input),
+                call,
+            )
+        });
+        let value: Value = serde_json::from_str(&reply)?;
+        if rc == 0 {
+            return Ok(value);
+        }
+        let message = value["message"].as_str().unwrap_or("读取交易接口配置失败");
+        Err(if name == "manifest" {
+            Error::unavailable(message)
+        } else {
+            Error::invalid(message)
+        })
+    }
+
     pub(crate) fn load(&self) -> Result<AxBrokerApi> {
         let mut loaded = self.loaded.lock().unwrap();
         if let Some((_, api)) = &*loaded {
@@ -228,28 +251,12 @@ pub fn find(target: &str) -> Result<Option<Plugin>> {
             manifest: Cow::Borrowed(&plugin.metadata),
         }));
     }
-    let args = json!(target).to_string();
+
     for adapter in plugins
         .values()
         .filter(|p| p.metadata["adapter"].is_string())
     {
-        let api = adapter.load()?;
-        let (rc, reply) = json_reply(|call| unsafe {
-            api.request.unwrap()(
-                std::ptr::null_mut(),
-                AxStr::borrow("manifest"),
-                AxStr::borrow(&args),
-                call,
-            )
-        });
-        let mut metadata: Value = serde_json::from_str(&reply)?;
-        if rc != 0 {
-            return Err(Error::unavailable(
-                metadata["message"]
-                    .as_str()
-                    .unwrap_or("读取交易接口描述失败"),
-            ));
-        }
+        let mut metadata = adapter.request("manifest", &json!(target))?;
         if !metadata.is_null() {
             if metadata["descriptor"]["broker_type"] != target {
                 return Err(Error::invalid("适配器返回的交易接口标识不匹配"));
