@@ -6,9 +6,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, is_dataclass
 from typing import TYPE_CHECKING, ClassVar, Literal
 
+from axile.brokers.descriptor import BrokerInfo
+from axile.brokers.python.config import BaseAccountConfig
 from axile.brokers.python.market_data import MarketDataFactory
-from axile.shared.models.account_config import BaseAccountConfig
-from axile.shared.models.broker import BrokerInfo
 
 if TYPE_CHECKING:
     from axile.brokers.python.broker import Broker

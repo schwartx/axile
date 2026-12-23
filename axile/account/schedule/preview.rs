@@ -4,12 +4,26 @@ use crate::runtime::{clock::iso, Result};
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
 use chrono::Duration;
 use serde_json::{json, Value};
+
+pub fn hhmm(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60 % 24, minute % 60)
+}
+
+pub fn phase_label(phase: &str) -> Option<&'static str> {
+    match phase {
+        "opening_cancelable" => Some("早盘集合竞价 · 可撤单"),
+        "opening_locked" => Some("早盘集合竞价 · 不可撤单"),
+        "closing_auction" => Some("收盘集合竞价"),
+        "after_hours" => Some("盘后定价交易"),
+        _ => None,
+    }
+}
+
 pub fn validate_phase(name: &str, time: &str, enabled: bool) -> std::result::Result<(), String> {
     let (_, start, end) = axile_accounting::china_stock::SPECIAL
         .into_iter()
         .find(|(key, _, _)| *key == name)
         .ok_or_else(|| format!("未知交易阶段 {name}"))?;
-    let hhmm = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
     if name == "opening_locked" {
         if !(start..end).any(|m| time == hhmm(m)) {
             return Err(format!(
@@ -72,7 +86,7 @@ impl SchedulePreview {
             "reason_code": (!allowed).then_some(market.reason),
             "calendar_id": calendar.map(|c| c.0),
             "label": calendar.map(|c| c.1),
-            "phase": market.phase,
+            "phase_label": phase_label(market.phase),
         })
     }
 

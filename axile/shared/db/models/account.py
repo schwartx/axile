@@ -3,11 +3,11 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from axile.shared.constants import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.shared.db.models.account_settings import SupplementSettings
 from axile.shared.db.models.algorithm_schedule import AlgorithmSchedule, ProductAlgorithm
 from axile.shared.db.models.base import now_str
 from axile.shared.db.models.performance import FeeRate, WeightType
-from axile.shared.models.broker import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
 
 
 @dataclass(kw_only=True)

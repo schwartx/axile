@@ -13,9 +13,9 @@ from loguru import logger
 
 from axile.algorithms.utils.clock import clock_now_iso
 from axile.brokers.python.connection_presentation import PresentationInput, presentation_snapshot
-from axile.shared.connection_progress import ConnectionStepUpdate
 from axile.shared.connection_state import CONNECTION_ERROR_SCOPE
 
+type ConnectionStepUpdate = Literal["running", "passed", "skipped"]
 type ConnectionStatus = Literal["ok", "error", "connecting", "recovering", "cooldown", "disconnected"]
 
 

@@ -13,12 +13,13 @@ from threading import Lock
 from typing import cast
 
 from axile.algorithms.utils.clock import clock_monotonic
+from axile.brokers.gm.config import validate_service_address, validate_windows_directory
 from axile.brokers.gm.terminal import gm_rpc_port, launch_gm_terminal, wait_for_gm_port
+from axile.brokers.python.config import validate_single_line
 from axile.brokers.python.market_data import MarketDataStatus
 from axile.shared._native._core import to_gm
 from axile.shared._native._trading import PriceData
 from axile.shared.market_data import MarketDataUnavailable
-from axile.shared.models.account_config import GMAccountConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,21 +31,22 @@ class GMMarketDataConfig:
     terminal_path: str | None = None
 
     @classmethod
-    def from_account_config(
-        cls, values: Mapping[str, object], *, terminal_path: str | None = None
-    ) -> GMMarketDataConfig:
+    def from_account_config(cls, values: Mapping[str, object]) -> GMMarketDataConfig:
         """提取行情 SDK 配置，不读取交易账户 ID。"""
         token = values.get("token")
         mode = values.get("connection_mode")
         address = values.get("serv_addr")
+        terminal_path = values.get("terminal_path") if mode == "terminal" else None
         if not isinstance(token, str):
             raise ValueError("缺少掘金行情令牌")
         if mode not in ("terminal", "service") or mode == "service" and not isinstance(address, str):
             raise ValueError("缺少掘金行情终端设置")
+        if terminal_path is not None and not isinstance(terminal_path, str):
+            raise ValueError("掘金终端目录必须是字符串")
         return cls(
-            GMAccountConfig.validate_required_field(token, "token"),
-            GMAccountConfig.validate_service_address(cast(str, address)) if mode == "service" else None,
-            GMAccountConfig.validate_terminal_path(terminal_path) if mode == "terminal" else None,
+            validate_single_line(token, "token"),
+            validate_service_address(cast(str, address)) if mode == "service" else None,
+            validate_windows_directory(terminal_path) if terminal_path is not None else None,
         )
 
     def open(self) -> GMMarketData:

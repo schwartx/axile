@@ -1,4 +1,5 @@
 //! 市场规则生成的快捷时点。界面只负责选择模板及拼装 Cron。
+use crate::runtime::schedule::preview::{hhmm, phase_label};
 use axile_accounting::{
     china_futures::{MARKET_WINDOWS, NIGHT},
     china_stock::{REGULAR, SPECIAL},
@@ -6,10 +7,6 @@ use axile_accounting::{
 use serde_json::{json, Value};
 
 const FUTURES_BAR_CLOSE: u16 = 15 * 60;
-
-fn hhmm(minute: u16) -> String {
-    format!("{:02}:{:02}", minute / 60 % 24, minute % 60)
-}
 
 fn windows(values: &[(u16, u16)]) -> Vec<Value> {
     values
@@ -58,6 +55,12 @@ pub(super) fn schedules() -> Value {
         REGULAR[0],
         (REGULAR[1].0, SPECIAL[2].2),
     ];
+    let mut phases = json!({});
+    for (name, start, end) in SPECIAL {
+        phases[name] = json!({
+            "start": hhmm(start), "end": hhmm(end), "last": hhmm(end - 1), "label": phase_label(name),
+        });
+    }
     let futures = json!({
         "kind": "cn_futures",
         "day": day(&MARKET_WINDOWS[..2], FUTURES_BAR_CLOSE - 5, true),
@@ -72,7 +75,7 @@ pub(super) fn schedules() -> Value {
     });
     json!({
         "cn_stock": {
-            "kind": "cn_stock", "windows": windows(&stock),
+            "kind": "cn_stock", "windows": windows(&stock), "phases": phases,
             "day": day(&REGULAR, SPECIAL[2].2 - 10, false),
         },
         "cn_futures": futures,

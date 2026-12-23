@@ -1,6 +1,7 @@
 """Python 适配器的无会话请求。"""
 
 import importlib.util
+import re
 
 from axile.brokers.python.registry import find_broker_plugin, get_broker_plugin, list_brokers
 from axile.shared.serialization import parse_input, to_payload
@@ -83,7 +84,13 @@ def validate_schedule(request: dict) -> dict:
 
 def algorithm_scopes(request: dict) -> list[str]:
     """使用插件自己的品种代码规则。"""
-    from axile.algorithms.scopes import normalize_algorithm_scope
-
     plugin = get_broker_plugin(request["broker_type"])
-    return [normalize_algorithm_scope(plugin, code) for code in request["codes"]]
+    capability = plugin.descriptor.algorithm_scope
+    result = []
+    for code in request["codes"]:
+        if capability is None:
+            raise ValueError(f"{plugin.descriptor.label} 尚未声明品种算法代码格式")
+        if len(code) > 80 or re.fullmatch(capability.pattern, code.strip(), re.IGNORECASE) is None:
+            raise ValueError(f"品种代码格式不符合 {plugin.descriptor.label} 交易接口: {code}")
+        result.append(plugin.algorithm_scope_key(code))
+    return result

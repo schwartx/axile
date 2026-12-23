@@ -4,18 +4,55 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import KW_ONLY, dataclass, field
+from enum import StrEnum
 from typing import Annotated, ClassVar, Literal
 
 from msgspec import Meta
 
-from axile.shared.connection_progress import ConnectionStepDefinition as ConnectionStepDefinition
-from axile.shared.futures_close_policy import FuturesCloseCapability
-from axile.shared.market import Market
+from axile.shared.constants import DEFAULT_CLEAR_TIMEOUT_SECONDS
 from axile.shared.order_param_model import OrderParamModel
-from axile.shared.simulation import SimulationAccount, simulation_account_preset
+from axile.shared.simulation import SimulationAccount
 
-DEFAULT_EXECUTION_TIMEOUT_SECONDS = 180
-DEFAULT_CLEAR_TIMEOUT_SECONDS = 120
+
+class MarketSchedule(StrEnum):
+    """市场适用的时间限制。"""
+
+    CN_STOCK = "cn_stock"
+    CN_FUTURES = "cn_futures"
+    UNRESTRICTED = "unrestricted"
+
+
+@dataclass(frozen=True, slots=True)
+class Market:
+    """同一个市场可以由多个交易接口共同使用。"""
+
+    id: Annotated[str, Meta(pattern="^[a-z][a-z0-9_-]*$")]
+    label: Annotated[str, Meta(min_length=1)]
+    schedule: MarketSchedule
+
+
+CN_STOCK = Market("cn_stock", "A股", MarketSchedule.CN_STOCK)
+CN_FUTURES = Market("cn_futures", "期货", MarketSchedule.CN_FUTURES)
+
+
+@dataclass(kw_only=True, frozen=True)
+class ConnectionStepDefinition:
+    """交易接口声明的一个真实连接阶段。"""
+
+    id: Annotated[str, Meta(pattern="^[a-z][a-z0-9_]*$")]
+    label: Annotated[str, Meta(min_length=1)]
+
+    __forbid_unknown__ = True
+
+
+@dataclass(kw_only=True)
+class FuturesCloseCapability:
+    """供公共前端渲染模式与预设，不要求前端判断交易接口名称。"""
+
+    modes: list[str]
+    preset_version: str
+    notice: str
+    avoid_close_today_products: list[str] = field(default_factory=list)
 
 
 type AlgorithmScopeKey = Callable[[str], str]
@@ -379,11 +416,6 @@ class BrokerDescriptor:
     connection_validation: BrokerConnectionValidation | None = None
     portfolio: BrokerPortfolioPreset | None
     simulation_account: SimulationAccount | None = None
-
-    def __post_init__(self) -> None:
-        """补齐内置交易接口的试算示例。"""
-        if self.simulation_account is None and self.broker_type in {"tq", "gm"}:
-            object.__setattr__(self, "simulation_account", simulation_account_preset(self))
 
 
 @dataclass(frozen=True, slots=True)

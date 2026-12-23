@@ -13,7 +13,6 @@ from axile.main.execution.environment import package_version
 from axile.main.execution_trace import trace_root
 from axile.main.supervisor import account_services
 from axile.shared._native import _core
-from axile.shared.china_stock import STOCK_SPECIAL_WINDOWS
 from axile.shared.config import CONFIG_TOML_PATH, is_configured, settings
 from axile.shared.core.db import database_path
 from axile.shared.core.log_config import setup_logging
@@ -41,7 +40,6 @@ def _configuration(headless: bool) -> dict:
         "package_root": str(Path(__file__).resolve().parents[2]),
         "trace_root": str(trace_root()) if is_configured() else None,
         "algorithm_directories": [str(path.expanduser().resolve()) for path in get_algorithm_directories()],
-        "stock_special_windows": STOCK_SPECIAL_WINDOWS,
         "default_account_notification_code": DEFAULT_ACCOUNT_NOTIFICATION_CODE,
         "default_system_notification_code": DEFAULT_SYSTEM_NOTIFICATION_CODE,
     }

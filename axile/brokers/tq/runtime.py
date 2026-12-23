@@ -20,8 +20,7 @@ from axile.brokers.python.connection_state import ConnectionMonitor
 from axile.brokers.tq.connection import report_tq_failure
 from axile.brokers.tq.converters import has_position, to_order, to_price_data, to_trade
 from axile.shared._native import Instrument, _trading
-from axile.shared._native._core import tq_to_axile
-from axile.shared.china_futures import EXCHANGES
+from axile.shared._native._core import FUTURES_EXCHANGES, tq_to_axile
 
 if TYPE_CHECKING:
     from tqsdk import TqApi
@@ -331,7 +330,7 @@ class TQRuntime:
                 found = await api.query_quotes(ins_class=kind, expired=False, **filters)
                 for raw in found:
                     exchange, _, local = raw.partition(".")
-                    if exchange in EXCHANGES and local and (raw in requested or local in requested):
+                    if exchange in FUTURES_EXCHANGES and local and (raw in requested or local in requested):
                         keys.append(raw)
                 for key in keys:
                     requested.difference_update((key, key.split(".", 1)[1]))

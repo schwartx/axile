@@ -4,13 +4,13 @@ import importlib
 from datetime import date, datetime
 from typing import Any
 
+from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE
 from axile.shared._native._core import to_gm
-from axile.shared.china_stock import SHANGHAI
 
 
 def _day(value: object) -> date:
     if isinstance(value, datetime):
-        return value.astimezone(SHANGHAI).date() if value.tzinfo else value.date()
+        return value.astimezone(SCHEDULER_TIMEZONE).date() if value.tzinfo else value.date()
     if isinstance(value, date):
         return value
     if isinstance(value, str):

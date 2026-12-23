@@ -56,10 +56,7 @@ async fn delete_entry(
     State(app): State<App>,
     Path((exchange, symbol)): Path<(String, String)>,
 ) -> Result<Json<Value>> {
-    if !matches!(
-        exchange.as_str(),
-        "CFFEX" | "SHFE" | "DCE" | "CZCE" | "INE" | "GFEX"
-    ) {
+    if !instrument::FUTURES_EXCHANGES.contains(&exchange.as_str()) {
         return Err(Error::invalid("不支持的交易所代码"));
     }
     if !(1..=96).contains(&symbol.len())

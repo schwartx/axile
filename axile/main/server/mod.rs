@@ -78,9 +78,7 @@ pub(super) struct Service {
 
 impl Service {
     async fn plugins(&self) -> Result<&Value> {
-        self.plugins
-            .get_or_try_init(|| broker::capabilities(&self.config))
-            .await
+        self.plugins.get_or_try_init(broker::capabilities).await
     }
 
     async fn account(&self, id: i64) -> Result<Value> {

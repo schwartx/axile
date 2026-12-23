@@ -9,8 +9,7 @@ from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
 from axile.brokers.python.fields import closeable_volume, native_number, native_position_attributes
 from axile.brokers.python.fields import field_float as _float
 from axile.shared._native import _trading
-from axile.shared._native._core import tq_to_axile
-from axile.shared.china_futures import fill_offset
+from axile.shared._native._core import tq_to_axile, tq_trade_fields
 from axile.shared.constants.trading import OrderType, PositionDirection
 from axile.shared.serialization import encode_fields
 
@@ -129,16 +128,17 @@ def to_trade(row: Mapping) -> _trading.Trade:
     """转换天勤成交快照."""
     exchange, full_symbol = _native_code(row)
     commission = native_number(row.get("commission"))
+    symbol, offset = tq_trade_fields(full_symbol, exchange, row.get("offset") or "")
     return _trading.Trade(
         trade_id=row.get("trade_id") or row.get("exchange_trade_id") or "",
-        symbol=tq_to_axile(full_symbol),
+        symbol=symbol,
         order_id=row.get("order_id") or "",
         trade_time=_iso_from_nano(row.get("trade_date_time", 0)),
         trade_volume=_float(row, "volume"),
         trade_price=_float(row, "price"),
         exchange_id=exchange,
         direction=row.get("direction") or "",
-        offset=fill_offset(exchange, row.get("offset") or ""),
+        offset=offset,
         native_symbol=full_symbol,
         commission=commission,
         commission_asset="CNY" if commission is not None else "",

@@ -154,13 +154,6 @@ pub(super) async fn preview(
     if has_more {
         items.pop();
     }
-    for item in &mut items {
-        let phase = item.as_object_mut().unwrap().remove("phase").unwrap();
-        item["phase_label"] = match phase.as_str() {
-            Some(name) => app.config["stock_special_windows"][name]["label"].clone(),
-            None => Value::Null,
-        };
-    }
     let cursor = items
         .last()
         .filter(|_| paged)

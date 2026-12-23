@@ -7,6 +7,8 @@ use axile_storage::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+pub const FUTURES_EXCHANGES: [&str; 6] = ["CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"];
+
 pub fn products() -> Value {
     let rows = axile_storage::instrument_catalog::PRODUCTS
         .iter()
@@ -132,10 +134,8 @@ impl Instrument {
     }
 
     pub fn validate_at(&self, date: &str) -> Result<(), String> {
-        if !matches!(
-            self.exchange.as_str(),
-            "CFFEX" | "SHFE" | "DCE" | "CZCE" | "INE" | "GFEX"
-        ) || self.symbol.is_empty()
+        if !FUTURES_EXCHANGES.contains(&self.exchange.as_str())
+            || self.symbol.is_empty()
             || !matches!(self.kind.as_str(), "FUTURE" | "OPTION")
         {
             return Err(format!("无效合约标识或类型: {}", self.key()));

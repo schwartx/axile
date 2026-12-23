@@ -145,12 +145,11 @@ fn validation_steps(info: &Value) -> Result<Vec<Value>> {
     Ok(steps)
 }
 
-pub(super) async fn capabilities(config: &Value) -> Result<Value> {
+pub(super) async fn capabilities() -> Result<Value> {
     let items = tokio::task::spawn_blocking(|| crate::broker_registry::manifests(true))
         .await?
         .map_err(|e| Error::invalid(*e.details))?;
-    let mut schedules = templates::schedules();
-    schedules["cn_stock"]["phases"] = config["stock_special_windows"].clone();
+    let schedules = templates::schedules();
     let mut result = json!({
         "brokers": {}, "broker_order": [], "futures": {}, "markets": {},
         "cash_flow_brokers": {},

@@ -124,11 +124,13 @@ mod python {
     fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         axile_storage::python::register(m)?;
         m.add_class::<crate::bindings::instrument::Instrument>()?;
+        m.add("FUTURES_EXCHANGES", crate::instrument::FUTURES_EXCHANGES)?;
         m.add_function(pyo3::wrap_pyfunction!(
             crate::bindings::instrument::catalog_products,
             m
         )?)?;
         m.add_function(wrap_pyfunction!(crate::tq::tq_to_axile, m)?)?;
+        m.add_function(wrap_pyfunction!(crate::tq::tq_trade_fields, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::to_gm, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::gm_to_axile, m)?)?;
         m.add_function(wrap_pyfunction!(crate::gm::gm_tick_size, m)?)?;
@@ -158,27 +160,6 @@ mod python {
         calendar::night_session(start)
     }
 
-    #[pyfunction]
-    fn session_contains(
-        start: chrono::NaiveTime,
-        end: chrono::NaiveTime,
-        clock: chrono::NaiveTime,
-    ) -> bool {
-        use chrono::Timelike;
-        let minute = |t: chrono::NaiveTime| (t.num_seconds_from_midnight() / 60) as u16;
-        axile_accounting::engine::session_end(minute(start), minute(end), minute(clock)).is_some()
-    }
-
-    #[pyfunction]
-    fn stock_phase(minute: u16) -> &'static str {
-        axile_accounting::china_stock::phase(minute)
-    }
-
-    #[pyfunction]
-    fn stock_can_cancel(phase: &str) -> bool {
-        axile_accounting::china_stock::can_cancel(phase)
-    }
-
     #[pymodule]
     fn _trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::bindings::api::register_trading(m)?;
@@ -189,16 +170,6 @@ mod python {
         m.add_function(wrap_pyfunction!(trading_day, m)?)?;
         m.add_function(wrap_pyfunction!(previous_trading_day, m)?)?;
         m.add_function(wrap_pyfunction!(night_session, m)?)?;
-        use axile_accounting::china_stock;
-        m.add("STOCK_REGULAR", china_stock::REGULAR)?;
-        m.add(
-            "STOCK_SPECIAL",
-            china_stock::SPECIAL
-                .map(|(name, start, end)| (name, start, end, china_stock::is_auction(name))),
-        )?;
-        m.add_function(wrap_pyfunction!(session_contains, m)?)?;
-        m.add_function(wrap_pyfunction!(stock_phase, m)?)?;
-        m.add_function(wrap_pyfunction!(stock_can_cancel, m)?)?;
         m.add_function(wrap_pyfunction!(settle_follow, m)?)?;
         m.add_function(wrap_pyfunction!(mark_contracts, m)?)
     }

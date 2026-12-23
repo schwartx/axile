@@ -55,10 +55,11 @@ def register_broker(plugin: BrokerPlugin) -> BrokerPlugin:
 @cache
 def _registry() -> dict[str, BrokerPlugin]:
     """在锁内初始化注册表，全部内置声明通过校验后才可见。"""
-    from axile.brokers.python.builtins import builtin_broker_plugins
+    from axile.brokers.gm.plugin import plugin as gm
+    from axile.brokers.tq.plugin import plugin as tq
 
     plugins: dict[str, BrokerPlugin] = {}
-    for plugin in builtin_broker_plugins():
+    for plugin in (gm(), tq()):
         _register(plugins, plugin, source="内置交易接口")
     return plugins
 

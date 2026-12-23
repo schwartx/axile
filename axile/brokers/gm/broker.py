@@ -6,7 +6,7 @@
 Examples
 --------
 >>> from axile.brokers.gm.broker import GMBroker
->>> from axile.shared.models.account_config import GMAccountConfig
+>>> from axile.brokers.gm.config import GMAccountConfig
 >>> config = GMAccountConfig(
 ...     connection_mode="terminal",
 ...     account_id="your_account_id",
@@ -40,6 +40,7 @@ from axile.brokers.gm.common import (
     from_gm_current,
     from_gm_order,
 )
+from axile.brokers.gm.config import GMAccountConfig
 from axile.brokers.gm.connection import report_gm_failure
 from axile.brokers.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMSdkOperation
 from axile.brokers.gm.core.strategy_bridge import GMStrategyBridge
@@ -58,7 +59,6 @@ from axile.shared._native._trading import (
 )
 from axile.shared.constants.order_status import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.shared.models.account_config import GMAccountConfig
 from axile.shared.serialization import encode_fields
 
 

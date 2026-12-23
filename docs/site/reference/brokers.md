@@ -64,7 +64,9 @@ Rust 先按 `descriptor.broker_type` 查找交易接口。直接命中时只加�
 
 ### Python 插件与管理端查询
 
-第三方 Python 插件通过 `axile.brokers` 入口点提供 `BrokerPlugin`。SDK 基类从 `axile.brokers.python.broker` 导入，工厂只在 Python 适配器内创建会话。
+第三方 Python 插件通过 `axile.brokers` 入口点提供 `BrokerPlugin`。从 `axile.brokers` 导入 `BaseAccountConfig`、`BrokerPlugin`、`BrokerDescriptor` 和 `ConnectionStepDefinition`，从 `axile.brokers.python.broker` 导入会话基类 `Broker`。旧的 `axile.shared.models.account_config` 和 `axile.shared.models.broker` 导入路径已移除。
+
+天勤和掘金分别在 `axile/brokers/tq/` 和 `axile/brokers/gm/` 下实现。每个插件的 `config.py` 校验账户参数，`plugin.py` 声明表单、市场、连接步骤和工厂。读取插件描述时无需安装柜台 SDK，创建会话时再加载。
 
 管理端从 `axile.brokers` 导入 `list_brokers` 或 `get_broker_plugin`。原生接口返回由 Rust 清单生成的只读 `BrokerInfo`。通过 `.descriptor` 读取表单和市场信息，使用 `.native`、`.installed` 查看原生插件的安装状态。Python 插件不能覆盖同名原生接口。
 

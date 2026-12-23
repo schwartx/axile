@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from axile.shared._native._trading import AccountAssets, PriceData
 
 if TYPE_CHECKING:
-    from axile.shared.models.broker import BrokerDescriptor
+    from axile.brokers.descriptor import BrokerDefaults
 
 
 @dataclass(kw_only=True)
@@ -23,12 +23,10 @@ class SimulationAccount:
     __forbid_unknown__ = True
 
 
-def simulation_account_preset(descriptor: BrokerDescriptor) -> SimulationAccount:
-    """内置交易接口的组合试算示例。"""
-    if descriptor.broker_type == "gm":
-        instruments = (("600000.SH", 10, 1, 0.01), ("000001.SZ", 12, 1, 0.01))
-    else:
-        instruments = (("rb2610", 3500, 10, 1), ("ag2612", 8000, 15, 1))
+def simulation_account_preset(
+    instruments: tuple[tuple[str, float, int, float], ...], *, currency: str, defaults: BrokerDefaults
+) -> SimulationAccount:
+    """按插件提供的标的、价格、乘数和最小价位生成组合试算示例。"""
     update_time = "2026-01-01T00:00:00+00:00"
     return SimulationAccount(
         account=AccountAssets(
@@ -36,7 +34,7 @@ def simulation_account_preset(descriptor: BrokerDescriptor) -> SimulationAccount
             total_asset=1_000_000,
             market_value=0,
             positions=[],
-            currency=descriptor.currency,
+            currency=currency,
             update_time=update_time,
             source="simulation",
         ),
@@ -55,6 +53,6 @@ def simulation_account_preset(descriptor: BrokerDescriptor) -> SimulationAccount
             )
             for symbol, price, multiplier, tick in instruments
         ],
-        long_leverage=descriptor.defaults.long_leverage,
-        short_leverage=descriptor.defaults.short_leverage,
+        long_leverage=defaults.long_leverage,
+        short_leverage=defaults.short_leverage,
     )

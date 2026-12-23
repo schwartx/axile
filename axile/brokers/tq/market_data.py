@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 from threading import Lock
 
 from axile.algorithms.utils.clock import clock_monotonic
+from axile.brokers.python.config import validate_single_line
 from axile.brokers.tq.runtime import TQRuntime
 from axile.shared._native import Instrument, _trading
 from axile.shared.market_data import MarketDataUnavailable
-from axile.shared.models.account_config import TQAccountConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,8 +27,8 @@ class TQMarketDataConfig:
         if not isinstance(username, str) or not isinstance(password, str):
             raise ValueError("缺少快期行情登录配置")
         return cls(
-            TQAccountConfig.validate_tq_credential(username, "tq_username"),
-            TQAccountConfig.validate_tq_credential(password, "tq_password"),
+            validate_single_line(username, "tq_username"),
+            validate_single_line(password, "tq_password"),
         )
 
     def build_api(self):
