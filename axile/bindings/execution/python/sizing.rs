@@ -14,15 +14,15 @@ use axile_accounting::{assets::Conversion, sizing::Sizing};
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use serde_json::{json, Value};
 
-#[pyclass(module = "axile.shared._native._trading")]
+#[pyclass(frozen, module = "axile.shared._native._trading")]
 pub(crate) struct TargetSizingDecision {
     sizing: Sizing,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     symbol: String,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     status: Py<PyAny>,
-    #[pyo3(get, set)]
-    value_conversion: Option<Py<PyAny>>,
+    #[pyo3(get)]
+    value_conversion: Option<Py<codec::PriceValueConversion>>,
     reason: Option<String>,
 }
 
@@ -32,7 +32,7 @@ impl TargetSizingDecision {
         row["status"] = payload(self.status.bind(py))?;
         row["reason_code"] = self.reason_code().into();
         if let Some(conversion) = &self.value_conversion {
-            row["value_conversion"] = payload(conversion.bind(py))?;
+            row["value_conversion"] = payload(conversion.bind(py).as_any())?;
         }
         Ok(row)
     }
@@ -50,7 +50,7 @@ impl TargetSizingDecision {
             "UNAVAILABLE"
         };
         let value_conversion = if sizing.values.2.is_some() {
-            codec::evidence(py, conversion)?.map(Py::into_any)
+            codec::evidence(py, conversion)?
         } else {
             None
         };
@@ -68,54 +68,70 @@ impl TargetSizingDecision {
     }
 }
 
-// Python dataclass 的初始化和字段修改直接写入同一份 Sizing。
+// 组合只读试算结果，导出字段和属性由同一份映射生成。
 macro_rules! sizing_fields {
-    ($($name:ident, $setter:ident: $ty:ty = $field:ident $(.$index:tt)?;)*) => {
+    ($($name:ident: $ty:ty = $field:ident $(.$index:tt)?;)*) => {
+        const FIELDS: &[&str] = &[
+            "symbol", "status", "reason_code", "value_conversion", $(stringify!($name),)*
+        ];
+
         #[pymethods]
         impl TargetSizingDecision {
+            // 反序列化只恢复已有快照，不重新取价或计算数量。
             #[new]
-            #[pyo3(signature=(**_kwargs))]
-            fn new(py: Python<'_>, _kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> Self {
-                Self {
-                    sizing: Sizing {
-                        mode: String::new(), weight: 0., price: None, multiplier: None,
-                        minimum: None, values: Default::default(),
-                    },
-                    symbol: String::new(), status: py.None(), value_conversion: None, reason: None,
+            #[pyo3(signature = (*, symbol, status, reason_code, value_conversion, $($name),*))]
+            #[allow(clippy::too_many_arguments)]
+            fn new(py: Python<'_>, symbol: String, status: &str, reason_code: String,
+                   value_conversion: Option<Py<codec::PriceValueConversion>>, $($name: $ty),*) -> PyResult<Self> {
+                let mut sizing = Sizing {
+                    mode: String::new(), weight: 0., price: None, multiplier: None,
+                    minimum: None, values: Default::default(),
+                };
+                $(sizing.$field $(.$index)? = $name;)*
+                Ok(Self {
+                    sizing, symbol, reason: Some(reason_code),
+                    status: member(py, "TargetSizingStatus", status)?.unbind(),
+                    value_conversion,
+                })
+            }
+            fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, pyo3::types::PyTuple>> {
+                let py = slf.py();
+                let data = PyDict::new(py);
+                for &key in FIELDS {
+                    data.set_item(key, slf.getattr(key)?)?;
                 }
+                (codec::restore(py), (slf.get_type(), data)).into_pyobject(py)
+            }
+            #[classattr]
+            fn __snapshot_fields__(py: Python<'_>) -> PyResult<Bound<'_, pyo3::types::PyTuple>> {
+                pyo3::types::PyTuple::new(py, FIELDS)
             }
             #[getter]
             fn reason_code(&self) -> &str {
                 self.reason.as_deref().unwrap_or(self.sizing.values.8)
             }
-            #[setter]
-            fn set_reason_code(&mut self, value: String) {
-                self.reason = Some(value);
-            }
             $(
                 #[getter]
                 fn $name(&self) -> &$ty { &self.sizing.$field $(.$index)? }
-                #[setter]
-                fn $setter(&mut self, value: $ty) { self.sizing.$field $(.$index)? = value; }
             )*
         }
     };
 }
 
 sizing_fields! {
-    sizing_mode, set_sizing_mode: String = mode;
-    account_weight, set_account_weight: f64 = weight;
-    reference_price, set_reference_price: Option<f64> = price;
-    unit_multiplier, set_unit_multiplier: Option<f64> = multiplier;
-    min_quantity, set_min_quantity: Option<f64> = minimum;
-    equity, set_equity: f64 = values.0;
-    raw_quantity, set_raw_quantity: Option<f64> = values.1;
-    target_quantity, set_target_quantity: Option<f64> = values.2;
-    current_quantity, set_current_quantity: Option<f64> = values.3;
-    quantity_step, set_quantity_step: Option<f64> = values.4;
-    unit_notional, set_unit_notional: Option<f64> = values.5;
-    target_notional, set_target_notional: Option<f64> = values.6;
-    min_notional, set_min_notional: Option<f64> = values.7;
+    sizing_mode: String = mode;
+    account_weight: f64 = weight;
+    reference_price: Option<f64> = price;
+    unit_multiplier: Option<f64> = multiplier;
+    min_quantity: Option<f64> = minimum;
+    equity: f64 = values.0;
+    raw_quantity: Option<f64> = values.1;
+    target_quantity: Option<f64> = values.2;
+    current_quantity: Option<f64> = values.3;
+    quantity_step: Option<f64> = values.4;
+    unit_notional: Option<f64> = values.5;
+    target_notional: Option<f64> = values.6;
+    min_notional: Option<f64> = values.7;
 }
 
 pub(in crate::bindings) fn size_weights<'py>(

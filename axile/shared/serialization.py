@@ -36,8 +36,8 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
         Position,
         PositionFee,
         PriceData,
+        PriceValueConversion,
     )
-    from axile.shared.models.value_conversion import PriceValueConversion
 
     raw = value if isinstance(value, Mapping) else vars(value)
     data = {name: raw[name] for name in getattr(cls, "__snapshot_fields__") if name in raw}
@@ -247,8 +247,6 @@ def parse_input(cls: type, value: Any, *, strict: bool = True) -> Any:
     value = _prepare_input(cls, value)
 
     def decode(target: type, item: Any) -> Any:
-        if schema := getattr(target, "__input_schema__", None):
-            return target(**vars(msgspec.convert(item, type=schema, strict=strict)))
         if hasattr(target, "__snapshot_fields__"):
             return _snapshot_from_payload(target, item)
         return target(item)
@@ -260,7 +258,7 @@ def parse_input(cls: type, value: Any, *, strict: bool = True) -> Any:
 
 def parameter_schema(cls: type) -> dict[str, Any]:
     """从参数类型生成现有表单使用的 JSON Schema。"""
-    schema = msgspec.json.schema(getattr(cls, "__input_schema__", cls))
+    schema = msgspec.json.schema(cls)
     if "$ref" in schema:
         root = dict(schema["$defs"][schema["$ref"].rsplit("/", 1)[-1]])
         root["$defs"] = schema["$defs"]

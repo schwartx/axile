@@ -27,7 +27,6 @@ from axile.algorithms.core.loader import load_algorithm_modules, load_entrypoint
 # 统一模型
 from axile.shared._native._trading import AccountAssets, Order, Position, PriceData, Trade
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.shared.models.execution_result import AlgorithmResult
 
 __all__ = [
     # 统一模型
@@ -43,7 +42,6 @@ __all__ = [
     "AlgorithmFunc",
     "AlgorithmMetadata",
     "AlgorithmSlot",
-    "AlgorithmResult",
     "register_algorithm",
     "resolve_algorithm",
     "get_algorithm",

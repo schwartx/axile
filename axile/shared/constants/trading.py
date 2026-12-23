@@ -1,6 +1,6 @@
 """交易接口使用的委托与持仓枚举。"""
 
-from enum import Enum
+from enum import Enum, StrEnum
 
 from axile.shared._native._trading import Order, Position
 
@@ -25,3 +25,10 @@ class PositionDirection(str, Enum):
     LONG = Position.LONG
     SHORT = Position.SHORT
     NET = Position.NET
+
+
+class TargetSizingStatus(StrEnum):
+    """组合试算返回的目标数量状态。"""
+
+    SIZED = "SIZED"
+    UNAVAILABLE = "UNAVAILABLE"

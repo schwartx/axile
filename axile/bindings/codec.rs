@@ -39,17 +39,6 @@ pub(crate) fn time_us(py: Python<'_>) -> PyResult<i64> {
     })
 }
 
-#[pyclass(dict, module = "axile.shared._native._trading")]
-pub(crate) struct AlgorithmResult;
-
-#[pymethods]
-impl AlgorithmResult {
-    #[new]
-    #[pyo3(signature=(**_kwargs))]
-    fn new(_kwargs: Option<&Bound<'_, PyDict>>) -> Self { Self }
-    fn __getnewargs__<'py>(&self, py: Python<'py>) -> Bound<'py, PyTuple> { PyTuple::empty(py) }
-}
-
 #[pyclass(frozen, get_all, module = "axile.shared._native._trading")]
 pub(crate) struct PriceValueConversion {
     price_currency: String,
@@ -60,16 +49,31 @@ pub(crate) struct PriceValueConversion {
 
 #[pymethods]
 impl PriceValueConversion {
+    #[classattr]
+    fn __snapshot_fields__() -> (&'static str, &'static str, &'static str, &'static str) {
+        ("price_currency", "value_currency", "rate", "reference")
+    }
+
     #[new]
     #[pyo3(signature=(*, price_currency, value_currency, rate, reference=None))]
     fn new(
-        py: Python<'_>, price_currency: String, value_currency: String, rate: f64,
+        py: Python<'_>, price_currency: String, value_currency: String, rate: &Bound<'_, PyAny>,
         reference: Option<Py<PyDict>>,
-    ) -> Self {
-        Self {
+    ) -> PyResult<Self> {
+        if price_currency.is_empty() || value_currency.is_empty() {
+            return Err(PyValueError::new_err("价格币种和计价币种不能为空"));
+        }
+        if rate.is_instance_of::<pyo3::types::PyBool>() {
+            return Err(PyValueError::new_err("rate 必须是数字"));
+        }
+        let rate: f64 = rate.extract()?;
+        if !rate.is_finite() || rate <= 0.0 {
+            return Err(PyValueError::new_err("rate 必须是有限正数"));
+        }
+        Ok(Self {
             price_currency, value_currency, rate,
             reference: reference.unwrap_or_else(|| PyDict::new(py).unbind()),
-        }
+        })
     }
 
     fn __eq__(&self, py: Python<'_>, other: &Self) -> PyResult<bool> {
@@ -82,13 +86,6 @@ impl PriceValueConversion {
         let value = slf.get();
         let data = conversion_fields(py, &value.price_currency, &value.value_currency, value.rate, value.reference.bind(py))?;
         (restore(py), (slf.get_type(), data)).into_pyobject(py)
-    }
-
-    fn validate(&self) -> PyResult<()> {
-        if !self.rate.is_finite() {
-            return Err(PyValueError::new_err("rate 必须是有限数值"));
-        }
-        Ok(())
     }
 }
 
@@ -275,7 +272,7 @@ pub(crate) fn payload(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
         }));
     }
     if let Ok(decision) = obj.cast::<super::execution::python::sizing::TargetSizingDecision>() {
-        return decision.try_borrow()?.payload(obj.py());
+        return decision.get().payload(obj.py());
     }
     if let Ok(order) = obj.cast::<PyOrder>() {
         let order = order.get();
