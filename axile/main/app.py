@@ -49,7 +49,7 @@ def _configuration(headless: bool) -> dict:
 
 
 @asynccontextmanager
-async def serve(host="127.0.0.1", port=0, *, private_rules=None, diagnostic=False, headless=False):
+async def serve(host="127.0.0.1", port=0, *, headless=False, **account_options):
     """在同一进程启动 Axum，结束时先排空请求和账户任务，再关闭数据库。"""
     workers = os.environ.get("WEB_CONCURRENCY", "").strip()
     if workers.isdigit() and int(workers) != 1:
@@ -59,9 +59,7 @@ async def serve(host="127.0.0.1", port=0, *, private_rules=None, diagnostic=Fals
         supervisor = None
         if is_configured():
             stack.push_async_callback(native_call, _core.close_database, database_path())
-            supervisor = await stack.enter_async_context(
-                account_services(diagnostic=diagnostic, private_rules=private_rules)
-            )
+            supervisor = await stack.enter_async_context(account_services(**account_options))
         server = await _core.Server.start(
             (host, port),
             Path(__file__).with_name("_static"),
@@ -80,7 +78,7 @@ async def serve(host="127.0.0.1", port=0, *, private_rules=None, diagnostic=Fals
 
 
 @asynccontextmanager
-async def running_server(host="127.0.0.1", port=0, *, diagnostic=False):
+async def running_server(host="127.0.0.1", port=0, **account_options):
     """为隔离验收和只读基准提供真实回环服务。"""
-    async with serve(host, port, diagnostic=diagnostic) as (_, _, address):
+    async with serve(host, port, **account_options) as (_, _, address):
         yield address

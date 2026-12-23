@@ -11,23 +11,10 @@ use tonic::Status;
 
 use super::process::{Options, Process};
 use super::proto::*;
-use super::{catalog, internal, quota, rpc, transaction, Manager, Result};
+use super::{catalog, quota, rpc, transaction, Manager, Result};
 
 type Session = (i64, String);
 type Awaitable<'py> = PyResult<Bound<'py, PyAny>>;
-
-fn duration(seconds: f64) -> Result<Duration> {
-    Duration::try_from_secs_f64(seconds).map_err(|_| Status::invalid_argument("无效 RPC 超时"))
-}
-
-fn value(data: &[u8]) -> Result<Value> {
-    serde_json::from_slice(data).map_err(internal)
-}
-
-fn output(data: Result<Value>) -> PyResult<Py<PyAny>> {
-    let data = data.map_err(rpc::error)?;
-    Python::attach(|py| json_to_py(py, &data))
-}
 
 impl Manager {
     pub(super) fn existing(&self, (id, key): Session) -> Result<Arc<Process>> {
@@ -140,63 +127,7 @@ impl AccountSupervisor {
                     .map_err(rpc::error)?;
                 data["ready"] = json!(reply.ready);
             }
-            output(Ok(data))
-        })
-    }
-
-    fn instance_id(&self, id: i64) -> Option<String> {
-        self.0.current(id).map(|p| p.identity.instance_id.clone())
-    }
-
-    // 外部发行版可注册自己的 RPC。回放的资金和持仓属于原实例，不能跨实例继续。
-    fn call_extension<'py>(
-        &self,
-        py: Python<'py>,
-        id: i64,
-        instance: String,
-        path: String,
-        data: Vec<u8>,
-        timeout: f64,
-    ) -> Awaitable<'py> {
-        let process = self
-            .0
-            .current(id)
-            .filter(|p| p.identity.instance_id == instance);
-        future_into_py(py, async move {
-            let p = process.ok_or_else(|| rpc::error(Status::unavailable("账户进程已切换")))?;
-            p.unary(
-                &path,
-                data.into(),
-                false,
-                Some(duration(timeout).map_err(rpc::error)?),
-            )
-            .await
-            .map(|b| b.to_vec())
-            .map_err(rpc::error)
-        })
-    }
-
-    fn update_config<'py>(
-        &self,
-        py: Python<'py>,
-        id: i64,
-        patch_json: Vec<u8>,
-        timeout: f64,
-    ) -> Awaitable<'py> {
-        let owner = self.0.clone();
-        future_into_py(py, async move {
-            output(
-                async {
-                    let process = owner.resolve(id, true).await?;
-                    let limit = Some(duration(timeout)?);
-                    let receipt: ConfigReceipt = process
-                        .call("UpdateConfig", ConfigUpdate { patch_json }, limit)
-                        .await?;
-                    let result: CommandResult = process.call("WaitConfig", receipt, limit).await?;
-                    value(&result.result_json)
-                }
-                .await,
-            )
+            Python::attach(|py| json_to_py(py, &data))
         })
     }
 }

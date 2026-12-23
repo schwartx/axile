@@ -8,22 +8,12 @@ from axile.main.execution_trace import trace_environment
 from axile.shared._native import _core
 from axile.shared.native_store import database_path, native_call
 
-_supervisor = None
-
-
-def get_supervisor() -> _core.AccountSupervisor:
-    """返回当前服务共用的主管。"""
-    if _supervisor is None:
-        raise RuntimeError("账户主管尚未启动")
-    return _supervisor
-
 
 @asynccontextmanager
 async def account_services(
     *, process_module="axile.account.process", diagnostic=False, unix_socket=False, private_rules=None
 ):
     """提供账户进程管理器，退出时停止子进程。"""
-    global _supervisor
     supervisor = await native_call(
         _core.AccountSupervisor,
         {
@@ -36,11 +26,7 @@ async def account_services(
         },
         private_rules,
     )
-    _supervisor = supervisor
     try:
         yield supervisor
     finally:
-        try:
-            await supervisor.shutdown()
-        finally:
-            _supervisor = None
+        await supervisor.shutdown()
