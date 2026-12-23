@@ -152,6 +152,86 @@ unsafe extern "C" fn on_quote(ctx: Ptr, r: *const AxQuote) -> i32 {
             .map(drop)
     })
 }
+unsafe extern "C" fn on_mark(ctx: Ptr, row: *const AxMark) -> i32 {
+    deliver(ctx, |host, a| {
+        let row = row.as_ref().ok_or_else(|| Error::invalid("缺少标记价"))?;
+        let symbol = text(&row.symbol)?;
+        if symbol.is_empty() || !row.price.is_finite() || row.price <= 0. || row.timestamp_ms <= 0 {
+            return Err(Error::invalid("标记价缺少合约或价格、时间无效"));
+        }
+        if host
+            .quotes
+            .mark(symbol, row.price, row.timestamp_ms, a.clock.ms())
+        {
+            a.notify(Topic::Estimate);
+        }
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn on_market_trade(ctx: Ptr, row: *const AxMarketTrade) -> i32 {
+    deliver(ctx, |host, a| {
+        let row = row.as_ref().ok_or_else(|| Error::invalid("缺少逐笔行情"))?;
+        let symbol = text(&row.symbol)?;
+        let (time, price, quantity) = (row.timestamp_ms, row.price, row.quantity);
+        if symbol.is_empty()
+            || time <= 0
+            || !price.is_finite()
+            || price <= 0.
+            || !quantity.is_finite()
+            || quantity <= 0.
+            || row.is_maker > 1
+        {
+            return Err(Error::invalid("逐笔行情缺少合约或成交价量、时间、方向无效"));
+        }
+        let maker = row.is_maker == 1;
+        if let Some(r) = a.ledger.replay() {
+            r.observe(&format!("/market_trade/{symbol}"), |_| {
+                Some(json!({
+                    "symbol": symbol, "price": price, "quantity": quantity,
+                    "source_time_us": time.checked_mul(1000)?, "is_maker": maker
+                }))
+            });
+        }
+        host.streams.trade(symbol, (time, price, quantity, maker));
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn on_wallet(ctx: Ptr, row: *const AxWalletUpdate) -> i32 {
+    deliver(ctx, |_, a| {
+        let row = row.as_ref().ok_or_else(|| Error::invalid("缺少钱包增量"))?;
+        if row.timestamp_ms <= 0 || row.is_order > 1 {
+            return Err(Error::invalid("钱包增量时间或订单标志无效"));
+        }
+        // The ledger filters stale rows in place. Own the strings before locking it.
+        let assets = slice(row.balances, row.balance_count)?;
+        let changes = slice(row.positions, row.position_count)?;
+        let mut balances = Vec::with_capacity(assets.len());
+        for asset in assets {
+            balances.push(rows::wallet_balance(asset)?);
+        }
+        let mut positions = Vec::with_capacity(changes.len());
+        for change in changes {
+            positions.push(rows::wallet_position(change)?);
+        }
+        let mut book = a.ledger.lock();
+        if book.wallet_update(
+            &mut balances,
+            &mut positions,
+            row.timestamp_ms,
+            row.is_order == 1,
+        )? {
+            if let Some(r) = a.ledger.replay() {
+                r.capture_wallet(&positions, &balances);
+            }
+            drop(book);
+            a.balances_changed();
+        }
+        Ok(())
+    })
+}
+
 unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
     if matches!(text(&name), Ok("step")) {
         let h = &*ctx.cast::<Host>();
@@ -212,23 +292,6 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                 ));
                 a.activity_changed();
             }
-            "wallet" => {
-                let (mut balances, mut positions, time, order) = serde_json::from_value(data)?;
-                let mut book = a.ledger.lock();
-                if book.wallet_update(&mut balances, &mut positions, time, order)? {
-                    if let Some(r) = a.ledger.replay() {
-                        r.capture_wallet(&positions, &balances);
-                    }
-                    drop(book);
-                    a.balances_changed();
-                }
-            }
-            "mark" => {
-                let (symbol, price, time) = serde_json::from_value(data)?;
-                if host.quotes.mark(symbol, price, time, a.clock.ms()) {
-                    a.notify(Topic::Estimate);
-                }
-            }
             "clear_marks" => {
                 host.quotes.clear_marks(data.as_str());
                 a.notify(Topic::Estimate);
@@ -240,17 +303,6 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                 a.notify(Topic::Estimate);
             }
             "clear_trades" => host.streams.volume_lost(true),
-            "market_trade" => {
-                let (symbol, time, price, quantity, maker): (String, i64, f64, f64, bool) =
-                    serde_json::from_value(data)?;
-                if quantity <= 0. || price <= 0. || time <= 0 || symbol.is_empty() {
-                    return Err(Error::invalid("逐笔行情缺少合约或成交价量、时间无效"));
-                }
-                if let Some(r) = a.ledger.replay() {
-                    r.observe(&format!("/market_trade/{symbol}"),|_|Some(json!({"symbol":symbol,"price":price,"quantity":quantity,"source_time_us":time.checked_mul(1000)?,"is_maker":maker})));
-                }
-                host.streams.trade(&symbol, (time, price, quantity, maker));
-            }
             _ => return Err(Error::invalid("未知交易接口事件")),
         }
         Ok(())
@@ -268,6 +320,9 @@ pub(super) fn callbacks(ctx: Ptr) -> AxHost {
         order: Some(on_order),
         trade: Some(on_trade),
         quote: Some(on_quote),
+        mark: Some(on_mark),
+        market_trade: Some(on_market_trade),
+        wallet: Some(on_wallet),
         event: Some(event),
         lookup: Some(lookup),
     }

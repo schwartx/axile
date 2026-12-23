@@ -1,29 +1,88 @@
 #include "session.hpp"
 #include <algorithm>
+#include <charconv>
 
 namespace ctp {
 struct Identity {
-    string id, json, system;
-    Identity(const string &day, int front, int session, const string &ref, const string &sys = "",
-             const string &exchange = "")
-        : system(trimmed(sys)) {
-        // 撤单保留原始系统号。成交关联使用去掉两端空格的系统号。
-        Json key{{"order_sys_id", sys}, {"exchange_id", exchange}};
-        auto local = trimmed(ref);
+    string id, system, sys, exchange, ref, front_id, session_id;
+    AxIdentityField fields[5]{};
+    size_t count = 2;
+
+    Identity(const string &day, int front, int session, const string &reference, const string &raw_sys = "",
+             const string &venue = "")
+        : system(trimmed(raw_sys)), sys(raw_sys), exchange(venue), ref(reference) {
+        // 撤单保留柜台原值。成交关联使用去掉两端空格的系统号。
+        fields[0] = {view("order_sys_id"), view(sys)};
+        fields[1] = {view("exchange_id"), view(exchange)};
+        const auto local = trimmed(ref);
         if (front > 0 && !local.empty()) {
-            // SessionID 是有符号整数，0 也是有效会话号。
-            key["front_id"] = std::to_string(front);
-            key["session_id"] = std::to_string(session);
-            key["order_ref"] = ref;
-            id = day + ":" + std::to_string(front) + ":" + std::to_string(session) + ":" + local;
+            front_id = std::to_string(front);
+            session_id = std::to_string(session);
+            fields[2] = {view("front_id"), view(front_id)};
+            fields[3] = {view("session_id"), view(session_id)};
+            fields[4] = {view("order_ref"), view(ref)};
+            count = 5;
+            id = day + ":" + front_id + ":" + session_id + ":" + local;
         } else {
             if (exchange.empty() || system.empty())
                 throw Error("CTP 委托缺少可核对的会话或交易所身份");
             id = day + ":sys:" + exchange + ":" + system;
         }
-        json = key.dump();
     }
+    Identity(const Identity &) = delete;
+    Identity &operator=(const Identity &) = delete;
+    AxIdentity borrow() const { return {fields, count}; }
 };
+
+static int session_number(const string &s) {
+    int n{};
+    auto result = std::from_chars(s.data(), s.data() + s.size(), n);
+    if (result.ec != std::errc{} || result.ptr != s.data() + s.size())
+        throw Error("CTP 撤单会话号无效");
+    return n;
+}
+
+static void cancel_target(const AxCancelRequest &r, CThostFtdcInputOrderActionField &req) {
+    string ref, front, session, exchange, sys;
+    for (size_t i = 0; i < r.identity.count; ++i) {
+        const auto &field = r.identity.fields[i];
+        const auto key = str(field.key);
+        if (key == "order_ref") ref = str(field.value);
+        else if (key == "front_id") front = str(field.value);
+        else if (key == "session_id") session = str(field.value);
+        else if (key == "exchange_id") exchange = str(field.value);
+        else if (key == "order_sys_id") sys = str(field.value);
+    }
+    // SessionID 是有符号整数，0 也是有效会话号。
+    if (!trimmed(ref).empty()) {
+        req.FrontID = session_number(front);
+        req.SessionID = session_number(session);
+        if (req.FrontID <= 0)
+            throw Error("CTP 撤单前置号无效");
+        put(req.OrderRef, ref);
+    } else {
+        if (exchange.empty() || trimmed(sys).empty())
+            throw Error("CTP 撤单缺少交易所身份");
+        put(req.ExchangeID, exchange);
+        put(req.OrderSysID, sys);
+    }
+}
+
+static AxRawField raw_text(string_view name, AxStr text) {
+    return {view(name), text, 0, 0, AX_RAW_STRING, 0};
+}
+static AxRawField raw_flag(string_view name, const char &c) {
+    return raw_text(name, view(string_view(&c, c ? 1 : 0)));
+}
+static AxRawField raw_integer(string_view name, int value) {
+    return {view(name), {}, 0, value, AX_RAW_INTEGER, 0};
+}
+static AxRawField raw_price(string_view name, double value) {
+    if (std::abs(value) < std::numeric_limits<double>::max())
+        return {view(name), {}, value, 0, AX_RAW_FLOAT, 0};
+    return {view(name), {}, 0, 0, AX_RAW_NULL, 0};
+}
+template <size_t N> AxRaw evidence(const AxRawField (&fields)[N]) { return {fields, N, {}}; }
 
 struct Broker final : Connection, CThostFtdcTraderSpi {
     MdSpi md{*this};
@@ -121,27 +180,28 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
             return 0;
         auto created = iso(field(r.InsertDate), field(r.InsertTime));
         auto reason = utf8(field(r.StatusMsg));
-        auto raw = Json{{"hedge_flag", field(r.CombHedgeFlag)},
-                        {"native_order_type", field(r.OrderPriceType)},
-                        {"submit_status", field(r.OrderSubmitStatus)},
-                        {"status_msg", reason},
-                        {"time_condition", field(r.TimeCondition)},
-                        {"gtd_date", field(r.GTDDate)},
-                        {"volume_condition", field(r.VolumeCondition)},
-                        {"min_volume", r.MinVolume},
-                        {"contingent_condition", field(r.ContingentCondition)},
-                        {"stop_price", field(r.StopPrice)},
-                        {"active_time", field(r.ActiveTime)},
-                        {"suspend_time", field(r.SuspendTime)},
-                        {"native_update_time", field(r.UpdateTime)},
-                        {"cancel_time", field(r.CancelTime)},
-                        {"order_local_id", field(r.OrderLocalID)},
-                        {"force_close_reason", field(r.ForceCloseReason)}}
-                       .dump();
+        const AxRawField raw[] = {
+            raw_text("active_time", view(r.ActiveTime)),
+            raw_text("cancel_time", view(r.CancelTime)),
+            raw_flag("contingent_condition", r.ContingentCondition),
+            raw_flag("force_close_reason", r.ForceCloseReason),
+            raw_text("gtd_date", view(r.GTDDate)),
+            raw_text("hedge_flag", view(r.CombHedgeFlag)),
+            raw_integer("min_volume", r.MinVolume),
+            raw_flag("native_order_type", r.OrderPriceType),
+            raw_text("native_update_time", view(r.UpdateTime)),
+            raw_text("order_local_id", view(r.OrderLocalID)),
+            raw_text("status_msg", view(reason)),
+            raw_price("stop_price", r.StopPrice),
+            raw_flag("submit_status", r.OrderSubmitStatus),
+            raw_text("suspend_time", view(r.SuspendTime)),
+            raw_flag("time_condition", r.TimeCondition),
+            raw_flag("volume_condition", r.VolumeCondition),
+        };
         AxOrder o{};
         o.symbol = view(r.InstrumentID);
         o.order_id = view(key.id);
-        o.identity = view(key.json);
+        o.identity = key.borrow();
         o.direction = direction(r.Direction);
         o.order_type = view(r.OrderPriceType == THOST_FTDC_OPT_LimitPrice ? "LIMIT" : "MARKET");
         o.volume = r.VolumeTotalOriginal;
@@ -154,7 +214,7 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
         o.exchange_id = view(r.ExchangeID);
         o.exchange_order_id = view(key.system);
         o.create_time = view(created);
-        o.raw = view(raw);
+        o.raw = evidence(raw);
         if (call) {
             call->orders(call->ctx, &o, 1);
             return 0;
@@ -167,10 +227,9 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
     }
     int report(const Trade &r, const AxCall *call = nullptr) {
         const auto sys = trimmed(field(r.OrderSysID)), at = iso(field(r.TradeDate), field(r.TradeTime));
-        const auto raw = Json{{"order_ref", field(r.OrderRef)},
-                              {"event_date", field(r.TradeDate)},
-                              {"event_clock", field(r.TradeTime)}}
-                             .dump();
+        const AxRawField raw[] = {raw_text("event_clock", view(r.TradeTime)),
+                                  raw_text("event_date", view(r.TradeDate)),
+                                  raw_text("order_ref", view(r.OrderRef))};
         AxTrade t{};
         t.symbol = view(r.InstrumentID);
         t.trade_id = view(r.TradeID);
@@ -186,7 +245,7 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
         t.exchange_order_id = view(sys);
         t.hedge_flag = view(string_view(&r.HedgeFlag, 1));
         t.offset_flag = view(string_view(&r.OffsetFlag, 1));
-        t.raw = view(raw);
+        t.raw = evidence(raw);
         if (call) {
             call->trades(call->ctx, &t, 1);
             return 0;
@@ -200,10 +259,10 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
             return event("uncertain", {{"message", "CTP 拒单缺少委托身份"}});
         Identity key(day, front, session, field(p->OrderRef));
         auto reason = message(e);
-        auto raw = Json{{"error_id", e->ErrorID}, {"error_msg", reason}}.dump();
+        const AxRawField raw[] = {raw_integer("error_id", e->ErrorID), raw_text("error_msg", view(reason))};
         AxOrder o{};
         o.order_id = view(key.id);
-        o.identity = view(key.json);
+        o.identity = key.borrow();
         o.symbol = view(p->InstrumentID);
         o.exchange_id = view(p->ExchangeID);
         o.direction = direction(p->Direction);
@@ -214,7 +273,7 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
         o.status = view("REJECTED");
         o.message = view(reason);
         o.trading_day = view(day);
-        o.raw = view(raw);
+        o.raw = evidence(raw);
         return host.order(host.ctx, &o);
     }
     void OnRspOrderInsert(CThostFtdcInputOrderField *p, Info *e, int, bool) override {
@@ -349,7 +408,7 @@ int Broker::order(const AxOrderRequest &r, const AxCall &call) {
     Identity key(day, front, session, order_ref);
     AxOrder out{};
     out.order_id = view(key.id);
-    out.identity = view(key.json);
+    out.identity = key.borrow();
     out.symbol = r.symbol;
     out.direction = r.direction;
     out.order_type = r.order_type;
@@ -372,20 +431,12 @@ int Broker::order(const AxOrderRequest &r, const AxCall &call) {
 int Broker::cancel(const AxCancelRequest &r, const AxCall &call) {
     if (!trader || lost || ref == 0)
         throw std::logic_error("disconnected");
-    const auto key = Json::parse(str(r.identity));
     CThostFtdcInputOrderActionField req{};
     investor(req);
     put(req.UserID, config.at("investor_id"));
     put(req.InstrumentID, code(str(r.symbol)));
     req.ActionFlag = THOST_FTDC_AF_Delete;
-    if (key.contains("order_ref")) {
-        put(req.OrderRef, key.at("order_ref"));
-        req.FrontID = std::stoi(key.at("front_id").get<string>());
-        req.SessionID = std::stoi(key.at("session_id").get<string>());
-    } else {
-        put(req.ExchangeID, key.at("exchange_id"));
-        put(req.OrderSysID, key.at("order_sys_id"));
-    }
+    cancel_target(r, req);
     if (call.meter(call.ctx, view("cancel_order_ctp"), r.symbol))
         return -1;
     {
@@ -463,6 +514,10 @@ static int send_cancel(void *ctx, const AxCancelRequest *r, const AxCall *call) 
 
 extern "C" AX_EXPORT const AxBrokerApi *axile_broker_init() {
     static const AxBrokerApi api = {AX_BROKER_ABI, sizeof(AxBrokerApi), ctp::create,     ctp::destroy,
-                                    ctp::request,  ctp::send_order,     ctp::send_cancel};
+                                    ctp::request,  ctp::send_order,     ctp::send_cancel,
+                                    sizeof(AxHost), sizeof(AxMark), sizeof(AxMarketTrade),
+                                    sizeof(AxWalletUpdate), sizeof(AxWalletBalance), sizeof(AxWalletPosition),
+                                    sizeof(AxOrder), sizeof(AxTrade), sizeof(AxCancelRequest),
+                                    sizeof(AxIdentity), sizeof(AxIdentityField), sizeof(AxRaw), sizeof(AxRawField)};
     return &api;
 }

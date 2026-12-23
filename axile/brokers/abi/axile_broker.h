@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define AX_BROKER_ABI 1u
+#define AX_BROKER_ABI 3u
 
 /* UTF-8, borrowed for the call only. NULL is allowed only for an empty slice. */
 typedef struct { const uint8_t *data; size_t len; } AxStr;
@@ -26,9 +26,41 @@ typedef struct {
     AxStr execution_id;
 } AxOrderRequest;
 
+/* Identity fields are unique UTF-8 pairs. Preserve spaces and empty values.
+   NULL with zero count means absent. A non-NULL empty slice means {}.
+   All arrays, keys and values are borrowed only for the call. */
+typedef struct { AxStr key, value; } AxIdentityField;
+typedef struct { const AxIdentityField *fields; size_t count; } AxIdentity;
+
+/* Raw evidence is an ordered object. Nested containers precede their children
+   in depth-first order. children counts direct members, not descendants.
+   Array entries have empty keys. A NULL slice is absent. Only adapters whose
+   public API already returns opaque text may supply original instead of fields.
+   No credentials or signatures. No pointers survive callback return. */
+#define AX_RAW_NULL 0u
+#define AX_RAW_STRING 1u
+#define AX_RAW_FALSE 2u
+#define AX_RAW_TRUE 3u
+#define AX_RAW_INTEGER 4u
+#define AX_RAW_FLOAT 5u
+#define AX_RAW_DECIMAL 6u
+#define AX_RAW_OBJECT 7u
+#define AX_RAW_ARRAY 8u
+typedef struct {
+    AxStr key, text; /* STRING or exact DECIMAL numeric token, never a subtree */
+    double number; /* finite FLOAT */
+    int64_t integer;
+    uint32_t kind, children;
+} AxRawField;
+typedef struct {
+    const AxRawField *fields;
+    size_t count; /* total entries including all descendants */
+    AxStr original;
+} AxRaw;
+
 typedef struct {
     AxStr symbol, order_id, event_id;
-    AxStr identity; /* order identity as JSON, or the literal null */
+    AxIdentity identity;
 } AxCancelRequest;
 
 typedef struct {
@@ -38,7 +70,8 @@ typedef struct {
     AxStr offset, position_side, client_order_id;
     AxStr trading_day, exchange_id, exchange_order_id;
     AxStr create_time, update_time, exchange_time; /* ISO 8601 */
-    AxStr identity, raw; /* optional JSON objects */
+    AxIdentity identity;
+    AxRaw raw;
     AxStr native_symbol, message, account_id;
 } AxOrder;
 
@@ -50,7 +83,8 @@ typedef struct {
     double commission;
     uint8_t has_commission;
     int64_t timestamp_ms;
-    AxStr quote_asset, raw;
+    AxStr quote_asset;
+    AxRaw raw;
     AxStr native_symbol, account_id;
     double unit; /* optional multiplier for fills with no catalog entry */
     uint8_t weak_identity;
@@ -105,6 +139,51 @@ typedef struct {
     void (*error)(void *, AxStr json);
 } AxCall;
 
+/* Required, read-only rows borrowed only until callback return. Copy any
+   retained data, including symbol. Nonempty symbol, positive Unix milliseconds
+   and positive finite price/quantity. Market trades are not account fills. */
+typedef struct {
+    AxStr symbol;
+    int64_t timestamp_ms; /* event time */
+    double price;
+} AxMark;
+
+typedef struct {
+    AxStr symbol;
+    int64_t timestamp_ms; /* trade time */
+    double price, quantity;
+    uint8_t is_maker; /* 1 if buyer is maker, 0 otherwise */
+} AxMarketTrade;
+
+/* Absolute values for changed rows only. Amount is signed, zero clears
+   the indicated side. Entry price is positive when present. */
+#define AX_WALLET_NET 0u
+#define AX_WALLET_LONG 1u
+#define AX_WALLET_SHORT 2u
+typedef struct {
+    AxStr asset;
+    double balance;
+} AxWalletBalance;
+
+typedef struct {
+    AxStr symbol, quote_asset;
+    double amount, entry_price;
+    uint8_t side; /* AX_WALLET_* */
+    uint8_t has_entry_price; /* 0: ignore entry_price, 1: present */
+} AxWalletPosition;
+
+/* Borrow both arrays and their nonempty UTF-8 strings until callback return.
+   Counts are elements. Either array may be empty (NULL only for zero count).
+   Numbers must be finite. Both arrays share one transaction and timestamp. */
+typedef struct {
+    const AxWalletBalance *balances;
+    size_t balance_count;
+    const AxWalletPosition *positions;
+    size_t position_count;
+    int64_t timestamp_ms; /* positive Unix transaction time */
+    uint8_t is_order; /* 1 for order-related changes, otherwise 0 */
+} AxWalletUpdate;
+
 /* Valid through destroy(). Callbacks may run on foreign threads, including
    before send_order returns. A nonzero callback result is failure. Use the
    same order and trade identifiers in callbacks and query results.
@@ -115,9 +194,7 @@ typedef struct {
      cancel_rejected {event_id?,symbol,order_id,message}
      observation {status,observed_at,kind,...}
      invalidate, market_changed, clear_books, clear_trades null
-     market_trade [symbol,timestamp_ms,price,volume,is_maker]
-     mark [symbol,price,timestamp_ms]    clear_marks symbol or null
-     wallet [balances,positions,timestamp_ms,is_order]
+     clear_marks symbol or null
    Publish trading_day before returning from connect when the venue supplies it. */
 typedef struct {
     void *ctx;
@@ -133,6 +210,9 @@ typedef struct {
        The host binds all storage and sources to the current account.
        Supply result/error callbacks on the scoped call. */
     int32_t (*lookup)(void *, AxStr name, AxStr params, const AxCall *call);
+    int32_t (*mark)(void *, const AxMark *);
+    int32_t (*market_trade)(void *, const AxMarketTrade *);
+    int32_t (*wallet)(void *, const AxWalletUpdate *);
 } AxHost;
 
 /* request receives a UTF-8 operation and a JSON argument (null if unused).
@@ -220,6 +300,11 @@ typedef struct {
     int32_t (*request)(void *, AxStr name, AxStr params, const AxCall *);
     int32_t (*send_order)(void *, const AxOrderRequest *, const AxCall *);
     int32_t (*send_cancel)(void *, const AxCancelRequest *, const AxCall *);
+    /* Plugin sizeof values, verified by the loader before any API call. */
+    uint32_t host_size, mark_size, market_trade_size;
+    uint32_t wallet_update_size, wallet_balance_size, wallet_position_size;
+    uint32_t order_size, trade_size, cancel_size;
+    uint32_t identity_size, identity_field_size, raw_size, raw_field_size;
 } AxBrokerApi;
 
 #ifdef _WIN32

@@ -4,6 +4,37 @@ use crate::runtime::{clock, price::PriceData};
 use axile_accounting::{activity as a, calendar, china_futures};
 use chrono::{FixedOffset, NaiveDate, NaiveTime, TimeZone, Timelike};
 
+pub(super) fn wallet_balance(r: &AxWalletBalance) -> Result<(String, f64)> {
+    if r.asset.len == 0 || !r.balance.is_finite() {
+        return Err(Error::invalid("钱包资产或余额无效"));
+    }
+    Ok((text(&r.asset)?.to_owned(), r.balance))
+}
+
+pub(super) fn wallet_position(r: &AxWalletPosition) -> Result<axile_accounting::WalletRow> {
+    if r.symbol.len == 0 || r.quote_asset.len == 0 || !r.amount.is_finite() {
+        return Err(Error::invalid("钱包合约、计价资产或数量无效"));
+    }
+    let side = match u32::from(r.side) {
+        AX_WALLET_NET => None,
+        AX_WALLET_LONG => Some(true),
+        AX_WALLET_SHORT => Some(false),
+        _ => return Err(Error::invalid("钱包持仓方向无效")),
+    };
+    let entry = match r.has_entry_price {
+        0 => None,
+        1 if r.entry_price.is_finite() && r.entry_price > 0. => Some(r.entry_price),
+        _ => return Err(Error::invalid("钱包持仓成本无效")),
+    };
+    Ok((
+        text(&r.symbol)?.to_owned(),
+        side,
+        r.amount,
+        entry,
+        text(&r.quote_asset)?.to_owned(),
+    ))
+}
+
 fn optional(s: &S) -> Result<Option<String>> {
     let v = text(s)?;
     Ok((!v.is_empty()).then(|| v.into()))
@@ -55,9 +86,7 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
         client_order_id: text(&r.client_order_id)?.into(),
         exchange_time: optional(&r.exchange_time)?,
         exchange_order_id: text(&r.exchange_order_id)?.into(),
-        native_identity: optional(&r.identity)?
-            .map(|s| serde_json::from_str(&s))
-            .transpose()?,
+        native_identity: evidence::identity(&r.identity)?,
         ..Default::default()
     };
     Ok((
@@ -74,7 +103,7 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
             optional(&r.update_time)?.unwrap_or_else(|| clock.now()),
         ),
         info,
-        text(&r.raw)?.into(),
+        evidence::raw(&r.raw)?,
     ))
 }
 
@@ -143,7 +172,7 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
             r.volume * r.price,
         ),
         info,
-        text(&r.raw)?.into(),
+        evidence::raw(&r.raw)?,
     );
     Ok(Fill {
         row,

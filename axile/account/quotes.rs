@@ -74,12 +74,15 @@ impl Quotes {
     pub fn last(&self, symbol: &str) -> Option<PriceData> {
         self.lock().get(symbol)?.last.clone()
     }
-    pub fn mark(&self, symbol: String, price: f64, time: i64, now: i64) -> bool {
+    pub fn mark(&self, symbol: &str, price: f64, time: i64, now: i64) -> bool {
         if now.abs_diff(time) > MARK_MAX_AGE_MS {
             return false;
         }
         let mut rows = self.lock();
-        let row = rows.entry(symbol).or_default();
+        let row = match rows.get_mut(symbol) {
+            Some(row) => row,
+            None => rows.entry(symbol.to_owned()).or_default(),
+        };
         if row.mark.is_some_and(|m| time <= m.1) {
             return false;
         }

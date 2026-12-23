@@ -279,12 +279,12 @@ impl Broker {
                 .session
                 .get(key)
                 .and_then(|o| o.info.native_identity.clone());
-            let id = serde_json::to_string(&identity)?;
+            let fields = identity.as_ref().map(AxIdentity::fields);
             let r = AxCancelRequest {
                 symbol: S::borrow(&key.0),
                 order_id: S::borrow(&key.1),
                 event_id: S::borrow(&event),
-                identity: S::borrow(&id),
+                identity: AxIdentity::borrow(fields.as_deref()),
             };
             let mut send = || {
                 let receipt = self.cancel(s, &r, &mut |_| {
