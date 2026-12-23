@@ -3,18 +3,12 @@
 from dataclasses import dataclass, field
 from typing import Literal
 
-from axile.brokers import BrokerPlugin, list_brokers
+from axile.brokers import list_brokers
 from axile.brokers.gm.market_data import GMMarketDataConfig
 from axile.brokers.rebalance_signal import SignalAssets
 from axile.shared.market import CN_FUTURES, CN_STOCK
 from axile.shared.models.account_config import BaseAccountConfig, TQAccountConfig, validate_connection_endpoint
-from axile.shared.models.broker import (
-    AlgorithmReference,
-    BrokerAccountForm,
-    BrokerDefaults,
-    BrokerDescriptor,
-    BrokerLeverage,
-)
+from axile.shared.models.broker import BrokerDescriptor
 from axile.shared.order_param_model import OrderParamModel
 
 SIGNAL_BROKER = "rebalance_signal"
@@ -145,34 +139,3 @@ class SignalAccountConfig(BaseAccountConfig):
         if self.manual_assets is None:
             raise ValueError("请提供期初资金")
         self.follow_target = True
-
-
-def _local_broker(config):
-    from axile.brokers.local.broker import LocalBroker
-
-    return LocalBroker(config)
-
-
-def signal_plugin() -> BrokerPlugin:
-    """独立行情与本地虚拟柜台。"""
-    return BrokerPlugin(
-        descriptor=BrokerDescriptor(
-            broker_type=SIGNAL_BROKER,
-            label="调仓信号",
-            description="使用独立行情在本地模拟成交与结算",
-            icon="signal",
-            market=None,
-            currency="",
-            defaults=BrokerDefaults(
-                long_leverage=1,
-                short_leverage=1,
-                execution_timeout=30,
-                trade_algorithm=AlgorithmReference(method="SINGLE-MAKER", params={}),
-            ),
-            leverage=BrokerLeverage(min=0, max=125, step=0.1),
-            account_form=BrokerAccountForm(),
-            portfolio=None,
-        ),
-        account_config_model=SignalAccountConfig,
-        create_broker=_local_broker,
-    )

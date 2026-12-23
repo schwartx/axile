@@ -10,6 +10,7 @@ from pathlib import Path
 
 def _settings():
     from axile.algorithms.core.context import _AlgorithmLoop
+    from axile.brokers.local.quotes import custom_quote_payload
     from axile.shared.account_fields import DEFAULT_NOTIFICATION_HASH
     from axile.shared.config import settings
     from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
@@ -21,6 +22,7 @@ def _settings():
         "notify_timeout": settings.notify_timeout,
         "algorithm": _AlgorithmLoop,
         "portfolio": run_account_portfolio,
+        "custom_quotes": custom_quote_payload,
     }
 
 

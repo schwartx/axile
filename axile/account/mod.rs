@@ -155,7 +155,9 @@ impl Account {
         let market = &descriptor["market"];
         let market_schedule = match market["id"].as_str() {
             Some(id) if id == market_id => market["schedule"].as_str(),
-            None => plugin.manifest["markets"][market_id].as_str(),
+            None => plugin.manifest["markets"][market_id]
+                .as_str()
+                .or(crate::broker_registry::market_schedule(market_id)?),
             _ => None,
         }
         .ok_or_else(|| Error::invalid(format!("未注册市场 {market_id}")))?

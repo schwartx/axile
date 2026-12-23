@@ -44,11 +44,16 @@ async def validate_broker_account_config(
     native = _core.native_account_config(broker_type, config, market)
     if native is not None:
         return native
-    plugin = registry.get_broker_plugin(broker_type)
+    plugin = get_broker_plugin(broker_type)
     if plugin.descriptor.market and market != plugin.descriptor.market.id:
         raise ValueError(f"账户市场与交易接口不匹配，应为 {plugin.descriptor.market.id}")
     try:
-        validated = parse_input(plugin.account_config_model, config)
+        model = (
+            SignalAccountConfig
+            if broker_type == SIGNAL_BROKER
+            else registry.get_broker_plugin(broker_type).account_config_model
+        )
+        validated = parse_input(model, config)
         if isinstance(validated, SignalAccountConfig):
             descriptor = signal_market_descriptor(market)
             validated.quote_source.validate_market(descriptor)

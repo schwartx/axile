@@ -12,7 +12,6 @@ from axile.shared.models.broker import BrokerInfo
 
 if TYPE_CHECKING:
     from axile.brokers.python.broker import Broker
-    from axile.shared._native._trading import PriceData
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,7 +23,6 @@ class BrokerPlugin(BrokerInfo):
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
     required_modules: tuple[str, ...] = ()
     max_parallel_symbols: int | None = 1
-    signal_contract: Callable[[str, PriceData, dict], dict] | None = None
     connect_account: Callable[[BaseAccountConfig], None] | None = None
     schedule_settings_model: type | None = None
     configure_market_data: MarketDataFactory | None = None

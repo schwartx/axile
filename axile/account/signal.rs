@@ -96,3 +96,114 @@ impl Account {
         Ok(fields)
     }
 }
+
+// 本地柜台只能读写当前账户。来源账户凭据留在宿主，按行情清单筛选。
+impl Account {
+    pub(super) fn signal_lookup(self: &Arc<Self>, op: &str, args: Value) -> AccountResult<Value> {
+        use super::{broker::public, db};
+        use crate::broker_registry::{ctp_market_config, resolve};
+        if self.signals.is_none() {
+            return Err(Error::invalid("仅模拟账户可访问模拟账本"));
+        }
+        let id = self.account_id;
+        match op {
+            "signal_restore" => {
+                for follow in [true, false] {
+                    let mut row = db::asset_snapshot_latest(
+                        &self.path,
+                        &json!({"account_id":id,"follow_only":follow}),
+                    )?;
+                    if !row.is_null() {
+                        return Ok(row["assets"].take());
+                    }
+                }
+                return Ok(Value::Null);
+            }
+            "signal_save" => {
+                return Ok(db::asset_snapshot_write(
+                    &self.path,
+                    &json!({"account_id":id,
+                    "created_at":self.clock.now(),"account_assets":args}),
+                )?);
+            }
+            _ => {}
+        }
+        let config = self.config.lock().unwrap()["account_config"].clone();
+        let source = &config["quote_source"];
+        let follow = config["follow_account_id"].as_i64();
+        let linked = |account_id: i64| -> AccountResult<Value> {
+            let account = db::account_get(&self.path, &json!({"account_id":account_id}))?;
+            if account.is_null() || !account["archived_at"].is_null() || account_id == id {
+                return Err(Error::invalid("请选择有效的来源账户"));
+            }
+            Ok(account)
+        };
+        if op == "signal_contract" {
+            let account = linked(follow.ok_or_else(|| Error::invalid("请选择合约参数账户"))?)?;
+            let plugin = resolve(account["broker_type"].as_str().unwrap_or_default())?;
+            if plugin.manifest["signal_parameters"] != true
+                || plugin.descriptor()["market"]["id"] != self.config.lock().unwrap()["market"]
+            {
+                return Err(Error::invalid("合约参数来源与市场不匹配"));
+            }
+            return Ok(public::read(&plugin, &Value::Null, op, &args)?.value);
+        }
+        let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
+        if op == "signal_parameters" {
+            let account = if self.instrument_kind() == "futures" {
+                None
+            } else {
+                Some(follow.ok_or_else(|| Error::invalid("请选择合约参数账户"))?)
+            };
+            return self.contract_parameters(account, symbols);
+        }
+        if op != "signal_quotes" {
+            return Err(Error::invalid("未知的账户资料查询"));
+        }
+        let kind = source["kind"].as_str().unwrap_or_default();
+        if kind == "custom" {
+            let hooks = self
+                .strategy
+                .forms
+                .as_ref()
+                .ok_or_else(|| Error::unsupported("自定义行情需要 Python 入口"))?;
+            return (hooks.custom_quotes)(source["code"].as_str().unwrap_or_default(), symbols);
+        }
+        let (broker, account, operation) = match kind {
+            "broker" => (
+                source["broker_type"].as_str().unwrap_or_default(),
+                follow,
+                "signal_quotes",
+            ),
+            "ctp" => ("ctp", source["account_id"].as_i64(), "subscribe"),
+            "tq" | "gm" => (kind, None, "subscribe"),
+            _ => return Err(Error::invalid("未知的模拟行情来源")),
+        };
+        let plugin = resolve(broker)?;
+        let mut market = if let Some(account_id) = account {
+            let mut row = linked(account_id)?;
+            if row["broker_type"] != broker {
+                return Err(Error::invalid("来源账户交易接口不匹配"));
+            }
+            row["account_config"].take()
+        } else if kind == "ctp" {
+            json!({"md_front":source["md_front"]})
+        } else {
+            source.clone()
+        };
+        if kind == "ctp" {
+            market = ctp_market_config(&market)?;
+        }
+        let request = if operation == "subscribe" {
+            json!({"symbols":symbols,"timeout":5.0,"contracts":{}})
+        } else {
+            args
+        };
+        let quotes = public::read(&plugin, &market, operation, &request)?.quotes;
+        let mut rows = json!({});
+        for q in quotes {
+            rows[&q.row.0] = q.payload();
+        }
+        Ok(rows)
+    }
+}

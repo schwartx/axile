@@ -40,6 +40,7 @@ pub type Portfolio = dyn Fn(&Account, &str, Option<&str>, &Value) -> Result<Valu
 pub type Draft = fn(&Value, bool) -> Result<Vec<u8>>;
 
 pub struct Forms {
+    pub custom_quotes: Box<dyn Fn(&str, Vec<String>) -> Result<Value> + Send + Sync>,
     pub draft: Draft,
     pub validate: fn(&Value, &Value) -> Result<Value>,
     pub notification: fn(&str) -> Result<()>,

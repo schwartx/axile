@@ -73,10 +73,10 @@ artifacts = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["axile"]
-exclude = ["**/*.rs", "**/Cargo.*", "**/target/**", "**/*.sql", "**/*.csv", "**/trading/**", "axile/brokers/python/broker.json"]
+exclude = ["**/*.rs", "**/Cargo.*", "**/target/**", "**/*.sql", "**/*.csv", "**/trading/**", "axile/brokers/python/broker.json", "axile/brokers/local/broker.json"]
 artifacts = [
     "axile/main/_static/**",
-    "share/axile/brokers/python/*",
+    "share/axile/brokers/*/*",
 ]
 
 [tool.hatch.build.targets.wheel.shared-data]

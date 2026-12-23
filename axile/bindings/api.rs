@@ -35,6 +35,7 @@ struct Callbacks {
     notify_timeout: bool,
     algorithm: Py<PyAny>,
     portfolio: Py<PyAny>,
+    custom_quotes: Py<PyAny>,
 }
 
 pub(crate) fn strategy_view(account: &Account, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -47,8 +48,15 @@ pub(crate) fn strategy_view(account: &Account, py: Python<'_>) -> PyResult<Py<Py
     .into_any())
 }
 
-fn forms(default_notification: String) -> Forms {
+fn forms(default_notification: String, custom_quotes: Py<PyAny>) -> Forms {
     Forms {
+        custom_quotes: Box::new(move |code, symbols| {
+            Python::attach(|py| {
+                let rows = custom_quotes.call1(py, (code, symbols))?;
+                codec::payload(rows.bind(py))
+            })
+            .map_err(from_py)
+        }),
         draft,
         validate: validate_trading_plugins,
         notification: validate_notification,
@@ -133,7 +141,7 @@ impl AccountWorker {
                     })
                     .map_err(from_py)
                 }),
-                forms: Some(forms(settings.default_notification)),
+                forms: Some(forms(settings.default_notification, settings.custom_quotes)),
             },
         };
         let running = py

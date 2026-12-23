@@ -93,12 +93,7 @@ fn report(py: Python<'_>, call: &AxCall, error: PyErr) {
     unsafe { call.error.unwrap()(call.ctx, s(&message)) }
 }
 
-fn bind(
-    b: &Bound<'_, PyAny>,
-    sink: &Bound<'_, Events>,
-    plugin: &Bound<'_, PyAny>,
-    spec: &Value,
-) -> PyResult<()> {
+fn bind(b: &Bound<'_, PyAny>, sink: &Bound<'_, Events>, plugin: &Bound<'_, PyAny>) -> PyResult<()> {
     let monitor = b.getattr("connection")?;
     monitor.call_method1("bind", (sink.getattr("observe")?,))?;
     monitor.setattr("progress", sink)?;
@@ -114,12 +109,6 @@ fn bind(
         ("on_account_change", "invalidate"),
     ] {
         b.setattr(target, sink.getattr(method)?)?;
-    }
-    if b.hasattr("bind_account")? {
-        b.call_method1(
-            "bind_account",
-            (spec["account_id"].as_i64(), spec["market"].as_str()),
-        )?;
     }
     Ok(())
 }
@@ -162,7 +151,7 @@ unsafe extern "C" fn create(host: *const AxHost, config: AxStr, call: *const AxC
             )?;
             let events = Py::new(py, Events(RwLock::new(Some(*host))))?;
             let broker = plugin.call_method1("create_broker", (cfg,))?;
-            let result = bind(&broker, events.bind(py), &plugin, &spec);
+            let result = bind(&broker, events.bind(py), &plugin);
             let adapter = Adapter {
                 broker: broker.unbind(),
                 events: Some(events),

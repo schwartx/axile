@@ -20,7 +20,7 @@ def _ignore(*args, **kwargs):
 class Broker:
     """单个账户的交易接口。构造时不打开网络连接。"""
 
-    # PyO3 适配器在调用 bind_account 和 connect 前注入。
+    # PyO3 适配器在调用 connect 前注入。
     events: Any
     login_account: Callable | None
     order_param_model: OrderParamModel

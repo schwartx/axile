@@ -93,3 +93,10 @@ def read_custom_quotes(code: str, symbols: list[str]) -> dict[str, PriceData]:
         raise TimeoutError("自定义行情查询超时") from error
     except (EOFError, BrokenPipeError) as error:
         raise ValueError("调仓信号计算进程异常退出") from error
+
+
+def custom_quote_payload(code: str, symbols: list[str]) -> dict:
+    """仅在用户选择自定义 Python 行情源时执行。"""
+    from axile.shared.serialization import to_payload
+
+    return {key: to_payload(row, mode="json") for key, row in read_custom_quotes(code, symbols).items()}

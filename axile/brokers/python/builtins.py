@@ -12,7 +12,6 @@ from axile.algorithms.scopes import (
     uppercase_algorithm_scope,
 )
 from axile.brokers.gm.sessions import GMSessionSettings
-from axile.brokers.local.contracts import signal_contract_rules
 from axile.brokers.python.contracts import BrokerPlugin
 from axile.shared.futures_close_policy import close_capability
 from axile.shared.market import CN_FUTURES, CN_STOCK
@@ -338,12 +337,9 @@ def _tq_plugin() -> BrokerPlugin:
         install_extra="tqsdk",
         max_parallel_symbols=None,
         order_param_model=OrderParamModel.OFFSET,
-        signal_contract=signal_contract_rules,
     )
 
 
 def builtin_broker_plugins() -> tuple[BrokerPlugin, ...]:
     """只注册需要 Python 适配器的内置交易接口。"""
-    from axile.brokers.local.signal import signal_plugin
-
-    return _gm_plugin(), _tq_plugin(), signal_plugin()
+    return _gm_plugin(), _tq_plugin()

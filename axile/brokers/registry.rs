@@ -280,6 +280,15 @@ pub fn product_controls(target: &str) -> Result<bool> {
     ))
 }
 
+pub fn market_schedule(id: &str) -> Result<Option<&'static str>> {
+    Ok(catalog()?.values().find_map(|p| {
+        let market = &p.metadata["descriptor"]["market"];
+        (market["id"] == id)
+            .then(|| market["schedule"].as_str())
+            .flatten()
+    }))
+}
+
 pub fn manifests() -> Result<String> {
     let mut items = catalog()?
         .iter()

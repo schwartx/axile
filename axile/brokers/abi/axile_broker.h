@@ -126,8 +126,12 @@ typedef struct {
     int32_t (*trade)(void *, const AxTrade *, const AxOrder *optional_order);
     int32_t (*quote)(void *, const AxQuote *);
     int32_t (*event)(void *, AxStr name, AxStr json);
-    /* Simulated accounts may request catalog {symbols} or signal_parameters
-       {account_id,symbols}. Supply result/error callbacks on the scoped call. */
+    /* catalog {symbols} returns local instrument metadata. Simulated accounts
+       can read signal_parameters {symbols}, signal_quotes {symbols,starts}
+       and signal_contract {symbol,mark,rate,params}. signal_restore null
+       returns saved assets or null. signal_save accepts settled assets.
+       The host binds all storage and sources to the current account.
+       Supply result/error callbacks on the scoped call. */
     int32_t (*lookup)(void *, AxStr name, AxStr params, const AxCall *call);
 } AxHost;
 

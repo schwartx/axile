@@ -14,6 +14,10 @@ pub fn validate_config(id: &str, market: Option<&str>, config: &Value) -> Result
         Some(p) if p.metadata["adapter"].is_null() => &p.metadata,
         _ => return Ok(None),
     };
+    // 模拟账户的期初持仓与行情来源是嵌套表单，由管理端校验。
+    if manifest["signal"] == true {
+        return Ok(None);
+    }
     let descriptor = &manifest["descriptor"];
     if let Some(expected) = descriptor["market"]["id"].as_str() {
         if market.is_some_and(|m| m != expected) {

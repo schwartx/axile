@@ -1,0 +1,71 @@
+{
+  "descriptor": {
+    "broker_type": "rebalance_signal",
+    "label": "调仓信号",
+    "description": "使用独立行情在本地模拟成交与结算",
+    "icon": "signal",
+    "market": null,
+    "currency": "",
+    "cash_flow_sync": false,
+    "valuation": null,
+    "equity_help": "",
+    "units": {
+      "quantity_kind": "custom",
+      "quantity_label": "",
+      "quantity_max_decimals": 6,
+      "price_label": "",
+      "notional_label": ""
+    },
+    "ui": {
+      "account_connect_lead": "",
+      "leverage_title": "杠杆",
+      "leverage_note": "多空可分设",
+      "long_leverage_label": "做多杠杆",
+      "short_leverage_label": "做空杠杆",
+      "show_short_leverage": true,
+      "position_value_label": "市值",
+      "position_value_decimals": 0
+    },
+    "futures_close": null,
+    "algorithm_scope": null,
+    "defaults": {
+      "account_control_preset": "default",
+      "long_leverage": 1,
+      "short_leverage": 1,
+      "execution_timeout": 30,
+      "clear_timeout": 120,
+      "trade_algorithm": {
+        "method": "SINGLE-MAKER",
+        "params": {}
+      },
+      "empty_positions_algorithm": null
+    },
+    "leverage": {
+      "min": 0,
+      "max": 125,
+      "step": 0.1
+    },
+    "account_form": {
+      "fields": [],
+      "notices": []
+    },
+    "connection_steps": [],
+    "connection_validation": null,
+    "portfolio": null,
+    "simulation_account": null
+  },
+  "select_equity": false,
+  "instrument_kind": "spot",
+  "signal": true,
+  "markets": {
+    "cn_futures": "cn_futures",
+    "cn_stock": "cn_stock"
+  },
+  "trading_day_source": "broker",
+  "settlement_queries": false,
+  "check_orders": false,
+  "max_parallel_symbols": 1,
+  "manual_quantities": false,
+  "history_trades": false,
+  "market_fields": null
+}

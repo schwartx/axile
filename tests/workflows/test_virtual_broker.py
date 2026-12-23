@@ -6,7 +6,6 @@ import json
 import pytest
 
 from axile.algorithms.utils.clock import clock_now_ms
-from axile.brokers.local.broker import LocalBroker
 from axile.shared._native._trading import PriceData
 from axile.shared.db.models import now_str
 from axile.shared.protocol import account_pb2 as pb
@@ -34,21 +33,6 @@ def quotes(code, symbols):
     }
 
 
-def contracts(broker, symbols):
-    return {
-        s: dict(
-            instrument_id=s,
-            volume_multiple=10,
-            long_ratio=0.1,
-            short_ratio=0.1,
-            open_ratio=0.001,
-            close_ratio=0.001,
-            close_today_ratio=0.001,
-        )
-        for s in symbols
-    }
-
-
 @pytest.fixture
 def portfolio(native_database, monkeypatch):
     code = "def calculate_portfolio(context): return {'rb2705': 1000 / context.account.total_asset}"
@@ -58,8 +42,19 @@ def portfolio(native_database, monkeypatch):
         ("test", "cn_futures", code, 0, 0),
     )
     signal_account(native_database, monkeypatch, portfolio_id=1)
-    monkeypatch.setattr("axile.brokers.local.broker.read_custom_quotes", quotes)
-    monkeypatch.setattr(LocalBroker, "contract_parameters", contracts)
+    monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", quotes)
+    rules = native_database.parent / f"{native_database.name}.product-rules"
+    rules.mkdir(exist_ok=True)
+    values = dict(
+        volume_multiple=10,
+        tick=0.01,
+        long_ratio=0.1,
+        short_ratio=0.1,
+        open_ratio=0.001,
+        close_ratio=0.001,
+        close_today_ratio=0.001,
+    )
+    (rules / "SHFE.rb.json").write_text(json.dumps({"values": values}))
     return native_database
 
 

@@ -113,6 +113,8 @@ CTP 和天勤账户直接读写同一份 SQLite 合约资料。查不到时，�
 
 ## 调仓信号
 
+本地模拟柜台为独立 Rust 插件，安装在 `share/axile/brokers/rebalance_signal/`。Rust 核心通过同一份 C ABI 加载它。柜台使用当前账户的快照恢复持仓、成本和结算进度，发出成交回报前先保存资产。选择自定义 Python 行情、Python 策略或天勤、掘金等 Python 行情源时，才需要对应的 Python 入口。
+
 从「新建账户」选择「调仓信号」，绑定已有组合。账户继承组合的市场。可以填写权益、可用资金、币种及实际持仓，也可以配置账户函数。首次入金单独记入资金流水。
 
 - `fetch_account(context)` 返回包含 `total_asset`、`available_cash`、`currency` 和可选 `positions` 的字典。定时计算前和手动刷新权益时调用。省略 `positions` 表示未知持仓，返回空列表表示确认空仓。上下文提供市场、账户名称及账户 ID，开户试算时还没有账户 ID。

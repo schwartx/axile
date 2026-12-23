@@ -283,12 +283,12 @@ unsafe extern "C" fn lookup(ctx: Ptr, name: S, data: S, reply: *const AxCall) ->
             .upgrade()
             .ok_or_else(|| Error::unavailable("账户已关闭"))?;
         let args = decode(&data)?;
-        let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
-        match text(&name)? {
-            "catalog" => Ok(json!(a.resolve(&symbols, "", true)?)),
-            "signal_parameters" => a.contract_parameters(args["account_id"].as_i64(), symbols),
-            _ => Err(Error::invalid("未知的账户资料查询")),
+        let name = text(&name)?;
+        if name == "catalog" {
+            let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
+            return Ok(json!(a.resolve(&symbols, "", true)?));
         }
+        a.signal_lookup(name, args)
     };
     match read() {
         Ok(v) => {
