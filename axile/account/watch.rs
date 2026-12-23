@@ -3,7 +3,7 @@ mod estimate;
 mod frames;
 use super::{
     orders,
-    pb::{RuntimeFrame, WatchRequest},
+    pb::{AccountUpdate, Position, PositionDelta, RuntimeFrame, WatchRequest},
     server::Replies,
     Account, Error, Topic,
 };
@@ -152,7 +152,80 @@ fn stamp(
     }
 }
 
-fn subscribe(account: Arc<Account>, payload: prost::bytes::Bytes) -> Replies {
+// AccountUpdate 和 RuntimeFrame.payload 共用输出缓冲区，直接写入字段 3 的长度前缀。
+fn packet(request_id: u32, frame: &AccountUpdate) -> Vec<u8> {
+    use prost::encoding::{encode_key, encode_varint, encoded_len_varint, WireType};
+    let header = RuntimeFrame {
+        request_id,
+        ..Default::default()
+    };
+    let len = frame.encoded_len();
+    let mut data =
+        Vec::with_capacity(header.encoded_len() + 1 + encoded_len_varint(len as u64) + len);
+    header.encode_raw(&mut data);
+    encode_key(3, WireType::LengthDelimited, &mut data);
+    encode_varint(len as u64, &mut data);
+    frame.encode_raw(&mut data);
+    data
+}
+
+fn positions(frame: &mut AccountUpdate) -> Option<&mut Vec<Position>> {
+    if let Some(assets) = &mut frame.assets {
+        return Some(&mut assets.positions);
+    }
+    Some(&mut frame.equity.as_mut()?.estimate.as_mut()?.positions)
+}
+
+// 只在同一连接代次、行数不变时按下标替换。行内容包括方向和品种，不依赖品种唯一。
+fn encode_positions(
+    request_id: u32,
+    frame: &mut AccountUpdate,
+    previous: Option<&mut AccountUpdate>,
+    base_revision: u64,
+) -> Vec<u8> {
+    let prior =
+        previous.filter(|p| p.generation == frame.generation && p.instance_id == frame.instance_id);
+    let (Some(rows), Some(old)) = (positions(frame), prior.and_then(positions)) else {
+        return packet(request_id, frame);
+    };
+    if rows.len() != old.len() || rows.is_empty() {
+        return packet(request_id, frame);
+    }
+    let mut delta = PositionDelta {
+        base_revision,
+        indices: Vec::new(),
+    };
+    let mut saved = 0;
+    for (i, (row, before)) in rows.iter().zip(old.iter()).enumerate() {
+        if row == before {
+            // 只计可确定省下的字节，避免为比较大小遍历每行的嵌套字段。
+            saved += 2 + row.symbol.len() + row.direction.len();
+        } else {
+            delta.indices.push(i as u32);
+        }
+    }
+    if saved <= prost::encoding::message::encoded_len(36, &delta) {
+        return packet(request_id, frame);
+    }
+    // 移动变更行，编码后原位还原供下一帧比较，避免克隆字符串和扩展字段。
+    let mut complete = std::mem::take(rows);
+    *rows = delta
+        .indices
+        .iter()
+        .map(|&i| std::mem::take(&mut complete[i as usize]))
+        .collect();
+    frame.position_delta = Some(delta);
+    let bytes = packet(request_id, frame);
+    let delta = frame.position_delta.take().unwrap();
+    let rows = positions(frame).unwrap();
+    for (i, row) in delta.indices.into_iter().zip(rows.drain(..)) {
+        complete[i as usize] = row;
+    }
+    *rows = complete;
+    bytes
+}
+
+fn subscribe(account: Arc<Account>, request_id: u32, payload: prost::bytes::Bytes) -> Replies {
     Box::pin(async_stream::try_stream! {
         let invalid=||Status::invalid_argument("无效的订阅主题或筛选范围");
         let request=WatchRequest::decode(payload).map_err(|_|invalid())?;
@@ -163,7 +236,8 @@ fn subscribe(account: Arc<Account>, payload: prost::bytes::Bytes) -> Replies {
             Err(invalid())?;
         }
         let mut reader=Reader{changed:Some(account.watch.channels[topic as usize].subscribe()),topic,account:account.clone()};
-        let mut previous=None;
+        let mut previous: Option<AccountUpdate> = None;
+        let mut base_revision = 0;
         while account.active() {
             let changed=reader.changed.as_mut().unwrap();
             changed.borrow_and_update();
@@ -175,7 +249,12 @@ fn subscribe(account: Arc<Account>, payload: prost::bytes::Bytes) -> Replies {
                 let sampled = account.clock.ms();
                 let activity_time = frame.activity.as_ref().map(|_| account.clock.now()).unwrap_or_default();
                 stamp(&mut frame,sampled,sequence,account.watch.revision.fetch_add(1,Ordering::Relaxed)+1,previous.is_none(),activity_time);
-                let bytes = frame.encode_to_vec();
+                let bytes = if request.position_deltas {
+                    encode_positions(request_id, &mut frame, previous.as_mut(), base_revision)
+                } else {
+                    packet(request_id, &frame)
+                };
+                base_revision = frame.revision;
                 stamp(&mut frame,0,0,0,false,String::new());
                 previous = Some(frame);
                 yield bytes;
@@ -218,19 +297,19 @@ pub(super) fn serve(
                     }else{
                         readers.remove(&key);
                         let Some(payload)=frame.payload else{continue;};
-                        subscribe(account.clone(),payload)
+                        subscribe(account.clone(),key,payload)
                     };
                     readers.insert(key,StreamNotifyClose::new(stream));
                 }
                 Event::Update(key,item)=>{
                     let Some(item)=item else{break;};
-                    let mut frame=RuntimeFrame{request_id:key,..Default::default()};
-                    match item{
-                        Ok(data) if key==0=>{yield data;continue;}
-                        Ok(data)=>frame.payload=Some(data.into()),
-                        Err(status)=>{readers.remove(&key);frame.status=status.code() as u32;}
+                    match item {
+                        Ok(data) => yield data,
+                        Err(status) => {
+                            readers.remove(&key);
+                            yield RuntimeFrame { request_id:key, status:status.code() as u32, ..Default::default() }.encode_to_vec();
+                        }
                     }
-                    yield frame.encode_to_vec();
                 }
             }
         }

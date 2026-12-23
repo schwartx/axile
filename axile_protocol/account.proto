@@ -389,6 +389,8 @@ message WatchRequest {
     FLOWS = 17;
   }
   Topic topic = 9;
+  // 仅 ASSETS 和 ESTIMATE 支持。未声明能力的读者始终收到全量快照。
+  bool position_deltas = 10;
   reserved 1, 2;
   reserved "equity", "assets";
   string activity_symbol = 3;
@@ -437,7 +439,14 @@ message Quota {
   int64 sampled_at_ms = 1;
   axile.quota.v1.Snapshot snapshot = 3;
 }
+// 有此字段时 positions 仅含替换行，按 indices 写回基准数组，其余业务字段仍为全量。
+message PositionDelta {
+  uint64 base_revision = 1;
+  repeated uint32 indices = 2;
+}
+
 message AccountUpdate {
+  PositionDelta position_delta = 36;
   int64 account_id = 14;
   reserved 15, 16;
   string instance_id = 1;

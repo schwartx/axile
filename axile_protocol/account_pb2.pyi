@@ -758,7 +758,7 @@ class StepDetails(_message.Message):
     def __init__(self, title: _Optional[str] = ..., rows: _Optional[_Iterable[_Union[ConnectionFact, _Mapping]]] = ..., kind: _Optional[str] = ..., summary: _Optional[str] = ..., description: _Optional[str] = ..., columns: _Optional[_Iterable[_Union[TableColumn, _Mapping]]] = ..., row_count: _Optional[int] = ...) -> None: ...
 
 class WatchRequest(_message.Message):
-    __slots__ = ("topic", "activity_symbol", "activity_limit")
+    __slots__ = ("topic", "position_deltas", "activity_symbol", "activity_limit")
     class Topic(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         UNSPECIFIED: _ClassVar[WatchRequest.Topic]
@@ -796,12 +796,14 @@ class WatchRequest(_message.Message):
     JOURNAL: WatchRequest.Topic
     FLOWS: WatchRequest.Topic
     TOPIC_FIELD_NUMBER: _ClassVar[int]
+    POSITION_DELTAS_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_SYMBOL_FIELD_NUMBER: _ClassVar[int]
     ACTIVITY_LIMIT_FIELD_NUMBER: _ClassVar[int]
     topic: WatchRequest.Topic
+    position_deltas: bool
     activity_symbol: str
     activity_limit: int
-    def __init__(self, topic: _Optional[_Union[WatchRequest.Topic, str]] = ..., activity_symbol: _Optional[str] = ..., activity_limit: _Optional[int] = ...) -> None: ...
+    def __init__(self, topic: _Optional[_Union[WatchRequest.Topic, str]] = ..., position_deltas: bool = ..., activity_symbol: _Optional[str] = ..., activity_limit: _Optional[int] = ...) -> None: ...
 
 class CommandResult(_message.Message):
     __slots__ = ("result",)
@@ -897,8 +899,17 @@ class Quota(_message.Message):
     snapshot: _quota_pb2.Snapshot
     def __init__(self, sampled_at_ms: _Optional[int] = ..., snapshot: _Optional[_Union[_quota_pb2.Snapshot, _Mapping]] = ...) -> None: ...
 
+class PositionDelta(_message.Message):
+    __slots__ = ("base_revision", "indices")
+    BASE_REVISION_FIELD_NUMBER: _ClassVar[int]
+    INDICES_FIELD_NUMBER: _ClassVar[int]
+    base_revision: int
+    indices: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, base_revision: _Optional[int] = ..., indices: _Optional[_Iterable[int]] = ...) -> None: ...
+
 class AccountUpdate(_message.Message):
-    __slots__ = ("account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets", "activity", "current_orders", "basic", "schedule", "observation", "performance", "result", "target", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")
+    __slots__ = ("position_delta", "account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets", "activity", "current_orders", "basic", "schedule", "observation", "performance", "result", "target", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")
+    POSITION_DELTA_FIELD_NUMBER: _ClassVar[int]
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -920,6 +931,7 @@ class AccountUpdate(_message.Message):
     REPAIR_FIELD_NUMBER: _ClassVar[int]
     JOURNAL_EVENT_ID_FIELD_NUMBER: _ClassVar[int]
     FLOW_UPDATED_AT_US_FIELD_NUMBER: _ClassVar[int]
+    position_delta: PositionDelta
     account_id: int
     instance_id: str
     revision: int
@@ -941,7 +953,7 @@ class AccountUpdate(_message.Message):
     repair: RepairProgress
     journal_event_id: int
     flow_updated_at_us: int
-    def __init__(self, account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets: _Optional[_Union[AccountAssets, _Mapping]] = ..., activity: _Optional[_Union[AccountActivity, _Mapping]] = ..., current_orders: _Optional[_Union[OrderSnapshot, _Mapping]] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation: _Optional[_Union[Observation, _Mapping]] = ..., performance: _Optional[_Union[AccountReturns, _Mapping]] = ..., result: _Optional[_Union[LastExecution, _Mapping]] = ..., target: _Optional[_Union[TargetSnapshot, _Mapping]] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
+    def __init__(self, position_delta: _Optional[_Union[PositionDelta, _Mapping]] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets: _Optional[_Union[AccountAssets, _Mapping]] = ..., activity: _Optional[_Union[AccountActivity, _Mapping]] = ..., current_orders: _Optional[_Union[OrderSnapshot, _Mapping]] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation: _Optional[_Union[Observation, _Mapping]] = ..., performance: _Optional[_Union[AccountReturns, _Mapping]] = ..., result: _Optional[_Union[LastExecution, _Mapping]] = ..., target: _Optional[_Union[TargetSnapshot, _Mapping]] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
 
 class QuotaPacket(_message.Message):
     __slots__ = ("instance_id", "state")
