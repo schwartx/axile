@@ -86,9 +86,7 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
         client_order_id: text(&r.client_order_id)?.into(),
         exchange_time: optional(&r.exchange_time)?,
         exchange_order_id: text(&r.exchange_order_id)?.into(),
-        native_identity: optional(&r.identity)?
-            .map(|s| serde_json::from_str(&s))
-            .transpose()?,
+        native_identity: evidence::identity(&r.identity)?,
         ..Default::default()
     };
     Ok((
@@ -105,7 +103,7 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
             optional(&r.update_time)?.unwrap_or_else(|| clock.now()),
         ),
         info,
-        text(&r.raw)?.into(),
+        evidence::raw(&r.raw)?,
     ))
 }
 
@@ -174,7 +172,7 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
             r.volume * r.price,
         ),
         info,
-        text(&r.raw)?.into(),
+        evidence::raw(&r.raw)?,
     );
     Ok(Fill {
         row,

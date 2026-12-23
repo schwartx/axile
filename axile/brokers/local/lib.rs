@@ -98,7 +98,12 @@ impl Record {
         let order = self.order();
         unsafe {
             if self.fill.volume > 0. {
-                let raw = json!({"unit":self.fill.unit}).to_string();
+                let raw = [AxRawField {
+                    key: S::borrow("unit"),
+                    kind: AX_RAW_FLOAT,
+                    number: self.fill.unit,
+                    ..Default::default()
+                }];
                 let trade = AxTrade {
                     symbol: order.symbol,
                     order_id: order.order_id,
@@ -113,7 +118,7 @@ impl Record {
                     commission: self.fill.fee,
                     has_commission: 1,
                     unit: self.fill.unit,
-                    raw: S::borrow(&raw),
+                    raw: AxRaw::borrow(&raw),
                     ..Default::default()
                 };
                 if let Some(host) = host {
@@ -399,6 +404,13 @@ pub extern "C" fn axile_broker_init() -> *const AxBrokerApi {
         wallet_update_size: std::mem::size_of::<AxWalletUpdate>() as u32,
         wallet_balance_size: std::mem::size_of::<AxWalletBalance>() as u32,
         wallet_position_size: std::mem::size_of::<AxWalletPosition>() as u32,
+        order_size: std::mem::size_of::<AxOrder>() as u32,
+        trade_size: std::mem::size_of::<AxTrade>() as u32,
+        cancel_size: std::mem::size_of::<AxCancelRequest>() as u32,
+        identity_size: std::mem::size_of::<AxIdentity>() as u32,
+        identity_field_size: std::mem::size_of::<AxIdentityField>() as u32,
+        raw_size: std::mem::size_of::<AxRaw>() as u32,
+        raw_field_size: std::mem::size_of::<AxRawField>() as u32,
         create: Some(create),
         destroy: Some(destroy),
         request: Some(request),

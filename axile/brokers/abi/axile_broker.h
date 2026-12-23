@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define AX_BROKER_ABI 2u
+#define AX_BROKER_ABI 3u
 
 /* UTF-8, borrowed for the call only. NULL is allowed only for an empty slice. */
 typedef struct { const uint8_t *data; size_t len; } AxStr;
@@ -26,9 +26,41 @@ typedef struct {
     AxStr execution_id;
 } AxOrderRequest;
 
+/* Identity fields are unique UTF-8 pairs. Preserve spaces and empty values.
+   NULL with zero count means absent. A non-NULL empty slice means {}.
+   All arrays, keys and values are borrowed only for the call. */
+typedef struct { AxStr key, value; } AxIdentityField;
+typedef struct { const AxIdentityField *fields; size_t count; } AxIdentity;
+
+/* Raw evidence is an ordered object. Nested containers precede their children
+   in depth-first order. children counts direct members, not descendants.
+   Array entries have empty keys. A NULL slice is absent. Only adapters whose
+   public API already returns opaque text may supply original instead of fields.
+   No credentials or signatures. No pointers survive callback return. */
+#define AX_RAW_NULL 0u
+#define AX_RAW_STRING 1u
+#define AX_RAW_FALSE 2u
+#define AX_RAW_TRUE 3u
+#define AX_RAW_INTEGER 4u
+#define AX_RAW_FLOAT 5u
+#define AX_RAW_DECIMAL 6u
+#define AX_RAW_OBJECT 7u
+#define AX_RAW_ARRAY 8u
+typedef struct {
+    AxStr key, text; /* STRING or exact DECIMAL numeric token, never a subtree */
+    double number; /* finite FLOAT */
+    int64_t integer;
+    uint32_t kind, children;
+} AxRawField;
+typedef struct {
+    const AxRawField *fields;
+    size_t count; /* total entries including all descendants */
+    AxStr original;
+} AxRaw;
+
 typedef struct {
     AxStr symbol, order_id, event_id;
-    AxStr identity; /* order identity as JSON, or the literal null */
+    AxIdentity identity;
 } AxCancelRequest;
 
 typedef struct {
@@ -38,7 +70,8 @@ typedef struct {
     AxStr offset, position_side, client_order_id;
     AxStr trading_day, exchange_id, exchange_order_id;
     AxStr create_time, update_time, exchange_time; /* ISO 8601 */
-    AxStr identity, raw; /* optional JSON objects */
+    AxIdentity identity;
+    AxRaw raw;
     AxStr native_symbol, message, account_id;
 } AxOrder;
 
@@ -50,7 +83,8 @@ typedef struct {
     double commission;
     uint8_t has_commission;
     int64_t timestamp_ms;
-    AxStr quote_asset, raw;
+    AxStr quote_asset;
+    AxRaw raw;
     AxStr native_symbol, account_id;
     double unit; /* optional multiplier for fills with no catalog entry */
     uint8_t weak_identity;
@@ -269,6 +303,8 @@ typedef struct {
     /* Plugin sizeof values, verified by the loader before any API call. */
     uint32_t host_size, mark_size, market_trade_size;
     uint32_t wallet_update_size, wallet_balance_size, wallet_position_size;
+    uint32_t order_size, trade_size, cancel_size;
+    uint32_t identity_size, identity_field_size, raw_size, raw_field_size;
 } AxBrokerApi;
 
 #ifdef _WIN32

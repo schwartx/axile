@@ -2,7 +2,8 @@
 //! Account data selects an id, never a filename or search directory.
 use crate::runtime::{Error, Result};
 use axile_broker_abi::{
-    json_reply, AxBrokerApi, AxBrokerInit, AxHost, AxMark, AxMarketTrade, AxStr, AxWalletBalance,
+    json_reply, AxBrokerApi, AxBrokerInit, AxCancelRequest, AxHost, AxIdentity, AxIdentityField,
+    AxMark, AxMarketTrade, AxOrder, AxRaw, AxRawField, AxStr, AxTrade, AxWalletBalance,
     AxWalletPosition, AxWalletUpdate, AX_BROKER_ABI,
 };
 use libloading::Library;
@@ -132,8 +133,15 @@ impl Installation {
                 || (*p).wallet_update_size as usize != size_of::<AxWalletUpdate>()
                 || (*p).wallet_balance_size as usize != size_of::<AxWalletBalance>()
                 || (*p).wallet_position_size as usize != size_of::<AxWalletPosition>()
+                || (*p).order_size as usize != size_of::<AxOrder>()
+                || (*p).trade_size as usize != size_of::<AxTrade>()
+                || (*p).cancel_size as usize != size_of::<AxCancelRequest>()
+                || (*p).identity_size as usize != size_of::<AxIdentity>()
+                || (*p).identity_field_size as usize != size_of::<AxIdentityField>()
+                || (*p).raw_size as usize != size_of::<AxRaw>()
+                || (*p).raw_field_size as usize != size_of::<AxRawField>()
             {
-                return Err(Error::invalid("交易接口 ABI 宿主或回调结构体大小不匹配"));
+                return Err(Error::invalid("交易接口 ABI 结构体大小不匹配"));
             }
             *p
         };

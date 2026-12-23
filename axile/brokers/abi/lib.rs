@@ -24,6 +24,36 @@ impl AxStr {
     }
 }
 
+impl AxIdentity {
+    /// Keep the map and this returned field array alive through the call.
+    pub fn fields(map: &std::collections::HashMap<String, String>) -> Vec<AxIdentityField> {
+        map.iter()
+            .map(|(k, v)| AxIdentityField {
+                key: AxStr::borrow(k),
+                value: AxStr::borrow(v),
+            })
+            .collect()
+    }
+
+    pub fn borrow(fields: Option<&[AxIdentityField]>) -> Self {
+        fields.map_or_else(Self::default, |items| Self {
+            fields: items.as_ptr(),
+            count: items.len(),
+        })
+    }
+}
+
+impl AxRaw {
+    /// All underlying strings and the array must outlive the callback.
+    pub fn borrow(fields: &[AxRawField]) -> Self {
+        Self {
+            fields: fields.as_ptr(),
+            count: fields.len(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Collect one synchronous JSON response (manifest or host lookup).
 pub fn json_reply(invoke: impl FnOnce(&AxCall) -> i32) -> (i32, String) {
     unsafe extern "C" fn copy(ctx: *mut std::ffi::c_void, value: AxStr) {

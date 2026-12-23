@@ -51,12 +51,10 @@ pub(super) fn order(
     emit: impl FnOnce(&AxOrder) -> PyResult<()>,
 ) -> PyResult<()> {
     let mut field = strings(o);
-    let identity = o.getattr("native_identity")?;
-    let identity = if identity.is_none() {
-        String::new()
-    } else {
-        encode(&identity)?
-    };
+    let identity = o
+        .getattr("native_identity")?
+        .extract::<Option<HashMap<String, String>>>()?;
+    let fields = identity.as_ref().map(AxIdentity::fields);
     emit(&AxOrder {
         symbol: field("symbol")?,
         order_id: field("order_id")?,
@@ -76,8 +74,11 @@ pub(super) fn order(
         trading_day: field("trading_day")?,
         exchange_id: field("exchange_id")?,
         exchange_order_id: field("exchange_order_id")?,
-        identity: s(&identity),
-        raw: field("raw")?,
+        identity: AxIdentity::borrow(fields.as_deref()),
+        raw: AxRaw {
+            original: field("raw")?,
+            ..Default::default()
+        },
         native_symbol: field("native_symbol")?,
         message: field("last_msg")?,
         account_id: field("account_id")?,
@@ -115,7 +116,10 @@ pub(super) fn trade(
             .extract::<Option<i64>>()?
             .unwrap_or_default(),
         quote_asset: AxStr::default(),
-        raw: field("raw")?,
+        raw: AxRaw {
+            original: field("raw")?,
+            ..Default::default()
+        },
         unit: unit.unwrap_or_default(),
         native_symbol: field("native_symbol")?,
         weak_identity: t.getattr("weak_identity")?.extract::<bool>()?.into(),
