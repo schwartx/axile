@@ -21,8 +21,8 @@ const fee: TradeColumn = { key: 'commission', label: '手续费', numeric: true,
 const columns: Record<string, TradeColumn[]> = {
   ctp: [
     offset,
-    { key: 'trading_day', label: '交易日', text: trade => trade.trading_day?.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') || '—' },
-    { key: 'hedge_flag', label: '投机 / 套保', text: trade => ({ '1': '投机', '2': '套利', '3': '套保', '5': '做市', '6': '投机/套保', '7': '套保/投机' }[trade.hedge_flag ?? ''] ?? '—') },
+    { key: 'trading_day', label: '交易日', text: trade => trade.tradingDay?.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3') || '—' },
+    { key: 'hedge_flag', label: '投机 / 套保', text: trade => ({ '1': '投机', '2': '套利', '3': '套保', '5': '做市', '6': '投机/套保', '7': '套保/投机' }[trade.hedgeFlag ?? ''] ?? '—') },
   ],
   tq: [offset],
   gm: [
@@ -32,11 +32,11 @@ const columns: Record<string, TradeColumn[]> = {
   ],
   external: [
     fee,
-    { key: 'commission_asset', label: '手续费币种', text: trade => displayCurrencyUnit(trade.commission_asset) || '—' },
+    { key: 'commission_asset', label: '手续费币种', text: trade => displayCurrencyUnit(trade.commissionAsset) || '—' },
     { key: 'realized_pnl', label: '已实现盈亏', numeric: true, text: trade => number(trade.realized_pnl),
       color: trade => trade.realized_pnl == null || trade.realized_pnl === 0 ? '' : trade.realized_pnl > 0 ? 'text-up' : 'text-down' },
     { key: 'is_maker', label: 'Maker/Taker', text: trade => trade.is_maker == null ? '—' : trade.is_maker ? 'Maker' : 'Taker' },
-    { key: 'position_side', label: '持仓方向', text: trade => ({ LONG: '多头', SHORT: '空头', BOTH: '单向' }[trade.position_side ?? ''] ?? '—') },
+    { key: 'position_side', label: '持仓方向', text: trade => ({ LONG: '多头', SHORT: '空头', BOTH: '单向' }[trade.positionSide ?? ''] ?? '—') },
   ],
 }
 

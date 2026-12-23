@@ -220,7 +220,7 @@ async fn download_rule(
         )
         .await
         .map_err(rule_error)?;
-    let mut fields: Value = serde_json::from_slice(&rates.rates_json)
+    let mut fields: Value = serde_json::to_value(rates)
         .map_err(|_| Error::new(503, "CTP 柜台查询失败，请检查账户连接后重试"))?;
     fields["volume_multiple"] = json!(latest.multiplier);
     fields["tick"] = json!(latest.tick);
@@ -281,16 +281,11 @@ async fn valuation_quotes(
         )
         .await;
     match result {
-        Ok(reply) => reply
-            .quotes_json
+        Ok(reply) => Ok(reply
+            .quotes
             .into_iter()
-            .map(|(name, bytes)| {
-                Ok((
-                    name,
-                    serde_json::from_slice(&bytes).map_err(Error::internal)?,
-                ))
-            })
-            .collect(),
+            .map(|(name, quote)| (name, quote.into_price().payload()))
+            .collect()),
         Err(e) if Error::disconnected(&e).is_some() => Ok(Map::new()),
         Err(e) if e.code() == Code::DeadlineExceeded => Err(Error::new(504, e.message())),
         Err(e) => Err(Error::new(502, e.message())),

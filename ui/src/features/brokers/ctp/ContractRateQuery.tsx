@@ -8,7 +8,7 @@ const validPrefix = /^[A-Za-z][A-Za-z0-9]*$/
 const contract = /^[A-Za-z]+\d{3,4}$/
 const buttonStyle = 'shrink-0 cursor-pointer rounded-lg border border-line px-2.5 py-1.5 text-ink-1 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45'
 
-export function ContractRateQuery<T extends { instrument_id: string }>({
+export function ContractRateQuery<T extends { instrumentId: string }>({
   accountId, open, label, columns, query, renderRows,
 }: AccountToolProps & {
   label: string
@@ -52,7 +52,7 @@ export function ContractRateQuery<T extends { instrument_id: string }>({
     try {
       const rates = await query(accountId, code, controller.signal)
       if (!controller.signal.aborted) {
-        setResults(previous => new Map(previous).set(rates.instrument_id.toLowerCase(), rates))
+        setResults(previous => new Map(previous).set(rates.instrumentId.toLowerCase(), rates))
       }
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : `${label}查询失败`)

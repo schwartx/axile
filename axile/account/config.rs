@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 #[derive(Default)]
 struct Queue {
-    waiting: VecDeque<(String, Vec<u8>, Value)>,
+    waiting: VecDeque<(String, Value, Value)>,
     receipts: HashMap<String, watch::Sender<Option<Value>>>,
     running: bool,
 }
@@ -26,6 +26,17 @@ impl Updates {
     }
 }
 
+// serde_json 会把非有限浮点数变为 null，而 null 可以清空配置。
+fn finite(field: &axile_storage::quota::Field) -> bool {
+    use axile_storage::quota::field::Kind;
+    match &field.kind {
+        Some(Kind::Decimal(n)) => n.is_finite(),
+        Some(Kind::List(list)) => list.items.iter().all(finite),
+        Some(Kind::Object(object)) => object.fields.values().all(finite),
+        _ => true,
+    }
+}
+
 impl Account {
     pub(super) fn update_config(
         self: &Arc<Self>,
@@ -35,6 +46,13 @@ impl Account {
         if !self.active() || repair.active() {
             return Err(Error::busy("账户正在停止或修复历史数据"));
         }
+        let patch = request
+            .patch
+            .ok_or_else(|| Error::invalid("配置必须是对象"))?;
+        if !patch.fields.values().all(finite) {
+            return Err(Error::invalid("配置数值无效"));
+        }
+        let patch = serde_json::to_value(patch)?;
         let version = self.config.lock().unwrap()["updated_at"].clone();
         let mut queue = self.updates.0.lock().unwrap();
         let deferred = queue.running
@@ -47,7 +65,7 @@ impl Account {
             .insert(request_id.clone(), watch::channel(None).0);
         queue
             .waiting
-            .push_back((request_id.clone(), request.patch_json, version));
+            .push_back((request_id.clone(), patch, version));
         if !queue.running {
             queue.running = true;
             tokio::spawn(self.clone().apply_updates());
@@ -75,7 +93,7 @@ impl Account {
             let saved = self
                 .blocking(move |a| {
                     let _locks = (slot, orders, termination);
-                    a.save_config(&data, version)
+                    a.save_config(data, version)
                 })
                 .await;
             let (result, retire) = match saved {
@@ -134,9 +152,8 @@ impl Account {
         Ok(result)
     }
 
-    fn save_config(&self, bytes: &[u8], version: Value) -> Result<(Value, bool)> {
+    fn save_config(&self, mut patch: Value, version: Value) -> Result<(Value, bool)> {
         self.require_active()?;
-        let mut patch: Value = serde_json::from_slice(bytes)?;
         let current = self.config.lock().unwrap().clone();
         let dependent = patch::prepare(
             self.strategy.forms.as_ref(),

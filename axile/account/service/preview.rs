@@ -1,6 +1,6 @@
 //! 试算和正式执行使用同一套目标精度、合约窗口和账本定量。
 use super::db;
-use super::{encode, pb, Account, Error, Result};
+use super::{pb, Account, Error, Result};
 use crate::runtime::{
     execution::{normalize, output::sizing_row, planning},
     Broker,
@@ -97,8 +97,9 @@ impl Account {
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or_default(),
-            reference_quotes_json: encode(&raw["reference_quotes"]),
-            validation_error_json: invalid.then(|| encode(&raw["error"])),
+            reference_quotes: serde_json::from_value::<Option<_>>(raw["reference_quotes"].clone())?
+                .unwrap_or_default(),
+            validation_error: invalid.then(|| raw["error"].clone().into()),
         };
         let mut reply = pb::RebalancePlan {
             portfolio: Some(portfolio),
@@ -131,7 +132,7 @@ impl Account {
             Ok(_) if self.clock.monotonic() >= deadline => {
                 reply.planning_error = "组合计算超时".into()
             }
-            Ok(rows) => reply.rows_json = encode(&rows),
+            Ok(rows) => reply.rows = serde_json::from_value(rows)?,
             Err(error) => reply.planning_error = error.message,
         }
         Ok(reply)

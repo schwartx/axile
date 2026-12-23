@@ -1,4 +1,5 @@
 import type { GMSessions, MarketSchedule } from '@/features/setup/cron'
+import type { AccountAssets as LiveAssets, Position as LivePosition } from '@/lib/api/runtime/account_pb'
 import type { ConnectionRun } from '@/lib/api/connectionProgress'
 /**
  * 手写 API DTO，对齐 Rust 服务的响应字段。
@@ -478,7 +479,7 @@ export interface AccountOverview {
   observation_id: number | null
   target: TargetWeightSnapshot
   comparison: AccountRebalancePlan | null
-  ledger?: { instanceId: string; generation: bigint; assets?: AccountAssets }
+  ledger?: { instanceId: string; generation: bigint; assets?: LiveAssets }
   account_id: number
   name: string
   remark: string | null
@@ -496,7 +497,7 @@ export interface AccountOverview {
   /** 与 total_asset 来自同一资产观测。 */
   available_cash?: number | null
   /** 最近一次资产观测的持仓摘要，null 表示尚未获得持仓。 */
-  positions: Position[] | null
+  positions: LivePosition[] | null
   /** 各持仓市值绝对值降序（最多 12），用于敞口条。 */
   position_weights: number[]
   /** 已发布的全区间绩效；金额、日收益与曲线同版。 */

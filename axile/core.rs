@@ -9,6 +9,16 @@ pub mod instrument;
 mod product_index;
 pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/axile.account.v1.rs"));
+    pub fn error_details(status: &tonic::Status) -> Option<serde_json::Value> {
+        use prost::Message;
+        let bytes = status
+            .metadata()
+            .get_bin("axile-error-bin")?
+            .to_bytes()
+            .ok()?;
+        serde_json::to_value(axile_storage::quota::Field::decode(bytes).ok()?).ok()
+    }
+
     pub fn runtime_access(method: &str) -> i32 {
         include!(concat!(env!("OUT_DIR"), "/runtime_access.rs"))
     }

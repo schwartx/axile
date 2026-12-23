@@ -758,10 +758,13 @@ function provisionalRows(events: ExecutionEvent[], artifacts: ExecutionArtifact[
   }
   for (const order of liveOrders) {
     ensure(order.symbol)
-    const key = orderKey(order.symbol, order.order_id)
+    const key = orderKey(order.symbol, order.orderId)
     const previous = orders.get(key)
     // 已保存的终态不被更早的运行中委托快照覆盖。
-    if (!isTerminalOrderStatus(previous?.status)) orders.set(key, { ...order })
+    if (!isTerminalOrderStatus(previous?.status)) orders.set(key, {
+      symbol: order.symbol, order_id: order.orderId, direction: order.direction, order_type: order.orderType,
+      price: order.price, avg_price: order.avgPrice, volume: order.volume, filled_volume: order.filledVolume, status: order.status,
+    })
   }
   const positions = (Array.isArray(before?.positions) ? before.positions : []).filter(position => asDict(position) != null) as Position[]
   const grouped = new Map<string, Dict[]>()

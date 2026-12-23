@@ -24,7 +24,7 @@ pub use signal::signal_market;
 mod watch;
 
 pub(crate) use crate::pb;
-pub const PROTOCOL_VERSION: u32 = 36;
+pub const PROTOCOL_VERSION: u32 = 37;
 
 use axile_storage::account as db;
 use broker::Broker;
@@ -47,10 +47,6 @@ use uuid::Uuid;
 
 pub fn id() -> String {
     Uuid::new_v4().simple().to_string()
-}
-
-fn encode(value: &Value) -> Vec<u8> {
-    serde_json::to_vec(value).expect("JSON value")
 }
 
 type Permit = OwnedMutexGuard<()>;

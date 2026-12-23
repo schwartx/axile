@@ -2,7 +2,7 @@
 use super::Error;
 use super::{service, watch, Account};
 use http::{Request, Response};
-use prost::bytes::{Buf, BufMut};
+use prost::bytes::{Buf, BufMut, Bytes};
 use std::{convert::Infallible, future::Future, pin::Pin, sync::Arc, thread, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::{runtime::Builder, sync::oneshot};
@@ -53,13 +53,13 @@ impl Endpoint {
             .max_decoding_message_size(64 << 20)
             .max_encoding_message_size(64 << 20);
         if method == "MirrorQuota" {
-            let service = service_fn(move |_: tonic::Request<Vec<u8>>| {
+            let service = service_fn(move |_: tonic::Request<Bytes>| {
                 let stream = account.quota.serve();
                 std::future::ready(Ok::<_, Status>(tonic::Response::new(stream)))
             });
             Ok(grpc.server_streaming(service, req).await)
         } else if matches!(method.as_str(), "Watch" | "QuerySignalParameters") {
-            let service = service_fn(move |request: tonic::Request<Streaming<Vec<u8>>>| {
+            let service = service_fn(move |request: tonic::Request<Streaming<Bytes>>| {
                 let input = request.into_inner();
                 let result: Result<Replies, Status> = match method.as_str() {
                     "Watch" => Ok(watch::serve(account.clone(), web, input)),
@@ -69,7 +69,7 @@ impl Endpoint {
             });
             Ok(grpc.streaming(service, req).await)
         } else {
-            let service = service_fn(move |request: tonic::Request<Vec<u8>>| {
+            let service = service_fn(move |request: tonic::Request<Bytes>| {
                 let account = account.clone();
                 let method = method.clone();
                 async move {
@@ -163,7 +163,7 @@ struct Payload;
 
 impl Codec for Payload {
     type Encode = Vec<u8>;
-    type Decode = Vec<u8>;
+    type Decode = Bytes;
     type Encoder = Self;
     type Decoder = Self;
     fn encoder(&mut self) -> Self {
@@ -184,9 +184,9 @@ impl Encoder for Payload {
 }
 
 impl Decoder for Payload {
-    type Item = Vec<u8>;
+    type Item = Bytes;
     type Error = Status;
-    fn decode(&mut self, input: &mut DecodeBuf<'_>) -> Result<Option<Vec<u8>>, Status> {
-        Ok(Some(input.copy_to_bytes(input.remaining()).to_vec()))
+    fn decode(&mut self, input: &mut DecodeBuf<'_>) -> Result<Option<Bytes>, Status> {
+        Ok(Some(input.copy_to_bytes(input.remaining())))
     }
 }

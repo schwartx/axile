@@ -24,9 +24,10 @@ def account_stub(channel):
     service = pb.DESCRIPTOR.services_by_name["AccountService"]
     symbols = symbol_database.Default()
     stub = SimpleNamespace()
+    modes = {True: "stream", False: "unary"}
     for method in service.methods:
-        request = "stream" if method.client_streaming else "unary"
-        response = "stream" if method.server_streaming else "unary"
+        request = modes[method.client_streaming]
+        response = modes[method.server_streaming]
         bind = getattr(channel, f"{request}_{response}")
         call = bind(
             f"/{service.full_name}/{method.name}",

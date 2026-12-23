@@ -3,7 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use prost::Message;
+use prost::{bytes::Bytes, Message};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
@@ -55,7 +55,7 @@ struct Reply {
 }
 
 impl Reply {
-    fn send(&self, payload: Option<Vec<u8>>, code: Code, done: bool) {
+    fn send(&self, payload: Option<Bytes>, code: Code, done: bool) {
         let Some(queue) = self.queue.upgrade() else {
             return;
         };
@@ -80,7 +80,7 @@ impl Reply {
         }
     }
 
-    async fn route(&self, owner: Arc<Manager>, method: &str, data: Vec<u8>) -> Result<()> {
+    async fn route(&self, owner: Arc<Manager>, method: &str, data: Bytes) -> Result<()> {
         let id = self.key.0;
         if id == 0 {
             return self.accounts(&owner).await;
@@ -104,15 +104,15 @@ impl Reply {
             .resolve(id, access == RuntimeAccess::Standard as i32)
             .await?;
         let path = format!("/axile.account.v1.AccountService/{method}");
-        let result = process.unary(&path, data.into(), true, None).await?;
+        let result = process.unary(&path, data, true, None).await?;
         if !owner.current(id).is_some_and(|p| Arc::ptr_eq(&p, &process)) {
             return Err(Status::unavailable("账户进程已切换"));
         }
-        self.send(Some(result.to_vec()), Code::Ok, true);
+        self.send(Some(result), Code::Ok, true);
         Ok(())
     }
 
-    async fn watch(&self, owner: &Manager, data: Vec<u8>) -> Result<()> {
+    async fn watch(&self, owner: &Manager, data: Bytes) -> Result<()> {
         let slot = owner.slot(self.key.0);
         let mut unavailable = false;
         loop {
@@ -161,7 +161,7 @@ impl Reply {
             };
             let frame: AccountList = serde_json::from_value(rows).map_err(internal)?;
             if previous.as_ref() != Some(&frame) {
-                self.send(Some(frame.encode_to_vec()), Code::Ok, false);
+                self.send(Some(frame.encode_to_vec().into()), Code::Ok, false);
                 previous = Some(frame);
             }
             changes.changed().await.map_err(internal)?;
@@ -182,7 +182,7 @@ impl RuntimeSocket {
         }
     }
 
-    pub fn receive(&self, data: &[u8]) -> Option<u16> {
+    pub fn receive(&self, data: Bytes) -> Option<u16> {
         if data.len() > (4 << 20) + 128 {
             return Some(1003);
         }

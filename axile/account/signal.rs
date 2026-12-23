@@ -30,7 +30,7 @@ impl Queries {
 
 pub(super) fn serve(
     account: Arc<Account>,
-    mut input: Streaming<Vec<u8>>,
+    mut input: Streaming<prost::bytes::Bytes>,
 ) -> Result<Replies, Status> {
     Ok(Box::pin(async_stream::try_stream! {
         let signals = account.signals.as_ref().ok_or_else(|| Status::failed_precondition("仅模拟账户可查询费率"))?;
@@ -47,7 +47,7 @@ pub(super) fn serve(
                 _ = reply.closed() => break,
             };
             let Some(data) = data? else { break };
-            let result = SignalParameters::decode(data.as_slice())
+            let result = SignalParameters::decode(data)
                 .map_err(|_| Status::invalid_argument("无效费率回执"))?;
             let _ = reply.send(result);
         }
@@ -89,9 +89,9 @@ impl Account {
             if !reply.error.is_empty() {
                 return Err(Error::unavailable(reply.error));
             }
-            let values: serde_json::Map<String, Value> =
-                serde_json::from_slice(&reply.parameters_json)
-                    .map_err(|e| Error::invalid(e.to_string()))?;
+            let Value::Object(values) = serde_json::to_value(reply.parameters)? else {
+                return Err(Error::invalid("缺少费率参数"));
+            };
             fields.as_object_mut().unwrap().extend(values);
         }
         Ok(fields)

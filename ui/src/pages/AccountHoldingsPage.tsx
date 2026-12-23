@@ -75,7 +75,7 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const equity = observedTotalAsset(latestAssets, item?.total_asset)
   const connectedAssets = useConnectedAssets(accountId, brokerType, account.refresh)
   const portfolioId = item?.portfolio_id ?? account.data?.portfolio_id ?? null
-  const holdingsStale = latestAssets?.positions_known === false || !Array.isArray(latestAssets?.positions)
+  const holdingsStale = latestAssets?.positionsKnown === false || !Array.isArray(latestAssets?.positions)
   const closedComparison = closedComparisonText(comparison)
 
   return (

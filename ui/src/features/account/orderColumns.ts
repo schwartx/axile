@@ -37,7 +37,7 @@ const columns: Record<string, OrderColumn[]> = {
   gm: [column('filled_amount', '已成金额', true), column('order_business', '业务类型')],
   external: [column('native_order_type', '订单类型'), column('position_side', '持仓方向'), column('reduce_only', '只减仓')],
 }
-export const averageText = (order: CurrentOrder) => number(order.avg_price)
+export const averageText = (order: CurrentOrder) => number(order.avgPrice)
 export function orderColumns(broker_type?: string): OrderColumn[] { return broker_type ? columns[broker_type] ?? columns.external : [] }
 
 const detailLabels: Record<string, string> = {

@@ -174,7 +174,7 @@ message WaitDetails {
   repeated string groups = 4;
 }
 
-// Broker metadata can contain nested values and exact signed 64-bit identifiers.
+// Broker metadata can contain nested values and exact 64-bit identifiers.
 message Field {
   oneof kind {
     bool flag = 1;
@@ -183,6 +183,7 @@ message Field {
     string text = 4;
     List list = 5;
     Object object = 6;
+    uint64 unsigned = 7;
   }
 }
 message List { repeated Field items = 1; }

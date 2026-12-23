@@ -27,8 +27,8 @@ service AccountService {
   rpc Terminate(TerminateRequest) returns (Termination) { option (runtime_access) = IMMEDIATE; }
   rpc GetAssets(Empty) returns (Assets);
   rpc GetIncomeStatement(StatementDate) returns (IncomeStatement);
-  rpc RepairHistory(HistoryRequest) returns (CommandResult) { option (runtime_access) = IMMEDIATE_LARGE; }
-  rpc SaveCorrections(HistoryRequest) returns (CommandResult) { option (runtime_access) = IMMEDIATE_LARGE; }
+  rpc RepairHistory(RepairSelection) returns (CorrectionResult) { option (runtime_access) = IMMEDIATE_LARGE; }
+  rpc SaveCorrections(Corrections) returns (CorrectionResult) { option (runtime_access) = IMMEDIATE_LARGE; }
   rpc StageCorrections(HistoryRequest) returns (Empty);
   rpc GetSignalParameters(Symbols) returns (SignalParameters);
   rpc GetRepairTrades(Empty) returns (Trades);
@@ -43,14 +43,14 @@ service AccountService {
   rpc QueryPlugin(PluginQuery) returns (CommandResult);
   rpc GetValuationQuotes(Symbols) returns (Quotes);
   rpc UpdateConfig(ConfigUpdate) returns (ConfigReceipt) { option (runtime_access) = IMMEDIATE_LARGE; }
-  rpc WaitConfig(ConfigReceipt) returns (CommandResult) { option (runtime_access) = STANDARD; }
+  rpc WaitConfig(ConfigReceipt) returns (ConfigResult) { option (runtime_access) = STANDARD; }
   rpc ScheduleIdle(Empty) returns (IdleWindow);
   rpc GetQuota(QuotaRequest) returns (Quota);
   rpc MirrorQuota(Empty) returns (stream QuotaPacket);
   rpc GetConnectionTable(ConnectionStep) returns (ConnectionTable) { option (runtime_access) = STANDARD; }
   rpc Watch(stream RuntimeFrame) returns (stream RuntimeFrame) { option (runtime_access) = STANDARD; }
   rpc Sync(SyncRequest) returns (SyncResult) { option (runtime_access) = STANDARD; }
-  rpc CancelOrder(CancelRequest) returns (CommandResult) { option (runtime_access) = STANDARD; }
+  rpc CancelOrder(CancelRequest) returns (CancelReceipt) { option (runtime_access) = STANDARD; }
 }
 
 message Empty {}
@@ -64,7 +64,7 @@ message Identity {
   bool signal_account = 6;
 }
 message ConfigReceipt { string request_id = 1; bool deferred = 2; }
-message ConfigUpdate { bytes patch_json = 1; reserved 2; }
+message ConfigUpdate { reserved 1, 2; axile.quota.v1.Object patch = 3; }
 message ConnectRequest {
   bool force = 1;
   reserved 2;
@@ -88,7 +88,8 @@ message Connection {
 message TradingConnection {
   string status = 1;
   ConnectionSession session = 2;
-  optional bytes progress_json = 3;
+  reserved 3;
+  ConnectionRun progress = 4;
 }
 message MarketConnection {
   string status = 1;
@@ -100,15 +101,15 @@ message ConnectionSession {
   optional string message = 3;
   optional string label = 4;
   string kind = 5;
-  optional bytes error_json = 6;
-  optional bytes presentation_json = 7;
+  reserved 6, 7;
+  Presentation presentation = 8;
 }
 message ExecuteRequest {
   enum Kind { UNSPECIFIED = 0; REBALANCE = 1; CLEAR_POSITIONS = 2; }
   reserved 1, 5, 6;
   string trigger_source = 2;
   optional string supplement_step_id = 3;
-  bytes session_json = 4;
+  Empty forbidden_session = 4; // Reject browser attempts to supply legacy session data.
   Kind kind = 7;
   string command_id = 8; // Receipt lookup only; execution identity belongs to the account.
 }
@@ -137,7 +138,8 @@ message Termination {
 message Assets {
   reserved 1 to 6;
   // Full public AccountAssets representation, including broker-specific positions.
-  bytes assets_json = 7;
+  reserved 7;
+  AccountAssets assets = 8;
 }
 message StatementDate { string day = 1; }
 message Income {
@@ -173,11 +175,44 @@ message SyncResult {
   repeated string errors = 1;
   string cash_flow_sync = 2;
 }
-message PluginQuery { bytes request_json = 1; }
-message HistoryRequest { bytes data_json = 1; string progress_id = 2; }
-message SignalParameters { bytes parameters_json = 1; string error = 2; }
+message PluginQuery { reserved 1; axile.quota.v1.Object request = 2; }
+// Internal staging carries broker-specific settlement or income evidence.
+message HistoryRequest { reserved 1, 2; axile.quota.v1.Object preview = 3; }
+message RecordIds { repeated int64 ids = 1; }
+message RepairSelection {
+  reserved 1;
+  string progress_id = 2;
+  string version = 3;
+  string range = 4;
+  string kind = 5;
+  RecordIds record_ids = 6; // Absent selects all. An empty list selects none.
+  optional string symbol = 7;
+}
+message Corrections {
+  reserved 1, 2;
+  string version = 3;
+  string range = 4;
+  optional string preview_id = 5;
+  repeated QuoteEdit quotes = 6;
+  repeated AssetEdit assets = 7;
+  repeated FeeEdit fees = 8;
+  repeated string trades = 9;
+  repeated string remove_trades = 10;
+  repeated string settlements = 11;
+}
+message QuoteEdit { string time = 1; string symbol = 2; optional double price = 3; }
+message AssetEdit { string time = 1; optional double total_asset = 2; }
+message FeeEdit { int64 record_id = 1; string fee_key = 2; optional double amount = 3; }
+message CorrectionResult {
+  reserved 1;
+  string status = 2;
+  string error = 3;
+  uint32 applied = 4;
+  uint32 remaining = 5;
+}
+message SignalParameters { reserved 1; string error = 2; axile.quota.v1.Object parameters = 3; }
 message SignalParameterRequest { int64 account_id = 1; repeated string symbols = 2; }
-message Trades { repeated bytes trades_json = 1; }
+message Trades { reserved 1; repeated RepairTrade rows = 2; }
 message PortfolioRequest {
   int64 portfolio_id = 1;
   optional double long_leverage = 2;
@@ -188,22 +223,72 @@ message PortfolioRequest {
 }
 message RebalancePlan {
   Portfolio portfolio = 1;
-  bytes rows_json = 2;
+  reserved 2;
+  repeated SizingRow rows = 4;
   string planning_error = 3;
 }
 message Portfolio {
   string mode = 1;
   map<string, double> targets = 2;
   repeated string closed_symbols = 3;
-  bytes reference_quotes_json = 4;
+  reserved 4;
+  map<string, ReferenceQuote> reference_quotes = 7;
   map<string, string> output = 5;
-  optional bytes validation_error_json = 6;
+  reserved 6;
+  axile.quota.v1.Field validation_error = 8;
 }
 message Symbol { string symbol = 1; }
 message Symbols { repeated string symbols = 1; }
-message Rates { bytes rates_json = 1; }
-message Settlement { bytes statement_json = 1; }
-message Quotes { map<string, bytes> quotes_json = 1; }
+
+message Settlement { reserved 1; repeated SettlementDocument documents = 2; }
+message Quotes { reserved 1; map<string, ValuationQuote> quotes = 2; }
+message Level { double price = 1; double volume = 2; }
+message MarkEvent { int64 time = 1; double price = 2; optional double rate = 3; }
+message MarkEvents { repeated MarkEvent rows = 1; }
+message FieldQuality { map<string, string> fields = 1; }
+message ValuationQuote {
+  string symbol = 1;
+  double last_price = 2;
+  repeated Level bids = 3;
+  repeated Level asks = 4;
+  double volume = 5;
+  double turnover = 6;
+  int64 timestamp = 7;
+  string update_time = 8;
+  bool volume_known = 9;
+  bool volume_is_cumulative = 10;
+  string source = 11;
+  string time_basis = 12;
+  string native_symbol = 13;
+  string exchange_id = 14;
+  string trading_day = 15;
+  double received_at = 16;
+  double lower_limit_price = 17;
+  double upper_limit_price = 18;
+  optional double pre_settlement_price = 19;
+  optional double volume_multiple = 20;
+  optional double price_tick = 21;
+  bool valuation_reference = 22;
+  optional string valuation_source = 23;
+  string event_date = 24;
+  string event_clock = 25;
+  int64 event_millisec = 26;
+  string event_time_source = 27;
+  string event_time_status = 28;
+  string event_time_reason = 29;
+  string raw_trading_day = 30;
+  string normalized_date = 31;
+  string price_basis = 32;
+  optional double last_trade_price = 33;
+  optional double mark_price = 34;
+  optional double quote_to_base_rate = 35;
+  MarkEvents follow_events = 36;
+  optional int64 sim_time_us = 37;
+  optional int64 sim_seq = 38;
+  optional int64 valid_until_us = 39;
+  FieldQuality field_quality = 40;
+  optional string error = 41;
+}
 message Instrument {
   string exchange = 1;
   string symbol = 2;
@@ -242,7 +327,43 @@ message ReplayStatus {
   optional string reason = 7;
 }
 message ConnectionStep { string run_id = 1; string step_id = 2; }
-message ConnectionTable { bytes table_json = 1; }
+message ConnectionCell {
+  // An unset value is an explicit null cell.
+  oneof value {
+    string text = 1;
+    double number = 2;
+    bool flag = 3;
+  }
+}
+message TableRow { repeated ConnectionCell cells = 1; }
+message TableColumn {
+  string key = 1;
+  string label = 2;
+  string type = 3;
+  bool filterable = 4;
+}
+message ConnectionTable {
+  reserved 1;
+  string title = 2;
+  string summary = 3;
+  optional string description = 4;
+  repeated TableColumn columns = 5;
+  uint32 row_count = 6;
+  repeated TableRow rows = 7;
+}
+message ConnectionFact {
+  string key = 1;
+  ConnectionCell value = 2;
+}
+message StepDetails {
+  string title = 1;
+  repeated ConnectionFact rows = 2;
+  optional string kind = 3;
+  optional string summary = 4;
+  optional string description = 5;
+  repeated TableColumn columns = 6;
+  uint32 row_count = 7;
+}
 message WatchRequest {
   enum Topic {
     reserved "DETAIL", "SUMMARY";
@@ -268,13 +389,22 @@ message WatchRequest {
     FLOWS = 17;
   }
   Topic topic = 9;
+  // 仅 ASSETS 和 ESTIMATE 支持。未声明能力的读者始终收到全量快照。
+  bool position_deltas = 10;
   reserved 1, 2;
   reserved "equity", "assets";
   string activity_symbol = 3;
   uint32 activity_limit = 4;
   reserved 5, 6, 7, 8;
 }
-message CommandResult { bytes result_json = 1; }
+message CommandResult { reserved 1; axile.quota.v1.Object result = 2; }
+message ConfigResult {
+  reserved 1;
+  oneof outcome {
+    axile.quota.v1.Object account = 2;
+    axile.quota.v1.Field error = 3;
+  }
+}
 message Progress {
   optional string execution_id = 1;
   string phase = 2;
@@ -301,7 +431,7 @@ message AccountSchedule {
   bool is_scheduled = 2;
   optional string next_run_time = 3;
 }
-message Equity { int64 sampled_at_ms = 1; optional bytes estimate_json = 2; }
+message Equity { int64 sampled_at_ms = 1; reserved 2; EquityEstimate estimate = 3; }
 message QuotaRequest { bool display = 1; }
 message Quota {
   reserved 2;
@@ -309,7 +439,14 @@ message Quota {
   int64 sampled_at_ms = 1;
   axile.quota.v1.Snapshot snapshot = 3;
 }
+// 有此字段时 positions 仅含替换行，按 indices 写回基准数组，其余业务字段仍为全量。
+message PositionDelta {
+  uint64 base_revision = 1;
+  repeated uint32 indices = 2;
+}
+
 message AccountUpdate {
+  PositionDelta position_delta = 36;
   int64 account_id = 14;
   reserved 15, 16;
   string instance_id = 1;
@@ -320,16 +457,17 @@ message AccountUpdate {
   reserved 6, 8;
   reserved "orders", "quota";
   Equity equity = 7;
-  optional bytes assets_json = 9;
-  optional bytes activity_json = 10;
-  optional bytes current_orders_json = 11;
+  reserved 9, 10, 11, 19, 20, 21, 28;
+  AccountAssets assets = 29;
+  AccountActivity activity = 30;
+  OrderSnapshot current_orders = 31;
   AccountBasic basic = 17;
   AccountSchedule schedule = 18;
-  optional bytes observation_json = 19;
-  optional bytes performance_json = 20;
-  optional bytes result_json = 21;
+  Observation observation = 32;
+  AccountReturns performance = 33;
+  LastExecution result = 34;
   reserved 22;
-  optional bytes target_json = 28;
+  TargetSnapshot target = 35;
   uint64 generation = 23;
   ReplayStatus recording = 24;
   RepairProgress repair = 25;
@@ -367,4 +505,432 @@ message RuntimeFrame {
   optional bytes payload = 3; // 请求省略载荷表示取消，空字节仍是合法消息。
   string method = 4;
   uint32 status = 5; // 原生 gRPC 状态码。
+}
+
+message ReferenceQuote { string symbol = 1; string update_time = 2; }
+
+message Rates {
+  reserved 1;
+  string instrument_id = 2;
+  optional double long_ratio = 3;
+  optional double long_per_lot = 4;
+  optional double short_ratio = 5;
+  optional double short_per_lot = 6;
+  optional double open_ratio = 7;
+  optional double open_per_lot = 8;
+  optional double close_ratio = 9;
+  optional double close_per_lot = 10;
+  optional double close_today_ratio = 11;
+  optional double close_today_per_lot = 12;
+  optional bool is_relative = 13;
+}
+
+message RepairTrade {
+  string key = 1;
+  string time = 2;
+  string symbol = 3;
+  string exchange = 4;
+  string direction = 5;
+  string offset = 6;
+  string hedge = 7;
+  string order_sys_id = 8;
+  double volume = 9;
+  double price = 10;
+  double multiplier = 11;
+}
+
+message SettlementDocument {
+  string trading_day = 1;
+  int32 settlement_id = 2;
+  string currency = 3;
+  string content = 4;
+  optional int64 downloaded_at_us = 5;
+}
+
+message ConnectionRun {
+  string run_id = 1;
+  string broker_type = 2;
+  string purpose = 3;
+  string status = 4;
+  repeated ConnectionStage steps = 5;
+  string created_at = 6;
+  optional string finished_at = 7;
+  ConnectionIssue error = 8;
+}
+
+message ConnectionIssue {
+  string reason_code = 1;
+  string message = 2;
+}
+
+message ConnectionStage {
+  string id = 1;
+  string label = 2;
+  string status = 3;
+  optional string started_at = 4;
+  optional string finished_at = 5;
+  ConnectionIssue error = 6;
+  StepDetails details = 7;
+}
+
+message Presentation {
+  optional string title = 1;
+  optional string summary = 2;
+  repeated Section sections = 3;
+  repeated PresentationAction actions = 4;
+}
+
+message Section {
+  optional string title = 1;
+  optional string text = 2;
+  repeated PresentationField fields = 3;
+  repeated string steps = 4;
+}
+
+message PresentationField {
+  string label = 1;
+  string value = 2;
+}
+
+message PresentationAction {
+  string label = 1;
+  string intent = 2;
+}
+
+message LastExecution {
+  optional string last_exec_at = 1;
+  optional int32 last_is_success = 2;
+  optional string last_output_status = 3;
+}
+
+message OrderSnapshot {
+  repeated LiveOrder data = 1;
+  optional uint32 count = 2;
+  bool complete = 3;
+  string sampled_at = 4;
+  optional string instance_id = 5;
+  uint64 version = 6;
+  optional string error = 7;
+  repeated CancelReceipt cancellations = 8;
+}
+
+message LiveOrder {
+  string symbol = 1;
+  string order_id = 2;
+  string direction = 3;
+  string order_type = 4;
+  double price = 5;
+  double volume = 6;
+  double filled_volume = 7;
+  double remaining_volume = 8;
+  string status = 9;
+  optional string offset = 10;
+  optional string position_side = 11;
+  optional double avg_price = 12;
+  optional string create_time = 13;
+  optional string execution_id = 14;
+  optional string update_time = 15;
+  reserved 16;
+  axile.quota.v1.Field raw = 21;
+  optional string avg_price_source = 17;
+  map<string,string> native_identity = 18;
+  bool uncertain = 19;
+  optional string reason = 20;
+}
+
+message CancelReceipt {
+  string request_id = 1;
+  string order_id = 2;
+  string symbol = 3;
+  string state = 4;
+  string message = 5;
+  string requested_at = 6;
+  LiveOrder order = 7;
+}
+
+message LiveTrade {
+  string symbol = 1;
+  string trade_id = 2;
+  string order_id = 3;
+  string direction = 4;
+  optional string offset = 5;
+  string time = 6;
+  double price = 7;
+  double volume = 8;
+  double value = 9;
+  optional string trading_day = 10;
+  optional string exchange_id = 11;
+  optional double commission = 12;
+  optional string commission_asset = 13;
+  optional string position_side = 14;
+  reserved 15;
+  axile.quota.v1.Field raw = 21;
+  optional string hedge_flag = 16;
+  optional string order_sys_id = 17;
+  optional string client_order_id = 18;
+  optional string exchange_order_id = 19;
+  optional string native_symbol = 20;
+}
+
+message OperationFailure {
+  string event_id = 1;
+  string operation = 2;
+  optional string outcome = 3;
+  string symbol = 4;
+  optional string order_id = 5;
+  string time = 6;
+  string message = 7;
+}
+
+message AccountActivity {
+  repeated LiveOrder orders = 1;
+  repeated LiveOrder ended_orders = 2;
+  repeated LiveTrade trades = 3;
+  repeated OperationFailure failures = 4;
+  string scope = 5;
+  optional string started_at = 6;
+  string sampled_at = 7;
+  optional string queried_at = 8;
+  repeated string errors = 9;
+  repeated string symbols = 10;
+  uint32 limit = 11;
+  bool truncated = 12;
+  string broker_type = 13;
+  uint64 generation = 14;
+  string instance_id = 15;
+}
+
+message EquityEstimate {
+  string status = 1;
+  optional string price_basis = 2;
+  double base = 3;
+  double available = 4;
+  optional double equity = 5;
+  string observed_at = 6;
+  bool expired = 7;
+  bool projected = 8;
+  bool reconciling = 9;
+  repeated Position positions = 10;
+}
+
+message Observation {
+  int64 id = 1;
+  string created_at = 2;
+  optional string currency = 3;
+  optional double total_asset = 4;
+  optional double available_cash = 5;
+  optional bool positions_known = 6;
+  repeated Position positions = 7;
+}
+
+message Position {
+  string symbol = 1;
+  string direction = 2;
+  double volume = 3;
+  optional double available_volume = 4;
+  optional double market_value = 5;
+  optional double avg_price = 6;
+  optional double price = 7;
+  optional double pnl = 8;
+  optional double daily_holding_pnl = 9;
+  optional double unrealized_pnl = 10;
+  optional double today_volume = 11;
+  optional double yesterday_volume = 12;
+  optional double position_price = 13;
+  optional double position_cost = 14;
+  optional string quote_time = 15;
+  bool closed = 16;
+  optional double last_price = 17;
+  optional double previous_settlement_price = 18;
+  optional double position_profit = 19;
+  optional double volume_multiple = 20;
+  optional double frozen = 21;
+  optional double isolated = 22;
+  optional double net_position = 23;
+  optional double open_price = 24;
+  optional double mark_price = 25;
+  optional double native_unrealized_pnl = 26;
+  optional string quote_asset = 27;
+  optional string trading_day = 28;
+  optional string exchange_id = 29;
+  optional string native_symbol = 30;
+  optional string combination_origin = 31;
+  optional string valuation_reason = 32;
+  optional string valuation_source = 33;
+  optional bool valuation_reference = 34;
+  optional string quote_trading_day = 35;
+  optional int64 quote_timestamp = 36;
+  optional string quote_update_time = 37;
+  reserved 38;
+  axile.quota.v1.Field raw = 40;
+  repeated PositionFee fee_rows = 39;
+}
+
+message PositionFee {
+  string symbol = 1;
+  string direction = 2;
+  optional double volume_multiple = 3;
+  optional string trading_day = 4;
+  optional string exchange_id = 5;
+  optional string hedge_flag = 6;
+  optional double volume = 7;
+  optional double position_cost = 8;
+  optional double position_profit = 9;
+  optional double commission = 10;
+  optional double open_volume = 11;
+  optional double open_amount = 12;
+  optional double close_volume = 13;
+  optional double close_amount = 14;
+}
+
+message AssetIndex {
+  string symbol = 1;
+  double index = 2;
+  optional double ask_rate = 3;
+  optional double time_ms = 4;
+  optional double received_at = 5;
+  string source = 6;
+  string valuation_type = 7;
+  optional double assumed_at = 8;
+}
+
+message CashBalance {
+  optional double first = 1;
+  optional double second = 2;
+}
+
+message AccountAssets {
+  double total_asset = 1;
+  double available_cash = 2;
+  optional double market_value = 3;
+  string currency = 4;
+  string update_time = 5;
+  string source = 6;
+  string broker_type = 7;
+  string trading_day = 8;
+  bool positions_known = 9;
+  repeated Position positions = 10;
+  optional double commission = 11;
+  optional string commission_currency = 12;
+  CashBalance cash_balance = 13;
+  optional uint64 index_generation = 14;
+  reserved 15;
+  axile.quota.v1.Field raw = 18;
+  repeated PositionFee closed_position_fees = 16;
+  map<string,AssetIndex> asset_indices = 17;
+}
+
+message AccountReturns {
+  optional int64 observation_id = 1;
+  optional double live_daily_return = 2;
+  DailyPnl live_daily_pnl = 3;
+  SignalDailyPnl signal_daily_pnl = 4;
+  Performance performance = 5;
+}
+
+message DailyPnl {
+  double amount = 1;
+  double capital = 2;
+}
+
+message SignalDailyPnl {
+  optional double amount = 1;
+  optional double daily_return = 2;
+  optional string baseline_at = 3;
+  optional string basis = 4;
+  optional string unavailable_reason = 5;
+}
+
+message Performance {
+  optional string version = 1;
+  string status = 2;
+  optional string computed_at = 3;
+  optional string observed_at = 4;
+  optional double account_equity = 5;
+  optional double account_daily_return = 6;
+  repeated PerformancePoint points = 7;
+}
+
+message PerformancePoint {
+  string date = 1;
+  optional string observed_at = 2;
+  optional int64 record_id = 3;
+  optional string execution_id = 4;
+  bool sizing_fallback = 5;
+  optional double account_equity = 6;
+  optional double account_return = 7;
+  optional double portfolio_return = 8;
+  optional double account_daily_return = 9;
+  optional double portfolio_daily_return = 10;
+  optional double target_portfolio_return = 11;
+  optional double target_portfolio_daily_return = 12;
+  optional double difference = 13;
+}
+
+message TargetSnapshot {
+  optional int64 portfolio_id = 1;
+  optional string target_mode = 2;
+  map<string,double> weights = 3;
+  map<string,double> raw_targets = 4;
+  SymbolValues quantities = 5;
+  SymbolValues strategy_weights = 6;
+  SymbolValues account_weights = 7;
+  TargetSizing sizing = 8;
+  optional string calculated_at = 9;
+  optional string source = 10;
+  optional string execution_id = 11;
+  optional int64 context_account_id = 12;
+  repeated string portfolio_closed_symbols = 13;
+  bool strategy_quantity = 14;
+  TargetSnapshot previous = 15;
+  map<string,string> reference_quote_times = 16;
+}
+
+message SymbolValues {
+  map<string,double> values = 1;
+}
+
+message TargetSizing {
+  string status = 1;
+  optional string execution_id = 2;
+  optional string calculated_at = 3;
+  map<string,SizingRow> rows = 4;
+}
+
+message SizingRow {
+  string symbol = 1;
+  optional string sizing_mode = 2;
+  optional string status = 3;
+  optional string reason_code = 4;
+  optional double strategy_weight = 5;
+  optional double account_weight = 6;
+  optional double account_multiplier = 7;
+  optional double weight_precision = 8;
+  optional double equity = 9;
+  optional double reference_price = 10;
+  optional double unit_multiplier = 11;
+  optional double unit_notional = 12;
+  optional double target_notional = 13;
+  optional double raw_quantity = 14;
+  optional double target_quantity = 15;
+  optional double current_quantity = 16;
+  optional double quantity_step = 17;
+  optional double min_quantity = 18;
+  optional double min_notional = 19;
+  optional double delta = 20;
+  optional string error = 21;
+  ValueConversion value_conversion = 22;
+}
+
+message ValueConversion {
+  string price_currency = 1;
+  string value_currency = 2;
+  double rate = 3;
+  ConversionReference reference = 4;
+}
+
+message ConversionReference {
+  AssetIndex quote_index = 1;
+  AssetIndex base_index = 2;
+  optional uint64 generation = 3;
 }

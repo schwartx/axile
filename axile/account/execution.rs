@@ -40,7 +40,7 @@ impl Command {
         if web
             && (!manual
                 || request.supplement_step_id.is_some()
-                || !request.session_json.is_empty()
+                || request.forbidden_session.is_some()
                 || id.len() != 32
                 || !id
                     .bytes()

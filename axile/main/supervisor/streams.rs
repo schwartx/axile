@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use prost::Message;
+use prost::{bytes::Bytes, Message};
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::time::sleep;
 use tokio_stream::wrappers::ReceiverStream;
@@ -43,7 +43,9 @@ pub(super) async fn mirror(process: &Process, owner: &Manager) {
     loop {
         if let Ok(mut stream) = process.client.mirror_quota().await {
             while let Ok(Some(data)) = stream.message().await {
-                let Ok(packet) = QuotaPacket::decode(data) else { break };
+                let Ok(packet) = QuotaPacket::decode(data) else {
+                    break;
+                };
                 let Some(state) = packet.state else { break };
                 if packet.instance_id != process.identity.instance_id
                     || process.mirror.accept(state).is_err()
@@ -66,7 +68,7 @@ pub(super) async fn mirror(process: &Process, owner: &Manager) {
 struct Routes {
     connected: bool,
     next: u32,
-    subscriptions: HashMap<u32, (Vec<u8>, watch::Sender<Option<RuntimeFrame>>)>,
+    subscriptions: HashMap<u32, (Bytes, watch::Sender<Option<RuntimeFrame>>)>,
     pending: HashSet<String>,
 }
 
@@ -77,7 +79,7 @@ pub(super) struct Watch {
 }
 
 impl Watch {
-    pub fn subscribe(self: &Arc<Self>, payload: Vec<u8>) -> Subscription {
+    pub fn subscribe(self: &Arc<Self>, payload: Bytes) -> Subscription {
         let (tx, mut rx) = watch::channel(None);
         let mut routes = self.routes.lock().unwrap();
         let id = loop {

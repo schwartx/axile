@@ -1,6 +1,5 @@
 //! 浏览器只能选择已预览的成交与结算单。独立历史查询不占用交易槽，保存时复核版本和归属。
 use super::{db, pb, Account, Error, Result, Topic};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -13,14 +12,9 @@ pub struct Repair {
     items: HashMap<String, Value>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    version: String,
-    range: Option<String>,
-    kind: String,
-    record_ids: Option<HashSet<i64>>,
-    symbol: Option<String>,
+pub(super) enum Correction {
+    Repair(pb::RepairSelection),
+    Save(pb::Corrections),
 }
 
 fn keys(data: &Value, name: &str) -> Result<Vec<String>> {
@@ -123,7 +117,7 @@ impl Account {
         self.notify(Topic::Repair);
     }
 
-    pub(super) fn correct(&self, request: pb::HistoryRequest, automatic: bool) -> Result<Value> {
+    pub(super) fn correct(&self, mut request: Correction) -> Result<Value> {
         self.current()?;
         {
             let _guard = self.reserve()?;
@@ -132,12 +126,15 @@ impl Account {
                 return Err(Error::busy("账户正在修复历史数据或保存配置"));
             }
             repair.progress = Some(pb::RepairProgress {
-                progress_id: request.progress_id,
+                progress_id: match &mut request {
+                    Correction::Repair(query) => std::mem::take(&mut query.progress_id),
+                    Correction::Save(_) => String::new(),
+                },
                 ..Default::default()
             });
             self.notify(Topic::Repair);
         }
-        let result = self.corrections(&request.data_json, automatic);
+        let result = self.corrections(request);
         self.repair.lock().unwrap().progress = None;
         self.notify(Topic::Repair);
         match result {
@@ -159,30 +156,34 @@ impl Account {
         }
     }
 
-    fn corrections(&self, bytes: &[u8], automatic: bool) -> Result<Value> {
-        let mut data: Value = serde_json::from_slice(bytes)?;
-        let version = data["version"].as_str().unwrap_or_default();
+    fn corrections(&self, request: Correction) -> Result<Value> {
+        let (version, range) = match &request {
+            Correction::Repair(q) => (&q.version, &q.range),
+            Correction::Save(q) => (&q.version, &q.range),
+        };
         if version.is_empty() || version.len() > 19 || !version.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(Error::invalid("绩效版本无效"));
         }
-        if data.get("range").is_none() {
-            data["range"] = json!("all");
-        }
-        if !matches!(data["range"].as_str(), Some("30" | "90" | "all")) {
+        if !matches!(range.as_str(), "30" | "90" | "all") {
             return Err(Error::invalid("修复区间无效"));
         }
-        if automatic {
-            return self.repair_gaps(serde_json::from_value(data)?);
+        let edits = match request {
+            Correction::Repair(query) => return self.repair_gaps(query),
+            Correction::Save(edits) => edits,
+        };
+        // JSON null 撤销修正。非有限值不能在转换时被静默写成 null。
+        if edits
+            .quotes
+            .iter()
+            .filter_map(|q| q.price)
+            .chain(edits.assets.iter().filter_map(|a| a.total_asset))
+            .chain(edits.fees.iter().filter_map(|f| f.amount))
+            .any(|v| !v.is_finite())
+        {
+            return Err(Error::invalid("历史修正数值无效"));
         }
-        for (name, values) in data.as_object().unwrap() {
-            match name.as_str() {
-                "version" | "range" | "preview_id" if values.is_string() => (),
-                "quotes" | "assets" | "fees" | "trades" | "remove_trades" | "settlements"
-                    if values.is_array() => {}
-                _ => return Err(Error::invalid("历史修正字段无效")),
-            }
-        }
+        let mut data = serde_json::to_value(edits)?;
         self.repair
             .lock()
             .unwrap()
@@ -199,7 +200,7 @@ impl Account {
         Ok(db::save_corrections(&self.path, &data)?)
     }
 
-    fn repair_gaps(&self, query: Selection) -> Result<Value> {
+    fn repair_gaps(&self, query: pb::RepairSelection) -> Result<Value> {
         let quotes = match query.kind.as_str() {
             "quotes" => true,
             "trades" => false,
@@ -210,14 +211,15 @@ impl Account {
             &json!({"account_id":self.account_id,"command":if quotes {"quote_gaps"}else{"order_gaps"},
             "version":query.version,"range":query.range}),
         )?;
+        let ids = query
+            .record_ids
+            .map(|r| r.ids.into_iter().collect::<HashSet<_>>());
         let scope: Vec<_> = gaps
             .as_array()
             .unwrap()
             .iter()
             .filter(|row| {
-                query
-                    .record_ids
-                    .as_ref()
+                ids.as_ref()
                     .is_none_or(|ids| ids.contains(&row["record_id"].as_i64().unwrap()))
                     && query
                         .symbol

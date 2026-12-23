@@ -139,7 +139,7 @@ function FleetCard({
       </div>
 
       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-3">
-        <AssetObservationTime observedAt={estimate?.observed_at ?? item.asset_observed_at} seconds={!!toggle} />
+        <AssetObservationTime observedAt={estimate?.observedAt ?? item.asset_observed_at} seconds={!!toggle} />
         {toggle && <span className="inline-flex items-center gap-1" onClick={event => event.stopPropagation()}>{toggle}</span>}
       </div>
       <div className="mt-3 flex items-start gap-2.5 border-t border-line pt-3 text-[14.5px]">

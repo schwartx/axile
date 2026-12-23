@@ -227,11 +227,7 @@ fn existing(app: &App, account: &Value) -> Result<Arc<Process>> {
 }
 
 fn preview_rows(plan: &RebalancePlan) -> Result<Value> {
-    let rows: Value = if plan.rows_json.is_empty() {
-        json!([])
-    } else {
-        serde_json::from_slice(&plan.rows_json).map_err(Error::internal)?
-    };
+    let rows = &plan.rows;
     Ok(
         json!({"rows":rows, "error":(!plan.planning_error.is_empty()).then_some(&plan.planning_error)}),
     )
@@ -239,9 +235,9 @@ fn preview_rows(plan: &RebalancePlan) -> Result<Value> {
 
 fn script_error(result: &Portfolio) -> Result<Option<Value>> {
     result
-        .validation_error_json
-        .as_deref()
-        .map(serde_json::from_slice)
+        .validation_error
+        .as_ref()
+        .map(serde_json::to_value)
         .transpose()
         .map_err(Error::internal)
 }
@@ -382,12 +378,8 @@ async fn calculate(
     if !result.closed_symbols.is_empty() {
         fields["portfolio_closed_symbols"] = json!(result.closed_symbols);
     }
-    if !result.reference_quotes_json.is_empty() {
-        let quotes: Value =
-            serde_json::from_slice(&result.reference_quotes_json).map_err(Error::internal)?;
-        if quotes.as_object().is_some_and(|q| !q.is_empty()) {
-            fields["reference_quotes"] = quotes;
-        }
+    if !result.reference_quotes.is_empty() {
+        fields["reference_quotes"] = json!(result.reference_quotes);
     }
     app.operation(target_operation, fields).await
 }
@@ -406,12 +398,7 @@ fn calculation_error(error: &Value) -> Error {
 }
 
 fn rpc_error(status: tonic::Status) -> Value {
-    let data: Value = status
-        .metadata()
-        .get_bin("axile-error-bin")
-        .and_then(|item| item.to_bytes().ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let data = crate::pb::error_details(&status).unwrap_or_default();
     let msg = data["technical_detail"]
         .as_str()
         .unwrap_or_else(|| status.message());

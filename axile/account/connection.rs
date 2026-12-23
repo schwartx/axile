@@ -1,5 +1,6 @@
 //! 登录、同代核对、断线冷却和恢复。SDK 观察不能直接把失效的账本重新置为就绪。
-use super::{broker::BrokerState, db, encode, id, pb, Account, Broker, Error, Result, Topic};
+use super::{broker::BrokerState, db, id, pb, Account, Broker, Error, Result, Topic};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc};
 
@@ -229,9 +230,7 @@ impl Account {
         if state.progress["run_id"] != request.run_id || table.is_null() {
             return Err(Error::missing("连接过程记录不存在或已被替换"));
         }
-        Ok(pb::ConnectionTable {
-            table_json: encode(table),
-        })
+        Ok(pb::ConnectionTable::deserialize(table)?)
     }
 
     pub(crate) fn connection_frame(&self) -> Result<pb::Connection> {
@@ -254,17 +253,18 @@ impl Account {
         if let Some(steps) = progress.get_mut("steps").and_then(Value::as_array_mut) {
             steps.iter_mut().for_each(redact);
         }
+        let presentation = session
+            .get("presentation")
+            .filter(|v| !v.is_null())
+            .map(pb::Presentation::deserialize)
+            .transpose()?;
         let session = (!session.is_null()).then(|| pb::ConnectionSession {
             status: status.clone(),
             observed_at: session["observed_at"].as_str().unwrap_or_default().into(),
             message: session["message"].as_str().map(String::from),
             label: session["label"].as_str().map(String::from),
             kind: session["kind"].as_str().unwrap_or_default().into(),
-            error_json: None,
-            presentation_json: session
-                .get("presentation")
-                .filter(|v| !v.is_null())
-                .map(encode),
+            presentation,
         });
         Ok(pb::Connection {
             ready,
@@ -274,7 +274,7 @@ impl Account {
             trading: Some(pb::TradingConnection {
                 status,
                 session,
-                progress_json: (!progress.is_null()).then(|| encode(&progress)),
+                progress: serde_json::from_value(progress)?,
             }),
             market,
             last_success_at: state.success.clone(),

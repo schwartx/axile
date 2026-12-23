@@ -1,4 +1,5 @@
-import { RuntimeError, command, decode } from '@/lib/api/runtime'
+import { RuntimeError, command } from '@/lib/api/runtime'
+import { packObject, unpack, unpackObject } from './fields'
 import type { GMSessions } from '@/features/setup/cron'
 /** 账户相关接口。 */
 import { apiGet, apiSend } from '@/lib/api/client'
@@ -285,17 +286,20 @@ export function copyAccount(id: number, name: string): Promise<Account> {
 
 /** 更新账户（局部）。 */
 export async function updateAccount(id: number, patch: AccountUpdatePayload) {
-  const patchJson = new TextEncoder().encode(JSON.stringify(patch))
-  const receipt = await command(id, 'updateConfig', { patchJson }).catch((cause: unknown) => {
+  const receipt = await command(id, 'updateConfig', { patch: packObject(patch) }).catch((cause: unknown) => {
     if (cause instanceof RuntimeError && cause.busy) throw new Error('账户正忙，请空闲后再保存')
     throw new Error('保存结果未确认，请刷新账户核对')
   })
   const saved = command(id, 'waitConfig', receipt).catch(() => {
     throw new Error('保存结果未确认，请刷新账户核对')
   }).then(reply => {
-    const result = decode<{ account: Account } | { error: string | { message: string } }>(reply.resultJson)
-    if ('error' in result) throw new Error(typeof result.error === 'string' ? result.error : result.error.message)
-    return result.account
+    const { outcome } = reply
+    if (outcome.case === 'error') {
+      const error = unpack(outcome.value) as string | { message: string }
+      throw new Error(typeof error === 'string' ? error : error.message)
+    }
+    if (outcome.case !== 'account') throw new Error('保存结果未确认，请刷新账户核对')
+    return unpackObject(outcome.value) as unknown as Account
   })
   return { deferred: receipt.deferred, saved }
 }

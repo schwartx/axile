@@ -14,10 +14,10 @@ function CommissionCell({ ratio, perLot }: { ratio: number; perLot: number }) {
 
 export function CommissionRateQuery(props: AccountToolProps) {
   return <ContractRateQuery {...props} label="手续费" columns={['开仓', '平仓', '平今']} query={getCommissionRates}
-    renderRows={rates => <tr key={rates.instrument_id.toLowerCase()}>
-      <th scope="row" className="break-all py-1.5 text-left align-top font-medium">{rates.instrument_id}</th>
-      <CommissionCell ratio={rates.open_ratio} perLot={rates.open_per_lot} />
-      <CommissionCell ratio={rates.close_ratio} perLot={rates.close_per_lot} />
-      <CommissionCell ratio={rates.close_today_ratio} perLot={rates.close_today_per_lot} />
+    renderRows={rates => <tr key={rates.instrumentId.toLowerCase()}>
+      <th scope="row" className="break-all py-1.5 text-left align-top font-medium">{rates.instrumentId}</th>
+      <CommissionCell ratio={rates.openRatio} perLot={rates.openPerLot} />
+      <CommissionCell ratio={rates.closeRatio} perLot={rates.closePerLot} />
+      <CommissionCell ratio={rates.closeTodayRatio} perLot={rates.closeTodayPerLot} />
     </tr>} />
 }

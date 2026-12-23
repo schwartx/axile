@@ -1,9 +1,8 @@
 import { create, fromBinary, toBinary, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf'
-import { AccountService, AccountUpdateSchema, WatchRequestSchema, type WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
+import { AccountService, AccountUpdateSchema, WatchRequestSchema, WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
 
 export type { AccountUpdate }
 export { Fact } from './runtime/account_pb'
-export const decode = <T>(bytes: Uint8Array): T => JSON.parse(new TextDecoder().decode(bytes))
 
 export type RuntimeRequest = { type: 'runtime'; id: number; accountId: number; method: string; payload?: Uint8Array }
 export type RuntimeReply = { type: 'runtime'; id: number; payload?: Uint8Array; status: number }
@@ -30,15 +29,53 @@ type Subscription =
   | { topic: Exclude<Topic, Topic.UNSPECIFIED | Topic.ACTIVITY> }
   | { topic: Topic.ACTIVITY; activitySymbol?: string; activityLimit?: number }
 
-export function subscribeAccount(accountId: number, options: Subscription, receive: (frame: AccountUpdate | null) => void) {
-  const id = ++nextId
-  const payload = toBinary(WatchRequestSchema, create(WatchRequestSchema, options))
-  const request: RuntimeRequest = { type: 'runtime', id, accountId, method: 'Watch', payload }
-  listeners.set(id, { request, receive: bytes => receive(bytes ? fromBinary(AccountUpdateSchema, bytes) : null) })
-  send?.(request)
-  return () => {
-    if (listeners.delete(id)) send?.({ ...request, payload: undefined })
+function mergePositions(update: AccountUpdate, previous?: AccountUpdate) {
+  const delta = update.positionDelta
+  if (!delta) return true
+  if (!previous || update.reset || delta.baseRevision !== previous.revision
+    || update.accountId !== previous.accountId || update.instanceId !== previous.instanceId
+    || update.generation !== previous.generation) return false
+  const current = update.assets ?? update.equity?.estimate
+  const base = update.assets ? previous.assets : previous.equity?.estimate
+  if (!current || !base || current.positions.length !== delta.indices.length) return false
+  // 共享未变化的行，不能改写 React 仍在使用的上一帧。
+  const rows = delta.indices.length ? base.positions.slice() : base.positions
+  for (const [i, index] of delta.indices.entries()) {
+    if (index >= rows.length || (i > 0 && index <= delta.indices[i - 1])) return false
+    rows[index] = current.positions[i]
   }
+  current.positions = rows
+  update.positionDelta = undefined
+  return true
+}
+
+export function subscribeAccount(accountId: number, options: Subscription, receive: (frame: AccountUpdate | null) => void) {
+  const positionDeltas = options.topic === Topic.ASSETS || options.topic === Topic.ESTIMATE
+  const payload = toBinary(WatchRequestSchema, create(WatchRequestSchema, { ...options, positionDeltas }))
+  let previous: AccountUpdate | undefined
+  let request: RuntimeRequest
+  function stop() {
+    if (listeners.delete(request.id)) send?.({ ...request, payload: undefined })
+  }
+  function start() {
+    request = { type: 'runtime', id: ++nextId, accountId, method: 'Watch', payload }
+    listeners.set(request.id, { request, receive: onFrame })
+    send?.(request)
+  }
+  function onFrame(bytes?: Uint8Array) {
+    const update = bytes && fromBinary(AccountUpdateSchema, bytes)
+    if (update && !mergePositions(update, previous)) {
+      // 慢连接可能只保留最后一帧。换请求号重取全量，忽略旧请求的迟到帧。
+      previous = undefined
+      stop()
+      start()
+      return receive(null)
+    }
+    if (positionDeltas) previous = update
+    receive(update ?? null)
+  }
+  start()
+  return stop
 }
 
 export class RuntimeError extends Error {

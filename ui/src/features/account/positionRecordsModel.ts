@@ -1,7 +1,10 @@
 import { brokerFields } from '@/lib/api/orders'
-import type { Position } from '@/types/api'
+import type { Position as RecordedPosition } from '@/types/api'
+import type { Position as LivePosition } from '@/lib/api/runtime/account_pb'
+import { isLivePosition } from '@/lib/derive'
 import { displayCurrencyUnit } from '@/lib/format'
 
+export type Position = LivePosition | RecordedPosition
 type Attributes = Record<string, unknown>
 export interface PositionColumn { key: string; label: string; pnl?: boolean; quantity?: boolean; money?: boolean }
 
@@ -14,9 +17,9 @@ const parsedPositions = new WeakMap<Position, Attributes>()
 export function positionEvidence(position: Position): Attributes {
   const cached = parsedPositions.get(position)
   if (cached) return cached
-  const extra = recordObject(position.extra)
-  const raw = position.raw ?? extra.raw
-  const evidence = typeof raw === 'string' ? brokerFields(raw) : extra
+  const extra = isLivePosition(position) ? {} : recordObject(position.extra)
+  const raw = position.raw ?? (typeof extra.raw === 'string' ? extra.raw : undefined)
+  const evidence = raw == null ? extra : brokerFields(raw)
   parsedPositions.set(position, evidence)
   return evidence
 }
@@ -24,6 +27,10 @@ export function positionEvidence(position: Position): Attributes {
 export function positionAttributes(position: Position): Attributes {
   const evidence = positionEvidence(position)
   if (evidence.position_attributes != null) return recordObject(evidence.position_attributes)
+  if (isLivePosition(position)) {
+    return (position.quoteAsset || evidence.quote_asset) && position.avgPrice != null
+      ? { ...evidence, open_price: position.avgPrice } : evidence
+  }
   if (position.native_unrealized_pnl !== undefined) return { ...position, unrealized_pnl: position.native_unrealized_pnl }
   if (position.position_price !== undefined) return position
   // 旧快照的均价可能来自估算。只有钱包明确记录的开仓价可回填。
@@ -92,15 +99,16 @@ export function positionColumnText(position: Position, column: PositionColumn, b
   const attrs = positionAttributes(position)
   if (column.key === 'today_yesterday') {
     const extra = positionEvidence(position)
-    const today = positionNumber(position.today_volume) ?? positionNumber(attrs.today_volume)
-    const yesterday = position.today_volume != null && today != null && position.volume != null
+    const quantity = isLivePosition(position) ? position.todayVolume : position.today_volume
+    const today = positionNumber(quantity) ?? positionNumber(attrs.today_volume)
+    const yesterday = quantity != null && today != null && position.volume != null
       ? position.volume - today
       : broker_type === 'ctp' ? extra[position.direction === '多头' ? 'long_yd' : 'short_yd'] : attrs.yesterday_volume
     return `${positionText(today)} / ${positionText(yesterday)}`
   }
   const raw = broker_type === 'ctp' && column.key === 'frozen' && attrs.frozen == null ? attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen'] : attrs[column.key]
   const value = column.quantity ? positionText(raw) : positionDecimalText(raw)
-  const unit = positionCurrencyUnit(column.money ? attrs.margin_asset : position.quote_asset ?? positionEvidence(position).quote_asset)
+  const unit = positionCurrencyUnit(column.money ? attrs.margin_asset : (isLivePosition(position) ? position.quoteAsset : position.quote_asset) ?? positionEvidence(position).quote_asset)
   return !columns[broker_type ?? ''] && (column.pnl || column.money) && value !== '—' && unit ? `${value} ${unit}` : value
 }
 
@@ -114,7 +122,7 @@ export function positionCommonNumber(position: Position, key: 'volume' | 'availa
     if (key === 'available_volume') return positionNumber(attrs.available_now)
     if (key === 'market_value') {
       if (!Object.hasOwn(attrs, 'native_notional')) return positionNumber(attrs.market_value)
-      return positionNumber(attrs.native_notional) == null ? null : positionNumber(position.market_value)
+      return positionNumber(attrs.native_notional) == null ? null : positionNumber(isLivePosition(position) ? position.marketValue : position.market_value)
     }
   }
   if (broker_type === 'gm') {
@@ -123,6 +131,7 @@ export function positionCommonNumber(position: Position, key: 'volume' | 'availa
   }
   if (key === 'available_volume' && broker_type === 'tq' && positionNumber(attrs.frozen) == null) return null
   if (key === 'available_volume' && broker_type === 'ctp' && attrs.frozen == null && positionNumber(attrs[positionDirection(position) === '多头' ? 'short_frozen' : 'long_frozen']) == null) return null
+  if (isLivePosition(position)) return positionNumber(key === 'volume' ? position.volume : key === 'market_value' ? position.marketValue : position.availableVolume)
   return positionNumber(position[key])
 }
 

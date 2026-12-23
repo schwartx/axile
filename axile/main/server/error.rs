@@ -21,12 +21,7 @@ impl Error {
     }
 
     fn rpc_fields(status: &tonic::Status) -> Value {
-        status
-            .metadata()
-            .get_bin("axile-error-bin")
-            .and_then(|v| v.to_bytes().ok())
-            .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_else(|| json!({}))
+        crate::pb::error_details(status).unwrap_or_else(|| json!({}))
     }
 
     pub fn disconnected(status: &tonic::Status) -> Option<Self> {

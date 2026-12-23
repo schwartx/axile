@@ -72,7 +72,7 @@ import {
 } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
-import { stateVerdict, gateOf, observedTotalAsset, rebalanceSummary, positionsOfAssets, formatMoney, type StatusLevel } from '@/lib/derive'
+import { stateVerdict, gateOf, observedTotalAsset, rebalanceSummary, formatMoney, type StatusLevel } from '@/lib/derive'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
@@ -174,11 +174,11 @@ export function AccountDetail({
 
   const recordList = activity.data?.data.flatMap((item) => item.kind === 'execution' ? [item.record] : []) ?? []
   const latestAssets = ledger?.assets
-  const observedAt = typeof latestAssets?.update_time === 'string' ? latestAssets.update_time : null
-  const positionsObserved = latestAssets?.positions_known !== false && Array.isArray(latestAssets?.positions)
-  const positions = positionsObserved ? positionsOfAssets(latestAssets) : []
+  const observedAt = latestAssets?.updateTime ?? null
+  const positionsObserved = !!latestAssets?.positionsKnown
+  const positions = positionsObserved ? latestAssets.positions : []
   const connection = useAccountConnection(accountId)
-  const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.total_asset ?? null)
+  const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.totalAsset ?? null)
   const holdingsCount = positionsObserved ? positions.length : null
   const comparisonLoading = weights.loading
   const quantityComparison = comparison?.target_mode === 'quantity' ? comparison : null
@@ -187,7 +187,7 @@ export function AccountDetail({
   const plan = rebalanceSummary(comparison)
   const driftLevel: StatusLevel = plan.off > 0 ? 'warn' : 'ok'
   const driftHeadline =
-    !quantityTarget && latestAssets && positions.some((position) => position.market_value == null)
+    !quantityTarget && latestAssets && positions.some((position) => position.marketValue == null)
       ? '暂无有效行情 · 偏离未计算'
       : rebalanceHeadline(comparison, holdingsCount)
   const targetCount = weights.data ? portfolioTargetSummary(weights.data).activeCount : 0
@@ -400,8 +400,8 @@ export function AccountDetail({
 
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
-            availableCash={typeof latestAssets?.available_cash === 'number' ? latestAssets.available_cash : null}
-            observedAt={estimate?.observed_at ?? observedAt}
+            availableCash={latestAssets?.availableCash ?? null}
+            observedAt={estimate?.observedAt ?? observedAt}
             estimateBase={estimate?.base}
             estimateToggle={toggle}
             refreshing={refreshingAssets}

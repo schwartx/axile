@@ -363,19 +363,26 @@ struct ExecutionLinks {
 pub fn order_execution_links(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let request: ExecutionLinks = serde_json::from_value(request.clone())
         .map_err(|error| AnalysisError::new("INVALID_REQUEST", error.to_string()))?;
-    if request.account_id < 1 {
+    Ok(json!(account_order_links(
+        path,
+        request.account_id,
+        &request.identities
+    )?))
+}
+
+pub fn account_order_links(
+    path: &str,
+    account_id: i64,
+    identities: &[(String, String)],
+) -> Result<Vec<(String, String, Option<String>)>, AnalysisError> {
+    if account_id < 1 {
         return Err(AnalysisError::new(
             "INVALID_REQUEST",
             "account_id 必须为正整数",
         ));
     }
     let connection = storage_connection::open_reader(Path::new(path))?;
-    Ok(json!(execution_links(
-        &connection,
-        request.account_id,
-        &request.identities,
-        false
-    )?))
+    execution_links(&connection, account_id, identities, false)
 }
 
 pub(crate) fn execution_links(

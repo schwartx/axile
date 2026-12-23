@@ -1,5 +1,5 @@
 //! protobuf 边界。受理和终止一经提交，客户端断开不会取消账户操作。
-use super::{db, encode, execution::Command, pb, watch::display_fields, Account, Error, Result};
+use super::{db, execution::Command, pb, Account, Error, Result};
 use prost::Message;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -11,18 +11,11 @@ fn read<T: Message + Default>(data: &[u8]) -> Result<T> {
     T::decode(data).map_err(|_| Error::invalid("请求格式错误"))
 }
 
-fn result(value: &Value) -> Vec<u8> {
-    pb::CommandResult {
-        result_json: encode(value),
-    }
-    .encode_to_vec()
-}
-
 pub(super) async fn unary(
     account: Arc<Account>,
     method: String,
     web: bool,
-    data: Vec<u8>,
+    data: prost::bytes::Bytes,
 ) -> std::result::Result<Vec<u8>, Status> {
     dispatch(account, &method, web, data)
         .await
@@ -33,11 +26,11 @@ async fn dispatch(
     account: Arc<Account>,
     method: &str,
     web: bool,
-    data: Vec<u8>,
+    data: prost::bytes::Bytes,
 ) -> Result<Vec<u8>> {
     use pb::*;
     account.require_active()?;
-    let input = data.as_slice();
+    let input = data.as_ref();
     let reply = match method {
         "Identify" => {
             read::<Empty>(input)?;
@@ -85,18 +78,29 @@ async fn dispatch(
             .encode_to_vec()
         }
         "UpdateConfig" => account.update_config(read(input)?)?.encode_to_vec(),
-        "WaitConfig" => result(&account.wait_config(read(input)?).await?),
+        "WaitConfig" => {
+            use config_result::Outcome;
+            let mut saved = account.wait_config(read(input)?).await?;
+            let outcome = if let Some(error) = saved.get_mut("error") {
+                Outcome::Error(error.take().into())
+            } else {
+                Outcome::Account(serde_json::from_value(saved["account"].take())?)
+            };
+            ConfigResult {
+                outcome: Some(outcome),
+            }
+            .encode_to_vec()
+        }
         "CancelOrder" => {
             let request = read(input)?;
             let permit = account.orders.clone().lock_owned().await;
-            let mut receipt = account
+            let receipt = account
                 .blocking(move |a| {
                     let _permit = permit;
                     a.cancel_order(request)
                 })
                 .await?;
-            display_fields(&mut receipt);
-            result(&receipt)
+            receipt.encode_to_vec()
         }
         "GetValuationQuotes" => {
             let request: Symbols = read(input)?;
@@ -118,7 +122,7 @@ async fn dispatch(
                             }
                             match broker.reference_quote(&symbol) {
                                 Ok(quote) => {
-                                    quotes.quotes_json.insert(symbol, encode(&quote.payload()));
+                                    quotes.quotes.insert(symbol, quote.into_quote());
                                 }
                                 Err(e)
                                     if e.code == tonic::Code::InvalidArgument
@@ -173,12 +177,15 @@ impl Account {
         let response = match method {
             "QueryPlugin" => {
                 let request = read::<PluginQuery>(input)?;
-                let args: Value = serde_json::from_slice(&request.request_json)?;
+                let args: Value = serde_json::to_value(request.request)?;
                 if args["broker_type"] != self.plugin.id() {
                     return Err(Error::invalid("查询的交易接口与账户不匹配"));
                 }
                 CommandResult {
-                    result_json: encode(&super::broker::public::query(&self.plugin, &args)),
+                    result: Some(serde_json::from_value(super::broker::public::query(
+                        &self.plugin,
+                        &args,
+                    ))?),
                 }
                 .encode_to_vec()
             }
@@ -192,7 +199,13 @@ impl Account {
                     return Err(Error::unavailable("账户账本尚未就绪"));
                 }
                 Assets {
-                    assets_json: encode(&self.ledger.assets_snapshot()?),
+                    assets: Some(self.ledger.assets_snapshot(|text| {
+                        Some(
+                            serde_json::from_str::<Value>(text)
+                                .unwrap_or_else(|_| Value::String(text.into()))
+                                .into(),
+                        )
+                    })?),
                 }
                 .encode_to_vec()
             }
@@ -210,11 +223,17 @@ impl Account {
                 self.repair
                     .lock()
                     .unwrap()
-                    .stage(serde_json::from_slice(&request.data_json)?)?;
+                    .stage(serde_json::to_value(request.preview)?)?;
                 Vec::new()
             }
             "RepairHistory" | "SaveCorrections" => {
-                result(&self.correct(read(input)?, method == "RepairHistory")?)
+                use super::history::Correction;
+                let request = if method == "RepairHistory" {
+                    Correction::Repair(read(input)?)
+                } else {
+                    Correction::Save(read(input)?)
+                };
+                serde_json::from_value::<CorrectionResult>(self.correct(request)?)?.encode_to_vec()
             }
             "GetRepairTrades" => {
                 read::<Empty>(input)?;
@@ -228,7 +247,7 @@ impl Account {
                     .risk
                     .scoped(self, "order_query", || broker.repair_trades())?;
                 Trades {
-                    trades_json: rows.iter().map(encode).collect(),
+                    rows: serde_json::from_value(Value::Array(rows))?,
                 }
                 .encode_to_vec()
             }
@@ -266,7 +285,7 @@ impl Account {
                     broker.query("signal_parameters", json!(request.symbols))
                 })?;
                 Ok(SignalParameters {
-                    parameters_json: encode(&response.value),
+                    parameters: Some(serde_json::from_value(response.value)?),
                     ..Default::default()
                 }
                 .encode_to_vec())
@@ -291,18 +310,15 @@ impl Account {
                     _ => "signal_rates",
                 };
                 let rates = self.with_query(|broker| broker.rates(operation, &symbol))?;
-                Ok(Rates {
-                    rates_json: encode(&rates),
-                }
-                .encode_to_vec())
+                Ok(serde_json::from_value::<Rates>(rates)?.encode_to_vec())
             }
             "GetSettlementInfo" => {
                 self.require_settlement_queries()?;
                 let date: StatementDate = read(input)?;
-                Ok(Settlement {
-                    statement_json: encode(&self.statement(&date.day)?),
-                }
-                .encode_to_vec())
+                Ok(
+                    serde_json::from_value::<Settlement>(self.statement(&date.day)?)?
+                        .encode_to_vec(),
+                )
             }
             _ => Err(Error::unsupported("未知账户方法")),
         }

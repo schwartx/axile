@@ -1,7 +1,6 @@
 """账户进程直接受理命令的幂等与互斥。"""
 
 import asyncio
-import json
 from datetime import UTC
 from unittest.mock import Mock
 
@@ -59,7 +58,7 @@ async def test_offline_account_does_not_publish_trusted_orders(native_database):
         assert not hasattr(sdk, "broker")
         await stub.Disconnect(pb.Empty())
         frame = await snapshot(stub, pb.WatchRequest.ORDERS)
-        assert not frame.HasField("current_orders_json")
+        assert not frame.HasField("current_orders")
 
 
 @pytest.mark.anyio
@@ -75,7 +74,7 @@ async def test_cancel_is_bound_to_one_order_and_session(native_database):
         )
         first, retry = await asyncio.gather(stub.CancelOrder(request), stub.CancelOrder(request))
         assert first == retry
-        assert json.loads(first.result_json)["state"] == "failed"
+        assert first.state == "failed"
         request.order.order_id = "20261217:1:2:4"
         with pytest.raises(grpc.aio.AioRpcError) as error:
             await stub.CancelOrder(request)
@@ -128,7 +127,7 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(native_d
 async def estimate(stub, clock, seconds):
     clock.advance_to(clock.time_us() + seconds * 1_000_000)
     frame = await snapshot(stub, pb.WatchRequest.ESTIMATE)
-    return json.loads(frame.equity.estimate_json)
+    return frame.equity.estimate
 
 
 @pytest.mark.anyio
@@ -152,8 +151,8 @@ async def test_futures_watch_uses_session_day_and_quote_age(native_database, mon
             instrument_id="rb2705", exchange_id="SHFE", last_price=103, volume=1, datetime=clock.time_us() * 1000
         )
         launch.call_args.kwargs["broker"].on_quote(to_price_data(tick))
-        assert (await estimate(stub, clock, 0))["equity"] == 1003
-        assert (await estimate(stub, clock, 31))["positions"][0]["price"] is None
-        closed = (await estimate(stub, clock, 3 * 3600))["positions"][0]
-        assert closed["closed"] and closed["price"] == 103
-        assert (await estimate(stub, clock, 9 * 3600))["expired"]
+        assert (await estimate(stub, clock, 0)).equity == 1003
+        assert (await estimate(stub, clock, 31)).positions[0].HasField("price") is False
+        closed = (await estimate(stub, clock, 3 * 3600)).positions[0]
+        assert closed.closed and closed.price == 103
+        assert (await estimate(stub, clock, 9 * 3600)).expired

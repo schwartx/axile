@@ -1,6 +1,7 @@
+import type { Position } from '@/lib/api/runtime/account_pb'
 import type { RebalancePlan } from '@/lib/derive'
 import { formatObservedAt } from '@/lib/scheduleTime'
-import type { AccountRebalancePlan, Position } from '@/types/api'
+import type { AccountRebalancePlan } from '@/types/api'
 
 /** 到位结论读取完整计划，不能把缺少权重的数量行当成空仓。 */
 export function rebalanceHeadline(plan: AccountRebalancePlan | null, holdingsCount: number | null): string {
@@ -68,10 +69,10 @@ export function currentHoldingPreview(
     if (!symbol) continue
     const direction = isShort(position.direction) ? 'short' : 'long'
     const key = `${symbol}:${direction}`
-    const rawValue = position.market_value
+    const rawValue = position.marketValue
     const value = typeof rawValue === 'number' && Number.isFinite(rawValue) ? Math.abs(rawValue) : null
     const volume = quantity(position.volume)
-    const availableVolume = quantity(position.available_volume)
+    const availableVolume = quantity(position.availableVolume)
     const previous = holdings.get(key)
     holdings.set(key, {
       symbol,

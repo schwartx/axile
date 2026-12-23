@@ -1,19 +1,34 @@
 //! 订阅只读本地记录。显式同步才查询交易接口，不以查询失败覆盖原有事实。
-use super::{optional, public_order, Account, Broker, Result, Topic};
+use super::{display_fields, optional, pb, public_order, text, Account, Broker, Result, Topic};
 use axile_accounting::activity::{TradeRow, CANCELED, EXPIRED, REJECTED};
 use axile_accounting::market::MarketSchedule;
-use serde_json::{json, Value};
 use std::{cmp::Reverse, sync::atomic::Ordering};
 
 fn trade(
-    ((symbol, day, exchange, id), (order, time, volume, price, value), info, raw): &TradeRow,
-) -> Value {
-    json!({"trade_id":info.native_trade_id.as_ref().unwrap_or(id),"raw":raw.for_display(),"order_id":order,"symbol":symbol,
-        "direction":info.direction,"offset":optional(&info.offset),"time":time,"price":price,"volume":volume,"value":value,
-        "trading_day":optional(day),"exchange_id":optional(exchange),"hedge_flag":optional(&info.hedge_flag),
-        "order_sys_id":optional(&info.order_sys_id),"client_order_id":optional(&info.client_order_id),
-        "exchange_order_id":optional(&info.exchange_order_id),"native_symbol":optional(&info.native_symbol),
-        "commission":info.commission,"commission_asset":optional(&info.commission_asset),"position_side":optional(&info.position_side)})
+    ((symbol, day, exchange, id), (order, time, volume, price, value), info, raw): TradeRow,
+) -> pb::LiveTrade {
+    pb::LiveTrade {
+        trade_id: info.native_trade_id.unwrap_or(id),
+        raw: display_fields(raw.for_display()),
+        order_id: order,
+        symbol,
+        direction: info.direction,
+        offset: text(&info.offset),
+        time,
+        price,
+        volume,
+        value,
+        trading_day: text(&day),
+        exchange_id: text(&exchange),
+        hedge_flag: text(&info.hedge_flag),
+        order_sys_id: text(&info.order_sys_id),
+        client_order_id: text(&info.client_order_id),
+        exchange_order_id: text(&info.exchange_order_id),
+        native_symbol: text(&info.native_symbol),
+        commission: info.commission,
+        commission_asset: text(&info.commission_asset),
+        position_side: text(&info.position_side),
+    }
 }
 
 fn time(s: &str) -> i64 {
@@ -80,7 +95,11 @@ impl Account {
         Ok(errors)
     }
 
-    pub(in crate::runtime) fn activity(&self, symbol: &str, limit: usize) -> Result<Value> {
+    pub(in crate::runtime) fn activity(
+        &self,
+        symbol: &str,
+        limit: usize,
+    ) -> Result<pb::AccountActivity> {
         let ((mut orders, mut trades, mut failures, started, capacity, dropped, query), symbols) =
             self.ledger.read(|book| {
                 (
@@ -117,13 +136,40 @@ impl Account {
                 .map(|o| public_order(o, None)),
         );
         self.link_orders(&mut rows)?;
-        let trades: Vec<_> = trades.iter().take(limit).map(trade).collect();
-        let failures:Vec<_>=failures.into_iter().take(limit).map(|(id,operation,outcome,symbol,order_id,message,time)|json!({
-            "event_id":id,"operation":operation,"outcome":outcome,"symbol":symbol,"order_id":order_id,"message":message,"time":time})).collect();
-        Ok(
-            json!({"broker_type":self.plugin.id(),"orders":&rows[..split],"ended_orders":&rows[split..],"trades":trades,"failures":failures,
-            "scope":scope,"started_at":started,"sampled_at":self.clock.now(),"queried_at":queried,"errors":errors,"symbols":symbols,
-            "limit":limit,"truncated":truncated,"generation":self.generation.load(Ordering::Acquire),"instance_id":self.session_id()}),
-        )
+        let trades = trades.into_iter().take(limit).map(trade).collect();
+        let failures = failures
+            .into_iter()
+            .take(limit)
+            .map(
+                |(event_id, operation, outcome, symbol, order_id, message, time)| {
+                    pb::OperationFailure {
+                        event_id,
+                        operation,
+                        outcome: Some(outcome),
+                        symbol,
+                        order_id,
+                        message,
+                        time,
+                    }
+                },
+            )
+            .collect();
+        Ok(pb::AccountActivity {
+            broker_type: self.plugin.id().into(),
+            ended_orders: rows.split_off(split),
+            orders: rows,
+            trades,
+            failures,
+            scope,
+            started_at: Some(started),
+            sampled_at: String::new(),
+            queried_at: queried,
+            errors,
+            symbols,
+            limit: limit as u32,
+            truncated,
+            generation: self.generation.load(Ordering::Acquire),
+            instance_id: self.session_id(),
+        })
     }
 }

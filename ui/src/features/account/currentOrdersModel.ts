@@ -1,6 +1,6 @@
 import type { CancelReceipt, CurrentOrder, CurrentOrdersSnapshot } from '@/lib/api/orders'
 
-export function orderOffset(offset: string | null): string {
+export function orderOffset(offset: string | null | undefined): string {
   return ({ '0': '开仓', '1': '平仓', '3': '平今', '4': '平昨', OPEN: '开仓', CLOSE: '平仓', CLOSETODAY: '平今', CLOSEYESTERDAY: '平昨' } as Record<string, string>)[offset ?? ''] ?? ''
 }
 
@@ -13,8 +13,8 @@ export function orderSummary(snapshot: CurrentOrdersSnapshot | null, _stale: boo
   return `在途委托 · ${snapshot.count}`
 }
 
-export function currentOrderKey(order: Pick<CurrentOrder, 'symbol' | 'order_id'>): string {
-  return JSON.stringify([order.symbol, order.order_id])
+export function currentOrderKey(order: Pick<CurrentOrder, 'symbol' | 'orderId'>): string {
+  return JSON.stringify([order.symbol, order.orderId])
 }
 
 export function mergeReceipts(server: CancelReceipt[], local: CancelReceipt[]): CancelReceipt[] {
@@ -25,11 +25,11 @@ export function mergeReceipts(server: CancelReceipt[], local: CancelReceipt[]): 
     // 交易接口确认的订单终态跨请求生效；请求创建时间不能表示终态的观测先后。
     if (receipt.state === 'terminal') { merged.set(key, receipt); continue }
     if (previous?.state === 'terminal') continue
-    if (previous?.request_id === receipt.request_id && previous.state === 'failed' && receipt.state !== 'failed') continue
-    if (previous?.request_id === receipt.request_id) { merged.set(key, receipt); continue }
-    if (previous && previous.request_id !== receipt.request_id && ['submitting', 'unknown'].includes(previous.state)) continue
+    if (previous?.requestId === receipt.requestId && previous.state === 'failed' && receipt.state !== 'failed') continue
+    if (previous?.requestId === receipt.requestId) { merged.set(key, receipt); continue }
+    if (previous && previous.requestId !== receipt.requestId && ['submitting', 'unknown'].includes(previous.state)) continue
     // 非终态仍按请求隔离，旧请求的失败不能解除新请求的不确定性。
-    if (!previous || receipt.requested_at >= previous.requested_at) merged.set(key, receipt)
+    if (!previous || receipt.requestedAt >= previous.requestedAt) merged.set(key, receipt)
   }
   return [...merged.values()]
 }
@@ -39,7 +39,7 @@ export function updateLocalReceipt(local: CancelReceipt[], receipt: CancelReceip
   const key = currentOrderKey(receipt)
   const previous = local.find(value => currentOrderKey(value) === key)
   const resolved = (previous?.state === 'terminal' && receipt.state !== 'terminal')
-    || (previous?.request_id === receipt.request_id && previous.state === 'failed' && !['failed', 'terminal'].includes(receipt.state))
+    || (previous?.requestId === receipt.requestId && previous.state === 'failed' && !['failed', 'terminal'].includes(receipt.state))
   return [...local.filter(value => currentOrderKey(value) !== key), resolved ? previous : receipt]
 }
 
@@ -59,7 +59,7 @@ export function orderState(order: CurrentOrder, receipt?: CancelReceipt): string
 }
 
 export function canCancelOrder(order: CurrentOrder, receipt: CancelReceipt | undefined, stale: boolean): boolean {
-  return !stale && !order.uncertain && order.remaining_volume > 0
+  return !stale && !order.uncertain && order.remainingVolume > 0
     && ['待成交', '已报', '部分成交'].includes(order.status)
     && (!receipt || receipt.state === 'failed')
 }
@@ -68,5 +68,5 @@ export function canCancelOrder(order: CurrentOrder, receipt: CancelReceipt | und
 export function ordersSnapshotLabel(data: CurrentOrdersSnapshot | null, filtered: boolean, rows: number): string {
   const count = data?.complete && data.count != null ? filtered ? rows : data.count : '—'
   const sampled = data && (data.complete || data.data.length > 0 || data.count != null)
-  return `${count} 笔 · ${sampled ? data.sampled_at.replace('T', ' ') : '—'} 更新`
+  return `${count} 笔 · ${sampled ? data.sampledAt.replace('T', ' ') : '—'} 更新`
 }
