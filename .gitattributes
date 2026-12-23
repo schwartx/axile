@@ -1,2 +1,2 @@
-axile/shared/protocol/account_pb2*.py* linguist-generated=true
+axile_protocol/*_pb2*.py* linguist-generated=true
 ui/src/lib/api/runtime/account_pb.ts linguist-generated=true

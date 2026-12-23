@@ -9,7 +9,7 @@ import pytest
 
 from axile.algorithms.utils.clock import clock_now_iso
 from axile.shared._native._core import NativeError
-from axile.shared.protocol import account_pb2 as pb
+from axile_protocol import account_pb2 as pb
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import create_account, scheduled_account, seed_execution, signal_account

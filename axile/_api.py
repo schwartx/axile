@@ -1,11 +1,5 @@
-"""axile 公共 API.
+"""面向算法开发者的公共交易模型与算法接口。"""
 
-本包重新导出核心交易模型和算法构建块，以便算法实现（例如 `executor/algorithms/defaults/*`）
-可以使用简洁的导入语句，如 `from axile import ...`。
-"""
-
-# 交易接口
-# 算法通用参数
 from axile.algorithms.common.params import BaseAlgorithmParams, ChaseParamsMixin
 
 # 算法核心（注册表 / 协议）
@@ -35,11 +29,7 @@ from axile.shared._native._trading import AccountAssets, Order, Position, PriceD
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.shared.models.execution_result import AlgorithmResult
 
-# 友好别名
-load_algorithms = load_algorithm_modules
-
 __all__ = [
-    # 交易接口
     # 统一模型
     "AccountAssets",
     "Order",
@@ -61,7 +51,6 @@ __all__ = [
     "list_algorithms",
     "list_algorithms_metadata",
     "load_algorithm_modules",
-    "load_algorithms",
     "load_entrypoint_algorithms",
     # 算法通用参数
     "BaseAlgorithmParams",

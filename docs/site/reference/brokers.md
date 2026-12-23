@@ -50,7 +50,7 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 在仓库根目录运行 `cargo build --locked --features runtime --lib`。构建时需要 libclang。宿主在 Tokio 运行时中调用 `axile_trading::start_account`，传入已初始化的数据库路径、账户 ID、访问令牌、`AccountClock` 和 `Strategy`。运行时在调用组合前校准账户快照。`Strategy.portfolio` 返回组合目标，`Strategy.algorithms` 为每次执行创建独立的算法会话，实现 `Algorithms`。账户连接、风控、限流、委托、回报、记账与回放均由 Rust 处理。
 
-`Running.port` 提供 [AccountService](https://github.com/schwartx/axile/blob/next/axile/shared/protocol/account.proto)，请求携带 `authorization: Bearer <令牌>`。退出时调用 `Running.stop()`，等待 `Running.worker` 完成。此构建无需 Python 解释器。
+`Running.port` 提供 [AccountService](https://github.com/schwartx/axile/blob/next/axile_protocol/account.proto)，请求携带 `authorization: Bearer <令牌>`。退出时调用 `Running.stop()`，等待 `Running.worker` 完成。此构建无需 Python 解释器。
 
 管理端的「验证连接」在独立进程中执行。原生接口由 `axile-validate` 直接加载，Python 接口由解释器启动同一套 Rust 验证逻辑。配置通过标准输入传递。验证只进行连接和只读查询，取消或超时后回收进程。
 

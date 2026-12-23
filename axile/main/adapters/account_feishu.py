@@ -11,6 +11,7 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
+from axile.main.adapters.input import AdapterError
 from axile.notifications.function import compile_notification, validate_notification_function
 from axile.shared.function_contract import accepts_context
 from axile.shared.python_output import TrialStream
@@ -34,6 +35,14 @@ def _failure(exc: BaseException, key: str = "") -> dict:
         message = message.replace(key, "[已隐藏]")
         detail = detail.replace(key, "[已隐藏]")
     return {"ok": False, "error": message, "error_line": line, "traceback": detail}
+
+
+def validate_notification(code: str) -> None:
+    """用执行通知函数的 Python 运行时校验用户脚本。"""
+    try:
+        validate_notification_function(code)
+    except ValueError as exc:
+        raise AdapterError(422, str(exc)) from exc
 
 
 def requirements(code: str) -> tuple[str, ...] | dict:

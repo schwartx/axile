@@ -14,7 +14,7 @@ from google.protobuf import symbol_database
 from axile.account.process import _settings
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, get_default_clock, set_default_clock
 from axile.shared._native import _core
-from axile.shared.protocol import account_pb2 as pb
+from axile_protocol import account_pb2 as pb
 from tests.conftest import native_store_call
 from tests.support._execution_test_support import create_account
 

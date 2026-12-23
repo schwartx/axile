@@ -1,7 +1,7 @@
 fn main() {
     #[cfg(feature = "runtime")]
     {
-        let path = "../protocol/quota.proto";
+        let path = "../../../axile_protocol/quota.proto";
         println!("cargo:rerun-if-changed={path}");
         let mut config = prost_build::Config::new();
         config
@@ -29,7 +29,7 @@ fn main() {
             r#"#[serde(skip_serializing_if = "Vec::is_empty")]"#,
         );
         config
-            .compile_fds(protox::compile([path], ["../protocol"]).unwrap())
+            .compile_fds(protox::compile([path], ["../../.."]).unwrap())
             .unwrap();
     }
 }

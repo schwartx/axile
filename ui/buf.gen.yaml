@@ -1,7 +1,7 @@
 version: v2
 inputs:
   - directory: ..
-    paths: [../axile/shared/protocol]
+    paths: [../axile_protocol]
     exclude_types: [axile.account.v1.AccountService.GetQuota, axile.account.v1.AccountService.MirrorQuota, axile.account.v1.AccountService.QueryPlugin]
     types:
       - axile.account.v1.AccountService

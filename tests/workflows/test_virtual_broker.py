@@ -8,7 +8,7 @@ import pytest
 
 from axile.algorithms.utils.clock import clock_now_iso, clock_now_ms
 from axile.shared._native._trading import PriceData
-from axile.shared.protocol import account_pb2 as pb
+from axile_protocol import account_pb2 as pb
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
 from tests.support._execution_test_support import signal_account

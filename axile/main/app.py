@@ -4,12 +4,12 @@ import asyncio
 import sys
 import sysconfig
 from contextlib import AsyncExitStack, asynccontextmanager
+from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 from pathlib import Path
 
 from axile.algorithms.algorithm_loading import get_algorithm_directories
 from axile.main.adapters import callbacks
-from axile.main.execution.environment import package_version
 from axile.main.execution_trace import trace_root
 from axile.main.supervisor import account_services
 from axile.notifications.default_account import DEFAULT_ACCOUNT_NOTIFICATION_CODE
@@ -22,9 +22,13 @@ from axile.shared.native_store import database_path, native_call
 
 
 def _configuration(headless: bool) -> dict:
+    try:
+        installed_version = version("axile")
+    except PackageNotFoundError:
+        installed_version = None
     return {
         "config_path": str(CONFIG_TOML_PATH),
-        "version": package_version("axile"),
+        "version": installed_version,
         "headless": headless,
         "executable": sys.executable,
         "prefix": sys.prefix,

@@ -1,8 +1,9 @@
 fn main() {
     {
         build_presets();
-        let proto = "../axile/shared/protocol/account.proto";
+        let proto = "../axile_protocol/account.proto";
         println!("cargo:rerun-if-changed={proto}");
+        println!("cargo:rerun-if-changed=../axile_protocol/quota.proto");
         let mut compiler = protox::Compiler::new([".."]).unwrap();
         compiler.include_imports(true).open_file(proto).unwrap();
         let pool = compiler.descriptor_pool();
