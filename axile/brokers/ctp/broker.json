@@ -1,4 +1,11 @@
 {
+  "config_patterns": {
+    "broker_id": "^[a-zA-Z0-9]{1,10}$",
+    "investor_id": "^[a-zA-Z0-9]{1,12}$",
+    "app_id": "^[a-zA-Z0-9_.-]{1,32}$",
+    "auth_code": "^[a-zA-Z0-9]{1,16}$",
+    "product_info": "^[^\\x00-\\x1f\\x7f]*$"
+  },
   "descriptor": {
     "broker_type": "ctp",
     "label": "CTP",

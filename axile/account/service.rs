@@ -20,7 +20,7 @@ fn result(value: &Value) -> Vec<u8> {
 
 // 常驻进程只能查询自身接口。一次性进程只按安装标识解析，不建立账户连接。
 pub fn query_plugin(
-    forms: Option<&super::execution::driver::Forms>,
+    draft: Option<super::execution::driver::Draft>,
     bound: Option<&crate::broker_registry::Plugin>,
     data: &[u8],
 ) -> Result<Vec<u8>> {
@@ -40,8 +40,8 @@ pub fn query_plugin(
             Ok(encode(&super::broker::public::query(plugin, &request)))
         }
         Some("create" | "copy" | "signal") => {
-            let forms = forms.ok_or_else(|| Error::unsupported("插件表单校验需要管理服务"))?;
-            (forms.draft)(&request, bound.is_none())
+            let draft = draft.ok_or_else(|| Error::unsupported("插件表单校验需要管理服务"))?;
+            draft(&request, bound.is_none())
         }
         _ => Err(Error::invalid("未知账户插件请求")),
     }
@@ -202,7 +202,7 @@ impl Account {
                 let request = read::<PluginQuery>(input)?;
                 CommandResult {
                     result_json: query_plugin(
-                        self.strategy.forms.as_ref(),
+                        self.strategy.forms.as_ref().map(|forms| forms.draft),
                         Some(&self.plugin),
                         &request.request_json,
                     )?,

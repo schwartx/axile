@@ -12,6 +12,10 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
+#[path = "config.rs"]
+mod config;
+pub use config::validate_config;
+
 type Catalog = BTreeMap<String, Installation>;
 
 // 同一个适配器可以提供多种交易接口。解析后始终把清单和对应的库一起传递。

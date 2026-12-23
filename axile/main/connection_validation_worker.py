@@ -60,14 +60,17 @@ def _validate(request, output) -> None:
     try:
         if plugin.descriptor.connection_validation is None:
             raise ValueError("交易接口不支持连接验证")
-        config = parse_input(plugin.account_config_model, request["account_config"])
+        config = _core.native_account_config(run.broker_type, request["account_config"], None)
+        if config is None:
+            assert plugin.account_config_model is not None
+            config = to_payload(parse_input(plugin.account_config_model, request["account_config"]), mode="json")
     except (TypeError, ValueError) as exc:
         output.write(json.dumps({"invalid": exception_details(exc)}).encode() + b"\n")
         return
     output.write(b'{"accepted":true}\n')
     output.flush()
     try:
-        _core.validate_connection(run.broker_type, to_payload(config, mode="json"), report)
+        _core.validate_connection(run.broker_type, config, report)
     except Exception as exc:  # noqa: BLE001 - 在进程边界保留原始诊断
         with lock:
             error = connection_step_error(exc)

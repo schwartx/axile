@@ -38,10 +38,16 @@ async def validate_broker_account_config(
     broker_type: str, config: dict[str, object], market: str, check_sources: bool = True
 ) -> dict[str, object]:
     """按交易接口模型校验账户配置并返回可直接持久化的规范化结果。"""
+    from axile.shared._native import _core
+
+    native = _core.native_account_config(broker_type, config, market)
+    if native is not None:
+        return native
     plugin = get_broker_plugin(broker_type)
     if plugin.descriptor.market and market != plugin.descriptor.market.id:
         raise ValueError(f"账户市场与交易接口不匹配，应为 {plugin.descriptor.market.id}")
     try:
+        assert plugin.account_config_model is not None
         validated = parse_input(plugin.account_config_model, config)
         if isinstance(validated, SignalAccountConfig):
             descriptor = signal_market_descriptor(market)
@@ -103,8 +109,8 @@ def validate_trading_plugins(current: dict, fields: dict) -> dict:
     """使用账户进程已注册的算法和交易接口参数模型。"""
     submitted = fields.pop("account_config", None)
     data = _validate_algorithms(current, fields) if fields else {}
-    if submitted is not None or data.keys() & {"broker_type", "market"}:
-        config = current.get("account_config", {}) | (submitted or {})
+    if "account_config" in current:
+        config = current["account_config"]
         validated = asyncio.run(
             validate_broker_account_config(
                 data.get("broker_type", current["broker_type"]),

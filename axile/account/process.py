@@ -12,9 +12,11 @@ def _settings():
     from axile.algorithms.core.context import _AlgorithmLoop
     from axile.shared.account_fields import DEFAULT_NOTIFICATION_HASH
     from axile.shared.config import settings
+    from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
     from axile.shared.portfolio_runner import run_account_portfolio
 
     return {
+        "default_notification": DEFAULT_ACCOUNT_NOTIFICATION_CODE,
         "notification_hash": DEFAULT_NOTIFICATION_HASH,
         "notify_timeout": settings.notify_timeout,
         "algorithm": _AlgorithmLoop,

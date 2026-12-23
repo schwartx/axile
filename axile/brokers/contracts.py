@@ -396,8 +396,8 @@ class BrokerPlugin:
     ----------
     descriptor : BrokerDescriptor
         API 与前端可见的静态描述。
-    account_config_model : type[BaseAccountConfig]
-        用于验证交易接口账户配置的数据类。
+    account_config_model : type[BaseAccountConfig] | None
+        Python 适配器使用的数据类。原生插件由 Rust 按清单校验。
     create_broker : Callable | None
         仅供 Python 适配器创建未登录的柜台实例。
     instrument_kind : str
@@ -421,7 +421,7 @@ class BrokerPlugin:
     """
 
     descriptor: BrokerDescriptor
-    account_config_model: type[BaseAccountConfig]
+    account_config_model: type[BaseAccountConfig] | None
     create_broker: Callable[[BaseAccountConfig], Broker] | None = None
     instrument_kind: Literal["spot", "stock", "futures", "integer_futures", "linear"] = "spot"
     # None 表示没有声明独立动态库。声明过但本机缺库的接口仍可展示交易表单。
@@ -450,7 +450,9 @@ class BrokerPlugin:
         """校验插件运行时契约中的基本不变量."""
         if self.schedule_settings_model is not None and not is_dataclass(self.schedule_settings_model):
             raise TypeError("schedule_settings_model 必须是 dataclass")
-        if not issubclass(self.account_config_model, BaseAccountConfig):
+        if self.library_installed is None and not (
+            self.account_config_model and issubclass(self.account_config_model, BaseAccountConfig)
+        ):
             raise TypeError("account_config_model 必须继承 BaseAccountConfig")
         if self.max_parallel_symbols is not None and self.max_parallel_symbols < 1:
             raise ValueError("max_parallel_symbols 必须大于等于 1")

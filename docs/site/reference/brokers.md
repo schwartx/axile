@@ -30,7 +30,7 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 ## 安装第三方原生插件
 
 1. 以 [axile_broker.h](https://github.com/schwartx/axile/blob/next/axile/brokers/abi/axile_broker.h) 为接口定义，导出 `axile_broker_init`。Rust 插件可以直接依赖仓库内的 `axile-broker-abi`，它在编译期用 bindgen 从同一头文件生成声明。
-2. 参考 [CTP 的 broker.json](https://github.com/schwartx/axile/blob/next/axile/brokers/ctp/broker.json) 声明账户表单、市场、合约类型和实际支持的能力。
+2. 参考 [CTP 的 broker.json](https://github.com/schwartx/axile/blob/next/axile/brokers/ctp/broker.json) 声明账户表单、市场、合约类型和实际支持的能力。Rust 根据 `descriptor.account_form.fields` 校验必填项、选项、金额和地址，应用默认值并移除隐藏字段。可在清单顶层用 `config_patterns` 为文本字段指定 Rust 正则表达式。需要匹配整个字段时使用 `^` 和 `$`。保存参数不会登录柜台。
 3. 在 `~/.axile/brokers/<id>/` 下放入 `broker.json`、动态库和随附依赖。若 `descriptor.broker_type` 为 `demo`，库名在 macOS、Linux、Windows 分别为 `libaxile_demo.dylib`、`libaxile_demo.so`、`axile_demo.dll`。安装或更新后，重启主服务和使用该插件的账户进程。
 
 每个进程首次查找交易接口时，Rust 扫描上述目录、`AXILE_BROKER_PATH` 指定的绝对路径列表和安装前缀下的 `share/axile/brokers/`。清单在进程内复用，动态库按需加载。每一项指向插件目录的**上一级**，路径之间在 Unix 用 `:`，在 Windows 用 `;`。只安装可信插件，同一标识只保留一份。账户配置只能选择标识。

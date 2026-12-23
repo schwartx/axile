@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import MISSING, field, make_dataclass, replace
+from dataclasses import replace
 from functools import partial
-from typing import Annotated, Any, Literal, cast
-
-from msgspec import Meta
+from typing import cast
 
 from axile.brokers.algorithm_scopes import (
     FUTURES_SCOPE_PATTERN,
@@ -47,11 +45,8 @@ from axile.shared.futures_close_policy import close_capability
 from axile.shared.market import CN_FUTURES, CN_STOCK
 from axile.shared.models.account_config import (
     BaseAccountConfig,
-    CTPAccountConfig,
     GMAccountConfig,
     TQAccountConfig,
-    _validate_single_line,
-    validate_connection_endpoint,
 )
 from axile.shared.order_param_model import OrderParamModel
 
@@ -106,50 +101,6 @@ def _create_tq_broker(config: BaseAccountConfig):
     return TQBroker(config)
 
 
-def _form_model(descriptor: BrokerDescriptor) -> type[BaseAccountConfig]:
-    """从已安装插件的表单声明构造管理端输入模型。"""
-
-    def validate(config):
-        for item in descriptor.account_form.fields:
-            value = getattr(config, item.name)
-            condition = item.visible_when
-            if condition and getattr(config, condition.field) != condition.equals:
-                setattr(config, item.name, None)
-            elif value is not None:
-                if item.kind in ("identifier", "secret"):
-                    _validate_single_line(value, item.label)
-                elif item.constraints and (endpoint := item.constraints.endpoint):
-                    if not item.required and not value.strip():
-                        setattr(config, item.name, None)
-                        continue
-                    validate_connection_endpoint(
-                        value,
-                        scheme=endpoint.scheme,
-                        allowed_schemes=frozenset(endpoint.allowed_schemes),
-                        port=endpoint.port,
-                        allow_path=endpoint.allow_path,
-                    )
-
-    fields: list[tuple[str, Any, object]] = [("broker_type", Literal[descriptor.broker_type], descriptor.broker_type)]
-    for item in descriptor.account_form.fields:
-        annotation: Any = {"money": float, "boolean": bool}.get(item.kind, str)
-        if item.options:
-            annotation = Literal[tuple(option.value for option in item.options)]
-        if item.constraints and item.constraints.number:
-            bounds = item.constraints.number
-            limit = Meta(gt=bounds.gt) if bounds.gt is not None else Meta(ge=bounds.gte)
-            annotation = Annotated[annotation, limit]
-        default = item.default
-        if not item.required:
-            annotation = annotation | None
-        elif default is None:
-            default = MISSING
-        fields.append((item.name, annotation, field(default=default, repr=item.kind not in ("secret", "endpoint"))))
-    return make_dataclass(
-        "NativeAccountConfig", fields, bases=(BaseAccountConfig,), kw_only=True, namespace={"validate": validate}
-    )
-
-
 def _contract(broker_type, symbol, quote, params):
     from axile.shared._native import _core
 
@@ -176,7 +127,7 @@ def _native_plugins():
             descriptor=descriptor,
             algorithm_scope_key=scope,
             library_installed=info["installed"],
-            account_config_model=CTPAccountConfig if ctp else _form_model(descriptor),
+            account_config_model=None,
             instrument_kind=info["instrument_kind"],
             trading_day_source=info.get("trading_day_source", "broker"),
             settlement_queries=info.get("settlement_queries", False),

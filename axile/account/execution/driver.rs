@@ -37,11 +37,13 @@ pub struct Strategy {
 
 pub type Portfolio = dyn Fn(&Account, &str, Option<&str>, &Value) -> Result<Value> + Send + Sync;
 
+pub type Draft = fn(&Value, bool) -> Result<Vec<u8>>;
+
 pub struct Forms {
-    pub draft: fn(&Value, bool) -> Result<Vec<u8>>,
+    pub draft: Draft,
     pub validate: fn(&Value, &Value) -> Result<Value>,
     pub notification: fn(&str) -> Result<()>,
-    pub default_notification: fn() -> Result<String>,
+    pub default_notification: String,
 }
 
 /// One algorithm session per execution. It never owns the broker or ledger.

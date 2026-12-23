@@ -31,6 +31,7 @@ use axile_core::runtime::execution::driver::{Forms, Strategy};
 #[pyo3(from_item_all)]
 struct Callbacks {
     notification_hash: String,
+    default_notification: String,
     notify_timeout: bool,
     algorithm: Py<PyAny>,
     portfolio: Py<PyAny>,
@@ -46,7 +47,7 @@ pub(crate) fn strategy_view(account: &Account, py: Python<'_>) -> PyResult<Py<Py
     .into_any())
 }
 
-fn forms() -> Forms {
+fn forms(default_notification: String) -> Forms {
     Forms {
         draft,
         validate: validate_trading_plugins,
@@ -132,7 +133,7 @@ impl AccountWorker {
                     })
                     .map_err(from_py)
                 }),
-                forms: Some(forms()),
+                forms: Some(forms(settings.default_notification)),
             },
         };
         let running = py
@@ -332,6 +333,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .thread_name("axile-account");
     pyo3_async_runtimes::tokio::init(builder);
     m.add_function(wrap_pyfunction!(broker_manifests, m)?)?;
+    m.add_function(wrap_pyfunction!(native_account_config, m)?)?;
     m.add_function(wrap_pyfunction!(validate_connection, m)?)?;
     m.add_function(wrap_pyfunction!(public_quotes, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_account, m)?)?;
@@ -416,6 +418,18 @@ pub fn register_trading(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<super::quotes::Quotes>()?;
     execution::python::register(m)
+}
+
+#[pyfunction]
+fn native_account_config(
+    py: Python<'_>,
+    id: &str,
+    config: &Bound<'_, PyAny>,
+    market: Option<&str>,
+) -> PyResult<Py<PyAny>> {
+    let config = codec::payload(config)?;
+    let value = crate::broker_registry::validate_config(id, market, &config).map_err(to_py)?;
+    json_to_py(py, &value.unwrap_or_default())
 }
 
 #[pyfunction]
@@ -519,7 +533,7 @@ fn prepare_account(py: Python<'_>) -> PyResult<Vec<u8>> {
             let mut line = String::new();
             std::io::stdin().read_line(&mut line)?;
             let _entered = pyo3_async_runtimes::tokio::get_runtime().enter();
-            let reply = super::service::query_plugin(Some(&forms()), None, line.as_bytes());
+            let reply = super::service::query_plugin(Some(draft), None, line.as_bytes());
             super::broker::public::close();
             reply
         })
@@ -547,15 +561,6 @@ pub(super) fn validate_notification(text: &str) -> Result<()> {
     })
     .map_err(from_py)?;
     Ok(())
-}
-
-pub(super) fn default_notification() -> Result<String> {
-    Ok(Python::attach(|py| {
-        py.import("axile.shared.default_account_notification")?
-            .getattr("DEFAULT_ACCOUNT_NOTIFICATION_CODE")?
-            .extract::<String>()
-    })
-    .map_err(from_py)?)
 }
 
 pub(super) fn draft(request: &serde_json::Value, standalone: bool) -> Result<Vec<u8>> {
