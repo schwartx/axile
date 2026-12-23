@@ -239,17 +239,17 @@ pub fn reset_connection_for_config(
 
 pub fn connection_begin(database: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = account_id(request)?;
-    let key = text(request, "config_key")?;
+    let key = config_key(text(request, "broker_type")?, &request["account_config"])?;
     let instance = text(request, "instance_id")?;
     if instance.is_empty() {
         return Err(invalid("instance_id must not be empty"));
     }
     let connection = open_writer(Path::new(database))?;
     immediate(&connection, || {
-        if saved_key(&connection, account_id)?.as_deref() != Some(key) {
+        if saved_key(&connection, account_id)?.as_ref() != Some(&key) {
             return Ok(Value::Null);
         }
-        reset_connection_for_config(&connection, account_id, key)?;
+        reset_connection_for_config(&connection, account_id, &key)?;
         connection
             .execute(
                 "UPDATE account_connection_state SET instance_id=?2, sequence=0 WHERE account_id=?1",

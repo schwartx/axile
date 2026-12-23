@@ -39,7 +39,7 @@ fn close_policy(value: &mut Value) -> Result<()> {
     let products = &mut policy.avoid_close_today;
     for product in products.iter_mut() {
         product.make_ascii_uppercase();
-        if !matches!(product.as_str(), "IC" | "IF" | "IH" | "IM") {
+        if !crate::futures_close::LOCK_PRODUCTS.contains(&product.as_str()) {
             return Err(Error::invalid("无效的锁今品种"));
         }
     }

@@ -107,7 +107,9 @@ async fn dispatch(
             account
                 .blocking(move |a| {
                     let _slot = permit;
-                    a.require_settlement_queries()?;
+                    if !a.plugin.reference_quotes() {
+                        return Err(Error::unsupported("此账户不支持参考行情"));
+                    }
                     a.with_query(|broker| {
                         let mut quotes = Quotes::default();
                         for symbol in request.symbols {

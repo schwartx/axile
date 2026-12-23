@@ -36,6 +36,7 @@ def _manifest(plugin) -> dict:
         "order_param_model": plugin.order_param_model.value,
         "trading_day_source": plugin.trading_day_source,
         "settlement_queries": plugin.settlement_queries,
+        "reference_quotes": plugin.reference_quotes,
         "check_orders": plugin.check_orders,
         "max_parallel_symbols": plugin.max_parallel_symbols,
         "manual_quantities": plugin.manual_quantities,
@@ -78,17 +79,6 @@ def validate_schedule(request: dict) -> dict:
     if request["target"] is not None and hasattr(settings, "validate_target"):
         settings.validate_target(request["target"], request["market"])
     return to_payload(settings, mode="json")
-
-
-def validate_schedule_options(options: dict, target: str | None = None, market: str | None = None) -> dict:
-    """直接解析 Python 账户模型时，复用适配器的专属排程规则。"""
-    try:
-        return {
-            key: validate_schedule(dict(broker_type=key, target=target, market=market, settings=value))
-            for key, value in options.items()
-        }
-    except KeyError as exc:
-        raise ValueError(str(exc)) from exc
 
 
 def algorithm_scopes(request: dict) -> list[str]:

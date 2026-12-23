@@ -8,6 +8,21 @@ from axile.shared.error_details import json_error_value
 from axile.shared.serialization import parse_input
 
 
+class AccountControlConfigError(Exception):
+    """保留原生校验返回的错误码、字段路径与消息。"""
+
+    def __init__(self, code: str, path: list[str], message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.path = path
+        self.message = message
+
+    @property
+    def details(self) -> dict[str, object]:
+        """返回 HTTP 配置错误载荷。"""
+        return {"code": self.code, "path": self.path, "message": self.message}
+
+
 class AdapterError(Exception):
     """把插件输入错误保留为前端使用的结构化 detail。"""
 

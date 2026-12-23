@@ -315,7 +315,13 @@ async fn quotes(
     let timeout = Duration::from_secs_f64(body.timeout_seconds);
     let manager = app.manager()?;
     let mut rows = Map::new();
-    if body.allow_stale && broker == "ctp" {
+    let plugin = tokio::task::spawn_blocking({
+        let broker = broker.to_owned();
+        move || crate::broker_registry::resolve(&broker)
+    })
+    .await?
+    .map_err(|e| Error::invalid(*e.details))?;
+    if body.allow_stale && plugin.reference_quotes() {
         if let Ok(process) = manager.existing((id, account::config_key(broker, config)?)) {
             rows = valuation_quotes(&process, &body.symbols, timeout).await?;
         }
@@ -331,7 +337,11 @@ async fn quotes(
         })).await?;
         rows.extend(serde_json::from_value::<Map<String, Value>>(data).map_err(Error::internal)?);
     }
-    if broker == "ctp" {
+    if plugin.reference_quotes()
+        && crate::instrument::is_domestic_future(
+            plugin.manifest["instrument_kind"].as_str().unwrap(),
+        )
+    {
         let process = manager
             .existing((id, account::config_key(broker, config)?))
             .ok();

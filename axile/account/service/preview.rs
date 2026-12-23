@@ -60,8 +60,16 @@ impl Account {
             request.long_leverage.unwrap_or(long),
             request.short_leverage.unwrap_or(short),
         );
+        let reference_mode = self
+            .plugin
+            .reference_quotes()
+            .then_some(if request.trial || plan {
+                "on_request"
+            } else {
+                "default"
+            });
         let parameters = json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"],
-            "capture_output":request.capture_output,"trial":request.trial,"preview":plan,"ready":ready,"deadline":deadline});
+            "capture_output":request.capture_output,"trial":request.trial,"reference_mode":reference_mode,"preview":plan,"ready":ready,"deadline":deadline});
         let calculate = || (self.strategy.portfolio)(self, &code, None, &parameters);
         let raw = if ready {
             self.with_query(|_| calculate())?

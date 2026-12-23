@@ -158,12 +158,18 @@ impl Account {
         .ok_or_else(|| Error::invalid(format!("未注册市场 {market_id}")))?
         .parse()
         .map_err(Error::invalid)?;
-        let key = db::config_key(broker_type, &config["account_config"])?;
         let instance = id();
-        let binding = json!({"account_id":account_id,"instance_id":instance,"config_key":key});
-        if db::connection_begin(&database, &binding)?.is_null() {
-            return Err(Error::internal("无法注册账户实例"));
-        }
+        let binding = db::connection_begin(
+            &database,
+            &json!({
+                "account_id":account_id, "instance_id":instance,
+                "broker_type":broker_type, "account_config":config["account_config"],
+            }),
+        )?;
+        let key = binding["config_key"]
+            .as_str()
+            .ok_or_else(|| Error::internal("无法注册账户实例"))?
+            .to_owned();
         db::control_monitor_recover(
             &database,
             &json!({"account_id":account_id,"now_ms":clock.ms()}),

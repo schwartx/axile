@@ -20,8 +20,12 @@ fn profile(
     Ok((plugin.manifest, adapter))
 }
 
+pub fn profile_manifest(id: &str) -> Result<std::borrow::Cow<'static, Value>> {
+    profile(id).map(|(manifest, _)| manifest)
+}
+
 pub fn account_fields(id: &str) -> Result<Vec<Value>> {
-    let (manifest, _) = profile(id)?;
+    let manifest = profile_manifest(id)?;
     Ok(super::form_fields(&manifest["descriptor"], true))
 }
 

@@ -1,162 +1,40 @@
-"""账户与组合绑定数据库模型."""
+"""已保存的账户快照。创建和更新由 Rust 校验。"""
 
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Any
 
-from msgspec import UNSET, Meta, UnsetType
-
-from axile.algorithms.config import validate_algorithm
-from axile.brokers.local import SIGNAL_BROKER
-from axile.brokers.python import validate_schedule_options
 from axile.shared.db.models.account_settings import SupplementSettings
-from axile.shared.db.models.account_validation import (
-    _validate_cron_expr,
-    _validate_leverage,
-    _validate_weight_precision,
-)
-from axile.shared.db.models.algorithm_schedule import AlgorithmSchedule, ProductAlgorithm, validate_algorithm_schedule
+from axile.shared.db.models.algorithm_schedule import AlgorithmSchedule, ProductAlgorithm
 from axile.shared.db.models.base import now_str
 from axile.shared.db.models.performance import FeeRate, WeightType
-from axile.shared.futures_close_policy import FuturesClosePolicy
-from axile.shared.models.account_config import prepare_broker_type
 from axile.shared.models.broker import DEFAULT_CLEAR_TIMEOUT_SECONDS, DEFAULT_EXECUTION_TIMEOUT_SECONDS
-from axile.shared.models.cash_flow import CashFlowInput
-from axile.shared.serialization import provided_fields
-
-# HTTP 外层保留 JSON；嵌套约束和公开形状均来自 Rust。
-AccountControlOverrideData = Any
-
-
-class AccountControlConfigError(Exception):
-    """保留原生校验返回的错误码、字段路径与消息。"""
-
-    def __init__(self, code: str, path: list[str], message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.path = path
-        self.message = message
-
-    @property
-    def details(self) -> dict[str, object]:
-        """返回 HTTP 配置错误载荷。"""
-        return {"code": self.code, "path": self.path, "message": self.message}
 
 
 @dataclass(kw_only=True)
-class AccountBase:
-    """账户模型共用字段."""
+class Account:
+    """测试与离线工具使用的账户数据。"""
 
-    backtest_weight_type: WeightType = field(default="cs")
-    backtest_fee_rate: FeeRate = field(default=0.0)
-    name: Annotated[str, Meta(description="账户名称, 必填")]
-    market: Annotated[str, Meta(description="交易市场 ID，例如 cn_stock、cn_futures，必填")]
-    broker_type: Annotated[str, Meta(description="实盘交易接口, 必填")]
-    account_control_preset: Annotated[str, Meta(description="账户控制 preset 标识, 必填")]
-    account_control_override: Annotated[
-        AccountControlOverrideData | None,
-        Meta(description="账户控制的局部 override, 可选；支持 account/group 级规则与 operations.<op>.symbol 级规则"),
-    ] = field(default=None)
-    account_config: Annotated[Dict[str, Any], Meta(description="账户配置, JSON格式, 包含登录信息、API密钥等, 必填")]
-    is_started: Annotated[bool, Meta(description="账户是否已启动, 布尔值, 必填")]
+    name: str
+    market: str
+    broker_type: str
+    brokerage: str
+    account_control_override: dict[str, Any] | None = None
     broker_options: dict[str, dict[str, Any]] = field(default_factory=dict)
     supplement: SupplementSettings | None = None
-    cron_expr: Annotated[str, Meta(description="定时任务表达式, 符合crontab语法, 必填")]
-    remark: Annotated[Optional[str], Meta(description="账户备注信息, 可选")]
-    brokerage: Annotated[str, Meta(description="券商名称, 例如华泰、银河等, 必填")]
-    weight_precision: Annotated[float, Meta(description="权重值的精度, 必须是10的负整数次幂, 默认: 0.01")]
-    long_leverage: Annotated[Optional[float], Meta(description="做多杠杆")] = field(default=None)
-    short_leverage: Annotated[Optional[float], Meta(description="做空杠杆")] = field(default=None)
-    algorithm: Annotated[Dict[str, Any], Meta(description="下单算法,必填")]
+    portfolio_id: int | None = None
+    long_leverage: float | None = None
+    short_leverage: float | None = None
     algorithm_schedule: AlgorithmSchedule = field(default_factory=list)
     product_algorithms: dict[str, ProductAlgorithm] = field(default_factory=dict)
-    empty_positions_algorithm: Annotated[
-        Optional[Dict[str, Any]], Meta(description="清仓算法, 非必填; null 时由执行逻辑回退到默认值")
-    ] = field(default=None)
-    futures_close_policy: FuturesClosePolicy = field(default_factory=FuturesClosePolicy)
-    trade_rules: Annotated[Optional[Dict[str, Any]], Meta(description="交易规则,非必填")]
-    forbidden_symbols: Annotated[Optional[List[str]], Meta(description="禁用品种,非必填")]
-    risk_symbols: Annotated[Optional[List[str]], Meta(description="风险品种,自动平仓,非必填")]
-    feishu_key: Annotated[Optional[str], Meta(description="飞书KEY, 可选")]
-    execution_notification_code: str | None = field(default=None)
-    portfolio_id: Annotated[Optional[int], Meta(description="当前绑定组合 ID（可空，删除组合时 DB 自动设为 NULL）")] = (
-        field(default=None)
-    )
-    write_empty_record: Annotated[
-        Optional[int], Meta(description="是否写入空订单的执行记录, 0/1 或 null 表示不写入,只有设置1才写入, 默认不写入")
-    ] = field(default=None)
-    replay_recording_enabled: Annotated[bool, Meta(description="是否录制已有连接上的执行回放")] = field(default=False)
-    execution_timeout: Annotated[
-        int,
-        Meta(
-            ge=1,
-            description=f"调仓总超时（秒），默认 {DEFAULT_EXECUTION_TIMEOUT_SECONDS}。到期停止发新单，保留已有挂单",
-        ),
-    ] = field(default=DEFAULT_EXECUTION_TIMEOUT_SECONDS)
-    clear_timeout: Annotated[int, Meta(ge=1, description="清仓总超时（秒）")] = DEFAULT_CLEAR_TIMEOUT_SECONDS
-
-    prepare = staticmethod(prepare_broker_type)
-
-    @classmethod
-    def _check_leverage_fields(cls, value: Optional[float]) -> Optional[float]:
-        """校验多空杠杆取值范围."""
-        return _validate_leverage(value)
-
-    def _check_algorithm_field(self) -> None:
-        """按注册表校验下单算法参数。"""
-        if self.algorithm is None:
-            raise ValueError("下单算法不能为空")
-        validate_algorithm(self.algorithm, "下单算法")
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        fields = provided_fields(self)
-        if "broker_options" in fields:
-            self.broker_options = validate_schedule_options(self.broker_options, self.broker_type, self.market)
-        if "weight_precision" in fields:
-            object.__setattr__(self, "weight_precision", _validate_weight_precision(self.weight_precision))
-        if "long_leverage" in fields:
-            object.__setattr__(self, "long_leverage", self._check_leverage_fields(self.long_leverage))
-        if "short_leverage" in fields:
-            object.__setattr__(self, "short_leverage", self._check_leverage_fields(self.short_leverage))
-        if "cron_expr" in fields:
-            _validate_cron_expr(self.cron_expr)
-        if "algorithm" in fields:
-            self._check_algorithm_field()
-        if "empty_positions_algorithm" in fields:
-            validate_algorithm(self.empty_positions_algorithm, "清仓算法")
-        validate_algorithm_schedule(self.algorithm_schedule)
-        if self.algorithm_schedule or self.product_algorithms:
-            from axile.algorithms.config import check_schedules
-            from axile.shared._native import _core
-            from axile.shared.order_param_model import OrderParamModel
-
-            param, keys = _core.algorithm_context(self.broker_type, self.market, list(self.product_algorithms))
-            model = OrderParamModel(param) if param else None
-            self.product_algorithms = dict(zip(keys, self.product_algorithms.values(), strict=True))
-            check_schedules(self.broker_type, model, self.algorithm_schedule, self.product_algorithms)
-
-
-@dataclass(kw_only=True)
-class AccountCreate(AccountBase):
-    """创建账户时使用的载荷."""
-
-    initial_deposit: CashFlowInput | None = None
-
-    __forbid_unknown__ = True
-
-    def validate(self) -> None:
-        """在输入入口检查本对象的业务约束。"""
-        super().validate()
-        if self.initial_deposit is not None and (
-            self.broker_type != SIGNAL_BROKER or self.initial_deposit.direction != "deposit"
-        ):
-            raise ValueError("首次入金只用于创建调仓信号账户")
-
-
-@dataclass(kw_only=True)
-class Account(AccountBase):
-    """账户身份、配置及当前状态。"""
-
+    empty_positions_algorithm: dict[str, Any] | None = None
+    futures_close_policy: dict[str, Any] = field(default_factory=dict)
+    backtest_weight_type: WeightType = "cs"
+    backtest_fee_rate: FeeRate = 0.0
+    execution_notification_code: str | None = None
+    write_empty_record: int | None = None
+    replay_recording_enabled: bool = False
+    execution_timeout: int = DEFAULT_EXECUTION_TIMEOUT_SECONDS
+    clear_timeout: int = DEFAULT_CLEAR_TIMEOUT_SECONDS
     id: int | None = None
     copied_from_account_id: int | None = None
     copied_from_account_name: str | None = None
@@ -175,68 +53,3 @@ class Account(AccountBase):
     forbidden_symbols: list[str] | None = None
     risk_symbols: list[str] | None = None
     feishu_key: str | None = None
-
-    def _check_algorithm_field(self) -> None:
-        """允许历史账户未配置下单算法。"""
-        if self.algorithm:
-            super()._check_algorithm_field()
-
-
-@dataclass(kw_only=True)
-class AccountUpdate:
-    """账户变更时使用的局部更新载荷."""
-
-    name: str | UnsetType = UNSET
-    market: str | UnsetType = UNSET
-    broker_type: str | UnsetType = UNSET
-    account_control_preset: str | UnsetType = UNSET
-    account_control_override: AccountControlOverrideData | None | UnsetType = UNSET
-    account_config: Dict[str, Any] | UnsetType = UNSET
-    is_started: bool | UnsetType = UNSET
-    cron_expr: str | UnsetType = UNSET
-    broker_options: dict[str, dict[str, Any]] | UnsetType = UNSET
-    supplement: SupplementSettings | None | UnsetType = UNSET
-    remark: Optional[str] | UnsetType = UNSET
-    brokerage: str | UnsetType = UNSET
-    backtest_fee_rate: FeeRate | UnsetType = UNSET
-    backtest_weight_type: WeightType | UnsetType = UNSET
-    weight_precision: float | UnsetType = UNSET
-    long_leverage: Optional[float] | UnsetType = UNSET
-    short_leverage: Optional[float] | UnsetType = UNSET
-    algorithm: Dict[str, Any] | UnsetType = UNSET
-    algorithm_schedule: AlgorithmSchedule | UnsetType = UNSET
-    product_algorithms: dict[str, ProductAlgorithm] | UnsetType = UNSET
-    empty_positions_algorithm: Optional[Dict[str, Any]] | UnsetType = UNSET
-    trade_rules: Optional[Dict[str, Any]] | UnsetType = UNSET
-    futures_close_policy: FuturesClosePolicy | UnsetType = UNSET
-    forbidden_symbols: Optional[List[str]] | UnsetType = UNSET
-    risk_symbols: Optional[List[str]] | UnsetType = UNSET
-    feishu_key: Optional[str] | UnsetType = UNSET
-    execution_notification_code: str | None | UnsetType = UNSET
-    portfolio_id: Optional[int] | UnsetType = UNSET
-    write_empty_record: Optional[int] | UnsetType = UNSET
-    replay_recording_enabled: bool | UnsetType = UNSET
-    execution_timeout: Annotated[int, Meta(ge=1)] | UnsetType = UNSET
-    clear_timeout: Annotated[int, Meta(ge=1)] | UnsetType = UNSET
-
-    __forbid_unknown__ = True
-    prepare = staticmethod(prepare_broker_type)
-
-    def validate(self) -> None:
-        """只处理请求实际提交的字段。"""
-        if self.algorithm_schedule is not UNSET:
-            validate_algorithm_schedule(self.algorithm_schedule)
-        if self.broker_options is not UNSET:
-            self.broker_options = validate_schedule_options(self.broker_options)
-        if self.weight_precision is not UNSET:
-            _validate_weight_precision(self.weight_precision)
-        if self.long_leverage is not UNSET:
-            _validate_leverage(self.long_leverage)
-        if self.short_leverage is not UNSET:
-            _validate_leverage(self.short_leverage)
-        if self.cron_expr is not UNSET:
-            _validate_cron_expr(self.cron_expr)
-        if self.algorithm is not UNSET:
-            validate_algorithm(self.algorithm, "下单算法")
-        if self.empty_positions_algorithm is not UNSET:
-            validate_algorithm(self.empty_positions_algorithm, "清仓算法")

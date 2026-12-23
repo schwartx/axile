@@ -1,11 +1,5 @@
-use axile_core::runtime::schedule::{preview::validate_phase, Cron};
+use axile_core::runtime::schedule::preview::validate_phase;
 use pyo3::{exceptions::PyValueError, prelude::*};
-
-#[pyfunction]
-fn validate_account_cron(expr: &str) -> PyResult<()> {
-    Cron::parse(expr).map_err(|error| PyValueError::new_err(error.message))?;
-    Ok(())
-}
 
 #[pyfunction]
 fn validate_stock_phase(name: &str, time: &str, enabled: bool) -> PyResult<()> {
@@ -13,6 +7,5 @@ fn validate_stock_phase(name: &str, time: &str, enabled: bool) -> PyResult<()> {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(validate_stock_phase, m)?)?;
-    m.add_function(wrap_pyfunction!(validate_account_cron, m)?)
+    m.add_function(wrap_pyfunction!(validate_stock_phase, m)?)
 }

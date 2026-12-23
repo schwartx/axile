@@ -17,7 +17,8 @@ mod config;
 #[path = "local/config.rs"]
 mod local;
 pub use config::{
-    account_fields, algorithm_context, ctp_market_config, validate_config, validate_schedule,
+    account_fields, algorithm_context, ctp_market_config, profile_manifest, validate_config,
+    validate_schedule,
 };
 pub use local::quote_source;
 
@@ -32,6 +33,10 @@ pub struct Plugin {
 impl Plugin {
     pub fn descriptor(&self) -> &Value {
         &self.manifest["descriptor"]
+    }
+
+    pub fn reference_quotes(&self) -> bool {
+        self.manifest["reference_quotes"] == true
     }
 
     pub fn adapter(&self) -> Option<&str> {
@@ -167,6 +172,9 @@ fn validate_profile(id: &str, metadata: &mut Value) -> Result<()> {
     ) {
         return Err(Error::invalid(format!("交易接口 {id} 的合约类型无效")));
     }
+    if metadata["descriptor"]["futures_close"] == true {
+        metadata["descriptor"]["futures_close"] = crate::futures_close::capability();
+    }
     match metadata.get("max_parallel_symbols") {
         None => metadata["max_parallel_symbols"] = json!(1),
         Some(Value::Null) => (),
@@ -278,7 +286,9 @@ pub fn resolve(target: &str) -> Result<Plugin> {
 }
 
 fn ctp_profile() -> Result<Value> {
-    Ok(serde_json::from_str(include_str!("ctp/broker.json"))?)
+    let mut info = serde_json::from_str(include_str!("ctp/broker.json"))?;
+    validate_profile("ctp", &mut info)?;
+    Ok(info)
 }
 
 // 独立组合没有账户实例，可以在安装柜台 SDK 前预览内置接口的品种限制。

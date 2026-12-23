@@ -101,19 +101,14 @@ def _stop_process(process: BaseProcess) -> None:
 
 def calculate_sample_portfolio(
     code: str,
-    *,
-    leverage_overrides: dict[str, float] | None = None,
-    simulation_account: SimulationAccount | None = None,
-    output: dict[str, str] | None = None,
+    simulation_account: SimulationAccount,
+    output: dict[str, str],
 ) -> PortfolioTarget:
-    """在一次性子进程中试跑；保留无账户内部调用兼容，不用于正式目标保存。"""
-    values = (
-        {"long_leverage": simulation_account.long_leverage, "short_leverage": simulation_account.short_leverage}
-        if simulation_account is not None
-        else {}
+    """在一次性子进程中试跑准备好的模拟快照。"""
+    settings = ContextSettings(
+        long_leverage=simulation_account.long_leverage, short_leverage=simulation_account.short_leverage
     )
-    values.update(leverage_overrides or {})
-    return _run_portfolio(code, ContextSettings(**values), simulation_account=simulation_account, output=output)
+    return _run_portfolio(code, settings, simulation_account=simulation_account, output=output)
 
 
 def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None) -> dict | Exception:
@@ -243,13 +238,13 @@ def run_account_portfolio(owner: StrategyAccount, code, key, options):
             read_assets = partial(owner.portfolio_assets, key) if key else None
             if options.get("preview"):
                 read_assets = owner.preview_assets
-            reference = owner.reference_quote if owner.broker_type == "ctp" and not key else None
+            reference_mode = options.get("reference_mode")
             context = Context(
                 owner,
                 read_assets=read_assets,
                 settings=settings,
-                reference_quote_reader=reference,
-                use_reference_quotes=reference is not None and not options["trial"] and not options["preview"],
+                reference_quote_reader=owner.reference_quote if reference_mode else None,
+                use_reference_quotes=reference_mode == "default",
             )
             checkpoint()
             with capture_python_output(output):

@@ -208,10 +208,6 @@ impl StrategyAccount {
     fn clock(&self) -> PyResult<AccountClock> {
         Ok(AccountClock(self.owner()?.clock.clone()))
     }
-    #[getter]
-    fn broker_type(&self) -> PyResult<String> {
-        Ok(self.owner()?.plugin.id().to_owned())
-    }
     fn trial_quotes(
         &self,
         py: Python<'_>,

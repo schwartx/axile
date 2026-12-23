@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from uuid import uuid4
 
 from axile.shared._native import _trading
 from axile.shared.db.models import Account
@@ -86,16 +87,23 @@ async def seed_group(path, base):
 
 
 def seed_execution(path, execution_id, now, *, supplement=False):
-    from axile.shared.connection_state import begin_connection_instance
-    from axile.shared.repositories import get_account
-
-    binding = begin_connection_instance(asyncio.run(get_account(1)))
+    account = native_store_call(path, "account_get", {"account_id": 1})
+    binding = native_store_call(
+        path,
+        "connection_begin",
+        {
+            "account_id": 1,
+            "instance_id": uuid4().hex,
+            "broker_type": account["broker_type"],
+            "account_config": account["account_config"],
+        },
+    )
     assert binding is not None
     step_id = asyncio.run(seed_group(path, datetime.fromisoformat(now))) if supplement else None
     request = {
         "account_id": 1,
         "execution_id": execution_id,
-        "instance_id": binding.instance_id,
+        "instance_id": binding["instance_id"],
         "kind": "rebalance",
         "trigger_source": "supplement" if step_id else "manual",
         "broker_type": "ctp",

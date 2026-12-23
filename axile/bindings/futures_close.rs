@@ -24,7 +24,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(contract_product, m)?)?;
     m.add_function(wrap_pyfunction!(product_sessions, m)?)?;
     m.add_function(wrap_pyfunction!(futures_product, m)?)?;
-    m.add("PRESET_VERSION", axile_core::futures_close::VERSION)?;
-    m.add("PRESET_NOTICE", axile_core::futures_close::NOTICE)?;
+    m.add(
+        "FUTURES_CLOSE",
+        axile_storage::python::json_to_py(m.py(), &axile_core::futures_close::capability())?,
+    )?;
     Ok(())
 }

@@ -405,6 +405,7 @@ class BrokerInfo:
     history_prices: bool = False
     history_trades: bool = False
     settlement_queries: bool = False
+    reference_quotes: bool = False
 
     def check_market(self, other: "BrokerInfo") -> None:
         """同一市场的接口须共用名称与交易时段。"""

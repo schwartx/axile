@@ -6,7 +6,6 @@ from pathlib import Path
 
 from axile.main.execution_trace import trace_environment
 from axile.shared._native import _core
-from axile.shared.connection_state import connection_config_key
 from axile.shared.core.db import database_path
 from axile.shared.native_store import native_call
 
@@ -18,11 +17,6 @@ def get_supervisor() -> _core.AccountSupervisor:
     if _supervisor is None:
         raise RuntimeError("账户主管尚未启动")
     return _supervisor
-
-
-def session(account) -> tuple[int, str]:
-    """只读请求绑定调用者读取的配置，实例选择由主管完成。"""
-    return account.id, connection_config_key(account.broker_type, account.account_config)
 
 
 @asynccontextmanager

@@ -2,6 +2,15 @@
 use crate::product_index::product_index;
 use axile_accounting::futures::Policy;
 
+pub(crate) const LOCK_PRODUCTS: [&str; 4] = ["IF", "IH", "IC", "IM"];
+
+pub fn capability() -> serde_json::Value {
+    serde_json::json!({
+        "modes": ["rules"], "preset_version": VERSION,
+        "notice": NOTICE, "avoid_close_today_products": LOCK_PRODUCTS,
+    })
+}
+
 const YESTERDAY: &str = "yesterday_first";
 const TODAY: &str = "today_first";
 
@@ -39,7 +48,7 @@ impl Default for FuturesClosePolicy {
         Self {
             overrides: Default::default(),
             fallback: YESTERDAY.into(),
-            avoid_close_today: ["IC", "IF", "IH", "IM"].map(String::from).into(),
+            avoid_close_today: LOCK_PRODUCTS.map(String::from).into(),
         }
     }
 }

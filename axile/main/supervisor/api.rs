@@ -15,7 +15,6 @@ use super::{catalog, internal, quota, rpc, transaction, Manager, Result};
 
 type Session = (i64, String);
 type Awaitable<'py> = PyResult<Bound<'py, PyAny>>;
-const DEFAULT: Option<Duration> = Some(Duration::from_secs(30));
 
 fn duration(seconds: f64) -> Result<Duration> {
     Duration::try_from_secs_f64(seconds).map_err(|_| Status::invalid_argument("无效 RPC 超时"))
@@ -195,19 +194,6 @@ impl AccountSupervisor {
                         .await?;
                     let result: CommandResult = process.call("WaitConfig", receipt, limit).await?;
                     value(&result.result_json)
-                }
-                .await,
-            )
-        })
-    }
-
-    fn get_assets<'py>(&self, py: Python<'py>, account: Session) -> Awaitable<'py> {
-        let process = self.0.existing(account);
-        future_into_py(py, async move {
-            output(
-                async {
-                    let reply: Assets = process?.call("GetAssets", Empty {}, DEFAULT).await?;
-                    value(&reply.assets_json)
                 }
                 .await,
             )

@@ -39,6 +39,8 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 - `instrument_kind` 取 `stock`、`spot`、`linear`、`futures` 或 `integer_futures`。后两种使用国内期货合约目录，组合目标传本地代码（如 `rb2705`），下单的 `instrument` 携带交易所限定代码。`uppercase_symbols` 让完整交易对按大写匹配算法配置。
 - `max_parallel_symbols` 省略时串行执行，正整数限制同时执行的标的数，`null` 使用宿主的并发上限。`daily_limits` 要求按交易日核对合约和价格限制。
+- 设置 `descriptor.futures_close: true` 可使用 Rust 提供的国内期货平仓预设。账户未配置 `avoid_close_today` 时沿用默认锁今品种，显式传入空数组可关闭锁今。
+- 设置顶层 `reference_quotes: true` 可为已连接账户提供参考行情。手动重算默认使用参考价，试跑和调仓预览需要脚本显式传入 `allow_stale=True`。正式调仓仍按交易行情取价。
 - `market_fields` 仅列出独立行情所需的账户配置字段。无需凭据时填 `[]`，省略表示不提供独立行情。
 - 账户用 `subscribe` 请求执行行情，带 `valuation: true` 时更新持仓估值需要的合约。空合约列表只释放相应用途。合约同时用于执行和估值时，两个用途都结束后再退订。
 - 参与率算法可用累计成交量、推送的每帧增量或 `market_trade` 逐笔成交。行情或成交流中断时分别发送 `clear_books` 或 `clear_trades`。

@@ -109,7 +109,7 @@ class Context:
         ]
 
     def get_quote(self, symbol: str, *, allow_stale: bool = False) -> PriceData:
-        """获取并缓存统一行情；CTP 手动重算统一使用参考价。"""
+        """按本次计算的取价规则分别缓存参考行情和交易行情。"""
         read_reference = self._reference_quote_reader if self._use_reference_quotes or allow_stale else None
         use_reference = read_reference is not None
         cached = self._quotes.get((symbol, use_reference))
