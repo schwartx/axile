@@ -2281,7 +2281,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             quotes[symbol] = selected
         return quotes, errors
 
-    def get_valuation_quote(self, symbol: str) -> UnifiedPriceData:
+    def get_valuation_quote(self, symbol: str, *, require_specs: bool = False) -> UnifiedPriceData:
         """读取最近有效的参考价格，缓存缺价时限时查询柜台快照。"""
         prefix, dot, code = symbol.partition(".")
         exchange = prefix.upper() if dot and prefix.upper() in EXCHANGES else ""
@@ -2291,11 +2291,12 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         with self._lock:
             self._require_session_ready()
             quote = self._valuation_quotes.get(symbol)
-        if quote is None:
+        if quote is None or require_specs:
             if symbol not in self._instruments:
                 self._ensure_instrument_symbols([symbol], timeout=min(self._timeout, 3.0))
             if symbol not in self._instruments:
                 raise ValueError(f"未知 CTP 合约: {symbol}")
+        if quote is None:
             quote = self._query_valuation_snapshot(symbol, reference_only=True)
             if quote is None:
                 raise ValueError(f"无法获取 CTP 参考行情: {symbol}，行情未就绪")
