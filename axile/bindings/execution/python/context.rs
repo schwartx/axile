@@ -105,7 +105,7 @@ impl Leg {
     }
     fn market_unavailable<T>(&self, py: Python<'_>, message: &str) -> PyResult<T> {
         Err(PyErr::from_value(
-            py.import("axile.shared.market_data_validation")?
+            py.import("axile.brokers.python.market_data")?
                 .call_method1("MarketDataUnavailableError", (&self.symbol, message))?,
         ))
     }

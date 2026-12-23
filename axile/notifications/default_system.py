@@ -4,8 +4,8 @@ DEFAULT_SYSTEM_NOTIFICATION_CODE = '''import json
 import os
 from urllib.request import Request, urlopen
 
-from axile.shared.notification_context import SystemNotificationContext
-from axile.shared.quota_warning_card import build_quota_warning_card
+from axile.notifications.context import SystemNotificationContext
+from axile.notifications.quota_warning_card import build_quota_warning_card
 
 
 def notify(context: SystemNotificationContext) -> None:

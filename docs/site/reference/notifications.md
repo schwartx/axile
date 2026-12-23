@@ -72,4 +72,4 @@ def notify(context):
 
 默认飞书通知由 Rust 直接发送。自定义函数可用 `os.getenv("AXILE_ACCOUNT_FEISHU_KEY")` 读取当前账户的机器人 Key。凭据只注入脚本自己的 `os` 视图，不修改主进程环境。保存函数会保留当前账户的机器人。试跑优先使用本次设置，只有保存后才会更新账户。未保存或取消编辑不会修改已保存配置。密钥不要放进通知正文或日志。默认飞书通知本身也是可编辑函数。
 
-系统执行告警位于“系统告警”，账户执行通知位于账户设置，它们接收的事件与字段不同。完整账户通知定义见[通知上下文源码](https://github.com/zengbin93/axile/blob/main/axile/shared/notification_context.py)。
+系统执行告警位于“系统告警”，账户执行通知位于账户设置，它们接收的事件与字段不同。完整账户通知定义见[通知上下文源码](https://github.com/schwartx/axile/blob/next/axile/notifications/context.py)。

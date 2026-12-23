@@ -22,9 +22,9 @@ class EntryContract:
 
 
 CONTRACTS: dict[EditorKind, EntryContract] = {
-    "portfolio": EntryContract("calculate_portfolio", "axile.shared.context", "Context"),
-    "account_notification": EntryContract("notify", "axile.shared.notification_context", "AccountNotificationContext"),
-    "system_notification": EntryContract("notify", "axile.shared.notification_context", "SystemNotificationContext"),
+    "portfolio": EntryContract("calculate_portfolio", "axile.portfolio.context", "Context"),
+    "account_notification": EntryContract("notify", "axile.notifications.context", "AccountNotificationContext"),
+    "system_notification": EntryContract("notify", "axile.notifications.context", "SystemNotificationContext"),
     "signal_quotes": EntryContract("fetch_quotes", None, "list[str]", "symbols"),
     "signal_account": EntryContract("fetch_account", "axile.brokers.rebalance_signal", "SignalAccountContext"),
 }

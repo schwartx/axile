@@ -12,10 +12,10 @@ def _settings():
     from axile.algorithms.config import validate_algorithms
     from axile.algorithms.core.context import _AlgorithmLoop
     from axile.brokers.local.quotes import custom_quote_payload
+    from axile.notifications.default_account import DEFAULT_ACCOUNT_NOTIFICATION_CODE
+    from axile.notifications.function import validate_notification_function
+    from axile.portfolio.runner import run_account_portfolio
     from axile.shared.config import settings
-    from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
-    from axile.shared.notification_function import validate_notification_function
-    from axile.shared.portfolio_runner import run_account_portfolio
 
     return {
         "default_notification": DEFAULT_ACCOUNT_NOTIFICATION_CODE,

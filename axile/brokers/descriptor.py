@@ -9,9 +9,9 @@ from typing import Annotated, ClassVar, Literal
 
 from msgspec import Meta
 
+from axile.portfolio.simulation import SimulationAccount
 from axile.shared.constants import DEFAULT_CLEAR_TIMEOUT_SECONDS
 from axile.shared.order_param_model import OrderParamModel
-from axile.shared.simulation import SimulationAccount
 
 
 class MarketSchedule(StrEnum):

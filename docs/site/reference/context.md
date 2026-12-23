@@ -67,4 +67,4 @@ quote = context.get_quote("rb2701")
 
 预览从已核对的账本读取资产。试跑不会自动执行返回的目标。Python 代码仍在受信任的环境运行，请勿调用外部交易接口或遗留后台任务。
 
-完整定义见 [Context 源码](https://github.com/zengbin93/axile/blob/main/axile/shared/context.py) 和[统一模型目录](https://github.com/zengbin93/axile/tree/main/axile/shared/models)。
+完整定义见 [Context 源码](https://github.com/schwartx/axile/blob/next/axile/portfolio/context.py) 和[统一模型目录](https://github.com/schwartx/axile/tree/next/axile/shared/models)。

@@ -19,7 +19,7 @@
 先使用固定权重，确认返回值含义：
 
 ```python
-from axile.shared.context import Context
+from axile.portfolio.context import Context
 
 
 def calculate_portfolio(context: Context) -> dict[str, float]:

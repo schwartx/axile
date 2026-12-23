@@ -2,12 +2,12 @@
 
 import asyncio
 import json
+from datetime import UTC
 
 import pytest
 
-from axile.algorithms.utils.clock import clock_now_ms
+from axile.algorithms.utils.clock import clock_now_iso, clock_now_ms
 from axile.shared._native._trading import PriceData
-from axile.shared.db.models import now_str
 from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
 from tests.support._business_facts_test_support import rows, sql
@@ -27,7 +27,7 @@ def quotes(code, symbols):
             asks=[(10.0, 1000.0)],
             volume=100.0,
             timestamp=clock_now_ms(),
-            update_time=now_str(),
+            update_time=clock_now_iso(tz=UTC),
         )
         for s in symbols
     }

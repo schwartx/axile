@@ -39,9 +39,9 @@ from axile.brokers.python.registry import (
     DuplicateBrokerError,
     register_broker,
 )
+from axile.portfolio.simulation import SimulationAccount
 from axile.shared._native import _core
 from axile.shared.serialization import from_payload, validate_input
-from axile.shared.simulation import SimulationAccount
 
 __all__ = [
     "CN_FUTURES",

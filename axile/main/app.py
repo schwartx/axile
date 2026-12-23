@@ -12,13 +12,13 @@ from axile.main.adapters import callbacks
 from axile.main.execution.environment import package_version
 from axile.main.execution_trace import trace_root
 from axile.main.supervisor import account_services
+from axile.notifications.default_account import DEFAULT_ACCOUNT_NOTIFICATION_CODE
+from axile.notifications.default_system import DEFAULT_SYSTEM_NOTIFICATION_CODE
 from axile.shared._native import _core
 from axile.shared.config import CONFIG_TOML_PATH, is_configured, settings
 from axile.shared.core.db import database_path
 from axile.shared.core.log_config import setup_logging
 from axile.shared.core.single_worker import ensure_single_worker
-from axile.shared.default_account_notification import DEFAULT_ACCOUNT_NOTIFICATION_CODE
-from axile.shared.default_system_notification import DEFAULT_SYSTEM_NOTIFICATION_CODE
 from axile.shared.native_store import native_call
 
 

@@ -8,13 +8,12 @@ from uuid import uuid4
 from axile.algorithms.utils.clock import clock_monotonic
 from axile.brokers.python.broker import Broker
 from axile.brokers.python.fields import native_number
-from axile.brokers.python.market_data import MarketDataStatus
+from axile.brokers.python.market_data import MarketDataStatus, MarketDataUnavailableError
 from axile.brokers.tq.config import TQAccountConfig
 from axile.brokers.tq.converters import has_position, to_order, to_positions, to_trade
 from axile.brokers.tq.runtime import TQRuntime
 from axile.shared._native import _trading
 from axile.shared.constants.trading import OrderType
-from axile.shared.market_data_validation import MarketDataUnavailableError
 
 _OFFSET_MAP = {
     "open": "OPEN",

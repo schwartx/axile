@@ -401,22 +401,27 @@ def prepare_database(path: Path, checkout: Path) -> None:
     from axile.shared._native import _core
 
     if callable(getattr(_core, "migration_upgrade", None)):
-        from axile.shared.db.models import Account, Portfolio
         from axile.shared.native_store import native_operation_sync
-        from axile.shared.serialization import to_payload
 
         initialize_benchmark_database(path)
-        portfolio = Portfolio(
+        portfolio = dict(
             name="synthetic",
             market="cn_futures",
             custom_calc_py_code="def calc(): return {}",
             created_at="2025-01-01T09:00:00",
             updated_at="2025-01-01T09:00:00",
         )
-        native_operation_sync(
-            "portfolio_operation", {"op": "create", "portfolio": to_payload(portfolio, mode="json")}, database=str(path)
-        )
-        account = Account(
+        native_operation_sync("portfolio_operation", {"op": "create", "portfolio": portfolio}, database=str(path))
+        account = dict(
+            is_started=False,
+            account_config={},
+            broker_options={},
+            account_control_preset="default",
+            cron_expr="",
+            weight_precision=0.01,
+            algorithm={},
+            execution_timeout=180,
+            futures_close_policy={},
             name="synthetic",
             market="cn_futures",
             broker_type="ctp",
@@ -429,7 +434,7 @@ def prepare_database(path: Path, checkout: Path) -> None:
         )
         native_operation_sync(
             "account_create",
-            {"account": to_payload(account, mode="json"), "now": "2025-01-01T09:00:00"},
+            {"account": account, "now": "2025-01-01T09:00:00"},
             database=str(path),
         )
         return

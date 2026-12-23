@@ -10,17 +10,17 @@ from multiprocessing.connection import Connection
 from typing import TYPE_CHECKING, cast
 
 from axile.algorithms.utils.clock import clock_monotonic
-from axile.shared._native._trading import PriceData
-from axile.shared.context import Context, ContextSettings
-from axile.shared.market_data import MarketDataUnavailable
-from axile.shared.models.portfolio_target import PortfolioTarget
-from axile.shared.portfolio_function import (
+from axile.portfolio.context import Context, ContextSettings
+from axile.portfolio.function import (
     PortfolioFunctionError,
     _error_from_exception,
     calculate_portfolio_target,
 )
+from axile.portfolio.simulation import SimulationAccount
+from axile.portfolio.target import PortfolioTarget
+from axile.shared._native import _trading
+from axile.shared.market_data import MarketDataUnavailable
 from axile.shared.python_output import capture_python_output
-from axile.shared.simulation import SimulationAccount
 
 if TYPE_CHECKING:
     from multiprocessing.process import BaseProcess
@@ -36,7 +36,7 @@ PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS = 5.0
 PORTFOLIO_RPC_TIMEOUT = PORTFOLIO_FUNCTION_TIMEOUT_SECONDS + PORTFOLIO_FUNCTION_IPC_GRACE_SECONDS
 
 
-type QuoteReader = Callable[[list[str]], dict[str, PriceData]]
+type QuoteReader = Callable[[list[str]], dict[str, _trading.PriceData]]
 QUERY_BATCH_SIZE = 50
 
 

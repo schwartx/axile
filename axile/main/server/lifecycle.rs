@@ -168,7 +168,7 @@ async fn create(
     } else {
         Value::Null
     };
-    let (mut account, algorithms) = prepare(&app, body, !existing.is_null(), false).await?;
+    let (account, algorithms) = prepare(&app, body, !existing.is_null(), false).await?;
     if !existing.is_null() {
         return app.created(existing, None).await;
     }
@@ -178,8 +178,7 @@ async fn create(
             super::notifications::validate_notification(&app, code).await?;
         }
     }
-    let (products, child) = app.prepare_algorithms(algorithms).await?;
-    account["product_algorithms"] = products;
+    let child = app.prepare_algorithms(algorithms).await?;
     check_preset(&account)?;
     if account["broker_type"] == "rebalance_signal"
         && (account["initial_deposit"].is_null()
@@ -231,7 +230,7 @@ async fn copy(
     draft["is_started"] = json!(false);
     draft["replay_recording_enabled"] = json!(false);
     let (account, algorithms) = prepare(&app, draft, false, true).await?;
-    let (_, child) = app.prepare_algorithms(algorithms).await?;
+    let child = app.prepare_algorithms(algorithms).await?;
     let config = &account["account_config"];
     let request = json!({"account_id":id, "name":name, "source_updated_at":source["updated_at"], "account_config":config, "now":now()});
     app.jobs

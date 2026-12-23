@@ -4,7 +4,7 @@ import asyncio
 import inspect
 from functools import partial
 
-from axile.shared.adapter_input import AccountControlConfigError, AdapterError, parse_body
+from axile.main.adapters.input import AccountControlConfigError, AdapterError, parse_body
 from axile.shared.serialization import to_payload
 
 __all__ = ["AdapterError", "callbacks", "parse_body"]

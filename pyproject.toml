@@ -132,10 +132,11 @@ venv = ".venv"
 include = [
     "axile/shared",
     "axile/algorithms",
-    "axile/shared/models",
+    "axile/portfolio",
+    "axile/notifications",
+    "axile/brokers/python/market_data.py",
     "axile/main/adapters",
     "axile/main/app.py",
-    "axile/shared/core",
 ]
 exclude = [
     ".venv",

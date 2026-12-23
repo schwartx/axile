@@ -11,8 +11,8 @@ from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
+from axile.notifications.function import compile_notification, validate_notification_function
 from axile.shared.function_contract import accepts_context
-from axile.shared.notification_function import compile_notification, validate_notification_function
 from axile.shared.python_output import TrialStream
 
 # 正式发送按账户串行。运行时取出，超时仍在执行的线程不能再被复用。

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from axile.shared._native._trading import AccountAssets, PriceData
+from axile.shared._native import _trading
 
 if TYPE_CHECKING:
     from axile.brokers.descriptor import BrokerDefaults
@@ -15,8 +15,8 @@ if TYPE_CHECKING:
 class SimulationAccount:
     """用户可编辑的统一账户、行情及多空杠杆快照。"""
 
-    account: AccountAssets
-    quotes: list[PriceData]
+    account: _trading.AccountAssets
+    quotes: list[_trading.PriceData]
     long_leverage: float
     short_leverage: float
 
@@ -29,7 +29,7 @@ def simulation_account_preset(
     """按插件提供的标的、价格、乘数和最小价位生成组合试算示例。"""
     update_time = "2026-01-01T00:00:00+00:00"
     return SimulationAccount(
-        account=AccountAssets(
+        account=_trading.AccountAssets(
             available_cash=1_000_000,
             total_asset=1_000_000,
             market_value=0,
@@ -39,7 +39,7 @@ def simulation_account_preset(
             source="simulation",
         ),
         quotes=[
-            PriceData(
+            _trading.PriceData(
                 symbol=symbol,
                 last_price=price,
                 bids=[(price - tick, 100)],

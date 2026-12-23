@@ -18,6 +18,37 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// 每日时段按起点排序。检查下一段的起点时，最后一段也要检查次日第一段。
+pub(super) fn validate_algorithm_schedule(rules: &[Value]) -> Result<()> {
+    let mut periods = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let invalid = || Error::invalid("算法时段必须且只能包含 start、end 和 algorithm");
+        let fields = rule.as_object().ok_or_else(invalid)?;
+        let start = rule["start"].as_str().ok_or_else(invalid)?;
+        let end = rule["end"].as_str().ok_or_else(invalid)?;
+        if fields.len() != 3 || !rule["algorithm"].is_object() {
+            return Err(invalid());
+        }
+        let (a, b) = (minute(start)?, minute(end)?);
+        if a == b {
+            return Err(Error::invalid("时段开始和结束不能相同"));
+        }
+        periods.push((a, b, start, end));
+    }
+    if periods.len() > 1 {
+        periods.sort_unstable_by_key(|p| p.0);
+        for (i, &(a, b, start, end)) in periods.iter().enumerate() {
+            let (next, _, from, to) = periods[(i + 1) % periods.len()];
+            if contains(next, a, b) {
+                return Err(Error::invalid(format!(
+                    "时段 {from}–{to} 与 {start}–{end} 重叠"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Step {
     id: String,
     due: Local,

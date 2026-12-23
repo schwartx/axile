@@ -12,9 +12,10 @@ from math import isfinite
 from threading import Thread
 from typing import Any, NamedTuple, Self
 
-from axile.shared._native._trading import Leg, OrderState, PositionQuantities, PriceData, Trade
-from axile.shared._native._trading import Progress as Progress
-from axile.shared.order_input_validation import OrderInputValidationError, validate_order_numbers
+from axile.algorithms.exceptions import AlgorithmParamsError, OrderInputValidationError
+from axile.shared._native import _trading
+
+Progress = _trading.Progress
 
 # 模型和 SDK 分开排队。取消策略时，未完成的同步推理不阻塞账户循环关闭。
 _models = ThreadPoolExecutor(thread_name_prefix="axile-model")
@@ -43,7 +44,7 @@ class MarketTrade(NamedTuple):
 class Quote:
     """只读盘口。单档访问不构造整份深度。"""
 
-    _data: PriceData
+    _data: _trading.PriceData
     buy: bool | None = None
 
     def _check_book(self) -> None:
@@ -136,7 +137,7 @@ class OrderHandle:
     _ctx: AlgorithmContext
     _handle: int
 
-    def snapshot(self) -> OrderState:
+    def snapshot(self) -> _trading.OrderState:
         """一次取得拆单及改价后的汇总状态。"""
         return self._ctx._order(self._handle)
 
@@ -176,7 +177,7 @@ class OrderHandle:
         return self.snapshot().pending
 
     @property
-    def trades(self) -> list[Trade]:
+    def trades(self) -> list[_trading.Trade]:
         """按账本身份去重的逐笔成交。"""
         return self._ctx._trades(self._handle)
 
@@ -233,7 +234,7 @@ class OrderHandle:
         return self
 
 
-class AlgorithmContext(Leg):
+class AlgorithmContext(_trading.Leg):
     """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
     def __init__(self, leg):
@@ -242,7 +243,7 @@ class AlgorithmContext(Leg):
         self._evidence: ContextVar[Quote | None] = ContextVar("quote", default=None)
 
     @property
-    def position(self) -> PositionQuantities:
+    def position(self) -> _trading.PositionQuantities:
         """当前可核清的净仓、双边数量及各自可平量。"""
         values = self._position()
         if values is None:
@@ -255,7 +256,7 @@ class AlgorithmContext(Leg):
         return [OrderHandle(self, handle) for handle in self._orders()]
 
     @property
-    def trades(self) -> list[Trade]:
+    def trades(self) -> list[_trading.Trade]:
         """按账本身份去重的逐笔成交。"""
         return self._trades(None)
 
@@ -269,7 +270,7 @@ class AlgorithmContext(Leg):
         """读取最新行情，缺失或无效时拒绝用其报价。"""
         return self._observe(self._latest())
 
-    def _observe(self, data: PriceData) -> Quote:
+    def _observe(self, data: _trading.PriceData) -> Quote:
         quote = self._evidence.get()
         if quote is None or quote._data is not data:
             quote = Quote(data, self.buy)
@@ -287,7 +288,7 @@ class AlgorithmContext(Leg):
         """等到指定的单调时间点。"""
         await _wait(self._wait_until(timestamp))
 
-    async def next_trade(self, timeout: float | None = None) -> Trade | None:
+    async def next_trade(self, timeout: float | None = None) -> _trading.Trade | None:
         """按账本成交身份逐笔消费本腿成交，截止时返回 None。"""
         _, _, trade = await _wait(self._wait_trade(self._deadline(timeout)))
         return trade
@@ -319,7 +320,8 @@ class AlgorithmContext(Leg):
         return trade
 
     def _order_input(self, quantity: float | None, price: float | None, market: bool, retain: bool):
-        validate_order_numbers(quantity, price)
+        if isinstance(quantity, bool) or isinstance(price, bool):
+            raise OrderInputValidationError("委托数量和价格不能是布尔值")
         evidence = self._evidence.get()
         if evidence is None:
             quote = self._latest()
@@ -377,7 +379,6 @@ class _AlgorithmLoop:
     def resolve(config, broker, model):
         from axile.algorithms.core.base import resolve_algorithm_metadata
         from axile.shared.order_param_model import OrderParamModel
-        from axile.shared.request import AlgorithmParamsError
 
         name = config["method"]
         meta = resolve_algorithm_metadata(name, broker, OrderParamModel(model))

@@ -5,24 +5,29 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from axile.shared._native import _trading
-from axile.shared.db.models import Account
-from axile.shared.serialization import to_payload
 from tests.conftest import native_store_call
 
 
 def create_account(path, *, broker_type="ctp", **overrides):
-    account = Account(
-        id=1,
-        name=f"{broker_type}-sim",
-        market="cn_futures",
-        broker_type=broker_type,
-        is_started=True,
-        brokerage=broker_type,
+    account = {
+        "name": f"{broker_type}-sim",
+        "market": "cn_futures",
+        "broker_type": broker_type,
+        "brokerage": broker_type,
+        "is_started": True,
+        "account_config": {},
+        "broker_options": {},
+        "account_control_preset": "default",
+        "cron_expr": "",
+        "weight_precision": 0.01,
+        "algorithm": {},
+        "execution_timeout": 180,
+        "futures_close_policy": {},
+        "backtest_weight_type": "cs",
+        "backtest_fee_rate": 0.0,
         **overrides,
-    )
-    result = native_store_call(
-        path, "account_create", {"account": to_payload(account, mode="json"), "now": "2026-10-23T10:00:00+08:00"}
-    )
+    }
+    result = native_store_call(path, "account_create", {"account": account, "now": "2026-10-23T10:00:00+08:00"})
     assert isinstance(result, dict)
     return result["account"]
 

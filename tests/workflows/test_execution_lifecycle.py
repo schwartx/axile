@@ -2,13 +2,14 @@
 
 import asyncio
 import json
+from datetime import UTC
 from unittest.mock import Mock
 
 import pytest
 
+from axile.algorithms.utils.clock import clock_now_iso
 from axile.shared._native._core import NativeError
 from axile.shared.core import db
-from axile.shared.db.models import now_str
 from axile.shared.native_store import native_operation
 from axile.shared.protocol import account_pb2 as pb
 from tests.conftest import native_store_call
@@ -35,7 +36,7 @@ def test_target_refresh_rejects_changed_account_binding(native_database):
     request = {"op": "context", "portfolio_id": 1}
     context = native_store_call(native_database, "portfolio_operation", request)
     account = {**context["account"], "id": 2, "name": "second", "portfolio_id": None}
-    native_store_call(native_database, "account_create", {"account": account, "now": now_str()})
+    native_store_call(native_database, "account_create", {"account": account, "now": clock_now_iso(tz=UTC)})
     sql(native_database, "UPDATE account SET portfolio_id=1 WHERE id=2")
 
     request["expected_binding"] = context["account_id"]
@@ -44,7 +45,7 @@ def test_target_refresh_rejects_changed_account_binding(native_database):
 
     binding = dict(portfolio_id=1, account_id=context["account_id"], by_account=False)
     weights = {"rb2705": 0.1}
-    snapshot = dict(binding, op="append", source="manual", calculated_at=now_str())
+    snapshot = dict(binding, op="append", source="manual", calculated_at=clock_now_iso(tz=UTC))
     snapshot.update(raw_weights=weights, normalized_weights=weights)
     with pytest.raises(NativeError, match="ACCOUNT_CONFLICT"):
         native_store_call(native_database, "target_operation", snapshot)
@@ -88,7 +89,7 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(native_databa
     monkeypatch.setattr(db, "database_path", lambda: str(native_database))
     create_account(native_database, portfolio_id=None)
     key = "timeout"
-    now = now_str()
+    now = clock_now_iso(tz=UTC)
     accepted = await asyncio.to_thread(seed_execution, native_database, key, now)
     await native_operation("execution_started", {**accepted, "started_at": now})
     for _ in range(2):
@@ -101,7 +102,7 @@ async def test_timeout_alert_recovers_as_unknown_without_repeating(native_databa
             timeout_notification={"event_id": f"system:{key}:execution_timeout", "execution_id": key},
         )
     await native_operation("notifications_claim", {"account_id": 1})
-    await native_operation("notifications_recover", {"finished_at": now_str()})
+    await native_operation("notifications_recover", {"finished_at": clock_now_iso(tz=UTC)})
 
     (event,) = rows(native_database, "notification_event")
     assert (event["event_type"], event["status"]) == ("execution_timeout", "unknown")

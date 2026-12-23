@@ -40,7 +40,7 @@ impl Service {
         command
     }
 
-    pub(super) async fn prepare_algorithms(&self, request: Value) -> Result<(Value, Child)> {
+    pub(super) async fn prepare_algorithms(&self, request: Value) -> Result<Child> {
         let mut child = self
             .manager()?
             .options
@@ -58,7 +58,8 @@ impl Service {
         .await
         .map_err(|_| Error::new(504, "账户算法校验超时"))?
         .map_err(Error::internal)?;
-        Ok((reply(&line)?, child))
+        reply(&line)?;
+        Ok(child)
     }
 
     pub(super) async fn query_plugin(&self, id: Option<i64>, request: Value) -> Result<Value> {

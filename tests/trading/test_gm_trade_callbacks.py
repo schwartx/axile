@@ -57,7 +57,7 @@ def test_early_native_trade_callback_replays_after_canonical_order_is_added(monk
 def test_gm_auction_keeps_last_trade_and_validates_reference_at_use():
     """跨阶段的报价仍原样交付，由使用方拒绝。"""
     from axile.brokers.gm.common import from_gm_current
-    from axile.shared.market_data_validation import market_data_error
+    from axile.shared._native._trading import market_data_error
 
     at = datetime.fromisoformat("2026-12-22T09:19:59+08:00")
     tick = {

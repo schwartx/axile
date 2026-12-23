@@ -137,11 +137,11 @@ impl AccountWorker {
                     }),
                     algorithms: Box::new(move |fields| {
                         Python::attach(|py| {
-                            let result = settings
+                            settings
                                 .validate_algorithms
-                                .call1(py, (json_to_py(py, fields)?,))?;
-                            codec::payload(result.bind(py))
+                                .call1(py, (json_to_py(py, fields)?,))
                         })
+                        .map(|_| ())
                         .map_err(from_py)
                     }),
                     notification: Box::new(move |code| {

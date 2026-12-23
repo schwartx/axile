@@ -1,5 +1,5 @@
 //! 只接受客户端字段。配置版本来自本实例，插件只接收自身负责的变更。
-use super::super::schedule::Cron;
+use super::super::schedule::{validate_algorithm_schedule, Cron};
 use super::{Error, Result};
 use crate::{
     broker_registry, futures_close::FuturesClosePolicy, runtime::execution::driver::Forms,
@@ -164,6 +164,15 @@ fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -
     Ok(())
 }
 
+fn scheduled_algorithms(rules: &Value, label: &str, checks: &mut Vec<Value>) -> Result<()> {
+    let rules = rules
+        .as_array()
+        .ok_or_else(|| Error::invalid("算法时段必须是数组"))?;
+    validate_algorithm_schedule(rules)?;
+    checks.extend(rules.iter().map(|r| json!([label, r["algorithm"]])));
+    Ok(())
+}
+
 /// 创建、复制和编辑共享配置边界。算法只接收受影响的参数与委托模型。
 fn prepare_plugins(current: &Value, data: &mut Map<String, Value>) -> Result<Option<Value>> {
     let changed = data.contains_key("broker_type") || data.contains_key("market");
@@ -198,33 +207,73 @@ fn prepare_plugins(current: &Value, data: &mut Map<String, Value>) -> Result<Opt
         broker_registry::validate_schedule(&broker, &market, &mut options)?;
         data.insert("broker_options".into(), options);
     }
-    let mut algorithms = Map::new();
-    for &key in ALGORITHMS {
-        if let Some(value) = data.get(key) {
-            algorithms.insert(key.into(), value.clone());
-        } else if changed {
-            algorithms.insert(key.into(), current[key].clone());
-        }
-    }
-    if algorithms.is_empty() {
+    prepare_algorithms(&broker, &market, changed, current, data)
+}
+
+fn prepare_algorithms(
+    broker: &str,
+    market: &str,
+    changed: bool,
+    current: &Value,
+    data: &mut Map<String, Value>,
+) -> Result<Option<Value>> {
+    if !changed && !ALGORITHMS.iter().any(|&k| data.contains_key(k)) {
         return Ok(None);
     }
-    let products = algorithms
-        .get_mut("product_algorithms")
-        .and_then(Value::as_object_mut);
+    let affected = |key: &str| {
+        data.get(key)
+            .or_else(|| current.get(key).filter(|_| changed))
+    };
+    let mut checks = Vec::new();
+    for (key, label) in [
+        ("algorithm", "下单算法"),
+        ("empty_positions_algorithm", "清仓算法"),
+    ] {
+        if let Some(config) = affected(key).filter(|c| !c.is_null()) {
+            checks.push(json!([label, config]));
+        }
+    }
+    if let Some(rules) = affected("algorithm_schedule") {
+        scheduled_algorithms(rules, "时段算法", &mut checks)?;
+    }
+    let products = affected("product_algorithms").and_then(Value::as_object);
     let codes = products
-        .as_ref()
         .map(|p| p.keys().cloned().collect())
         .unwrap_or_default();
-    let (model, keys) = broker_registry::algorithm_context(&broker, &market, codes)?;
+    let (model, keys) = broker_registry::algorithm_context(broker, market, codes)?;
     if let Some(profiles) = products {
-        *profiles = keys
-            .into_iter()
-            .zip(std::mem::take(profiles).into_iter().map(|(_, value)| value))
-            .collect();
+        let mut normalized = Map::new();
+        for (key, profile) in keys.into_iter().zip(profiles.values()) {
+            let mut fields = profile
+                .as_object()
+                .ok_or_else(|| Error::invalid("品种配置必须是对象"))?
+                .clone();
+            if fields
+                .keys()
+                .any(|k| !matches!(k.as_str(), "algorithm" | "algorithm_schedule"))
+            {
+                return Err(Error::invalid(format!("{key} 的算法配置包含未知字段")));
+            }
+            let algorithm = fields
+                .get_mut("algorithm")
+                .filter(|a| a.is_object())
+                .ok_or_else(|| Error::invalid(format!("{key} 必须配置默认算法")))?;
+            if algorithm["params"].is_null() {
+                algorithm["params"] = json!({});
+            }
+            checks.push(json!([format!("{key} 默认算法"), algorithm]));
+            let rules = fields
+                .entry("algorithm_schedule")
+                .or_insert_with(|| json!([]));
+            scheduled_algorithms(rules, &format!("{key} 时段算法"), &mut checks)?;
+            normalized.insert(key, Value::Object(fields));
+        }
+        if data.contains_key("product_algorithms") {
+            data.insert("product_algorithms".into(), Value::Object(normalized));
+        }
     }
     Ok(Some(
-        json!({"broker_type":broker,"order_param_model":model,"algorithms":algorithms}),
+        json!({"broker_type":broker,"order_param_model":model,"algorithms":checks}),
     ))
 }
 
@@ -257,10 +306,7 @@ pub(super) fn prepare(
     if has_plugins {
         if let Some(input) = prepare_plugins(current, data)? {
             let forms = forms.ok_or_else(|| Error::unsupported("算法校验需要管理服务"))?;
-            let products = (forms.algorithms)(&input)?;
-            if data.contains_key("product_algorithms") {
-                data.insert("product_algorithms".into(), products);
-            }
+            (forms.algorithms)(&input)?;
         }
     }
     if let Some(code) = data.get_mut("execution_notification_code") {

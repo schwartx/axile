@@ -28,10 +28,10 @@ from axile.brokers.descriptor import (
 from axile.brokers.python.config import BaseAccountConfig
 from axile.brokers.python.contracts import BrokerPlugin
 from axile.brokers.tq.config import TQAccountConfig
+from axile.portfolio.simulation import simulation_account_preset
 from axile.shared._native import _trading
 from axile.shared.constants import DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from axile.shared.order_param_model import OrderParamModel
-from axile.shared.simulation import simulation_account_preset
 
 _STEPS = tuple(
     ConnectionStepDefinition(id=key, label=label)

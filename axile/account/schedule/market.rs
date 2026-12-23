@@ -53,8 +53,11 @@ pub(in crate::runtime) fn futures_valuation_window(
 }
 
 pub(super) fn minute(value: &str) -> Result<u16> {
-    let invalid = || Error::invalid("无效的市场时间");
+    let invalid = || Error::invalid("算法时段必须使用 HH:MM 格式，范围 00:00–23:59");
     let (h, m) = value.split_once(':').ok_or_else(invalid)?;
+    if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|c| c.is_ascii_digit()) {
+        return Err(invalid());
+    }
     let h: u16 = h.parse().map_err(|_| invalid())?;
     let m: u16 = m.parse().map_err(|_| invalid())?;
     if h >= 24 || m >= 60 {
