@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from openctp_ctp import thosttraderapi as td
 
 from axile.executor.ctp.accounting import CLOSE, YESTERDAY, apply_fill, snapshot_row
+from axile.executor.ctp.day_close import day_opening
 from axile.executor.ctp.quote_validation import valuation_quote_error
 from axile.executor.instrument_catalog_records import InstrumentRecord
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
@@ -35,6 +36,7 @@ class _Price:
 class _Market:
     multiple: float | None = None
     snapshot: _Price | None = None
+    opening: int = 0
     price: _Price | None = None
     sent: tuple | None = None
 
@@ -157,13 +159,19 @@ class EquityBasis:
         self._adopt()
         return True
 
-    def _observe(self, assets: UnifiedAccountAssets, missing: float) -> None:
+    def _observe(
+        self, assets: UnifiedAccountAssets, missing: float, instruments: Mapping[str, InstrumentRecord]
+    ) -> None:
         rows = []
         markets = {}
         for pos in assets.positions:
             snapshot = _snapshot_price(pos, self.day)
-            rows.append(snapshot_row(pos, self.day, snapshot.last_price if snapshot else None))
-            markets[pos.symbol] = _Market(pos.extra["volume_multiple"], snapshot)
+            # 昨收和昨结只标记货值。让账本用持仓成本和柜台已含盈亏恢复基准。
+            basis_price = snapshot.last_price if snapshot and snapshot.expires_at is None else None
+            rows.append(snapshot_row(pos, self.day, basis_price))
+            opening = day_opening(instruments.get(pos.symbol), self.day)
+            cutoff = int(opening.timestamp() * 1000) if opening else 0
+            markets[pos.symbol] = _Market(pos.extra["volume_multiple"], snapshot, cutoff)
         traded = _traded_volume(assets)
         if self._ledger is None:
             self._ledger = AccountLedger(assets.total_asset, rows, traded=traded)
@@ -187,7 +195,7 @@ class EquityBasis:
         for _ in range(len(events)):
             event = events.popleft()
             if isinstance(event, EquityObservation):
-                self._observe(event.assets, event.missing)
+                self._observe(event.assets, event.missing, instruments)
             elif len(event) == 3:
                 assert self._ledger is not None
                 self._ledger.freeze(*event)
@@ -206,20 +214,24 @@ class EquityBasis:
 
     def _price(self, symbol: str, row: _Market, quote: Any, closed: bool, limit: float, fresh: bool) -> _Price | None:
         """只缓存同交易日的有效最新价。盘中继续严格要求新鲜行情。"""
+        # 跨日参考价跟随已采纳的资产快照，修订可以同时间戳，不能与实时缓存比较新旧。
+        snapshot = row.snapshot
+        if not fresh and snapshot and snapshot.expires_at is not None:
+            if closed and snapshot.timestamp <= limit < snapshot.expires_at:
+                return snapshot
+            snapshot = None
         last = self._last.get(symbol)
-        if (
-            not fresh
-            and row.snapshot
-            and row.snapshot.timestamp <= limit
-            and (not last or row.snapshot.timestamp > last.timestamp)
-        ):
-            self._last[symbol] = last = row.snapshot
+        if last and last.timestamp < row.opening:
+            last = None
+        if not fresh and snapshot and row.opening <= snapshot.timestamp <= limit:
+            if not last or snapshot.timestamp > last.timestamp:
+                self._last[symbol] = last = snapshot
         if fresh or (
             closed
             and quote is not None
             and valuation_quote_error(quote) is None
             and quote.extra.get("trading_day") == self.day
-            and 0 < quote.timestamp <= limit
+            and max(1, row.opening) <= quote.timestamp <= limit
             and (not last or quote.timestamp >= last.timestamp)
         ):
             if (
@@ -229,8 +241,6 @@ class EquityBasis:
                 or last.update_time != quote.update_time
             ):
                 self._last[symbol] = last = _Price(quote.last_price, quote.timestamp, quote.update_time)
-        if last and last.expires_at and limit >= last.expires_at:
-            return None
         return last if closed or fresh else None
 
     def estimate(
@@ -258,7 +268,8 @@ class EquityBasis:
             quote = quotes.get(symbol)
             fresh = ready and quote is not None and quote_error(quote) is None
             price = self._price(symbol, market, quote, closed, limit, fresh) if valid_day else None
-            inputs = (price.last_price if price else None, market.multiple, closed, valid_day)
+            notional_only = price is not None and price.expires_at is not None
+            inputs = (price.last_price if price else None, market.multiple, closed, valid_day, notional_only)
             if price is not market.price or inputs != market.sent:
                 market.price = price
                 market.sent = updates[symbol] = inputs

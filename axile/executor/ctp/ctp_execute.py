@@ -50,7 +50,7 @@ from axile.executor.ctp.converters import (
     stable_order_id,
     trade_to_unified,
 )
-from axile.executor.ctp.day_close import previous_close, remember_close
+from axile.executor.ctp.day_close import day_opening, previous_close, remember_close
 from axile.executor.ctp.local_positions import LocalPositions
 from axile.executor.ctp.options import (
     OptionActionRecord,
@@ -2305,22 +2305,23 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         """交易行情优先。无夜盘合约先找日盘收盘价，柜台缺价才用持仓昨结。"""
         if quote is not None and self._fresh_valuation_quote_error(quote) is None:
             return quote
-        if closed:
+        opening = day_opening(self._instruments[symbol], self._trading_day)
+        if closed and opening is not None and clock_now(tz=_SHANGHAI) < opening:
             reference = self._previous_day_close(symbol, positions=positions)
-            if reference is not None:
-                if reference.extra["valuation_source"] == "ctp_day_close":
-                    return reference
-                snapshot = self._query_valuation_snapshot(symbol)
-                if snapshot is not None and (
-                    snapshot.extra.get("valuation_source") == "ctp_day_close"
-                    or self._fresh_valuation_quote_error(snapshot) is None
-                ):
-                    return snapshot
+            if reference is not None and reference.extra["valuation_source"] == "ctp_day_close":
                 return reference
-            if valuation_quote_error(quote) is None:
-                return quote
-        snapshot = self._query_valuation_snapshot(symbol)
-        if snapshot is not None and (valuation_quote_error(quote) is not None or snapshot.timestamp >= quote.timestamp):
+            snapshot = self._query_valuation_snapshot(symbol, before_open=True)
+            return snapshot if snapshot is not None else reference
+        # 午休或收盘时不能重新启用盘前的过期行情。
+        minimum = int(opening.timestamp() * 1000) if opening is not None else 0
+        if minimum and quote is not None and quote.timestamp < minimum:
+            quote = None
+        if closed and valuation_quote_error(quote) is None:
+            return quote
+        snapshot = self._query_valuation_snapshot(symbol, minimum=minimum)
+        if snapshot is not None and (
+            quote is None or valuation_quote_error(quote) is not None or snapshot.timestamp >= quote.timestamp
+        ):
             return snapshot
         return quote
 
@@ -2339,7 +2340,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             positions=positions,
         )
 
-    def _query_valuation_snapshot(self, symbol, *, reference_only=False):
+    def _query_valuation_snapshot(self, symbol, *, reference_only=False, before_open=False, minimum=0):
         """从交易柜台查询单合约快照；失败时保留已有估值行情。"""
         validate_instrument(symbol)
         instrument = self._instruments[symbol]
@@ -2356,7 +2357,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 if quote.symbol != symbol:
                     continue
                 remember_close(instrument, quote, row)
-                if not reference_only and self._get_ctp_session_block_reason(symbol) == "CTP.SESSION.CLOSED":
+                if before_open:
                     close = self._previous_day_close(symbol, row)
                     if close is not None:
                         return close
@@ -2366,6 +2367,8 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 received_at = self.market_data_now()
                 quote.extra["received_at"] = received_at
                 quote.extra["valuation_source"] = "ctp_snapshot_last_price"
+                if quote.timestamp < minimum or (before_open and self._fresh_valuation_quote_error(quote) is not None):
+                    continue
                 if not 0 < quote.timestamp <= (received_at + QUOTE_FUTURE_TOLERANCE_SECONDS) * 1000:
                     # 盘前快照可供手动估算，但写入缓存会挡住开盘后的行情。
                     if reference_only:
@@ -3186,6 +3189,9 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 received_at=received_at,
                 reason=error or ("out_of_order" if out_of_order else None),
             )
+            # 收盘价补发可能没有最新价，也可能与最后成交同一时刻。
+            if 0 < q.timestamp <= latest_allowed_time * 1000:
+                remember_close(self._instruments.get(q.symbol), q, row)
             valuation_previous = self._valuation_quotes.get(q.symbol)
             if (
                 not out_of_order
@@ -3194,7 +3200,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 and (valuation_previous is None or q.timestamp > valuation_previous.timestamp)
             ):
                 self._valuation_quotes[q.symbol] = q
-                remember_close(self._instruments.get(q.symbol), q, row)
             if error or out_of_order:
                 self._quote_rejections[q.symbol] = {
                     "reason": error or "out_of_order",

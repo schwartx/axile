@@ -212,6 +212,25 @@ def quote_to_unified(row: object) -> UnifiedPriceData:
     )
 
 
+def _valuation_fields(quote: UnifiedPriceData | None, reason: str | None) -> dict[str, Any]:
+    """记录持仓价格及其有效期，避免参考价被当成实时成交价。"""
+    metadata = quote.extra if quote is not None else {}
+    fields = {
+        "last_price": quote.last_price if quote is not None else None,
+        "quote_trading_day": metadata.get("trading_day"),
+        "quote_timestamp": quote.timestamp if quote is not None else None,
+        "quote_update_time": quote.update_time if quote is not None else None,
+        "valuation_status": "unavailable" if reason else "priced",
+        "valuation_source": None if reason else metadata.get("valuation_source", "ctp_last_price"),
+        "valuation_reference": metadata.get("valuation_reference", False),
+    }
+    if reason:
+        fields["valuation_reason"] = reason
+    elif "valuation_expires_at" in metadata:
+        fields["valuation_expires_at"] = metadata["valuation_expires_at"]
+    return fields
+
+
 def account_to_unified(
     account: object,
     position_rows: list[object],
@@ -307,18 +326,8 @@ def account_to_unified(
             "frozen": group["frozen"],
             "position_cost": cost,
             "volume_multiple": multiplier if multiplier > 0 else None,
-            "last_price": quote.last_price if quote is not None else None,
-            "quote_trading_day": quote.extra.get("trading_day") if quote is not None else None,
-            "quote_timestamp": quote.timestamp if quote is not None else None,
-            "quote_update_time": quote.update_time if quote is not None else None,
-            "valuation_status": "unavailable" if reason else "priced",
-            "valuation_source": None if reason else quote.extra.get("valuation_source", "ctp_last_price"),
-            "valuation_reference": quote.extra.get("valuation_reference", False) if quote is not None else False,
+            **_valuation_fields(quote, reason),
         }
-        if quote and "valuation_expires_at" in quote.extra:
-            extra["valuation_expires_at"] = quote.extra["valuation_expires_at"]
-        if reason:
-            extra["valuation_reason"] = reason
         if group["origin"]:
             extra["combination_origin"] = group["origin"]
         positions.append(

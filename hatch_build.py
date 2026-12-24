@@ -29,6 +29,9 @@ if name == '_simulation':
         raise RuntimeError('Missing simulation functions')
     if module.AccountLedger.from_wallet(1, []).mark_updates({})[0] != 1:
         raise RuntimeError('Incompatible account ledger')
+    ledger = module.AccountLedger(1000, [('A', True, 1, 0, 100, 100, None, 0, 1, 0, False)])
+    if ledger.mark_updates({'A': (105, 1, True, True, True)})[0] != 1000:
+        raise RuntimeError('Incompatible notional-only valuation')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
     if valuation["equity"] != 1 or session.settle({}, {})["equity"] != 1:
         raise RuntimeError('Incompatible contract simulation API')
