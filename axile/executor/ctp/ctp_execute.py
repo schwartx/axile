@@ -50,6 +50,7 @@ from axile.executor.ctp.converters import (
     stable_order_id,
     trade_to_unified,
 )
+from axile.executor.ctp.day_close import previous_close, remember_close
 from axile.executor.ctp.local_positions import LocalPositions
 from axile.executor.ctp.options import (
     OptionActionRecord,
@@ -2260,6 +2261,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         errors = {}
         for symbol in symbols:
             quote = cached[symbol]
+            if symbol not in open_symbols:
+                close = self._previous_day_close(symbol)
+                if close is not None:
+                    quotes[symbol] = close
+                    continue
             needs_snapshot = valuation_quote_error(quote) is not None or (
                 symbol in open_symbols and self._fresh_valuation_quote_error(quote) is not None
             )
@@ -2309,6 +2315,20 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         selected.extra["valuation_reference"] = True
         return selected
 
+    def _previous_day_close(self, symbol, row=None):
+        calendar = getattr(self, "_trading_calendar", None)
+        calendar_id = getattr(self, "_channel_calendar_id", None)
+        if calendar is None or calendar_id is None:
+            return None
+        return previous_close(
+            self._instruments[symbol],
+            symbol,
+            self._trading_day,
+            clock_now(tz=_SHANGHAI),
+            lambda day: calendar.is_open(calendar_id, day),
+            row,
+        )
+
     def _query_valuation_snapshot(self, symbol, *, reference_only=False):
         """从交易柜台查询单合约快照；失败时保留已有估值行情。"""
         validate_instrument(symbol)
@@ -2323,7 +2343,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             )
             for row in reversed(rows):
                 quote = quote_to_unified(row)
-                if quote.symbol != symbol or valuation_quote_error(quote) is not None:
+                if quote.symbol != symbol:
+                    continue
+                remember_close(instrument, quote, row)
+                if not reference_only and self._get_ctp_session_block_reason(symbol) == "CTP.SESSION.CLOSED":
+                    close = self._previous_day_close(symbol, row)
+                    if close is not None:
+                        return close
+                if valuation_quote_error(quote) is not None:
                     continue
                 self._normalize_quote_time(quote)
                 received_at = self.market_data_now()
@@ -3157,6 +3184,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                 and (valuation_previous is None or q.timestamp > valuation_previous.timestamp)
             ):
                 self._valuation_quotes[q.symbol] = q
+                remember_close(self._instruments.get(q.symbol), q, row)
             if error or out_of_order:
                 self._quote_rejections[q.symbol] = {
                     "reason": error or "out_of_order",

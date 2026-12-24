@@ -27,6 +27,7 @@ class _Price:
     last_price: float
     timestamp: int
     update_time: str | None
+    expires_at: int | None = None
 
 
 @dataclass(slots=True)
@@ -44,8 +45,11 @@ def _snapshot_price(pos: Position, day: str) -> _Price | None:
     update_time = extra.get("quote_update_time")
     if not quote_day and update_time:
         quote_day = update_time[:10].replace("-", "")
-    if price and price > 0 and quote_day == day:
-        return _Price(price, extra.get("quote_timestamp") or 0, update_time)
+    # 仅接纳经合约时段和交易日历核验的日盘收盘价，保留原始报价日期。
+    close = extra.get("valuation_source") == "ctp_day_close" and extra.get("valuation_reference")
+    expiry = extra.get("valuation_expires_at") if close else None
+    if price and price > 0 and (quote_day == day or expiry):
+        return _Price(price, extra.get("quote_timestamp") or 0, update_time, expiry)
     return None
 
 
@@ -223,6 +227,8 @@ class EquityBasis:
                 or last.update_time != quote.update_time
             ):
                 self._last[symbol] = last = _Price(quote.last_price, quote.timestamp, quote.update_time)
+        if last and last.expires_at and limit >= last.expires_at:
+            return None
         return last if closed or fresh else None
 
     def estimate(

@@ -315,6 +315,8 @@ def account_to_unified(
             "valuation_source": None if reason else quote.extra.get("valuation_source", "ctp_last_price"),
             "valuation_reference": quote.extra.get("valuation_reference", False) if quote is not None else False,
         }
+        if quote and "valuation_expires_at" in quote.extra:
+            extra["valuation_expires_at"] = quote.extra["valuation_expires_at"]
         if reason:
             extra["valuation_reason"] = reason
         if group["origin"]:
