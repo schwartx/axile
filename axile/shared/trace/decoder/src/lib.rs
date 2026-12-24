@@ -1,6 +1,6 @@
 //! AXTRACE4 reader. Only frames, mapping data and the caller's selected scope enter this crate.
 mod project;
-pub use project::project;
+pub use project::{project, trim_dictionary};
 pub mod schema;
 mod view;
 #[cfg(target_arch = "wasm32")]

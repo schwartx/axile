@@ -9,6 +9,32 @@ use crate::{
 };
 use std::{collections::HashSet, io};
 
+/// A long-lived ring can have thousands of layouts but only a few new rows.
+/// Only do the structural walk when the dictionary outweighs the rows.
+/// A projection can drop an unresolved Bind or reorder it after a Pending.
+/// Never use it for storage unless *all* bytes after the table are identical.
+pub fn trim_dictionary(data: &mut Vec<u8>) {
+    fn rows(data: &[u8]) -> Option<&[u8]> {
+        if data == MAGIC4 {
+            return Some(&[]);
+        }
+        let (raw, Ok(Envelope::Table)) = envelopes(data).ok()?.next()? else {
+            return None;
+        };
+        Some(&data[MAGIC4.len() + raw.len()..])
+    }
+    let Some(original) = rows(data) else { return };
+    let dictionary = data.len() - MAGIC4.len() - original.len();
+    if dictionary <= original.len() {
+        return;
+    }
+    if let Ok(smaller) = project(data, |_| true) {
+        if smaller.len() < data.len() && rows(&smaller) == Some(original) {
+            *data = smaller;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Segment<'a> {
     table: Table,

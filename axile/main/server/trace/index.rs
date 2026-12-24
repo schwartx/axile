@@ -111,13 +111,18 @@ fn operation(mut data: &[u8]) -> Option<(i64, &str, &str)> {
     (data.is_empty() && !run.is_empty() && !kind.is_empty()).then_some((account, run, kind))
 }
 
-pub(super) fn add(db: &Connection, stream: &str, pos: u64, data: &[u8]) -> Result<()> {
+pub(super) fn add(db: &Connection, stream: &str, pos: u64, data: &mut Vec<u8>) -> Result<()> {
     let mut legs = HashSet::new();
     let scope = instance(stream).ok_or_else(|| anyhow::anyhow!("unknown stream"))?;
     let mut contexts = HashSet::new();
     let rows = axile_trace::envelopes(data);
     let mut gap = rows.is_err();
+    // The owner and completion are durable in this same transaction. Only
+    // skip exact, routing-only rows. Keep bindings and all observation bytes.
+    let mut payload = Vec::new();
+    let mut offset = axile_trace::MAGIC4.len();
     for (raw, row) in rows.into_iter().flatten() {
+        let mut routing_only = false;
         match row {
             Ok(Envelope::Pending(id)) => {
                 db.execute(
@@ -140,6 +145,7 @@ pub(super) fn add(db: &Connection, stream: &str, pos: u64, data: &[u8]) -> Resul
                         WHERE account!=excluded.account OR run!=excluded.run",
                         params![scope, leg as i64, account, run],
                     )?;
+                    routing_only = true;
                 } else if events.starts_with(&[OWNER]) {
                     gap = true;
                 }
@@ -154,6 +160,7 @@ pub(super) fn add(db: &Connection, stream: &str, pos: u64, data: &[u8]) -> Resul
                           run=CASE WHEN account IS NULL OR (account=excluded.account AND run=excluded.run AND kind=excluded.kind)
                                 THEN excluded.run ELSE NULL END, account=excluded.account,kind=excluded.kind",
                           params![scope,key,account,run,kind])?;
+                        routing_only = true;
                     } else {
                         gap = true;
                     }
@@ -167,17 +174,32 @@ pub(super) fn add(db: &Connection, stream: &str, pos: u64, data: &[u8]) -> Resul
                             if events[0] == COMPLETE { CLOSED } else { LOST }
                         ],
                     )?;
+                    routing_only = true;
                 }
             }
             Ok(Envelope::Gap) | Err(_) => gap = true,
             Ok(Envelope::Unknown(_) | Envelope::Standalone(_) | Envelope::Table) => {}
         }
+        if routing_only {
+            if payload.is_empty() {
+                payload.reserve(data.len());
+                payload.extend_from_slice(&data[..offset]);
+            }
+        } else if !payload.is_empty() {
+            payload.extend_from_slice(raw);
+        }
+        offset += raw.len();
     }
     if gap {
         db.execute(
             "INSERT OR IGNORE INTO trace_gap VALUES(?,?,?)",
             params![stream, pos, scope],
         )?;
+    } else {
+        if !payload.is_empty() {
+            *data = payload;
+        }
+        axile_trace::decoder::trim_dictionary(data);
     }
     for ctx in contexts {
         db.execute(
