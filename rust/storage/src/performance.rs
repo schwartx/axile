@@ -329,7 +329,7 @@ impl RangeState {
             execution_id: None,
         };
         if self.baseline.is_none() {
-            // Never checkpoint an open day unless finish() can emit its row.
+            // Only keep an open day if finish() can emit its row.
             if asset <= 0.0 {
                 return Ok(());
             }

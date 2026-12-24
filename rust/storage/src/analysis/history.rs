@@ -11,100 +11,6 @@ pub(super) fn scratch() -> Result<Connection, AnalysisError> {
     Ok(c)
 }
 
-// One replaceable checkpoint per batch-ending day. Only the open day's rows
-// and current holdings are needed to continue, never raw execution documents.
-const SEED: [&str; 4] = [
-    "analysis_state",
-    "analysis_replay_position",
-    "analysis_contribution_state",
-    "analysis_day",
-];
-
-pub(crate) fn restore(
-    c: &Connection,
-    id: i64,
-    before: i64,
-    dirty: Option<i64>,
-) -> Result<Option<Connection>, AnalysisError> {
-    let payload: Option<String> = c
-        .query_row(
-            "SELECT payload FROM analysis_checkpoint WHERE account_id=?1 AND through_us<?2
-         AND max_id<?3 ORDER BY through_us DESC LIMIT 1",
-            params![id, before, dirty.unwrap_or(i64::MAX)],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(sql)?;
-    let Some(payload) = payload else {
-        return Ok(None);
-    };
-    let seed: Vec<Vec<Value>> =
-        serde_json::from_str(&payload).map_err(|e| failure("ANALYSIS_STATE", e.to_string()))?;
-    let db = scratch()?;
-    for (table, data) in SEED.iter().zip(seed) {
-        for row in data {
-            put(&db, table, &row)?;
-        }
-    }
-    Ok(Some(db))
-}
-
-fn checkpoint(stage: &Connection, s: &State) -> Result<(), AnalysisError> {
-    let (Some(day), Some(time)) = (&s.current_day, s.last_time) else {
-        return Ok(());
-    };
-    let mut seed = Vec::new();
-    for table in SEED {
-        let data = if table == "analysis_day" {
-            rows(stage, "SELECT * FROM analysis_day WHERE day=?1", &[day])?
-        } else {
-            rows(stage, &format!("SELECT * FROM {table}"), &[])?
-        };
-        seed.push(data);
-    }
-    let payload =
-        serde_json::to_string(&seed).map_err(|e| failure("ANALYSIS_STATE", e.to_string()))?;
-    stage
-        .execute(
-            "INSERT INTO analysis_checkpoint VALUES(?,?,?,?,?)",
-            params![s.account_id, time, s.max_id, day, payload],
-        )
-        .map_err(sql)?;
-    Ok(())
-}
-
-fn truncate(c: &Connection, id: i64, time: i64) -> Result<(), AnalysisError> {
-    if time == i64::MIN {
-        for table in TABLES {
-            c.execute(&format!("DELETE FROM {table} WHERE account_id=?1"), [id])
-                .map_err(sql)?;
-        }
-    } else {
-        let day = crate::time_us::local_datetime(time)
-            .map_err(|e| failure("ANALYSIS_TIME", e))?
-            .date()
-            .to_string();
-        for table in ["analysis_day", "analysis_contribution_day"] {
-            c.execute(
-                &format!("DELETE FROM {table} WHERE account_id=?1 AND day>?2"),
-                params![id, day],
-            )
-            .map_err(sql)?;
-        }
-    }
-    c.execute(
-        "DELETE FROM analysis_checkpoint WHERE account_id=?1 AND through_us>?2",
-        [id, time],
-    )
-    .map_err(sql)?;
-    c.execute(
-        "DELETE FROM analysis_observation WHERE account_id=?1 AND observed_at_us>?2",
-        [id, time],
-    )
-    .map_err(sql)?;
-    Ok(())
-}
-
 fn append_only(c: &Connection, s: &State) -> Result<bool, AnalysisError> {
     let Some(end) = s.last_time else {
         return Ok(false);
@@ -116,15 +22,11 @@ fn append_only(c: &Connection, s: &State) -> Result<bool, AnalysisError> {
         params![s.account_id,s.max_id,end],|r|r.get(0)).map_err(sql)
 }
 
-pub(super) fn prepare(
+pub(super) fn save_flows(
     source: &Connection,
     stage: &Connection,
-    batch: &Batch,
+    account: i64,
 ) -> Result<(), AnalysisError> {
-    let account = batch.state.account_id;
-    if batch.more && batch.rewind.is_some() {
-        super::read::retain_curves(source, stage, account)?;
-    }
     let flows = serde_json::to_string(&crate::cash_flows::load(source, account)?)
         .map_err(|e| failure("ANALYSIS_STATE", e.to_string()))?;
     let pending: i64 = source
@@ -140,7 +42,7 @@ pub(super) fn prepare(
             params![account, pending, flows],
         )
         .map_err(sql)?;
-    checkpoint(stage, &batch.state)
+    Ok(())
 }
 
 pub(super) fn publish(
@@ -165,25 +67,20 @@ pub(super) fn publish(
     if current.is_none() || (current != Some(version) && !append_only(writer, s)?) {
         return Ok(json!({"updated":false,"version":version,"account_id":id}));
     }
-    if !batch.more {
-        writer
-            .execute("DELETE FROM analysis_previous WHERE account_id=?1", [id])
-            .map_err(sql)?;
-    }
-    if let Some(time) = batch.rewind {
-        truncate(writer, id, time)?;
-    }
-    for table in ["analysis_replay_position", "analysis_contribution_state"] {
-        writer
-            .execute(&format!("DELETE FROM {table} WHERE account_id=?1"), [id])
-            .map_err(sql)?;
-    }
-    for table in TABLES.into_iter().chain([
-        "analysis_observation",
-        "analysis_checkpoint",
-        "analysis_flows",
-        "analysis_previous",
-    ]) {
+    for table in TABLES
+        .into_iter()
+        .chain(["analysis_observation", "analysis_flows"])
+    {
+        if batch.rebuild
+            || matches!(
+                table,
+                "analysis_replay_position" | "analysis_contribution_state"
+            )
+        {
+            writer
+                .execute(&format!("DELETE FROM {table} WHERE account_id=?1"), [id])
+                .map_err(sql)?;
+        }
         // Bind SQLite values directly and prepare once per table while holding the write lock.
         let mut select = stage
             .prepare(&format!("SELECT * FROM {table}"))

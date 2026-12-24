@@ -2,7 +2,7 @@
 use super::{self as store, failure, sql, State};
 use crate::{cost_summary::Summary, error::AnalysisError, fact_trades::Trade};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,16 +76,6 @@ pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     let compatible = s.as_ref().is_some_and(|s| {
         s.logic_version == store::LOGIC_VERSION && s.engine_version == crate::replay::ENGINE_VERSION
     });
-    // The status version is shared by all three ranges. An incomplete legacy
-    // cache must not hide the newly published prefix for the other ranges.
-    let previous = store::rows(
-        c,
-        "SELECT version,data_until,computed_at FROM analysis_previous
-         WHERE account_id=?1 AND range_key IN ('all','30','90')
-         GROUP BY version,data_until,computed_at HAVING count(*)=3",
-        &[&id],
-    )?
-    .pop();
     let state = if !q["error"].is_null() {
         "failed"
     } else if compatible
@@ -101,7 +91,7 @@ pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     } else {
         "empty"
     };
-    let mut meta = json!({
+    Ok(json!({
         "schema_version":1,"status":state,"source_version":source,
         "processed_observations":s.as_ref().filter(|_|compatible).map_or(0,|s|s.observations),
         "processed_until":optional_iso(s.as_ref().filter(|_|compatible).and_then(|s|s.last_time))?,
@@ -110,24 +100,13 @@ pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
         "computed_at":s.as_ref().map(|s|iso(s.computed_at)).transpose()?,
         "data_until":optional_iso(s.as_ref().and_then(|s|s.last_time))?,
         "error":q["error"],"retry_at":q["retry_at_us"].as_i64().map(|v|v as f64/1_000_000.0)
-    });
-    if let Some(previous) = previous {
-        for key in ["version", "data_until", "computed_at"] {
-            meta[key] = previous[key].clone();
-        }
-    }
-    Ok(meta)
+    }))
 }
 fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
-    let stored_key = if s.logic_version == store::LOGIC_VERSION {
-        "all"
-    } else {
-        &s.range_key
-    };
     let mut points = store::rows(
         c,
-        "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?3 AND observed_at_us>=?2 ORDER BY day",
-        &[&s.account_id, &s.baseline_time,&stored_key],
+        "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key='all' AND observed_at_us>=?2 ORDER BY day",
+        &[&s.account_id, &s.baseline_time],
     )?;
     for p in &mut points {
         let body = p.as_object_mut().unwrap();
@@ -154,27 +133,13 @@ pub(crate) fn summaries(c: &Connection, ids: &[i64]) -> Result<Value, AnalysisEr
     for id in ids {
         let meta = status(c, *id)?;
         let s = store::state(c, *id, "all")?;
-        let points = if let Some(mut previous) =
-            retained(c, *id, "all", meta["version"].as_str().unwrap_or_default())?
-        {
-            previous["result"]["points"]
-                .as_array_mut()
-                .map(std::mem::take)
-                .unwrap_or_default()
-        } else {
-            let mut points = s
-                .as_ref()
-                .map(|s| point_rows(c, s))
-                .transpose()?
-                .unwrap_or_default();
-            if s.as_ref()
-                .is_some_and(|v| v.logic_version == store::LOGIC_VERSION)
-            {
+        let points = match s.as_ref().filter(|_| !meta["version"].is_null()) {
+            Some(s) => {
+                let mut points = point_rows(c, s)?;
                 crate::cash_flows::published(c, *id, &mut points)?;
-            } else {
-                crate::cash_flows::adjust(c, *id, &mut points)?;
+                points
             }
-            points
+            None => Vec::new(),
         };
         let last = points.last().cloned().unwrap_or(Value::Null);
         out.insert(id.to_string(),json!({"version":meta["version"],"status":meta["status"],"computed_at":meta["computed_at"],"observed_at":last["observed_at"],"account_equity":last["account_equity"],"account_daily_return":last["account_daily_return"],"points":points}));
@@ -303,90 +268,15 @@ fn target_reviews(c: &Connection, state: &State) -> Result<Vec<Value>, AnalysisE
     Ok(reviews)
 }
 
-fn retained(
-    c: &Connection,
-    id: i64,
-    key: &str,
-    version: &str,
-) -> Result<Option<Value>, AnalysisError> {
-    let payload:Option<String>=c.query_row("SELECT chart FROM analysis_previous WHERE account_id=?1 AND range_key=?2 AND version=?3",rusqlite::params![id,key,version],|r|r.get(0)).optional().map_err(sql)?;
-    payload
-        .map(|raw| serde_json::from_str(&raw).map_err(|e| failure("ANALYSIS_STATE", e.to_string())))
-        .transpose()
-}
-
-pub(super) fn retain_curves(
-    c: &Connection,
-    stage: &Connection,
-    id: i64,
-) -> Result<(), AnalysisError> {
-    let Some(old) = store::state(c, id, "all")? else {
-        return Ok(());
-    };
-    if c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM analysis_previous WHERE account_id=?1)",
-        [id],
-        |r| r.get::<_, bool>(0),
-    )
-    .map_err(sql)?
-    {
-        return Ok(());
-    }
-    for key in ["all", "30", "90"] {
-        let s = if old.logic_version == store::LOGIC_VERSION {
-            super::window::project(c, old.clone(), key)?
-        } else if let Some(s) = store::state(c, id, key)? {
-            s
-        } else {
-            stage
-                .execute("DELETE FROM analysis_previous WHERE account_id=?1", [id])
-                .map_err(sql)?;
-            return Ok(());
-        };
-        let value = display(c, id, &s.version.to_string(), key, s, true)?;
-        stage
-            .execute(
-                "INSERT INTO analysis_previous VALUES(?,?,?,?,?,?)",
-                rusqlite::params![
-                    id,
-                    key,
-                    old.version.to_string(),
-                    optional_iso(old.last_time)?,
-                    iso(old.computed_at)?,
-                    value.to_string()
-                ],
-            )
-            .map_err(sql)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn chart(
     c: &Connection,
     id: i64,
     version: &str,
     key: &str,
 ) -> Result<Value, AnalysisError> {
-    if let Some(value) = retained(c, id, key, version)? {
-        return Ok(value);
-    }
     let (s, stale) = published(c, id, version, key, true)?;
-    display(c, id, version, key, s, stale)
-}
-fn display(
-    c: &Connection,
-    id: i64,
-    version: &str,
-    key: &str,
-    s: State,
-    stale: bool,
-) -> Result<Value, AnalysisError> {
     let mut points = point_rows(c, &s)?;
-    let cash_flow_adjustment = if s.logic_version == store::LOGIC_VERSION {
-        crate::cash_flows::published(c, id, &mut points)?
-    } else {
-        crate::cash_flows::adjust(c, id, &mut points)?
-    };
+    let cash_flow_adjustment = crate::cash_flows::published(c, id, &mut points)?;
     let mut income = if stale {
         Vec::new()
     } else {

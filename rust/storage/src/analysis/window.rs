@@ -144,14 +144,7 @@ pub(super) fn contributions(c: &Connection, s: &State) -> Result<Vec<Value>, Ana
     let point = crate::performance::incremental::point(first)?;
     let stage = super::history::scratch()?;
     let mut boundary = s.clone();
-    super::contribution::advance(
-        c,
-        c,
-        &stage,
-        &mut boundary,
-        std::slice::from_ref(&point),
-        true,
-    )?;
+    super::contribution::advance(c, &stage, &mut boundary, std::slice::from_ref(&point), true)?;
     let stub = rows(&stage, "SELECT * FROM analysis_contribution_day", &[])?;
     let mut offsets = std::collections::BTreeMap::new();
     for row in data.iter().take_while(|v| v["day"] == point.date) {

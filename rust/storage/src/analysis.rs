@@ -3,12 +3,11 @@ pub(crate) mod contribution;
 pub(crate) mod external;
 mod history;
 pub(crate) mod income;
-mod window;
-pub(crate) use history::restore;
 mod inputs;
 pub(crate) mod manual_quotes;
 mod read;
 pub(crate) mod settlement;
+mod window;
 use crate::error::AnalysisError;
 pub(crate) use read::{chart, costs, detail, status, summaries};
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
@@ -303,7 +302,7 @@ pub(crate) fn update(path: &str, request: &Value) -> Result<Value, AnalysisError
     let ready = compute_while_claimed(path, account, version, token, |source, observed| {
         let batch =
             crate::performance::incremental::compute(source, &stage, account, observed, now)?;
-        history::prepare(source, &stage, &batch)?;
+        history::save_flows(source, &stage, account)?;
         completed = Some(batch);
         Ok(())
     })?;

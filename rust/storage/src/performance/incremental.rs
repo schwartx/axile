@@ -136,50 +136,47 @@ fn hydrate(
 const BATCH: usize = 500;
 
 pub(crate) struct Batch {
-    pub rewind: Option<i64>,
+    pub rebuild: bool,
     pub more: bool,
     pub processed: usize,
     pub state: State,
 }
 
-// A correction can invalidate an observation before the newest execution (e.g.
-// CTP confirming a missing valuation). Resume strictly before that observation.
-fn rewind_before(
+fn needs_rebuild(
     source: &Connection,
     old: &State,
     dirty: Option<i64>,
     fee: f64,
     channel: &str,
-) -> Result<Option<i64>, AnalysisError> {
+) -> Result<bool, AnalysisError> {
     if old.logic_version != analysis::LOGIC_VERSION
         || old.engine_version != ENGINE_VERSION
         || old.trade_channel != channel
         || old.fee_rate != fee
-        || dirty == Some(0)
+        || dirty.is_some_and(|id| id <= old.max_id)
     {
-        return Ok(Some(i64::MIN));
+        return Ok(true);
     }
-    let mut before = None;
     if let Some(id) = dirty {
         let time: Option<i64> = source.query_row(
             "SELECT min(created_at_us) FROM executerecord WHERE account_id=?1 AND id>=?2 AND result_staged=0",
             rusqlite::params![old.account_id,id], |r|r.get(0)).map_err(analysis::sql)?;
-        if id <= old.max_id || time.is_some_and(|t| Some(t) <= old.last_time) {
-            before = Some(time.unwrap_or(i64::MIN));
+        if time.is_some_and(|t| Some(t) <= old.last_time) {
+            return Ok(true);
         }
     }
-    if before.is_none() && channel == "ctp" && old.invalid_assets > 0 && old.last_asset.is_none() {
+    if channel == "ctp" && old.invalid_assets > 0 && old.last_asset.is_none() {
         if let Some(id) = old.last_id {
             let item = crate::fact_observation::ObservationReader::new(source)
                 .map_err(analysis::sql)?
                 .read(old.account_id, id)
                 .map_err(error)?;
             if item.asset.is_some() {
-                before = Some(before.unwrap_or(i64::MAX).min(item.time));
+                return Ok(true);
             }
         }
     }
-    Ok(before)
+    Ok(false)
 }
 
 fn empty_runtime(fee: f64, start: i64) -> Result<RangeState, AnalysisError> {
@@ -274,21 +271,11 @@ pub(crate) fn compute(
             |r| r.get(0),
         )
         .map_err(analysis::sql)?;
-    let mut old = analysis::state(source, account, "all")?;
-    let mut rewind = None;
-    let mut restored = None;
-    if let Some(s) = old.as_ref() {
-        if let Some(t) = rewind_before(source, s, dirty, fee, &channel)? {
-            restored = analysis::restore(source, account, t, dirty)?;
-            old = restored
-                .as_ref()
-                .map(|db| analysis::state(db, account, "all"))
-                .transpose()?
-                .flatten();
-            rewind = Some(old.as_ref().and_then(|s| s.last_time).unwrap_or(i64::MIN));
-        }
-    }
-    let cache = restored.as_ref().unwrap_or(source);
+    let old = match analysis::state(source, account, "all")? {
+        Some(s) if !needs_rebuild(source, &s, dirty, fee, &channel)? => Some(s),
+        _ => None,
+    };
+    let rebuild = old.is_none();
     let after = old.as_ref().and_then(|s| s.last_time).unwrap_or(i64::MIN);
     let mut pending = analysis::rows(
         source,
@@ -322,7 +309,7 @@ pub(crate) fn compute(
         .unwrap_or(0)
         .max(old.as_ref().map_or(0, |s| s.max_id));
     let mut runtime = match old.as_ref() {
-        Some(s) => hydrate(cache, s, &mut reader)?,
+        Some(s) => hydrate(source, s, &mut reader)?,
         None => empty_runtime(
             fee,
             bounds(source, account)
@@ -399,14 +386,14 @@ pub(crate) fn compute(
         body.insert("range_key".into(), json!(key));
         analysis::put(stage, "analysis_day", &Value::Object(body.clone()))?;
     }
-    crate::analysis::contribution::advance(source, cache, stage, &mut saved, &points, reset)?;
+    crate::analysis::contribution::advance(source, stage, &mut saved, &points, reset)?;
     analysis::put(
         stage,
         "analysis_state",
         &serde_json::to_value(&saved).map_err(error)?,
     )?;
     Ok(Batch {
-        rewind,
+        rebuild,
         more,
         processed,
         state: saved,

@@ -340,7 +340,7 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
                     .prepare("SELECT observed_at_us FROM analysis_observation LIMIT 0")
                     .map_err(sql)?;
                 connection
-                    .prepare("SELECT through_us FROM analysis_checkpoint LIMIT 0")
+                    .prepare("SELECT pending,entries FROM analysis_flows LIMIT 0")
                     .map_err(sql)?;
             }
             if number >= INCOME_REVISION {
@@ -559,7 +559,7 @@ fn move_public(
         if current.public == PUBLIC_HEAD_NUMBER {
             connection.execute_batch("DROP TRIGGER analysis_history_settings;
                 DROP TRIGGER analysis_history_delete;
-                DROP TABLE analysis_previous; DROP TABLE analysis_flows; DROP TABLE analysis_checkpoint; DROP TABLE analysis_observation;
+                DROP TABLE analysis_flows; DROP TABLE analysis_observation;
                 ALTER TABLE account_analysis DROP COLUMN claimed_dirty;
                 UPDATE account_analysis SET requested=1,dirty_record=0,source_version=source_version+1,
                 running_version=NULL,running_token=NULL WHERE account_id IN (SELECT account_id FROM analysis_state)").map_err(sql)?;
