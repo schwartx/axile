@@ -91,13 +91,14 @@ function ExternalTrades({ marker }: { marker: ExternalMarker }) {
         </div>
         {first.order_sys_id && <p className="mt-1 text-ink-3">委托 #{first.order_sys_id}</p>}
         {fills.map(t => <div key={t.key} className="mt-1 flex flex-wrap justify-between gap-x-2 text-ink-2">
-          <span>{timeLabel(shanghaiTime(t.time))}</span>
+          <span>{t.settlement_day ? t.settlement_day + ' · 结算单补录' : timeLabel(shanghaiTime(t.time))}</span>
           <span>{t.volume} 手 × {quantityText(t.price)}</span>
           <span>#{t.key.split(':').at(-1)}</span>
+          {t.settlement_day && <span>手续费 {t.settlement_fee == null ? '—' : amount(t.settlement_fee) + ' 元'}</span>}
         </div>)}
       </div>
     })}
-    <p className="text-ink-3">手续费 —</p>
+    {marker.orders.some(order => !order.fills[0].settlement_day) && <p className="text-ink-3">盘中成交手续费 —</p>}
   </div>
 }
 
@@ -154,7 +155,10 @@ export function ChartTradingOverlay({ groups, plotTop, plotBottom, external, wid
     {external?.map(m => {
       const first = m.orders[0]
       const count = m.orders.reduce((total, order) => total + order.fills.length, 0)
-      const label = `外部成交 · ${timeLabel(first.time)} · ${count} 笔`
+      const day = first.fills[0].settlement_day
+      const mixedDays = m.orders.some(order => order.fills[0].settlement_day !== day)
+      const source = mixedDays ? '多组成交' : day ? day + ' · 结算单补录' : timeLabel(first.time)
+      const label = `外部成交 · ${source} · ${count} 笔`
       const center = markerY(m, plotTop, plotBottom, groups)
       return <Tooltip key={m.key} content={label} open={fixed ? false : undefined}>
         <button type="button" aria-haspopup="dialog" aria-expanded={marker === m}

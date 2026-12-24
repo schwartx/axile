@@ -366,7 +366,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
               <h3 className="text-base font-semibold">{title}</h3>
               <span className="text-xs tabular-nums text-ink-3">{shown} 条</span>
               <Tooltip arrow content={trades && historyTrades ? '按历史委托核对的逐笔成交，只参与绩效归因，不改变执行记录。'
-                : trades ? '柜台仅查询当日成交。结算单补录只有交易日，不生成盘中成交点。撤销在保存后生效。'
+                : trades ? '柜台仅查询当日成交。结算单补录按交易日显示在对应的权益点上。撤销在保存后生效。'
                 : flows ? '按交易日核对账户出入金。保存后写入账户流水，日净额按日终估算。'
                 : fees ? '手工修正按同一次执行、合约及开平方向合计，优先于逐笔结算费用。'
                 : assets && repair.income ? '流水不含完整浮盈，账户权益沿用实测快照或手工修正。'

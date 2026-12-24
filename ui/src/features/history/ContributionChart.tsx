@@ -85,11 +85,11 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
   useEffect(() => { setValueRange(null) }, [symbol])
   const pinned = selected?.kind === 'execution' ? visibleExecutions?.find(row => row.record_id === selected.recordId) : null
   const current = pinned ? nearestIndex(times, pinned.time_ms) : Math.min(hover ?? points.length - 1, points.length - 1)
-  const external = useMemo(() => executions?.visible ? externalMarkers(executions.trades, time_ms => {
+  const external = useMemo(() => executions?.visible ? externalMarkers(executions.trades, points, time_ms => {
     const point = markerPoint({ time_ms }, width)
     const plot = markerBounds(width)
     return point && point.y >= plot.top && point.y <= plot.bottom ? point : null
-  }, symbol) : undefined, [executions?.visible, executions?.trades, symbol, width, markerPoint, markerBounds])
+  }, symbol) : undefined, [executions?.visible, executions?.trades, points, symbol, width, markerPoint, markerBounds])
 
   const paintAxes = useCallback((ctx: CanvasRenderingContext2D, frame: CanvasFrame, window: Viewport, timeScale: TimeScale, tickDomain?: Viewport) => {
     const plot = plotBounds(frame.width), { theme } = frame

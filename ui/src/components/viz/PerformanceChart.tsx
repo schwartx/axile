@@ -314,7 +314,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const external = useMemo(() => {
     if (!showExecutions || hiddenSeries === 0 || !externalTrades?.length) return
     const scene = { ...tradingScene, fixedAxis: chartAxis(tradingScene) }
-    return externalMarkers(externalTrades, time => {
+    return externalMarkers(externalTrades, scene.data.points, time => {
       const point = tradeMarkerPoint(scene, time)
       return point && point.y >= PLOT.top && point.y <= bottom ? point : null
     })

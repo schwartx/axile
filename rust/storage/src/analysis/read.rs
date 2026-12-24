@@ -439,6 +439,18 @@ pub(crate) fn chart(
         (Some(start), Some(end)) => super::external::effective(c, &s, start, end)?,
         _ => Vec::new(),
     };
+    // The statement fee can be reconciled again after the fill was imported.
+    let external_trades = external_trades
+        .into_iter()
+        .map(|trade| {
+            let mut row = json!(trade);
+            if trade.settlement_day.is_some() {
+                row["settlement_fee"] =
+                    json!(super::settlement::amount(c, id, &trade.key).map_err(sql)?);
+            }
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>, AnalysisError>>()?;
     let mut response = json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":target_reviews(c,&s)?,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"external_trades":external_trades,"contributions":contributions});
     response[if compact {
         "execution_rows"

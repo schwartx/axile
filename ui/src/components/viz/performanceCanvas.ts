@@ -62,7 +62,7 @@ export function tradeMarkerPoint(scene: ChartScene, time: number, recordId?: num
     // 早于首观测/晚于末观测的执行吸附到最近观测点取值，x 仍按真实时间投影。
     after = times.findIndex(value => value >= time)
     if (after < 0) after = times.length - 1
-    before = Math.max(0, after - 1)
+    before = times[after] === time ? after : Math.max(0, after - 1)
   }
   if (before < 0 || after < 0) return null
   const a = data.points[before][key], b = data.points[after][key]
