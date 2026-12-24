@@ -1,5 +1,7 @@
 [project]
 name = "axile"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 version = "0.41.0"
 description = "通过 Web UI 配置和运行的交易执行服务，支持多种交易接口"
 readme = "README.md"
