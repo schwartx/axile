@@ -119,6 +119,7 @@ export interface AnalysisChartResponse extends AnalysisChart {
 /** A complete lightweight chart. It contains no execution details or holdings. */
 export interface AnalysisChart {
   partial?: boolean
+  curve_only?: boolean
   quote_gaps?: QuoteGap[]
   target_reviews?: {
     record_id: number
@@ -168,7 +169,7 @@ export function previewFees(id: number, query: { version: string; range: Perform
   return apiGet<FeePreview>(`/account/analysis/${id}/fee-preview?${analysisQuery(query)}`, signal)
 }
 export const getAnalysisStatus = (id: number, signal?: AbortSignal) => apiGet<AnalysisMetadata>(`/account/analysis/${id}/status`, signal)
-export const getAnalysisChart = (id: number, snapshotId: string, range: PerformanceRange, signal?: AbortSignal) => apiGet<AnalysisChartResponse>(`/account/analysis/${id}?${analysisQuery({ version: snapshotId, range })}`, signal)
+export const getAnalysisChart = (id: number, snapshotId: string, range: PerformanceRange, signal?: AbortSignal, curveOnly = false) => apiGet<AnalysisChartResponse>(`/account/analysis/${id}?${analysisQuery({ version: snapshotId, range, curve_only: curveOnly || undefined })}`, signal)
 export const getAnalysisExecutionDetail = (id: number, query: AnalysisDetailQuery, signal?: AbortSignal) => {
   const { record_id: recordId, ...params } = query
   return apiGet<AnalysisExecutionDetail>(`/account/analysis/${id}/execution/${recordId}?${analysisQuery(params)}`, signal)

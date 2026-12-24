@@ -331,7 +331,7 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let version = q["version"].as_str().unwrap_or("");
     crate::with_read_snapshot(Path::new(path), |c| match command {
         "status" => status(c, id),
-        "chart" => chart(c, id, version, key),
+        "chart" => chart(c, id, version, key, q["curve_only"] == true),
         "repairs" => manual_quotes::repairs(c, &read::guard(c, id, version, key)?),
         "quote_gaps" => Ok(json!(manual_quotes::gaps(
             c,

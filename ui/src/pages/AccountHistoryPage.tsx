@@ -25,6 +25,7 @@ import { shanghaiLabel } from '@/features/history/costs'
 import { intervalSelection, pointTime, reconcileSelection, selectionLabel, type ChartSelection } from '@/features/history/chartModel'
 import { loadPerformanceView, performanceViewports, performanceViews, savePerformanceView, type BacktestMode } from '@/features/history/viewState'
 import { getPerformanceCosts, previewFees, selectionQuery, savePerformanceSettings, type AnalysisMetadata } from '@/lib/api/performance'
+import { readChart } from '@/features/history/performanceCache'
 import { usePerformanceSnapshot } from '@/features/history/usePerformanceSnapshot'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { withViewTransition } from '@/lib/viewTransition'
@@ -150,7 +151,16 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const metadata = performance.metadata
   const [lastSnapshot, setLastSnapshot] = useState(performance.displayed)
   const [selectionNotice, setSelectionNotice] = useState(false)
-  const nextSnapshot = performance.displayed
+  const curve = performance.displayed
+  const [detailKey, setDetailKey] = useState('')
+  const detailsId = JSON.stringify([accountId, range, curve?.version])
+  const wantDetails = markers || selection?.kind === 'execution' || detailKey === detailsId
+  const details = usePolling(useCallback((signal: AbortSignal) =>
+    readChart(accountId, curve!.version, range, signal), [accountId, curve?.version, range]), {
+    queryKey: detailsId, intervalMs: 0, retainDataWhenDisabled: true,
+    enabled: wantDetails && !!curve?.curve_only && metadata?.status === 'ready' && metadata.version === curve.version,
+  })
+  const nextSnapshot = details.data && !details.data.partial ? details.data : curve
   const rangeChanged = !!nextSnapshot && !!lastSnapshot && nextSnapshot.range !== lastSnapshot.range
   const pendingTarget = rangeChanged && nextSnapshot.range === range
     && lastSnapshot.result.observation_count >= 2 && lastSnapshot.result.points.length >= 2
@@ -210,7 +220,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   useEffect(() => {
     if (!snapshot) return
     setSelection(current => {
-      const next = reconcileSelection(current, snapshot.result.points, snapshot.execution_index)
+      const next = reconcileSelection(current, snapshot.result.points, snapshot.curve_only || snapshot.partial ? undefined : snapshot.execution_index)
       if (current && !next) setSelectionNotice(true)
       return next
     })
@@ -333,7 +343,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const retrying = metadata?.status === 'failed' && metadata.retry_at != null
   const computing = metadata?.status === 'pending' || metadata?.status === 'stale'
   const daily = view === 'daily'
-  const costs = useMemo(() => snapshot?.result && !snapshot.partial ? new Map(Object.entries(snapshot.daily_costs)) : null, [snapshot?.partial, snapshot?.result, snapshot?.daily_costs])
+  const costs = useMemo(() => snapshot?.result && !snapshot.partial && !snapshot.curve_only ? new Map(Object.entries(snapshot.daily_costs)) : null, [snapshot?.partial, snapshot?.curve_only, snapshot?.result, snapshot?.daily_costs])
   const calculationError = useMemo(() => metadata?.status === 'failed' ? new Error(metadata.error || '绩效计算失败') : null, [metadata?.status, metadata?.error])
   const initialError = calculationError || performance.statusError || performance.resultError || performance.refreshError
   const showingPreviousRange = displayedRange !== range
@@ -386,14 +396,20 @@ function AccountHistory({ accountId }: { accountId: number }) {
     </div>
   </div>
 
-  const quotePanel = detailsReady && snapshot && <ManualQuotePanel key={`${accountId}:${snapshot.range}`} chart={snapshot} accountId={accountId}
+  const quotePanel = detailsReady && snapshot && (snapshot.curve_only
+    ? <button type="button" className="min-h-7 text-sm text-accent hover:underline disabled:opacity-60"
+        disabled={details.loading || details.refreshing}
+        onClick={() => wantDetails ? void details.refresh() : setDetailKey(detailsId)}>
+        {details.loading || details.refreshing ? '正在加载成交明细…' : '加载成交明细与修复工具'}
+      </button>
+    : <ManualQuotePanel key={`${accountId}:${snapshot.range}`} chart={snapshot} accountId={accountId}
     readVersion={metadata?.version ?? snapshot.version}
     accountName={account.data?.name ?? item?.name} channel={account.data?.archived_at || item?.archived_at ? undefined : account.data?.trade_channel ?? item?.trade_channel} symbol={chartSymbol} selection={selection} disabled={backtestBusy}
     onSaved={message => {
       repair.current = { version: snapshot.version, message }
       toast(`${message}，正在重算绩效`, 5000)
       void refresh(true)
-    }} />
+    }} />)
   return <section data-performance-expanded={expanded ? '' : undefined} className="min-w-0">
     <div data-testid="performance-sticky-header" className="sticky top-0 z-30 @container flex min-w-0 flex-col gap-2 border-b border-line bg-bg pb-1">
       <div className="flex min-w-0 flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:absolute">
@@ -477,7 +493,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
       {computing && <p role="status" className="mt-1 text-xs text-ink-2">
         {metadata?.processed_until ? `已处理 ${metadata.processed_observations ?? 0} 条观测，计算至 ${shanghaiLabel(metadata.processed_until)}，正在继续更新` : '正在建立历史绩效，完成首批计算后显示曲线'}
       </p>}
-      {snapshot?.partial && <p className="mt-1 text-xs text-ink-2">当前仅显示已保存的曲线，成交明细和品种贡献将在更新完成后显示。</p>}
+      {snapshot?.partial && <p className="mt-1 text-xs text-ink-2">已显示绩效曲线，成交明细和品种贡献将在加载完成后显示。</p>}
       {data && !snapshot?.partial && data.observation_count > 0 && (data.calendar.status === 'partial' || data.calendar.status === 'unavailable') && <p role="status" className="mt-1 text-xs text-warn">部分日期交易日历不可用，休市标记可能不完整</p>}
       {!parsed && !editingFee && <p role="alert" className="mt-2 text-xs text-warn">费率须大于等于 0 且小于 10000 BP</p>}
       <ErrorNotice intent="mutation" title="参数保存失败" error={saveError} />
@@ -494,6 +510,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
     </>}
     {snapshot && loadingMessage && <p role="status" className="py-1 text-xs text-ink-3" data-testid="performance-loading-status">{loadingMessage}</p>}
     {selectionNotice && <p role="status" className="py-1 text-xs text-ink-3">数据已更新，原选区已失效，请重新选择。</p>}
+    <ErrorNotice intent="read" title="成交明细读取失败" error={details.error} onRetry={details.refresh} variant="compact" />
     <ErrorNotice intent="read" title="区间成本读取失败" error={intervalCosts.error} hasData={intervalCosts.data != null} variant="compact" onRetry={intervalCosts.refresh} />
     <ErrorNotice intent="read" title="费率试算不可用，当前保留正式曲线" error={dirty && !costSymbol ? trial.error : null} variant="compact" onRetry={refreshTrial} />
     {dirty && <p role="status" className="py-2 text-xs text-warn">费率试算 {fee} BP · 未保存 · {trialMessage}<button type="button" className="ml-3 text-accent hover:underline" onClick={() => setDraft(null)}>取消试算</button></p>}

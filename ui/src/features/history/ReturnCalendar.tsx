@@ -81,7 +81,7 @@ function CalendarData({ accountId, snapshot, mode, trial, ...display }: Props) {
   const { version } = snapshot
   const cached = snapshot.range === 'all' ? snapshot : performanceEntry(accountId, 'all').state.displayed
   const current = cached?.version === version ? cached : null
-  const query = usePolling(useCallback((signal: AbortSignal) => readChart(accountId, version, 'all', signal), [accountId, version]), {
+  const query = usePolling(useCallback((signal: AbortSignal) => readChart(accountId, version, 'all', signal, true), [accountId, version]), {
     queryKey: `calendar:${accountId}:${version}`, enabled: !current, intervalMs: 0,
   })
   const data = (current ?? query.data)?.result

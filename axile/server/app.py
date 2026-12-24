@@ -299,6 +299,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     arm_catalog_preheat()
     _.state.account_recovery = account_recovery
+    _.state.analysis_manager = analysis
     try:
         await analysis.start()
         logger.warning("axile已经成功运行!")

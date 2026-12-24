@@ -145,7 +145,7 @@ pub(super) fn fee_preview(c: &Connection, mut s: State, q: &Value) -> Result<Val
         q["target"] == true,
     )?;
     let mut points = window_points(&s, daily)?;
-    crate::cash_flows::published(c, s.account_id, &mut points)?;
+    crate::cash_flows::published(c, &s, &mut points)?;
     Ok(
         json!({"points":points,"samples":samples,"simulation_opening":s.anchor.unwrap_or([s.initial_equity;2])}),
     )
@@ -159,7 +159,7 @@ pub(crate) fn summaries(c: &Connection, ids: &[i64]) -> Result<Value, AnalysisEr
         let points = match s.as_ref().filter(|_| !meta["version"].is_null()) {
             Some(s) => {
                 let mut points = point_rows(c, s)?;
-                crate::cash_flows::published(c, *id, &mut points)?;
+                crate::cash_flows::published(c, s, &mut points)?;
                 points
             }
             None => Vec::new(),
@@ -296,10 +296,11 @@ pub(crate) fn chart(
     id: i64,
     version: &str,
     key: &str,
+    curve_only: bool,
 ) -> Result<Value, AnalysisError> {
     let (s, stale) = published(c, id, version, key, true)?;
     let mut points = point_rows(c, &s)?;
-    let cash_flow_adjustment = crate::cash_flows::published(c, id, &mut points)?;
+    let cash_flow_adjustment = crate::cash_flows::published(c, &s, &mut points)?;
     let mut income = if stale {
         Vec::new()
     } else {
@@ -334,6 +335,27 @@ pub(crate) fn chart(
         result["statement_income"] = Value::Array(income);
     }
     crate::calendar::enrich(c, id, &mut result).map_err(|e| failure("ANALYSIS_CALENDAR", e))?;
+    let dates = points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p["date"].as_str().map(|d| (d.to_owned(), i)))
+        .collect::<BTreeMap<_, _>>();
+    let mut contributions = super::window::contributions(c, &s)?;
+    for row in &mut contributions {
+        let day = row.as_object_mut().unwrap().remove("day").unwrap();
+        row["idx"] = json!(dates
+            .get(day.as_str().unwrap())
+            .copied()
+            .ok_or_else(|| failure("ANALYSIS_STATE", "contribution has no daily point"))?);
+    }
+    if curve_only {
+        return Ok(
+            json!({"schema_version":1,"account_id":id,"version":version,"range":key,
+            "computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,
+            "result":result,"daily_costs":{},"events":[],"event_count":0,"execution_index":[],
+            "contributions":contributions,"curve_only":true}),
+        );
+    }
     let records = records(c, &s, None)?;
     let mut days = BTreeMap::<String, Summary>::new();
     for r in &records {
@@ -352,19 +374,6 @@ pub(crate) fn chart(
         (Some(start), Some(end)) => super::external::effective(c, &s, start, end)?,
         _ => Vec::new(),
     };
-    let dates = points
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| p["date"].as_str().map(|d| (d.to_owned(), i)))
-        .collect::<BTreeMap<_, _>>();
-    let mut contributions = super::window::contributions(c, &s)?;
-    for row in &mut contributions {
-        let day = row.as_object_mut().unwrap().remove("day").unwrap();
-        row["idx"] = json!(dates
-            .get(day.as_str().unwrap())
-            .copied()
-            .ok_or_else(|| failure("ANALYSIS_STATE", "contribution has no daily point"))?);
-    }
     Ok(
         json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":target_reviews(c,&s)?,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions}),
     )

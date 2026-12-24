@@ -6,7 +6,7 @@ from typing import Annotated, Literal, cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from msgspec import Meta
 
 from axile.channels import get_channel
@@ -39,6 +39,13 @@ class AnalysisQuery:
     range: RangeKey = "all"
 
     __forbid_unknown__ = True
+
+
+@dataclass(kw_only=True)
+class ChartQuery(AnalysisQuery):
+    """首屏只取已发布的曲线，明细按同一版本另读。"""
+
+    curve_only: bool = False
 
 
 @dataclass(kw_only=True)
@@ -104,7 +111,7 @@ async def get_status(account_id: AccountId):
 
 
 @router.get("/analysis/{account_id}", response_model=None)
-async def get_chart(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
+async def get_chart(account_id: AccountId, query: Annotated[ChartQuery, Depends(query_params(ChartQuery))]):
     """返回日级成果及按需读取的展示数据。"""
     return await _query(account_id, "chart", **to_payload(query, exclude_none=True))
 
@@ -140,10 +147,13 @@ async def get_detail(
 
 
 @router.post("/analysis/{account_id}/refresh", status_code=202, response_model=None)
-async def refresh(account_id: AccountId, rebuild: bool = False):
+async def refresh(request: Request, account_id: AccountId, rebuild: bool = False):
     """默认追赶最新进度，显式重建才丢弃增量起点。"""
     await _query(account_id, "status")
     await enqueue(database_path(), account_id, force=rebuild)
+    manager = getattr(request.app.state, "analysis_manager", None)
+    if manager is not None:
+        manager.wake.set()
     return {"status": "pending", "account_id": account_id}
 
 

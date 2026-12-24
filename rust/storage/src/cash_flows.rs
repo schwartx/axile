@@ -614,18 +614,47 @@ pub(crate) fn adjust(
 }
 pub(crate) fn published(
     c: &Connection,
-    account: i64,
+    state: &analysis::State,
     points: &mut [Value],
 ) -> Result<Value, AnalysisError> {
     let (payload, pending): (String, i64) = c
         .query_row(
             "SELECT entries,pending FROM analysis_flows WHERE account_id=?1",
-            [account],
+            [state.account_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(analysis::sql)?;
-    let flows = serde_json::from_str(&payload).map_err(|e| invalid(e.to_string()))?;
-    apply_flows(place_flows(flows, points)?, pending, points)
+    let mut flows: Vec<Flow> =
+        serde_json::from_str(&payload).map_err(|e| invalid(e.to_string()))?;
+    // Test membership at the statement cutoff, before mapping flows to daily closes.
+    // A later manual close must not reintroduce a deposit already in opening equity.
+    flows.retain(|f| {
+        state.baseline_time.is_some_and(|t| f.time > t)
+            && state.last_time.is_some_and(|t| f.time <= t)
+    });
+    // A settled close may share its recorded execution time with the opening
+    // sample. Give the displayed equity its effective time, leaving fill and
+    // position cutoffs in the persisted execution history unchanged.
+    if flows.iter().any(|f| f.statement) {
+        let closes: HashMap<_, _> = points
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(i, p)| Some((p["date"].as_str()?.to_owned(), i)))
+            .collect();
+        for f in flows.iter().filter(|f| f.statement) {
+            let day = time_us::local_datetime(f.time)
+                .map_err(invalid)?
+                .date()
+                .to_string();
+            if let Some(&i) = closes.get(&day) {
+                if timestamp(&points[i], "observed_at")? < f.time {
+                    points[i]["observed_at"] = json!(time_us::format(f.time).map_err(invalid)?);
+                }
+            }
+        }
+    }
+    apply_flows(flows, pending, points)
 }
 fn apply_flows(
     flows: Vec<Flow>,
