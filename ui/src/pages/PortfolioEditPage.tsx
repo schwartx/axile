@@ -13,6 +13,7 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { Segmented } from '@/components/ui/Segmented'
+import { Toggle } from '@/features/account/editUi'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ConfirmModal, type ConfirmSpec } from '@/components/ui/ConfirmModal'
 import type { PythonEditorHandle } from '@/components/ui/PythonFunctionEditor'
@@ -416,19 +417,38 @@ export function PortfolioEditPage() {
                   试跑时调用交易接口仍可能产生真实委托。
                 </p>
                 )}
-                <button
-                  type="button"
-                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border-0 bg-ink-1 px-3 py-1.5 text-[14px] font-[550] text-surface disabled:cursor-default disabled:opacity-45"
-                  onClick={() => void calc.run()}
-                  disabled={!calc.canRun || saving}
-                >
-                  <Play size={14} />
-                  <InkRewrite
-                    tone="label"
-                    text={calc.validating ? '试跑中…' : saving ? '保存中…' : '试跑'}
-                    textClassName="text-surface"
-                  />
-                </button>
+                <div className="flex items-center gap-3">
+                  <Tooltip arrow content="仅试跑时复用组合脚本直接发出的 requests GET 请求，最长 24 小时。关闭后清空，正式执行始终重新请求。">
+                    <fieldset disabled={calc.validating || saving} className="flex shrink-0 items-center gap-1.5 text-xs text-ink-2 disabled:opacity-50">
+                      缓存<Toggle on={calc.cacheEnabled} onClick={calc.toggleCache} ariaLabel="试跑 HTTP 缓存" />
+                    </fieldset>
+                  </Tooltip>
+                  <button
+                    type="button"
+                    className="inline-flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border-0 bg-ink-1 px-3 py-1.5 text-[14px] font-[550] text-surface disabled:cursor-default disabled:opacity-45"
+                    onClick={() => void calc.run()}
+                    disabled={!calc.canRun || saving}
+                  >
+                    <Play size={14} />
+                    <InkRewrite
+                      tone="label"
+                      text={calc.validating ? '试跑中…' : saving ? '保存中…' : '试跑'}
+                      textClassName="text-surface"
+                    />
+                  </button>
+                </div>
+                {calc.cacheEnabled && (
+                  <div className="flex items-center gap-1 text-xs text-ink-3">
+                    <span role="status" className="tabular-nums">{calc.cacheStatus || '仅缓存试跑请求'}</span>
+                    <Tooltip arrow content="重新获取数据并试跑">
+                      <button type="button" aria-label="重新获取数据并试跑" onClick={calc.refreshCache}
+                        disabled={!calc.canRun || saving}
+                        className="grid size-6 place-items-center rounded hover:bg-fill hover:text-accent disabled:opacity-45">
+                        <RefreshCw size={13} />
+                      </button>
+                    </Tooltip>
+                  </div>
+                )}
                 {calc.blockedReason && <p className="text-xs text-ink-3">{calc.blockedReason}</p>}
             </div>
 

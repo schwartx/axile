@@ -144,6 +144,7 @@ async def calculate_signal(
     trial: bool = False,
     settle_follow: bool = False,
     output: dict[str, str] | None = None,
+    cache_prefix: str | None = None,
 ) -> SignalCalculation:
     """手动刷新、试跑与定时计算共用账户与行情函数。"""
     config = parse_input(SignalAccountConfig, account.account_config)
@@ -185,6 +186,7 @@ async def calculate_signal(
         follow_prices=follow_prices,
         settle_follow=settle_follow,
         output=output,
+        cache_prefix=cache_prefix if trial else None,
         market_config=await signal_market_config(
             config.quote_source, config.follow_account_id if config.follow_target else None
         ),

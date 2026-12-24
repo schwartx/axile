@@ -3,7 +3,7 @@
 import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 from loguru import logger
 
 from axile.channels import get_channel
@@ -32,6 +32,7 @@ from axile.server.portfolio_function import PortfolioFunctionError, _error_from_
 from axile.server.portfolio_runner import calculate_sample_portfolio
 from axile.server.portfolio_targets import calculate_portfolio_for_account
 from axile.server.target_weight_snapshots import append_target_weight_snapshot, target_snapshot_public
+from axile.server.trial_http import cache_prefix, clear_cache
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"])
 
@@ -223,9 +224,21 @@ async def _run_custom_calc_validation(
     leverage_overrides: dict[str, float] | None = None,
     simulation_account: SimulationAccount | None = None,
     trial: bool = False,
+    trial_cache: str | None = None,
 ) -> dict[str, Any]:
     """在给定上下文中试跑自定义组合函数并返回结构化结果."""
     output: dict[str, str] = {}
+    prefix = (
+        await asyncio.to_thread(cache_prefix, trial_cache, str(account.id if account else "sample"))
+        if trial_cache
+        else None
+    )
+
+    def cache_status():
+        if not prefix:
+            return {}
+        return {"http_cache": {"hit": output.pop("cache_hit", None), "saved": output.pop("cache_saved", None)}}
+
     try:
         if account is None:
             result = await asyncio.to_thread(
@@ -234,6 +247,7 @@ async def _run_custom_calc_validation(
                 leverage_overrides=leverage_overrides,
                 simulation_account=simulation_account,
                 output=output,
+                cache_prefix=prefix,
             )
         else:
             result = await calculate_portfolio_for_account(
@@ -242,6 +256,7 @@ async def _run_custom_calc_validation(
                 leverage_overrides=leverage_overrides,
                 trial=trial,
                 output=output,
+                cache_prefix=prefix,
             )
     except BaseException as exc:  # noqa: BLE001 - 校验接口统一返回执行器与 IPC 错误
         error = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
@@ -255,6 +270,7 @@ async def _run_custom_calc_validation(
             "error_offset": error.error_offset,
             "error_type": error.error_type,
             "error_message": error.error_message,
+            **cache_status(),
             "output": output,
         }
     target = PortfolioTarget.from_result(result)
@@ -268,6 +284,7 @@ async def _run_custom_calc_validation(
         "error_offset": None,
         "error_type": None,
         "error_message": None,
+        **cache_status(),
         "output": output,
     }
 
@@ -282,6 +299,13 @@ async def preview_symbol_controls(
         return [symbol for symbol in payload.target if matches_symbol_control(payload.channel, symbol, codes)]
 
     return apply_symbol_controls(payload.target, resolve(payload.forbidden_symbols), resolve(payload.risk_symbols))
+
+
+@router.post("/trial_cache/clear", status_code=204)
+async def clear_trial_cache(token: Annotated[str, Body(embed=True, pattern="^[0-9a-f]{32}$")]) -> Response:
+    """释放试跑缓存，仅接收浏览器随机生成的组合标识。"""
+    await asyncio.to_thread(clear_cache, token)
+    return Response(status_code=204)
 
 
 @router.post("/validate_custom_calc", response_model=None)
@@ -310,6 +334,7 @@ async def validate_custom_calc(
             payload.custom_calc_py_code,
             leverage_overrides=overrides or None,
             simulation_account=simulation,
+            trial_cache=payload.trial_cache,
         )
     value = await _portfolio_native(
         "portfolio_operation", {"op": "validation_context", "account_id": payload.account_id}
@@ -323,7 +348,11 @@ async def validate_custom_calc(
         raise HTTPException(409, detail="账户正在执行或刷新，请稍后再试")
     try:
         return await _run_custom_calc_validation(
-            account, payload.custom_calc_py_code, leverage_overrides=overrides or None, trial=True
+            account,
+            payload.custom_calc_py_code,
+            leverage_overrides=overrides or None,
+            trial=True,
+            trial_cache=payload.trial_cache,
         )
     finally:
         clear_account_asset_refresh(payload.account_id)
