@@ -89,10 +89,7 @@ async def _query(account_id: int, command: str, **query):
     try:
         payload = {"account_id": account_id, "command": command, **query}
         if command == "chart":
-            # Avoid materializing the entire chart again as Python objects.
-            return Response(
-                content=await native_operation("analysis_query_json", payload), media_type="application/json"
-            )
+            return await native_operation("analysis_query_json", payload)
         return await native_operation("analysis_save_quotes" if command == "save_quotes" else "analysis_query", payload)
     except _core.NativeError as error:
         code, message = error.args[:2]
@@ -117,7 +114,9 @@ async def get_status(account_id: AccountId):
 @router.get("/analysis/{account_id}", response_model=None)
 async def get_chart(account_id: AccountId, query: Annotated[ChartQuery, Depends(query_params(ChartQuery))]):
     """返回日级成果及按需读取的展示数据。"""
-    return await _query(account_id, "chart", **to_payload(query, exclude_none=True))
+    content = await _query(account_id, "chart", **to_payload(query, exclude_none=True))
+    # 避免将整条曲线重新反序列化为 Python 对象。
+    return Response(content=content, media_type="application/json")
 
 
 @router.get("/analysis/{account_id}/fee-preview", response_model=None)
