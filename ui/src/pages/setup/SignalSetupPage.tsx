@@ -130,6 +130,7 @@ export function SignalSetupPage() {
         trade_rules: null,
         forbidden_symbols: null,
         risk_symbols: null,
+        feishu_key: null,
         write_empty_record: null,
       })
       navigate(`/accounts/${account.id}`)

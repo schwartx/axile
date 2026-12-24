@@ -323,8 +323,10 @@ struct MdSpi final : CThostFtdcMdSpi {
             std::vector<string> symbols;
             {
                 std::lock_guard lock(c.mutex);
-                if (id != c.md_login)
+                // 部分行情前置返回 0，只在有待处理登录时接收一次。
+                if (!c.md_login || (id != 0 && id != c.md_login))
                     return 0;
+                c.md_login = 0;
                 c.market_error = c.message(e);
                 c.market_up = c.market_error.empty();
                 for (const auto &[symbol, sub] : c.subscriptions)
