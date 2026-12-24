@@ -119,6 +119,14 @@ fn configured(single: bool) -> Result<Option<Arc<Pool>>, ()> {
 }
 
 impl Pool {
+    fn initial_size(&self) -> usize {
+        if self.single {
+            1
+        } else {
+            STARTUP_RINGS
+        }
+    }
+
     fn allocate(&self) -> io::Result<Idle> {
         let meta = self.root.symlink_metadata()?;
         if !meta.is_dir() {
@@ -178,7 +186,7 @@ impl Pool {
                     s.idle.push(idle);
                     s.total += 1;
                     s.failed = false;
-                    if s.total == 1 {
+                    if s.total == self.initial_size() {
                         self.ready.notify_all();
                     }
                     // Disposable script processes need one writer. More
@@ -236,17 +244,17 @@ pub fn prepare() {
 /// Only for setup in disposable, non-trading validation and script probes.
 /// Never wait on a trade, retry, push callback or worker checkout.
 pub fn prepare_probe() {
-    // Validation workers already warmed their shared pool before reading
-    // input. Only a new, single-thread script starts with a smaller pool.
+    // A validation worker started its shared pool before reading input.
+    // Its first broker calls can run on different threads immediately.
     let Ok(Some(pool)) = configured(true) else {
         return;
     };
     let Ok(state) = pool.state.lock() else {
         return;
     };
-    let _ = pool
-        .ready
-        .wait_timeout_while(state, PROBE_WARMUP, |s| s.total == 0 && !s.failed);
+    let _ = pool.ready.wait_timeout_while(state, PROBE_WARMUP, |s| {
+        s.total < pool.initial_size() && !s.failed
+    });
 }
 
 pub(super) struct Slot {
