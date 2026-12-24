@@ -59,7 +59,7 @@ export function ConditionalReveal<T extends string>({
                 role="radio"
                 aria-checked={selected}
                 tabIndex={selected || (selectedIndex === -1 && index === 0) ? 0 : -1}
-                className="group -ml-2 flex w-[calc(100%+0.5rem)] cursor-pointer items-start rounded-lg bg-transparent px-2 py-3.5 text-left transition-colors duration-200 hover:bg-fill focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
+                className="group -ml-2 flex w-[calc(100%+0.5rem)] cursor-pointer items-start rounded-lg bg-transparent px-2 py-3.5 text-left transition-colors duration-200 aria-[checked=false]:hover:bg-fill focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none"
                 onClick={() => onChange(option.value)}
                 onKeyDown={(event) => {
                   let nextIndex: number | null = null
