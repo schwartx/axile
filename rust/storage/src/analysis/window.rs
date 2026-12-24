@@ -59,10 +59,7 @@ pub(super) fn project(c: &Connection, mut s: State, key: &str) -> Result<State, 
     s.baseline_id = id;
     s.baseline_execution = execution;
     s.baseline_asset = asset;
-    let opening = |v: Option<f64>, start: Option<i64>| {
-        v.or_else(|| s.initial_equity.filter(|_| start.is_none_or(|t| t > time)))
-    };
-    s.anchor = Some([opening(a, s.executable_start), opening(b, s.target_start)]);
+    set_anchor(&mut s, time, a, b);
     let stats=rows(c,"SELECT count(*) AS n,sum(asset IS NULL) AS invalid,sum(used) AS used,
         sum(target_used) AS target_used,sum(missing_target) AS mt,sum(missing_price) AS mp,
         sum(target_missing_target) AS tt,sum(target_missing_price) AS tp,sum(fallback) AS fallback,
@@ -90,30 +87,11 @@ pub(super) fn project(c: &Connection, mut s: State, key: &str) -> Result<State, 
     Ok(s)
 }
 
-pub(crate) fn opening(
-    c: &Connection,
-    account: i64,
-    start: i64,
-) -> Result<Option<axile_analysis_core::equity::Opening>, AnalysisError> {
-    let raw: Option<String> = c
-        .query_row(
-            "SELECT holdings FROM analysis_observation WHERE account_id=?1
-             AND observed_at_us<=?2 AND record_id IS NOT NULL ORDER BY observed_at_us DESC LIMIT 1",
-            params![account, start],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sql)?
-        .flatten();
-    raw.map(|data| {
-        serde_json::from_str(&data)
-            .map(|holdings| axile_analysis_core::equity::Opening {
-                time: start,
-                holdings,
-            })
-            .map_err(|e| failure("ANALYSIS_STATE", e.to_string()))
-    })
-    .transpose()
+pub(crate) fn set_anchor(s: &mut State, time: i64, a: Option<f64>, b: Option<f64>) {
+    let opening = |v: Option<f64>, start: Option<i64>| {
+        v.or_else(|| s.initial_equity.filter(|_| start.is_none_or(|t| t > time)))
+    };
+    s.anchor = Some([opening(a, s.executable_start), opening(b, s.target_start)]);
 }
 
 pub(super) fn rebase(s: &State, points: &mut [Value]) {

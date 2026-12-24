@@ -2,7 +2,7 @@
 use super::*;
 use crate::analysis::{self, State};
 use crate::error::AnalysisError;
-fn error(e: impl ToString) -> AnalysisError {
+pub(super) fn error(e: impl ToString) -> AnalysisError {
     analysis::failure("ANALYSIS_COMPUTE", e.to_string())
 }
 pub(crate) fn point(value: Value) -> Result<Point, AnalysisError> {
@@ -181,7 +181,7 @@ fn needs_rebuild(
     Ok(false)
 }
 
-fn empty_runtime(fee: f64, start: i64) -> Result<RangeState, AnalysisError> {
+pub(super) fn empty_runtime(fee: f64, start: i64) -> Result<RangeState, AnalysisError> {
     Ok(RangeState {
         key: "all".into(),
         start,
@@ -220,28 +220,8 @@ fn observe(
     };
     let x = delta(&r.executable, a);
     let y = delta(&r.target, b);
-    let equity = |p: &Participants| {
-        p.ledger
-            .as_ref()
-            .filter(|l| l.initialized)
-            .map(|l| l.equity)
-    };
-    // A rebalance uses pre-fee capital. Its units cannot be derived from
-    // the closing equity alone, especially for partially priced portfolios.
-    let holdings = [&r.executable, &r.target].map(|p| {
-        p.ledger
-            .as_ref()
-            .filter(|l| l.initialized)
-            .map(|l| &l.positions)
-    });
-    let holdings = holdings
-        .iter()
-        .any(Option::is_some)
-        .then(|| serde_json::to_string(&holdings))
-        .transpose()
-        .map_err(error)?;
     stage
-        .prepare_cached("INSERT INTO analysis_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .prepare_cached("INSERT INTO analysis_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .and_then(|mut q| {
             q.execute(rusqlite::params![
                 account,
@@ -249,8 +229,8 @@ fn observe(
                 item.id,
                 item.execution_id,
                 item.asset,
-                equity(&r.executable),
-                equity(&r.target),
+                r.executable.capital(),
+                r.target.capital(),
                 x[0],
                 y[0],
                 x[1],
@@ -258,7 +238,6 @@ fn observe(
                 y[1],
                 y[2],
                 r.fallback_count - fallback,
-                holdings,
             ])
         })
         .map_err(analysis::sql)?;
@@ -339,7 +318,7 @@ pub(crate) fn compute(
     let mut events = EquityEvents::new(&mut stmt, account, after, until).map_err(analysis::sql)?;
     let mut record = stage
         .prepare(
-            "INSERT INTO analysis_observation VALUES(?1,?2,NULL,NULL,?3,NULL,NULL,0,0,0,0,0,0,0,NULL)
+            "INSERT INTO analysis_observation VALUES(?1,?2,NULL,NULL,?3,NULL,NULL,0,0,0,0,0,0,0)
          ON CONFLICT(account_id,observed_at_us) DO UPDATE SET asset=excluded.asset
          WHERE ?4 OR analysis_observation.asset IS NULL",
         )
@@ -504,7 +483,6 @@ fn save_runtime(stage: &Connection, r: &RangeState, s: &mut State) -> Result<(),
 fn targets_before_opening_capital_do_not_earn_returns() {
     let stage = crate::migrations::test_database();
     let mut r = empty_runtime(0., 0).unwrap();
-    let mut items = Vec::new();
     for (id, price, asset) in [(1, 90., None), (2, 100., Some(100.)), (3, 110., Some(110.))] {
         let target = BTreeMap::from([("A".into(), 1.)]);
         let item = Observation {
@@ -517,15 +495,8 @@ fn targets_before_opening_capital_do_not_earn_returns() {
             ..Observation::default()
         };
         observe(&stage, 1, &mut r, &item, 0.).unwrap();
-        items.push(item);
     }
     assert_eq!((r.executable.used, r.target.used), (2, 2));
     assert!((r.executable.ledger.unwrap().equity - 110.).abs() < 1e-9);
     assert!((r.target.ledger.unwrap().equity - 110.).abs() < 1e-9);
-    let opening = analysis::window::opening(&stage, 1, items[1].time).unwrap();
-    let preview =
-        axile_analysis_core::equity::preview(&items[2..], 100., 0., false, opening.as_ref())
-            .unwrap();
-    let close = preview.closes.values().next().unwrap();
-    assert!((close.cumulative_return.unwrap() - 0.1).abs() < 1e-9);
 }

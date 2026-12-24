@@ -6,7 +6,7 @@ CREATE TABLE analysis_observation(
     used INTEGER NOT NULL, target_used INTEGER NOT NULL,
     missing_target INTEGER NOT NULL, missing_price INTEGER NOT NULL,
     target_missing_target INTEGER NOT NULL, target_missing_price INTEGER NOT NULL,
-    fallback INTEGER NOT NULL, holdings TEXT,
+    fallback INTEGER NOT NULL,
     PRIMARY KEY(account_id, observed_at_us)
 ) WITHOUT ROWID;
 CREATE TABLE analysis_flows(

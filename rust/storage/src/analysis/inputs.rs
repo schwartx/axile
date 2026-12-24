@@ -7,7 +7,6 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const PAGE_BYTES: usize = 2 * 1024 * 1024;
 const TRADE_COLUMNS: &[&str] = &[
     "symbol",
     "time_us",
@@ -41,12 +40,22 @@ pub(super) fn inputs(
     range: &str,
     q: &Value,
 ) -> Result<Value, AnalysisError> {
-    let state = read::guard(c, account, version, range)?;
     let kind = match q["kind"].as_str().unwrap_or("costs") {
         "costs" => InputKind::Costs,
         "fees" => InputKind::Fees,
         _ => return Err(failure("INVALID_REQUEST", "invalid analysis input kind")),
     };
+    // Legacy fee consumers must also start from the full account history.
+    let state = read::guard(
+        c,
+        account,
+        version,
+        if kind == InputKind::Fees {
+            "all"
+        } else {
+            range
+        },
+    )?;
     let selection: Value = ["day", "start", "end", "record_id"]
         .into_iter()
         .filter_map(|key| {
@@ -90,16 +99,9 @@ pub(super) fn inputs(
         .transpose()
         .map_err(|_| failure("INVALID_REQUEST", "输入游标与当前窗口不匹配"))?;
     let start = if kind == InputKind::Fees {
-        state.baseline_time.unwrap_or(state.start)
+        state.start
     } else {
         state.baseline_time.unwrap_or(i64::MIN)
-    };
-    // Only the first page carries the post-trade book at the window boundary.
-    // A manual or settlement observation inherits the last execution's book.
-    let opening = if kind == InputKind::Fees && state.anchor.is_some() && cursor.is_none() {
-        super::window::opening(c, account, start)?
-    } else {
-        None
     };
     let end = state.last_time.unwrap_or(i64::MIN);
     // Candidate pruning keeps unknown/invalid trade times for the canonical reader's fallback.
@@ -135,14 +137,6 @@ pub(super) fn inputs(
         .map_err(sql)?;
     let mut records = Vec::new();
     let mut size = 1024usize;
-    if let Some(book) = &opening {
-        size += serde_json::to_vec(book)
-            .map_err(|e| failure("ANALYSIS_INPUTS", e.to_string()))?
-            .len();
-        if size > PAGE_BYTES {
-            return Err(failure("ANALYSIS_INPUT_LIMIT", "期初持仓超过本地分析上限"));
-        }
-    }
     let mut last = None;
     let mut more = false;
     while let Some(row) = rows.next().map_err(sql)? {
@@ -215,7 +209,7 @@ pub(super) fn inputs(
         });
         let bytes =
             serde_json::to_vec(&record).map_err(|e| failure("ANALYSIS_INPUTS", e.to_string()))?;
-        if size + bytes.len() > PAGE_BYTES {
+        if size + bytes.len() > 2 * 1024 * 1024 {
             if records.is_empty() {
                 return Err(failure(
                     "ANALYSIS_INPUT_LIMIT",
@@ -244,6 +238,6 @@ pub(super) fn inputs(
     };
     Ok(
         json!({"protocol":PROTOCOL,"kind":kind,"algorithm":ALGORITHM,"account_id":account,"version":version,"range":range,
-        "selection":selection,"opening":opening,"initial_equity":if kind == InputKind::Fees { state.anchor.map_or(state.initial_equity,|v|v[0]) } else { None },"target_initial_equity":if kind==InputKind::Fees {state.anchor.map_or(state.initial_equity,|v|v[1])} else {None},"records":records,"next_cursor":next}),
+        "selection":selection,"initial_equity":if kind == InputKind::Fees { state.initial_equity } else { None },"records":records,"next_cursor":next}),
     )
 }

@@ -19,7 +19,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
-pub(crate) const LOGIC_VERSION: &str = "44";
+pub(crate) const LOGIC_VERSION: &str = "45";
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",
@@ -340,6 +340,7 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         "settlement_preview" => settlement::preview(c, &read::guard(c, id, version, key)?, q),
         "trade_candidates" => external::candidates(c, &read::guard(c, id, version, key)?, q),
         "costs" => costs(c, id, version, key, q),
+        "fee_preview" => read::fee_preview(c, read::guard(c, id, version, key)?, q),
         "inputs" => inputs::inputs(c, id, version, key, q),
         "detail" => {
             let record = q["record_id"]

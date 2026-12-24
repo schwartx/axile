@@ -3,7 +3,7 @@ import { ReturnCalendar } from '@/features/history/ReturnCalendar'
 import { ManualQuotePanel } from '@/features/history/ManualQuotePanel'
 import { PerformanceSymbolSelect, SymbolSideSelect } from '@/features/history/PerformanceSymbolSelect'
 import { SymbolPerformance } from '@/features/history/SymbolPerformance'
-import { loadAnalysisInputs, previewPerformance, type FeeResult, type CostView, type CostViewQuery } from '@/features/history/localAnalysis'
+import { loadAnalysisInputs, type CostView, type CostViewQuery } from '@/features/history/localAnalysis'
 import { useLocalAnalysis } from '@/features/history/useLocalAnalysis'
 import { ContributionPanel } from '@/features/history/ContributionPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -24,7 +24,7 @@ import { getPortfolios } from '@/lib/api/portfolios'
 import { shanghaiLabel } from '@/features/history/costs'
 import { intervalSelection, pointTime, reconcileSelection, selectionLabel, type ChartSelection } from '@/features/history/chartModel'
 import { loadPerformanceView, performanceViewports, performanceViews, savePerformanceView, type BacktestMode } from '@/features/history/viewState'
-import { getPerformanceCosts, selectionQuery, savePerformanceSettings, type AnalysisMetadata } from '@/lib/api/performance'
+import { getPerformanceCosts, previewFees, selectionQuery, savePerformanceSettings, type AnalysisMetadata } from '@/lib/api/performance'
 import { usePerformanceSnapshot } from '@/features/history/usePerformanceSnapshot'
 import { usePolling } from '@/lib/hooks/usePolling'
 import { withViewTransition } from '@/lib/viewTransition'
@@ -251,29 +251,29 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const replaySymbol = pendingTarget && chartSymbol ? chartSymbol : costSymbol
   const replayData = replaySnapshot?.result
   const needsReplay = detailsReady && (dirty || (!!replaySymbol && !!replayData?.backtest_included))
-  const feeInputs = usePolling(useCallback((signal: AbortSignal) => loadAnalysisInputs(accountId, replaySnapshot!.version, replaySnapshot!.range, 'fees', signal), [accountId, replaySnapshot?.version, replaySnapshot?.range]), {
-    queryKey: `analysis-fees:${accountId}:${replaySnapshot?.version}:${replaySnapshot?.range}`, intervalMs: 0, enabled: !!replaySnapshot?.version && needsReplay && analysisReady, manual: true, retainDataWhenDisabled: true,
+  const trialRate = dirty && parsed ? parsed.backtest_fee_rate : replayData?.settings.backtest_fee_rate
+  const target = !!replaySymbol && backtestMode === 'target'
+  const trial = usePolling(signal => previewFees(accountId, {
+    version: replaySnapshot!.version, range: replaySnapshot!.range, fee_rate: trialRate!, symbol: replaySymbol || undefined, target,
+  }, signal), {
+    queryKey: JSON.stringify(['fee-preview', accountId, replaySnapshot?.version, replaySnapshot?.range, trialRate, replaySymbol, target]),
+    intervalMs: 0, enabled: needsReplay && !!replaySnapshot && trialRate != null, manual: true,
   })
-  const refreshFeeInputs = feeInputs.refresh
+  const refreshTrial = trial.refresh
   useEffect(() => {
-    if (needsReplay && analysisReady && !feeInputs.data && !feeInputs.error && !feeInputs.loading && !feeInputs.refreshing) void refreshFeeInputs()
-  }, [needsReplay, analysisReady, feeInputs.data, feeInputs.error, feeInputs.loading, feeInputs.refreshing, refreshFeeInputs])
-  const feeData = analysisReady && feeInputs.data?.version === replaySnapshot?.version && feeInputs.data?.range === replaySnapshot?.range ? feeInputs.data : null
-  const feeQuery = useMemo(() => dirty && parsed ? { fee_rate: parsed.backtest_fee_rate } : null, [dirty, parsed])
-  const trial = useLocalAnalysis<typeof feeQuery, FeeResult>(feeQuery ? feeData : null, feeQuery)
-  const contributionQuery = useMemo(() => replaySymbol && replayData?.backtest_included ? {
-    contribution: [replaySymbol, backtestMode === 'target'] as [string, boolean],
-    fee_rate: dirty && parsed ? parsed.backtest_fee_rate : replayData.settings.backtest_fee_rate,
-  } : null, [replaySymbol, backtestMode, dirty, parsed, replayData])
-  const replay = useLocalAnalysis<typeof contributionQuery, [number, number][]>(contributionQuery ? feeData : null, contributionQuery)
+    if (!needsReplay) return
+    const timer = setTimeout(() => { void refreshTrial() }, dirty ? 300 : 0)
+    return () => clearTimeout(timer)
+  }, [needsReplay, dirty, refreshTrial])
+  const samples = replaySymbol ? trial.data?.samples ?? null : null
   const replayScope = `${snapshot?.version}:${displayedRange}:${backtestMode}:${dirty && parsed ? parsed.backtest_fee_rate : data?.settings.backtest_fee_rate}`
   const [displayedReplay, setDisplayedReplay] = useState<{ symbol: string; scope: string; samples: [number, number][] } | null>(null)
-  if (replaySnapshot === snapshot && chartSymbol === costSymbol && replay.value && replay.value !== displayedReplay?.samples) {
-    setDisplayedReplay({ symbol: chartSymbol, scope: replayScope, samples: replay.value })
+  if (replaySnapshot === snapshot && chartSymbol === costSymbol && samples && samples !== displayedReplay?.samples) {
+    setDisplayedReplay({ symbol: chartSymbol, scope: replayScope, samples })
   }
   const cachedSamples = displayedReplay?.symbol === chartSymbol && displayedReplay.scope === replayScope ? displayedReplay.samples : null
-  const chartSamples = replaySnapshot === snapshot && chartSymbol === costSymbol ? replay.value ?? cachedSamples : cachedSamples
-  const symbolReady = !contributionQuery || replay.value != null || !!(analysisError || feeInputs.error || replay.error)
+  const chartSamples = replaySnapshot === snapshot && chartSymbol === costSymbol ? samples ?? cachedSamples : cachedSamples
+  const symbolReady = !needsReplay || !replaySymbol || samples != null || !!trial.error
   const symbolRange = rangeTarget && (replaySnapshot === snapshot || symbolReady) ? rangeTarget : undefined
   useEffect(() => {
     if (chartSymbol === costSymbol || !symbolReady || rangeTarget) return
@@ -300,8 +300,12 @@ function AccountHistory({ accountId }: { accountId: number }) {
     setCostSymbol(symbol)
     setCostSide(side)
   }
-  const trialMessage = costSymbol && parsed ? `品种回测按 ${fee} BP 试算` : trial.value?.preview_error ?? (analysisError || feeInputs.error || trial.error ? '试算不可用，当前显示正式曲线' : trial.value?.preview ? '图中回测曲线为本地试算；账户收益仍为正式记录' : '正在准备完整窗口，当前仍显示正式曲线')
-  const chartData = useMemo(() => snapshot && dirty && parsed && trial.value?.preview ? previewPerformance(snapshot, trial.value.preview, parsed.backtest_fee_rate) : data, [snapshot, dirty, parsed, trial.value?.preview, data])
+  const trialMessage = trial.error ? '试算失败' : trial.data ? '已按全部历史试算，实盘收益保持不变' : '正在按全部历史试算'
+  const chartData = useMemo(() => {
+    if (!data || !dirty || !parsed || !trial.data || replaySnapshot !== snapshot) return data
+    const { points, simulation_opening } = trial.data
+    return { ...data, points, simulation_opening, settings: { ...data.settings, backtest_fee_rate: parsed.backtest_fee_rate } }
+  }, [data, dirty, parsed, trial.data, replaySnapshot, snapshot])
   const intervalCosts = usePolling(useCallback((s: AbortSignal) => getPerformanceCosts(accountId, { version: snapshot!.version, range: displayedRange, dimension: 'summary', ...JSON.parse(selectionKey) }, s), [accountId, snapshot?.version, displayedRange, selectionKey]), {
     queryKey: `performance-summary:${accountId}:${snapshot?.version}:${displayedRange}:${selectionKey}`, intervalMs: 0, enabled: detailsReady && selection?.kind === 'interval' && (!analysisReady || !!inputs.error || !!local.error),
   })
@@ -491,7 +495,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
     {snapshot && loadingMessage && <p role="status" className="py-1 text-xs text-ink-3" data-testid="performance-loading-status">{loadingMessage}</p>}
     {selectionNotice && <p role="status" className="py-1 text-xs text-ink-3">数据已更新，原选区已失效，请重新选择。</p>}
     <ErrorNotice intent="read" title="区间成本读取失败" error={intervalCosts.error} hasData={intervalCosts.data != null} variant="compact" onRetry={intervalCosts.refresh} />
-    <ErrorNotice intent="read" title="费率试算不可用，当前保留正式曲线" error={dirty ? feeInputs.error ?? trial.error : null} variant="compact" onRetry={refreshFeeInputs} />
+    <ErrorNotice intent="read" title="费率试算不可用，当前保留正式曲线" error={dirty && !costSymbol ? trial.error : null} variant="compact" onRetry={refreshTrial} />
     {dirty && <p role="status" className="py-2 text-xs text-warn">费率试算 {fee} BP · 未保存 · {trialMessage}<button type="button" className="ml-3 text-accent hover:underline" onClick={() => setDraft(null)}>取消试算</button></p>}
     <ErrorNotice intent="read" error={inputs.error ?? local.error} title="滑点数据读取失败" onRetry={refreshInputs} variant="compact" />
     <ErrorNotice intent="read" error={analysisError} title="分析组件加载失败" onRetry={() => void analysisWasm.download()} variant="compact" />
@@ -502,15 +506,15 @@ function AccountHistory({ accountId }: { accountId: number }) {
     <div data-testid="symbol-workbench" className="min-w-0 pb-1">
       <div key={chartKey} data-testid="performance-chart-stage" className="performance-chart-stage @container">
         {!snapshot || !chartData ? <PerformanceChartPlaceholder accountId={accountId} loading={backtestBusy || !metadata && !initialError} failed={!!initialError} message={loadingMessage} />
-        : chartSymbol ? <SymbolPerformance chart={snapshot} rangeTarget={symbolRange} targetSamples={replaySnapshot === pendingTarget ? replay.value : null} selection={selection} slideInterval={slideInterval} symbol={chartSymbol} samples={chartSamples} currency={item?.currency ?? null} scaleMode={scale}
+        : chartSymbol ? <SymbolPerformance chart={snapshot} rangeTarget={symbolRange} targetSamples={replaySnapshot === pendingTarget ? samples : null} selection={selection} slideInterval={slideInterval} symbol={chartSymbol} samples={chartSamples} currency={item?.currency ?? null} scaleMode={scale}
           accountId={accountId} channel={account.data?.trade_channel ?? item?.trade_channel} showExecutions={markers}
           slippage={local.value} side={costSide}
           onInterval={(start, end) => setSelection({ kind: 'interval', start, end })} />
         : <PerformanceChart unit={unit} expanded={expanded} quotePanel={quotePanel} accountId={accountId} rangeTarget={rangeTarget} snapshotId={snapshot.version} viewKey={`${accountId}:${displayedRange}`} data={chartData} executionIndex={snapshot.execution_index} externalTrades={snapshot.external_trades} daily={daily} backtestMode={backtestMode} scaleMode={scale} costs={costs} intervalCost={snapshot.partial ? null : local.value?.summary ?? (intervalCosts.error || intervalCosts.loading ? null : intervalCosts.data?.summary ?? null)} onSelect={value => { setSelectionNotice(false); setSelection(value) }} selection={selection} slideInterval={slideInterval} portfolioNames={portfolioNames} showExecutions={markers} />}
       </div>
-      {costSymbol && <ErrorNotice intent="read" error={feeInputs.error ?? replay.error} title="品种回测读取失败" onRetry={refreshFeeInputs} variant="compact" />}
-      <p role="status" className="text-xs leading-5 text-ink-2">{costSymbol === chartSymbol && contributionQuery && !replay.error && !feeInputs.error
-        && (replay.value?.length === 0 ? '区间内无有效回测观测' : !replay.value && analysisReady ? '正在读取品种回测' : '')}</p>
+      {costSymbol && <ErrorNotice intent="read" error={trial.error} title="品种回测读取失败" onRetry={refreshTrial} variant="compact" />}
+      <p role="status" className="text-xs leading-5 text-ink-2">{costSymbol === chartSymbol && needsReplay && !!replaySymbol && !trial.error
+        && (samples?.length === 0 ? '区间内无有效回测观测' : !samples ? '正在读取品种回测' : '')}</p>
     </div>
     {snapshot && !snapshot.partial && <ContributionPanel key={accountId} chart={snapshot} selection={selection} scaleMode={scale} />}
   </section>

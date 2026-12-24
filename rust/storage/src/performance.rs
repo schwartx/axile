@@ -96,6 +96,13 @@ struct Participants {
 }
 
 impl Participants {
+    fn capital(&self) -> Option<f64> {
+        self.ledger
+            .as_ref()
+            .filter(|l| l.initialized)
+            .map(|l| l.equity)
+    }
+
     fn new(equity: Option<f64>, fee: f64, target_weight: bool) -> Result<Self, String> {
         Ok(Self {
             previous_symbols: BTreeSet::new(),
@@ -832,3 +839,4 @@ fn calculate_states(
 }
 
 pub(crate) mod incremental;
+pub(crate) mod preview;

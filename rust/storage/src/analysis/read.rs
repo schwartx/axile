@@ -122,12 +122,35 @@ fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
         let b = body["sizing_fallback"] == 1;
         body.insert("sizing_fallback".into(), json!(b));
     }
+    window_points(s, points)
+}
+
+fn window_points(s: &State, mut points: Vec<Value>) -> Result<Vec<Value>, AnalysisError> {
     super::window::rebase(s, &mut points);
     if let (Some(time), Some(equity)) = (&s.baseline_time, s.baseline_asset) {
         points.insert(0,json!({"date":crate::time_us::local_datetime(*time).map_err(|e|failure("ANALYSIS_TIME",e))?.format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),"observed_at":iso(*time)?,"record_id":s.baseline_id,"execution_id":s.baseline_execution,"account_return":0.0,"account_equity":equity,"account_daily_return":null,"portfolio_return":s.executable_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"portfolio_daily_return":null,"target_portfolio_return":s.target_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"target_portfolio_daily_return":null,"difference":s.executable_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"sizing_fallback":false}));
     }
     Ok(points)
 }
+pub(super) fn fee_preview(c: &Connection, mut s: State, q: &Value) -> Result<Value, AnalysisError> {
+    let fee = q["fee_rate"]
+        .as_f64()
+        .filter(|f| (0.0..1.0).contains(f))
+        .ok_or_else(|| failure("INVALID_REQUEST", "invalid fee rate"))?;
+    let (daily, samples) = crate::performance::preview::replay(
+        c,
+        &mut s,
+        fee,
+        q["symbol"].as_str(),
+        q["target"] == true,
+    )?;
+    let mut points = window_points(&s, daily)?;
+    crate::cash_flows::published(c, s.account_id, &mut points)?;
+    Ok(
+        json!({"points":points,"samples":samples,"simulation_opening":s.anchor.unwrap_or([s.initial_equity;2])}),
+    )
+}
+
 pub(crate) fn summaries(c: &Connection, ids: &[i64]) -> Result<Value, AnalysisError> {
     let mut out = serde_json::Map::new();
     for id in ids {

@@ -135,8 +135,7 @@ fn publish_accepts_later_append_but_rejects_historical_change() {
         let db = crate::migrations::test_database();
         db.execute_batch(&format!(
             "INSERT INTO account_analysis(account_id,source_version,running_version,running_token)
-             VALUES(1,1,1,'a');
-             {insert} VALUES(1,1,1767312000000001,1);"
+             VALUES(1,1,1,'a'); {insert} VALUES(1,1,1767312000000001,1);"
         ))
         .unwrap();
         let observed = pin_claim(&db, &db, 1, 1, "a").unwrap().unwrap();
@@ -157,9 +156,8 @@ fn settlement_changes_window_equity_only_at_cutoff() -> Result<(), Box<dyn std::
     let cutoff = crate::time_us::parse("2026-01-03T15:15:00+08:00")?;
     db.execute_batch(&format!(
         "INSERT INTO executerecord(account_id,is_success,created_at_us,facts_complete)
-         VALUES(1,1,{},1);
-         INSERT INTO account_settlement_equity VALUES(1,'2026-01-03',{cutoff},150000)",
-        cutoff - 26_100_000_000
+         VALUES(1,1,{cutoff}-26100000000,1);
+         INSERT INTO account_settlement_equity VALUES(1,'2026-01-03',{cutoff},150000)"
     ))?;
     let stage = scratch()?;
     let mut s = crate::performance::incremental::compute(&db, &stage, 1, 1, 1)?.state;
@@ -175,4 +173,15 @@ fn settlement_changes_window_equity_only_at_cutoff() -> Result<(), Box<dyn std::
         assert_eq!(result.anchor, Some([Some(110000.), Some(120000.)]));
     }
     Ok(())
+}
+
+#[test]
+fn fee_trial_rebases_each_ledger_at_its_own_opening() {
+    let mut s = State::default();
+    s.initial_equity = Some(100000.);
+    super::window::set_anchor(&mut s, 0, Some(100000.), Some(80000.));
+    let mut points = [json!({"portfolio_return":0.5,"target_portfolio_return":0.0})];
+    super::window::rebase(&s, &mut points);
+    assert_eq!(points[0]["portfolio_return"], 0.5);
+    assert_eq!(points[0]["target_portfolio_return"], 0.25);
 }

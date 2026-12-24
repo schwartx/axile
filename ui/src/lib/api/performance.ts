@@ -163,6 +163,10 @@ function analysisQuery(query: object): string {
   return new URLSearchParams(Object.entries(query).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)])).toString()
 }
 
+type FeePreview = Pick<AccountPerformance, 'points' | 'simulation_opening'> & { samples: [number, number][] }
+export function previewFees(id: number, query: { version: string; range: PerformanceRange; fee_rate: number; symbol?: string; target: boolean }, signal: AbortSignal) {
+  return apiGet<FeePreview>(`/account/analysis/${id}/fee-preview?${analysisQuery(query)}`, signal)
+}
 export const getAnalysisStatus = (id: number, signal?: AbortSignal) => apiGet<AnalysisMetadata>(`/account/analysis/${id}/status`, signal)
 export const getAnalysisChart = (id: number, snapshotId: string, range: PerformanceRange, signal?: AbortSignal) => apiGet<AnalysisChartResponse>(`/account/analysis/${id}?${analysisQuery({ version: snapshotId, range })}`, signal)
 export const getAnalysisExecutionDetail = (id: number, query: AnalysisDetailQuery, signal?: AbortSignal) => {

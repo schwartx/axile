@@ -337,7 +337,7 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
                     .prepare("SELECT claimed_dirty FROM account_analysis LIMIT 0")
                     .map_err(sql)?;
                 connection
-                    .prepare("SELECT observed_at_us,holdings FROM analysis_observation LIMIT 0")
+                    .prepare("SELECT observed_at_us FROM analysis_observation LIMIT 0")
                     .map_err(sql)?;
                 connection
                     .prepare("SELECT pending,entries FROM analysis_flows LIMIT 0")
