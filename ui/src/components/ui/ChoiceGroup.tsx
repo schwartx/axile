@@ -12,6 +12,7 @@ export interface ChoiceOption<T extends string> {
 const GROUP_LAYOUT = {
   buttons: 'flex flex-wrap gap-2',
   cards: 'grid w-full gap-2 sm:grid-cols-3 sm:aria-[orientation=vertical]:grid-cols-1',
+  pairedCards: 'grid w-full gap-3 sm:grid-cols-2',
   list: 'grid w-full gap-0.5',
   compact: 'inline-flex gap-0.5 rounded-[9px] bg-track p-0.5',
 }
@@ -19,6 +20,7 @@ const GROUP_LAYOUT = {
 const ITEM_LAYOUT = {
   buttons: 'rounded-chip border border-line px-3 py-1.5 text-sm hover:bg-fill aria-checked:bg-selection contrast:border-border-strong',
   cards: 'choice-card px-3 py-2 text-sm',
+  pairedCards: 'rounded-card bg-card hover:bg-card-hover aria-checked:bg-accent-soft border border-line px-4 py-3 text-sm aria-checked:border-accent focus-visible:-outline-offset-2',
   list: 'flex min-h-8 items-center gap-2 rounded-lg px-2.5 py-1 text-sm hover:bg-fill aria-checked:bg-selection',
   compact: 'min-h-7 whitespace-nowrap rounded-md px-2.5 text-sm aria-checked:bg-selection aria-checked:inset-ring aria-checked:inset-ring-line',
 }
@@ -55,7 +57,7 @@ export function ChoiceGroup<T extends string>({
           aria-label={option.description ? option.label : undefined}
           aria-describedby={option.description ? `${id}-${index}` : undefined}
           tabIndex={index === focusIndex ? 0 : -1}
-          className={`min-w-0 cursor-pointer text-left text-ink-2 hover:text-ink-1 aria-checked:text-ink-1 ${ITEM_LAYOUT[variant]} transition-colors duration-200 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40`}
+          className={`min-w-0 cursor-pointer text-left text-ink-2 hover:text-ink-1 aria-checked:text-ink-1 ${ITEM_LAYOUT[variant]} transition-colors duration-200 motion-reduce:transition-none focus-visible:outline-2 ${variant === 'pairedCards' ? '' : 'focus-visible:outline-offset-2'} focus-visible:outline-accent disabled:cursor-default disabled:opacity-40`}
           onClick={() => onChange(option.value)}
           onKeyDown={(event) => {
             const current = enabled.indexOf(index)
@@ -71,7 +73,7 @@ export function ChoiceGroup<T extends string>({
             refs.current[target]?.focus()
           }}>
           <span className={`flex items-center justify-between gap-2 ${variant === 'list' ? 'min-w-0 flex-1' : ''}`}>
-            <span>{option.label}</span>
+            <span className={variant === 'pairedCards' ? 'font-semibold' : undefined}>{option.label}</span>
             {!compact && variant !== 'list' && <Check size={14} aria-hidden="true" className={`shrink-0 text-accent ${option.value === value ? '' : 'invisible'}`} />}
           </span>
           {option.description && <span id={`${id}-${index}`} className="mt-1 block text-xs leading-relaxed text-ink-3">{option.description}</span>}

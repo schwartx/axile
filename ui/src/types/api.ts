@@ -48,7 +48,7 @@ export interface BrokerAccountField {
   help?: string
   default?: unknown
   options?: Array<{ value: string; label: string; description?: string }>
-  presentation?: 'segmented' | 'conditional_reveal'
+  presentation?: 'segmented' | 'cards' | 'conditional_reveal'
   visible_when?: { field: string; equals: unknown }
   constraints?: BrokerAccountFieldConstraints | null
   clipboard?: BrokerAccountFieldClipboard | null

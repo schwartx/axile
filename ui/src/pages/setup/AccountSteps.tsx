@@ -11,6 +11,7 @@ import { LeverageInput } from '@/features/account/LeverageInput'
 import { leverageError } from '@/features/account/leverage'
 import { WizardHeading, WizardPage, WizardNav, WizardTimerPage } from '@/features/setup/WizardNav'
 import { Segmented } from '@/components/ui/Segmented'
+import { BrokerSelect } from '@/features/setup/BrokerSelect'
 import { BrokerConditionalReveal } from '@/features/setup/BrokerConditionalReveal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { ConnectionField } from '@/components/ui/ConnectionField'
@@ -341,11 +342,7 @@ export function AcctConnect() {
       return (
         <>
           <div className="mb-2 text-[14px] text-ink-2">{field.label}</div>
-          <Segmented<string>
-            value={String(value)}
-            onChange={(next) => setField(field.name, next)}
-            options={field.options ?? []}
-          />
+          <BrokerSelect field={field} value={String(value)} onChange={(next) => setField(field.name, next)} />
           {field.help && <div className="mt-1 text-[13px] text-ink-3">{field.help}</div>}
           {errors[field.name] && <div className="mt-1 text-[13px] text-warn">{errors[field.name]}</div>}
         </>

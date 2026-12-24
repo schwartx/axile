@@ -7,6 +7,7 @@ import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNav
 import { ConditionalReveal } from '@/components/ui/ConditionalReveal'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { Segmented } from '@/components/ui/Segmented'
+import { BrokerSelect } from '@/features/setup/BrokerSelect'
 import { brokerAccountFieldVisible, conditionalRevealFields, isConditionalRevealField, updateBrokerAccountConfig } from '@/features/setup/brokerAccountFields'
 import { initialConnectionDraft, mergedConnectionConfig, sameConnectionConfig } from '@/features/account/connectionConfig'
 import { connectionValueError } from '@/components/ui/connectionFieldValue'
@@ -102,7 +103,7 @@ function ConnectionSettingsForm({ account: acc, onRefresh, onSavingChange, broke
   const renderControl = (field: BrokerAccountField) => {
     const raw = draft[field.name] ?? field.default ?? ''
     if (field.kind === 'boolean') return <Segmented value={raw === true ? 'true' : 'false'} options={[{ value: 'false', label: '关闭' }, { value: 'true', label: '启用' }]} onChange={(value) => setField(field, value === 'true')} />
-    if (field.kind === 'select') return <Segmented value={String(raw)} options={field.options ?? []} onChange={(value) => setField(field, value)} />
+    if (field.kind === 'select') return <BrokerSelect field={field} value={String(raw)} onChange={(value) => setField(field, value)} />
     return <ConnectionField appearance="settings" label={field.label} kind={field.kind} value={String(raw)} required={field.required} placeholder={field.placeholder} fillablePlaceholder={field.fillable_placeholder} help={field.help} error={errors[field.name]} constraints={field.constraints} clipboard={field.clipboard} onChange={(value) => setField(field, value)} />
   }
 
