@@ -15,7 +15,7 @@ use std::{
 };
 pub use view::{Field, Module, Record, Report};
 pub use wire::{envelopes, scalar, Bindings, Envelope};
-use wire::{invalid, number, FIELD, PANIC, TRUNCATED, UNWIND};
+use wire::{invalid, number, PANIC, TRUNCATED, UNWIND};
 
 const MAX_FRAME: u64 = 64 * 1024 * 1024;
 const MAX_RECORDS: usize = 200_000;
@@ -91,7 +91,7 @@ impl Decoder {
                 Envelope::Leg(leg, events) => (events, format!("{instance}leg:{leg}")),
                 Envelope::Context(id, events) => (events, format!("{instance}ctx:{id}")),
                 Envelope::Standalone(mut data) => {
-                    self.append(table.read(&mut data, instance)?)?;
+                    self.append(table.read(&mut data, instance, 0)?)?;
                     if !data.is_empty() {
                         return Err(invalid());
                     }
@@ -143,20 +143,11 @@ impl Decoder {
                 TRUNCATED => self.gap("记录截断"),
                 PANIC => self.gap("进程异常"),
                 UNWIND => self.gap(&format!("栈展开 site={}", number(&mut row)?)),
-                FIELD => {
-                    let site = number(&mut row)?;
-                    if site == wire::TYPED {
-                        self.append(table.read(&mut row, scope)?)?;
-                    } else {
-                        // Legacy scalar metadata inside a v4 ownership record.
-                        let size = usize::try_from(number(&mut row)? - 1).map_err(|_| invalid())?;
-                        let (_, rest) = row.split_at_checked(size).ok_or_else(invalid)?;
-                        row = rest;
+                tag => {
+                    if let Some(index) = table.fact(tag, &mut row)? {
+                        self.append(table.read(&mut row, scope, index)?)?;
                     }
                 }
-                // Structural markers and scalar metadata are used for
-                // ownership only. They carry no typed observation or build.
-                _ => (),
             }
         }
         Ok(())
@@ -188,7 +179,7 @@ impl Decoder {
             }
         }
         // Time is used only to order display. It never determines identity or causality.
-        self.records.sort_by_key(|r| r.time);
+        self.records.sort_by_key(|r| (r.time, r.nanos));
         let mut report = Report {
             operation: operation.into(),
             gaps: self.gaps,

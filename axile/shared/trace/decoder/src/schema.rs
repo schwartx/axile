@@ -12,7 +12,7 @@ pub struct Spec {
     pub shape: u128,
 }
 
-use super::wire::{invalid, reference};
+use super::wire::{self, invalid, reference};
 use std::io;
 
 pub(crate) fn descriptor(bytes: &mut &[u8]) -> io::Result<(u32, Spec)> {
@@ -36,12 +36,17 @@ pub(crate) fn descriptor(bytes: &mut &[u8]) -> io::Result<(u32, Spec)> {
 #[derive(Default)]
 pub(crate) struct Table {
     epoch: u64,
+    precise: bool,
     specs: HashMap<u32, Spec>,
 }
 impl Table {
     pub fn load(&mut self, mut bytes: &[u8]) -> io::Result<()> {
         self.specs.clear();
-        self.epoch = reference(&mut bytes)?.try_into().map_err(|_| invalid())?;
+        let origin = reference(&mut bytes)?;
+        self.precise = origin & wire::PRECISE != 0;
+        self.epoch = (origin & !wire::PRECISE)
+            .try_into()
+            .map_err(|_| invalid())?;
         if self.epoch == 0 {
             return Err(invalid());
         }
@@ -54,12 +59,53 @@ impl Table {
         Ok(())
     }
 
-    pub(crate) fn header(&self, row: &mut &[u8]) -> io::Result<(u64, Spec)> {
+    /// Resolve both scoped encodings once for selection and full decoding.
+    /// Routing fields carry only an owner, never a selectable observation.
+    pub(crate) fn fact(&self, tag: u32, row: &mut &[u8]) -> io::Result<Option<u32>> {
+        match tag {
+            wire::FACT..=wire::LAST_FACT if self.precise => Ok(Some(tag - wire::FACT)),
+            wire::FIELD => {
+                let field = wire::number(row)?;
+                if field == wire::TYPED {
+                    if self.precise {
+                        return Err(invalid());
+                    }
+                    return Ok(Some(0));
+                }
+                if self.precise
+                    && field != u64::from(wire::OWNER)
+                    && field != u64::from(wire::CONTEXT_OWNER)
+                {
+                    return Err(invalid());
+                }
+                let size = usize::try_from(wire::number(row)? - 1).map_err(|_| invalid())?;
+                *row = row.get(size..).ok_or_else(invalid)?;
+                Ok(None)
+            }
+            _ if self.precise => match u8::try_from(tag).map_err(|_| invalid())? {
+                wire::OWNER | wire::CONTEXT_OWNER | wire::COMPLETE | wire::INCOMPLETE => Ok(None),
+                _ => Err(invalid()),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn header(&self, row: &mut &[u8], index: u32) -> io::Result<(u64, u16, Spec)> {
         if self.epoch == 0 {
             return Err(invalid());
         }
-        let time = self.epoch.checked_add(var(row)?).ok_or_else(invalid)?;
-        let id = u32::try_from(var(row)?).map_err(|_| invalid())?;
+        let ticks = var(row)?;
+        let (micros, nanos) = if self.precise {
+            (ticks / 1000, (ticks % 1000) as u16)
+        } else {
+            (ticks, 0)
+        };
+        let time = self.epoch.checked_add(micros).ok_or_else(invalid)?;
+        let id = if index == 0 {
+            u32::try_from(var(row)?).map_err(|_| invalid())?
+        } else {
+            index
+        };
         let spec = if id == 0 {
             let build = u128::from_le_bytes(little(row)?);
             let site = var(row)?.try_into().map_err(|_| invalid())?;
@@ -71,16 +117,17 @@ impl Table {
         } else {
             *self.specs.get(&id).ok_or_else(invalid)?
         };
-        Ok((time, spec))
+        Ok((time, nanos, spec))
     }
     pub(crate) fn skip_cells(&self, row: &mut &[u8], spec: Spec) -> io::Result<()> {
         cells::<false>(row, spec.shape).map(drop)
     }
-    pub fn read(&self, row: &mut &[u8], scope: &str) -> io::Result<Record> {
-        let (time, spec) = self.header(row)?;
+    pub(crate) fn read(&self, row: &mut &[u8], scope: &str, index: u32) -> io::Result<Record> {
+        let (time, nanos, spec) = self.header(row, index)?;
         let fields = cells::<true>(row, spec.shape)?;
         Ok(Record {
             time,
+            nanos,
             scope: scope.to_owned(),
             build: format!("{:032x}", spec.build),
             site: spec.site,

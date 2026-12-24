@@ -35,6 +35,9 @@ impl Field {
 #[derive(Default, Debug, Serialize, Deserialize)]
 pub struct Record {
     pub time: u64,
+    /// Nanoseconds within the displayed microsecond.
+    #[serde(default)]
+    pub nanos: u16,
     pub scope: String,
     pub build: String,
     pub site: u32,
@@ -282,11 +285,13 @@ impl Report {
             let _ = writeln!(&mut out, "!\t{}", json(reason));
         }
         for (i, row) in self.records.iter().enumerate() {
+            let _ = write!(&mut out, "{}\t{}", i + 1, row.time);
+            if row.nanos != 0 {
+                let _ = write!(&mut out, ".{:03}", row.nanos);
+            }
             let _ = writeln!(
                 &mut out,
-                "{}\t{}us\t{}\t{}/{}\t{}\t{}",
-                i + 1,
-                row.time,
+                "us\t{}\t{}/{}\t{}\t{}",
                 json(&row.scope),
                 row.build,
                 row.site,
@@ -335,11 +340,15 @@ impl Report {
             if n != result.records.len() + 1 {
                 return Err(invalid());
             }
-            let time = next()?
-                .strip_suffix("us")
-                .ok_or_else(invalid)?
-                .parse()
-                .map_err(|_| invalid())?;
+            let stamp = next()?.strip_suffix("us").ok_or_else(invalid)?;
+            let (micros, nanos) = match stamp.split_once('.') {
+                Some((us, ns)) if ns.len() == 3 && ns.bytes().all(|b| b.is_ascii_digit()) => {
+                    (us, ns.parse().map_err(|_| invalid())?)
+                }
+                Some(_) => return Err(invalid()),
+                None => (stamp, 0),
+            };
+            let time = micros.parse().map_err(|_| invalid())?;
             let scope = serde_json::from_str(next()?)?;
             let (build, site) = next()?.split_once('/').ok_or_else(invalid)?;
             if build.len() != 32 || !build.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -358,6 +367,7 @@ impl Report {
             }
             result.records.push(Record {
                 time,
+                nanos,
                 scope,
                 build: build.into(),
                 site,

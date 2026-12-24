@@ -8,10 +8,31 @@ use std::{
         fence, AtomicU64, AtomicU8,
         Ordering::{Acquire, Relaxed, Release},
     },
+    sync::OnceLock,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) use axile_trace_decoder::wire::MAX_ROW as MAX;
 const HEADER: usize = 4096;
+
+/// Pair wall time with the monotonic clock once. A task can change rings
+/// between writes. Independent samples can otherwise reverse their order.
+/// Shift both origins by whole microseconds to keep each ring's deltas small.
+fn time_base() -> io::Result<(u128, Instant)> {
+    static ORIGIN: OnceLock<(u128, Instant)> = OnceLock::new();
+    let &(epoch, start) = match ORIGIN.get() {
+        Some(clock) => clock,
+        None => {
+            let wall = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?;
+            let sample = (wall.as_micros().max(1), Instant::now());
+            ORIGIN.get_or_init(|| sample)
+        }
+    };
+    let us = start.elapsed().as_micros() as u64;
+    Ok((epoch + u128::from(us), start + Duration::from_micros(us)))
+}
 
 pub(crate) struct Ring {
     map: MmapMut,
@@ -66,15 +87,12 @@ impl Ring {
         file.try_lock().map_err(io::Error::from)?;
         let mut ring = Self::map(file)?;
         {
-            let epoch = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(io::Error::other)?
-                .as_micros();
+            let (epoch, start) = time_base()?;
             ring.catalog = Some(Catalog {
                 cache: Default::default(),
-                start: std::time::Instant::now(),
+                start,
             });
-            ring.append_meta(&[epoch.max(1)])
+            ring.append_meta(&[epoch | crate::wire::PRECISE])
                 .ok_or(io::ErrorKind::InvalidData)?;
         }
         ring.word(0).store(u64::from_le_bytes(*MAGIC4), Release);

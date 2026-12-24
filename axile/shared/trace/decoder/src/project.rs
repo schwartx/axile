@@ -4,7 +4,7 @@
 use crate::{
     envelopes,
     schema::{Spec, Table, TABLE},
-    wire::{self, invalid, FIELD, PANIC, TRUNCATED},
+    wire::{self, invalid, PANIC, TRUNCATED},
     Envelope, MAGIC4,
 };
 use std::{collections::HashSet, io};
@@ -42,9 +42,10 @@ impl Segment<'_> {
         &mut self,
         raw: &[u8],
         input: &mut &[u8],
+        index: u32,
         select: &mut impl FnMut(Spec) -> bool,
     ) -> io::Result<()> {
-        let (_, spec) = self.table.header(input)?;
+        let (_, _, spec) = self.table.header(input, index)?;
         self.table.skip_cells(input, spec)?;
         if select(spec) {
             self.kept.insert(spec);
@@ -65,12 +66,12 @@ impl Segment<'_> {
             let fact = events;
             match u32::try_from(wire::number(&mut events)?).map_err(|_| invalid())? {
                 TRUNCATED | PANIC => self.rows.push(fact[0]),
-                FIELD if wire::number(&mut events)? == wire::TYPED => {
-                    self.fact(fact, &mut events, select)?
+                tag => {
+                    // Routing metadata must already have been removed by the
+                    // scope index. Old/untyped content cannot be shared.
+                    let index = self.table.fact(tag, &mut events)?.ok_or_else(invalid)?;
+                    self.fact(fact, &mut events, index, select)?
                 }
-                // Routing metadata must already have been removed by the
-                // scope index. Old/untyped content cannot be shared.
-                _ => return Err(invalid()),
             }
         }
         if self.rows.len() == before {
@@ -110,7 +111,7 @@ pub fn project(data: &[u8], mut select: impl FnMut(Spec) -> bool) -> io::Result<
             Envelope::Standalone(mut body) => {
                 let before = segment.rows.len();
                 let source = body;
-                segment.fact(source, &mut body, &mut select)?;
+                segment.fact(source, &mut body, 0, &mut select)?;
                 if !body.is_empty() {
                     return Err(invalid());
                 }

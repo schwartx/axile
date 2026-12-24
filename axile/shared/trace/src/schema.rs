@@ -1,5 +1,5 @@
 //! AXTRACE4: one bounded dictionary per Ring, keyed by build, call and wire shape.
-use super::{active, ring::Ring, Row, Writer};
+use super::{active, ring::Ring, wire, Row, Writer};
 use std::{cell::RefCell, time::Instant};
 
 pub(crate) use axile_trace_decoder::schema::{Spec, MAX_LAYOUTS, STANDALONE, TABLE};
@@ -65,7 +65,7 @@ impl Writer {
     /// Publish one standalone record without a callback scope or context.
     pub fn write_dynamic(&mut self, build: u128, site: u32, values: &[Value<'_>]) {
         let mut row = self.new_row(None);
-        if row.typed(build, site, values).is_some() {
+        if row.typed(build, site, values, false).is_some() {
             row.byte(STANDALONE);
         } else {
             row.len = 0;
@@ -153,7 +153,7 @@ impl Payload<'_> {
 }
 
 impl Row {
-    fn typed(&mut self, build: u128, site: u32, values: &[Value<'_>]) -> Option<()> {
+    fn typed(&mut self, build: u128, site: u32, values: &[Value<'_>], scoped: bool) -> Option<()> {
         if self.truncated || values.len() > MAX_FIELDS {
             return None;
         }
@@ -166,15 +166,24 @@ impl Row {
             .cache
             .borrow_mut()
             .lookup(&self.ring, Spec { build, site, shape })?;
-        let us = catalog.start.elapsed().as_micros() as u64;
+        let ticks = catalog.start.elapsed().as_nanos() as u64;
         let pos = self.start + self.len as u64;
         let mut data = Payload {
             ring: &self.ring,
             pos,
             end: pos + self.remaining() as u64,
         };
-        data.var(us)?;
-        data.var(id.into())?;
+        let tag = wire::fact_tag(id);
+        if scoped {
+            if data.pos == data.end {
+                return None;
+            }
+            data.byte(tag);
+        }
+        data.var(ticks)?;
+        if !scoped || tag == wire::FACT as u8 {
+            data.var(id.into())?;
+        }
         if id == 0 {
             data.binary(&build.to_le_bytes())?;
             data.var(site.into())?;
@@ -190,14 +199,7 @@ impl Row {
 
 pub fn dynamic(build: u128, site: u32, values: &[Value<'_>]) {
     active(|row| {
-        if !row.reserve(2) {
-            return;
-        }
-        let before = row.len;
-        row.byte(super::wire::FIELD as u8);
-        row.byte(super::wire::TYPED as u8);
-        if row.typed(build, site, values).is_none() {
-            row.len = before;
+        if row.typed(build, site, values, true).is_none() {
             row.truncated = true;
         }
     });

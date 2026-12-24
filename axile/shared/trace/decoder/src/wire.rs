@@ -16,6 +16,20 @@ pub const PANIC: u32 = 3;
 pub const FIELD: u32 = 4;
 pub const TYPED: u64 = 1;
 
+// Only a table explicitly declaring nanosecond ticks uses these markers.
+// The marker itself references a common layout. Zero means a normal varint
+// dictionary index follows the tick (including inline layout fallback).
+pub const PRECISE: u128 = 1 << u64::BITS;
+pub const FACT: u32 = FIELD + 1;
+pub const LAST_FACT: u32 = OWNER as u32 - 1;
+pub const fn fact_tag(index: u32) -> u8 {
+    if index <= LAST_FACT - FACT {
+        (FACT + index) as u8
+    } else {
+        FACT as u8
+    }
+}
+
 pub(crate) fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
