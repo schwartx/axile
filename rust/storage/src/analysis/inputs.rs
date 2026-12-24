@@ -75,7 +75,16 @@ pub(super) fn inputs(
     let candidates = if let Some(day) = q["day"].as_str() {
         let midnight = crate::time_us::parse(&format!("{day}T00:00:00"))
             .map_err(|e| failure("INVALID_REQUEST", e))?;
-        Some((midnight - 1, midnight + 86_400_000_000 - 1))
+        // Include Friday night and Saturday before applying the exact trading-day filter.
+        let lookback = if matches!(state.trade_channel.as_str(), "ctp" | "tq") {
+            crate::calendar::MAX_NIGHT_OFFSET
+        } else {
+            0
+        };
+        Some((
+            midnight - lookback * 86_400_000_000 - 1,
+            midnight + 86_400_000_000 - 1,
+        ))
     } else {
         window
     };

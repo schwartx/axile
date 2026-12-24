@@ -733,9 +733,14 @@ fn selected_records(
         let symbol_scope =
             q["symbol"].is_string() || q["symbol_search"].is_string() || q["side"].is_string();
         let window = if let Some(day) = q["day"].as_str() {
-            crate::time_us::local_datetime(r.time)
-                .map(|t| t.date().to_string() == day)
-                .unwrap_or(false)
+            let date = crate::calendar::trading_day(c, &s.trade_channel, r.time, None)
+                .map_err(sql)?
+                .unwrap_or(
+                    crate::time_us::local_datetime(r.time)
+                        .map_err(|e| failure("ANALYSIS_TIME", e))?
+                        .date(),
+                );
+            date.to_string() == day
         } else {
             window.is_none_or(|(start, end)| r.time > start && r.time <= end)
         };

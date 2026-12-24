@@ -3,7 +3,9 @@
 //! Calendar providers remain with Python's channel registry. Rust reads their
 //! frozen per-day decisions and never calls back across the process boundary.
 
-use chrono::{DateTime, Duration, FixedOffset, NaiveDate, NaiveDateTime};
+use chrono::{
+    DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Weekday,
+};
 use rusqlite::{functions::FunctionFlags, params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -50,6 +52,59 @@ pub(crate) fn register_time_function(connection: &Connection) -> rusqlite::Resul
             })
         },
     )
+}
+
+// Friday night can belong to Monday. Keep the date search in sync with analysis_calendar.py.
+pub(crate) const MAX_NIGHT_OFFSET: i64 = 3;
+
+/// Only domestic futures use the broker date. For legacy observations without
+/// it, a regular night requires both the opening day and next session to be open.
+pub(crate) fn trading_day(
+    c: &Connection,
+    channel: &str,
+    time: i64,
+    raw: Option<&str>,
+) -> rusqlite::Result<Option<NaiveDate>> {
+    if !matches!(channel, "ctp" | "tq") {
+        return Ok(None);
+    }
+    let local = crate::time_us::local_datetime(time).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let day = local.date();
+    if let Some(broker) = raw.and_then(|s| {
+        NaiveDate::parse_from_str(s, "%Y%m%d")
+            .or_else(|_| NaiveDate::parse_from_str(s, "%Y-%m-%d"))
+            .ok()
+    }) {
+        if (0..=MAX_NIGHT_OFFSET).contains(&(broker - day).num_days()) {
+            return Ok(Some(broker));
+        }
+    }
+    // A manual refresh while the weekend market is closed must not move
+    // an existing Monday trading day backwards to Saturday or Sunday.
+    let start = if matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+        day - Duration::days(i64::from(day.weekday().num_days_from_monday()) - 4)
+    } else if local.time() >= NaiveTime::from_hms_opt(21, 0, 0).unwrap() {
+        day
+    } else if local.time() <= NaiveTime::from_hms_opt(2, 30, 0).unwrap() {
+        day - Duration::days(1)
+    } else {
+        return Ok(Some(day));
+    };
+    let next = start
+        + Duration::days(if start.weekday() == Weekday::Fri {
+            3
+        } else {
+            1
+        });
+    let open: i64 = c
+        .prepare_cached(
+            "SELECT count(*) FROM analysis_calendar_day
+        WHERE channel=?1 AND day IN (?2,?3) AND status='available_open'",
+        )?
+        .query_row(params![channel, start.to_string(), next.to_string()], |r| {
+            r.get(0)
+        })?;
+    Ok(Some(if open == 2 { next } else { day }))
 }
 
 fn empty_calendar(status: &str) -> Value {
@@ -203,7 +258,14 @@ pub fn enrich(
         .optional()
         .map_err(|error| error.to_string())?;
     let calendar = if let Some(channel) = channel {
-        read_calendar(connection, &channel, start.date(), end.date())?
+        // Friday night can already have a Monday close while the observation is still on Friday.
+        let last = performance["points"]
+            .as_array()
+            .and_then(|points| points.last())
+            .and_then(|p| p["date"].as_str())
+            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+            .unwrap_or(end.date());
+        read_calendar(connection, &channel, start.date(), end.date().max(last))?
     } else {
         empty_calendar("unavailable")
     };

@@ -50,8 +50,11 @@ impl<'a> TradeReader<'a> {
                 CASE WHEN f.amount IS NOT NULL THEN -f.amount
                     WHEN json_type(t.extra,'$.commission') IN ('integer','real','text')
                     THEN json_extract(t.extra,'$.commission') END,coalesce(f.currency,t.fee_currency),
-                CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.collection_path || '/' || t.ordinal END
+                CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.collection_path || '/' || t.ordinal END,
+                coalesce(a.trade_channel,e.channel_type,''),cast(json_extract(t.extra,'$.trading_day') as text)
              FROM execution_symbol_result s
+             LEFT JOIN executerecord e ON e.id=s.record_id
+             LEFT JOIN account a ON a.id=e.account_id
              JOIN business_trade_collection c ON c.record_id=s.record_id AND c.parent_path=s.path AND c.state='array'
              JOIN business_trade t ON t.record_id=c.record_id AND t.collection_path=c.path
              LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path
@@ -94,6 +97,8 @@ impl<'a> TradeReader<'a> {
                     row.get::<_, rusqlite::types::Value>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, String>(10)?,
+                    row.get::<_, Option<String>>(11)?,
                 ))
             })
             .map_err(|error| error.to_string())?;
@@ -111,6 +116,8 @@ impl<'a> TradeReader<'a> {
                 fee,
                 mut currency,
                 path,
+                channel,
+                raw_day,
             ) = row.map_err(|error| error.to_string())?;
             let side = if matches!(order_side.as_str(), "buy" | "sell") {
                 order_side
@@ -129,7 +136,10 @@ impl<'a> TradeReader<'a> {
                 axile_analysis_core::trade_value(price, quantity, multiplier, reference, &side);
             let parsed_time = raw_time.and_then(timestamp);
             let estimated = parsed_time.is_none();
-            let (time, day) = parsed_time.unwrap_or_else(|| fallback.clone());
+            let (time, natural_day) = parsed_time.unwrap_or_else(|| fallback.clone());
+            let day = crate::calendar::trading_day(connection, &channel, time, raw_day.as_deref())
+                .map_err(|e| e.to_string())?
+                .map_or(natural_day, |d| d.to_string());
             let mut fee = match fee {
                 rusqlite::types::Value::Integer(value) => Some(value as f64),
                 rusqlite::types::Value::Real(value) => Some(value),

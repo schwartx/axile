@@ -20,7 +20,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
-pub(crate) const LOGIC_VERSION: &str = "46";
+pub(crate) const LOGIC_VERSION: &str = "47";
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",

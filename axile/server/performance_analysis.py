@@ -11,8 +11,8 @@ from axile.server._native import _core
 from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
-# 按已确认的平仓和持仓核对结果回放数量目标。
-LOGIC_VERSION = "46"
+# 国内期货的实盘、回测和成交成本均按交易日汇总，旧版按自然日保存的分析需要重算。
+LOGIC_VERSION = "47"
 ENGINE_VERSION = "equity-ledger-1"
 
 

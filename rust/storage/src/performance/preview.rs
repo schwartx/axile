@@ -29,7 +29,7 @@ pub(crate) fn replay(
     let mut runtime = empty_runtime(fee, i64::MIN)?;
     let mut reader = crate::fact_observation::ObservationReader::new(c).map_err(sql)?;
     let mut equity = equity_statement(c).map_err(sql)?;
-    let mut events = EquityEvents::new(&mut equity, id, i64::MIN, i64::MAX).map_err(sql)?;
+    let mut events = EquityEvents::new(c, &mut equity, id, i64::MIN, i64::MAX).map_err(sql)?;
     let mut stmt = c
         .prepare(
             "SELECT record_id FROM analysis_observation

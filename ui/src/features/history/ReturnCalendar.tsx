@@ -96,6 +96,8 @@ function CalendarMonth({ data, mode, trial, unit: initialUnit, currency }: Displ
   const today = shanghaiDay(new Date().toISOString())
   const first = data.points[0].date.slice(0, 10)
   const last = data.points.at(-1)!.date.slice(0, 10)
+  // 夜盘已经有下一交易日的数据，月末和周五也应允许查看。
+  const latestMonth = (last > today ? last : today).slice(0, 7)
   const [month, setMonth] = useState(() => last.slice(0, 7))
   const [unit, setUnit] = useState<CalendarUnit>(initialUnit)
   const [metric, setMetric] = useState<Metric>('account')
@@ -147,7 +149,7 @@ function CalendarMonth({ data, mode, trial, unit: initialUnit, currency }: Displ
       <div className="flex items-center gap-1">
         <button type="button" className={control} aria-label="上个月" disabled={month <= first.slice(0, 7)} onClick={() => changeMonth(moveMonth(month + '-01', -1))}><ChevronLeft size={16} /></button>
         <strong className="w-24 text-center text-sm font-semibold text-ink-1">{month.slice(0, 4)} 年 {Number(month.slice(5))} 月</strong>
-        <button type="button" className={control} aria-label="下个月" disabled={month >= today.slice(0, 7)} onClick={() => changeMonth(moveMonth(month + '-01', 1))}><ChevronRight size={16} /></button>
+        <button type="button" className={control} aria-label="下个月" disabled={month >= latestMonth} onClick={() => changeMonth(moveMonth(month + '-01', 1))}><ChevronRight size={16} /></button>
         <button type="button" className="h-7 rounded-md px-2 hover:bg-fill disabled:opacity-50" disabled={month === today.slice(0, 7)} onClick={() => changeMonth(today)}>本月</button>
       </div>
       <Segmented size="sm" radio ariaLabel="日历显示单位" value={unit} options={calendarUnits} onChange={setUnit} />
@@ -163,7 +165,7 @@ function CalendarMonth({ data, mode, trial, unit: initialUnit, currency }: Displ
       <span>{observed.length ? `观测 ${observed[0].slice(5)} 至 ${observed.at(-1)!.slice(5)} · ${days.length} 天` : '本月暂无观测'}</span>
       {moneyUnit && <span>金额单位 {moneyUnit}</span>}
       <span>回测 · {mode === 'target' ? '目标权重' : '数量换算后'}{trial && ' · 使用已保存费率'}</span>
-      <Tooltip content="月收益率按日复利，月盈亏按日加总，缺少数据时对应汇总留空。实盘和回测权益按当日盈亏着色。实盘盈亏为权益变化减净入金，回测金额按全历史期初权益折算。回测权益为期初权益加回测累计盈亏，不含实盘出入金。收益差和权益差均为回测减实盘。" arrow>
+      <Tooltip content="国内期货按交易日合并夜盘与日盘。月收益率按日复利，月盈亏按日加总，缺少数据时对应汇总留空。实盘和回测权益按当日盈亏着色。实盘盈亏为权益变化减净入金，回测金额按全历史期初权益折算。回测权益为期初权益加回测累计盈亏，不含实盘出入金。收益差和权益差均为回测减实盘。" arrow>
         <button type="button" aria-label="收益日历计算口径" className="grid size-6 place-items-center rounded hover:bg-fill"><CircleHelp size={14} /></button>
       </Tooltip>
     </div>
@@ -176,10 +178,10 @@ function CalendarMonth({ data, mode, trial, unit: initialUnit, currency }: Displ
           const values = daily.get(day)
           const value = values?.[unit][metric] ?? null
           const closed = !values && data.calendar.closed_ranges.some(range => range.start <= day && day <= range.end)
-          const empty = closed || day > today
+          const empty = !values && (closed || day > today)
           const text = empty ? '' : value == null ? '—' : unit === 'rate' ? returnText(value, '')
             : balance ? equityAmount.format(value) : signedAmount(value)
-          const status = closed ? '休市' : day > today ? '' : day < first || day > last ? '超出观测范围' : value == null ? '暂无有效数据' : text + suffix
+          const status = closed ? '休市' : empty ? '' : day < first || day > last ? '超出观测范围' : value == null ? '暂无有效数据' : text + suffix
           const compact = unit !== 'rate' && value != null && !empty && text.length > 6
           const change = values?.[colorUnit][metric]
           const tint = change ? `color-mix(in srgb, currentColor ${4 + 12 * Math.abs(change) / peak}%, transparent)` : undefined
