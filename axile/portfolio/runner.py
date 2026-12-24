@@ -52,6 +52,7 @@ def _run_sample_portfolio_child(
     simulation_account: SimulationAccount | None,
     read_market: bool,
     capture_output: bool,
+    cache_prefix: str | None = None,
 ) -> None:
     """在子进程内构造独立账户快照并返回函数结果载荷。"""
     output: dict[str, str] | None = {} if capture_output else None
@@ -80,7 +81,7 @@ def _run_sample_portfolio_child(
         else:
             context = Context(settings=settings)
         with capture_python_output(output):
-            payload = calculate_portfolio_target(code, context)
+            payload = calculate_portfolio_target(code, context, cache_prefix=cache_prefix, output=output)
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
         payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
     try:
@@ -103,12 +104,16 @@ def calculate_sample_portfolio(
     code: str,
     simulation_account: SimulationAccount,
     output: dict[str, str],
+    *,
+    cache_prefix: str | None = None,
 ) -> PortfolioTarget:
     """在一次性子进程中试跑准备好的模拟快照。"""
     settings = ContextSettings(
         long_leverage=simulation_account.long_leverage, short_leverage=simulation_account.short_leverage
     )
-    return _run_portfolio(code, settings, simulation_account=simulation_account, output=output)
+    return _run_portfolio(
+        code, settings, simulation_account=simulation_account, output=output, cache_prefix=cache_prefix
+    )
 
 
 def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None) -> dict | Exception:
@@ -138,11 +143,12 @@ def _run_portfolio(
     simulation_account: SimulationAccount | None = None,
     read_quotes: QuoteReader | None = None,
     output: dict[str, str] | None = None,
+    cache_prefix: str | None = None,
 ) -> PortfolioTarget:
     try:
         payload = run_portfolio_child(
             _run_sample_portfolio_child,
-            (code, settings, simulation_account, read_quotes is not None, output is not None),
+            (code, settings, simulation_account, read_quotes is not None, output is not None, cache_prefix),
             PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
             read_quotes,
             name="axile-portfolio-trial",
@@ -217,6 +223,7 @@ def run_account_portfolio(owner: StrategyAccount, code, key, options):
         weight_precision=options["weight_precision"],
     )
     output = {} if options.get("capture_output") else None
+    cache_prefix = options.get("trial_cache_prefix") if not key and options.get("trial") else None
 
     def checkpoint():
         if key:
@@ -233,6 +240,7 @@ def run_account_portfolio(owner: StrategyAccount, code, key, options):
                 settings,
                 read_quotes=partial(owner.trial_quotes, timeout=QUOTE_TIMEOUT),
                 output=output,
+                cache_prefix=cache_prefix,
             )
         else:
             read_assets = partial(owner.portfolio_assets, key) if key else None
@@ -248,7 +256,9 @@ def run_account_portfolio(owner: StrategyAccount, code, key, options):
             )
             checkpoint()
             with capture_python_output(output):
-                target = calculate_portfolio_target(code, context, checkpoint=checkpoint)
+                target = calculate_portfolio_target(
+                    code, context, checkpoint=checkpoint, cache_prefix=cache_prefix, output=output
+                )
     except PortfolioFunctionError as exc:
         if key:
             raise
