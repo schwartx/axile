@@ -28,6 +28,7 @@ class _Price:
     timestamp: int
     update_time: str | None
     expires_at: int | None = None
+    source: str | None = None
 
 
 @dataclass(slots=True)
@@ -45,11 +46,11 @@ def _snapshot_price(pos: Position, day: str) -> _Price | None:
     update_time = extra.get("quote_update_time")
     if not quote_day and update_time:
         quote_day = update_time[:10].replace("-", "")
-    # 仅接纳经合约时段和交易日历核验的日盘收盘价，保留原始报价日期。
-    close = extra.get("valuation_source") == "ctp_day_close" and extra.get("valuation_reference")
-    expiry = extra.get("valuation_expires_at") if close else None
+    # 跨交易日只接纳已核验时段、带开盘失效时间的 CTP 参考价。
+    source = extra.get("valuation_source") if extra.get("valuation_reference") else None
+    expiry = extra.get("valuation_expires_at") if source in ("ctp_day_close", "ctp_pre_settlement") else None
     if price and price > 0 and (quote_day == day or expiry):
-        return _Price(price, extra.get("quote_timestamp") or 0, update_time, expiry)
+        return _Price(price, extra.get("quote_timestamp") or 0, update_time, expiry, source)
     return None
 
 
@@ -70,6 +71,7 @@ def _position(row: tuple, markets: dict[str, _Market]) -> dict:
         "daily_holding_pnl": daily,
         "pnl": pnl,
         "extra": {
+            **({"valuation_source": quote.source} if quote and quote.source else {}),
             "long_td" if long else "short_td": today,
             "long_yd" if long else "short_yd": yesterday,
             "position_attributes": {

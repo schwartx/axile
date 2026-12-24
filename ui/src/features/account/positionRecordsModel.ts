@@ -8,6 +8,18 @@ export function recordObject(value: unknown): Attributes {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Attributes : {}
 }
 
+export function valuationLabel(position: Position): string | null {
+  const source = recordObject(position.extra).valuation_source
+  if (source === 'ctp_pre_settlement') return '昨结算价估值'
+  if (source === 'ctp_day_close') return '日盘收盘价估值'
+  return null
+}
+
+export function settlementSymbols(positions: Position[]): string {
+  const symbols = positions.filter(p => p.market_value != null && recordObject(p.extra).valuation_source === 'ctp_pre_settlement').map(p => p.symbol)
+  return [...new Set(symbols.filter(Boolean))].join('、')
+}
+
 export function positionAttributes(position: Position): Attributes {
   // 旧快照的 avg_price 含占位零和推算价格，展示只认明确保留的原生字段。
   return recordObject(recordObject(position.extra).position_attributes)

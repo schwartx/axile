@@ -2225,14 +2225,14 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def _position_valuation_quotes(self, positions):
         """盘中有限等待 tick，休市直接用最近价格，缺价时查询快照。"""
-        symbols = []
+        legs_by_symbol = {}
         for row in positions:
             for leg in split_combination_position(row) or [row]:
                 volume = leg.get("Position", 0) if isinstance(leg, dict) else getattr(leg, "Position", 0)
                 symbol = str(leg.get("InstrumentID", "") if isinstance(leg, dict) else getattr(leg, "InstrumentID", ""))
                 if isinstance(volume, (int, float)) and volume > 0 and symbol in self._instruments:
-                    symbols.append(symbol)
-        symbols = list(dict.fromkeys(symbols))
+                    legs_by_symbol.setdefault(symbol, []).append(leg)
+        symbols = list(legs_by_symbol)
         open_symbols = [
             symbol for symbol in symbols if self._get_ctp_session_block_reason(symbol) != "CTP.SESSION.CLOSED"
         ]
@@ -2260,21 +2260,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         quotes = {}
         errors = {}
         for symbol in symbols:
-            quote = cached[symbol]
-            if symbol not in open_symbols:
-                close = self._previous_day_close(symbol)
-                if close is not None:
-                    quotes[symbol] = close
-                    continue
-            needs_snapshot = valuation_quote_error(quote) is not None or (
-                symbol in open_symbols and self._fresh_valuation_quote_error(quote) is not None
-            )
-            if needs_snapshot:
-                snapshot = self._query_valuation_snapshot(symbol)
-                if snapshot is not None and (
-                    valuation_quote_error(quote) is not None or snapshot.timestamp >= quote.timestamp
-                ):
-                    quote = snapshot
+            quote = self._position_quote(symbol, cached[symbol], symbol not in open_symbols, legs_by_symbol[symbol])
             error = valuation_quote_error(quote)
             if error is not None:
                 errors[symbol] = error
@@ -2315,7 +2301,30 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         selected.extra["valuation_reference"] = True
         return selected
 
-    def _previous_day_close(self, symbol, row=None):
+    def _position_quote(self, symbol, quote, closed, positions):
+        """交易行情优先。无夜盘合约先找日盘收盘价，柜台缺价才用持仓昨结。"""
+        if quote is not None and self._fresh_valuation_quote_error(quote) is None:
+            return quote
+        if closed:
+            reference = self._previous_day_close(symbol, positions=positions)
+            if reference is not None:
+                if reference.extra["valuation_source"] == "ctp_day_close":
+                    return reference
+                snapshot = self._query_valuation_snapshot(symbol)
+                if snapshot is not None and (
+                    snapshot.extra.get("valuation_source") == "ctp_day_close"
+                    or self._fresh_valuation_quote_error(snapshot) is None
+                ):
+                    return snapshot
+                return reference
+            if valuation_quote_error(quote) is None:
+                return quote
+        snapshot = self._query_valuation_snapshot(symbol)
+        if snapshot is not None and (valuation_quote_error(quote) is not None or snapshot.timestamp >= quote.timestamp):
+            return snapshot
+        return quote
+
+    def _previous_day_close(self, symbol, row=None, *, positions=()):
         calendar = getattr(self, "_trading_calendar", None)
         calendar_id = getattr(self, "_channel_calendar_id", None)
         if calendar is None or calendar_id is None:
@@ -2327,6 +2336,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
             clock_now(tz=_SHANGHAI),
             lambda day: calendar.is_open(calendar_id, day),
             row,
+            positions=positions,
         )
 
     def _query_valuation_snapshot(self, symbol, *, reference_only=False):

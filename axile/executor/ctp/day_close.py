@@ -52,8 +52,22 @@ def remember_close(instrument, quote, row) -> None:
         return
 
 
-def previous_close(instrument, symbol, trading_day, now, is_open, row):
-    """仅在新交易日首个日盘开盘前，允许使用上一个交易日的收盘价。"""
+def _settlement_price(positions, trading_day):
+    """只认本交易日同一合约一致的昨结，组合拆腿不能继承组合的价格。"""
+    prices = set()
+    for position in positions:
+        if _value(position, "combination_origin"):
+            continue
+        if _value(position, "TradingDay") not in ("", trading_day):
+            return 0
+        price = _price(position, "PreSettlementPrice")
+        if price:
+            prices.add(price)
+    return prices.pop() if len(prices) == 1 else 0
+
+
+def previous_close(instrument, symbol, trading_day, now, is_open, row, *, positions=()):
+    """仅在新交易日首个日盘开盘前，允许使用上一交易日的收盘价或持仓昨结。"""
     sessions = _day_sessions(instrument)
     if not sessions or not symbol.isalnum() or not trading_day:
         return None
@@ -69,34 +83,42 @@ def previous_close(instrument, symbol, trading_day, now, is_open, row):
     if not previous or now < datetime.combine(previous, end, now.tzinfo):
         return None
     expected = previous.strftime("%Y%m%d")
-    price = 0
-    if row is not None:
-        row_day = _value(row, "TradingDay")
-        if row_day == trading_day:
-            price = _price(row, "PreClosePrice")
-        elif row_day == expected:
-            price = _price(row, "ClosePrice")
+    price = _close_price(instrument.ExchangeID, symbol, trading_day, expected, row)
+    source = "ctp_day_close"
+    fields = {"ActionDay": expected, "UpdateTime": end.isoformat()}
     if not price:
-        try:
-            saved, raw = _path(instrument.ExchangeID, symbol).read_text().split()
-        except (OSError, ValueError):
+        price = _settlement_price(positions, trading_day)
+        if not price:
             return None
-        if saved != expected:
-            return None
-        price = _price({"LastPrice": raw}, "LastPrice")
-    if not price:
-        return None
+        # 持仓字段没有行情时间，不能伪造收盘 tick 或写入收盘价缓存。
+        source = "ctp_pre_settlement"
+        fields = {}
     result = quote_to_unified(
         {
             "InstrumentID": symbol,
             "ExchangeID": instrument.ExchangeID,
             "TradingDay": expected,
-            "ActionDay": expected,
-            "UpdateTime": end.isoformat(),
             "LastPrice": price,
+            **fields,
         }
     )
     result.extra.update(
-        valuation_reference=True, valuation_source="ctp_day_close", valuation_expires_at=int(opening.timestamp() * 1000)
+        valuation_reference=True, valuation_source=source, valuation_expires_at=int(opening.timestamp() * 1000)
     )
     return result
+
+
+def _close_price(exchange, symbol, trading_day, expected, row):
+    if row is not None:
+        row_day = _value(row, "TradingDay")
+        if row_day == trading_day:
+            return _price(row, "PreClosePrice")
+        if row_day == expected:
+            price = _price(row, "ClosePrice")
+            if price:
+                return price
+    try:
+        saved, raw = _path(exchange, symbol).read_text().split()
+    except (OSError, ValueError):
+        return 0
+    return _price({"LastPrice": raw}, "LastPrice") if saved == expected else 0

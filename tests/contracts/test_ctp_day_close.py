@@ -95,7 +95,9 @@ def test_counter_previous_close_with_no_last_price(broker):
     assert quotes["jd2702"].extra["trading_day"] == "20260911"
     assert not broker._valuation_quotes and not broker._quotes
     row.PreClosePrice = 1.7976931348623157e308
-    assert broker._position_valuation_quotes(ROWS)[1] == {"jd2702": "missing_quote"}
+    quotes, errors = broker._position_valuation_quotes(ROWS)
+    assert not errors and quotes["jd2702"].last_price == 3100
+    assert quotes["jd2702"].extra["valuation_source"] == "ctp_pre_settlement"
 
 
 def test_cannot_use_stale_close_or_night_product(broker):
@@ -141,3 +143,46 @@ def test_mixed_night_account_updates_only_open_contract(broker):
     )
     assert result["equity"] == 200600
     assert {row["symbol"]: row["market_value"] for row in result["positions"]} == {"jd2702": 128000, "c2703": 106600}
+
+
+def test_night_start_without_day_cache_or_market_data(broker):
+    quotes, errors = broker._position_valuation_quotes(ROWS)
+    assert not errors
+    broker._query.assert_called_once()
+    assert not broker._valuation_quotes and not broker._quotes
+    assets = account_to_unified(
+        SimpleNamespace(Balance=200000, TradingDay=DAY), ROWS, broker._instruments, quotes=quotes
+    )
+    assert assets.market_value == 124000
+    extra = assets.positions[0].extra
+    assert extra["valuation_reference"] and extra["valuation_source"] == "ctp_pre_settlement"
+    assert not extra["quote_update_time"] and extra["last_price"] == 3100
+    assert not (day_close.settings.app_log_dir / "ctp-day-close").exists()
+
+    basis = EquityBasis(assets, DAY)
+    result = basis.estimate(broker._instruments, {}, lambda _: "missing", lambda _: "closed", NIGHT, True)
+    assert result["equity"] == 200000
+    position = result["positions"][0]
+    assert position["market_value"] == 124000 and position["daily_holding_pnl"] == 0
+    assert position["extra"]["valuation_source"] == "ctp_pre_settlement"
+    assert not position["quote_time"]
+    opened = basis.estimate(
+        broker._instruments, {}, lambda _: "missing", lambda _: "open", NIGHT.replace(day=14, hour=9), True
+    )
+    assert opened["equity"] is None
+    assert "valuation_source" not in opened["positions"][0]["extra"]
+
+
+def test_settlement_requires_consistent_valid_position_and_session(broker, monkeypatch):
+    row = vars(ROWS[0])
+    for rows in (
+        [dict(row, PreSettlementPrice=0)],
+        [dict(row, PreSettlementPrice=float("nan"))],
+        [dict(row, PreSettlementPrice=1.7976931348623157e308)],
+        [dict(row, combination_origin="SP jd2702&jd2703")],
+        [dict(row, TradingDay="20260911")],
+        [row, dict(row, PreSettlementPrice=3101)],
+    ):
+        assert broker._position_valuation_quotes(rows) == ({}, {"jd2702": "missing_quote"})
+    monkeypatch.setattr(ctp_execute, "clock_now", lambda **kw: NIGHT.replace(day=14, hour=12))
+    assert broker._position_valuation_quotes(ROWS) == ({}, {"jd2702": "missing_quote"})

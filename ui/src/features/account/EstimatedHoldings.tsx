@@ -1,7 +1,7 @@
 import { NumberTicker } from '@/components/ui/NumberTicker'
 import { holdingPnl, type Estimate, type EstimatedPosition } from '@/features/account/equityStream'
 import { sameHoldingSymbol } from '@/features/account/holdingDetailModel'
-import { positionDecimalText, positionNumber } from '@/features/account/positionRecordsModel'
+import { positionDecimalText, positionNumber, valuationLabel } from '@/features/account/positionRecordsModel'
 import { returnColor } from '@/features/history/performance'
 import { displayCurrencyUnit } from '@/lib/format'
 import { formatObservedAt } from '@/lib/scheduleTime'
@@ -60,7 +60,7 @@ export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Es
     <div className="overflow-x-auto">
       <table className="num w-full whitespace-nowrap text-right text-[13px] [&_th]:font-medium [&_td]:py-1.5 [&_th]:py-1.5 [&_td+td]:pl-4 [&_th+th]:pl-4">
         <thead className="text-xs text-ink-3"><tr>
-          {!symbol && <th className="text-left">{shares ? '证券' : '合约'}</th>}<th>持仓</th><th>{!estimate ? '价格' : mark ? '标记价格' : '最新价'}</th><th>{shares ? '市值' : '货值'}</th><th>仓位</th><th>{pnlLabel}</th>{!mark && <th>查询后收益贡献</th>}
+          {!symbol && <th className="text-left">{shares ? '证券' : '合约'}</th>}<th>持仓</th><th>{!estimate ? '价格' : mark ? '标记价格' : rows.some(pos => valuationLabel(pos)) ? '估值价格' : '最新价'}</th><th>{shares ? '市值' : '货值'}</th><th>仓位</th><th>{pnlLabel}</th>{!mark && <th>查询后收益贡献</th>}
         </tr></thead>
         <tbody>{!estimate ? <tr className="border-t border-line text-ink-3">
           <td colSpan={symbol ? 6 : 7} className="text-center">等待实时估值</td>
@@ -70,7 +70,7 @@ export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Es
           return <tr key={pos.symbol + pos.direction} className="border-t border-line">
             {!symbol && <td className="text-left">{pos.symbol}</td>}
             <td className={long ? 'text-up' : 'text-down'}>{long ? '多' : '空'} {pos.volume}{shares ? ' 股' : !mark && ' 手'}</td>
-            <td title={pos.quote_time ? formatObservedAt(pos.quote_time, Date.now(), 'second') : undefined}>{pos.price ?? '—'}{pos.closed && <span className="ml-1 text-xs text-ink-3">休市</span>}</td>
+            <td title={pos.quote_time ? formatObservedAt(pos.quote_time, Date.now(), 'second') : undefined}>{pos.price ?? '—'}{pos.closed && <span className="ml-1 text-xs text-ink-3">{valuationLabel(pos) ?? '休市'}</span>}</td>
             <td>{positionDecimalText(pos.market_value)}</td>
             <td>{signed != null && estimate.equity != null && estimate.equity > 0 ? (100 * signed / estimate.equity).toFixed(2) + '%' : '—'}</td>
             <td><EstimatePnl value={holdingPnl(pos)} /></td>
