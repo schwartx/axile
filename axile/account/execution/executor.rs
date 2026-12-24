@@ -10,12 +10,21 @@ use std::sync::Mutex;
 
 pub struct Executor {
     driver: Mutex<Driver>,
+    pub(super) owner: u64,
     pub ledger: Ledger,
     pub(super) quotes: crate::runtime::quotes::Quotes,
     pub(crate) risk: Shared,
 }
 
 impl Executor {
+    pub(in crate::runtime) fn trace_leg(&self, leg: u64) -> u64 {
+        if leg == 0 {
+            self.owner
+        } else {
+            leg
+        }
+    }
+
     pub fn driver(&self) -> std::sync::MutexGuard<'_, Driver> {
         self.driver.lock().unwrap()
     }
@@ -83,6 +92,7 @@ impl Executor {
             session.identity.instance_id.clone(),
         )?;
         Ok(Self {
+            owner: driver.owner(),
             driver: Mutex::new(driver),
             quotes,
             ledger,

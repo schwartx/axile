@@ -1,9 +1,11 @@
 //! One writer per ring, one synchronous execution per record.
 mod ring;
+mod schema;
+pub use schema::{compress, dynamic, fixed, register_module, unpack, Value, MAGIC4, MAX_FIELDS};
 mod wire;
-pub use axile_trace_macros::{trace_impl, trace_module, TraceVariant};
 pub use ring::Reader;
 use ring::{Ring, MAX};
+use std::num::NonZeroU128;
 use std::{
     cell::RefCell,
     io,
@@ -11,48 +13,53 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
-pub use wire::{decode, visit, MAGIC};
-
-/// Reject duplicate module numbers in the build's manifest.
-#[macro_export]
-macro_rules! trace_map {
-    ($($module:ident),+ $(,)?) => {{
-        const _: () = {
-            let keys = [$($module::TRACE_MODULE),+];
-            let mut i = 0;
-            while i < keys.len() {
-                let mut j = 0;
-                while j < i {
-                    assert!(keys[i] != keys[j], "duplicate trace module");
-                    j += 1;
-                }
-                i += 1;
-            }
-        };
-        [$($module::TRACE_MAP),+].concat()
-    }};
-}
+pub use wire::{decode, envelopes, scalar, visit, Bindings, Envelope, MAGIC};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Context(u64);
+pub struct Context {
+    id: u64,
+    leg: bool,
+}
 impl Context {
     pub fn id(self) -> u64 {
-        self.0
+        self.id
     }
     pub fn current() -> Option<Self> {
-        active(|row| row.context)
+        active(|row| row.context).flatten()
     }
     fn fresh() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, Relaxed))
+        Self {
+            id: NEXT.fetch_add(1, Relaxed),
+            leg: false,
+        }
     }
 }
 pub struct Writer(Rc<Ring>);
+
+/// Only a uniquely owned, inactive writer can move between threads. Keep the
+/// original mapping, monotonic byte position, clock and schema cache together.
+pub struct ParkedWriter(Ring);
+
+impl ParkedWriter {
+    pub fn resume(self) -> Writer {
+        Writer(Rc::new(self.0))
+    }
+}
+
+impl Writer {
+    pub fn park(self) -> Option<ParkedWriter> {
+        Rc::try_unwrap(self.0).ok().map(ParkedWriter)
+    }
+}
+
 struct Row {
     ring: Rc<Ring>,
     start: u64,
     len: usize,
-    context: Context,
+    context: Option<Context>,
+    conflict: bool,
+    pending: Option<NonZeroU128>,
     truncated: bool,
     panic_site: u32,
     unwinding: bool,
@@ -76,35 +83,57 @@ impl Writer {
     pub fn create(path: impl AsRef<Path>, capacity: usize) -> io::Result<Self> {
         Ok(Self(Rc::new(Ring::create(path.as_ref(), capacity)?)))
     }
+    /// Append an independent record. The source can be on another thread or in an older chunk.
+    pub fn bind(&mut self, reference: NonZeroU128, leg: u64) {
+        let Some(leg) = NonZeroU128::new(leg.into()) else {
+            return;
+        };
+        let mut pos = self.0.begin();
+        let mut push = |byte| {
+            self.0.store(pos, byte);
+            pos += 1;
+        };
+        write_nonzero(reference, &mut push);
+        write_nonzero(leg, &mut push);
+        push(wire::BIND);
+        push(0);
+        self.0.publish(pos);
+    }
     pub fn record<T>(&mut self, run: impl FnOnce() -> T) -> T {
-        self.start(None, run)
+        self.start(None, false, run)
     }
     pub fn record_with<T>(&mut self, context: Context, run: impl FnOnce() -> T) -> T {
-        self.start(Some(context), run)
+        self.start(Some(context), false, run)
     }
-    fn start<T>(&mut self, context: Option<Context>, run: impl FnOnce() -> T) -> T {
+    /// Start an independent callback. Do not inherit a reentrant caller's identity.
+    pub fn record_unbound<T>(&mut self, run: impl FnOnce() -> T) -> T {
+        self.start(None, true, run)
+    }
+    fn new_row(&self, context: Option<Context>) -> Row {
+        Row {
+            ring: self.0.clone(),
+            start: self.0.begin(),
+            len: 0,
+            context,
+            conflict: false,
+            pending: None,
+            truncated: false,
+            panic_site: 0,
+            unwinding: false,
+        }
+    }
+    fn start<T>(&mut self, context: Option<Context>, deferred: bool, run: impl FnOnce() -> T) -> T {
         let _finish = ACTIVE
             .try_with(|slot| {
                 let mut active = slot.try_borrow_mut().ok()?;
                 if let Some(outer) = active.as_mut() {
                     outer.resume();
-                    if context.is_none_or(|id| id == outer.context) {
+                    if !deferred && (context.is_none() || context == outer.context) {
                         return None;
                     }
                 }
-                let start = self.0.begin();
                 self.0.location().store(0, Relaxed);
-                let context = context.unwrap_or_else(Context::fresh);
-                let mut row = Row {
-                    ring: self.0.clone(),
-                    start,
-                    len: 0,
-                    context,
-                    truncated: false,
-                    panic_site: 0,
-                    unwinding: false,
-                };
-                row.number(context.0);
+                let row = self.new_row(context.or_else(|| (!deferred).then(Context::fresh)));
                 // The outer Writer stays mutably borrowed, so this ring is distinct.
                 Some(Finish(active.replace(row)))
             })
@@ -113,6 +142,59 @@ impl Writer {
         run()
     }
 }
+// Nonzero base-128 encoding, at most 19 bytes. No delimiter can occur in the body.
+fn write_nonzero(reference: NonZeroU128, mut push: impl FnMut(u8)) {
+    let mut id = reference.get();
+    while id >= 128 {
+        push(id as u8 | 128);
+        id >>= 7;
+    }
+    push(id as u8);
+}
+
+/// Mark only an unresolved callback. Never let a Bind override a direct identity.
+/// The random stream ID plus absolute byte position stays stable across ring wrap.
+pub fn mark_pending(stream: NonZeroU128) -> Option<NonZeroU128> {
+    active(|row| {
+        if row.context.is_some() || row.conflict || !row.reserve(19) {
+            return None;
+        }
+        let reference = NonZeroU128::new(stream.get().wrapping_add(row.start.into()))?;
+        Some(*row.pending.get_or_insert(reference))
+    })
+    .flatten()
+}
+
+/// A conflicting second identity leaves the entire record unattributed.
+pub fn bind_leg(id: u64) {
+    active(|row| {
+        if id == 0 || row.conflict {
+            return;
+        }
+        let context = Context { id, leg: true };
+        match row.context {
+            Some(old) if !old.leg => (),
+            Some(old) if old != context => {
+                row.conflict = true;
+                row.context = None;
+            }
+            _ => row.context = Some(context),
+        }
+    });
+}
+
+/// Suppress nested callbacks if no independent writer is available.
+pub fn without_record<T>(body: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Row>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTIVE.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(ACTIVE.with(RefCell::take));
+    body()
+}
+
 struct Finish(Option<Row>);
 impl Drop for Finish {
     fn drop(&mut self) {
@@ -129,6 +211,24 @@ impl Drop for Finish {
                 if std::thread::panicking() {
                     row.byte(wire::PANIC as u8);
                     row.ring.location().store(row.panic_site.into(), Relaxed);
+                }
+                // The last byte locates the context without parsing the events.
+                match row.context {
+                    None => {
+                        if let Some(reference) = row.pending.filter(|_| !row.conflict) {
+                            let start = row.len;
+                            write_nonzero(reference, |byte| row.byte(byte));
+                            row.byte(wire::PENDING | (row.len - start) as u8);
+                        } else {
+                            row.byte(wire::UNKNOWN);
+                        }
+                    }
+                    Some(ctx) => {
+                        let start = row.len;
+                        row.number(ctx.id);
+                        let size = (row.len - start) as u8;
+                        row.byte(if ctx.leg { wire::LEG | size } else { size });
+                    }
                 }
                 row.byte(0);
                 row.ring.publish(row.start + row.len as u64);
@@ -161,7 +261,9 @@ impl Row {
         self.byte(n as u8)
     }
     fn reserve(&mut self, n: usize) -> bool {
-        if n > MAX - 9 - self.len {
+        // Truncation + unwind + panic + u64 + footer + delimiter.
+        let extra = if self.pending.is_some() { 9 } else { 0 };
+        if n > MAX - 20 - extra - self.len {
             self.truncated = true
         }
         !self.truncated

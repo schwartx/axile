@@ -4,8 +4,8 @@ pub mod calendar;
 pub mod china_futures;
 pub mod china_stock;
 pub mod futures;
-pub mod market;
 mod holding;
+pub mod market;
 pub use holding::{Holding, Quote};
 mod ledger;
 pub use ledger::{AccountLedger, Leg, Mark, Offset, Valuation};
@@ -34,12 +34,11 @@ pub fn equity(balance: f64, change: f64) -> Option<f64> {
 }
 
 pub mod activity;
-mod raw;
-pub use raw::RawPayload;
 pub mod assets;
 pub use correlation::{TotalsInput, Turnover};
 pub mod conclusion;
 pub mod control;
+pub mod decision;
 pub mod engine;
 pub mod execution;
 pub mod resident;

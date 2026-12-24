@@ -96,7 +96,6 @@ export interface SimulationPosition {
   market_value: number | null
   direction: '多头' | '空头' | '净'
   avg_price?: number | null
-  raw?: string
 }
 
 export interface SimulationQuote {
@@ -122,7 +121,6 @@ export interface SimulationAccount {
     currency: string
     source?: string
     update_time?: string
-    raw?: string
   }
   quotes: SimulationQuote[]
   long_leverage: number
@@ -701,7 +699,6 @@ export type PythonOutput = Partial<Record<'stdout' | 'stderr', string>>
 
 /** 账户资产观测；执行后资产通过详情的 `result.account_assets` 按需读取。 */
 export interface AccountAssets {
-  raw?: string
   total_asset?: number
   currency?: string
   positions?: Position[] | null
@@ -726,7 +723,6 @@ export interface AccountAssetSnapshotList {
 /** 单个持仓（字段随交易接口而异，容错处理）。 */
 export interface Position {
   net_position?: number
-  raw?: string
   symbol?: string
   /** 持仓市值（幅度，恒非负；方向由 `direction` 表达）。 */
   market_value?: number | null
@@ -820,7 +816,6 @@ export interface ProductAlgorithm {
 
 /** 原生订单观测；身份、数量、价格和时间不在前端补值。 */
 export interface ExecutionOrderFacts {
-  raw?: string
   order_id?: string | null
   client_order_id?: string | null
   symbol?: string | null
@@ -839,7 +834,7 @@ export interface ExecutionOrderFacts {
 }
 
 export interface ExecutionTradeFacts {
-  raw?: string
+  realized_pnl?: number | null
   trade_id?: string | null
   order_id?: string | null
   symbol?: string | null

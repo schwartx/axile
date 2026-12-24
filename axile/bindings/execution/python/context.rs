@@ -194,6 +194,11 @@ impl Leg {
             tick_size: cmd.tick_size(),
         })
     }
+    #[getter]
+    fn _trace_leg(&self) -> u64 {
+        self.id
+    }
+
     fn _invoke<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         let leg = slf.get();
         let py = slf.py();

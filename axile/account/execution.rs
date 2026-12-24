@@ -181,7 +181,7 @@ impl Account {
                 .await;
             if let Err(error) = result {
                 account.stop(false);
-                eprintln!("账户执行未能收尾 {error:?}");
+                crate::runtime::trace::diagnostic(310, format_args!("账户执行未能收尾 {error:?}"));
             }
             *account.execution.lock().unwrap() = None;
             drop(slot);

@@ -213,14 +213,3 @@ def _prepare_input(cls, value):
     if origin is dict and isinstance(value, dict):
         return {key: _prepare_input(args[1], item) for key, item in value.items()}
     return value
-
-
-def _broker_field(value: object) -> str:
-    if isinstance(value, str):
-        return str(value)
-    raise TypeError(f"不支持扩展字段 {type(value).__name__}")
-
-
-def encode_fields(fields: object) -> str:
-    """序列化交易接口扩展信息，保留字符串子类的原值。"""
-    return msgspec.json.encode(fields, enc_hook=_broker_field).decode()

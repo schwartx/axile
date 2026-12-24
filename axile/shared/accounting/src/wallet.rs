@@ -378,16 +378,16 @@ pub type WalletSnapshot = (
     Option<HashSet<String>>,
     HashSet<String>,
 );
-pub type WalletFunds = (f64, f64, (String, f64), String, Option<u64>);
+pub type WalletFunds = (f64, f64, (String, f64), Option<u64>);
 pub type BalanceUpdate = (String, f64);
 // 原生持仓、浮盈、持仓更新时间、名义金额、展示字段。
-pub type WalletDetail = (WalletRow, f64, Option<i64>, f64, String);
+pub type WalletDetail = (WalletRow, f64, Option<i64>, f64);
 
 impl Resident {
     pub fn wallet_snapshot(
         &mut self,
         (mut wallet, currency, indices, display, contributing, incremental): WalletSnapshot,
-        (equity, available, observed, evidence, generation): WalletFunds,
+        (equity, available, observed, generation): WalletFunds,
         details: Vec<WalletDetail>,
         revision: u64,
         (execution, refresh): (Option<String>, bool),
@@ -421,7 +421,7 @@ impl Resident {
         let mut times = HashMap::new();
         let mut seen = HashSet::new();
         let hedge = details.first().map(|v| v.0 .1.is_some());
-        for (row, pnl, time, notional, fields) in details {
+        for (row, pnl, time, notional) in details {
             let (symbol, side, qty, entry, asset) = &row;
             let long = *qty > 0.;
             if !qty.is_finite() || *qty == 0. || entry.is_some_and(|p| !p.is_finite() || p <= 0.) {
@@ -443,7 +443,7 @@ impl Resident {
             if let Some(time) = time {
                 times.insert((symbol.clone(), *side), time);
             }
-            metadata.push(((symbol.clone(), Some(long)), value, fields));
+            metadata.push(((symbol.clone(), Some(long)), value));
             rows.push(row);
         }
         if !market.is_finite() {
@@ -464,7 +464,7 @@ impl Resident {
         live.wallet.rates = rates;
         live.wallet.balances = wallet;
         let mut positions = Vec::with_capacity(metadata.len());
-        for (key, value, fields) in metadata {
+        for (key, value) in metadata {
             let index = live
                 .wallet_leg(&key)
                 .ok_or_else(|| invalid("钱包缺少对应持仓"))?;
@@ -476,7 +476,6 @@ impl Resident {
                 crate::resident::quantities(leg).4,
                 Some(value),
                 leg.position.average(leg.data.unit),
-                fields.as_str().into(),
                 None,
                 leg.data.wallet_asset.clone(),
                 Default::default(),
@@ -490,7 +489,6 @@ impl Resident {
             observed,
             "real".into(),
             (
-                evidence.as_str().into(),
                 String::new(),
                 String::new(),
                 None,

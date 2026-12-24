@@ -6,6 +6,7 @@ from math import isfinite
 
 from axile.algorithms.common.params import ChaseParamsMixin
 from axile.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, Quote
+from axile.trace import trace
 
 
 def best(quote: Quote, buy: bool, passive: bool) -> float:
@@ -18,14 +19,17 @@ def best(quote: Quote, buy: bool, passive: bool) -> float:
 async def execute_slice(ctx: AlgorithmContext, quantity: float, price: float, deadline: float) -> dict:
     """按该片的绝对截止时间撤余单，下一片由调用方决定。"""
     if quantity <= 0 or ctx.now >= deadline:
+        trace(quantity, price, deadline)
         return {"skipped": True}
     try:
         order = await ctx.limit(price, quantity=quantity, deadline=deadline)
     except ExecutionError as exc:
         if exc.code not in {"COMMON.SIZING.BELOW_MIN_QUANTITY", "COMMON.SIZING.BELOW_MIN_NOTIONAL"}:
             raise
+        trace(quantity, price, exc.code)
         return {"skipped": True, "reason": str(exc)}
     if await order.wait_until(deadline) == "timeout":
+        trace(quantity, price, deadline)
         await order.cancel()
     state = order.snapshot()
     return {"price": price, "volume": state.quantity, "order_ids": state.ids, "order_id": state.ids[0]}
@@ -53,6 +57,7 @@ async def _replace(
     except ExecutionError as exc:
         if exc.code != "COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED" or exc.retry_after is None:
             raise
+        trace(deadline, exc.retry_after, market)
         await order.wait_until(min(deadline, ctx.now + exc.retry_after))
         return False
     return True
@@ -68,10 +73,16 @@ async def reprice_when(
 ) -> bool:
     """先观察盘口决定要不要撤，额度递延后从当前盘口重新判断。"""
     while ctx.now < deadline:
+        skipped = 0
+        last = None
         async for quote in order.quotes(until=deadline):
             if when(quote):
+                trace(skipped, deadline, quote.book_valid, quote.bid, quote.ask)
                 break
+            skipped += 1
+            last = quote
         else:
+            trace(skipped, deadline, last.bid if last else None, last.ask if last else None)
             return False
         if await _replace(ctx, order, deadline, price):
             return True
@@ -89,13 +100,17 @@ async def follow(
     def should_chase(quote: Quote) -> bool:
         return quote.book_valid and _improves(ctx, price(quote), current, params.chase_ticks)
 
+    trace(passive, params.chase_enabled, deadline)
     if params.chase_enabled:
+        trace(ctx.tick_size, params.max_chase_count, params.chase_ticks, params.chase_interval)
         for _ in range(params.max_chase_count):
             if await order.wait_until(min(deadline, ctx.now + params.chase_interval)) != "timeout":
                 return
             current = order.price
+            trace(current, deadline)
             if not await reprice_when(ctx, order, deadline, when=should_chase, price=price):
                 return
+        trace(params.market_fallback_enabled)
         if params.market_fallback_enabled:
             await _market_finish(ctx, order, deadline)
     if ctx.now < deadline:
@@ -113,6 +128,7 @@ async def _market_finish(ctx: AlgorithmContext, order: OrderHandle, deadline: fl
             return None
         price = quote.active
         adverse = price - original if ctx.buy else original - price
+        trace(original, price, adverse)
         return price if adverse / original <= 0.005 else None
 
     while ctx.now < deadline and state.pending:

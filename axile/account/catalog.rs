@@ -128,13 +128,9 @@ impl Account {
         }
         let kept = instrument::save(&self.path, &fresh, self.plugin.id(), self.clock.time_us())
             .unwrap_or_else(|e| {
-                axile_storage::logging::native_event(
-                    "instrument_catalog_save",
-                    Default::default(),
-                    "ERROR",
-                    Some("failed"),
-                    &[],
-                    Some(e.to_string()),
+                crate::runtime::trace::diagnostic(
+                    301,
+                    format_args!("instrument_catalog_save: {e}"),
                 );
                 HashSet::new()
             });

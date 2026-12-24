@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 import traceback
 from collections.abc import Callable, Generator
@@ -9,11 +10,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from loguru import logger
-
 from axile.algorithms.utils.clock import clock_now_iso
 from axile.brokers.python.connection_presentation import PresentationInput, presentation_snapshot
 from axile.shared.connection_state import CONNECTION_ERROR_SCOPE
+from axile.trace import trace
 
 type ConnectionStepUpdate = Literal["running", "passed", "skipped"]
 type ConnectionStatus = Literal["ok", "error", "connecting", "recovering", "cooldown", "disconnected"]
@@ -219,4 +219,4 @@ class ConnectionMonitor:
                 try:
                     self._observer(observation)
                 except Exception:
-                    logger.exception("账户连接状态记录失败，保留原始业务结果")
+                    trace(str(sys.exception()))

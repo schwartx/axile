@@ -40,8 +40,6 @@ pub extern "C" fn axile_broker_init() -> *const AxBrokerApi {
         cancel_size: std::mem::size_of::<AxCancelRequest>() as u32,
         identity_size: std::mem::size_of::<AxIdentity>() as u32,
         identity_field_size: std::mem::size_of::<AxIdentityField>() as u32,
-        raw_size: std::mem::size_of::<AxRaw>() as u32,
-        raw_field_size: std::mem::size_of::<AxRawField>() as u32,
         create: Some(create),
         destroy: Some(destroy),
         request: Some(request::query),

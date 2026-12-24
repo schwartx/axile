@@ -1,8 +1,9 @@
 //! Shared log protocol for offline readers and budgeted execution evidence.
-use chrono::{DateTime, Datelike, SecondsFormat};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::mem::MaybeUninit;
 
 // 保留大整数，浮点数在模板展开、计量及打包时统一使用 Python 的十进制表示。
 pub fn normalize_numbers(value: &mut Value) -> Option<()> {
@@ -430,9 +431,7 @@ pub(crate) fn display_record(record: &Value, color: bool) -> String {
     let mut timestamp = record["timestamp"]
         .as_str()
         .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok())
-        .and_then(|time| {
-            crate::logging_rotation::local_datetime(time.timestamp_micros().try_into().ok()?)
-        })
+        .and_then(|time| local_datetime(time.timestamp_micros().try_into().ok()?))
         .map(|time| time.format("%y%m%d %H:%M:%S%.3f").to_string())
         .unwrap_or_else(|| "时间未知".to_string());
     let level = match record["level"].as_str().unwrap_or("INFO") {
@@ -503,4 +502,31 @@ pub(crate) fn display_record(record: &Value, color: bool) -> String {
         );
     }
     format!("{timestamp} {label} [{component}] {prefix}{message}")
+}
+
+fn local_datetime(micros: u64) -> Option<NaiveDateTime> {
+    let seconds: libc::time_t = (micros / 1_000_000).try_into().ok()?;
+    let mut result = MaybeUninit::<libc::tm>::uninit();
+    #[cfg(unix)]
+    let success = !unsafe { libc::localtime_r(&seconds, result.as_mut_ptr()) }.is_null();
+    #[cfg(windows)]
+    let success = unsafe { libc::localtime_s(result.as_mut_ptr(), &seconds) } == 0;
+    #[cfg(not(any(unix, windows)))]
+    let success = false;
+    if !success {
+        return None;
+    }
+    // Both platform functions initialize tm only when their success check passes.
+    let result = unsafe { result.assume_init() };
+    NaiveDate::from_ymd_opt(
+        result.tm_year.checked_add(1900)?,
+        result.tm_mon.checked_add(1)?.try_into().ok()?,
+        result.tm_mday.try_into().ok()?,
+    )?
+    .and_hms_micro_opt(
+        result.tm_hour.try_into().ok()?,
+        result.tm_min.try_into().ok()?,
+        result.tm_sec.try_into().ok()?,
+        (micros % 1_000_000).try_into().ok()?,
+    )
 }

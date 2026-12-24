@@ -6,7 +6,6 @@ publish = false
 
 [dependencies]
 memmap2 = "0.9"
-axile-trace-macros = { path = "macros" }
+zstd = { version = "0.13", default-features = false }
 
 [workspace]
-members = ["macros"]

@@ -3,8 +3,6 @@ import type { InitValues } from '@/lib/api/init'
 const ADVANCED_KEYS = [
   ['sqlalchemy_database_uri', '数据库地址'],
   ['environment', '运行环境'],
-  ['app_log_dir', '日志目录'],
-  ['axile_log_rotation', '日志滚动'],
   ['algorithm_directories', '用户算法目录'],
   ['algorithm_modules', '算法模块'],
 ] as const

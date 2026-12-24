@@ -24,8 +24,6 @@ pub(super) async fn status(State(app): State<App>) -> Json<Value> {
         "system_execution_notification_code",
         "environment",
         "browser_title",
-        "app_log_dir",
-        "axile_log_rotation",
         "algorithm_modules",
         "algorithm_directories",
     ] {
@@ -86,10 +84,11 @@ pub(super) struct Setup {
     system_execution_notification_code: Option<String>,
     #[serde(default)]
     environment: Environment,
-    #[serde(default = "default_logs")]
-    app_log_dir: String,
-    #[serde(default = "default_rotation")]
-    axile_log_rotation: String,
+    // Accept existing TOML and old clients without publishing retired options.
+    #[serde(default, rename = "app_log_dir", skip_serializing)]
+    _legacy_directory: Option<String>,
+    #[serde(default, rename = "axile_log_rotation", skip_serializing)]
+    _legacy_rotation: Option<String>,
     #[serde(default)]
     algorithm_modules: Vec<String>,
     #[serde(default)]
@@ -193,16 +192,6 @@ impl Settings {
     }
 
     #[getter]
-    pub(crate) fn app_log_dir(&self) -> PathBuf {
-        self.setup.app_log_dir.clone().into()
-    }
-
-    #[getter]
-    fn axile_log_rotation(&self) -> &str {
-        &self.setup.axile_log_rotation
-    }
-
-    #[getter]
     fn algorithm_modules(&self) -> Vec<String> {
         self.setup.algorithm_modules.clone()
     }
@@ -228,13 +217,6 @@ impl Settings {
 
 fn valid_database(uri: &str) -> bool {
     reqwest::Url::parse(uri).is_ok_and(|u| u.scheme() == "sqlite+aiosqlite")
-}
-
-fn default_logs() -> String {
-    "./logs".into()
-}
-fn default_rotation() -> String {
-    "1 day".into()
 }
 
 pub(super) async fn browser_title(

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from axile.shared._native import _core
-from axile.shared.logging import native_log_scope
+from axile.trace import trace
 
 
 def database_path() -> str:
@@ -21,8 +21,8 @@ def native_operation_sync(name: str, request: object, *, database: str | None = 
     if database is None:
         database = database_path()
     evidence_input = name in _core.EVIDENCE_INPUT_STAGES
-    with native_log_scope(request):
-        return getattr(_core, name)(database, json.dumps(request, ensure_ascii=False, allow_nan=evidence_input))
+    trace(name)
+    return getattr(_core, name)(database, json.dumps(request, ensure_ascii=False, allow_nan=evidence_input))
 
 
 async def native_call(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:

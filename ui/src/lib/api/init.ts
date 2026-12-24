@@ -10,8 +10,6 @@ export interface InitStatusValues {
   system_execution_notification_mode: 'default' | 'function'
   system_execution_notification_code: string
   environment: string
-  app_log_dir: string
-  axile_log_rotation: string
   algorithm_modules: string[]
   algorithm_directories: string[]
 }
@@ -26,8 +24,6 @@ export interface InitValues {
   system_execution_notification_mode: 'default' | 'function'
   system_execution_notification_code: string
   environment: string
-  app_log_dir: string
-  axile_log_rotation: string
   algorithm_modules: string[]
   algorithm_directories: string[]
 }
@@ -63,8 +59,6 @@ export function initValuesFromStatus(values: InitStatusValues): InitValues {
     system_execution_notification_mode: values.system_execution_notification_mode ?? 'default',
     system_execution_notification_code: values.system_execution_notification_code ?? '',
     environment: values.environment,
-    app_log_dir: values.app_log_dir,
-    axile_log_rotation: values.axile_log_rotation,
     algorithm_modules: values.algorithm_modules,
     algorithm_directories: values.algorithm_directories,
   }

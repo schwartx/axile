@@ -8,12 +8,11 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from loguru import logger
-
 from axile.algorithms.core.base import list_algorithms_metadata
 from axile.algorithms.core.loader import load_algorithm_modules
 from axile.shared._native import _core
 from axile.shared.config import settings
+from axile.trace import trace
 
 ALGORITHM_DIRECTORIES_ENV = "AXILE_ALGORITHM_DIRECTORIES"
 
@@ -127,7 +126,7 @@ def load_configured_algorithm_directories() -> list[str]:
                     f"算法 {declaration['name'] or declaration['function']} 未由 {preview['path']} / {declaration['file']} 成功注册"
                 )
         loaded_directories.append(preview["path"])
-        logger.info("已加载用户算法目录: {} -> {}", preview["path"], ", ".join(modules))
+        trace(preview["path"], ", ".join(modules))
     return loaded_directories
 
 
@@ -148,15 +147,15 @@ def load_configured_algorithm_modules() -> list[str]:
             load_algorithm_modules([module])
         except ModuleNotFoundError as exc:
             if exc.name == module:
-                logger.info("用户算法模块不存在，跳过加载: {}", module)
+                trace(module)
                 continue
-            logger.exception("加载用户算法模块失败: {}", module)
+            trace(module, str(sys.exception()))
             raise
         except Exception:
-            logger.exception("加载用户算法模块失败: {}", module)
+            trace(module, str(sys.exception()))
             raise
         else:
             loaded_modules.append(module)
-            logger.info("已加载用户算法模块: {}", module)
+            trace(module)
 
     return loaded_modules

@@ -81,7 +81,6 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
     direction: order.direction(py)?,
     order_type: order.order_type(py)?,
     value_conversion: crate::bindings::codec::conversion_dict(py, &order.row.2.conversion)?,
-    raw: order.raw(),
 }
     #[classattr]
     const BUY: &'static str = activity::BUY;
@@ -99,7 +98,7 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
     #[pyo3(signature = (order_id, symbol, direction, order_type, volume, price=0., *,
         status=activity::SUBMITTED, filled_volume=0., avg_price=0., create_time=None, update_time=None,
         trading_day="", exchange_id="", offset="", position_side="", client_order_id="",
-        account_id=None, native_symbol="", exchange_order_id="", raw="", exchange_time=None,
+        account_id=None, native_symbol="", exchange_order_id="", exchange_time=None,
         execution_id=None, native_identity=None, avg_from_trades=false, last_msg="", value_conversion=None))]
     fn new(
         py: Python<'_>,
@@ -122,7 +121,6 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
         account_id: Option<String>,
         native_symbol: &str,
         exchange_order_id: &str,
-        raw: &str,
         exchange_time: Option<String>,
         execution_id: Option<String>,
         native_identity: Option<NativeIdentity>,
@@ -164,7 +162,7 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
             last_msg: last_msg.into(),
         };
         Ok(Self(OrderData {
-            row: ((symbol, order_id), fields, info, raw.into()),
+            row: ((symbol, order_id), fields, info),
             execution_id,
         }))
     }
@@ -186,10 +184,6 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
     #[getter]
     fn order_type<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         member(py, "OrderType", &self.row.1 .1)
-    }
-    #[getter]
-    fn raw(&self) -> &str {
-        self.row.3.for_display()
     }
     #[getter]
     fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PriceValueConversion>>> {
@@ -241,14 +235,13 @@ impl From<activity::TradeRow> for PyTrade {
 
 trade_fields! { snapshot PyTrade [] |trade, py| {
     value_conversion: crate::bindings::codec::conversion_dict(py, &trade.row.2.conversion)?,
-    raw: trade.raw(),
 }
     #[new]
     #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (trade_id, symbol="", order_id="", trade_time=None, trade_volume=0., trade_price=0.,
         direction="", offset="", trading_day="", exchange_id="", position_side="", timestamp=None, hedge_flag="",
         offset_flag="", order_sys_id="", account_id=None, native_symbol="", exchange_order_id="", client_order_id="",
-        commission=None, commission_asset="", *, trade_value=None, raw="", value_conversion=None, weak_identity=false))]
+        commission=None, commission_asset="", *, trade_value=None, realized_pnl=None, value_conversion=None, weak_identity=false))]
     fn new(
         py: Python<'_>,
         trade_id: String,
@@ -273,10 +266,13 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
         commission: Option<f64>,
         commission_asset: &str,
         trade_value: Option<f64>,
-        raw: &str,
+        realized_pnl: Option<f64>,
         value_conversion: Option<&Bound<'_, PyAny>>,
         weak_identity: bool,
     ) -> PyResult<Self> {
+        if realized_pnl.is_some_and(|value| !value.is_finite()) {
+            return Err(pyo3::exceptions::PyValueError::new_err("realized_pnl must be finite"));
+        }
         let key = (
             symbol.into(),
             trading_day.into(),
@@ -302,6 +298,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
             position_side: position_side.into(),
             timestamp,
             client_order_id: client_order_id.into(),
+            realized_pnl,
             commission,
             commission_asset: commission_asset.into(),
             hedge_flag: hedge_flag.into(),
@@ -309,7 +306,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
             offset_flag: offset_flag.into(),
         };
         Ok(Self {
-            row: (key, fill, info, raw.into()),
+            row: (key, fill, info),
         })
     }
 
@@ -319,10 +316,6 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
     // 仅比较入账事实。
     fn __eq__(&self, other: &Self) -> bool {
         self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
-    }
-    #[getter]
-    fn raw(&self) -> &str {
-        self.row.3.for_display()
     }
     #[getter]
     fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PriceValueConversion>>> {

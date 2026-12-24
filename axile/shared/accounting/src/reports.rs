@@ -249,7 +249,6 @@ impl Account {
             {
                 to.fields = std::mem::take(&mut from.fields);
                 to.info = std::mem::take(&mut from.info);
-                to.raw.refresh(std::mem::take(&mut from.raw));
                 to.close = from.close;
                 to.reported = from.reported;
                 to.revision += 1;
@@ -556,6 +555,10 @@ impl Account {
                 .exchange_order_id
                 .clone_from(&row.2.exchange_order_id);
         }
+        if t.info.realized_pnl.is_none() && row.2.realized_pnl.is_some() {
+            t.info.realized_pnl = row.2.realized_pnl;
+            self.changed_trades.insert(row.0.clone(), entity.clone());
+        }
         if t.booked.is_some() {
             // 外部开仓可能早于持仓快照。核对后只补乘数，不再入账。
             if t.unit.is_none() && unit.is_some() {
@@ -582,7 +585,6 @@ impl Account {
         let id = &row.0;
         let Some(t) = self.book_fill(row, true, unit) else {
             let mut old = self.trades[id].write();
-            old.raw.refresh(row.3.clone());
             return Err(!std::mem::replace(&mut old.delivered, true));
         };
         self.revision += 1;

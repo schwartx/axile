@@ -1,6 +1,7 @@
 """挂本方限价，余单留到下次执行。"""
 
 from axile.algorithms.api import ALL_ORDER_PARAM_MODELS, AlgorithmContext, register_algorithm
+from axile.trace import trace
 
 
 @register_algorithm(
@@ -12,6 +13,8 @@ from axile.algorithms.api import ALL_ORDER_PARAM_MODELS, AlgorithmContext, regis
 )
 async def persistent_maker(ctx: AlgorithmContext) -> None:
     """普通调仓保留未成交量，清仓使用对手价并在当轮收尾。"""
-    order = await ctx.limit(ctx.quote.active if ctx.clearing else ctx.quote.passive, retain=not ctx.clearing)
+    price = ctx.quote.active if ctx.clearing else ctx.quote.passive
+    trace(ctx.clearing, price)
+    order = await ctx.limit(price, retain=not ctx.clearing)
     if ctx.clearing:
         await order.wait(60.0)

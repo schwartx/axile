@@ -1,7 +1,9 @@
 """从本机提供的上期技术 CTP SDK 构建交易和行情插件。"""
 
 import argparse
+import hashlib
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -84,13 +86,41 @@ def build(sdk: Path, output: Path) -> Path:
     return target
 
 
+def save_trace_map(target: Path, directory: Path) -> None:
+    """保存插件构建标识、静态字段映射和对应源码。"""
+    with target.open("rb") as binary:
+        build_id = hashlib.file_digest(binary, "sha256").hexdigest()[:32]
+    folder = directory / build_id
+    folder.mkdir(parents=True, exist_ok=True)
+    native = Path(__file__).parent / "native"
+    source = (native / "ctp.cpp").read_text(encoding="utf-8")
+    rows = []
+    for site, kind in (
+        (101, "Order"),
+        (102, "Trade"),
+        (103, "Info"),
+        (112, "CThostFtdcTradingAccountField"),
+        (113, "CThostFtdcInvestorPositionField"),
+    ):
+        start = source.index(f"static void trace_fields(const {kind} &r)")
+        fields = re.findall(r"r[.]\w+", source[start : source.index("emit((", start)])
+        line = source.count("\n", 0, start) + 1
+        rows.append(f"{build_id}/{site}\tctp.cpp:{line} {kind}({', '.join(fields)})\n")
+    (folder / "map.tsv").write_text("".join(rows), encoding="utf-8")
+    for path in native.glob("*.*pp"):
+        shutil.copyfile(path, folder / path.name)
+
+
 def main() -> None:
     """构建插件并输出动态库的绝对路径。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdk", type=Path)
     parser.add_argument("--output", type=Path, default=Path.home() / ".axile/brokers/ctp")
+    parser.add_argument("--trace-maps", type=Path, help="将离线源码映射留在构建机")
     args = parser.parse_args()
     target = build(args.sdk.resolve(), args.output.resolve())
+    if args.trace_maps:
+        save_trace_map(target, args.trace_maps)
     print(target)
 
 

@@ -217,7 +217,7 @@ impl Replay {
                     return;
                 };
                 if let Err(issue) = write(&account, &id, capture, rx) {
-                    eprintln!("录制失败 {issue}");
+                    crate::runtime::trace::diagnostic(315, format_args!("录制失败 {issue}"));
                     let mut state = account.replay.lock().unwrap();
                     if state.status.recording_id.as_ref() == Some(&id) {
                         state.stop(&account, Some("replay_writer_error"));

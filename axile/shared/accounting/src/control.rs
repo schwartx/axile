@@ -38,7 +38,12 @@ pub struct Quota {
     counts: BTreeMap<Bucket, i64>,
     last: BTreeMap<Stamp, i64>,
     serial: u64,
-    queue: BTreeMap<(i64, u64), Entry>,
+    queue: BTreeMap<Ticket, Entry>,
+    ready: BTreeSet<Ticket>,
+    gates: BTreeMap<GateKey, Gate>,
+    timers: BTreeSet<(i64, GateKey)>,
+    reservations: BTreeMap<Ticket, Entry>,
+    held: BTreeMap<Ticket, Vec<(GateKey, bool)>>,
     restricted: BTreeMap<String, i64>,
     identity: Option<(String, String)>,
 }
@@ -85,48 +90,11 @@ impl Quota {
     }
     pub fn interrupt(&mut self) {
         self.queue.clear();
-    }
-    fn enqueue(
-        &mut self,
-        priority: i64,
-        operation: String,
-        symbol: Option<String>,
-        when: i64,
-    ) -> u64 {
-        self.serial += 1;
-        self.queue.insert(
-            (priority, self.serial),
-            Entry {
-                request: (self.serial, priority, operation, symbol, when),
-                due: 0,
-                deadline: None,
-                hits: Vec::new(),
-            },
-        );
-        self.serial
-    }
-    // 暂无额度的请求不阻塞独立操作。唤醒后仍须逐条核验账户、分组和品种额度。
-    fn head(&self, now: i64) -> Option<u64> {
-        self.queue
-            .iter()
-            .find(|(_, e)| e.due <= now)
-            .map(|(k, _)| k.1)
-    }
-
-    fn turn(&mut self, priority: i64, ticket: u64, now: i64) -> bool {
-        // 主动唤醒会提前结束本次定时等待，不能再让上一轮的时间挡住当前票据。
-        self.queue.get_mut(&(priority, ticket)).unwrap().due = 0;
-        self.head(now) == Some(ticket)
-    }
-
-    fn schedule(&mut self, priority: i64, ticket: u64, now: i64, wait: Option<i64>) -> Option<u64> {
-        let key = (priority, ticket);
-        if let Some(delay) = wait {
-            self.queue.get_mut(&key).unwrap().due = now + delay;
-        } else {
-            self.queue.remove(&key);
-        }
-        self.head(now)
+        self.ready.clear();
+        self.gates.clear();
+        self.timers.clear();
+        self.reservations.clear();
+        self.held.clear();
     }
 
     pub fn names(&self, w: &Window) -> (BTreeSet<&str>, BTreeSet<&str>) {
@@ -196,16 +164,18 @@ impl Quota {
                         continue;
                     };
                     let elapsed = now - last;
-                    if elapsed >= limit {
-                        continue;
-                    }
-                    ("min_interval_ms", elapsed, limit - elapsed)
+                    ("min_interval_ms", elapsed, limit.saturating_sub(elapsed))
                 }
             };
-            if index != 2 && value < limit {
+            let exceeded = if index == 2 {
+                value < limit
+            } else {
+                value >= limit
+            };
+            let block = blocked || (index == 1 && limit == 0);
+            if !exceeded {
                 continue;
             }
-            let block = blocked || (index == 1 && limit == 0);
             let hit = (
                 scope.name,
                 scope.key.to_owned(),
@@ -262,16 +232,4 @@ impl Quota {
             }
         }
     }
-}
-
-#[test]
-fn stalled_placement_never_holds_an_independent_cancel() {
-    let mut quota = Quota::default();
-    let order = quota.enqueue(100, "place_order".into(), None, 0);
-    let cancel = quota.enqueue(100, "cancel_order".into(), None, 0);
-    assert!(!quota.turn(100, cancel, 0));
-    assert_eq!(quota.schedule(100, order, 0, Some(36_000)), Some(cancel));
-    assert!(quota.turn(100, cancel, 1));
-    assert_eq!(quota.schedule(100, cancel, 1, None), None);
-    assert!(quota.turn(100, order, 36_000));
 }

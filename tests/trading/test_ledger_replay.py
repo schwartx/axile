@@ -29,7 +29,9 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_data
         if early:
             assert not first
             first = ledger.on_order(order)
-        duplicate = ledger.on_trade(copy_data(trade, update={"trade_id": " 7"}), unit=10, order=report)
+        duplicate = ledger.on_trade(
+            copy_data(trade, update={"trade_id": " 7", "realized_pnl": -2.5}), unit=10, order=report
+        )
         capture.finish(False)
 
         assert first and not duplicate
@@ -38,7 +40,9 @@ def test_retransmission_is_booked_and_recorded_once(tmp_path, early, native_data
         ledger.disconnected("drop")
     (row,) = rows(native_database, "account_trade")
     assert (json.loads(row["trade_id"]), row["execution_id"]) == ("0007", "case")
-    assert [trade.trade_id for trade in ledger.order_trades(("A", "O"))] == ["0007"]
+    # 重报可能首次给出盈亏，去重不能丢弃它或再记一笔成交。
+    assert row["realized_pnl"] == -2.5 and "raw" not in json.loads(row["extra"])
+    assert [(trade.trade_id, trade.realized_pnl) for trade in ledger.order_trades(("A", "O"))] == [("0007", -2.5)]
     assert json.loads(_core.execution_replay_rebuild(root, 1))["observations"] == 2
 
 

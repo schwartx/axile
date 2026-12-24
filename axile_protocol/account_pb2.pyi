@@ -1194,7 +1194,7 @@ class OrderSnapshot(_message.Message):
     def __init__(self, data: _Optional[_Iterable[_Union[LiveOrder, _Mapping]]] = ..., count: _Optional[int] = ..., complete: bool = ..., sampled_at: _Optional[str] = ..., instance_id: _Optional[str] = ..., version: _Optional[int] = ..., error: _Optional[str] = ..., cancellations: _Optional[_Iterable[_Union[CancelReceipt, _Mapping]]] = ...) -> None: ...
 
 class LiveOrder(_message.Message):
-    __slots__ = ("symbol", "order_id", "direction", "order_type", "price", "volume", "filled_volume", "remaining_volume", "status", "offset", "position_side", "avg_price", "create_time", "execution_id", "update_time", "raw", "avg_price_source", "native_identity", "uncertain", "reason")
+    __slots__ = ("symbol", "order_id", "direction", "order_type", "price", "volume", "filled_volume", "remaining_volume", "status", "offset", "position_side", "avg_price", "create_time", "execution_id", "update_time", "avg_price_source", "native_identity", "uncertain", "reason")
     class NativeIdentityEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -1217,7 +1217,6 @@ class LiveOrder(_message.Message):
     CREATE_TIME_FIELD_NUMBER: _ClassVar[int]
     EXECUTION_ID_FIELD_NUMBER: _ClassVar[int]
     UPDATE_TIME_FIELD_NUMBER: _ClassVar[int]
-    RAW_FIELD_NUMBER: _ClassVar[int]
     AVG_PRICE_SOURCE_FIELD_NUMBER: _ClassVar[int]
     NATIVE_IDENTITY_FIELD_NUMBER: _ClassVar[int]
     UNCERTAIN_FIELD_NUMBER: _ClassVar[int]
@@ -1237,12 +1236,11 @@ class LiveOrder(_message.Message):
     create_time: str
     execution_id: str
     update_time: str
-    raw: _quota_pb2.Field
     avg_price_source: str
     native_identity: _containers.ScalarMap[str, str]
     uncertain: bool
     reason: str
-    def __init__(self, symbol: _Optional[str] = ..., order_id: _Optional[str] = ..., direction: _Optional[str] = ..., order_type: _Optional[str] = ..., price: _Optional[float] = ..., volume: _Optional[float] = ..., filled_volume: _Optional[float] = ..., remaining_volume: _Optional[float] = ..., status: _Optional[str] = ..., offset: _Optional[str] = ..., position_side: _Optional[str] = ..., avg_price: _Optional[float] = ..., create_time: _Optional[str] = ..., execution_id: _Optional[str] = ..., update_time: _Optional[str] = ..., raw: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., avg_price_source: _Optional[str] = ..., native_identity: _Optional[_Mapping[str, str]] = ..., uncertain: bool = ..., reason: _Optional[str] = ...) -> None: ...
+    def __init__(self, symbol: _Optional[str] = ..., order_id: _Optional[str] = ..., direction: _Optional[str] = ..., order_type: _Optional[str] = ..., price: _Optional[float] = ..., volume: _Optional[float] = ..., filled_volume: _Optional[float] = ..., remaining_volume: _Optional[float] = ..., status: _Optional[str] = ..., offset: _Optional[str] = ..., position_side: _Optional[str] = ..., avg_price: _Optional[float] = ..., create_time: _Optional[str] = ..., execution_id: _Optional[str] = ..., update_time: _Optional[str] = ..., avg_price_source: _Optional[str] = ..., native_identity: _Optional[_Mapping[str, str]] = ..., uncertain: bool = ..., reason: _Optional[str] = ...) -> None: ...
 
 class CancelReceipt(_message.Message):
     __slots__ = ("request_id", "order_id", "symbol", "state", "message", "requested_at", "order")
@@ -1263,7 +1261,7 @@ class CancelReceipt(_message.Message):
     def __init__(self, request_id: _Optional[str] = ..., order_id: _Optional[str] = ..., symbol: _Optional[str] = ..., state: _Optional[str] = ..., message: _Optional[str] = ..., requested_at: _Optional[str] = ..., order: _Optional[_Union[LiveOrder, _Mapping]] = ...) -> None: ...
 
 class LiveTrade(_message.Message):
-    __slots__ = ("symbol", "trade_id", "order_id", "direction", "offset", "time", "price", "volume", "value", "trading_day", "exchange_id", "commission", "commission_asset", "position_side", "raw", "hedge_flag", "order_sys_id", "client_order_id", "exchange_order_id", "native_symbol")
+    __slots__ = ("symbol", "trade_id", "order_id", "direction", "offset", "time", "price", "volume", "value", "trading_day", "exchange_id", "commission", "commission_asset", "realized_pnl", "position_side", "hedge_flag", "order_sys_id", "client_order_id", "exchange_order_id", "native_symbol")
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
     TRADE_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1277,8 +1275,8 @@ class LiveTrade(_message.Message):
     EXCHANGE_ID_FIELD_NUMBER: _ClassVar[int]
     COMMISSION_FIELD_NUMBER: _ClassVar[int]
     COMMISSION_ASSET_FIELD_NUMBER: _ClassVar[int]
+    REALIZED_PNL_FIELD_NUMBER: _ClassVar[int]
     POSITION_SIDE_FIELD_NUMBER: _ClassVar[int]
-    RAW_FIELD_NUMBER: _ClassVar[int]
     HEDGE_FLAG_FIELD_NUMBER: _ClassVar[int]
     ORDER_SYS_ID_FIELD_NUMBER: _ClassVar[int]
     CLIENT_ORDER_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1297,14 +1295,14 @@ class LiveTrade(_message.Message):
     exchange_id: str
     commission: float
     commission_asset: str
+    realized_pnl: float
     position_side: str
-    raw: _quota_pb2.Field
     hedge_flag: str
     order_sys_id: str
     client_order_id: str
     exchange_order_id: str
     native_symbol: str
-    def __init__(self, symbol: _Optional[str] = ..., trade_id: _Optional[str] = ..., order_id: _Optional[str] = ..., direction: _Optional[str] = ..., offset: _Optional[str] = ..., time: _Optional[str] = ..., price: _Optional[float] = ..., volume: _Optional[float] = ..., value: _Optional[float] = ..., trading_day: _Optional[str] = ..., exchange_id: _Optional[str] = ..., commission: _Optional[float] = ..., commission_asset: _Optional[str] = ..., position_side: _Optional[str] = ..., raw: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., hedge_flag: _Optional[str] = ..., order_sys_id: _Optional[str] = ..., client_order_id: _Optional[str] = ..., exchange_order_id: _Optional[str] = ..., native_symbol: _Optional[str] = ...) -> None: ...
+    def __init__(self, symbol: _Optional[str] = ..., trade_id: _Optional[str] = ..., order_id: _Optional[str] = ..., direction: _Optional[str] = ..., offset: _Optional[str] = ..., time: _Optional[str] = ..., price: _Optional[float] = ..., volume: _Optional[float] = ..., value: _Optional[float] = ..., trading_day: _Optional[str] = ..., exchange_id: _Optional[str] = ..., commission: _Optional[float] = ..., commission_asset: _Optional[str] = ..., realized_pnl: _Optional[float] = ..., position_side: _Optional[str] = ..., hedge_flag: _Optional[str] = ..., order_sys_id: _Optional[str] = ..., client_order_id: _Optional[str] = ..., exchange_order_id: _Optional[str] = ..., native_symbol: _Optional[str] = ...) -> None: ...
 
 class OperationFailure(_message.Message):
     __slots__ = ("event_id", "operation", "outcome", "symbol", "order_id", "time", "message")
@@ -1401,7 +1399,7 @@ class Observation(_message.Message):
     def __init__(self, id: _Optional[int] = ..., created_at: _Optional[str] = ..., currency: _Optional[str] = ..., total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., positions_known: bool = ..., positions: _Optional[_Iterable[_Union[Position, _Mapping]]] = ...) -> None: ...
 
 class Position(_message.Message):
-    __slots__ = ("symbol", "direction", "volume", "available_volume", "market_value", "avg_price", "price", "pnl", "daily_holding_pnl", "unrealized_pnl", "today_volume", "yesterday_volume", "position_price", "position_cost", "quote_time", "closed", "last_price", "previous_settlement_price", "position_profit", "volume_multiple", "frozen", "isolated", "net_position", "open_price", "mark_price", "native_unrealized_pnl", "quote_asset", "trading_day", "exchange_id", "native_symbol", "combination_origin", "valuation_reason", "valuation_source", "valuation_reference", "quote_trading_day", "quote_timestamp", "quote_update_time", "raw", "fee_rows")
+    __slots__ = ("symbol", "direction", "volume", "available_volume", "market_value", "avg_price", "price", "pnl", "daily_holding_pnl", "unrealized_pnl", "today_volume", "yesterday_volume", "position_price", "position_cost", "quote_time", "closed", "last_price", "previous_settlement_price", "position_profit", "volume_multiple", "frozen", "isolated", "net_position", "open_price", "mark_price", "native_unrealized_pnl", "quote_asset", "trading_day", "exchange_id", "native_symbol", "combination_origin", "valuation_reason", "valuation_source", "valuation_reference", "quote_trading_day", "quote_timestamp", "quote_update_time", "fee_rows")
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
     DIRECTION_FIELD_NUMBER: _ClassVar[int]
     VOLUME_FIELD_NUMBER: _ClassVar[int]
@@ -1439,7 +1437,6 @@ class Position(_message.Message):
     QUOTE_TRADING_DAY_FIELD_NUMBER: _ClassVar[int]
     QUOTE_TIMESTAMP_FIELD_NUMBER: _ClassVar[int]
     QUOTE_UPDATE_TIME_FIELD_NUMBER: _ClassVar[int]
-    RAW_FIELD_NUMBER: _ClassVar[int]
     FEE_ROWS_FIELD_NUMBER: _ClassVar[int]
     symbol: str
     direction: str
@@ -1478,9 +1475,8 @@ class Position(_message.Message):
     quote_trading_day: str
     quote_timestamp: int
     quote_update_time: str
-    raw: _quota_pb2.Field
     fee_rows: _containers.RepeatedCompositeFieldContainer[PositionFee]
-    def __init__(self, symbol: _Optional[str] = ..., direction: _Optional[str] = ..., volume: _Optional[float] = ..., available_volume: _Optional[float] = ..., market_value: _Optional[float] = ..., avg_price: _Optional[float] = ..., price: _Optional[float] = ..., pnl: _Optional[float] = ..., daily_holding_pnl: _Optional[float] = ..., unrealized_pnl: _Optional[float] = ..., today_volume: _Optional[float] = ..., yesterday_volume: _Optional[float] = ..., position_price: _Optional[float] = ..., position_cost: _Optional[float] = ..., quote_time: _Optional[str] = ..., closed: bool = ..., last_price: _Optional[float] = ..., previous_settlement_price: _Optional[float] = ..., position_profit: _Optional[float] = ..., volume_multiple: _Optional[float] = ..., frozen: _Optional[float] = ..., isolated: _Optional[float] = ..., net_position: _Optional[float] = ..., open_price: _Optional[float] = ..., mark_price: _Optional[float] = ..., native_unrealized_pnl: _Optional[float] = ..., quote_asset: _Optional[str] = ..., trading_day: _Optional[str] = ..., exchange_id: _Optional[str] = ..., native_symbol: _Optional[str] = ..., combination_origin: _Optional[str] = ..., valuation_reason: _Optional[str] = ..., valuation_source: _Optional[str] = ..., valuation_reference: bool = ..., quote_trading_day: _Optional[str] = ..., quote_timestamp: _Optional[int] = ..., quote_update_time: _Optional[str] = ..., raw: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., fee_rows: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ...) -> None: ...
+    def __init__(self, symbol: _Optional[str] = ..., direction: _Optional[str] = ..., volume: _Optional[float] = ..., available_volume: _Optional[float] = ..., market_value: _Optional[float] = ..., avg_price: _Optional[float] = ..., price: _Optional[float] = ..., pnl: _Optional[float] = ..., daily_holding_pnl: _Optional[float] = ..., unrealized_pnl: _Optional[float] = ..., today_volume: _Optional[float] = ..., yesterday_volume: _Optional[float] = ..., position_price: _Optional[float] = ..., position_cost: _Optional[float] = ..., quote_time: _Optional[str] = ..., closed: bool = ..., last_price: _Optional[float] = ..., previous_settlement_price: _Optional[float] = ..., position_profit: _Optional[float] = ..., volume_multiple: _Optional[float] = ..., frozen: _Optional[float] = ..., isolated: _Optional[float] = ..., net_position: _Optional[float] = ..., open_price: _Optional[float] = ..., mark_price: _Optional[float] = ..., native_unrealized_pnl: _Optional[float] = ..., quote_asset: _Optional[str] = ..., trading_day: _Optional[str] = ..., exchange_id: _Optional[str] = ..., native_symbol: _Optional[str] = ..., combination_origin: _Optional[str] = ..., valuation_reason: _Optional[str] = ..., valuation_source: _Optional[str] = ..., valuation_reference: bool = ..., quote_trading_day: _Optional[str] = ..., quote_timestamp: _Optional[int] = ..., quote_update_time: _Optional[str] = ..., fee_rows: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ...) -> None: ...
 
 class PositionFee(_message.Message):
     __slots__ = ("symbol", "direction", "volume_multiple", "trading_day", "exchange_id", "hedge_flag", "volume", "position_cost", "position_profit", "commission", "open_volume", "open_amount", "close_volume", "close_amount")
@@ -1543,7 +1539,7 @@ class CashBalance(_message.Message):
     def __init__(self, first: _Optional[float] = ..., second: _Optional[float] = ...) -> None: ...
 
 class AccountAssets(_message.Message):
-    __slots__ = ("total_asset", "available_cash", "market_value", "currency", "update_time", "source", "broker_type", "trading_day", "positions_known", "positions", "commission", "commission_currency", "cash_balance", "index_generation", "raw", "closed_position_fees", "asset_indices")
+    __slots__ = ("total_asset", "available_cash", "market_value", "currency", "update_time", "source", "broker_type", "trading_day", "positions_known", "positions", "commission", "commission_currency", "cash_balance", "index_generation", "closed_position_fees", "asset_indices")
     class AssetIndicesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -1565,7 +1561,6 @@ class AccountAssets(_message.Message):
     COMMISSION_CURRENCY_FIELD_NUMBER: _ClassVar[int]
     CASH_BALANCE_FIELD_NUMBER: _ClassVar[int]
     INDEX_GENERATION_FIELD_NUMBER: _ClassVar[int]
-    RAW_FIELD_NUMBER: _ClassVar[int]
     CLOSED_POSITION_FEES_FIELD_NUMBER: _ClassVar[int]
     ASSET_INDICES_FIELD_NUMBER: _ClassVar[int]
     total_asset: float
@@ -1582,10 +1577,9 @@ class AccountAssets(_message.Message):
     commission_currency: str
     cash_balance: CashBalance
     index_generation: int
-    raw: _quota_pb2.Field
     closed_position_fees: _containers.RepeatedCompositeFieldContainer[PositionFee]
     asset_indices: _containers.MessageMap[str, AssetIndex]
-    def __init__(self, total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., market_value: _Optional[float] = ..., currency: _Optional[str] = ..., update_time: _Optional[str] = ..., source: _Optional[str] = ..., broker_type: _Optional[str] = ..., trading_day: _Optional[str] = ..., positions_known: bool = ..., positions: _Optional[_Iterable[_Union[Position, _Mapping]]] = ..., commission: _Optional[float] = ..., commission_currency: _Optional[str] = ..., cash_balance: _Optional[_Union[CashBalance, _Mapping]] = ..., index_generation: _Optional[int] = ..., raw: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., closed_position_fees: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ..., asset_indices: _Optional[_Mapping[str, AssetIndex]] = ...) -> None: ...
+    def __init__(self, total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., market_value: _Optional[float] = ..., currency: _Optional[str] = ..., update_time: _Optional[str] = ..., source: _Optional[str] = ..., broker_type: _Optional[str] = ..., trading_day: _Optional[str] = ..., positions_known: bool = ..., positions: _Optional[_Iterable[_Union[Position, _Mapping]]] = ..., commission: _Optional[float] = ..., commission_currency: _Optional[str] = ..., cash_balance: _Optional[_Union[CashBalance, _Mapping]] = ..., index_generation: _Optional[int] = ..., closed_position_fees: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ..., asset_indices: _Optional[_Mapping[str, AssetIndex]] = ...) -> None: ...
 
 class AccountReturns(_message.Message):
     __slots__ = ("observation_id", "live_daily_return", "live_daily_pnl", "signal_daily_pnl", "performance")

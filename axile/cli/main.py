@@ -49,7 +49,7 @@ def create_app(private_rules: dict | None = None) -> typer.Typer:
         tree: Annotated[bool, typer.Option("--tree", help="按过程树查看")] = False,
         stats: Annotated[bool, typer.Option("--stats", help="显示各运行最后保存的累计丢弃计数")] = False,
     ) -> None:
-        """读取日志时间线、过程树或计数；使用本机原生扩展，无需启动服务。"""
+        """只读查看旧版本的归档日志。当前运行记录使用 trace-reader 解码。"""
         from axile.shared.log_files import LogDecodeError, format_logs
 
         try:

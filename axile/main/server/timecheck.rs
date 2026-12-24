@@ -404,13 +404,7 @@ async fn wait_until(point: Option<Local>) {
 }
 
 fn log(level: &str, message: &str, data: &Value) {
-    axile_storage::logging::emit_json(
-        &json!({
-            "level":level, "template":message, "fields":["data"], "args":[data],
-            "metadata":{"component":"时间检查"}
-        })
-        .to_string(),
-    );
+    crate::runtime::trace::diagnostic(329, format_args!("{level} {message} {data}"));
 }
 
 pub(super) fn routes() -> Router<App> {

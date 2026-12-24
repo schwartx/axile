@@ -3,91 +3,6 @@ use serde_json::from_value;
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::atomic::Ordering};
 
-fn retain_fields(fields: &mut serde_json::Map<String, Value>) {
-    fields.retain(|name, v| {
-        matches!(
-            name.as_str(),
-            "min_volume"
-                | "stop_price"
-                | "filled_amount"
-                | "value"
-                | "percent"
-                | "target_volume"
-                | "target_value"
-                | "target_percent"
-                | "cum_quote"
-                | "activate_price"
-                | "price_rate"
-                | "error_msg"
-                | "ord_rej_reason_detail"
-                | "cancel_reason"
-                | "status_msg"
-                | "exchange_trade_id"
-                | "amount"
-                | "cost"
-                | "realized_pnl"
-                | "is_maker"
-                | "time_in_force"
-                | "reduce_only"
-                | "position_side"
-                | "price_type"
-                | "volume_condition"
-                | "time_condition"
-                | "position_price"
-                | "position_profit"
-                | "margin"
-                | "open_cost"
-                | "position_cost"
-                | "frozen"
-                | "close_profit"
-                | "commission"
-                | "open_price"
-                | "float_profit"
-                | "last_price"
-                | "today_volume"
-                | "yesterday_volume"
-                | "diluted_price"
-                | "diluted_profit"
-                | "open_profit"
-                | "unrealized_pnl"
-                | "liquidation_price"
-                | "mark_price"
-                | "break_even_price"
-                | "initial_margin"
-                | "maintenance_margin"
-                | "isolated_margin"
-                | "isolated_wallet"
-                | "adl"
-                | "margin_asset"
-                | "short_frozen"
-                | "long_frozen"
-                | "available_now"
-                | "long_yd"
-                | "short_yd"
-                | "quote_asset"
-        ) && matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_))
-    });
-}
-
-// SDK 原始报文不出网。嵌套记录也只能保留表格允许的标量字段。
-pub(in crate::runtime) fn display_fields(text: &str) -> Option<axile_storage::quota::Field> {
-    if text.is_empty() {
-        return None;
-    }
-    let mut raw = serde_json::from_str::<serde_json::Map<String, Value>>(text).ok()?;
-    let attributes = raw.remove("position_attributes");
-    retain_fields(&mut raw);
-    if let Some(value) = attributes {
-        let mut fields = match value {
-            Value::Object(fields) => fields,
-            _ => Default::default(),
-        };
-        retain_fields(&mut fields);
-        raw.insert("position_attributes".into(), Value::Object(fields));
-    }
-    (!raw.is_empty()).then(|| Value::Object(raw).into())
-}
-
 type Frame = (pb::AccountUpdate, u64, Option<i64>);
 
 impl Account {
@@ -144,7 +59,7 @@ impl Account {
             }
             Topic::Assets | Topic::Activity | Topic::Orders if !self.ready()? => (),
             Topic::Assets => {
-                frame.assets = self.ledger.assets_snapshot(display_fields).ok();
+                frame.assets = self.ledger.assets_snapshot().ok();
             }
             Topic::Orders => frame.current_orders = Some(self.current_orders()?),
             Topic::Activity => {

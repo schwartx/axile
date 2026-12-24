@@ -197,8 +197,7 @@
         "positions": [],
         "closed_position_fees": [],
         "asset_indices": {},
-        "contract_state": null,
-        "raw": ""
+        "contract_state": null
       },
       "quotes": [
         {

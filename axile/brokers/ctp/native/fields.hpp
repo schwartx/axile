@@ -77,7 +77,9 @@ inline string utf8(string s) {
 
 #define F(name) {#name, field(r.name)}
 inline Json fields(const CThostFtdcSettlementInfoConfirmField &r) { return {F(ConfirmDate)}; }
+static void trace_fields(const CThostFtdcTradingAccountField &r);
 inline Json fields(const CThostFtdcTradingAccountField &r) {
+    trace_fields(r);
     return {{"total", field(r.Balance)}, {"available", field(r.Available)}, {"currency", field(r.CurrencyID)},
             {"commission", field(r.Commission)}, {"trading_day", field(r.TradingDay)}};
 }
@@ -85,7 +87,9 @@ inline Json fields(const CThostFtdcTransferSerialField &r) {
     return {F(ErrorID),   F(AvailabilityFlag), F(TradeCode),   F(CurrencyID), F(TradeDate),
             F(TradeTime), F(PlateSerial),      F(TradeAmount)};
 }
+static void trace_fields(const CThostFtdcInvestorPositionField &r);
 inline Json fields(const CThostFtdcInvestorPositionField &r) {
+    trace_fields(r);
     const bool is_long = r.PosiDirection == THOST_FTDC_PD_Long;
     if (!is_long && r.PosiDirection != THOST_FTDC_PD_Short)
         throw std::invalid_argument("未知 CTP 持仓方向");
@@ -94,39 +98,18 @@ inline Json fields(const CThostFtdcInvestorPositionField &r) {
             {"exchange_id", field(r.ExchangeID)},
             {"trading_day", field(r.TradingDay)},
             {"hedge_flag", field(r.HedgeFlag)},
-            {"position_date", field(r.PositionDate)},
             {"long", is_long},
             {"volume", r.Position},
             {"today_volume", r.TodayPosition},
-            {"previous_volume", r.YdPosition},
             {"frozen", is_long ? r.ShortFrozen : r.LongFrozen},
-            {"long_frozen", r.LongFrozen},
-            {"short_frozen", r.ShortFrozen},
             {"position_cost", field(r.PositionCost)},
-            {"open_cost", field(r.OpenCost)},
             {"position_profit", field(r.PositionProfit)},
-            {"close_profit", field(r.CloseProfit)},
-            {"close_profit_by_date", field(r.CloseProfitByDate)},
-            {"close_profit_by_trade", field(r.CloseProfitByTrade)},
-            {"margin", field(r.UseMargin)},
-            {"exchange_margin", field(r.ExchangeMargin)},
-            {"frozen_margin", field(r.FrozenMargin)},
-            {"frozen_cash", field(r.FrozenCash)},
-            {"frozen_commission", field(r.FrozenCommission)},
             {"commission", field(r.Commission)},
-            {"strike_frozen", r.StrikeFrozen},
-            {"strike_frozen_amount", field(r.StrikeFrozenAmount)},
-            {"abandon_frozen", r.AbandonFrozen},
             {"open_volume", r.OpenVolume},
             {"close_volume", r.CloseVolume},
             {"open_amount", field(r.OpenAmount)},
             {"close_amount", field(r.CloseAmount)},
-            {"tas_volume", r.TasPosition},
-            {"tas_cost", field(r.TasPositionCost)},
-            {"settlement_price", field(r.SettlementPrice)},
-            {"previous_settlement_price", field(r.PreSettlementPrice)},
-            {"margin_rate_money", field(r.MarginRateByMoney)},
-            {"margin_rate_volume", field(r.MarginRateByVolume)}};
+            {"previous_settlement_price", field(r.PreSettlementPrice)}};
 }
 template <class T> Json margin(const T &r) {
     return {F(InstrumentID),

@@ -99,8 +99,8 @@ pub(crate) fn sign(long: bool) -> i8 {
 fn snapshot(basis: &mut BasisRow, day: &str) -> LedgerResult<AccountLedger> {
     let mut book = AccountLedger::new(basis.0 .0, Vec::with_capacity(basis.1.len()));
     for detail in &mut basis.1 {
-        let (ref symbol, long, qty, available, _, _, _, price, ..) = *detail;
-        let (facts, observed, ..) = &mut detail.9;
+        let (ref symbol, long, qty, available, _, _, price, ..) = *detail;
+        let (facts, observed, ..) = &mut detail.8;
         facts.2 = facts.2.filter(|v| *v != 0.);
         let (today, cost, previous_settlement, profit, unit) = *facts;
         let expired = !day.is_empty() && !observed.is_empty() && day != observed;
@@ -433,8 +433,8 @@ impl Resident {
         }
         if let Some((_, limit)) = settlement {
             for row in &mut basis.1 {
-                let quote = &mut row.9 .6;
-                if row.7.is_some_and(|p| {
+                let quote = &mut row.8 .6;
+                if row.6.is_some_and(|p| {
                     !p.is_finite()
                         || p <= 0.
                         || day.is_empty()
@@ -444,7 +444,7 @@ impl Resident {
                             .is_none_or(|stamp| stamp <= 0 || stamp as f64 > limit)
                 }) {
                     // 市值与参考价来自同一观测，不能只清掉失效的价格。
-                    row.7 = None;
+                    row.6 = None;
                     row.4 = None;
                     basis.0 .2 = None;
                     quote.1 = Some("invalid_quote".into());
@@ -743,6 +743,17 @@ impl Resident {
         found.next().is_none().then_some(entry)
     }
 
+    /// 早到回报在同步回执前由预登记定位，执行收尾后仅信任精确匹配的元数据。
+    pub fn order_leg(&self, key: &Key) -> Option<u64> {
+        if self.session.identity_conflict {
+            return None;
+        }
+        if let Some(owner) = self.session.execution.owned.get(key) {
+            return (owner.leg != 0).then_some(owner.leg);
+        }
+        self.session.metadata.get(key)?.leg.map(|leg| leg.get())
+    }
+
     pub fn order_execution(&self, key: &Key) -> Option<&str> {
         self.order_metadata(key)?.execution_id.as_deref()
     }
@@ -768,7 +779,7 @@ impl Resident {
     }
 
     pub fn observe_order(&mut self, row: OrderRow) {
-        let (key, fields, info, raw) = row;
+        let (key, fields, info) = row;
         // 历史查询不允许覆盖柜台实时回报。
         if let Some(entity) = self.session.reference(&key) {
             self.session.activity.observe(key, entity);
@@ -782,7 +793,7 @@ impl Resident {
             {
                 return;
             }
-            let next = Order::merge(Some(&old), fields, info, raw);
+            let next = Order::merge(Some(&old), fields, info);
             old.update(next);
         }
         activity.observe(key, entity);
@@ -805,6 +816,7 @@ impl Resident {
             if !known.agrees(&row.1, &row.2) {
                 return Err(invalid("补查成交与已有回报冲突"));
             }
+            known.info.realized_pnl = known.info.realized_pnl.or(row.2.realized_pnl);
             if known.info.commission.is_none() && row.2.commission.is_some() {
                 known.info.commission = row.2.commission;
                 known
@@ -826,7 +838,10 @@ impl Resident {
     }
 
     pub fn pending_fill_keys(&self) -> impl Iterator<Item = &session::FillKey> {
-        self.session.pending_fills.iter().map(|(key, _)| key)
+        self.session
+            .pending_fills
+            .iter()
+            .map(|pending| &pending.key)
     }
 
     pub fn take_account_trades(&mut self) -> Vec<AccountTrade> {

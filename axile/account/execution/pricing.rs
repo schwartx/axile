@@ -186,7 +186,7 @@ fn conversion(assets: &Header, quote: &str) -> crate::runtime::Result<Conversion
     }
     let funds = &assets.6;
     let index = |asset: &str| {
-        let row = funds.7.get(asset).ok_or_else(|| {
+        let row = funds.6.get(asset).ok_or_else(|| {
             crate::runtime::Error::invalid(format!(
                 "{asset}USD: missing reference valuation in account snapshot"
             ))
@@ -204,7 +204,7 @@ fn conversion(assets: &Header, quote: &str) -> crate::runtime::Result<Conversion
         quote.into(),
         base.clone(),
         q.1 / b.1,
-        Some((q.clone(), b.clone(), funds.8)),
+        Some((q.clone(), b.clone(), funds.7)),
     ))
 }
 

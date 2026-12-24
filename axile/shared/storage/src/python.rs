@@ -205,7 +205,7 @@ fn business_result<T: Send>(
 ) -> PyResult<T> {
     py.detach(|| {
         let request = business_request(stage, request_json)?;
-        crate::logging::operation(stage, &request, || operation(path, &request))
+        operation(path, &request)
     })
     .map_err(raise)
 }
@@ -247,7 +247,7 @@ fn business_bytes_operation(
     let result = py
         .detach(|| {
             let request = business_request(stage, request_json)?;
-            crate::logging::operation(stage, &request, || operation(path, &request))
+            operation(path, &request)
         })
         .map_err(raise)?;
     Ok(PyBytes::new(py, &result).unbind())

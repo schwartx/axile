@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
-
-from loguru import logger
 
 from axile.shared._native import _core
 
@@ -31,13 +30,25 @@ def _root() -> Path:
     return root
 
 
+def setup_trace() -> None:
+    """在服务和账户工作线程启动前配置同一个实例的私有目录。"""
+    from axile.shared.config import is_configured
+
+    if is_configured() or os.environ.get("AXILE_TRACE_DIR"):
+        try:
+            os.environ["AXILE_TRACE_DIR"] = str(_root())
+        except (OSError, ValueError):
+            print("无法初始化 Trace 目录", file=sys.stderr)
+            os.environ.pop("AXILE_TRACE_DIR", None)
+
+
 def trace_environment() -> dict[str, str]:
     """仅给账户子进程传递 Rust Trace 的内部目录。"""
     env = os.environ.copy()
     try:
         env["AXILE_TRACE_DIR"] = str(_root())
     except (OSError, ValueError):
-        logger.exception("无法初始化 Trace 目录")
+        print("无法初始化 Trace 目录", file=sys.stderr)
         env.pop("AXILE_TRACE_DIR", None)
     return env
 

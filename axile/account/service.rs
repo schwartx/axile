@@ -199,13 +199,7 @@ impl Account {
                     return Err(Error::unavailable("账户账本尚未就绪"));
                 }
                 Assets {
-                    assets: Some(self.ledger.assets_snapshot(|text| {
-                        Some(
-                            serde_json::from_str::<Value>(text)
-                                .unwrap_or_else(|_| Value::String(text.into()))
-                                .into(),
-                        )
-                    })?),
+                    assets: Some(self.ledger.assets_snapshot()?),
                 }
                 .encode_to_vec()
             }

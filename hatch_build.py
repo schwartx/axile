@@ -43,7 +43,7 @@ def verify_trading(module):
     if not module.StandaloneReports().on_assets(basis, None):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.StandaloneReports()
-    wallet.wallet_snapshot(({}, "USD", {}, {"USD": 1}, None, set()), (1, 1, ("1970-01-01T00:00:00Z", 0), "", None), [], wallet.revision, (None, False))
+    wallet.wallet_snapshot(({}, "USD", {}, {"USD": 1}, None, set()), (1, 1, ("1970-01-01T00:00:00Z", 0), None), [], wallet.revision, (None, False))
     if not wallet.basis_current:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)
@@ -54,8 +54,8 @@ if not callable(module.StrategyAccount.size_weights):
     raise RuntimeError('Missing account target sizing')
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0054':
-    raise RuntimeError('Native extension requires public migration head 0054')
+if getattr(module, 'PUBLIC_HEAD', None) != '0055':
+    raise RuntimeError('Native extension requires public migration head 0055')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.ExecutionReplayWriter, 'append_bytes'):
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
@@ -74,9 +74,7 @@ required = (
     'resident_accounts', 'notifications_get_system_json',
     'AccountControlOverride', 'EffectiveAccountControlPolicy',
     'notifications_pending', 'execution_accepted', 'execution_started', 'execution_receipts', 'execution_cancel_requested', 'execution_receipt', 'control_monitor_recover', 'resolve_control_policy',
-    'logging_start', 'logging_emit', 'logging_stats', 'logging_close',
-    'logging_console', 'logging_archive', 'logging_span', 'logging_scope',
-    'logging_invalid', 'logging_console_failed', 'logging_archive_failed',
+    'TraceSite',
     'ExecutionReplayWriter', 'ReplayReadOwner', 'ReplayIndex', 'execution_replay_rebuild',
     'Server', 'trace_collect', 'AccountSupervisor', 'RpcError', 'recover_interrupted',
     'catalog_products', 'tq_to_axile',

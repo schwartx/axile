@@ -47,7 +47,10 @@ pub(super) async fn start(app: &App, mut rx: UnboundedReceiver<i64>) -> Result<J
         .operation(notification_recover, json!({"finished_at":now()}))
         .await?;
     for error in recovered["summary_errors"].as_array().unwrap() {
-        eprintln!("通知已保留为未知，恢复摘要失败: {error}");
+        crate::runtime::trace::diagnostic(
+            323,
+            format_args!("通知已保留为未知，恢复摘要失败: {error}"),
+        );
     }
     for id in recovered["account_ids"].as_array().unwrap() {
         app.jobs.notify(id.as_i64().unwrap());
@@ -59,11 +62,17 @@ pub(super) async fn start(app: &App, mut rx: UnboundedReceiver<i64>) -> Result<J
             Ok(scripts) => {
                 for code in scripts {
                     if let Err(error) = requirements(&app, &code, false).await {
-                        eprintln!("准备通知声明失败: {}", error.1);
+                        crate::runtime::trace::diagnostic(
+                            324,
+                            format_args!("准备通知声明失败: {}", error.1),
+                        );
                     }
                 }
             }
-            Err(error) => eprintln!("读取通知声明失败: {}", error.1),
+            Err(error) => crate::runtime::trace::diagnostic(
+                325,
+                format_args!("读取通知声明失败: {}", error.1),
+            ),
         }
         let mut running = HashMap::new();
         let mut tasks = FuturesUnordered::new();
@@ -98,7 +107,10 @@ async fn dispatch(app: &App, id: i64) -> i64 {
             Ok(true) => (),
             Ok(false) => break,
             Err(error) => {
-                eprintln!("通知派发中断 account_id={id}: {}", error.1);
+                crate::runtime::trace::diagnostic(
+                    326,
+                    format_args!("通知派发中断 account_id={id}: {}", error.1),
+                );
                 break;
             }
         }
@@ -131,7 +143,10 @@ async fn send_next(app: &App, id: i64) -> Result<bool> {
         )
         .await?;
     if !receipt["summary_error"].is_null() {
-        eprintln!("通知结果已保存，更新摘要失败: {}", receipt["summary_error"]);
+        crate::runtime::trace::diagnostic(
+            327,
+            format_args!("通知结果已保存，更新摘要失败: {}", receipt["summary_error"]),
+        );
     }
     Ok(true)
 }
@@ -152,7 +167,7 @@ async fn system(app: &App, context: &Value) -> Delivery {
         "ok":result.is_ok(), "error":result.as_ref().err()
     });
     if let Err(error) = app.operation(notification_record_system, summary).await {
-        eprintln!("保存系统告警结果失败: {}", error.1);
+        crate::runtime::trace::diagnostic(328, format_args!("保存系统告警结果失败: {}", error.1));
     }
     result
 }

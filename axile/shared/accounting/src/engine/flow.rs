@@ -1,8 +1,7 @@
-//! 引擎按额度安排交易接口调用。移交命令不扣额，原请求在交易接口领取时再次评估。
+//! 引擎按额度安排交易接口调用。调度时预留，交易接口领取时扣额，发送前确认。
 use super::*;
 use crate::control::{Admission, ControlSession};
 
-#[axile_trace::trace_impl(MAP_5)]
 impl Driver {
     fn operation_key(
         &self,
@@ -30,7 +29,6 @@ impl Driver {
             risk.quota.release(key, 0);
         }
     }
-    #[record(crate::engine::trace)]
     pub fn authorize_command(
         &self,
         book: &Resident,
@@ -89,7 +87,7 @@ impl Driver {
         ticket: Option<u64>,
         order: Option<&str>,
     ) -> LedgerResult<(Option<f64>, bool, Option<crate::control::Ticket>)> {
-        if self.control != id {
+        if self.control != id || ticket.is_some_and(|n| n != cmd.ticket) {
             return Err(invalid("流控请求不属于当前执行"));
         }
         let (deadline, cleanup) = if let Action::Cleanup(action) = &cmd.action {
@@ -166,7 +164,60 @@ impl Driver {
             _ => unreachable!(),
         }
     }
-    #[record(crate::engine::trace)]
+    fn needs_reports(cmd: &Command) -> bool {
+        matches!(
+            cmd.action,
+            Action::Cancel(..) | Action::Reconcile(_) | Action::Trades(_)
+        )
+    }
+
+    fn invalidated(
+        &mut self,
+        book: &Resident,
+        now: f64,
+    ) -> LedgerResult<Vec<crate::control::Ticket>> {
+        // 截止、停机和账本变化可以使等待中的命令失效，不需要重新评估额度。
+        let mut stale = Vec::new();
+        if !self.quota_watch && self.stop.is_none() && self.quota_deadline.is_none_or(|t| t > now) {
+            return Ok(stale);
+        }
+        self.quota_watch = false;
+        self.quota_deadline = None;
+        for (&key, cmd) in &self.quota_waits {
+            let deadline = self.command_deadline(cmd)?;
+            let obsolete = match &cmd.action {
+                Action::Submit(_) => self.job(cmd.leg)?.leg.returned,
+                Action::Cancel(k, _) => book.session.is_terminal(k),
+                Action::Trades(k) => book
+                    .session
+                    .get(k)
+                    .is_none_or(|o| o.gap() != Some(Gap::Trades)),
+                Action::Reconcile(k) => book
+                    .session
+                    .get(k)
+                    .is_some_and(|o| o.terminal() && o.gap() != Some(Gap::Report)),
+                _ => false,
+            };
+            if self.stop.is_some() || obsolete || deadline.is_some_and(|t| now >= t) {
+                stale.push(key);
+            } else {
+                self.quota_watch |= Self::needs_reports(cmd);
+                if let Some(t) = deadline {
+                    self.quota_deadline = Some(self.quota_deadline.unwrap_or(t).min(t));
+                }
+            }
+        }
+        Ok(stale)
+    }
+    fn schedule_wake(&self, batch: &mut Batch, risk: &Risk, now: f64, wall: i64) {
+        if let Some(t) = self.quota_deadline {
+            batch.by(t);
+        }
+        if let Some(at) = risk.quota.timer() {
+            batch.by(now + (at - wall).max(0) as f64 / 1000.);
+        }
+    }
+
     pub fn advance(
         &mut self,
         book: &mut Resident,
@@ -194,43 +245,71 @@ impl Driver {
                     continue;
                 }
             };
-            let key = risk.quota.request(usage, op.into(), symbol, wall);
+            let deadline = self.command_deadline(&cmd)?;
+            if let Some(t) = deadline {
+                self.quota_deadline = Some(self.quota_deadline.unwrap_or(t).min(t));
+            }
+            self.quota_watch |= Self::needs_reports(&cmd);
+            let key = risk
+                .quota
+                .request(&id, usage, op.into(), symbol, wall, deadline);
             self.quota_waits.insert(key, cmd);
         }
         if self.quota_waits.is_empty() {
             return Ok(batch);
         }
-        let keys: Vec<_> = self.quota_waits.keys().copied().collect();
+        if !risk
+            .quota
+            .contains(*self.quota_waits.first_key_value().unwrap().0)
+            && self.stop.is_none()
+        {
+            return Err(invalid("流控请求已中断"));
+        }
+        let stale = self.invalidated(book, now)?;
+        if stale.is_empty()
+            && !risk
+                .quota
+                .head(wall)
+                .is_some_and(|k| self.quota_waits.contains_key(&k))
+        {
+            self.schedule_wake(&mut batch, risk, now, wall);
+            return Ok(batch);
+        }
         let window = usage.window(wall)?;
-        // 优先级相同则按入队序号。只有可以立即执行的操作才分配交易接口线程。
-        for key in keys {
-            let cmd = self.quota_waits.remove(&key).unwrap();
-            let check = self.eligible(book, risk, &cmd, now, &risk.controls[&id], &window);
+        let source = usage.source.clone();
+        let mut stale = stale.into_iter();
+        while let Some(key) = stale.next().or_else(|| {
+            risk.quota
+                .head(wall)
+                .filter(|k| self.quota_waits.contains_key(k))
+        }) {
+            let cmd = &self.quota_waits[&key];
+            let _leg = crate::decision::leg(cmd.leg);
+            let check = self.eligible(book, risk, cmd, now, &risk.controls[&id], &window);
+            if !matches!(check, Ok(true)) {
+                let failure = check.as_ref().err();
+                crate::decision::emit(crate::decision::Decision::Dispatch {
+                    ticket: cmd.ticket,
+                    allowed: false,
+                    error: failure.map_or("", |e| e.code.as_str()),
+                    retry: failure.and_then(|e| e.retry_after),
+                });
+            }
             let failure = if matches!(&check, Ok(true)) {
                 let usage = risk.controls.get_mut(&id).unwrap();
-                let source = usage.source.clone();
-                match risk.quota.poll(usage, key, &window, &source, true)? {
-                    Admission::Wait(wait) => {
-                        if let Some(ms) = wait {
-                            batch.by(now + ms as f64 / 1000.)
-                        }
-                        if let Some(until) = self.command_deadline(&cmd)? {
-                            batch.by(until)
-                        }
-                        self.quota_waits.insert(key, cmd);
-                        continue;
-                    }
-                    Admission::Ready => {
+                match risk.quota.reserve(usage, key, &window)? {
+                    Admission::Waiting => continue,
+                    Admission::Reserved => {
                         let (order, replace) = match &cmd.action {
                             Action::Cancel(k, replace) => (Some(k.1.clone()), *replace),
                             Action::Trades(k) | Action::Reconcile(k) => (Some(k.1.clone()), false),
                             _ => (None, false),
                         };
                         self.dispatching.insert(cmd.ticket, (key, order, replace));
-                        batch.commands.push(cmd);
+                        batch.commands.push(self.quota_waits.remove(&key).unwrap());
                         continue;
                     }
-                    Admission::Done(receipt) => {
+                    Admission::Blocked(receipt) => {
                         let order = match &cmd.action {
                             Action::Cancel(k, _) | Action::Trades(k) | Action::Reconcile(k) => {
                                 Some(k.1.clone())
@@ -247,6 +326,7 @@ impl Driver {
                 risk.quota.release(key, wall);
                 check.err()
             };
+            let cmd = self.quota_waits.remove(&key).unwrap();
             self.respond(
                 book,
                 risk,
@@ -259,6 +339,12 @@ impl Driver {
                 now,
             )?;
             batch.by(now);
+        }
+        if self.quota_waits.is_empty() {
+            self.quota_watch = false;
+            self.quota_deadline = None;
+        } else {
+            self.schedule_wake(&mut batch, risk, now, wall);
         }
         Ok(batch)
     }

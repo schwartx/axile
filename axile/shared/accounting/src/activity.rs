@@ -1,7 +1,6 @@
 //! 连接级历史。实时回报和历史视图共享可更新的实体，单独查询历史不参与记账。
 use crate::resident::Key;
 use crate::session::{Fields, Fill, FillKey};
-use crate::RawPayload;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -34,7 +33,7 @@ impl<T: Default> Default for Shared<T> {
 }
 
 pub const LIMIT: usize = 2000;
-// 原始展示载荷与换算证据只透传。定位、开平及均价来源独立于载荷。
+// 柜台委托身份用于撤单与成交关联。
 pub type NativeIdentity = HashMap<String, String>;
 #[derive(Clone, Default, PartialEq)]
 pub struct OrderInfo {
@@ -64,6 +63,7 @@ pub struct TradeInfo {
     pub position_side: String,
     pub timestamp: Option<i64>,
     pub client_order_id: String,
+    pub realized_pnl: Option<f64>,
     pub commission: Option<f64>,
     pub commission_asset: String,
     pub hedge_flag: String,
@@ -72,8 +72,8 @@ pub struct TradeInfo {
     pub native_symbol: String,
     pub exchange_order_id: String,
 }
-pub type OrderRow = (Key, Fields, OrderInfo, RawPayload);
-pub type TradeRow = (FillKey, Fill, TradeInfo, RawPayload);
+pub type OrderRow = (Key, Fields, OrderInfo);
+pub type TradeRow = (FillKey, Fill, TradeInfo);
 pub type Failure = (
     String,
     String,
@@ -95,7 +95,7 @@ pub fn fill_id(key: &FillKey) -> &str {
 }
 
 /// 对账和回放按同一个键去重，展示保留柜台的原始补零。
-pub fn normalize_fill((key, _, info, _): &mut TradeRow) {
+pub fn normalize_fill((key, _, info): &mut TradeRow) {
     let id = fill_id(key);
     if id != key.3 {
         let original = key.3.trim();
@@ -194,16 +194,10 @@ pub struct Order {
     pub(crate) revision: u64,
     pub fields: Fields,
     pub info: OrderInfo,
-    pub(crate) raw: RawPayload,
 }
 
 impl Order {
-    pub fn merge(
-        old: Option<&Self>,
-        mut fields: Fields,
-        mut info: OrderInfo,
-        raw: RawPayload,
-    ) -> Self {
+    pub fn merge(old: Option<&Self>, mut fields: Fields, mut info: OrderInfo) -> Self {
         if let Some(previous) = old.filter(|o| !o.fields.4.is_empty()) {
             let old = &previous.info;
             if old.conversion.is_some() {
@@ -247,14 +241,12 @@ impl Order {
         Self {
             fields,
             info,
-            raw,
             ..Default::default()
         }
     }
 
     pub(crate) fn update(&mut self, next: Self) {
         let changed = !self.same(&next);
-        self.raw.refresh(next.raw);
         if !changed {
             return;
         }
@@ -337,12 +329,7 @@ impl Order {
     }
 
     pub fn row(&self, key: &Key) -> OrderRow {
-        (
-            key.clone(),
-            self.fields.clone(),
-            self.info.clone(),
-            self.raw.clone(),
-        )
+        (key.clone(), self.fields.clone(), self.info.clone())
     }
 }
 
@@ -358,7 +345,6 @@ pub struct Trade {
     pub(crate) delivered: bool,
     pub fields: Fill,
     pub info: TradeInfo,
-    pub(crate) raw: RawPayload,
     pub version: u64,
 }
 
@@ -367,18 +353,12 @@ impl Trade {
         Self {
             fields: row.1.clone(),
             info: row.2.clone(),
-            raw: row.3.clone(),
             ..Self::default()
         }
     }
 
     pub fn row(&self, key: &FillKey) -> TradeRow {
-        (
-            key.clone(),
-            self.fields.clone(),
-            self.info.clone(),
-            self.raw.clone(),
-        )
+        (key.clone(), self.fields.clone(), self.info.clone())
     }
 }
 
@@ -400,7 +380,7 @@ impl Activity {
 
     pub fn trade(
         &mut self,
-        (key, mut fields, mut info, raw): TradeRow,
+        (key, mut fields, mut info): TradeRow,
         historical: bool,
         booked: Option<Shared<Trade>>,
     ) -> bool {
@@ -415,7 +395,7 @@ impl Activity {
         }
         let previous = self.trades.get(&key);
         if let Some(old) = previous {
-            let mut old = old.write();
+            let old = old.read();
             if historical {
                 return false;
             }
@@ -429,6 +409,7 @@ impl Activity {
                 info.conversion.clone_from(&old.info.conversion);
             }
             info.timestamp = info.timestamp.or(old.info.timestamp);
+            info.realized_pnl = old.info.realized_pnl.or(info.realized_pnl);
             if info.commission.is_none() {
                 info.commission = old.info.commission;
                 info.commission_asset.clone_from(&old.info.commission_asset);
@@ -455,7 +436,6 @@ impl Activity {
                     .as_ref()
                     .is_none_or(|t| previous.is_some_and(|p| p.same(t)))
             {
-                old.raw.refresh(raw);
                 return false;
             }
         }
@@ -477,7 +457,6 @@ impl Activity {
             }
             if !historical || t.version == 0 {
                 t.info = info;
-                t.raw.refresh(raw);
                 t.version = version;
             }
         }
@@ -515,7 +494,7 @@ type AverageKey = (String, String, String, String);
 impl Activity {
     pub fn enrich(&self, rows: &mut [OrderRow], account: &crate::Account) {
         let mut pending = Vec::new();
-        for (key, fields, info, _) in rows {
+        for (key, fields, info) in rows {
             if info.avg_from_trades {
                 fields.6 = 0.;
                 info.avg_from_trades = false;

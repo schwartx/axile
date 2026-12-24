@@ -26,7 +26,6 @@ export function tradeDetails(trade: AccountTrade, broker_type?: string): TradeDe
       : key === 'order_status' ? statuses[value] ?? value : value
     return [{ key, label, text, copyable: identifiers.has(key) }]
   })
-  if (trade.exchange_trade_id) fields.push({ key: 'exchange_trade_id', label: '交易所成交编号', text: trade.exchange_trade_id, copyable: true })
   if (broker_type === 'gm' && trade.offset) fields.push({ key: 'offset', label: '开平', text: orderOffset(trade.offset), copyable: false })
   return fields
 }

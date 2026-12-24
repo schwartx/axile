@@ -10,6 +10,7 @@ from axile.algorithms.api import (
 )
 from axile.algorithms.common.limits import execute_slice
 from axile.algorithms.common.params import wait_limit
+from axile.trace import trace
 
 ALGORITHM_NAME = "TWAP"
 
@@ -118,16 +119,20 @@ async def twap(ctx: AlgorithmContext, params: TwapParams) -> None:
         start = ctx.start + (index - 1) * interval
         if ctx.now < start:
             await ctx.until(start)
-        if ctx.now >= start + interval:
+        now = ctx.now
+        if now >= start + interval:
+            trace(index, start, interval, now)
             continue
         state = ctx.progress()
         if state.finished:
             return
         desired = compute_slice_quantity(total, params.slices, index, state.filled + state.pending)
         quantity = min(desired, state.available)
+        trace(index, total, params.slices, state.filled, state.pending, state.available, desired, quantity)
         if quantity <= 0:
             continue
         price = ctx.quote.passive if params.price_strategy == "PASSIVE" else ctx.quote.active
         end = min(start + interval, ctx.now + params.max_wait_seconds)
+        trace(params.price_strategy, price, end)
         detail = await execute_slice(ctx, quantity, price, end)
         details.append(dict(detail, slice_index=index))

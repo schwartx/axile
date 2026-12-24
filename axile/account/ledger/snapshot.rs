@@ -8,7 +8,6 @@ use axile_accounting::{
     resident::{AssetView, LedgerResult, PositionRow, Resident},
 };
 use axile_storage::number_value;
-use axile_storage::quota::Field;
 use serde_json::{json, Map, Value};
 
 // 与交易模型的 Python 导出保持相同的非有限数值表示。
@@ -74,24 +73,24 @@ macro_rules! position_fields {
             available_volume: f64 = (3),
             market_value: Option<f64> = (4),
             avg_price: Option<f64> = (5),
-            last_price: Option<f64> = (7),
-            quote_asset: Option<String> = (8),
-            today_volume: Option<f64> = (9,0,0),
-            position_cost: Option<f64> = (9,0,1),
-            previous_settlement_price: Option<f64> = (9,0,2),
-            position_profit: Option<f64> = (9,0,3),
-            volume_multiple: Option<f64> = (9,0,4),
-            trading_day: str = (9,1),
-            exchange_id: str = (9,2),
-            native_symbol: str = (9,3),
-            frozen: Option<f64> = (9,4),
-            combination_origin: Option<String> = (9,6,0),
-            valuation_reason: Option<String> = (9,6,1),
-            valuation_source: Option<String> = (9,6,2),
-            valuation_reference: bool = (9,6,3),
-            quote_trading_day: Option<String> = (9,6,4),
-            quote_timestamp: Option<i64> = (9,6,5),
-            quote_update_time: Option<String> = (9,6,6),
+            last_price: Option<f64> = (6),
+            quote_asset: Option<String> = (7),
+            today_volume: Option<f64> = (8,0,0),
+            position_cost: Option<f64> = (8,0,1),
+            previous_settlement_price: Option<f64> = (8,0,2),
+            position_profit: Option<f64> = (8,0,3),
+            volume_multiple: Option<f64> = (8,0,4),
+            trading_day: str = (8,1),
+            exchange_id: str = (8,2),
+            native_symbol: str = (8,3),
+            frozen: Option<f64> = (8,4),
+            combination_origin: Option<String> = (8,6,0),
+            valuation_reason: Option<String> = (8,6,1),
+            valuation_source: Option<String> = (8,6,2),
+            valuation_reference: bool = (8,6,3),
+            quote_trading_day: Option<String> = (8,6,4),
+            quote_timestamp: Option<i64> = (8,6,5),
+            quote_update_time: Option<String> = (8,6,6),
         } $($rest)* }
     };
 }
@@ -107,13 +106,13 @@ macro_rules! assets_fields {
             currency: str = (3),
             update_time: str = (4,0),
             source: str = (5),
-            broker_type: str = (6,1),
-            trading_day: str = (6,2),
-            commission: Option<f64> = (6,3),
-            commission_currency: Option<String> = (6,4),
-            cash_balance: Option<(Option<f64>, Option<f64>)> = (6,6),
-            index_generation: Option<u64> = (6,8),
-            positions_known: bool = (6,9),
+            broker_type: str = (6,0),
+            trading_day: str = (6,1),
+            commission: Option<f64> = (6,2),
+            commission_currency: Option<String> = (6,3),
+            cash_balance: Option<(Option<f64>, Option<f64>)> = (6,5),
+            index_generation: Option<u64> = (6,7),
+            positions_known: bool = (6,8),
         } $($rest)* }
     };
 }
@@ -171,6 +170,7 @@ macro_rules! trade_fields {
             position_side: str = (2,position_side),
             timestamp: Option<i64> = (2,timestamp),
             client_order_id: str = (2,client_order_id),
+            realized_pnl: Option<f64> = (2,realized_pnl),
             commission: Option<f64> = (2,commission),
             commission_asset: str = (2,commission_asset),
             hedge_flag: str = (2,hedge_flag),
@@ -184,7 +184,6 @@ trade_fields! { native trade_fields: axile_accounting::activity::TradeRow }
 pub fn trade(row: &axile_accounting::activity::TradeRow) -> Value {
     let mut value = trade_fields(row);
     value["value_conversion"] = row.2.conversion.as_ref().map_or(Value::Null, conversion);
-    value["raw"] = json!(row.3.for_display());
     value
 }
 
@@ -212,18 +211,7 @@ pub fn live_position(
         Vec::new(),
         Default::default(),
     );
-    (
-        symbol.into(),
-        long,
-        qty,
-        free,
-        None,
-        avg,
-        Default::default(),
-        None,
-        None,
-        facts,
-    )
+    (symbol.into(), long, qty, free, None, avg, None, None, facts)
 }
 
 pub fn own_assets((header, mut details, live): AssetView<'_>) -> BasisRow {
@@ -291,8 +279,7 @@ pub fn position(row: &Detail, net: bool, isolated: Option<f64>) -> Value {
         "空头"
     });
     value["isolated"] = isolated.map_or(Value::Null, number_value);
-    value["fee_rows"] = Value::Array(row.9 .5.iter().map(fee_fields).collect());
-    value["raw"] = json!(row.6.for_display());
+    value["fee_rows"] = Value::Array(row.8 .5.iter().map(fee_fields).collect());
     value
 }
 
@@ -304,11 +291,10 @@ pub fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value 
     let mut value = assets_fields(header);
     let funds = &header.6;
     value["positions"] = Value::Array(positions.collect());
-    value["closed_position_fees"] = Value::Array(funds.5.iter().map(fee_fields).collect());
+    value["closed_position_fees"] = Value::Array(funds.4.iter().map(fee_fields).collect());
     value["asset_indices"] =
-        Value::Object(funds.7.iter().map(|(k, v)| (k.clone(), index(v))).collect());
+        Value::Object(funds.6.iter().map(|(k, v)| (k.clone(), index(v))).collect());
     value["contract_state"] = Value::Null;
-    value["raw"] = json!(funds.0.for_display());
     value
 }
 
@@ -331,7 +317,6 @@ pub fn order(row: &OrderRow, execution: Option<String>) -> Value {
     value["order_type"] = json!(fields.1);
     value["execution_id"] = json!(execution);
     value["value_conversion"] = row.2.conversion.as_ref().map_or(Value::Null, conversion);
-    value["raw"] = json!(row.3.for_display());
     value["remaining_volume"] = number_value(remaining_volume(row));
     value["filled_ratio"] = number_value(filled_ratio(row));
     value
@@ -378,22 +363,20 @@ impl Ledger {
         self.lock().read_assets(symbol, execution).map(own_assets)
     }
 
-    pub fn assets_snapshot(&self, raw: fn(&str) -> Option<Field>) -> Result<pb::AccountAssets> {
+    pub fn assets_snapshot(&self) -> Result<pb::AccountAssets> {
         let (header, rows) = self.assets(None, None)?;
         let positions = rows
             .into_iter()
             .map(|row| {
                 let direction = if row.1 { "多头" } else { "空头" }.into();
-                let raw = raw(row.6.for_display());
-                let fee_rows = row.9 .5.into_iter().map(wire_fee).collect();
-                position_fields! { wire row => Position {direction,raw,fee_rows} }
+                let fee_rows = row.8 .5.into_iter().map(wire_fee).collect();
+                position_fields! { wire row => Position {direction,fee_rows} }
             })
             .collect();
-        let raw = raw(header.6 .0.for_display());
-        let closed_position_fees = header.6 .5.into_iter().map(wire_fee).collect();
+        let closed_position_fees = header.6 .4.into_iter().map(wire_fee).collect();
         let asset_indices = header
             .6
-             .7
+             .6
             .into_iter()
             .map(|(key, row)| {
                 (
@@ -412,7 +395,7 @@ impl Ledger {
             })
             .collect();
         Ok(
-            assets_fields! { wire header => AccountAssets {positions,raw,closed_position_fees,asset_indices} },
+            assets_fields! { wire header => AccountAssets {positions,closed_position_fees,asset_indices} },
         )
     }
 

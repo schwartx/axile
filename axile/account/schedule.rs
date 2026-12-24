@@ -257,7 +257,7 @@ impl Account {
                 .blocking(move |account| account.dispatch((slot, pending)))
                 .await
             {
-                eprintln!("账户排程失败 {e:?}");
+                crate::runtime::trace::diagnostic(316, format_args!("账户排程失败 {e:?}"));
                 let delay = self.clock.monotonic() + 5.;
                 tokio::select! {
                     _=self.timer.notified()=>(),

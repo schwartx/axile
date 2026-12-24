@@ -342,7 +342,6 @@ impl Server {
         let mut config = crate::bindings::codec::payload(config.as_any())?;
         let init = serde_json::to_value(settings)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-        config["app_log_dir"] = init["app_log_dir"].clone();
         config["time_check_first_run"] = init["time_check_first_run"].clone();
         let (jobs, receiver) = background::Jobs::new();
         let app = Arc::new(Service {

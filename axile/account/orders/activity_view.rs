@@ -1,15 +1,14 @@
 //! 订阅只读本地记录。显式同步才查询交易接口，不以查询失败覆盖原有事实。
-use super::{display_fields, optional, pb, public_order, text, Account, Broker, Result, Topic};
+use super::{optional, pb, public_order, text, Account, Broker, Result, Topic};
 use axile_accounting::activity::{TradeRow, CANCELED, EXPIRED, REJECTED};
 use axile_accounting::market::MarketSchedule;
 use std::{cmp::Reverse, sync::atomic::Ordering};
 
 fn trade(
-    ((symbol, day, exchange, id), (order, time, volume, price, value), info, raw): TradeRow,
+    ((symbol, day, exchange, id), (order, time, volume, price, value), info): TradeRow,
 ) -> pb::LiveTrade {
     pb::LiveTrade {
         trade_id: info.native_trade_id.unwrap_or(id),
-        raw: display_fields(raw.for_display()),
         order_id: order,
         symbol,
         direction: info.direction,
@@ -25,6 +24,7 @@ fn trade(
         client_order_id: text(&info.client_order_id),
         exchange_order_id: text(&info.exchange_order_id),
         native_symbol: text(&info.native_symbol),
+        realized_pnl: info.realized_pnl,
         commission: info.commission,
         commission_asset: text(&info.commission_asset),
         position_side: text(&info.position_side),

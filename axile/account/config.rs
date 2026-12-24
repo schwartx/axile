@@ -108,7 +108,7 @@ impl Account {
                     (json!({"error":e.message}), false)
                 }
                 Err(e) => {
-                    eprintln!("账户配置保存异常 {e}");
+                    crate::runtime::trace::diagnostic(302, format_args!("账户配置保存异常 {e}"));
                     (json!({"error":"保存结果未确认，请刷新账户核对"}), false)
                 }
             };

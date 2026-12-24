@@ -1,6 +1,7 @@
 //! 本地同步撮合。委托只消费本轮报价，先持久化再发布成交。
 mod quotes;
 mod settlement;
+mod trace;
 mod tushare;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -40,6 +41,7 @@ struct Fill {
     volume: f64,
     price: f64,
     fee: f64,
+    realized_pnl: Option<f64>,
     unit: f64,
     opening: bool,
     rejection: String,
@@ -98,12 +100,6 @@ impl Record {
         let order = self.order();
         unsafe {
             if self.fill.volume > 0. {
-                let raw = [AxRawField {
-                    key: S::borrow("unit"),
-                    kind: AX_RAW_FLOAT,
-                    number: self.fill.unit,
-                    ..Default::default()
-                }];
                 let trade = AxTrade {
                     symbol: order.symbol,
                     order_id: order.order_id,
@@ -117,8 +113,9 @@ impl Record {
                     commission_asset: S::borrow(&self.currency),
                     commission: self.fill.fee,
                     has_commission: 1,
+                    realized_pnl: self.fill.realized_pnl.unwrap_or_default(),
+                    has_realized_pnl: self.fill.realized_pnl.is_some().into(),
                     unit: self.fill.unit,
-                    raw: AxRaw::borrow(&raw),
                     ..Default::default()
                 };
                 if let Some(host) = host {
@@ -409,8 +406,6 @@ pub extern "C" fn axile_broker_init() -> *const AxBrokerApi {
         cancel_size: std::mem::size_of::<AxCancelRequest>() as u32,
         identity_size: std::mem::size_of::<AxIdentity>() as u32,
         identity_field_size: std::mem::size_of::<AxIdentityField>() as u32,
-        raw_size: std::mem::size_of::<AxRaw>() as u32,
-        raw_field_size: std::mem::size_of::<AxRawField>() as u32,
         create: Some(create),
         destroy: Some(destroy),
         request: Some(request),

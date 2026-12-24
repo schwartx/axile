@@ -29,53 +29,6 @@ pub fn snapshot(
 
 type TraceEntry = (String, Option<String>);
 
-fn meaning(row: &[TraceEntry]) -> Value {
-    use serde_json::json;
-    let method = row
-        .iter()
-        .find(|(site, _)| site.ends_with("\tenter"))
-        .and_then(|(site, _)| site.split('\t').nth(1))
-        .and_then(|name| name.rsplit("::").next())
-        .unwrap_or("");
-    let phase = match method {
-        "start_engine" => "启动引擎",
-        "advance" => "调度",
-        "request" => "策略意图",
-        "authorize_command" => "发送前检查",
-        "respond" => "收到操作回执",
-        "strategy_finished" => "策略结束",
-        "stop_engine" => "请求停止",
-        _ => method,
-    };
-    let mut actions = Vec::new();
-    let mut result = None;
-    let mut code = None;
-    for (key, value) in row {
-        let Some(value) = value.as_deref() else {
-            continue;
-        };
-        if key.starts_with("engine\tboundary\t") {
-            match key.rsplit('\t').next() {
-                Some("DOC") => actions.push(value.trim()),
-                Some("CODE") => code = Some(value),
-                Some("RESULT") => {
-                    result = Some(match (method, value) {
-                        ("authorize_command", "true") => "允许发送",
-                        ("authorize_command", "false") => "跳过发送",
-                        ("authorize_command", "Err") => "检查失败",
-                        _ => value,
-                    })
-                }
-                _ => {}
-            }
-        }
-    }
-    json!({
-        "method":method,"phase":phase,"actions":actions,"result":result,"code":code,
-        "truncated":row.iter().any(|(site,_)| site == "TRUNCATED"),
-    })
-}
-
 pub fn trace(
     root: &str,
     execution_id: &str,
@@ -118,7 +71,7 @@ pub fn trace(
             "ts_us":row.get::<_,Option<i64>>(3).map_err(sql)?,
             "state":row.get::<_,String>(4).map_err(sql)?,
             "stream_gap":row.get::<_,bool>(6).map_err(sql)?,
-            "meaning":meaning(&evidence),"evidence":evidence,
+            "evidence":evidence,
         }));
     }
     Ok(json!({"available":true,"items":items}))

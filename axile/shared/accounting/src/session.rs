@@ -73,11 +73,19 @@ impl Execution {
 }
 
 pub struct OrderMetadata {
+    /// 原始提交的执行腿。历史导入和外部委托没有此身份。
+    pub leg: Option<std::num::NonZeroU64>,
     pub execution_id: Option<String>,
     pub intent_id: Option<String>,
     pub parent_order_id: Option<String>,
     pub position_side: Option<String>,
     pub context: (String, String),
+}
+
+pub(crate) struct PendingFill {
+    pub key: FillKey,
+    pub terms: crate::resident::TradeTerms,
+    pub trace: Option<std::num::NonZeroU128>,
 }
 
 #[derive(Default)]
@@ -89,7 +97,8 @@ pub struct Session {
     pub(crate) order_ids: HashMap<(String, String, String, String), String>,
     pub(crate) identity_conflict: bool,
     pub(crate) retry_pending: bool,
-    pub(crate) pending_fills: Vec<(FillKey, crate::resident::TradeTerms)>,
+    pub(crate) pending_fills: Vec<PendingFill>,
+    pub(crate) resolved_traces: Vec<(std::num::NonZeroU128, u64)>,
     terminal: BTreeMap<u64, Key>,
     pub version: u64,
     pub baseline: u64,
@@ -383,7 +392,7 @@ impl Resident {
 
     pub(crate) fn merge_report(
         &mut self,
-        (key, fields, info, raw): OrderRow,
+        (key, fields, info): OrderRow,
         closing: Option<bool>,
         submitted: bool,
         watermark: Option<u64>,
@@ -398,7 +407,7 @@ impl Resident {
         }
         let previous = self.session.get(&key);
         let increased = fields.5 > previous.as_ref().map_or(0., |r| r.fields.5);
-        let order = Order::merge(previous.as_deref(), fields, info, raw);
+        let order = Order::merge(previous.as_deref(), fields, info);
         let closing = closing.or_else(|| {
             matches!(
                 order.info.offset.as_str(),

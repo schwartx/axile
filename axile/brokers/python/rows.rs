@@ -75,10 +75,6 @@ pub(super) fn order(
         exchange_id: field("exchange_id")?,
         exchange_order_id: field("exchange_order_id")?,
         identity: AxIdentity::borrow(fields.as_deref()),
-        raw: AxRaw {
-            original: field("raw")?,
-            ..Default::default()
-        },
         native_symbol: field("native_symbol")?,
         message: field("last_msg")?,
         account_id: field("account_id")?,
@@ -92,6 +88,7 @@ pub(super) fn trade(
 ) -> PyResult<()> {
     let mut field = strings(t);
     let fee = t.getattr("commission")?.extract::<Option<f64>>()?;
+    let pnl = t.getattr("realized_pnl")?.extract::<Option<f64>>()?;
     emit(&AxTrade {
         symbol: field("symbol")?,
         order_id: field("order_id")?,
@@ -109,6 +106,8 @@ pub(super) fn trade(
         hedge_flag: field("hedge_flag")?,
         offset_flag: field("offset_flag")?,
         commission_asset: field("commission_asset")?,
+        realized_pnl: pnl.unwrap_or_default(),
+        has_realized_pnl: pnl.is_some().into(),
         commission: fee.unwrap_or_default(),
         has_commission: fee.is_some().into(),
         timestamp_ms: t
@@ -116,10 +115,6 @@ pub(super) fn trade(
             .extract::<Option<i64>>()?
             .unwrap_or_default(),
         quote_asset: AxStr::default(),
-        raw: AxRaw {
-            original: field("raw")?,
-            ..Default::default()
-        },
         unit: unit.unwrap_or_default(),
         native_symbol: field("native_symbol")?,
         weak_identity: t.getattr("weak_identity")?.extract::<bool>()?.into(),

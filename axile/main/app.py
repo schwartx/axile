@@ -11,13 +11,12 @@ from pathlib import Path
 
 from axile.algorithms.algorithm_loading import get_algorithm_directories
 from axile.main.adapters import callbacks
-from axile.main.execution_trace import trace_root
+from axile.main.execution_trace import setup_trace, trace_root
 from axile.main.supervisor import account_services
 from axile.notifications.default_account import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.notifications.default_system import DEFAULT_SYSTEM_NOTIFICATION_CODE
 from axile.shared._native import _core
 from axile.shared.config import CONFIG_TOML_PATH, is_configured, settings
-from axile.shared.core.log_config import setup_logging
 from axile.shared.native_store import database_path, native_call
 
 
@@ -54,7 +53,7 @@ async def serve(host="127.0.0.1", port=0, *, headless=False, **account_options):
     workers = os.environ.get("WEB_CONCURRENCY", "").strip()
     if workers.isdigit() and int(workers) != 1:
         raise RuntimeError("Axile 仅支持单进程启动，请设置 WEB_CONCURRENCY=1")
-    setup_logging()
+    setup_trace()
     async with AsyncExitStack() as stack:
         supervisor = None
         if is_configured():

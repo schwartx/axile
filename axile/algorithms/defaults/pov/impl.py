@@ -11,6 +11,7 @@ from axile.algorithms.api import (
 )
 from axile.algorithms.common.limits import execute_slice
 from axile.algorithms.common.params import wait_limit
+from axile.trace import trace
 
 ALGORITHM_NAME = "POV"
 
@@ -122,6 +123,7 @@ async def pov(ctx: AlgorithmContext, params: PovParams) -> None:
             break
         seen = ctx.market_volume
         want = compute_participation_want(params.participation_rate, seen, state.filled + state.pending, total)
+        trace(params.participation_rate, seen, state.filled, state.pending, total, state.available, want)
         if want > 0 and state.available > 0:
             price = ctx.quote.passive if params.price_strategy == "PASSIVE" else ctx.quote.active
             row = await execute_slice(ctx, min(want, state.available), price, min(ctx.now + wait, deadline))
@@ -129,7 +131,9 @@ async def pov(ctx: AlgorithmContext, params: PovParams) -> None:
             if ctx.finished:
                 break
     ctx.memory["market_volume_seen"] = ctx.market_volume
+    trace(params.complete_on_timeout, params.price_strategy, wait)
     if params.complete_on_timeout and (available := ctx.available) > 0:
         price = ctx.quote.passive if params.price_strategy == "PASSIVE" else ctx.quote.active
+        trace(available, price)
         row = await execute_slice(ctx, available, price, ctx.now + wait)
         details.append(dict(row, completion=True))

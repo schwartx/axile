@@ -126,8 +126,8 @@ def main() -> None:
     )
     wallet = _trading.StandaloneReports()
     wallet.prepare_execution("run")
-    funds = (1000, 900, ("1970-01-01T00:00:00Z", 0), "", None)
-    detail = (("A", False, -2, 100, "USDC"), 0, None, -200, "{}")
+    funds = (1000, 900, ("1970-01-01T00:00:00Z", 0), None)
+    detail = (("A", False, -2, 100, "USDC"), 0, None, -200)
     indices = {
         asset: (asset, rate, None, None, None, "fixture", "", None) for asset, rate in (("USDT", 1), ("USDC", 1.25))
     }
@@ -142,7 +142,7 @@ def main() -> None:
     assert callable(_core.ExecutionReplayWriter.append_bytes)
     assert callable(_core.transfer_data)
     assert _core.TRANSFER_PACKAGE_VERSION == 1
-    assert _core.PUBLIC_HEAD == "0054"
+    assert _core.PUBLIC_HEAD == "0055"
     assert _core.ANALYSIS_FACT_SCHEMA == 42
     assert _core.EXECUTION_REPLAY_SCHEMA == 2
     assert callable(_core.catalog_products) and callable(_core.tq_to_axile)
@@ -162,10 +162,10 @@ def main() -> None:
         config.write_text(runtime_config(runtime), encoding="utf-8")
         os.environ["AXILE_CONFIG_TOML"] = str(config)
         _core.migration_upgrade(database, "{}")
-        assert _core.migration_current(database, "{}")["public"] == "0054"
+        assert _core.migration_current(database, "{}")["public"] == "0055"
         _core.migration_downgrade(database, '{"public":"0033"}')
         _core.migration_upgrade(database, "{}")
-        assert _core.migration_current(database, "{}")["public"] == "0054"
+        assert _core.migration_current(database, "{}")["public"] == "0055"
 
         _core.close_database(database)
         asyncio.run(verify_server(runtime, static))

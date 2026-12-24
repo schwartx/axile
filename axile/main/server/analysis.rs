@@ -67,7 +67,10 @@ fn run_once(path: &str) -> std::result::Result<Option<Duration>, AnalysisError> 
                 }),
             )?;
             if confirmed != true {
-                eprintln!("绩效分析失败 account_id={id}: {error}");
+                crate::runtime::trace::diagnostic(
+                    317,
+                    format_args!("绩效分析失败 account_id={id}: {error}"),
+                );
                 queue::fail(path, id, version, &token, seconds())?;
             }
         }
@@ -86,7 +89,10 @@ pub(super) async fn start(app: &App) -> Result<JoinHandle<()>> {
                 Ok(Some(Duration::ZERO)) => continue,
                 Ok(delay) => delay,
                 Err(error) => {
-                    eprintln!("绩效队列读取失败: {}", error.1);
+                    crate::runtime::trace::diagnostic(
+                        318,
+                        format_args!("绩效队列读取失败: {}", error.1),
+                    );
                     Some(Duration::from_secs(5))
                 }
             };

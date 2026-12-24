@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { Check, Download } from 'lucide-react'
+import { Download } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { DateRangePicker } from '@/components/ui/DateRangePicker'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -34,14 +34,13 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
   const [open, setOpen] = useState(false)
   const [dates, setDates] = useState<EvidenceDates>({ from: '', to: '' })
   const [profile, setProfile] = useState<EvidenceProfile>('shareable')
-  const [includeLogs, setIncludeLogs] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const request = useRef<AbortController | null>(null)
   const toast = useToastStore(s => s.toast)
   const formId = useId()
   const dateError = target.kind === 'account' ? evidenceDateError(dates) : null
-  const contextKey = [target.accountId, target.kind, dates.from, dates.to, profile, includeLogs].join(':')
+  const contextKey = [target.accountId, target.kind, dates.from, dates.to, profile].join(':')
   const title = target.kind === 'execution' ? '导出本次证据' : '导出账户证据'
 
   useEffect(() => () => {
@@ -52,7 +51,6 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
   const show = () => {
     setDates(initialDates ?? { from: '', to: '' })
     setProfile('shareable')
-    setIncludeLogs(false)
     setError(null)
     setOpen(true)
   }
@@ -68,7 +66,7 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
     if (request.current || dateError) return
     const controller = new AbortController()
     request.current = controller
-    const options: EvidenceOptions = { dates: { ...dates }, profile, includeLogs }
+    const options: EvidenceOptions = { dates: { ...dates }, profile }
     setBusy(true)
     setError(null)
     try {
@@ -124,19 +122,10 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
               <Segmented<EvidenceProfile> value={profile} options={[{ value: 'shareable', label: '分享副本' }, { value: 'internal', label: '内部诊断' }]}
                 onChange={value => { setProfile(value); setError(null) }} />
               <p className="mt-2 text-xs leading-5 text-ink-3">
-                <InkRewrite text={profile === 'shareable' ? '隐藏账户身份，保留交易数据。' : '保留名称和诊断信息，排除凭据与代码。'} tone="label"
+                <InkRewrite text={profile === 'shareable' ? '隐藏账户身份，保留交易数据。' : '保留账户名称和可关联的 Trace，不含源码。'} tone="label"
                   className="motion-reduce:[&>.ink-rewrite-out]:hidden" />
               </p>
             </div>
-            <button type="button" role="checkbox" aria-checked={includeLogs} aria-label="包含关联运行日志" disabled={busy}
-              onClick={() => { setIncludeLogs(previous => !previous); setError(null) }}
-              className="flex w-full cursor-pointer items-start gap-2.5 rounded-md text-left text-sm text-ink-2 outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-default disabled:opacity-45">
-              <span aria-hidden className={'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors duration-150 motion-reduce:transition-none '
-                + (includeLogs ? 'border-accent bg-accent-soft text-accent' : 'border-border-strong bg-surface text-ink-3')}>
-                <Check size={12} strokeWidth={2} className={'transition-opacity duration-150 motion-reduce:transition-none ' + (includeLogs ? 'opacity-100' : 'opacity-0')} />
-              </span>
-              <span>包含关联运行日志</span>
-            </button>
             <div className="space-y-2 border-t border-line pt-3 text-xs leading-5 text-ink-3">
               {target.kind === 'account' && <>
                 <p id={formId + '-dates'} className={dateError && dates.from && dates.to ? 'text-warn' : undefined}>

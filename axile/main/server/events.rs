@@ -334,7 +334,10 @@ async fn dispatch(app: App) {
         {
             Ok(data) => data,
             Err(error) => {
-                eprintln!("浏览器通知读取失败: {}", error.1);
+                crate::runtime::trace::diagnostic(
+                    322,
+                    format_args!("浏览器通知读取失败: {}", error.1),
+                );
                 let mut feed = events.browser.lock().unwrap();
                 feed.clients.clear();
                 feed.running = false;
