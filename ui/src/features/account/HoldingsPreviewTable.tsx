@@ -32,10 +32,10 @@ function horizontalPadding(style: CSSStyleDeclaration) {
   return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
 }
 
-type SymbolControls = Pick<Account, 'trade_channel' | 'forbidden_symbols'>
+type SymbolControls = Pick<Account, 'trade_channel' | 'forbidden_symbols' | 'risk_symbols'>
 
-function isForbidden(symbol: string, controls?: SymbolControls | null) {
-  const codes = controls?.forbidden_symbols
+function matchesControl(symbol: string, controls: SymbolControls | null | undefined, key: 'forbidden_symbols' | 'risk_symbols') {
+  const codes = controls?.[key]
   if (!controls || !codes?.length) return false
   if (codes.includes(symbol)) return true
   if (controls.trade_channel !== 'ctp' && controls.trade_channel !== 'tq') return false
@@ -234,7 +234,8 @@ export function HoldingsPreviewTable({
                 const signedVolume = holding.direction === 'short' && holding.volume != null ? -holding.volume : holding.volume
                 const volume = quantityMode ? quantityText(signedVolume) : formatHoldingQuantity(holding.volume)
                 const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
-                const forbidden = isForbidden(holding.symbol, symbolControls)
+                const forbidden = matchesControl(holding.symbol, symbolControls, 'forbidden_symbols')
+                const label = forbidden ? '禁投' : matchesControl(holding.symbol, symbolControls, 'risk_symbols') ? '风险' : null
                 const needsAdjustment = !forbidden && quantityMode && !planStale && holding.quantityTarget?.aligned === false
                 const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
                 const positionTone = quantityMode && signedVolume ? targetDirectionClass(signedVolume) : undefined
@@ -256,11 +257,11 @@ export function HoldingsPreviewTable({
                 return (
                   <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
                     className={`border-t border-line text-[13.5px] first:border-t-0 ${onSelect ? 'cursor-pointer hover:bg-fill has-[:focus-visible]:bg-fill' : ''}`}>
-                    <td className={`h-8 max-w-0 ${SYMBOL_CELL} text-[14px] font-[560] text-ink-1`}>{onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${holding.symbol}${forbidden ? '（禁投）' : ''} 持仓与目标`}
+                    <td className={`h-8 max-w-0 ${SYMBOL_CELL} text-[14px] font-[560] text-ink-1`}>{onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${holding.symbol}${label ? `（${label}）` : ''} 持仓与目标`}
                       onClick={event => { event.stopPropagation(); onSelect(holding.symbol, event.detail === 0) }}
                       className="flex min-h-8 w-full cursor-pointer items-center gap-1.5 text-left focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
                       <OverflowText text={holding.symbol} />
-                      {forbidden && <span className="shrink-0 rounded-sm bg-warn-tint px-1 text-[12px] text-warn">禁投</span>}
+                      {label && <span className={`shrink-0 rounded-sm px-1 text-[12px] ${forbidden ? 'bg-warn-tint text-warn' : 'bg-fill text-(--palette-wheat)'}`}>{label}</span>}
                     </button> : <OverflowText text={holding.symbol} className="block" />}</td>
                     {quantityMode && quantitiesCell}
                     <td className={`num h-8 ${PREVIEW_NUMBER} ${needsAdjustment ? 'font-semibold text-warn' : 'text-ink-2'}`}>
