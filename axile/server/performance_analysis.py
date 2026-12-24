@@ -12,7 +12,7 @@ from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
 # 按已确认的平仓和持仓核对结果回放数量目标。
-LOGIC_VERSION = "45"
+LOGIC_VERSION = "46"
 ENGINE_VERSION = "equity-ledger-1"
 
 

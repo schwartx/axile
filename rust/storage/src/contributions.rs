@@ -133,7 +133,11 @@ pub(crate) struct Fill {
     pub(crate) converted_currency: Option<String>,
 }
 
-pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<Fill> {
+pub(crate) fn fill(
+    row: &rusqlite::Row<'_>,
+    channel: &str,
+    multiplier: Option<f64>,
+) -> rusqlite::Result<Fill> {
     let symbol: String = row.get(1)?;
     let extra: Value = serde_json::from_str(&row.get::<_, Option<String>>(6)?.unwrap_or_default())
         .unwrap_or(Value::Null);
@@ -158,7 +162,6 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
                 _ => None,
             });
     let price: Option<f64> = row.get(4)?;
-    let multiplier: Option<f64> = row.get(5)?;
     let conversion_recorded: bool = row.get(10)?;
     let rate: Option<f64> = row.get(11)?;
     let rate = if conversion_recorded {
@@ -229,19 +232,10 @@ pub(crate) fn fills_sql(first: bool) -> String {
         )
     };
     format!("SELECT r.created_at_us,COALESCE(NULLIF(t.symbol,''),'[unknown]'),t.trade_id,t.trade_volume,t.trade_price,
-        COALESCE(z.unit_multiplier,(
-            SELECT previous.unit_multiplier FROM execution_symbol_sizing previous
-            JOIN executerecord pr ON pr.id=previous.record_id
-            WHERE pr.account_id=r.account_id AND pr.result_staged=0
-              AND previous.path=substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
-              AND previous.unit_multiplier>0
-              AND (pr.created_at_us<r.created_at_us
-                OR (pr.created_at_us=r.created_at_us AND pr.id<r.id))
-            ORDER BY pr.created_at_us DESC,pr.id DESC LIMIT 1
-        )),t.extra,coalesce(-f.amount,t.fee),CASE WHEN f.amount IS NOT NULL THEN 'value' ELSE t.fee_state END,coalesce(f.currency,t.fee_currency),
+        z.unit_multiplier,t.extra,coalesce(-f.amount,t.fee),CASE WHEN f.amount IS NOT NULL THEN 'value' ELSE t.fee_state END,coalesce(f.currency,t.fee_currency),
         CASE WHEN v.state='malformed' AND v.malformed_value='null' THEN 0 ELSE t.conversion_recorded END,
         v.rate,v.value_currency,
-        (SELECT o.direction FROM execution_order o WHERE o.record_id=t.record_id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),r.id,t.path,v.price_currency
+        (SELECT o.direction FROM execution_order o WHERE o.record_id=t.record_id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),r.id,t.path,v.price_currency,substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
         FROM {tables} ON t.record_id=r.id
         LEFT JOIN execution_symbol_sizing z ON z.record_id=t.record_id AND z.path=substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
         LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path AND f.account_id=r.account_id

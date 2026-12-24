@@ -70,10 +70,17 @@ pub(super) fn publish(
     if current.is_none() || (current != Some(version) && !append_only(writer, batch)?) {
         return Ok(json!({"updated":false,"version":version,"account_id":id}));
     }
-    for table in TABLES
-        .into_iter()
-        .chain(["analysis_observation", "analysis_flows"])
-    {
+    if batch.rebuild {
+        // Older development builds of 0047 did not have the multiplier cache.
+        writer
+            .execute_batch(include_str!("history.sql"))
+            .map_err(sql)?;
+    }
+    for table in TABLES.into_iter().chain([
+        "analysis_observation",
+        "analysis_flows",
+        "analysis_multiplier",
+    ]) {
         if batch.rebuild
             || matches!(
                 table,

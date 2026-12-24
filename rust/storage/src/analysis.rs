@@ -5,6 +5,7 @@ mod history;
 pub(crate) mod income;
 mod inputs;
 pub(crate) mod manual_quotes;
+mod multipliers;
 mod read;
 pub(crate) mod settlement;
 pub(crate) mod window;
@@ -19,7 +20,7 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::{Duration, Instant};
-pub(crate) const LOGIC_VERSION: &str = "45";
+pub(crate) const LOGIC_VERSION: &str = "46";
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",

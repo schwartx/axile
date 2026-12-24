@@ -559,7 +559,7 @@ fn move_public(
         if current.public == PUBLIC_HEAD_NUMBER {
             connection.execute_batch("DROP TRIGGER analysis_history_settings;
                 DROP TRIGGER analysis_history_delete;
-                DROP TABLE analysis_flows; DROP TABLE analysis_observation;
+                DROP TABLE IF EXISTS analysis_multiplier; DROP TABLE analysis_flows; DROP TABLE analysis_observation;
                 ALTER TABLE account_analysis DROP COLUMN claimed_dirty;
                 UPDATE account_analysis SET requested=1,dirty_record=0,source_version=source_version+1,
                 running_version=NULL,running_token=NULL WHERE account_id IN (SELECT account_id FROM analysis_state)").map_err(sql)?;

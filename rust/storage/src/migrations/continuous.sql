@@ -1,6 +1,7 @@
 -- Keep the invalidation being consumed separate from writes during a claim.
 ALTER TABLE account_analysis ADD COLUMN claimed_dirty INTEGER;
 CREATE TRIGGER analysis_history_delete AFTER DELETE ON account BEGIN
+    DELETE FROM analysis_multiplier WHERE account_id=OLD.id;
     DELETE FROM analysis_flows WHERE account_id=OLD.id;
     DELETE FROM analysis_observation WHERE account_id=OLD.id;
 END;
