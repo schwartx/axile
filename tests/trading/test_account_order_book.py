@@ -8,7 +8,7 @@ from tests.support.snapshots import copy_data
 def test_missing_order_stays_unknown_until_terminal_callback_despite_stale_query():
     """过期查询无法替代终态回报确认委托。"""
     book = StandaloneReports()
-    partial = Order.create("one", "rb2610", "BUY", "LIMIT", 3, 3500, filled_volume=1, status="部分成交")
+    partial = Order.create("one", "ag2702", "BUY", "LIMIT", 3, 3500, filled_volume=1, status="部分成交")
     book.on_orders([partial], 0)
     book.on_orders([], book.order_version)
     active, _, complete, *_ = book.order_snapshot()
@@ -26,7 +26,7 @@ def test_missing_order_stays_unknown_until_terminal_callback_despite_stale_query
 def test_duplicate_report_keeps_inflight_terminal_query_valid():
     """重复回报不应使在途终态查询失效。"""
     book = StandaloneReports()
-    order = Order.create("one", "rb2610", "BUY", "LIMIT", 3, 3500, filled_volume=1, status="部分成交")
+    order = Order.create("one", "ag2702", "BUY", "LIMIT", 3, 3500, filled_volume=1, status="部分成交")
     book.on_orders([order], 0)
     watermark = book.order_version
     version = book.order_snapshot_version

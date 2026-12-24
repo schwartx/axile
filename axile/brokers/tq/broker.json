@@ -178,7 +178,7 @@
       "steps": [{"id": "api_connection", "label": "建立天勤账户连接"}, {"id": "event_pump", "label": "启动实时更新"}],
       "notice": "使用当前配置建立临时会话并核对账户；不保存配置、不下单。"
     },
-    "portfolio": {"example_symbols": ["rb2610", "ag2612"]},
+    "portfolio": {"example_symbols": ["ag2702", "ag2612"]},
     "simulation_account": {
       "account": {
         "total_asset": 1000000.0,
@@ -201,7 +201,7 @@
       },
       "quotes": [
         {
-          "symbol": "rb2610",
+          "symbol": "ag2702",
           "last_price": 3500.0,
           "bids": [[3499.0, 100.0]],
           "asks": [[3501.0, 100.0]],

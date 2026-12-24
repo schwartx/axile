@@ -8,4 +8,4 @@ def calculate_portfolio(context: Context) -> dict[str, float]:
     equity = context.account.total_asset
     if equity <= 0:
         raise ValueError("账户权益必须大于零")
-    return {"rb2701": 100_000.0 / equity}
+    return {"rb2705": 100_000.0 / equity}

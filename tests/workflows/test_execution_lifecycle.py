@@ -70,7 +70,7 @@ async def test_cancel_is_bound_to_one_order_and_session(native_database):
         request = pb.CancelRequest(
             instance_id=f"{instance}:0",
             command_id="cancel",
-            order=pb.OrderKey(order_id="20261217:1:2:3", symbol="rb2610"),
+            order=pb.OrderKey(order_id="20261217:1:2:3", symbol="ag2702"),
         )
         first, retry = await asyncio.gather(stub.CancelOrder(request), stub.CancelOrder(request))
         assert first == retry

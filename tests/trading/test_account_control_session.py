@@ -8,7 +8,7 @@ from axile.shared._native._trading import AccountControlBlockedError, Quota
 
 def _reserve(guard):
     try:
-        guard.dispatch("place_order", lambda confirm: confirm(), symbol="rb2610")
+        guard.dispatch("place_order", lambda confirm: confirm(), symbol="ag2702")
     except AccountControlBlockedError:
         return "blocked"
     return "allowed"

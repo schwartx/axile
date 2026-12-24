@@ -83,13 +83,13 @@ impl FuturesClosePolicy {
 #[test]
 fn close_policy_snapshot() {
     let defaults: FuturesClosePolicy = serde_json::from_str("{}").unwrap();
-    for symbol in ["IF2609", "IH2609", "IC2609", "IM2609"] {
+    for symbol in ["IF2703", "IH2609", "IC2609", "IM2609"] {
         assert!(defaults.resolve(symbol, "CFFEX").protect);
     }
     let custom: FuturesClosePolicy =
         serde_json::from_str(r#"{"overrides":{"IF":"today_first"},"avoid_close_today":[]}"#)
             .unwrap();
-    let rules = custom.resolve("IF2609", "CFFEX");
+    let rules = custom.resolve("IF2703", "CFFEX");
     assert!(!rules.protect);
     assert_eq!(rules.today_first, Some(true));
     assert_eq!(custom.resolve("ZZZ2609", "").today_first, Some(false));

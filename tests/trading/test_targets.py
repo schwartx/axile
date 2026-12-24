@@ -5,15 +5,15 @@ from tests.support.account_snapshot import account_snapshot
 
 
 def test_unmentioned_and_risky_holdings_are_closed_but_forbidden_symbols_never_trade():
-    account = account_snapshot("rb2610", "ag2612", "cu2610", total_asset=400)
-    targets = {"rb2610": 0.1, "ag2612": 0.2}
+    account = account_snapshot("ag2702", "ag2612", "cu2610", total_asset=400)
+    targets = {"ag2702": 0.1, "ag2612": 0.2}
     closed = {**targets, "cu2610": 0}
     assert account.update_curr_target(dict(targets)) == closed
     assert account.update_curr_target({**targets, "cu2610": 0.05}, risk_symbols=["cu2610"]) == closed
-    assert account.update_curr_target({**targets, "cu2610": 0.05}, forbidden_symbols=["cu2610", "IF2609"]) == targets
+    assert account.update_curr_target({**targets, "cu2610": 0.05}, forbidden_symbols=["cu2610", "IF2703"]) == targets
 
 
 def test_futures_controls_exclude_a_contract_and_close_an_entire_product():
-    target = {"au2612": 1.0, "au2702": 0.5, "m2701": 0.2}
-    result = _trading.position_targets(target, {"au2612", "m2705"}, ["au2702"], ["DCE.m"], "ctp")
-    assert result == {"au2612": 1.0, "m2701": 0.0, "m2705": 0.0}
+    target = {"au2612": 1.0, "MA2703": 0.5, "m2705": 0.2}
+    result = _trading.position_targets(target, {"au2612", "m2709"}, ["MA2703"], ["DCE.m"], "ctp")
+    assert result == {"au2612": 1.0, "m2705": 0.0, "m2709": 0.0}

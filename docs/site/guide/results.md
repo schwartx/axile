@@ -8,7 +8,7 @@
 
 ## 完整成交：先看逐品种结果
 
-本次调仓把 rb2701 从多 6 手调到多 12 手，ag2612 从空 1 手调到空 2 手。结果页列出账户结论、逐品种的目标和实际持仓，以及执行过程。
+本次调仓把 rb2705 从多 6 手调到多 12 手，ag2612 从空 1 手调到空 2 手。结果页列出账户结论、逐品种的目标和实际持仓，以及执行过程。
 
 ![完整执行的品种结果和执行链路](../assets/screenshots/07-results/01-completed-execution.png)
 
@@ -28,7 +28,7 @@
 
 ## 部分成交：核对剩余缺口
 
-下面这次执行中，rb2701 的目标仍为多 12 手，只从 6 手增加到 7 手，还差 5 手。ag2612 已完成，账户结论显示“执行未全部完成”。
+下面这次执行中，rb2705 的目标仍为多 12 手，只从 6 手增加到 7 手，还差 5 手。ag2612 已完成，账户结论显示“执行未全部完成”。
 
 ![部分成交后的实际持仓、可执行目标与差额](../assets/screenshots/07-results/04-partial-execution.png)
 
@@ -62,7 +62,7 @@
 
 ![完成、空跑和部分完成的执行记录列表](../assets/screenshots/07-results/07-execution-list.png)
 
-![按品种搜索 rb2701 的结果](../assets/screenshots/07-results/08-symbol-filter.png)
+![按品种搜索 rb2705 的结果](../assets/screenshots/07-results/08-symbol-filter.png)
 
 ## 查看绩效与执行时间线
 

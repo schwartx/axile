@@ -84,7 +84,7 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
   const custom = draft.quoteKind === 'custom'
   const currency = custom ? '' : draft.quoteKind === 'broker' ? draft.currency : 'CNY'
   const [symbols, setSymbols] = useState(() => {
-    if (draft.quoteKind === 'ctp' || draft.quoteKind === 'tq') return ['rb2701']
+    if (draft.quoteKind === 'ctp' || draft.quoteKind === 'tq') return ['rb2705']
     if (custom || draft.quoteKind === 'broker') return examples.slice(0, MAX_SYMBOLS)
     return ['600000.SH', '000001.SZ', '510300.SH']
   })

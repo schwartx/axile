@@ -31,7 +31,7 @@
       },
       "quotes": [
         {
-          "symbol": "rb2610",
+          "symbol": "ag2702",
           "last_price": 3500.0,
           "bids": [
             [
@@ -380,7 +380,7 @@
     },
     "portfolio": {
       "example_symbols": [
-        "rb2610",
+        "ag2702",
         "ag2612"
       ]
     }

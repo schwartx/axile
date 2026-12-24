@@ -40,7 +40,7 @@ export function ContractRateQuery<T extends { instrumentId: string }>({
       if (validPrefix.test(code)) {
         suggestions.highlightFirst(code)
       } else {
-        setError('期货合约代码应为字母加月份，例如 rb2701')
+        setError('期货合约代码应为字母加月份，例如 rb2705')
       }
       return
     }
@@ -76,7 +76,7 @@ export function ContractRateQuery<T extends { instrumentId: string }>({
             onKeyDown={suggestions.onSearchKey}
             onChange={event => changeSymbol(event.target.value)}
             className="w-full min-w-0 rounded-lg border border-ink-3/30 contrast:border-border-strong bg-surface px-2.5 py-1.5 outline-none focus:border-accent" />
-          <InputHint inputId={id} value={symbol} suggestion="rb2701" onFill={changeSymbol} disabled={busy} className="left-[11px]" />
+          <InputHint inputId={id} value={symbol} suggestion="rb2705" onFill={changeSymbol} disabled={busy} className="left-[11px]" />
         </div>
         <button type="submit" disabled={busy || !symbol.trim()} className={buttonStyle}>
           {pendingCode ? '查询中…' : '查询'}

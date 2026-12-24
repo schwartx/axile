@@ -6,7 +6,7 @@
 
 ```python
 def calculate_portfolio(context):
-    return {"rb2701": 0.4, "ag2612": -0.25}
+    return {"rb2705": 0.4, "ag2612": -0.25}
 ```
 
 函数只能接收一个参数 `context`，返回权重字典，或显式的 `{"mode": "quantity", "targets": {...}}`。标的映射的键是字符串品种代码，值是有限数字，不能用布尔值。正数表示目标多头，负数表示目标空头，空字典表示目标空仓。
@@ -51,8 +51,8 @@ def calculate_portfolio(context):
 ```python
 from axile import PositionDirection
 
-long_positions = context.get_positions("rb2701", PositionDirection.LONG)
-quote = context.get_quote("rb2701")
+long_positions = context.get_positions("rb2705", PositionDirection.LONG)
+quote = context.get_quote("rb2705")
 ```
 
 ## 缓存范围

@@ -145,7 +145,7 @@ function InstrumentCatalogModal({ open, onClose }: { open: boolean; onClose: () 
     <CatalogDownload key={String(open)} open={showDownload} load={downloadMounted} toggle={toggleDownload}
       browseSearch={<div className="relative w-full">
         <Search size={15} aria-hidden className="pointer-events-none absolute top-2.5 left-3 text-ink-3" />
-        <input ref={searchRef} type="search" aria-label="搜索合约资料" placeholder="搜索合约代码或品种，如 rb2701、螺纹钢"
+        <input ref={searchRef} type="search" aria-label="搜索合约资料" placeholder="搜索合约代码或品种，如 rb2705、螺纹钢"
           className={`${inputStyle} w-full pl-9`} value={search} maxLength={96}
           onChange={event => { setSearch(event.target.value); setSearchPage(1); setPending(null); setSearchProduct(null) }} />
       </div>}

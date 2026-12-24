@@ -134,12 +134,12 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
     let close = close.timestamp();
     let schedule = axile_accounting::market::MarketSchedule::CnFutures;
     let market = schedule.market_session(now, &schedule.windows(|_| false));
-    let held = HashSet::from(["IF2609".into()]);
+    let held = HashSet::from(["IF2703".into()]);
     let plan = prepare_plan(&held, &facts, false, true, &market, now).unwrap();
     let rows = plan.start.targets.candidates(&held, |_| true);
     assert_eq!(tradable(&rows).collect::<Vec<_>>(), [("au2612", 1.)]);
-    assert_eq!(plan.start.targets.closed_symbols(), ["IF2609"]);
-    assert!(!allows(&plan.deadlines, "IF2609", now.timestamp() as f64));
+    assert_eq!(plan.start.targets.closed_symbols(), ["IF2703"]);
+    assert!(!allows(&plan.deadlines, "IF2703", now.timestamp() as f64));
     assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));
     assert!(!allows(&plan.deadlines, "au2612", close as f64));
 }

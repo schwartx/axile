@@ -23,7 +23,7 @@ from axile.portfolio.context import Context
 
 
 def calculate_portfolio(context: Context) -> dict[str, float]:
-    return {"rb2701": 0.4, "ag2612": -0.25}
+    return {"rb2705": 0.4, "ag2612": -0.25}
 ```
 
 选择“无账户试跑”，点击“试跑”。结果中会列出两个品种，权重分别为 `0.4000` 和 `-0.2500`，对应目标多头和目标空头。确认输出后再保存组合代码；试跑本身不保存代码或目标快照。

@@ -71,7 +71,7 @@ CTP 和天勤都按品种规则平仓，依次采用人工覆盖、程序预设�
 
 ![禁投与风险品种的标签输入](../assets/screenshots/06-daily/05-symbol-controls.png)
 
-<p class="caption">图中用 au2612 和 cu2612 展示标签输入，组合中的品种仍为 rb2701 与 ag2612。</p>
+<p class="caption">图中用 au2612 和 cu2612 展示标签输入，组合中的品种仍为 rb2705 与 ag2612。</p>
 
 ## 编写账户通知函数
 

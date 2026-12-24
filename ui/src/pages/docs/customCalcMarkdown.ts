@@ -30,23 +30,23 @@ export const CONTEXT_FIELDS: ContextField[] = [
 
 export const CONTRACT_CODE = `def calculate_portfolio(context):
     # 权重是目标仓位，不是委托数量
-    return {"rb2610": 0.5, "ag2612": -0.25}`
+    return {"ag2702": 0.5, "ag2612": -0.25}`
 
 export const CALC_EXAMPLES: CalcExample[] = [
   { key: 'fixed', title: '固定目标权重', desc: '不依赖账户状态；适合固定配置或作为最小模板。', code: `def calculate_portfolio(context):
-    return {"rb2610": 0.5, "ag2612": 0.5}` },
+    return {"ag2702": 0.5, "ag2612": 0.5}` },
   { key: 'quantity', title: '直接指定目标数量', desc: '期货使用整手；支持小数数量的交易接口使用原生交易单位。目标不随账户权益和杠杆缩放。', code: `def calculate_portfolio(context):
-    return {"mode": "quantity", "targets": {"rb2701": 3, "ag2612": -2}}` },
+    return {"mode": "quantity", "targets": {"rb2705": 3, "ag2612": -2}}` },
   { key: 'position', title: '根据当前持仓调整目标', desc: '使用统一持仓模型，不依赖具体交易接口。', code: `def calculate_portfolio(context):
-    rb_positions = context.get_positions("rb2610")
-    has_rb = any(position.volume > 0 for position in rb_positions)
-    return {"rb2610": 0.25 if has_rb else 0.5}` },
+    ag2702_positions = context.get_positions("ag2702")
+    has_position = any(position.volume > 0 for position in ag2702_positions)
+    return {"ag2702": 0.25 if has_position else 0.5}` },
   { key: 'price', title: '根据最新价格选择标的', desc: '同一标的的行情在一次计算内只查询一次。', code: `def calculate_portfolio(context):
-    rb_price = context.get_price("rb2610")
+    ag2702_price = context.get_price("ag2702")
     ag_price = context.get_price("ag2612")
-    return {"rb2610": 1.0} if rb_price < ag_price else {"ag2612": 1.0}` },
+    return {"ag2702": 1.0} if ag2702_price < ag_price else {"ag2612": 1.0}` },
   { key: 'tq-contract', title: '读取 TQ 合约信息', desc: '从统一行情读取 TQ 的最小变动价位和合约乘数。', code: `def calculate_portfolio(context):
-    quote = context.get_quote("rb2610")
+    quote = context.get_quote("ag2702")
     multiplier = float(quote.volume_multiple)
     price_tick = float(quote.price_tick)
     return {quote.symbol: min(1.0, 100.0 / (multiplier * price_tick))}` },
@@ -63,10 +63,10 @@ export const QUERY_RULES = [
 
 export const CONTRACT_RULES = [
   '函数必须且只能接收一个 `context` 参数。',
-  '旧的 `dict[str, float]` 按权重解释；数量模式显式返回 `{"mode": "quantity", "targets": {"rb2701": 3}}`。品种键必须为字符串，目标值必须是有限数字，布尔值不算数字。',
+  '旧的 `dict[str, float]` 按权重解释；数量模式显式返回 `{"mode": "quantity", "targets": {"rb2705": 3}}`。品种键必须为字符串，目标值必须是有限数字，布尔值不算数字。',
   '正数表示目标多头，负数表示目标空头，`0.5` 表示半仓；空字典 `{}` 表示目标空仓。',
   '返回值表示完整目标持仓，不是买卖增量。数量模式跳过杠杆、权重精度和资金换算，保留交易接口数量规则和执行控制；同一返回值不混用两种口径。',
-  '查询行情、读取持仓和返回目标都使用相同的标准代码，如 `600000.SH`、`rb2610`。大小写要一致。',
+  '查询行情、读取持仓和返回目标都使用相同的标准代码，如 `600000.SH`、`ag2702`。大小写要一致。',
 ]
 
 function table(headers: string[], rows: string[][]): string {

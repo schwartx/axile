@@ -71,7 +71,7 @@ function PositionRow({ position, broker_type, units, currency, columns }: Omit<P
 export function PositionRecordsTable(props: Props) {
   const nativeColumns = positionColumns(props.broker_type, props.positions)
   const columns: RecordColumn[] = [
-    { key: 'symbol', label: '品种', grow: 1, sample: 'i2701-C-800', values: props.positions.map(position => position.symbol ?? ''), maxWidth: 180 },
+    { key: 'symbol', label: '品种', grow: 1, sample: 'MA2703', values: props.positions.map(position => position.symbol ?? ''), maxWidth: 180 },
     { key: 'direction', label: '方向', sample: '多头' },
     { key: 'volume', label: '持仓', grow: 1, numeric: true, sample: '99,999.99999999 手' },
     { key: 'available', label: '可用', grow: 1, numeric: true, sample: '99,999.99999999 手' },
