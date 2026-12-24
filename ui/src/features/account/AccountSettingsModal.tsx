@@ -1,5 +1,5 @@
 import { BrowserNotificationSetting } from '@/features/notification/BrowserNotificationSetting'
-import { Bell, Braces, ChartCandlestick, Clock, Gauge, Link2, ListFilter, Plug, Scale, TableProperties, UserRound } from 'lucide-react'
+import { Bell, Braces, SlidersHorizontal, ChartCandlestick, Clock, Gauge, Link2, ListFilter, Plug, Scale, TableProperties, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { Segmented } from '@/components/ui/Segmented'
@@ -31,6 +31,7 @@ import type { Account } from '@/types/api'
 const categories = [
   { id: 'basic', label: '基本信息', Icon: UserRound },
   { id: 'quotes', label: '行情设置', Icon: ChartCandlestick },
+  { id: 'parameters', label: '合约参数', Icon: SlidersHorizontal },
   { id: 'connection', label: '连接设置', Icon: Plug },
   { id: 'leverage', label: '杠杆和权重', Icon: Scale },
   { id: 'symbols', label: '品种控制', Icon: ListFilter },
@@ -96,6 +97,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
     useToastStore.getState().toast('设置已保存')
   }
   const available = categories.filter(({ id }) => data?.archived_at ? id === 'holdings'
+    : id === 'parameters' ? signal && data?.market !== 'cn_stock'
     : id === 'quotes' ? signal
     : !signal || id !== 'connection')
   const selected = requested && (available.some(s => s.id === requested) ? requested : available[0].id)
@@ -106,6 +108,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
     const writes = { onSavingChange: id === selected ? setSaving : undefined }
     switch (id) {
       case 'basic': return <AccountBasicDialog accountId={accountId} name={data.name} remark={data.remark} notification={data} onSaved={onSaved} {...writes} />
+      case 'parameters':
       case 'quotes': return <SignalAccountDataPage id={accountId} account={data} section={id} onSaved={onSaved} {...writes} />
       case 'connection': return <AccountConnectionSettings account={data} onRefresh={account.refresh} {...writes} />
       case 'leverage': return leverageBroker
@@ -151,6 +154,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
     portfolio: ['空仓写记录', '跟随组合'],
     timer: ['排程预览'],
     quotes: ['行情来源'],
+    parameters: ['参数来源'],
     notification: ['自定义执行通知', '浏览器通知', '委托回报', '成交回报', '执行结果'],
   }
   const sections = available.map(({ id, label, Icon }) => ({

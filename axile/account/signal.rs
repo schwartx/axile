@@ -1,4 +1,4 @@
-//! 国内期货读取本地品种规则。私有费率只向模拟账户指定的来源查询。
+//! 合约模拟可用本地规则，或向指定来源账户只读查询。
 use super::{broker::public, db, Error, Result as AccountResult};
 use super::{
     pb::{SignalParameterRequest, SignalParameters},
@@ -9,13 +9,14 @@ use crate::broker_registry::{ctp_market_config, resolve, Plugin};
 use prost::Message;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tonic::{Status, Streaming};
 
 type Query = (SignalParameterRequest, oneshot::Sender<SignalParameters>);
 pub(super) struct Queries {
     sender: mpsc::Sender<Query>,
     pending: Mutex<mpsc::Receiver<Query>>,
+    pub(super) closed: Notify,
 }
 
 impl Queries {
@@ -24,6 +25,7 @@ impl Queries {
         Self {
             sender,
             pending: Mutex::new(pending),
+            closed: Notify::new(),
         }
     }
 }
@@ -35,8 +37,9 @@ pub(super) fn serve(
     Ok(Box::pin(async_stream::try_stream! {
         let signals = account.signals.as_ref().ok_or_else(|| Status::failed_precondition("仅模拟账户可查询费率"))?;
         let mut pending = signals.pending.lock().await;
-        loop {
+        while account.active() {
             let (request, mut reply) = tokio::select! {
+                _ = signals.closed.notified() => break,
                 Some(query) = pending.recv() => query,
                 _ = input.message() => break,
             };
@@ -45,6 +48,7 @@ pub(super) fn serve(
             let data = tokio::select! {
                 data = input.message() => data,
                 _ = reply.closed() => break,
+                _ = signals.closed.notified() => break,
             };
             let Some(data) = data? else { break };
             let result = SignalParameters::decode(data)
@@ -57,19 +61,21 @@ pub(super) fn serve(
 impl Account {
     pub(super) fn contract_parameters(
         &self,
-        account_id: Option<i64>,
+        account_id: i64,
         symbols: Vec<String>,
     ) -> AccountResult<Value> {
-        let Some(account_id) = account_id else {
-            return axile_storage::instrument_catalog::rules::parameters(&self.path, symbols)
-                .map_err(|e| Error::invalid(e.to_string()));
-        };
         let signals = self
             .signals
             .as_ref()
             .ok_or_else(|| Error::invalid("仅模拟账户可查询费率"))?;
         let mut fields = json!({});
-        for batch in symbols.chunks(50) {
+        // 国内期货按合约串行查询柜台费率，单独计时，避免大批合约共享一次超时。
+        let batch_size = if self.instrument_kind() == "futures" {
+            1
+        } else {
+            50
+        };
+        for batch in symbols.chunks(batch_size) {
             let request = SignalParameterRequest {
                 account_id,
                 symbols: batch.to_vec(),
@@ -127,30 +133,30 @@ impl Account {
             }
             _ => {}
         }
-        let config = self.config.lock().unwrap()["account_config"].clone();
+        let (config, market) = {
+            let account = self.config.lock().unwrap();
+            (account["account_config"].clone(), account["market"].clone())
+        };
         let source = &config["quote_source"];
         let follow = config["follow_account_id"].as_i64();
         if op == "signal_contract" {
-            let account = linked(
-                &self.path,
-                follow.ok_or_else(|| Error::invalid("请选择合约参数账户"))?,
-            )?;
-            let plugin = resolve(account["broker_type"].as_str().unwrap_or_default())?;
-            if plugin.manifest["signal_parameters"] != true
-                || plugin.descriptor()["market"]["id"] != self.config.lock().unwrap()["market"]
-            {
-                return Err(Error::invalid("合约参数来源与市场不匹配"));
-            }
+            let plugin = parameter_plugin(&self.path, &config, &market)?;
             return Ok(public::read(&plugin, &Value::Null, op, &args)?.value);
         }
         let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
         if op == "signal_parameters" {
-            let account = if self.instrument_kind() == "futures" {
-                None
-            } else {
-                Some(follow.ok_or_else(|| Error::invalid("请选择合约参数账户"))?)
-            };
-            return self.contract_parameters(account, symbols);
+            if let Some(id) = follow {
+                return self.contract_parameters(id, symbols);
+            }
+            if self.instrument_kind() == "futures" {
+                return axile_storage::instrument_catalog::rules::parameters(&self.path, symbols)
+                    .map_err(|e| Error::invalid(e.to_string()));
+            }
+            let plugin = parameter_plugin(&self.path, &config, &market)?;
+            let rules = &config["contract_rules"];
+            let request =
+                json!({"symbols": symbols, "tiers":rules["tiers"], "fee_bps":rules["fee_bps"]});
+            return Ok(public::read(&plugin, &Value::Null, op, &request)?.value);
         }
         if op != "signal_quotes" {
             return Err(Error::invalid("未知的账户资料查询"));
@@ -236,19 +242,42 @@ pub(super) fn validate_sources(path: &str, config: &Value, market: &str) -> Acco
             }
         }
     }
-    if !matches!(market, "cn_futures" | "cn_stock") {
-        let id = config["follow_account_id"]
-            .as_i64()
-            .ok_or_else(|| Error::invalid("请选择合约参数账户"))?;
-        let account = linked(path, id)?;
-        let broker = account["broker_type"].as_str().unwrap_or_default();
-        let plugin = resolve(broker)?;
-        if plugin.manifest["signal_parameters"] != true
-            || plugin.descriptor()["market"]["id"] != market
-            || (source["kind"] == "broker" && source["broker_type"] != broker)
-        {
-            return Err(Error::invalid("合约参数来源与市场不匹配"));
+    if market == "cn_stock" {
+        if !config["contract_rules"].is_null() || !config["follow_account_id"].is_null() {
+            return Err(Error::invalid("股票模拟不使用合约参数"));
         }
+    } else if market != "cn_futures"
+        || !config["follow_account_id"].is_null()
+        || !config["contract_rules"].is_null()
+    {
+        parameter_plugin(path, config, &json!(market))?;
     }
     Ok(())
+}
+
+fn parameter_plugin(path: &str, config: &Value, market: &Value) -> AccountResult<Plugin> {
+    let (broker, capability) = if let Some(id) = config["follow_account_id"].as_i64() {
+        (
+            linked(path, id)?["broker_type"].clone(),
+            "signal_parameters",
+        )
+    } else {
+        (
+            config["contract_rules"]["broker_type"].clone(),
+            "independent_parameters",
+        )
+    };
+    let plugin = resolve(
+        broker
+            .as_str()
+            .ok_or_else(|| Error::invalid("请选择合约参数来源"))?,
+    )?;
+    let source = &config["quote_source"];
+    if plugin.manifest[capability] != true
+        || &plugin.descriptor()["market"]["id"] != market
+        || (source["kind"] == "broker" && source["broker_type"] != broker)
+    {
+        return Err(Error::invalid("合约参数来源与市场不匹配"));
+    }
+    Ok(plugin)
 }

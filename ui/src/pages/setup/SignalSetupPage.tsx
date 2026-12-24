@@ -18,7 +18,7 @@ import { preferredSignalAccount } from '@/features/signal/signalAccountSources'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalSources } from '@/features/signal/SignalSources'
-import { initialSignalDraft, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
+import { initialSignalDraft, parameterSource, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
 import { createAccount } from '@/lib/api/accounts'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useBrokerCatalogStore } from '@/stores/brokers'
@@ -72,7 +72,9 @@ export function SignalSetupPage() {
     setData({
       ...initialSignalDraft, currency: next.currency, quoteBroker: broker_type,
       quoteKind: signalQuoteOptions(next.market.id, catalog ?? [])[0]!.value,
-      quoteAccountId: broker_type === 'ctp' ? source : null, followAccountId: broker_type === 'ctp' ? null : source,
+      quoteAccountId: broker_type === 'ctp' ? source : null,
+      independentParameters: Boolean(next.independent_parameters),
+      ...parameterSource(broker_type === 'ctp' ? null : source, Boolean(next.independent_parameters)),
     })
     setTimerDraft(null)
     setShowQuoteErrors(false)
@@ -218,13 +220,14 @@ export function SignalSetupPage() {
             <dt>本地模拟成交</dt>
               <dd>{market === 'cn_stock' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
             {market !== 'cn_stock' && <>
-              <dt>{market === 'cn_futures' ? '品种参数' : '参数账户'}</dt>
-              <dd>{market === 'cn_futures' ? '读取本地规则' : parameterName}</dd>
+              <dt>参数来源</dt>
+              <dd>{data.followAccountId == null ? '独立配置' : `跟随 ${parameterName ?? data.followAccountId}`}</dd>
               {market === 'cn_futures' ? <>
                 <dt>平仓顺序</dt>
                 <dd>{data.followTodayFirst ? '先平今' : '先平昨'}</dd>
                 {data.followHedge && <><dt>双向保证金</dt><dd>{data.followSingleMargin ? '取较大一侧' : '双向相加'}</dd></>}
               </> : <>
+                {data.followAccountId == null && <><dt>模拟费率</dt><dd>{data.followFeeBps} bp · {data.tiers.length} 个保证金档位</dd></>}
                 <dt>保证金模式</dt>
                 <dd>{{ account: '按合约', isolated: '逐仓', cross: '全仓' }[data.followMarginMode]}</dd>
                 <dt>合约杠杆</dt>

@@ -284,21 +284,25 @@ export function copyAccount(id: number, name: string): Promise<Account> {
   return apiSend<Account>('POST', `/account/${id}/copy`, { name })
 }
 
+export class UnconfirmedConfig extends Error {
+  constructor() { super('保存结果未确认，请刷新账户核对') }
+}
+
 /** 更新账户（局部）。 */
 export async function updateAccount(id: number, patch: AccountUpdatePayload) {
   const receipt = await command(id, 'updateConfig', { patch: packObject(patch) }).catch((cause: unknown) => {
     if (cause instanceof RuntimeError && cause.busy) throw new Error('账户正忙，请空闲后再保存')
-    throw new Error('保存结果未确认，请刷新账户核对')
+    throw new UnconfirmedConfig()
   })
   const saved = command(id, 'waitConfig', receipt).catch(() => {
-    throw new Error('保存结果未确认，请刷新账户核对')
+    throw new UnconfirmedConfig()
   }).then(reply => {
     const { outcome } = reply
     if (outcome.case === 'error') {
       const error = unpack(outcome.value) as string | { message: string }
       throw new Error(typeof error === 'string' ? error : error.message)
     }
-    if (outcome.case !== 'account') throw new Error('保存结果未确认，请刷新账户核对')
+    if (outcome.case !== 'account') throw new UnconfirmedConfig()
     return unpackObject(outcome.value) as unknown as Account
   })
   return { deferred: receipt.deferred, saved }

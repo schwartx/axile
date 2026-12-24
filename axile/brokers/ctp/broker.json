@@ -390,6 +390,7 @@
   "trading_day_source": "broker",
   "check_orders": true,
   "settlement_queries": true,
+  "signal_parameters": true,
   "reference_quotes": true,
   "manual_quantities": true,
   "max_parallel_symbols": null,

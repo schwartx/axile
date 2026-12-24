@@ -83,7 +83,7 @@ impl Local {
         } else {
             let contracts = self.contracts(book, &symbols)?;
             for s in symbols {
-                rules[&s] = json!({"tick":book.quotes[&s]["price_tick"],"multiplier":contracts[&s]["unit"],"quantity_step":contracts[&s]["step"]});
+                rules[&s] = json!({"tick":contracts[&s]["tick"],"multiplier":contracts[&s]["unit"],"quantity_step":contracts[&s]["step"]});
             }
         }
         Ok(rules)
@@ -98,7 +98,7 @@ impl Local {
         for s in symbols {
             let q = &book.quotes[s];
             let mut params = parameters[s].take();
-            ensure!(params.is_object(), "{s} 未从所选账户读到保证金和费率");
+            ensure!(params.is_object(), "{s} 缺少保证金和费率参数");
             let mut c = if self.market == "cn_futures" {
                 self.futures(s, q, params)?
             } else {
@@ -116,9 +116,12 @@ impl Local {
             let fields = c.as_object_mut().context("模拟合约无效")?;
             let history = fields.remove("history_required") == Some(Value::Bool(true));
             let bound = fields.remove("price_bound").and_then(|b| b.as_f64());
-            let mark = q["last_price"].as_f64().context("缺少模拟价格")?;
+            let mark = fields
+                .entry("mark")
+                .or_insert_with(|| q["last_price"].clone())
+                .as_f64()
+                .context("缺少模拟价格")?;
             c["time"] = q["timestamp"].clone();
-            c["mark"] = json!(mark);
             c["book"] = json!({"bids":q["bids"],"asks":q["asks"],
                 "lower":bound.map_or_else(||number(q,"lower_limit_price"),|b|mark*(1.-b)),
                 "upper":bound.map_or_else(||number(q,"upper_limit_price"),|b|mark*(1.+b))});

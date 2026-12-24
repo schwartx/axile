@@ -5,12 +5,14 @@ import { useCallback, useLayoutEffect, useState } from 'react'
 import { EditError, EditLoading, EditSaveBar } from '@/features/account/editUi'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { SignalFunctionLink } from '@/features/signal/SignalFunctionLink'
+import { SignalParameterFields } from '@/features/signal/SignalContractRules'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { getSignalConfig } from '@/features/signal/signalApi'
 import {
-  configToSignalDraft,
+  configToSignalDraft, parameterConfig, parameterError,
   signalQuoteConfig, signalQuoteErrors, type SignalConfig,
 } from '@/features/signal/signalData'
+import { getAccount, UnconfirmedConfig } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useBrokerCatalogStore } from '@/stores/brokers'
 import type { Account, BrokerCapability } from '@/types/api'
@@ -19,7 +21,7 @@ type SignalDataProps = {
   onExitEditor?: () => void
   id: number
   account: Account
-  section: 'quotes'
+  section: 'quotes' | 'parameters'
   onSaved: (updated: Account) => void
   onSavingChange?: (saving: boolean) => void
 }
@@ -46,9 +48,12 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
   initial: SignalConfig
 }) {
   const diff = useSavedCodeDiff()
+  const parameters = section === 'parameters'
+  const domestic = account.market === 'cn_futures'
   const [baseline, setBaseline] = useState(() => ({
     ...configToSignalDraft(initial), currency: initial.manual_assets?.currency ?? market.currency,
-    quoteBroker: market.broker_type, executionTimeout: String(account.execution_timeout),
+    quoteBroker: domestic ? 'ctp' : initial.contract_rules?.broker_type ?? market.broker_type,
+    independentParameters: Boolean(market.independent_parameters), executionTimeout: String(account.execution_timeout),
   }))
   const configured = baseline.quoteKind === 'custom'
   const editorOnly = !!onExitEditor
@@ -57,9 +62,10 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
-  const title = '行情设置'
+  const title = parameters ? '合约参数' : '行情设置'
   const quoteErrors = signalQuoteErrors(draft)
-  const valid = !Object.values(quoteErrors).some(Boolean)
+  const issue = parameters ? parameterError(draft, domestic) : undefined
+  const valid = parameters ? !issue : !Object.values(quoteErrors).some(Boolean)
   const dirty = JSON.stringify(draft) !== JSON.stringify(baseline)
   const validate = () => { setShowErrors(true); return valid }
   const update = (next: typeof draft) => {
@@ -72,7 +78,15 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
     setSaving(true)
     setError(null)
     try {
-      const updated = await updateAccount(id, { account_config: { quote_source: signalQuoteConfig(draft) } })
+      const account_config = parameters ? parameterConfig(draft, domestic) : { quote_source: signalQuoteConfig(draft) }
+      const updated = await updateAccount(id, { account_config }).catch(async cause => {
+        // 参数变更会切换账户进程，旧进程可能在回执送达前退出。只核对，不重复提交。
+        if (!parameters || !(cause instanceof UnconfirmedConfig)) throw cause
+        const { account_config: current } = await getSignalConfig(id)
+        const actual = parameterConfig(configToSignalDraft(current), domestic)
+        if (JSON.stringify(actual) !== JSON.stringify(account_config)) throw cause
+        return getAccount(id)
+      })
       if (!updated) return
       const field = 'quoteCode'
       if (editorOnly && configured) diff.show(baseline[field], draft[field], async previous => {
@@ -99,6 +113,13 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
       onCancel={onExitEditor && !configured ? onExitEditor : () => { setDraft(baseline); setShowErrors(false); setError(null) }}
       onSave={() => void save()} error={error} />
   </>
+  if (section === 'parameters') return <section className="flex h-full min-h-0 flex-col">
+    <div data-setting="参数来源" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+      <SignalParameterFields value={draft} domestic={domestic} onChange={patch => update({ ...draft, ...patch })} />
+      {showErrors && issue && <p role="alert" className="mt-2 text-sm text-warn">{issue}</p>}
+    </div>
+    {footer}
+  </section>
   const label = '行情来源'
   const heading = <h3 data-setting={label} className="text-base font-semibold leading-6 text-ink-1">{label}</h3>
   const functionEntry = !editorOnly && <SignalFunctionLink id={id} section={section} configured={configured} />

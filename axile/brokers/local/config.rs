@@ -17,6 +17,8 @@ struct Settings {
     #[serde(default)]
     follow_hedge: bool,
     follow_account_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contract_rules: Option<ContractRules>,
     #[serde(default = "margin")]
     follow_margin_mode: String,
     follow_leverage: Option<u64>,
@@ -26,6 +28,57 @@ struct Settings {
     follow_single_margin: bool,
     quote_source: Source,
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ContractRules {
+    broker_type: String,
+    fee_bps: f64,
+    tiers: std::collections::BTreeMap<String, Vec<MarginTier>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MarginTier {
+    cap: f64,
+    rate: f64,
+    leverage: u32,
+}
+
+impl ContractRules {
+    fn validate(&self, leverage: u64) -> Result<()> {
+        if !(0.0..=10000.).contains(&self.fee_bps) || self.tiers.is_empty() {
+            return Err(Error::invalid("请填写有效的模拟手续费和维持保证金档位"));
+        }
+        for (symbol, tiers) in &self.tiers {
+            if symbol.trim().is_empty() || symbol.trim() != symbol || tiers.is_empty() {
+                return Err(Error::invalid("请填写合约和维持保证金档位"));
+            }
+            let mut floor = 0.;
+            let mut rate = 0.;
+            let mut max = u32::MAX;
+            for tier in tiers {
+                if tier.cap <= floor
+                    || tier.rate <= 0.
+                    || tier.rate >= 1.
+                    || tier.rate < rate
+                    || tier.leverage == 0
+                    || tier.leverage > max
+                {
+                    return Err(Error::invalid(format!("{symbol} 维持保证金档位无效")));
+                }
+                floor = tier.cap;
+                rate = tier.rate;
+                max = tier.leverage;
+            }
+            if leverage > u64::from(tiers[0].leverage) {
+                return Err(Error::invalid(format!("{symbol} 合约杠杆超过首档上限")));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn enabled() -> bool {
     true
 }
@@ -210,6 +263,15 @@ pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
         )
     {
         return Err(Error::invalid("合约参数账户、杠杆或保证金模式无效"));
+    }
+    if let Some(rules) = &data.contract_rules {
+        if data.follow_account_id.is_some() || data.follow_margin_mode == "account" {
+            return Err(Error::invalid("独立配置需指定保证金模式，不能同时跟随账户"));
+        }
+        rules.validate(
+            data.follow_leverage
+                .ok_or_else(|| Error::invalid("请指定合约杠杆"))?,
+        )?;
     }
     data.manual_assets.validate()?;
     data.quote_source.validate(market)?;

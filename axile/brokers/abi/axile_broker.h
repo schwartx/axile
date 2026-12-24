@@ -272,6 +272,9 @@ typedef struct {
    history_trades [orders] -> fills
    history_prices {symbol,closes,currency?} -> {close_ms:price}, closes in ms
    signal_parameters [symbols] -> {symbol:parameters} on a trading session
+   signal_parameters {symbols,fee_bps,tiers} on a market-only session with
+     independent_parameters. tiers maps a symbol or "*" to ordered rows
+     {cap,rate,leverage}. Rates are fractions, caps are in quote units.
    signal_quotes {symbols,starts} -> quotes via AxCall.quotes, plus a JSON
      object {symbol:[[timestamp_ms,mark_price,funding_rate_or_null],...]}.
      starts maps symbols to the first requested time in milliseconds.

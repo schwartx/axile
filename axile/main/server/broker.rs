@@ -224,6 +224,7 @@ fn public_descriptor(info: &Value, schedules: &Value) -> Result<Value> {
     public["realtime_equity"] = json!(!descriptor["valuation"].is_null());
     public["supports_trading"] = json!(info["supports_trading"] != false);
     public["signal_quotes"] = json!(info["signal_quotes"] == true);
+    public["independent_parameters"] = json!(info["independent_parameters"] == true);
     public["signal_parameters"] = json!(info["signal_parameters"] == true);
     public["independent_market_data"] = json!(available && !info["market_fields"].is_null());
     public["history_repair"] = [

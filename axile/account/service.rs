@@ -275,11 +275,28 @@ impl Account {
             }
             "GetSignalParameters" => {
                 let request: Symbols = read(input)?;
-                let response = self.with_query(|broker| {
-                    broker.query("signal_parameters", json!(request.symbols))
+                let parameters = self.with_query(|broker| {
+                    if self.plugin.id() != "ctp" {
+                        return Ok(broker
+                            .query("signal_parameters", json!(request.symbols))?
+                            .value);
+                    }
+                    let mut rows = json!({});
+                    for (symbol, spec) in broker.specs(&request.symbols)? {
+                        let mut rates = broker
+                            .query(
+                                "signal_rates",
+                                json!({"symbol":spec.symbol,"exchange":spec.exchange}),
+                            )?
+                            .value;
+                        rates["volume_multiple"] = json!(spec.multiplier);
+                        rates["tick"] = json!(spec.tick);
+                        rows[symbol] = rates;
+                    }
+                    Ok(rows)
                 })?;
                 Ok(SignalParameters {
-                    parameters: Some(serde_json::from_value(response.value)?),
+                    parameters: Some(serde_json::from_value(parameters)?),
                     ..Default::default()
                 }
                 .encode_to_vec())

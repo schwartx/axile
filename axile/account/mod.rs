@@ -341,6 +341,9 @@ impl Account {
             .await;
         self.watch.close();
         self.quota.close();
+        if let Some(signals) = &self.signals {
+            signals.closed.notify_one();
+        }
         self.clock.uninstall();
         server.stop().await?;
         result
