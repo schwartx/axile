@@ -18,6 +18,8 @@ export interface Estimate {
   status: 'ok'
   price_basis?: 'mark' | 'last'
   base: number
+  trading_day?: string
+  static_balance?: number | null
   equity: number | null
   projected: boolean
   reconciling: boolean

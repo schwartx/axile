@@ -58,7 +58,7 @@ function FleetCard({
   const live = useRunning(item.account_id)
   const connection = useAccountConnection(item.account_id)
   const { estimate, toggle } = useEquityEstimate(item.account_id, channel, connection.status === 'ready', !!live)
-  const { equity, pnl } = displayedEquity(item, estimate)
+  const { equity, pnl, tradingDay } = displayedEquity(item, estimate)
   const holdings = currentHoldingPreview(estimate?.positions ?? item.positions ?? [], estimate ? (estimate.equity ?? 0) : item.total_asset).filter(row => row.volume !== 0)
 
   return <>
@@ -133,7 +133,7 @@ function FleetCard({
             <span className="ml-2 text-[14px] font-normal tracking-normal text-ink-3">{displayCurrencyUnit(item.currency)}</span>
           </span>
           <span className="inline-flex items-baseline text-[14px]">
-            <TodayPnl pnl={pnl} />
+            <TodayPnl pnl={pnl} tradingDay={tradingDay} />
             <PerformanceStatus status={item.performance?.status} />
           </span>
         </div>

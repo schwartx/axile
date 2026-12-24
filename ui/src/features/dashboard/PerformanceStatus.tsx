@@ -6,10 +6,13 @@ import type { PerformanceSummary } from '@/types/api'
 
 const signed = { signDisplay: 'exceptZero', minimumFractionDigits: 2, maximumFractionDigits: 2 } as const
 
-export function TodayPnl({ pnl }: { pnl: { amount: number; pct: number } | null }) {
-  if (!pnl) return <span className="text-ink-3">今日 —</span>
-  return <span className={`num whitespace-nowrap ${returnColor(pnl.amount)}`}>
-    今日 <NumberTicker value={pnl.amount} format={signed} />（<NumberTicker value={pnl.pct} format={signed} suffix="%" />）
+export function TodayPnl({ pnl, tradingDay }: { pnl: { amount: number; pct: number } | null; tradingDay?: string | null }) {
+  const date = tradingDay?.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
+  const label = tradingDay === undefined ? '今日' : date ? `${date.slice(5)} 交易日` : '交易日'
+  const title = date ? `${date} 交易日 · 夜盘与日盘合计，盈亏按权益减去静态权益计算，收益率以静态权益为基准` : undefined
+  if (!pnl) return <span title={title} className="text-ink-3">{label} —</span>
+  return <span title={title} className={`num whitespace-nowrap ${returnColor(pnl.amount)}`}>
+    {label} <NumberTicker value={pnl.amount} format={signed} />（<NumberTicker value={pnl.pct} format={signed} suffix="%" />）
   </span>
 }
 

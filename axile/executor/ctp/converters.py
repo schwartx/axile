@@ -231,6 +231,18 @@ def _valuation_fields(quote: UnifiedPriceData | None, reason: str | None) -> dic
     return fields
 
 
+def _static_balance(account: object) -> float | None:
+    """柜台昨结权益加本交易日净入金。缺项不能按零处理。"""
+    previous = native_number(_value(account, "PreBalance"))
+    deposit = native_number(_value(account, "Deposit"))
+    withdraw = native_number(_value(account, "Withdraw"))
+    if previous is None or deposit is None or withdraw is None or deposit < 0 or withdraw < 0:
+        return None
+    if native_number(_value(account, "Balance")) is None:
+        return None
+    return native_number(previous + deposit - withdraw)
+
+
 def account_to_unified(
     account: object,
     position_rows: list[object],
@@ -353,6 +365,7 @@ def account_to_unified(
         extra={
             "account_id": str(_value(account, "AccountID", "") or ""),
             "trading_day": str(_value(account, "TradingDay", "") or ""),
+            "static_balance": _static_balance(account),
             **native_position_attributes(account, {"commission": "Commission"}, {"commission_currency": "CurrencyID"}),
             **({"closed_position_fees": closed_fees} if closed_fees else {}),
         },

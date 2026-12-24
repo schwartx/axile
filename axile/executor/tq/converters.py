@@ -14,7 +14,7 @@ from axile.executor.instrument_catalog_records import EXCHANGES, normalize_catal
 from axile.executor.models.unified_account_assets import Position, PositionDirection, UnifiedAccountAssets
 from axile.executor.models.unified_order import OrderDirection, OrderType, TradeRecord, UnifiedOrder
 from axile.executor.models.unified_price import UnifiedPriceData
-from axile.executor.position_attributes import native_position_attributes
+from axile.executor.position_attributes import native_number, native_position_attributes
 from axile.executor.tq.symbols import TQSymbolResolver
 
 
@@ -247,12 +247,17 @@ def account_to_unified(
                     },
                 )
             )
+    balance = native_number(_value(account, "balance"))
     return UnifiedAccountAssets(
         available_cash=_float(account, "available"),
         total_asset=_float(account, "balance"),
         market_value=_total_value(positions),
         positions=positions,
-        extra={"account_id": str(_value(account, "account_id", "") or "")},
+        extra={
+            "account_id": str(_value(account, "account_id", "") or ""),
+            "static_balance": native_number(_value(account, "static_balance")) if balance is not None else None,
+            **native_position_attributes(account, {}, {"trading_day": "trading_day"}),
+        },
     )
 
 

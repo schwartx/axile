@@ -3,7 +3,6 @@
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -14,7 +13,7 @@ from axile.executor.ctp.converters import account_to_unified, quote_to_unified
 from axile.executor.ctp.ctp_execute import CTPExecutor
 from axile.executor.ctp.equity import EquityBasis, EquityObservation
 
-NIGHT = datetime(2026, 9, 11, 21, 9, tzinfo=ZoneInfo("Asia/Shanghai"))
+NIGHT = datetime.fromisoformat("2026-09-11T21:09:00+08:00")
 DAY = "20260914"
 JD = "jd2702"
 
@@ -40,7 +39,8 @@ def assets(broker, direction):
     row = dict(InstrumentID=JD, PosiDirection=direction, Position=4, TodayPosition=0, TradingDay=DAY, **amounts)
     quotes, errors = broker._position_valuation_quotes([row])
     assert not errors
-    return account_to_unified(dict(Balance=200000, TradingDay=DAY), [row], broker._instruments, quotes=quotes)
+    account = dict(Balance=200000, PreBalance=189880, Deposit=15000, Withdraw=5000, TradingDay=DAY)
+    return account_to_unified(account, [row], broker._instruments, quotes=quotes)
 
 
 def closed(broker, basis):
@@ -72,9 +72,9 @@ def test_overnight_settlement_and_corrected_close_never_rebase_equity(broker, di
     position = corrected["positions"][0]
     assert (position["market_value"], position["daily_holding_pnl"]) == (128400, 120)
     assert corrected["equity"] == first["equity"] == 200000
+    assert (corrected["trading_day"], corrected["static_balance"]) == (DAY, 199880)
     tick = dict(InstrumentID=JD, TradingDay=DAY, ActionDay=DAY, UpdateTime="09:00:01", LastPrice=3220)
     now = NIGHT.replace(day=14, hour=9, minute=0, second=1)
-    result = basis.estimate(
-        broker._instruments, {JD: quote_to_unified(tick)}, lambda _: None, lambda _: "open", now, True
-    )
+    quotes = {JD: quote_to_unified(tick)}
+    result = basis.estimate(broker._instruments, quotes, lambda _: None, lambda _: "open", now, True)
     assert result["equity"] == 200000 + sign * 4800 - 120

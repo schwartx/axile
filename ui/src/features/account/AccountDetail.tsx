@@ -221,7 +221,7 @@ export function AccountDetail({
   const { estimate, live: liveHoldings, records, observedAt } = holdingObservation(frame, snapshot)
   const positions = estimate?.positions ?? records ?? []
   const positionsObserved = records != null
-  const { equity, pnl } = displayedEquity(item, estimate)
+  const { equity, pnl, tradingDay } = displayedEquity(item, estimate)
   const holdingsCount = positionsObserved ? positions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
   const comparisonError = comparison.error
@@ -475,7 +475,7 @@ export function AccountDetail({
             onRefresh={onRefreshAssets}
             feedback={<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={connectedAssets.error} />}
             summary={<span className="inline-flex items-baseline whitespace-nowrap text-[14.5px] text-ink-2">
-              <TodayPnl pnl={pnl} />
+              <TodayPnl pnl={pnl} tradingDay={tradingDay} />
               {item.performance?.status !== 'ready' && <PerformanceStatus status={item.performance?.status} />}
             </span>}
           />

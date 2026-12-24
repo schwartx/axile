@@ -115,6 +115,7 @@ class _Source:
     available: float
     observed_at: str
     day: str
+    static_balance: float | None
     markets: dict[str, _Market]
 
 
@@ -182,6 +183,7 @@ class EquityBasis:
             assets.available_cash,
             datetime.fromisoformat(assets.update_time).astimezone(ZoneInfo("Asia/Shanghai")).isoformat(),
             assets.extra.get("trading_day") or self.day,
+            native_number(assets.extra.get("static_balance")),
             markets,
         )
         self._adopt()
@@ -292,6 +294,8 @@ class EquityBasis:
         self._result = {
             "status": "ok",
             "base": source.base,
+            "trading_day": source.day,
+            "static_balance": source.static_balance if source.day == self.day and not expired else None,
             "available": source.available,
             "observed_at": source.observed_at,
             "equity": equity,
