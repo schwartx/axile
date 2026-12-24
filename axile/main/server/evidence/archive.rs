@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
-use super::{invalid, logs, privacy::Redactor, report, snapshot::Snapshot, Budget, Error, Result};
+use super::{invalid, privacy::Redactor, report, snapshot::Snapshot, Budget, Error, Result};
 
 const DERIVED: &str = "derived_from_persisted_evidence";
 const CONTROL_ROWS: &[(&str, &str, &str)] = &[
@@ -98,6 +98,40 @@ impl Writer<'_> {
             source,
             Some(rows.len()),
         )
+    }
+
+    fn trace(
+        &mut self,
+        db: &rusqlite::Connection,
+        account: i64,
+        run: &str,
+        key: &str,
+    ) -> Result<Value> {
+        let selection =
+            super::super::trace::Selection::load(db, account, run, super::MAX_ROWS as usize)
+                .map_err(Error::internal)?;
+        let mut missing = selection.missing;
+        let path = format!("executions/{}/trace.bin", report::folder(key));
+        if selection.chunks.is_empty() {
+            return Ok(json!({"execution_id":run,"coverage":"unavailable","missing":missing}));
+        }
+        let chunks = selection.chunks.iter().map(|(stream, pos)| {
+            selection
+                .extract(db, stream, *pos, &mut missing)
+                .map_err(Error::internal)
+        });
+        self.member(
+            &path,
+            "trace.sqlite3; AXTRACE4",
+            std::iter::once(Ok(axile_trace::MAGIC4.to_vec())).chain(chunks),
+            |_| None,
+        )?;
+        let incomplete = missing > 0 || selection.uncertain || selection.evicted;
+        Ok(json!({
+            "execution_id":run,"path":path,"missing":missing,
+            "instance_gap_or_pending":selection.uncertain,"evicted":selection.evicted,
+            "coverage":if incomplete {"incomplete"} else {"best_effort"}
+        }))
     }
 
     fn execution(&mut self, item: &mut Value) -> Result<Value> {
@@ -233,7 +267,7 @@ pub(super) fn build(
     snapshot: Snapshot,
     internal: bool,
     version: &Value,
-    log_directory: Option<&Path>,
+    trace_root: Option<&Path>,
     budget: &mut Budget,
 ) -> Result<()> {
     let Snapshot {
@@ -243,19 +277,6 @@ pub(super) fn build(
         window,
     } = snapshot;
     let account_id = data["account"]["id"].as_i64().unwrap();
-    let (logs, log_report) = if let Some(dir) = log_directory {
-        let ids = ["executions", "account_operations"]
-            .into_iter()
-            .flat_map(|group| data[group].as_object().unwrap().values())
-            .filter_map(|item| item["execution_id"].as_str().map(str::to_owned))
-            .collect();
-        logs::collect(dir, account_id, ids, budget)?
-    } else {
-        (
-            Vec::new(),
-            json!({"requested":false,"coverage":"not_requested"}),
-        )
-    };
     let mut account = data["account"].take();
     let name = account["name"].as_str().unwrap();
     let mut redactor = Redactor::new(internal, account_id, name);
@@ -271,14 +292,37 @@ pub(super) fn build(
         budget,
         files: Vec::new(),
     };
+    let trace_db = if internal {
+        trace_root
+            .map(super::super::trace::snapshot)
+            .transpose()
+            .map_err(Error::internal)?
+            .flatten()
+    } else {
+        None
+    };
+    let mut traces = Vec::new();
     let mut counts = report::Counts::default();
     let mut reports = Vec::new();
     for item in data["executions"].as_object_mut().unwrap().values_mut() {
+        if let (Some(db), Some(run)) = (&trace_db, item["execution_id"].as_str()) {
+            traces.push(writer.trace(db, account_id, run, item["key"].as_str().unwrap())?);
+        }
         clean(item, &mut redactor);
         report::count_controls(&mut counts, window, item);
         reports.push(writer.execution(item)?);
     }
 
+    let trace_coverage = if !internal {
+        "excluded"
+    } else if traces.is_empty() || traces.iter().all(|t| t["coverage"] == "unavailable") {
+        "unavailable"
+    } else if traces.iter().any(|t| t["coverage"] != "best_effort") {
+        "incomplete"
+    } else {
+        "best_effort"
+    };
+    drop(trace_db);
     let operations = data["account_operations"].as_object_mut().unwrap();
     let operation_count = operations.len();
     let index = "account-operations/contexts.jsonl";
@@ -332,13 +376,6 @@ pub(super) fn build(
         "account_control_event; window_only",
     )?;
 
-    if log_report["requested"] == true {
-        let rows = logs
-            .into_iter()
-            .enumerate()
-            .map(|(i, row)| redactor.clean(&row, &format!("$logs[{i}]")));
-        writer.jsonl("logs.jsonl", rows, "application_log; independent_capture")?;
-    }
     let manifest = json!({
         "schema_version":3,
         "export_id":Uuid::new_v4().simple().to_string(),
@@ -350,7 +387,7 @@ pub(super) fn build(
             "read_complete":true,"consistency":"single_explicit_read_transaction",
             "source_counts":data["source_counts"],
         },
-        "logs":log_report,
+        "trace":{"coverage":trace_coverage,"items":traces},
         "executions":reports,
         "account_operations":{"count":operation_count,"index":index},
         "redaction":redactor.describe(),

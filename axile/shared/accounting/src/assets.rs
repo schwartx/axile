@@ -21,16 +21,14 @@ pub type FeeRow = (
     (Option<f64>, Option<f64>, Option<f64>, Option<f64>),
     (Option<f64>, Option<f64>, Option<f64>, Option<f64>),
 );
-pub type CashUpdate<R = crate::RawPayload> = (
+pub type CashUpdate = (
     (String, f64),
-    R,
     String,
     Option<f64>,
     Option<String>,
     Option<(Option<f64>, Option<f64>)>,
 );
-pub type Funds<R = crate::RawPayload> = (
-    R,
+pub type Funds = (
     String,
     String,
     Option<f64>,
@@ -41,15 +39,7 @@ pub type Funds<R = crate::RawPayload> = (
     Option<u64>,
     bool,
 );
-pub type Header<R = crate::RawPayload> = (
-    f64,
-    f64,
-    Option<f64>,
-    String,
-    (String, f64),
-    String,
-    Funds<R>,
-);
+pub type Header = (f64, f64, Option<f64>, String, (String, f64), String, Funds);
 pub type Observation = (
     Option<String>,
     Option<String>,
@@ -68,31 +58,18 @@ pub type PositionFacts = (
     Vec<FeeRow>,
     Observation,
 );
-pub type Detail<R = crate::RawPayload> = (
+pub type Detail = (
     String,
     bool,
     f64,
     f64,
     Option<f64>,
     Option<f64>,
-    R,
     Option<f64>,
     Option<String>,
     PositionFacts,
 );
-pub type BasisRow<R = crate::RawPayload> = (Header<R>, Vec<Detail<R>>);
-
-/// Keep display-only broker payloads opaque at serialization boundaries.
-pub fn map_payload<R, S>(basis: BasisRow<R>, convert: impl Fn(R) -> S) -> BasisRow<S> {
-    let ((a, b, c, d, e, f, (raw, g, h, i, j, k, l, m, n, o)), positions) = basis;
-    (
-        (a, b, c, d, e, f, (convert(raw), g, h, i, j, k, l, m, n, o)),
-        positions
-            .into_iter()
-            .map(|(a, b, c, d, e, f, raw, g, h, i)| (a, b, c, d, e, f, convert(raw), g, h, i))
-            .collect(),
-    )
-}
+pub type BasisRow = (Header, Vec<Detail>);
 
 pub const DEGRADED_SOURCES: &[&str] = &["assumed", "error", "unavailable"];
 
@@ -105,7 +82,7 @@ pub fn total_position_value<'a>(positions: impl Iterator<Item = &'a Detail>) -> 
 
 pub fn validate_balance(header: &Header) -> bool {
     let (total, available, market_value, _, _, _, funds) = header;
-    let value = match funds.6 {
+    let value = match funds.5 {
         Some((frozen, market)) => frozen.zip(market).map(|(f, m)| f + m),
         None => *market_value,
     };
@@ -125,7 +102,7 @@ pub fn settlement<'a>(
     let (_, _, _, _, _, source, funds) = header;
     if positions.any(|row| !row.2.is_finite()) {
         Settlement::InvalidVolume
-    } else if !funds.9 || DEGRADED_SOURCES.contains(&source.as_str()) {
+    } else if !funds.8 || DEGRADED_SOURCES.contains(&source.as_str()) {
         Settlement::Unconfirmed
     } else {
         Settlement::Confirmed
@@ -162,18 +139,14 @@ impl Basis {
         (self.header.0, &self.header.4 .0)
     }
 
-    pub(crate) fn update_cash(
-        &mut self,
-        (stamp, raw, day, commission, currency, balance): CashUpdate,
-    ) {
+    pub(crate) fn update_cash(&mut self, (stamp, day, commission, currency, balance): CashUpdate) {
         self.cash_stamp = Some(stamp);
         let funds = &mut self.header.6;
-        funds.0.refresh(raw);
-        funds.2 = day;
-        funds.3 = commission;
-        funds.4 = currency;
-        funds.5.clear();
-        funds.6 = balance;
+        funds.1 = day;
+        funds.2 = commission;
+        funds.3 = currency;
+        funds.4.clear();
+        funds.5 = balance;
     }
 
     pub fn header(&self) -> Header {
@@ -185,7 +158,7 @@ impl Basis {
     }
 
     pub fn snapshot_price(&self, symbol: &str) -> Option<f64> {
-        self.rows[*self.symbols.get(symbol)?.first()?].7
+        self.rows[*self.symbols.get(symbol)?.first()?].6
     }
 
     pub fn observed_ms(&self) -> f64 {
@@ -193,7 +166,7 @@ impl Basis {
     }
 
     pub fn matches_day(&self, day: &str) -> bool {
-        self.header.6 .2.is_empty() || self.header.6 .2 == day
+        self.header.6 .1.is_empty() || self.header.6 .1 == day
     }
 
     pub fn details(&self, symbol: Option<&str>) -> Vec<Detail> {

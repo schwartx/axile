@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import queue
 import re
+import sys
 import threading
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import Future, wait
@@ -21,6 +21,7 @@ from axile.brokers.tq.connection import report_tq_failure
 from axile.brokers.tq.converters import has_position, to_order, to_price_data, to_trade
 from axile.shared._native import Instrument, _trading
 from axile.shared._native._core import FUTURES_EXCHANGES, tq_to_axile
+from axile.trace import trace
 
 if TYPE_CHECKING:
     from tqsdk import TqApi
@@ -103,7 +104,6 @@ class TQRuntime:
         self._subscriptions: dict[str, _QuoteSubscription] = {}
         self._execution: set[str] = set()
         self._quote_condition = threading.Condition()
-        self._logger = logging.getLogger(__name__)
         self._pending_orders: dict[str, None] = {}
         self._pending_trades: dict[str, None] = {}
         self.synchronized = True
@@ -197,13 +197,13 @@ class TQRuntime:
             self._subscription_failed(symbol, state, exc)
             return
         if state.warned:
-            self._logger.info("TQ 行情订阅恢复 %s，耗时 %.3fs", symbol, clock_monotonic() - state.started)
+            trace(symbol, clock_monotonic() - state.started)
 
     def _subscription_failed(self, symbol: str, state: _QuoteSubscription, error: Exception) -> None:
         with self._quote_condition:
             state.error = error
             self._quote_condition.notify_all()
-        self._logger.warning("TQ 行情订阅失败 %s，耗时 %.3fs: %s", symbol, clock_monotonic() - state.started, error)
+        trace(symbol, clock_monotonic() - state.started, str(error))
 
     def _publish_quote(self, api, symbol: str, state: _QuoteSubscription) -> None:
         if not self.market_synchronized or state.entity is None:
@@ -241,9 +241,7 @@ class TQRuntime:
             for symbol, state in pending.items():
                 if not state.warned:
                     state.warned = True
-                    self._logger.warning(
-                        "TQ 首次行情订阅超时 %s，耗时 %.3fs", symbol, clock_monotonic() - state.started
-                    )
+                    trace(symbol, clock_monotonic() - state.started)
             return {symbol: state.snapshot for symbol, state in states.items() if state.snapshot is not None}
 
     def cached_quote_snapshots(self, symbols: list[str]) -> dict[str, _trading.PriceData]:
@@ -342,7 +340,7 @@ class TQRuntime:
         try:
             callback(*args)
         except Exception:
-            self._logger.exception("天勤事件处理失败")
+            trace(str(sys.exception()))
             return False
         return True
 

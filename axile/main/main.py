@@ -58,14 +58,10 @@ def run_server(
 
 def _launch(host, port, algorithms, private_rules):
     from axile.algorithms.algorithm_loading import ALGORITHM_DIRECTORIES_ENV, set_algorithm_directories
-    from axile.shared.core.log_config import shutdown_logging
 
     set_algorithm_directories(algorithms)
     os.environ[ALGORITHM_DIRECTORIES_ENV] = os.pathsep.join(map(str, algorithms))
-    try:
-        asyncio.run(_run(host, port, private_rules))
-    finally:
-        shutdown_logging()
+    asyncio.run(_run(host, port, private_rules))
 
 
 async def _run(host, port, private_rules, *, headless=False):

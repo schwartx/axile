@@ -37,7 +37,7 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 ### 插件与账户的约定
 
-ABI v3 要求核心和插件一起重新编译。插件在 `AxBrokerApi` 中填入版本、函数表大小和宿主表、行情、钱包、委托、成交、撤单、身份及凭据结构体的本地 `sizeof` 值。加载器会拒绝 v1、v2 和布局大小不匹配的插件。
+ABI v4 要求核心和插件一起重新编译。插件在 `AxBrokerApi` 中填入版本、函数表大小和宿主表、行情、钱包、委托、成交、撤单、身份结构体的本地 `sizeof` 值。加载器会拒绝 v1、v2 和布局大小不匹配的插件。
 
 标记价和市场逐笔成交分别调用 `AxHost.mark` 和 `AxHost.market_trade`，不再发送同名 JSON 事件。前者使用事件时间，后者使用成交时间，单位都是 Unix 毫秒。`is_maker` 为 1 表示买方是挂单方。结构体和合约字符串只在回调期间有效，异步保留时需复制。账户自身的成交回报仍调用 `AxHost.trade`。
 
@@ -45,7 +45,9 @@ ABI v3 要求核心和插件一起重新编译。插件在 `AxBrokerApi` 中填�
 
 `AxOrder.identity` 和 `AxCancelRequest.identity` 共用 `AxIdentity`。字段名唯一，键值均为 UTF-8，保留空格。空指针表示缺省，非空指针配零行表示空映射。撤单仍须核对合约和委托号。CTP 的系统号仅在成交关联时去除首尾空格，撤单使用柜台原值。
 
-`AxOrder.raw` 和 `AxTrade.raw` 使用 `AxRaw`。原生插件按深度优先顺序提供带类型的字段，子项计数只含直接子项。仅当上游接口已有原始文本时使用 `original`，不能同时传字段。所有数组和字符串仅在调用期间有效。插件必须剔除凭据中的密钥与签名。回放保留业务字段，不写入原始报文。
+委托、成交、资金和持仓只传递业务字段。成交的已实现盈亏使用 `AxTrade.realized_pnl`，由 `has_realized_pnl` 区分零值和未知值。账户数据库升级到 0055 时回填历史盈亏，后续分析直接读取成交列。
+
+诊断字段由插件按白名单写入 Trace。原生插件通过 `axile_broker_schemas_v1` 提供静态布局，宿主返回的基址加上布局下标后，使用 `2 * (base + index + 1)` 作为编号。异步回报通过 `axile_broker_trace_v1` 把字段和宿主回调放入同一条记录。Python 插件可直接调用 `trace(a, b, c)`。只传基础类型，禁止写入密钥或签名。源码映射保存在构建机。
 
 - `instrument_kind` 取 `stock`、`spot`、`linear`、`futures` 或 `integer_futures`。后两种使用国内期货合约目录，组合目标传本地代码（如 `rb2705`），下单的 `instrument` 携带交易所限定代码。`uppercase_symbols` 让完整交易对按大写匹配算法配置。
 - `max_parallel_symbols` 省略时串行执行，正整数限制同时执行的标的数，`null` 使用宿主的并发上限。`daily_limits` 要求按交易日核对合约和价格限制。
@@ -142,13 +144,13 @@ CTP 和天勤账户直接读写同一份 SQLite 合约资料。查不到时，�
 
 ## 高级设置
 
-![系统高级设置中的数据库、日志和用户算法目录](../assets/screenshots/08-reference/03-advanced-settings.png)
+![系统高级设置中的数据库和用户算法目录](../assets/screenshots/08-reference/03-advanced-settings.png)
 
 | 设置 | 含义 |
 | --- | --- |
 | 数据库 | 主服务使用 SQLite；默认位于运行目录 |
-| 运行环境 | 控制日志详细程度 |
-| 日志目录与滚动 | 日志写入位置及切分周期 |
+| 运行环境 | 区分本地开发、预发布与生产 |
+| 运行记录 | Trace 默认使用数据库旁的私有目录，可通过 `AXILE_TRACE_DIR` 指定绝对路径 |
 | 用户算法目录 | 启动时扫描并注册自定义算法的目录 |
 
 主服务读取配置文件和代码默认值，不从 `.env` 读取业务配置。`AXILE_CONFIG_TOML` 用来指定配置文件路径，不能逐项覆盖配置。

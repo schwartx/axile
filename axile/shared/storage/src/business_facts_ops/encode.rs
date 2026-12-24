@@ -11,7 +11,7 @@ use crate::business_detail;
 pub(crate) type Rows = Vec<Map<String, Value>>;
 pub(crate) type InputRows = (Map<String, Value>, Rows, Rows, Rows);
 
-// 复用现有扩展列。写入和读取使用同一份字段清单，raw 只按字符串透传。
+// 复用现有扩展列。写入和读取使用同一份字段清单，旧凭据字段只用于历史数据往返。
 pub(crate) const INPUT_FACTS: &[&str] = &[
     "close_all_positions",
     "require_portfolio_positions",
@@ -59,6 +59,7 @@ pub(crate) const TRADE_FACTS: &[&str] = &[
     "hedge_flag",
     "order_sys_id",
     "offset_flag",
+    "realized_pnl",
     "account_id",
     "raw",
 ];

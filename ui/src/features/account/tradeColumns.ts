@@ -26,16 +26,14 @@ const columns: Record<string, TradeColumn[]> = {
   ],
   tq: [offset],
   gm: [
-    { key: 'amount', label: '成交金额', numeric: true, text: trade => money(trade.amount) },
+    { key: 'amount', label: '成交金额', numeric: true, text: trade => money(trade.value) },
     { ...fee, text: trade => money(trade.commission) },
-    { key: 'cost', label: '成本', numeric: true, text: trade => money(trade.cost) },
   ],
   external: [
     fee,
     { key: 'commission_asset', label: '手续费币种', text: trade => displayCurrencyUnit(trade.commissionAsset) || '—' },
-    { key: 'realized_pnl', label: '已实现盈亏', numeric: true, text: trade => number(trade.realized_pnl),
-      color: trade => trade.realized_pnl == null || trade.realized_pnl === 0 ? '' : trade.realized_pnl > 0 ? 'text-up' : 'text-down' },
-    { key: 'is_maker', label: 'Maker/Taker', text: trade => trade.is_maker == null ? '—' : trade.is_maker ? 'Maker' : 'Taker' },
+    { key: 'realized_pnl', label: '已实现盈亏', numeric: true, text: trade => number(trade.realizedPnl),
+      color: trade => trade.realizedPnl == null || trade.realizedPnl === 0 ? '' : trade.realizedPnl > 0 ? 'text-up' : 'text-down' },
     { key: 'position_side', label: '持仓方向', text: trade => ({ LONG: '多头', SHORT: '空头', BOTH: '单向' }[trade.positionSide ?? ''] ?? '—') },
   ],
 }

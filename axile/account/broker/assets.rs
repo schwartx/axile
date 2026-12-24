@@ -14,9 +14,9 @@ type Wallet = (WalletSnapshot, WalletFunds, Vec<WalletDetail>);
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Assets {
-    Snapshot(Box<assets::BasisRow<String>>),
+    Snapshot(Box<assets::BasisRow>),
     Wallet(Box<Wallet>),
-    Cash(Value),
+    Cash(Cash),
 }
 
 #[derive(Deserialize)]
@@ -38,6 +38,7 @@ struct Position {
     trading_day: String,
     exchange_id: String,
     hedge_flag: Option<String>,
+    previous_settlement_price: Option<f64>,
     position_cost: Option<f64>,
     position_profit: Option<f64>,
     commission: Option<f64>,
@@ -45,56 +46,6 @@ struct Position {
     open_amount: Option<f64>,
     close_volume: Option<f64>,
     close_amount: Option<f64>,
-}
-
-// 金额必须有完整分项，结算价和费率必须各分项相同，才能作为整仓属性。
-fn position_attributes(rows: &[Value], mut result: Value) -> Value {
-    for name in [
-        "previous_volume",
-        "open_cost",
-        "close_profit",
-        "close_profit_by_date",
-        "close_profit_by_trade",
-        "margin",
-        "exchange_margin",
-        "frozen_margin",
-        "frozen_cash",
-        "frozen_commission",
-        "commission",
-        "long_frozen",
-        "short_frozen",
-        "strike_frozen",
-        "strike_frozen_amount",
-        "abandon_frozen",
-        "open_volume",
-        "close_volume",
-        "open_amount",
-        "close_amount",
-        "tas_volume",
-        "tas_cost",
-    ] {
-        if let Some(total) = rows
-            .iter()
-            .map(|row| row[name].as_f64())
-            .sum::<Option<f64>>()
-        {
-            result[name] = json!(total);
-        }
-    }
-    for name in [
-        "trading_day",
-        "exchange_id",
-        "settlement_price",
-        "previous_settlement_price",
-        "margin_rate_money",
-        "margin_rate_volume",
-    ] {
-        let first = &rows[0][name];
-        if !first.is_null() && rows.iter().all(|row| row[name] == *first) {
-            result[name] = first.clone();
-        }
-    }
-    result
 }
 
 fn changed() -> Error {
@@ -186,10 +137,10 @@ impl Broker {
             }
             Assets::Snapshot(basis) => {
                 let (_, _, _, _, _, source, funds) = &basis.0;
-                if assets::DEGRADED_SOURCES.contains(&source.as_str()) || (!refresh && !funds.9) {
+                if assets::DEGRADED_SOURCES.contains(&source.as_str()) || (!refresh && !funds.8) {
                     return Err(Error::unavailable("账户缺少已确认的资产快照"));
                 }
-                let basis = assets::map_payload(*basis, |s| s.as_str().into());
+                let basis = *basis;
                 (book, before) = ledger.begin_report();
                 if refresh {
                     let (total, available, _, _, stamp, _, funds) = basis.0;
@@ -197,7 +148,7 @@ impl Broker {
                         revision,
                         execution,
                         (total, available),
-                        (stamp, funds.0, day, funds.3, funds.4, funds.6),
+                        (stamp, day, funds.2, funds.3, funds.5),
                     )?
                 } else {
                     let stock =
@@ -215,31 +166,22 @@ impl Broker {
                     )?
                 }
             }
-            Assets::Cash(raw) => {
-                let cash = Cash::deserialize(&raw)?;
+            Assets::Cash(cash) => {
                 if day != cash.trading_day {
                     return Err(Error::unavailable("账户查询交易日与当前会话不一致"));
                 }
                 let observed = (a.clock.now(), a.clock.time_us() as f64 / 1000.);
-                let raw = raw.to_string();
                 if refresh {
                     (book, before) = ledger.begin_report();
                     book.refresh_cash(
                         revision,
                         execution,
                         (cash.total, cash.available),
-                        (
-                            observed,
-                            raw.as_str().into(),
-                            day,
-                            cash.commission,
-                            Some(cash.currency),
-                            None,
-                        ),
+                        (observed, day, cash.commission, Some(cash.currency), None),
                     )?
                 } else {
                     let (basis, totals) =
-                        self.positions(&a, cash, observed, &raw, execution.is_some())?;
+                        self.positions(&a, cash, observed, execution.is_some())?;
                     let fills = if totals.as_ref().is_none_or(|t| ledger.lock().needs_fills(t)) {
                         Some(
                             self.recent_fills(None)?
@@ -333,13 +275,11 @@ impl Broker {
         a: &Account,
         cash: Cash,
         observed: (String, f64),
-        raw: &str,
         cache_only: bool,
     ) -> Result<(BasisRow, Option<Turnover>)> {
-        let rows: Vec<Value> = self.query_json("positions", Value::Null)?;
-        let mut groups = BTreeMap::<(String, bool), Vec<(Position, Value)>>::new();
-        for value in rows {
-            let row = Position::deserialize(&value)?;
+        let rows: Vec<Position> = self.query_json("positions", Value::Null)?;
+        let mut groups = BTreeMap::<(String, bool), Vec<Position>>::new();
+        for row in rows {
             if row.symbol.is_empty()
                 || row.trading_day != cash.trading_day
                 || row.volume < 0.
@@ -351,7 +291,7 @@ impl Broker {
             groups
                 .entry((row.symbol.clone(), row.long))
                 .or_default()
-                .push((row, value));
+                .push(row);
         }
         let mut keys = groups.keys().map(|k| k.0.clone()).collect::<Vec<_>>();
         keys.dedup();
@@ -359,7 +299,7 @@ impl Broker {
         if !cache_only {
             let mut held: Vec<_> = groups
                 .iter()
-                .filter(|(_, rows)| rows.iter().any(|(p, _)| p.volume > 0.))
+                .filter(|(_, rows)| rows.iter().any(|p| p.volume > 0.))
                 .map(|((s, _), _)| s.as_str())
                 .collect();
             held.dedup();
@@ -373,9 +313,23 @@ impl Broker {
         for ((symbol, long), group) in groups {
             let unit = specs.get(&symbol).map(|s| s.multiplier);
             let mut fees = Vec::new();
-            let mut native = Vec::new();
+            let mut exchange = String::new();
+            let mut settlement = None;
             let (mut volume, mut today, mut frozen) = (0., 0., 0.);
-            for (p, v) in group {
+            for p in group {
+                if p.volume > 0. {
+                    if fees.is_empty() {
+                        exchange.clone_from(&p.exchange_id);
+                        settlement = p.previous_settlement_price;
+                    } else {
+                        if exchange != p.exchange_id {
+                            exchange.clear();
+                        }
+                        if settlement != p.previous_settlement_price {
+                            settlement = None;
+                        }
+                    }
+                }
                 let fee: FeeRow = (
                     (
                         symbol.clone(),
@@ -408,24 +362,12 @@ impl Broker {
                 today += p.today_volume;
                 frozen += p.frozen;
                 fees.push(fee);
-                native.push(v);
             }
-            if native.is_empty() {
+            if fees.is_empty() {
                 continue;
             }
             let cost: Option<f64> = fees.iter().map(|fee| fee.2 .1).sum();
             let profit: Option<f64> = fees.iter().map(|fee| fee.2 .2).sum();
-            let attrs = position_attributes(
-                &native,
-                json!({
-                    "volume":volume, "today_volume":today, "frozen":frozen,
-                    "position_cost":cost, "position_profit":profit,
-                }),
-            );
-            let exchange = attrs["exchange_id"].as_str().unwrap_or_default().to_owned();
-            let settlement = attrs["previous_settlement_price"].as_f64();
-            let evidence =
-                json!({"native_positions":native,"position_attributes":attrs}).to_string();
             let (price, observation) = observations
                 .entry(symbol.clone())
                 .or_insert_with(|| self.position_quote(a, &symbol, &specs, cache_only))
@@ -447,14 +389,12 @@ impl Broker {
                 (volume - frozen).max(0.),
                 value,
                 average,
-                evidence.as_str().into(),
                 price,
                 None,
                 data,
             ));
         }
         let funds = (
-            raw.into(),
             a.plugin.id().to_owned(),
             cash.trading_day,
             cash.commission,

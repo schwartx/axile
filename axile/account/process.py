@@ -53,11 +53,11 @@ def main(clock_for=None):
         if not line:
             return
         from axile.algorithms.utils.clock import set_default_clock
-        from axile.shared.core.log_config import setup_logging
+        from axile.main.execution_trace import setup_trace
         from axile.shared.native_store import database_path
 
         def initialize(account_id):
-            setup_logging()
+            setup_trace()
             clock = clock_for(account_id) if clock_for else _core.AccountClock()
             set_default_clock(clock)
             return _settings(), clock

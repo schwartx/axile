@@ -10,12 +10,12 @@
 from __future__ import annotations
 
 import importlib
-import logging
 import pkgutil
+import sys
 from collections.abc import Iterable
 from importlib import metadata
 
-logger = logging.getLogger(__name__)
+from axile.trace import trace
 
 
 def load_default_algorithms() -> None:
@@ -72,4 +72,4 @@ def load_entrypoint_algorithms(group: str = "axile.algorithms", *, strict: bool 
         except Exception:
             if strict:
                 raise
-            logger.exception("加载算法入口点失败 %s=%s", ep.name, ep.value)
+            trace(ep.name, ep.value, str(sys.exception()))

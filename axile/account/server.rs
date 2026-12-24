@@ -69,6 +69,7 @@ impl Endpoint {
             });
             Ok(grpc.streaming(service, req).await)
         } else {
+            let identify = method == "Identify";
             let service = service_fn(move |request: tonic::Request<Bytes>| {
                 let account = account.clone();
                 let method = method.clone();
@@ -78,7 +79,16 @@ impl Endpoint {
                         .map(tonic::Response::new)
                 }
             });
-            Ok(grpc.unary(service, req).await)
+            let mut response = grpc.unary(service, req).await;
+            if identify {
+                for (name, value) in super::trace::stats() {
+                    let key = format!("x-axile-trace-{}", name.replace('_', "-"));
+                    if let Ok(header) = http::HeaderName::try_from(key) {
+                        response.headers_mut().insert(header, value.into());
+                    }
+                }
+            }
+            Ok(response)
         }
     }
 }

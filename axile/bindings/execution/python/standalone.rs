@@ -2,7 +2,7 @@
 use super::{algorithm_error, error, views, PyOrderState, PyProgress, PyTrade};
 use crate::bindings::ledger::{facts::PyOrder, Ledger, StandaloneReports};
 use axile_accounting::{
-    control::{ControlSession, Progress, Risk},
+    control::{ControlSession, Risk},
     engine::{
         Action, Cleanup, Command, Condition, Driver, Intent, Plan, QuoteRequest, Reply, Rules,
         Start, Watch,
@@ -352,18 +352,13 @@ fn charge(
     ms: i64,
 ) -> PyResult<()> {
     let symbol = Some(cmd.symbol.as_str());
-    let (deadline, _, reserved) = driver
+    let (_, _, reserved) = driver
         .authorize_request(cmd, RUN, false, symbol, Some(cmd.ticket), order)
         .map_err(error)?;
-    let ticket = risk
-        .enqueue_operation(RUN, reserved, op, symbol, ms, deadline)
+    let ticket = reserved.ok_or_else(|| PyRuntimeError::new_err("操作未获额度"))?;
+    let index = risk
+        .claim_operation(RUN, ticket, op, symbol, "algorithm", order, ms, now)
         .map_err(error)?;
-    let Progress::Complete(index) = risk
-        .progress_operation(RUN, ticket, "algorithm", order, ms, now)
-        .map_err(error)?
-    else {
-        return Err(PyRuntimeError::new_err("操作未获额度"));
-    };
     let session = risk.controls.get_mut(RUN).unwrap();
     risk.quota.confirm(session, index, ms, now).map_err(error)?;
     session.outcome(index, false, None).map_err(error)

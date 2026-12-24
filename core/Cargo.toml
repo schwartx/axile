@@ -29,15 +29,16 @@ async-stream = { version = "0.3" }
 prost = { version = "0.14" }
 subtle = { version = "2" }
 axile-storage = { path = "../axile/shared/storage", features = ["runtime"] }
+axile-trace = { path = "../axile/shared/trace" }
 axile-replay = { path = "../axile/shared/replay" }
 serde_json = { version = "1" }
-axile-trace = { path = "../axile/shared/trace" }
 axile-accounting = { path = "../axile/shared/accounting" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 rust_decimal = { version = "1.42.1", default-features = false }
 
 [build-dependencies]
+sha2 = "0.10"
 prost-build = { version = "0.14" }
 protox = { version = "0.10" }
 serde_json = { version = "1" }

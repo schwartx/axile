@@ -68,9 +68,7 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
     let excluded = count - entries.len();
     let mut fills = rows(c, "SELECT t.trade_key,t.symbol,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id,
         t.trade_time_us,f.external_id AS adjustment,coalesce(-f.amount,t.fee) fee,coalesce(f.currency,t.fee_currency) fee_currency,
-        coalesce(json_extract(t.extra,'$.realized_pnl'),
-            CASE WHEN json_valid(json_extract(t.extra,'$.raw'))
-            THEN json_extract(json_extract(t.extra,'$.raw'),'$.realized_pnl') END) realized,
+        t.realized_pnl AS realized,
         t.rate AS rate,t.price_currency AS price_currency,t.value_currency AS value_currency,0 AS external
         FROM account_trade t JOIN account a ON a.id=t.account_id
         LEFT JOIN account_income_adjustment f ON t.account_id=f.account_id AND t.trade_key=f.trade_key

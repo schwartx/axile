@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from loguru import logger as default_logger
-
 from axile.brokers.python.connection_state import ConnectionMonitor
 from axile.brokers.python.market_data import MarketDataStatus
 from axile.shared._native._trading import AccountQuotes
@@ -35,7 +33,6 @@ class Broker:
         on_connection=_ignore,
         on_account_change=_ignore,
         connection=None,
-        logger=default_logger,
     ):
         """创建未连接的柜台会话，观察者可按需提供。"""
         self.on_order = on_order
@@ -45,7 +42,6 @@ class Broker:
         self.on_connection = on_connection
         self.on_account_change = on_account_change
         self.account_config = config
-        self.logger = logger
         self._closed = False
         self.connection = connection if connection is not None else ConnectionMonitor()
         self._setup()

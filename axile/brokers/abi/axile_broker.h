@@ -8,10 +8,27 @@
 extern "C" {
 #endif
 
-#define AX_BROKER_ABI 3u
+#define AX_BROKER_ABI 4u
+
+/* Optional axile_broker_trace_v1 export, independent of the AxHost layout.
+   The scope invokes body(data) exactly once, synchronously on the same thread.
+   Neither the closure nor its data may escape or unwind across the ABI. */
+typedef void (*AxTraceBody)(void *data);
+typedef void (*AxTraceScope)(uint32_t site, AxTraceBody body, void *data);
+typedef void (*AxInstallTrace)(AxTraceScope scope);
 
 /* UTF-8, borrowed for the call only. NULL is allowed only for an empty slice. */
 typedef struct { const uint8_t *data; size_t len; } AxStr;
+
+/* Optional axile_broker_schemas_v1, independent of the trading ABI.
+   Layouts and field arrays are borrowed. Type codes in order:
+   null, bool, uint64, int64, float32, float64, utf8, bytes.
+   Numbers use their bit pattern in bits. For strings and bytes use data. */
+typedef struct { uint32_t site; AxStr types; } AxTraceLayout;
+typedef struct { uint64_t bits; AxStr data; } AxTraceValue;
+typedef void (*AxTraceEmit)(uint32_t id, const AxTraceLayout *, const AxTraceValue *);
+typedef void (*AxTraceReady)(uint32_t base, AxTraceEmit emit);
+typedef const AxTraceLayout *(*AxTraceLayouts)(size_t *count, AxTraceReady *ready);
 
 typedef struct {
     /* For Chinese futures and options symbol is the local contract code.
@@ -32,31 +49,6 @@ typedef struct {
 typedef struct { AxStr key, value; } AxIdentityField;
 typedef struct { const AxIdentityField *fields; size_t count; } AxIdentity;
 
-/* Raw evidence is an ordered object. Nested containers precede their children
-   in depth-first order. children counts direct members, not descendants.
-   Array entries have empty keys. A NULL slice is absent. Only adapters whose
-   public API already returns opaque text may supply original instead of fields.
-   No credentials or signatures. No pointers survive callback return. */
-#define AX_RAW_NULL 0u
-#define AX_RAW_STRING 1u
-#define AX_RAW_FALSE 2u
-#define AX_RAW_TRUE 3u
-#define AX_RAW_INTEGER 4u
-#define AX_RAW_FLOAT 5u
-#define AX_RAW_DECIMAL 6u
-#define AX_RAW_OBJECT 7u
-#define AX_RAW_ARRAY 8u
-typedef struct {
-    AxStr key, text; /* STRING or exact DECIMAL numeric token, never a subtree */
-    double number; /* finite FLOAT */
-    int64_t integer;
-    uint32_t kind, children;
-} AxRawField;
-typedef struct {
-    const AxRawField *fields;
-    size_t count; /* total entries including all descendants */
-    AxStr original;
-} AxRaw;
 
 typedef struct {
     AxStr symbol, order_id, event_id;
@@ -71,7 +63,6 @@ typedef struct {
     AxStr trading_day, exchange_id, exchange_order_id;
     AxStr create_time, update_time, exchange_time; /* ISO 8601 */
     AxIdentity identity;
-    AxRaw raw;
     AxStr native_symbol, message, account_id;
 } AxOrder;
 
@@ -82,9 +73,10 @@ typedef struct {
     AxStr hedge_flag, offset_flag, commission_asset;
     double commission;
     uint8_t has_commission;
+    double realized_pnl;
+    uint8_t has_realized_pnl;
     int64_t timestamp_ms;
     AxStr quote_asset;
-    AxRaw raw;
     AxStr native_symbol, account_id;
     double unit; /* optional multiplier for fills with no catalog entry */
     uint8_t weak_identity;
@@ -123,7 +115,7 @@ typedef struct {
    for a definite rejection. Otherwise a failed submission after authorize
    is UNKNOWN. Set timed_out for an expired request. For rate limiting add
    limited_until (Unix milliseconds).
-   Remove credentials and signatures from all error and raw fields. */
+   Remove credentials and signatures from all error and trace fields. */
 typedef struct {
     void *ctx;
     /* Call before each separately metered subrequest. Stop on nonzero.
@@ -304,7 +296,7 @@ typedef struct {
     uint32_t host_size, mark_size, market_trade_size;
     uint32_t wallet_update_size, wallet_balance_size, wallet_position_size;
     uint32_t order_size, trade_size, cancel_size;
-    uint32_t identity_size, identity_field_size, raw_size, raw_field_size;
+    uint32_t identity_size, identity_field_size;
 } AxBrokerApi;
 
 #ifdef _WIN32

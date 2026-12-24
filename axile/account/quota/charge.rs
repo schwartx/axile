@@ -8,6 +8,7 @@ use tokio::sync::Notify;
 pub struct Charge {
     session: Session,
     index: usize,
+    finished: std::sync::atomic::AtomicBool,
 }
 
 // 在发起请求的线程捕获来源和执行命令。柜台可在自己的线程上调用 meter。
@@ -46,20 +47,39 @@ impl<'a> Meter<'a> {
             None => Ok((None, false, None)),
         };
         let (deadline, cleanup, reserved) = validate()?;
+        let _trace = crate::runtime::trace::observe(
+            self.command
+                .as_ref()
+                .map_or(0, |(engine, cmd)| engine.trace_leg(cmd.leg)),
+        );
+        if let Some(key) = reserved {
+            session.checkpoint()?;
+            let mut state = session.risk.lock().unwrap();
+            let ms = session.clock.ms();
+            let result = state.flow.claim_operation(
+                id,
+                key,
+                op,
+                symbol,
+                &self.source,
+                order,
+                ms,
+                session.clock.monotonic(),
+            );
+            state.signal_next(ms);
+            return Ok(result?);
+        }
         let mut ms = session.clock.ms();
         let key = session
             .risk
             .lock()
             .unwrap()
             .flow
-            .enqueue_operation(id, reserved, op, symbol, ms, deadline)?;
+            .enqueue_operation(id, op, symbol, ms, deadline)?;
         let mut waiter = None;
         let result = (|| loop {
             if !cleanup {
                 session.checkpoint()?;
-            }
-            if reserved.is_some() {
-                validate()?;
             }
             ms = session.clock.ms();
             let now = session.clock.monotonic();
@@ -81,7 +101,7 @@ impl<'a> Meter<'a> {
                         state.waiters.insert(key.1, event.clone());
                         event
                     });
-                    state.signal(state.flow.quota.next(ms));
+                    state.signal_next(ms);
                     drop(state);
                     session.runtime.block_on(Counters::wait(
                         event,
@@ -108,6 +128,11 @@ impl<'a> Meter<'a> {
         let session = self.session;
         let identity = &session.identity;
         let index = self.reserve(op, symbol, order, ticket)?;
+        let charge = Charge {
+            session: session.clone(),
+            index,
+            finished: false.into(),
+        };
         let risk = session.risk.lock().unwrap();
         if let Some(message) = risk.blocked(identity, index)? {
             return Err(Error::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message));
@@ -117,10 +142,7 @@ impl<'a> Meter<'a> {
                 .stream
                 .publish(risk.control_mirror(identity, index)?);
         }
-        Ok(Charge {
-            session: session.clone(),
-            index,
-        })
+        Ok(charge)
     }
 }
 
@@ -149,10 +171,40 @@ impl Charge {
         limit: Option<(&str, i64)>,
     ) -> Result<()> {
         let s = &self.session;
-        s.risk
-            .lock()
-            .unwrap()
-            .finish(&s.identity.instance_id, self.index, failed, order_id, limit)
+        let mut state = s.risk.lock().unwrap();
+        state.finish(
+            &s.identity.instance_id,
+            self.index,
+            s.clock.ms(),
+            failed,
+            order_id,
+            limit,
+        )?;
+        self.finished
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+// 接口在确认前异常退出也必须交还间隔许可。
+impl Drop for Charge {
+    fn drop(&mut self) {
+        if self.finished.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let s = &self.session;
+        let id = &s.identity.instance_id;
+        if let Ok(mut state) = s.risk.lock() {
+            if state
+                .flow
+                .controls
+                .get(id)
+                .and_then(|c| c.events.get(&self.index))
+                .is_some_and(|row| row.2 == "pending")
+            {
+                let _ = state.finish(id, self.index, s.clock.ms(), true, None, None);
+            }
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 //! 人工操作与策略共享额度和账本。提交成功只表示已发出，终态以委托回报为准。
-use super::{db, pb, watch::display_fields, Account, Broker, Error, Result, Topic};
+use super::{db, pb, Account, Broker, Error, Result, Topic};
 use axile_accounting::{
     activity::{self, OrderRow},
     resident::{Key, Resident},
@@ -63,7 +63,6 @@ fn public_order(
         (symbol, order_id),
         (direction, kind, volume, price, status, filled, avg, created, updated),
         info,
-        raw,
     ): &OrderRow,
     execution: Option<String>,
 ) -> pb::LiveOrder {
@@ -80,7 +79,6 @@ fn public_order(
     native_identity.retain(|_, v| !v.is_empty());
     let priced = *filled > 0. && avg.is_finite() && *avg > 0.;
     pb::LiveOrder {
-        raw: display_fields(raw.for_display()),
         position_side: text(&info.position_side),
         avg_price: priced.then_some(*avg),
         avg_price_source: priced.then(|| {
@@ -225,7 +223,7 @@ impl Account {
         };
         for key in tracked {
             if broker.reconcile_order(&key, None).is_err() {
-                eprintln!("撤单终态待核实 {key:?}");
+                crate::runtime::trace::diagnostic(312, format_args!("撤单终态待核实 {key:?}"));
             }
         }
         self.notify(Topic::Orders);
@@ -364,7 +362,10 @@ impl Account {
         match result {
             Ok(_) => Ok("updated".into()),
             Err(e) if assets => {
-                eprintln!("资产已刷新，流水同步失败 {e}");
+                crate::runtime::trace::diagnostic(
+                    313,
+                    format_args!("资产已刷新，流水同步失败 {e}"),
+                );
                 Ok("failed".into())
             }
             Err(e) => Err(e),

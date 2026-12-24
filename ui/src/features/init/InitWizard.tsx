@@ -1,12 +1,10 @@
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
-import { FolderOpen } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from '@/components/ui/nav'
 import { BrandWordmark } from '@/components/brand/BrandWordmark'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { Toast } from '@/components/Toast'
 import { ConfirmModal, type ConfirmSpec } from '@/components/ui/ConfirmModal'
-import { DirectoryPicker } from '@/components/ui/DirectoryPicker'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { usePythonDraft, usePythonRun, usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import { PythonFunctionEditor } from '@/components/ui/PythonFunctionEditor'
@@ -89,7 +87,7 @@ const COPY: Record<WizardMode, Copy> = {
   },
 }
 
-// 可选告警集成独立成步；数据库/环境/日志等有可用默认值，收进确认页高级选项。
+// 可选告警集成独立成步；数据库/环境等有可用默认值，收进确认页高级选项。
 const INIT_STEP_LABELS = ['执行告警'] as const
 const EDIT_STEP_LABELS = ['执行告警'] as const
 
@@ -100,8 +98,6 @@ interface Draft {
   system_execution_notification_mode: 'default' | 'function'
   system_execution_notification_code: string
   environment: string
-  app_log_dir: string
-  axile_log_rotation: string
   algorithm_modules: string
   algorithm_directories: string
 }
@@ -114,8 +110,6 @@ function draftFromInitial(initial: InitValues, isEdit = false): Draft {
     system_execution_notification_mode: initial.system_execution_notification_mode ?? 'default',
     system_execution_notification_code: initial.system_execution_notification_code ?? '',
     environment: initial.environment || 'local',
-    app_log_dir: initial.app_log_dir || './logs',
-    axile_log_rotation: initial.axile_log_rotation || '1 day',
     algorithm_modules: (initial.algorithm_modules ?? []).join('\n'),
     algorithm_directories: (initial.algorithm_directories ?? []).join('\n'),
   }
@@ -133,8 +127,6 @@ function advancedValues(draft: Draft, initial: InitValues): InitValues {
     system_execution_notification_mode: draft.system_execution_notification_mode,
     system_execution_notification_code: draft.system_execution_notification_code,
     environment: draft.environment,
-    app_log_dir: draft.app_log_dir,
-    axile_log_rotation: draft.axile_log_rotation,
     algorithm_modules: splitLines(draft.algorithm_modules),
     algorithm_directories: splitLines(draft.algorithm_directories),
   }
@@ -277,7 +269,6 @@ export function InitWizard({
   const [clearAlertKey, setClearAlertKey] = useState(false)
   const [feishuTest, setFeishuTest] = useState<TestState>(null)
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null)
-  const [logDirectoryPickerOpen, setLogDirectoryPickerOpen] = useState(false)
   const draftState = usePythonDraft(draftFromInitial(initial, isEdit), (a, b) =>
     a.exe_err_feishu_key === b.exe_err_feishu_key && a.system_execution_notification_mode === b.system_execution_notification_mode && a.system_execution_notification_code === b.system_execution_notification_code)
   const { draft, setDraft, baseline: savedAlert } = draftState
@@ -457,10 +448,8 @@ export function InitWizard({
           <InstrumentCatalogSetting />
         </AdvancedSettingSection>
 
-        <AdvancedSettingSection title="运行与日志">
-          <AdvancedSettingRow label="运行环境" description={draft.environment === 'local'
-            ? '打印 INFO 及以上日志，交易行为不变。'
-            : '仅记录警告及以上日志，交易行为不变。'}>
+        <AdvancedSettingSection title="运行">
+          <AdvancedSettingRow label="运行环境" description="运行环境不改变交易行为。">
             <Select<string>
               ariaLabel="运行环境"
               appearance="inline"
@@ -473,37 +462,6 @@ export function InitWizard({
                 { value: 'production', label: '生产（production）' },
               ]}
             />
-          </AdvancedSettingRow>
-          <AdvancedSettingRow label="日志滚动" description="例如 1 day、100 MB 或 00:00。">
-            <input
-              aria-label="日志滚动"
-              className={`${advancedInput} w-32 max-w-full font-mono`}
-              value={draft.axile_log_rotation}
-              onChange={(event) =>
-                set({ axile_log_rotation: event.target.value })
-              }
-              placeholder="1 day"
-            />
-          </AdvancedSettingRow>
-          <AdvancedSettingRow label="日志目录" description="可输入路径或浏览服务所在机器。">
-            <div className="flex w-80 max-w-full items-center gap-1.5">
-              <input
-                aria-label="日志目录"
-                className={`${advancedInput} flex-1 font-mono`}
-                value={draft.app_log_dir}
-                onChange={(event) =>
-                  set({ app_log_dir: event.target.value })
-                }
-              />
-              <button
-                type="button"
-                className={advancedButton}
-                onClick={() => setLogDirectoryPickerOpen(true)}
-              >
-                <FolderOpen size={15} />
-                选择目录
-              </button>
-            </div>
           </AdvancedSettingRow>
         </AdvancedSettingSection>
 
@@ -518,14 +476,6 @@ export function InitWizard({
         onCancel={resetAdvancedDraft}
         onSave={onSave}
         error={saveError}
-      />
-      <DirectoryPicker
-        open={logDirectoryPickerOpen}
-        initialPath={draft.app_log_dir}
-        onClose={() => setLogDirectoryPickerOpen(false)}
-        onSelect={(path) => {
-          set({ app_log_dir: path })
-        }}
       />
       {feedback}
     </div>
@@ -632,26 +582,10 @@ export function InitWizard({
                       ]}
                     />
                     <p className="mt-1.5 text-[13px] leading-relaxed text-ink-3">
-                      仅影响日志详细程度：「本地开发」打印较详细日志（INFO
-                      及以上），「预发布 / 生产」更安静（仅警告及以上）。
                       <span className="text-ink-2">
                         不改变交易行为，与实盘 / 模拟无关。
                       </span>
                     </p>
-                    <label className={labelCls}>日志目录</label>
-                    <input
-                      className={inputCls}
-                      value={draft.app_log_dir}
-                      onChange={(e) => set({ app_log_dir: e.target.value })}
-                    />
-                    <label className={labelCls}>日志滚动</label>
-                    <input
-                      className={inputCls}
-                      value={draft.axile_log_rotation}
-                      onChange={(e) =>
-                        set({ axile_log_rotation: e.target.value })
-                      }
-                    />
                     <Section label="自定义算法">
                       {algorithmExtensions}
                     </Section>

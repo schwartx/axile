@@ -5,7 +5,7 @@ export type EvidenceTarget =
 
 export interface EvidenceDates { from: string; to: string }
 export type EvidenceProfile = 'shareable' | 'internal'
-export interface EvidenceOptions { profile: EvidenceProfile; includeLogs: boolean; dates: EvidenceDates }
+export interface EvidenceOptions { profile: EvidenceProfile; dates: EvidenceDates }
 
 /** 上海自然日，不受浏览器所在时区影响。 */
 export function evidenceDay(timestamp: number): string {
@@ -43,7 +43,7 @@ export function evidenceDateError(dates: EvidenceDates): string | null {
 }
 
 export function evidenceUrl(target: EvidenceTarget, options: EvidenceOptions): string {
-  const params = new URLSearchParams({ profile: options.profile, include_logs: String(options.includeLogs) })
+  const params = new URLSearchParams({ profile: options.profile })
   if (target.kind === 'execution') {
     return '/account/executions/' + encodeURIComponent(target.executionId) + '/evidence?' + params
   }

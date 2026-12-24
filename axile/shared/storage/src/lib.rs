@@ -79,10 +79,8 @@ pub mod instrument_catalog;
 pub mod journal;
 pub(crate) mod json_codec;
 pub mod log_reader;
-pub mod logging;
 #[cfg(feature = "python")]
 mod logging_python;
-mod logging_rotation;
 pub(crate) mod maintenance_ops;
 pub(crate) mod migrations;
 pub(crate) mod notification_context;
@@ -126,10 +124,10 @@ pub mod account {
 pub mod history;
 #[cfg(feature = "python")]
 pub mod server {
-    pub use crate::migrations::migration_upgrade;
     pub use crate::evidence_ops::{
         collect_evidence_with_control, evidence_local_time, evidence_naive_time,
     };
+    pub use crate::migrations::migration_upgrade;
     pub use crate::notification_context::build as execution_notification_context;
 
     pub fn evidence_reconciliation(

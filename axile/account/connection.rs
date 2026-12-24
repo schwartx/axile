@@ -178,7 +178,7 @@ impl Account {
             let request = json!({"binding":{"account_id":self.account_id,"instance_id":self.instance,"config_key":self.key},
                 "sequence":sequence,"observation":observation,"history":history,"post_close_trader_disconnect":post_close});
             if let Err(e) = db::connection_observe(&self.path, &request) {
-                eprintln!("账户连接观察保存失败 {e}");
+                crate::runtime::trace::diagnostic(303, format_args!("账户连接观察保存失败 {e}"));
             }
         } else if status == "error" || (status == "recovering" && reconcile) {
             self.ledger
@@ -444,7 +444,7 @@ impl Account {
         }
         if self.plugin.manifest["history_trades"] == true {
             for error in self.sync_activity(&broker, "", false, true)? {
-                eprintln!("账户成交补查未完成 {error}");
+                crate::runtime::trace::diagnostic(304, format_args!("账户成交补查未完成 {error}"));
             }
         }
         let current = broker.state()?;
@@ -492,7 +492,7 @@ impl Account {
 
     pub(super) fn finish_quota(&self) {
         if let Err(error) = self.risk.finish(self) {
-            eprintln!("账户额度会话提交失败 {error:?}");
+            crate::runtime::trace::diagnostic(305, format_args!("账户额度会话提交失败 {error:?}"));
             self.stop(false);
         }
         self.maintenance.notify_one();
@@ -599,7 +599,7 @@ impl Account {
                 Ok(Some(at)) => at,
                 Ok(None) => continue,
                 Err(error) => {
-                    eprintln!("账户恢复失败 {error:?}");
+                    crate::runtime::trace::diagnostic(306, format_args!("账户恢复失败 {error:?}"));
                     self.clock.monotonic() + COOLDOWN
                 }
             };

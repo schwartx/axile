@@ -42,6 +42,10 @@ impl Counters {
             event.notify_one();
         }
     }
+    pub fn signal_next(&mut self, ms: i64) {
+        let next = self.flow.quota.next(ms);
+        self.signal(next);
+    }
     pub fn signal(&self, ticket: Option<u64>) {
         if let Some(id) = ticket {
             if let Some(event) = self.waiters.get(&id).or(self.executor.as_ref()) {
@@ -198,12 +202,15 @@ impl Counters {
             .controls
             .get_mut(id)
             .ok_or_else(|| Error::internal("流控会话已结束"))?;
-        b.quota.confirm(session, index, ms, now).map_err(Into::into)
+        let result = b.quota.confirm(session, index, ms, now);
+        self.signal_next(ms);
+        result.map_err(Into::into)
     }
     pub(crate) fn finish(
         &mut self,
         id: &str,
         index: usize,
+        ms: i64,
         failed: bool,
         order: Option<String>,
         limit: Option<(&str, i64)>,
@@ -216,7 +223,10 @@ impl Counters {
             .controls
             .get_mut(id)
             .ok_or_else(|| Error::internal("流控会话已结束"))?;
-        session.outcome(index, failed, order).map_err(Into::into)
+        self.flow.quota.finish_permit(session, index);
+        let result = session.outcome(index, failed, order);
+        self.signal_next(ms);
+        result.map_err(Into::into)
     }
 }
 

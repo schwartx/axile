@@ -5,6 +5,7 @@ from math import ceil, exp, expm1, floor, isfinite
 from axile.algorithms.api import ALL_ORDER_PARAM_MODELS, AlgorithmContext, Number, Quote, parameters, register_algorithm
 from axile.algorithms.common.limits import execute_slice
 from axile.algorithms.common.params import wait_limit
+from axile.trace import trace
 
 
 @parameters
@@ -34,6 +35,7 @@ def choose_price(quote: Quote, buy: bool, tick: float, seconds: float, params: F
             rate *= params.thin_factor
         probability = -expm1(-rate * seconds)
         saving = probability * distance - (1 - probability) * params.miss_cost_ticks
+        trace(distance, rate, seconds, probability, saving, best_saving)
         if saving > best_saving:
             best_price, best_saving = opposite[0] - sign * distance * tick, saving
     return best_price
@@ -77,12 +79,14 @@ async def fill_probability(ctx: AlgorithmContext, params: FillProbabilityParams)
         if first:
             wait = min(wait, params.passive_seconds)
             price = choose_price(quote, ctx.buy, tick, wait, params)
+        trace(first, price, mid, tick, params.max_cost_ticks, ctx.buy)
         price = protected_price(price, mid, tick, params.max_cost_ticks, ctx.buy)
         if price <= 0:
             raise ValueError("保护范围内无有效报价")
         quantity = state.available
         if first and (price >= opposite if ctx.buy else price <= opposite):
             quantity = min(quantity, depth)
+        trace(price, opposite, depth, state.available, quantity, wait)
         detail = await execute_slice(ctx, quantity, price, min(deadline, ctx.now + wait))
         details.append(detail)
         if detail.get("skipped"):

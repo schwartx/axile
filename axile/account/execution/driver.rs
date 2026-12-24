@@ -158,6 +158,13 @@ pub struct Run {
     pub(super) algorithms: Arc<dyn Algorithms>,
 }
 impl Run {
+    fn trace_owner(&self, id: u64) {
+        crate::runtime::trace::record(111, || {
+            axile_trace::bind_leg(id);
+            axile_trace::value(111, &self.inputs.account_id);
+            axile_trace::value(111, &self.key);
+        });
+    }
     pub fn complete(&self, cmd: Arc<Command>, reply: Response) {
         self.completed.lock().unwrap().push((cmd, reply));
         self.control.wake.notify_one();
@@ -168,6 +175,7 @@ impl Run {
             .read(|book| self.control.checkpoint(book.interruption()))
     }
     fn respond(&self, cmd: &Command, response: Response) -> Result<()> {
+        let _trace = crate::runtime::trace::observe(self.engine.trace_leg(cmd.leg));
         let launch = matches!(cmd.action, Action::Launch);
         if launch {
             self.broker.host.streams.remove(&cmd.symbol);
@@ -223,6 +231,7 @@ impl Run {
         Ok(())
     }
     fn advance(&self) -> Result<axile_accounting::engine::Batch> {
+        let _trace = crate::runtime::trace::observe(self.engine.owner);
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
         if book.execution() != Some(&self.key) {
@@ -275,6 +284,7 @@ impl Run {
             for cmd in batch.commands {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
+                    run.trace_owner(cmd.leg);
                     let feed = run.broker.host.streams.register(run, &cmd);
                     run.algorithms.clone().launch(Leg {
                         run: run.clone(),
@@ -344,6 +354,7 @@ pub(super) fn drive(
         algorithms: (account.strategy.algorithms)(),
     });
     let engine = &run.engine;
+    run.trace_owner(engine.owner);
     engine.risk.lock().unwrap().executor = Some(run.control.wake.clone());
     let outcome = account.runtime.block_on(async {
         let mut workers = JoinSet::new();
@@ -365,7 +376,7 @@ pub(super) fn drive(
         run.broker.host.streams.clear();
         let args = serde_json::json!({"symbols": [], "contracts": {}});
         if let Err(error) = run.broker.request("subscribe", &args, None, None) {
-            eprintln!("结束执行行情订阅失败 {error}");
+            crate::runtime::trace::diagnostic(307, format_args!("结束执行行情订阅失败 {error}"));
         }
     }
     let (summary, assets) = {
@@ -374,6 +385,7 @@ pub(super) fn drive(
             let mut risk = engine.risk.lock().unwrap();
             risk.executor = None;
             driver.release_queued(&mut risk.flow);
+            risk.signal_next(run.control.clock.ms());
         }
         outcome?;
         closed?;

@@ -18,6 +18,7 @@ from axile.algorithms.api import (
 )
 from axile.algorithms.common.limits import follow, reprice_when
 from axile.algorithms.common.params import ChaseParamsMixin, wait_limit
+from axile.trace import trace
 
 _ORDER_TYPES = {"LIMIT": "限价", "MARKET": "市价"}
 
@@ -76,6 +77,7 @@ class SingleMakerParams(ChaseParamsMixin):
 
 
 def _limit_price(quote: Quote, params: SingleMakerParams, passive: bool) -> float:
+    trace(quote.book_valid, passive, quote.bid, quote.ask)
     if quote.book_valid:
         return quote.passive if passive else quote.active
     if params.on_missing_book == "last":
@@ -91,7 +93,9 @@ async def _last_quote(ctx: AlgorithmContext, order: OrderHandle, params: SingleM
     if not tick or not isfinite(tick) or tick <= 0:
         return
     step = Decimal(str(tick))
-    initial = Decimal(str(order.initial_price))
+    initial_price = order.initial_price
+    trace(initial_price, tick, params.max_slippage_ticks, deadline)
+    initial = Decimal(str(initial_price))
 
     def final_price(quote: Quote) -> float | None:
         if not quote.book_valid:
@@ -116,6 +120,7 @@ async def single_maker(ctx: AlgorithmContext, params: SingleMakerParams) -> None
     deadline = ctx.start + params.max_wait_seconds
     order_type = params.close_order_type if ctx.closing else params.open_order_type
     quote = ctx.quote
+    trace(order_type, params.on_missing_book, deadline)
     if order_type == "MARKET" or (not quote.book_valid and params.on_missing_book == "market"):
         order = await ctx.market(deadline=deadline)
         await order.wait_until(deadline)
@@ -125,6 +130,7 @@ async def single_maker(ctx: AlgorithmContext, params: SingleMakerParams) -> None
     order = await ctx.limit(_limit_price(quote, params, passive), deadline=deadline)
     scope = "close" if ctx.closing else "open"
     final = params.deadline_reprice_enabled and passive and scope in params.order_scope
+    trace(passive, final, deadline)
     await follow(ctx, order, params, passive, deadline - params.lead_seconds if final else deadline)
     if final and order.pending:
         await _last_quote(ctx, order, params, deadline)

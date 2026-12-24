@@ -82,7 +82,11 @@ pub type TradeWriter = (
     JoinHandle<Result<(), AnalysisError>>,
 );
 
-pub fn start_trade_writer(path: PathBuf, account: i64) -> std::io::Result<TradeWriter> {
+pub fn start_trade_writer(
+    path: PathBuf,
+    account: i64,
+    failed: fn(i64, &AnalysisError),
+) -> std::io::Result<TradeWriter> {
     let (send, receive) = mpsc::channel();
     let send = std::sync::Arc::new(send);
     crate::storage_connection::register_trades(&path, account, &send)
@@ -104,7 +108,7 @@ pub fn start_trade_writer(path: PathBuf, account: i64) -> std::io::Result<TradeW
                 let mut waiting: Vec<_> = ack.into_iter().collect();
                 if !rows.is_empty() {
                     while let Err(error) = save_account_trades(&path, account, &rows) {
-                        eprintln!("账户 {account} 成交写入失败，保留本批重试: {error}");
+                        failed(account, &error);
                         match receive.recv_timeout(Duration::from_secs(1)) {
                             Ok((next, done)) => {
                                 rows.extend(next);
@@ -141,8 +145,8 @@ fn save_account_trades(
         // 只在本次写事务内采用唯一的历史归属。没有委托证据也要保存成交。
         let missing: Vec<_> = trades
             .iter()
-            .filter(|((_, fill, _, _), owner, _)| owner.is_none() && !fill.0.is_empty())
-            .map(|((key, fill, _, _), _, _)| (key.0.clone(), fill.0.clone()))
+            .filter(|((_, fill, _), owner, _)| owner.is_none() && !fill.0.is_empty())
+            .map(|((key, fill, _), _, _)| (key.0.clone(), fill.0.clone()))
             .collect();
         let links: std::collections::HashMap<_, _> =
             crate::execution_reads::execution_links(&c, account, &missing, true)?
@@ -150,10 +154,11 @@ fn save_account_trades(
                 .filter_map(|(s, o, e)| Some(((s, o), e?)))
                 .collect();
         let mut count = 0;
-        let mut statement=c.prepare_cached("INSERT INTO account_trade(account_id,trade_key,execution_id,symbol,trade_time_us,trade_id,order_id,trade_volume,trade_price,trade_value,extra,fee,fee_currency,price_currency,value_currency,rate,reference)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+        let mut statement=c.prepare_cached("INSERT INTO account_trade(account_id,trade_key,execution_id,symbol,trade_time_us,trade_id,order_id,trade_volume,trade_price,trade_value,extra,fee,fee_currency,price_currency,value_currency,rate,reference,realized_pnl)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
             ON CONFLICT(account_id,trade_key) DO UPDATE SET
                 execution_id=coalesce(account_trade.execution_id,excluded.execution_id),
+                realized_pnl=coalesce(account_trade.realized_pnl,excluded.realized_pnl),
                 fee=coalesce(account_trade.fee,excluded.fee),
                 fee_currency=coalesce(account_trade.fee_currency,excluded.fee_currency),
                 price_currency=coalesce(account_trade.price_currency,excluded.price_currency),
@@ -166,12 +171,13 @@ fn save_account_trades(
                     CASE WHEN json_extract(account_trade.extra,'$.multiplier') IS NULL AND json_extract(excluded.extra,'$.multiplier') IS NOT NULL
                         THEN json_object('multiplier',json_extract(excluded.extra,'$.multiplier')) ELSE '{}' END))
             WHERE ((account_trade.execution_id IS NULL AND excluded.execution_id IS NOT NULL )
+                   OR (account_trade.realized_pnl IS NULL AND excluded.realized_pnl IS NOT NULL)
                    OR (json_extract(account_trade.extra,'$.multiplier') IS NULL AND json_extract(excluded.extra,'$.multiplier') IS NOT NULL)
                    OR (account_trade.rate IS NULL AND excluded.rate IS NOT NULL)
                    OR (account_trade.fee IS NULL AND excluded.fee IS NOT NULL))
               AND account_trade.trade_price=excluded.trade_price AND account_trade.trade_volume=excluded.trade_volume
               AND (account_trade.order_id IS NULL OR account_trade.order_id IN ('null','\"\"') OR account_trade.order_id=excluded.order_id)").map_err(super::sql)?;
-        for ((identity, fill, info, raw), owner, unit) in trades {
+        for ((identity, fill, info), owner, unit) in trades {
             let (symbol, day, exchange, trade_id) = identity;
             let (order, time, volume, price, value) = fill;
             let at = crate::time_us::parse(time).map_err(facts_error)?;
@@ -186,7 +192,7 @@ fn save_account_trades(
                 "position_side":info.position_side,"timestamp":info.timestamp,"client_order_id":info.client_order_id,
                 "commission":info.commission,"commission_asset":info.commission_asset,"hedge_flag":info.hedge_flag,
                 "order_sys_id":info.order_sys_id,"offset_flag":(!info.offset_flag.is_empty()).then_some(&info.offset_flag),
-                "account_id":info.account_id,"raw":raw.for_display(),"multiplier":unit
+                "account_id":info.account_id,"multiplier":unit
             });
             extra.as_object_mut().unwrap().retain(|_, v| !v.is_null());
             let id = trade_key(symbol, trade_id, exchange, day)
@@ -212,7 +218,8 @@ fn save_account_trades(
                     conversion.map(|v| &v.0),
                     conversion.map(|v| &v.1),
                     conversion.map(|v| v.2),
-                    conversion.map(|v| conversion_reference(v).to_string())
+                    conversion.map(|v| conversion_reference(v).to_string()),
+                    info.realized_pnl
                 ])
                 .map_err(super::sql)?;
         }

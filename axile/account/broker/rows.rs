@@ -48,6 +48,21 @@ fn side(s: &S) -> Result<String> {
     }
 }
 
+fn identity(value: &AxIdentity) -> Result<Option<a::NativeIdentity>> {
+    let fields = unsafe { slice(value.fields, value.count)? };
+    if value.fields.is_null() {
+        return Ok(None);
+    }
+    let mut map = a::NativeIdentity::with_capacity(fields.len());
+    for field in fields {
+        let key = text(&field.key)?.to_owned();
+        if map.insert(key, text(&field.value)?.to_owned()).is_some() {
+            return Err(Error::invalid("委托身份字段重复"));
+        }
+    }
+    Ok(Some(map))
+}
+
 pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
     let status = match text(&r.status)? {
         "SUBMITTED" => a::SUBMITTED,
@@ -86,7 +101,7 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
         client_order_id: text(&r.client_order_id)?.into(),
         exchange_time: optional(&r.exchange_time)?,
         exchange_order_id: text(&r.exchange_order_id)?.into(),
-        native_identity: evidence::identity(&r.identity)?,
+        native_identity: identity(&r.identity)?,
         ..Default::default()
     };
     Ok((
@@ -103,7 +118,6 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
             optional(&r.update_time)?.unwrap_or_else(|| clock.now()),
         ),
         info,
-        evidence::raw(&r.raw)?,
     ))
 }
 
@@ -136,6 +150,7 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
         || !r.volume.is_finite()
         || r.volume <= 0.
         || !r.commission.is_finite()
+        || (r.has_realized_pnl != 0 && !r.realized_pnl.is_finite())
         || !r.unit.is_finite()
         || r.unit < 0.
     {
@@ -154,6 +169,7 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
         position_side: text(&r.position_side)?.into(),
         timestamp: (r.timestamp_ms > 0).then_some(r.timestamp_ms),
         client_order_id: text(&r.client_order_id)?.into(),
+        realized_pnl: (r.has_realized_pnl != 0).then_some(r.realized_pnl),
         commission: (r.has_commission != 0).then_some(r.commission),
         commission_asset: text(&r.commission_asset)?.into(),
         hedge_flag: text(&r.hedge_flag)?.into(),
@@ -172,7 +188,6 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
             r.volume * r.price,
         ),
         info,
-        evidence::raw(&r.raw)?,
     );
     Ok(Fill {
         row,

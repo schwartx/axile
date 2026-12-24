@@ -39,9 +39,15 @@ async fn consume(app: App) {
         for (id, source, detail) in events {
             match source.as_str() {
                 "closed" => closed = true,
-                "trace" => trace::collect(&app, id).await,
-                "error" => eprintln!("账户主管异常 account_id={id} {detail}"),
-                "quota_disconnected" => eprintln!("额度通知流中断 account_id={id}"),
+                "trace" => trace::collect(&app, Some(id)).await,
+                "error" => crate::runtime::trace::diagnostic(
+                    319,
+                    format_args!("账户主管异常 account_id={id} {detail}"),
+                ),
+                "quota_disconnected" => crate::runtime::trace::diagnostic(
+                    320,
+                    format_args!("额度通知流中断 account_id={id}"),
+                ),
                 event => {
                     app.events.changed(event);
                     if matches!(event, "account_analysis" | "ready") {
@@ -106,6 +112,7 @@ pub(super) async fn start(
         tasks.push(analysis::start(app).await?);
         tasks.push(transfer::start(app).await?);
         let owner = manager.clone();
+        tasks.push(tokio::spawn(trace::watch(app.clone())));
         tasks.push(tokio::spawn(consume(app.clone())));
         tasks.push(tokio::spawn(async move {
             if let Err(error) = owner.clone().restore().await {

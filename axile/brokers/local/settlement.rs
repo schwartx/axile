@@ -86,18 +86,7 @@ impl Local {
             assets["currency"],
             [now.to_rfc3339(), now.timestamp_millis()],
             assets["source"],
-            [
-                assets["raw"].as_str().unwrap_or_default(),
-                "",
-                "",
-                null,
-                null,
-                [],
-                null,
-                {},
-                null,
-                true
-            ]
+            ["", "", null, null, [], null, {}, null, true]
         ]);
         let positions: Vec<_> = assets["positions"]
             .as_array()
@@ -111,7 +100,6 @@ impl Local {
                     p.get("available_volume").unwrap_or(&p["volume"]),
                     p["market_value"],
                     p["avg_price"],
-                    p["raw"].as_str().unwrap_or_default(),
                     p["last_price"],
                     p["quote_asset"],
                     [
@@ -221,23 +209,21 @@ impl Local {
         )?;
         let mut data = serde_json::to_value(request.run().map_err(anyhow::Error::msg)?)?;
         data["report"]["coverage"] = coverage;
+        trace::settlement(&data);
         let mut positions = Vec::new();
         for (key, leg) in data["state"]["legs"]
             .as_object()
             .context("合约结算未返回持仓")?
         {
-            let mut detail = data["legs"][key].clone();
-            detail["mark"] = leg["mark"].clone();
-            detail["pending"] = leg["pending"].clone();
+            let detail = &data["legs"][key];
+            trace::position(key, leg, detail);
             positions.push(json!({"symbol":leg["symbol"],"direction":if leg["sign"]==1{"多头"}else{"空头"},
                 "volume":leg["qty"],"available_volume":leg["qty"],"avg_price":leg["basis"],"market_value":detail["notional"],
-                "today_volume":leg["today"],"isolated":leg["isolated"],"raw":detail.to_string()}));
+                "today_volume":leg["today"],"isolated":leg["isolated"]}));
         }
-        let raw = json!({"margin":data["margin"],"maintenance":data["maintenance"],"unrealized":data["unrealized"],
-            "simulation_status":data["status"],"simulation_report":data["report"]});
         let assets = json!({"total_asset":data["equity"],"available_cash":data["cash"],"positions":positions,
             "currency":book.assets["currency"],"market_value":null,"source":"signal_follow","positions_known":true,
-            "contract_state":data["state"],"raw":raw.to_string()});
+            "contract_state":data["state"]});
         Ok((assets, data["report"].take(), unit))
     }
 
@@ -281,6 +267,8 @@ impl Local {
                     fill.opening = f["open"] == true;
                 }
                 let volume = f["quantity"].as_f64().context("缺少成交量")?;
+                *fill.realized_pnl.get_or_insert(0.) +=
+                    f["pnl"].as_f64().context("缺少已实现盈亏")?;
                 fill.volume += volume;
                 fill.price += volume * price;
             }

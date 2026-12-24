@@ -3,8 +3,8 @@
 use crate::runtime::{Error, Result};
 use axile_broker_abi::{
     json_reply, AxBrokerApi, AxBrokerInit, AxCancelRequest, AxHost, AxIdentity, AxIdentityField,
-    AxMark, AxMarketTrade, AxOrder, AxRaw, AxRawField, AxStr, AxTrade, AxWalletBalance,
-    AxWalletPosition, AxWalletUpdate, AX_BROKER_ABI,
+    AxMark, AxMarketTrade, AxOrder, AxStr, AxTrade, AxWalletBalance, AxWalletPosition,
+    AxWalletUpdate, AX_BROKER_ABI,
 };
 use libloading::Library;
 use serde_json::{json, Value};
@@ -138,8 +138,6 @@ impl Installation {
                 || (*p).cancel_size as usize != size_of::<AxCancelRequest>()
                 || (*p).identity_size as usize != size_of::<AxIdentity>()
                 || (*p).identity_field_size as usize != size_of::<AxIdentityField>()
-                || (*p).raw_size as usize != size_of::<AxRaw>()
-                || (*p).raw_field_size as usize != size_of::<AxRawField>()
             {
                 return Err(Error::invalid("交易接口 ABI 结构体大小不匹配"));
             }
@@ -152,6 +150,19 @@ impl Installation {
             || api.send_cancel.is_none()
         {
             return Err(Error::invalid("交易接口函数表不完整"));
+        }
+        // Optional extension. Older brokers keep their original function table.
+        unsafe {
+            if let Ok(install) =
+                lib.get::<axile_broker_abi::AxInstallTrace>(b"axile_broker_trace_v1\0")
+            {
+                if let Some(set) = *install {
+                    set(Some(crate::runtime::trace::scope));
+                }
+            }
+        }
+        unsafe {
+            crate::runtime::trace::install(&lib, path);
         }
         *loaded = Some((lib, api));
         Ok(api)

@@ -63,7 +63,7 @@ impl Error {
     }
 
     pub fn internal(error: impl std::fmt::Display) -> Self {
-        eprintln!("Axile 服务异常: {error}");
+        crate::runtime::trace::diagnostic(321, format_args!("Axile 服务异常: {error}"));
         Self::new(500, "服务器错误")
     }
 }

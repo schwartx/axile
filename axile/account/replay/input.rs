@@ -259,7 +259,7 @@ impl Snapshot<'_> {
         t: &activity::TradeRow,
         paired: Option<&OrderData>,
     ) -> Option<Input> {
-        let ((symbol, day, exchange, _), f, info, _) = t;
+        let ((symbol, day, exchange, _), f, info) = t;
         let execution_id = match book
             .order_execution(&(symbol.clone(), f.0.clone()))
             .or_else(|| {
@@ -308,8 +308,8 @@ impl Snapshot<'_> {
                 position_side: if p.1 { "LONG" } else { "SHORT" },
                 quantity: p.2,
                 available_quantity: Some(p.3),
-                today_quantity: p.9 .0 .0,
-                frozen_quantity: p.9 .4,
+                today_quantity: p.8 .0 .0,
+                frozen_quantity: p.8 .4,
             });
         }
         Some(Input::Account {

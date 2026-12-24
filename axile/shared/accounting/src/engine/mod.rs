@@ -5,7 +5,6 @@ mod progress;
 mod results;
 mod stop;
 mod targets;
-mod trace;
 use crate::reports::Gap;
 pub use progress::Sweep;
 pub use stop::{Cancellation, Cleanup};
@@ -109,7 +108,6 @@ impl From<crate::resident::Error> for Failure {
     }
 }
 
-#[derive(axile_trace::TraceVariant)]
 pub enum Action {
     /// 生成执行计划
     Plan(Vec<Candidate>),
@@ -296,9 +294,15 @@ pub struct Driver {
     sweep: Option<progress::Sweep>,
     control: String,
     dispatching: HashMap<u64, (crate::control::Ticket, Option<String>, bool)>,
+    quota_deadline: Option<f64>,
+    quota_watch: bool,
     quota_waits: std::collections::BTreeMap<crate::control::Ticket, Command>,
 }
 impl Driver {
+    /// Reserved from the same ticket sequence as strategy legs.
+    pub fn owner(&self) -> u64 {
+        self.owner
+    }
     fn job(&self, leg: u64) -> LedgerResult<&Job> {
         self.jobs
             .iter()
@@ -323,9 +327,7 @@ impl Driver {
     }
 }
 
-#[axile_trace::trace_impl(MAP_1)]
 impl Driver {
-    #[record(crate::engine::trace)]
     pub fn start_engine(
         book: &mut Resident,
         risk: &Risk,
@@ -368,6 +370,8 @@ impl Driver {
             sweep: None,
             control,
             dispatching: HashMap::new(),
+            quota_deadline: None,
+            quota_watch: false,
             quota_waits: Default::default(),
         })
     }
@@ -384,7 +388,6 @@ impl Driver {
         }
         Ok(())
     }
-    #[record(crate::engine::trace)]
     pub fn respond(
         &mut self,
         book: &mut Resident,
@@ -415,7 +418,6 @@ impl Driver {
         job.complete(book, &cmd.action, reply, now)?;
         Ok(())
     }
-    #[record(crate::engine::trace)]
     pub fn strategy_finished(
         &mut self,
         run: &str,
@@ -429,9 +431,9 @@ impl Driver {
         if let Some(f) = failure {
             job.error.get_or_insert(f);
         }
+        self.quota_watch |= job.pending.is_some();
         Ok(())
     }
-    #[record(crate::engine::trace)]
     pub fn stop_engine(&mut self, run: &str, cancel: bool) -> LedgerResult<()> {
         self.require(run)?;
         self.stop.get_or_insert(cancel);

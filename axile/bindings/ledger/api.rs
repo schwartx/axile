@@ -369,6 +369,7 @@ impl StandaloneReports {
         book.remember_metadata(
             key.clone(),
             OrderMetadata {
+                leg: None,
                 execution_id,
                 intent_id,
                 parent_order_id,

@@ -1221,6 +1221,9 @@ fn account_trades(
             .map_err(invalid)?;
         let mut view = columns(&t, TRADE, &evidence)?;
         restore_trade(&mut view);
+        if let Some(pnl) = t.get("realized_pnl").filter(|v| v.is_number()) {
+            view.insert("realized_pnl".into(), pnl.clone());
+        }
         for key in ["trade_id", "order_id"] {
             let default = if t[key].is_null() { "absent" } else { "value" };
             t.insert(

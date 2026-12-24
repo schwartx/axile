@@ -45,7 +45,13 @@ impl Ledger {
         f(&mut self.lock())
     }
     pub fn start_writer(&self, path: &str, id: i64) -> Result<TradeWriter> {
-        let (send, worker) = axile_storage::start_trade_writer(path.into(), id)?;
+        let (send, worker) =
+            axile_storage::start_trade_writer(path.into(), id, |account, error| {
+                crate::runtime::trace::diagnostic(
+                    311,
+                    format_args!("账户 {account} 成交写入失败，保留本批重试: {error}"),
+                );
+            })?;
         *self.inner.sender.lock().unwrap() = Some(send);
         Ok(TradeWriter(worker))
     }
@@ -208,8 +214,12 @@ impl Ledger {
         if let Some(replay) = self.replay() {
             replay.capture_resolved(&book, before.1);
         }
-        self.publish_trades(&mut book)?;
-        Ok(book.change_cursor() != before.0)
+        let result = self.publish_trades(&mut book);
+        let changed = book.change_cursor() != before.0;
+        let resolved = book.take_resolved_traces();
+        drop(book);
+        super::trace::bind_resolved(resolved);
+        result.map(|_| changed)
     }
 
     pub fn set_replay(&self, binding: Option<replay::Binding>) {

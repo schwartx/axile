@@ -21,10 +21,11 @@ mod server;
 pub mod service;
 mod signal;
 pub use signal::signal_market;
+pub mod trace;
 mod watch;
 
 pub(crate) use crate::pb;
-pub const PROTOCOL_VERSION: u32 = 37;
+pub const PROTOCOL_VERSION: u32 = 38;
 
 use axile_storage::account as db;
 use broker::Broker;
@@ -134,6 +135,7 @@ impl Account {
         if config.is_null() || !config["archived_at"].is_null() {
             return Ok(None);
         }
+        trace::prepare();
         let broker_type = config["broker_type"].as_str().unwrap();
         let plugin = crate::broker_registry::resolve(broker_type)?;
         let descriptor = plugin.descriptor();

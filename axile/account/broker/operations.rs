@@ -241,7 +241,7 @@ impl Broker {
         let day = a.ledger.lock().current_trading_day().to_owned();
         let mut seen = HashSet::new();
         let mut result = Vec::new();
-        for ((symbol, date, exchange, id), (_, time, volume, price, _), info, _) in
+        for ((symbol, date, exchange, id), (_, time, volume, price, _), info) in
             fills.into_iter().map(|f| f.row)
         {
             if day != date || date.is_empty() || exchange.is_empty() {

@@ -5,15 +5,17 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from functools import partial
 from math import isfinite
 from threading import Thread
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
+import axile.trace as trace_context
 from axile.algorithms.exceptions import AlgorithmParamsError, OrderInputValidationError
 from axile.shared._native import _trading
+from axile.trace import trace
 
 Progress = _trading.Progress
 
@@ -188,6 +190,8 @@ class OrderHandle:
     async def wait_until(self, deadline: float | None, *, or_quote: bool = False) -> str:
         """等到执行时钟的绝对截止时间，超时保留委托。"""
         outcome, _, _ = await _wait(self._ctx._wait_order(self._handle, or_quote, deadline))
+        if not or_quote or outcome != "quote":
+            trace(self._handle, deadline, or_quote, outcome)
         return outcome
 
     async def quotes(self, *, until: float) -> AsyncIterator[Quote]:
@@ -202,11 +206,13 @@ class OrderHandle:
         return await self._cancel_until(self._ctx.now + timeout, for_replace)
 
     async def _cancel_until(self, deadline: float, for_replace: bool) -> str:
+        trace(self._handle, deadline, for_replace)
         if for_replace:
             self._ctx._evidence.set(None)
             status, _, _ = await self._ctx._prepare_replace(self._handle, deadline)
         else:
             status, _, _ = await self._ctx._cancel(self._handle, deadline)
+        trace(self._handle, status)
         return status
 
     async def replace(
@@ -224,12 +230,15 @@ class OrderHandle:
             if quantity is not None and (isinstance(quantity, bool) or not isfinite(quantity) or quantity <= 0):
                 raise OrderInputValidationError("改价数量必须为正数")
             status = await self._cancel_until(deadline, for_replace=True)
+            trace(self._handle, status, deadline)
             if status != "cancelled" or self._ctx.now >= deadline:
                 return self
             price = price(self._ctx.quote)
+            trace(self._handle, price, market)
             if price is None:
                 return self
         request, quote = self._ctx._order_input(quantity, price, market, False)
+        trace(self._handle, quantity, request[1], market, deadline)
         await self._ctx._receipt(self._ctx._replace(self._handle, request, quote, deadline))
         return self
 
@@ -289,10 +298,13 @@ class AlgorithmContext(_Leg):
 
     async def sleep(self, seconds: float) -> None:
         """按执行时钟等待指定秒数。"""
-        await _wait(self._wait_until(self.now + seconds))
+        timestamp = self.now + seconds
+        trace(seconds, timestamp)
+        await _wait(self._wait_until(timestamp))
 
     async def until(self, timestamp: float) -> None:
         """等到指定的单调时间点。"""
+        trace(timestamp)
         await _wait(self._wait_until(timestamp))
 
     async def next_trade(self, timeout: float | None = None) -> _trading.Trade | None:
@@ -343,7 +355,11 @@ class AlgorithmContext(_Leg):
         ident, future = pending
         try:
             _, handle, _ = await future
+            trace(ident, handle)
             return handle
+        except ExecutionError as exc:
+            trace(ident, exc.code, exc.retry_after)
+            raise
         finally:
             self._forget(ident)
 
@@ -368,15 +384,19 @@ class AlgorithmContext(_Leg):
     ) -> OrderHandle:
         """返回已获得发送回执的句柄。柜台受理、部分成交与核清由句柄分别呈现。"""
         request, quote = self._order_input(quantity, price, market, retain)
+        trace(quantity, request[1], market, retain, deadline)
         return OrderHandle(self, await self._receipt(self._submit(request, quote, deadline)))
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交交易接口期权指令并等待柜台终态。"""
+        trace(action, self.target, check_value, interval, timeout)
         await self._exercise((action, int(self.target), check_value, interval), self.now + timeout)
 
     async def compute[T](self, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         """在算法事件循环外运行同步推理。异步服务可直接 await。"""
-        return await asyncio.get_running_loop().run_in_executor(_models, partial(function, *args, **kwargs))
+        return await asyncio.get_running_loop().run_in_executor(
+            _models, copy_context().run, partial(function, *args, **kwargs)
+        )
 
 
 class _AccountContext(AlgorithmContext, _trading.Leg):
@@ -434,7 +454,16 @@ class _AlgorithmLoop:
 
     @staticmethod
     async def _invoke(leg):
-        await _AccountContext(leg)._invoke()
+        ctx = _AccountContext(leg)
+        token = trace_context._leg.set(ctx._trace_leg)
+        try:
+            trace(ctx.symbol, ctx.initial, ctx.target, ctx.buy, ctx.closing, ctx.clearing)
+            await ctx._invoke()
+        except ExecutionError as exc:
+            trace(exc.code, exc.blocked, exc.retry_after)
+            raise
+        finally:
+            trace_context._leg.reset(token)
 
     def suspend(self, run, leg, ticket):
         future = self.loop.create_future()

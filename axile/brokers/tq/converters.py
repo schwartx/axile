@@ -11,7 +11,7 @@ from axile.brokers.python.fields import field_float as _float
 from axile.shared._native import _trading
 from axile.shared._native._core import tq_to_axile, tq_trade_fields
 from axile.shared.constants.trading import OrderType, PositionDirection
-from axile.shared.serialization import encode_fields
+from axile.trace import trace
 
 
 def _iso_from_nano(nanos: int) -> str:
@@ -99,6 +99,16 @@ def to_order(row: Mapping) -> _trading.Order:
     volume = _float(row, "volume_orign")
     filled = max(0.0, volume - _float(row, "volume_left"))
     price_type = row.get("price_type")
+    trace(
+        row.get("order_id"),
+        row.get("exchange_order_id"),
+        row.get("time_condition"),
+        row.get("volume_condition"),
+        row.get("offset_leg2"),
+        row.get("is_online"),
+        row.get("is_dead"),
+        row.get("is_error"),
+    )
     return _trading.Order(
         order_id=row.get("order_id") or "",
         symbol=tq_to_axile(full_symbol),
@@ -115,12 +125,6 @@ def to_order(row: Mapping) -> _trading.Order:
         last_msg=row.get("last_msg") or "",
         exchange_order_id=row.get("exchange_order_id") or "",
         native_symbol=full_symbol,
-        raw=encode_fields(
-            {
-                key: row.get(key)
-                for key in ("time_condition", "volume_condition", "offset_leg2", "is_online", "is_dead", "is_error")
-            }
-        ),
     )
 
 
@@ -129,6 +133,7 @@ def to_trade(row: Mapping) -> _trading.Trade:
     exchange, full_symbol = _native_code(row)
     commission = native_number(row.get("commission"))
     symbol, offset = tq_trade_fields(full_symbol, exchange, row.get("offset") or "")
+    trace(row.get("trade_id"), row.get("exchange_trade_id"), row.get("order_id"))
     return _trading.Trade(
         trade_id=row.get("trade_id") or row.get("exchange_trade_id") or "",
         symbol=symbol,
@@ -142,7 +147,6 @@ def to_trade(row: Mapping) -> _trading.Trade:
         native_symbol=full_symbol,
         commission=commission,
         commission_asset="CNY" if commission is not None else "",
-        raw=encode_fields({"exchange_trade_id": row.get("exchange_trade_id") or ""}),
     )
 
 
@@ -174,6 +178,25 @@ def to_positions(
             attrs = _position_attributes(row, side)
             frozen = float(attrs.get("frozen", 0.0))
             value = _trading.Position.notional(total, price, multiplier)
+            trace(
+                full_symbol,
+                side,
+                price,
+                multiplier,
+                value,
+                quote.timestamp if quote else None,
+                attrs.get("today_volume"),
+                attrs.get("yesterday_volume"),
+                attrs.get("open_price"),
+                attrs.get("position_price"),
+                attrs.get("open_cost"),
+                attrs.get("position_cost"),
+                attrs.get("float_profit"),
+                attrs.get("position_profit"),
+                attrs.get("margin"),
+                attrs.get("frozen"),
+                attrs.get("frozen_today"),
+            )
             positions.append(
                 _trading.Position(
                     symbol=symbol,
@@ -190,12 +213,6 @@ def to_positions(
                     exchange_id=str(attrs.get("exchange_id") or ""),
                     last_price=price,
                     volume_multiple=multiplier,
-                    raw=encode_fields(
-                        {
-                            "position_attributes": attrs,
-                            "market_value_provenance": _valuation_provenance(quote, price, multiplier, value),
-                        }
-                    ),
                 )
             )
     return positions
@@ -222,24 +239,6 @@ def _position_attributes(row: Mapping, side: str) -> dict[str, float | str]:
         },
         {"exchange_id": "exchange_id", "native_symbol": "instrument_id"},
     )
-
-
-def _valuation_provenance(
-    quote: _trading.PriceData | None, price: float | None, multiplier: float | None, value: float | None
-) -> dict[str, object]:
-    fields = {"price": price, "multiplier": multiplier, "quote_time": quote.update_time if quote is not None else None}
-    if value is None:
-        if quote is None:
-            reason = "missing_quote"
-        elif price is None:
-            reason = "invalid_price"
-        elif multiplier is None:
-            reason = "invalid_multiplier"
-        else:
-            reason = "calculation_overflow"
-        return {**fields, "source": "unavailable", "reason": reason}
-    stale = quote is None or quote.timestamp <= 0 or clock_now().timestamp() - quote.timestamp / 1000 > 300
-    return {**fields, "source": "tq_last_price", "price_status": "reference" if stale else "latest"}
 
 
 __all__ = ["has_position", "to_order", "to_positions", "to_price_data", "to_trade"]

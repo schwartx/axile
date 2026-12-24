@@ -84,7 +84,6 @@ impl Sweep {
     }
 }
 
-#[axile_trace::trace_impl(MAP_4)]
 impl Driver {
     fn load_plans(
         &mut self,
@@ -268,6 +267,15 @@ impl Driver {
                     let quantity = evidence.2;
                     let step = evidence.4;
                     let reason = evidence.8;
+                    crate::decision::emit(crate::decision::Decision::Target {
+                        symbol: &plan.symbol,
+                        weight: *weight,
+                        price: plan.pricing.2,
+                        unrounded: evidence.1,
+                        target: quantity,
+                        step,
+                        reason,
+                    });
                     // 重定价替换本轮数量依据，已准备过的策略仍用于解释减仓结果。
                     let record = self.evidence.entry(plan.symbol.clone()).or_default();
                     record.strategy = true;

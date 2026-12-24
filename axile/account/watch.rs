@@ -7,7 +7,6 @@ use super::{
     server::Replies,
     Account, Error, Topic,
 };
-pub(super) use frames::display_fields;
 use prost::Message;
 use std::{
     collections::BTreeSet,

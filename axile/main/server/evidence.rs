@@ -193,13 +193,11 @@ async fn download(
         "attachment; filename=\"axile-account-evidence.zip\""
     };
     let internal = profile == "internal";
-    let include_logs = query.boolean("include_logs", false)?;
+    query.boolean("include_logs", false)?; // Legacy clients may still send this option.
     let mut budget = Budget::new();
     let cancel = CancelOnDrop(budget.cancelled.clone());
     let worker = app.jobs.in_flight.clone().spawn_blocking(move || {
         let snapshot = snapshot::collect(&database, selection, &mut budget)?;
-        let log_directory =
-            include_logs.then(|| std::path::Path::new(app.config["app_log_dir"].as_str().unwrap()));
         let (file, path) = tempfile::Builder::new()
             .prefix("axile-evidence-")
             .suffix(".zip")
@@ -211,7 +209,7 @@ async fn download(
             snapshot,
             internal,
             &app.config["version"],
-            log_directory,
+            app.config["trace_root"].as_str().map(std::path::Path::new),
             &mut budget,
         )?;
         Ok::<_, Error>(path)

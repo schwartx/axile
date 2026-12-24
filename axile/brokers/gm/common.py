@@ -15,14 +15,13 @@ from gm.api import (  # type: ignore  # pyright: ignore[reportUnknownVariableTyp
     OrderSide_Sell,
     OrderType_Limit,
 )
-from loguru import logger
 
 from axile.brokers.python.fields import native_number
 from axile.shared._native._core import gm_to_axile
 from axile.shared._native._trading import Order, PriceData, Trade
 from axile.shared.constants import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType
-from axile.shared.serialization import encode_fields
+from axile.trace import trace
 
 
 def from_gm_price(tick: dict[str, Any], *, source: str = "") -> PriceData:
@@ -144,24 +143,25 @@ def _effect(row: dict[str, Any]) -> str:
 def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
     """仅将有效成交回报转换为成交；其他回报保留在交易接口日志中。"""
     if trade.get("exec_type") != ExecType_Trade:
-        logger.warning("GM 非成交执行回报: {}", trade)
+        trace(trade.get("symbol"), trade.get("exec_id"), trade.get("volume"), trade.get("price"))
         return None
     try:
         trade_volume = float(trade.get("volume", 0))
         trade_price = float(trade.get("price", 0))
     except (TypeError, ValueError, OverflowError):
-        logger.error("GM 成交回报数量或价格非法: {}", trade)
+        trace(trade.get("symbol"), trade.get("exec_id"), trade.get("volume"), trade.get("price"))
         return None
     if any(isinstance(trade.get(key), bool) for key in ("volume", "price")) or not (
         math.isfinite(trade_volume) and trade_volume > 0 and math.isfinite(trade_price) and trade_price > 0
     ):
-        logger.error("GM 成交回报数量或价格非法: {}", trade)
+        trace(trade.get("symbol"), trade.get("exec_id"), trade.get("volume"), trade.get("price"))
         return None
     trade_time = trade.get("created_at")
     if isinstance(trade_time, datetime):
         trade_time = trade_time.isoformat()
 
     gm_symbol = str(trade.get("symbol", ""))
+    trace(trade.get("symbol"), trade.get("exec_id"), trade.get("order_id"), trade.get("amount"), trade.get("cost"))
     return Trade(
         direction={OrderSide_Buy: "BUY", OrderSide_Sell: "SELL"}.get(trade.get("side"), ""),
         offset=_effect(trade),
@@ -185,7 +185,6 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
         trade_volume=trade_volume,
         trade_price=trade_price,
         native_symbol=gm_symbol,
-        raw=encode_fields({key: trade[key] for key in ("amount", "cost") if key in trade}),
     )
 
 
@@ -201,6 +200,24 @@ def from_gm_order(order: dict[str, Any]) -> Order:
         create_time = create_time.isoformat()
 
     gm_symbol = str(order.get("symbol", ""))
+    trace(
+        order.get("symbol"),
+        order.get("order_id"),
+        order.get("ex_ord_id"),
+        order.get("order_business"),
+        order.get("order_style"),
+        order.get("order_duration"),
+        order.get("order_qualifier"),
+        order.get("ord_rej_reason"),
+        order.get("ord_rej_reason_detail"),
+        order.get("algo_order_id"),
+        order.get("filled_amount"),
+        order.get("value"),
+        order.get("percent"),
+        order.get("target_volume"),
+        order.get("target_value"),
+        order.get("target_percent"),
+    )
     return Order(
         order_id=_get_gm_actionable_order_id(order),
         offset=_effect(order),
@@ -223,28 +240,6 @@ def from_gm_order(order: dict[str, Any]) -> Order:
             else order.get("updated_at") or ""
         ),
         native_symbol=gm_symbol,
-        raw=encode_fields(
-            {
-                key: order[key]
-                for key in (
-                    "ex_ord_id",
-                    "order_business",
-                    "order_style",
-                    "order_duration",
-                    "order_qualifier",
-                    "ord_rej_reason",
-                    "ord_rej_reason_detail",
-                    "algo_order_id",
-                    "filled_amount",
-                    "value",
-                    "percent",
-                    "target_volume",
-                    "target_value",
-                    "target_percent",
-                )
-                if isinstance(order.get(key), (str, int, float, bool))
-            }
-        ),
     )
 
 

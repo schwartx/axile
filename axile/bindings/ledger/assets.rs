@@ -106,7 +106,6 @@ position_fields! { snapshot PyPosition [] |position, py| {
     direction: position.direction(py)?,
     isolated: position.isolated,
     fee_rows: position.fee_rows().iter().map(|f| f._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
-    raw: position.raw(),
 }
     #[classattr]
     const LONG: &'static str = "多头";
@@ -127,7 +126,7 @@ position_fields! { snapshot PyPosition [] |position, py| {
         position_profit=None, volume_multiple=None, last_price=None, trading_day='', exchange_id='', \
         native_symbol='', quote_asset=None, fee_rows=None, combination_origin=None, valuation_reason=None, \
         valuation_source=None, valuation_reference=False, quote_trading_day=None, quote_timestamp=None, \
-        quote_update_time=None, raw='')")]
+        quote_update_time=None)")]
     fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         Self::from_fields(kwargs.ok_or_else(|| pyo3::exceptions::PyTypeError::new_err("缺少持仓字段 symbol"))?, true)
     }
@@ -137,9 +136,7 @@ position_fields! { snapshot PyPosition [] |position, py| {
         crate::bindings::codec::member(py, "PositionDirection", value)
     }
     #[getter]
-    fn fee_rows(&self) -> Vec<PyFee> { fee_views(&self.row.9 .5) }
-    #[getter]
-    fn raw(&self) -> &str { self.row.6.for_display() }
+    fn fee_rows(&self) -> Vec<PyFee> { fee_views(&self.row.8 .5) }
 }
 
 impl PyPosition {
@@ -206,13 +203,6 @@ impl PyPosition {
                 required!("available_volume"),
                 market_value,
                 field!("avg_price"),
-                fields
-                    .get_item("raw")?
-                    .map(|v| v.extract::<String>())
-                    .transpose()?
-                    .unwrap_or_default()
-                    .as_str()
-                    .into(),
                 field!("last_price"),
                 field!("quote_asset"),
                 facts,
@@ -281,8 +271,8 @@ impl PyAssets {
     pub(crate) fn turnover(&self) -> Vec<TotalsInput> {
         self.positions
             .iter()
-            .flat_map(|p| p.get().row.9 .5.iter())
-            .chain(self.row.6 .5.iter())
+            .flat_map(|p| p.get().row.8 .5.iter())
+            .chain(self.row.6 .4.iter())
             .map(
                 |((symbol, direction, unit), _, _, (open, amount, close, proceeds))| {
                     (
@@ -305,10 +295,9 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
     closed_position_fees: assets.closed_position_fees().iter().map(|f| f._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
     asset_indices: assets.asset_indices(py)?,
     contract_state: assets.contract_state(py)?,
-    raw: assets.raw(),
 }
     fn _basis_json(&self) -> PyResult<String> {
-        let basis = axile_accounting::assets::map_payload(self.basis()?, |raw| raw.for_display().to_owned());
+        let basis = self.basis()?;
         serde_json::to_string(&basis).map_err(|e| PyValueError::new_err(e.to_string()))
     }
     #[new]
@@ -316,7 +305,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
     #[pyo3(signature=(*, available_cash, total_asset, market_value, positions=None, currency="CNY",
         update_time=None, source="real", broker_type="", trading_day="", commission=None, commission_currency=None,
         closed_position_fees=None, cash_balance=None, asset_indices=None, index_generation=None,
-        contract_state=None, positions_known=true, raw=""))]
+        contract_state=None, positions_known=true))]
     fn new(
         py: Python<'_>,
         available_cash: f64,
@@ -336,7 +325,6 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         index_generation: Option<u64>,
         contract_state: Option<&Bound<'_, PyDict>>,
         positions_known: bool,
-        raw: &str,
     ) -> PyResult<Self> {
         let mut indices = HashMap::<String, Index>::new();
         if let Some(values) = asset_indices.filter(|d| !d.is_empty()) {
@@ -345,7 +333,6 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
             }
         }
         let funds = (
-            raw.into(),
             broker_type.into(),
             trading_day.into(),
             commission,
@@ -372,7 +359,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
     }
     #[staticmethod]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (available_cash, total_asset, positions_data, broker_type="unknown", currency="CNY", *, cash_balance=None, raw=""))]
+    #[pyo3(signature = (available_cash, total_asset, positions_data, broker_type="unknown", currency="CNY", *, cash_balance=None))]
     fn create<'py>(
         py: Python<'py>,
         available_cash: f64,
@@ -381,7 +368,6 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         broker_type: &str,
         currency: &str,
         cash_balance: Option<(Option<f64>, Option<f64>)>,
-        raw: &str,
     ) -> PyResult<Self> {
         let positions = positions_data.into_iter().map(|item| {
             if let Ok(fields) = item.cast::<PyDict>() {
@@ -392,7 +378,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         }).collect::<PyResult<_>>()?;
         let mut result = Self::new(
             py, available_cash, total_asset, None, Some(positions), currency, None, "real",
-            broker_type, "", None, None, None, cash_balance, None, None, None, true, raw,
+            broker_type, "", None, None, None, cash_balance, None, None, None, true,
         )?;
         result.row.2 = result.get_total_position_value();
         Ok(result)
@@ -418,11 +404,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
     }
     #[getter]
     fn closed_position_fees(&self) -> Vec<PyFee> {
-        fee_views(&self.row.6 .5)
-    }
-    #[getter]
-    fn raw(&self) -> &str {
-        self.row.6 .0.for_display()
+        fee_views(&self.row.6 .4)
     }
     #[getter]
     fn contract_state(&self, py: Python<'_>) -> PyResult<Option<Py<PyDict>>> {
@@ -434,7 +416,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
     #[getter]
     fn asset_indices<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let values = PyDict::new(py);
-        for (key, row) in &self.row.6 .7 {
+        for (key, row) in &self.row.6 .6 {
             values.set_item(key, index_dict(py, row)?)?;
         }
         Ok(values)
@@ -473,7 +455,7 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         risk_symbols: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let held=self.positions.iter().map(|p| &p.get().row.0).filter(|s|!s.is_empty()).cloned().collect();
-        crate::bindings::execution::python::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.1)
+        crate::bindings::execution::python::position_targets(py,curr_target,held,forbidden_symbols.unwrap_or_default(),risk_symbols.unwrap_or_default(),&self.row.6.0)
     }
     fn __repr__(&self) -> String {
         format!(

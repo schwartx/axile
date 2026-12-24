@@ -1,4 +1,3 @@
-import { brokerFields } from '@/lib/api/orders'
 import type { Position as RecordedPosition } from '@/types/api'
 import type { Position as LivePosition } from '@/lib/api/runtime/account_pb'
 import { isLivePosition } from '@/lib/derive'
@@ -18,10 +17,8 @@ export function positionEvidence(position: Position): Attributes {
   const cached = parsedPositions.get(position)
   if (cached) return cached
   const extra = isLivePosition(position) ? {} : recordObject(position.extra)
-  const raw = position.raw ?? (typeof extra.raw === 'string' ? extra.raw : undefined)
-  const evidence = raw == null ? extra : brokerFields(raw)
-  parsedPositions.set(position, evidence)
-  return evidence
+  parsedPositions.set(position, extra)
+  return extra
 }
 
 export function positionAttributes(position: Position): Attributes {

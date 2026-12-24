@@ -112,6 +112,9 @@ impl Risk {
         let mut native = self.native.lock().unwrap();
         native.flow.interrupt();
         native.wake();
+        if let Some(event) = &native.executor {
+            event.notify_one();
+        }
     }
     fn create(
         &self,
@@ -212,7 +215,10 @@ impl Risk {
             close,
         )?;
         if let Some(warning) = warning {
-            eprintln!("额度已保存，预警等待重试 {warning}");
+            crate::runtime::trace::diagnostic(
+                314,
+                format_args!("额度已保存，预警等待重试 {warning}"),
+            );
         } else if close {
             account.quota.publish(axile_storage::QuotaMessage::Commit(
                 guard.identity.instance_id.clone(),

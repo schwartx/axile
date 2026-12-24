@@ -20,7 +20,6 @@ fn repair_fill(key: &Key, order: &Order) -> Option<Action> {
     }
 }
 
-#[derive(axile_trace::TraceVariant)]
 pub enum Intent {
     Submit(QuoteRequest),
     Cancel(u64),
@@ -231,7 +230,6 @@ impl Resident {
     }
 }
 
-#[axile_trace::trace_impl(MAP_2, ticket)]
 impl Driver {
     pub fn strategy_orders(&self, book: &Resident, run: &str, leg: u64) -> LedgerResult<Vec<u64>> {
         self.require_owner(book, run)?;
@@ -368,7 +366,6 @@ impl Driver {
         wake
     }
 
-    #[record(crate::engine::trace)]
     pub fn request(
         &mut self,
         book: &mut Resident,
@@ -587,7 +584,6 @@ fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Ve
     Ok(out)
 }
 
-#[axile_trace::trace_impl(MAP_3, aligned, left, total, handle, ticket, missing)]
 impl Job {
     fn split(
         &self,
@@ -599,7 +595,15 @@ impl Job {
         let (requested, mut price, market, _) = q;
         if let Some(tick) = self.rules.tick.filter(|_| !market) {
             let aligned = crate::sizing::quantize(price, tick)?;
-            if aligned <= 0. || (price - aligned).abs() > tick * 1e-8 {
+            let invalid = aligned <= 0. || (price - aligned).abs() > tick * 1e-8;
+            crate::decision::emit(crate::decision::Decision::Tick {
+                intent: op.ticket,
+                price,
+                tick,
+                aligned,
+                valid: !invalid,
+            });
+            if invalid {
                 return Err(Failure::blocked(
                     "COMMON.ORDER.PRICE_TICK",
                     "报价不符合最小价位",
@@ -615,6 +619,13 @@ impl Job {
             )?,
             _ => available,
         };
+        crate::decision::emit(crate::decision::Decision::Size {
+            intent: op.ticket,
+            requested,
+            available,
+            step: self.rules.step,
+            left,
+        });
         if left <= 0. && available > 0. {
             return Err(Failure::blocked(
                 "COMMON.SIZING.BELOW_MIN_QUANTITY",
@@ -669,7 +680,24 @@ impl Job {
                 if volume <= 0. {
                     continue;
                 }
+                crate::decision::emit(crate::decision::Decision::Chunks {
+                    intent: op.ticket,
+                    amount,
+                    capacity: *capacity,
+                    volume,
+                    minimum: bounds.0,
+                    maximum: bounds.1,
+                });
                 for quantity in chunks(volume, bounds)? {
+                    crate::decision::emit(crate::decision::Decision::Piece {
+                        intent: op.ticket,
+                        quantity,
+                        price,
+                        offset,
+                        min: self.rules.min_quantity,
+                        notional: self.rules.min_notional,
+                        closing,
+                    });
                     if self
                         .rules
                         .min_quantity
@@ -816,7 +844,14 @@ impl Job {
             return Err(Failure::failed("策略已退出或订单审计保存失败"));
         }
         if op.pieces.is_none() {
-            let pieces = self.split(book, request, op)?;
+            let _leg = crate::decision::leg(self.leg.id);
+            let split = self.split(book, request, op);
+            crate::decision::emit(crate::decision::Decision::Split {
+                intent: op.ticket,
+                count: split.as_ref().map_or(0, VecDeque::len),
+                error: split.as_ref().err().map_or("", |e| e.code.as_str()),
+            });
+            let pieces = split?;
             if pieces.is_empty() {
                 if matches!(op.intent, Intent::Replace(..)) {
                     op.result = Some(Ok("unchanged"));
@@ -852,11 +887,21 @@ impl Job {
         now: f64,
     ) -> LedgerResult<()> {
         match action {
-            Action::Reconcile(_) | Action::Trades(_) => {
+            Action::Reconcile(key) | Action::Trades(key) => {
                 // 单笔查询刚揭示逐笔缺口时立即补查。同类请求失败或无进展时仍按原周期重试。
                 let missing = matches!(action, Action::Reconcile(key)
                     if reply.failure.is_none() && book.session.get(key).is_some_and(|o| o.gap() == Some(Gap::Trades)));
-                self.leg.next_check = Some(if missing { now } else { now + 2. });
+                let next = if missing { now } else { now + 2. };
+                let _leg = crate::decision::leg(self.leg.id);
+                crate::decision::emit(crate::decision::Decision::Repair {
+                    order: &key.1,
+                    trades: matches!(action, Action::Trades(_)),
+                    missing,
+                    now,
+                    next,
+                    error: reply.failure.as_ref().map_or("", |e| e.code.as_str()),
+                });
+                self.leg.next_check = Some(next);
                 if let Some(op) = self.leg.operations.front_mut() {
                     op.next_check = self.leg.next_check.unwrap();
                 }

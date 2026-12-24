@@ -2,8 +2,9 @@
 use crate::activity::{OrderInfo, OrderRow, Shared, Trade, TradeInfo, TradeRow};
 use crate::execution::same_fill;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident, TradeTerms};
-use crate::session::{Fill, Session};
+use crate::session::{Fill, PendingFill, Session};
 use std::collections::HashMap;
+use std::num::NonZeroU128;
 
 type Identity = (String, String, String, String);
 
@@ -130,9 +131,20 @@ impl Resident {
     /// 同一帧的逐笔和累计量在一次账本借用内提交，消费方不会看到中间状态。
     pub fn record_trade(
         &mut self,
+        row: TradeRow,
+        terms: TradeTerms,
+        report: Option<(OrderRow, String)>,
+    ) -> LedgerResult<bool> {
+        self.record_trade_with_trace(row, terms, report, || None)
+    }
+
+    /// 只有首次挂起的有效成交才需要引用原始记录。重报不能替换该引用。
+    pub fn record_trade_with_trace(
+        &mut self,
         mut row: TradeRow,
         terms: TradeTerms,
         report: Option<(OrderRow, String)>,
+        pending_trace: impl FnOnce() -> Option<NonZeroU128>,
     ) -> LedgerResult<bool> {
         if let Some((order, _)) = &report {
             if order.0 .0 != row.0 .0
@@ -156,12 +168,18 @@ impl Resident {
                 return Ok(false);
             }
             if let Some(entity) = self.account.trades.get(&row.0) {
-                entity.write().info.exchange_order_id = row.2.exchange_order_id;
+                let mut trade = entity.write();
+                trade.info.exchange_order_id = row.2.exchange_order_id;
+                trade.info.realized_pnl = trade.info.realized_pnl.or(row.2.realized_pnl);
             } else {
                 self.account
                     .trades
                     .insert(row.0.clone(), Shared::new(Trade::from_row(&row)));
-                self.session.pending_fills.push((row.0, terms));
+                self.session.pending_fills.push(PendingFill {
+                    key: row.0,
+                    terms,
+                    trace: pending_trace(),
+                });
             }
             return Ok(false);
         };
@@ -172,7 +190,16 @@ impl Resident {
                 self.session.bind(binding, &row.1 .0);
             }
         }
-        self.session.pending_fills.retain(|(key, _)| key != &row.0);
+        // 重报可能已携带委托号，先取出首次回报的记录，避免在重试时二次入账。
+        if let Some(index) = self
+            .session
+            .pending_fills
+            .iter()
+            .position(|p| p.key == row.0)
+        {
+            let pending = self.session.pending_fills.remove(index);
+            self.resolve_trace(pending.trace, &row);
+        }
         self.settle_trades();
         let delivered = self.book_trade(row, terms);
         if let Some((order, sampled)) = report {
@@ -186,15 +213,28 @@ impl Resident {
         {
             return;
         }
-        for (key, terms) in std::mem::take(&mut self.session.pending_fills) {
-            let mut row = self.account.trades[&key].read().row(&key);
+        for pending in std::mem::take(&mut self.session.pending_fills) {
+            let mut row = self.account.trades[&pending.key].read().row(&pending.key);
             if let Some(id) = self.trade_order(&row) {
                 row.1 .0 = id;
-                self.book_trade(row, terms);
+                self.resolve_trace(pending.trace, &row);
+                self.book_trade(row, pending.terms);
             } else {
-                self.session.pending_fills.push((key, terms));
+                self.session.pending_fills.push(pending);
             }
         }
+    }
+
+    fn resolve_trace(&mut self, reference: Option<NonZeroU128>, row: &TradeRow) {
+        if let Some(reference) = reference {
+            if let Some(leg) = self.order_leg(&(row.0 .0.clone(), row.1 .0.clone())) {
+                self.session.resolved_traces.push((reference, leg));
+            }
+        }
+    }
+
+    pub fn take_resolved_traces(&mut self) -> Vec<(NonZeroU128, u64)> {
+        std::mem::take(&mut self.session.resolved_traces)
     }
 
     // 校准必须整批通过才能发布新关联。先收集身份，再解析同批中缺少本地编号的成交。

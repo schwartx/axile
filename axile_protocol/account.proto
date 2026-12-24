@@ -631,7 +631,8 @@ message LiveOrder {
   optional string execution_id = 14;
   optional string update_time = 15;
   reserved 16;
-  axile.quota.v1.Field raw = 21;
+  reserved 21;
+  reserved "raw";
   optional string avg_price_source = 17;
   map<string,string> native_identity = 18;
   bool uncertain = 19;
@@ -662,9 +663,11 @@ message LiveTrade {
   optional string exchange_id = 11;
   optional double commission = 12;
   optional string commission_asset = 13;
+  optional double realized_pnl = 22;
   optional string position_side = 14;
   reserved 15;
-  axile.quota.v1.Field raw = 21;
+  reserved 21;
+  reserved "raw";
   optional string hedge_flag = 16;
   optional string order_sys_id = 17;
   optional string client_order_id = 18;
@@ -762,7 +765,8 @@ message Position {
   optional int64 quote_timestamp = 36;
   optional string quote_update_time = 37;
   reserved 38;
-  axile.quota.v1.Field raw = 40;
+  reserved 40;
+  reserved "raw";
   repeated PositionFee fee_rows = 39;
 }
 
@@ -815,7 +819,8 @@ message AccountAssets {
   CashBalance cash_balance = 13;
   optional uint64 index_generation = 14;
   reserved 15;
-  axile.quota.v1.Field raw = 18;
+  reserved 18;
+  reserved "raw";
   repeated PositionFee closed_position_fees = 16;
   map<string,AssetIndex> asset_indices = 17;
 }

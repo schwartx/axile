@@ -43,17 +43,6 @@ impl AxIdentity {
     }
 }
 
-impl AxRaw {
-    /// All underlying strings and the array must outlive the callback.
-    pub fn borrow(fields: &[AxRawField]) -> Self {
-        Self {
-            fields: fields.as_ptr(),
-            count: fields.len(),
-            ..Self::default()
-        }
-    }
-}
-
 /// Collect one synchronous JSON response (manifest or host lookup).
 pub fn json_reply(invoke: impl FnOnce(&AxCall) -> i32) -> (i32, String) {
     unsafe extern "C" fn copy(ctx: *mut std::ffi::c_void, value: AxStr) {

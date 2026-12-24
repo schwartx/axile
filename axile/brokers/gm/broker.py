@@ -33,7 +33,6 @@ from gm.api import (  # type: ignore
     PositionEffect_Close,
     PositionEffect_Open,
 )
-from loguru import logger
 
 from axile.brokers.gm.common import (
     convert_gm_trade_to_trade_record,
@@ -59,7 +58,7 @@ from axile.shared._native._trading import (
 )
 from axile.shared.constants import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
-from axile.shared.serialization import encode_fields
+from axile.trace import trace
 
 
 def _gm_available_volume(position: dict[str, Any]) -> float:
@@ -161,7 +160,7 @@ class GMBroker(Broker):
         self._open(account_config, self, self.connection)
         self.connection.step("runtime", "passed")
         self.connection.step("account_login", "passed")
-        logger.success(f"账户 {self.account_id} GM runtime 初始化完成")
+        trace(self.account_id)
 
     def is_connected(self) -> bool:
         """只读取运行时和交易账户就绪状态，不登录、不订阅、不重建连接。"""
@@ -225,7 +224,7 @@ class GMBroker(Broker):
                         facts={"目标账户": self.account_id, "返回账户": returned_account, "有效资金信息": "未取得"},
                         steps=("核对账户 ID、登录状态和当前服务的访问权限。",),
                     )
-                    logger.error("{}", error)
+                    trace(str(error))
                     raise error
                 return cash
         return bridge.call(operation, timeout=timeout, **kwargs)
@@ -233,7 +232,7 @@ class GMBroker(Broker):
     def before_close(self) -> None:
         """停止回调客户端并清理资源."""
         self.on_connection("closed")
-        logger.info("GM 会话已停止")
+        trace()  # GM 会话已停止
 
     def get_account_assets(self) -> AccountAssets:
         """直接查询柜台持仓和资金。"""
@@ -285,6 +284,33 @@ class GMBroker(Broker):
             )
             volume = float(pos_dict.get("volume", 0))
             value = float(pos_dict.get("market_value", 0))
+            trace(
+                pos_dict.get("symbol"),
+                attrs.get("position_price"),
+                attrs.get("diluted_price"),
+                attrs.get("open_price"),
+                attrs.get("float_profit"),
+                attrs.get("open_profit"),
+                attrs.get("diluted_profit"),
+                attrs.get("today_volume"),
+                attrs.get("frozen"),
+                attrs.get("frozen_today"),
+                attrs.get("available"),
+                attrs.get("available_today"),
+                attrs.get("available_now"),
+                attrs.get("volume"),
+                attrs.get("market_value"),
+                attrs.get("last_price"),
+                attrs.get("position_cost"),
+                attrs.get("amount"),
+                attrs.get("last_trade_price"),
+                attrs.get("last_trade_volume"),
+                attrs.get("change_reason"),
+                attrs.get("credit_sellable_volume"),
+                attrs.get("created_at"),
+                attrs.get("updated_at"),
+                attrs.get("change_event_id"),
+            )
             position = Position(
                 symbol=gm_to_axile(str(pos_dict.get("symbol", ""))),
                 volume=volume,
@@ -298,10 +324,18 @@ class GMBroker(Broker):
                 position_cost=native_number(attrs.get("position_cost")),
                 volume_multiple=1.0,
                 native_symbol=str(pos_dict.get("symbol", "")),
-                raw=encode_fields({"position_attributes": attrs}),
             )
             account_positions.append(position)
 
+        trace(
+            cash_diagnostics.get("nav"),
+            cash_diagnostics.get("available"),
+            cash_diagnostics.get("order_frozen"),
+            cash_diagnostics.get("balance"),
+            cash_diagnostics.get("market_value"),
+            str(cash_diagnostics.get("updated_at")),
+            str(cash_diagnostics.get("update_time")),
+        )
         assets = AccountAssets.create(
             available_cash=available_cash,
             total_asset=total_asset,
@@ -309,29 +343,23 @@ class GMBroker(Broker):
             currency="CNY",
             broker_type="gm",
             cash_balance=(cash_diagnostics["order_frozen"], cash_diagnostics["market_value"]),
-            raw=encode_fields(cash_diagnostics),
         )
-        logger.info(
-            f"账户资产构建完成: account_id={self.account_id}, "
-            f"available_cash={available_cash}, positions={len(account_positions)}, market_value={assets.market_value}"
-        )
+        trace(self.account_id, available_cash, len(account_positions), assets.market_value)
         return assets
 
     def get_market_data(self, symbols: list[str]) -> dict[str, PriceData]:
         """获取市场数据."""
         gm_symbols = [to_gm(symbol) for symbol in symbols]
-        logger.info(f"开始获取以下标的的实时行情快照: {symbols}")
+        trace(len(symbols))
 
         market_data: dict[str, PriceData] = {}
         try:
-            logger.info(f"准备调用 current 获取行情快照, symbol_count={len(gm_symbols)}")
+            trace(len(gm_symbols))
             current_ticks = self._request("current", symbols=gm_symbols, timeout=10.0)
-            logger.info(
-                f"current 调用完成, symbol_count={len(gm_symbols)}, tick_count={len(current_ticks) if current_ticks else 0}"
-            )
+            trace(len(gm_symbols), len(current_ticks) if current_ticks else 0)
 
             if not current_ticks:
-                logger.warning("实时行情数据为空或格式异常")
+                trace()  # 实时行情数据为空或格式异常
                 return market_data
 
             for tick in current_ticks:
@@ -340,13 +368,13 @@ class GMBroker(Broker):
                     price_data = from_gm_current(tick_dict)
                     symbol = price_data.symbol
                     market_data[symbol] = self.quotes.merge_snapshot(price_data)
-                    logger.success(f"{symbol} 的快照数据获取成功")
+                    trace(symbol)
 
                 except Exception as e_inner:
-                    logger.exception(f"处理 {tick_dict.get('symbol', 'UNKNOWN')} 的快照数据时发生异常: {e_inner}")
+                    trace(tick_dict.get("symbol", "UNKNOWN"), str(e_inner))
 
         except Exception as e_outer:
-            logger.exception(f"获取实时快照数据时发生异常: {e_outer}")
+            trace(str(e_outer))
 
         return market_data
 
@@ -391,7 +419,7 @@ class GMBroker(Broker):
             撤销请求提交成功时返回 ``True``，否则返回 ``False``。
         """
         if not self.account_id:
-            logger.warning("无法撤销订单：账户ID未设置")
+            trace()  # 无法撤销订单：账户ID未设置
             return False
 
         self._request(
@@ -400,7 +428,7 @@ class GMBroker(Broker):
             timeout=10.0,
             wait_cancel_orders=[{"cl_ord_id": order_id, "account_id": self.account_id}],
         )
-        logger.info(f"撤销订单请求已提交: {symbol} 订单ID {order_id}")
+        trace(symbol, order_id)
         return True
 
     def connection_recovery_in_progress(self) -> bool:
@@ -432,10 +460,7 @@ class GMBroker(Broker):
         gm_order_type = OrderType_Limit if order_type == OrderType.LIMIT else OrderType_Market
         order_price = price if order_type == OrderType.LIMIT and price > 0 else 0
         gm_symbol = to_gm(symbol)
-        logger.info(
-            f"准备下单: symbol={symbol}, volume={volume}, "
-            f"side={'买开' if side == OrderSide_Buy else '卖平'}, order_type={order_type}, 价格={order_price}"
-        )
+        trace(symbol, volume, "买开" if side == OrderSide_Buy else "卖平", order_type, order_price)
 
         order_result = self._request(
             "order_volume",
@@ -470,10 +495,7 @@ class GMBroker(Broker):
             update_time="",
             native_symbol=gm_symbol,
         )
-        logger.info(
-            f"委托已提交，返回临时订单视图: "
-            f"order_id={provisional_order.order_id}, symbol={symbol}, status={provisional_order.status}"
-        )
+        trace(provisional_order.order_id, symbol, str(provisional_order.status))
         return provisional_order
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
@@ -501,16 +523,16 @@ class GMBroker(Broker):
             gm_port = gm_rpc_port(base_path)
 
             if wait_for_gm_port(gm_port, 0.1):
-                logger.success("掘金桌面端已经启动!")
+                trace()  # 掘金桌面端已经启动!
                 return False
 
-            logger.info("启动掘金桌面端..")
+            trace()  # 启动掘金桌面端..
             phase = "启动终端进程"
             launch_gm_terminal(base_path)
 
             phase = "等待终端端口监听"
             if wait_for_gm_port(gm_port, 120):
-                logger.success("掘金桌面端成功启动!")
+                trace()  # 掘金桌面端成功启动!
                 return True
             else:
                 error = ValueError("掘金终端等待超时")
@@ -537,7 +559,7 @@ class GMBroker(Broker):
                 steps_title="启动检查",
                 steps=("检查终端目录、gmserv.json 端口配置和终端程序。", "确认本机允许启动终端并监听配置端口。"),
             )
-            logger.exception(f"启动掘金终端失败: {e}")
+            trace(str(e))
             raise
 
     def account_snapshot(self, refresh, execution):

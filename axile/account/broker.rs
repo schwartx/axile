@@ -2,7 +2,6 @@
 //! destroy joins foreign callback threads before the host context is released.
 mod assets;
 mod events;
-mod evidence;
 mod operations;
 mod probe;
 mod validation;

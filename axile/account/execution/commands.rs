@@ -4,6 +4,7 @@ use super::{
     driver::{Response, Run},
     pricing,
 };
+use crate::runtime::trace::{decision, observe};
 use crate::runtime::{
     broker::QuoteUse,
     price::{validation, PriceData},
@@ -16,9 +17,11 @@ use axile_accounting::{
     session::OrderMetadata,
 };
 use axile_broker_abi::{AxOrderRequest, AxStr as S};
+use axile_trace::Value::{Bool, Sint, Str, Uint, F64};
 use serde_json::{json, Value};
 
 fn authorize(run: &Run, cmd: &Command, valuable: Option<bool>) -> Result<bool> {
+    let _trace = observe(run.engine.trace_leg(cmd.leg));
     let clock = &run.control.clock;
     run.engine
         .authorize(&run.key, cmd, clock.monotonic(), clock.ms(), valuable)
@@ -30,7 +33,20 @@ fn authorize(run: &Run, cmd: &Command, valuable: Option<bool>) -> Result<bool> {
 }
 
 pub(super) fn perform(run: &Run, cmd: &Command) -> Response {
-    match execute(run, cmd) {
+    let _trace = observe(run.engine.trace_leg(cmd.leg));
+    let result = execute(run, cmd);
+    if let Err(e) = &result {
+        decision(
+            cmd.leg,
+            141,
+            &[
+                Uint(cmd.ticket),
+                Str(e.reason().unwrap_or_default()),
+                Sint(e.code as i64),
+            ],
+        );
+    }
+    match result {
         Ok(reply) => Response::Success(reply),
         Err(e) if e.details["requires_session_recovery"] == true => Response::Fatal(e),
         Err(e) => {
@@ -58,9 +74,32 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
                 strategy.initial = run.engine.quotes.get(symbol);
             }
         }
-        Action::Submit(sub) => reply.id = Some(submit(run, cmd, sub)?),
+        Action::Submit(sub) => {
+            crate::runtime::trace::record(0, || {
+                axile_trace::bind_leg(cmd.leg);
+                axile_trace::fixed(
+                    crate::runtime::trace::command_schema(),
+                    &[
+                        Str(&cmd.symbol),
+                        Uint(cmd.ticket),
+                        Uint(sub.intent),
+                        Bool(sub.buy),
+                        Bool(sub.market),
+                        F64(sub.quantity),
+                        F64(sub.price),
+                        Str(sub.offset),
+                    ],
+                );
+            });
+            reply.id = Some(submit(run, cmd, sub)?);
+        }
         Action::Cancel(key, _) | Action::Cleanup(Cleanup::Cancel(key)) => {
             let reserved = matches!(cmd.action, Action::Cancel(..));
+            decision(
+                cmd.leg,
+                138,
+                &[Uint(cmd.ticket), Str(&key.1), Bool(reserved)],
+            );
             if reserved && !authorize(run, cmd, None)? {
                 return Ok(reply);
             }
@@ -227,11 +266,17 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
                 .strike
                 .filter(|x| *x > 0.)
                 .ok_or_else(|| Error::invalid("期权行权价无效"))?;
-            Some(match option.option_type.as_str() {
+            let valuable = match option.option_type.as_str() {
                 "1" => underlying.row.1 > strike,
                 "2" => underlying.row.1 < strike,
                 _ => return Err(Error::invalid("未知期权类型")),
-            })
+            };
+            decision(
+                cmd.leg,
+                144,
+                &[F64(strike), F64(underlying.row.1), Bool(valuable)],
+            );
+            Some(valuable)
         } else {
             None
         };
@@ -287,6 +332,7 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
                 .execution_position(symbol, Some(&run.key))?
                 .ok_or_else(|| Error::unavailable("卖平前持仓未核清，请重新查询可平数量"))?
                 .3;
+            decision(cmd.leg, 139, &[F64(available), F64(sub.quantity)]);
             if available + 1e-9 < sub.quantity {
                 return Err(Error::invalid(format!(
                     "{symbol} 卖出数量 {} 超过可卖数量 {available}",
@@ -317,16 +363,27 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
         symbol,
         if limits { "order" } else { purpose },
     )?;
-    if limits
-        && !sub.market
-        && !validation::price_in_bounds(
+    if limits && !sub.market {
+        let valid = validation::price_in_bounds(
             sub.price,
             tick,
             live.lower_limit_price,
             live.upper_limit_price,
-        )
-    {
-        return Err(Error::invalid("委托价格不符合最小变价单位或涨跌停范围"));
+        );
+        decision(
+            cmd.leg,
+            140,
+            &[
+                F64(sub.price),
+                F64(tick),
+                F64(live.lower_limit_price),
+                F64(live.upper_limit_price),
+                Bool(valid),
+            ],
+        );
+        if !valid {
+            return Err(Error::invalid("委托价格不符合最小变价单位或涨跌停范围"));
+        }
     }
     authorize(run, cmd, None)?;
     Ok(())
@@ -355,6 +412,22 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         {
             return Err(Error::invalid("合约资料已过期，请重新生成计划"));
         }
+        let (min, max) = row.bounds(sub.market);
+        let present = u64::from(min.is_some())
+            | (u64::from(max.is_some()) << 1)
+            | (u64::from(cap.is_some()) << 2);
+        decision(
+            cmd.leg,
+            143,
+            &[
+                F64(sub.quantity),
+                Bool(sub.market),
+                Uint(min.unwrap_or_default()),
+                Uint(max.unwrap_or_default()),
+                Uint(cap.unwrap_or_default()),
+                Uint(present),
+            ],
+        );
         pricing::check_volume(row, sub.quantity, sub.market, *cap)?;
         (row.key(), Some(row.multiplier))
     } else {
@@ -402,6 +475,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         book.submitted(symbol, ticket, row, a.clock.now())?;
         let context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
         book.remember_metadata(key.clone(), OrderMetadata {
+            leg: std::num::NonZeroU64::new(cmd.leg),
             execution_id: Some(run.key.clone()),
             intent_id: Some(format!("{}:{}", run.key, sub.intent)),
             parent_order_id: sub.parent.as_ref().map(|p| p.0.clone()),
