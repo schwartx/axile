@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 const STARTUP_RINGS: usize = 4;
 const SPARES: usize = 2;
+const PROBE_WARMUP: Duration = Duration::from_millis(30);
 type Idle = (NonZeroU128, ParkedWriter);
 
 // Process lifetime, independent of the rings, collector and archive.
@@ -39,12 +40,14 @@ pub fn stats() -> [(&'static str, u64); 5] {
 struct State {
     idle: Vec<Idle>,
     total: usize,
+    failed: bool,
 }
 
 struct Pool {
     root: PathBuf,
     pid: u32,
     instance: Uuid,
+    single: bool,
     state: Mutex<State>,
     // One of the existing spares has its own lock. Concurrent cold hits
     // may take different rings without spinning or waiting on each other.
@@ -62,7 +65,7 @@ impl Drop for Pool {
 }
 
 // Ok(None) means disabled. A busy registry is a miss, never a reason to wait.
-fn configured() -> Result<Option<Arc<Pool>>, ()> {
+fn configured(single: bool) -> Result<Option<Arc<Pool>>, ()> {
     static CURRENT: RwLock<Option<Arc<Pool>>> = RwLock::new(None);
     let Some(root) = std::env::var_os("AXILE_TRACE_DIR")
         .map(PathBuf::from)
@@ -91,6 +94,7 @@ fn configured() -> Result<Option<Arc<Pool>>, ()> {
         root,
         pid,
         instance: Uuid::new_v4(),
+        single,
         state: Mutex::default(),
         spare: Mutex::default(),
         ready: Condvar::new(),
@@ -173,12 +177,22 @@ impl Pool {
                     let Ok(mut s) = self.state.lock() else { return };
                     s.idle.push(idle);
                     s.total += 1;
+                    s.failed = false;
                     if s.total == 1 {
                         self.ready.notify_all();
+                    }
+                    // Disposable script processes need one writer. More
+                    // threads can still request a refill on a cold miss.
+                    if self.single {
+                        return;
                     }
                 }
                 Err(_) => {
                     ALLOCATION_FAILURES.fetch_add(1, Relaxed);
+                    if let Ok(mut s) = self.state.lock() {
+                        s.failed = true;
+                        self.ready.notify_all();
+                    }
                     // Coalesce requests during cooldown. Retry only on demand.
                     thread::sleep(Duration::from_secs(1));
                     return;
@@ -192,7 +206,7 @@ impl Pool {
         let mut idle = None;
         if let Ok(mut s) = self.state.try_lock() {
             idle = s.idle.pop();
-            if s.idle.len() >= SPARES - 1 {
+            if s.idle.len() >= SPARES - 1 || (self.single && idle.is_some()) {
                 return idle;
             }
         } else {
@@ -216,19 +230,23 @@ impl Pool {
 }
 
 pub fn prepare() {
-    let _ = configured();
+    let _ = configured(false);
 }
 
 /// Only for setup in disposable, non-trading validation and script probes.
 /// Never wait on a trade, retry, push callback or worker checkout.
 pub fn prepare_probe() {
-    let Ok(Some(pool)) = configured() else { return };
-    let Ok(state) = pool.state.try_lock() else {
+    // Validation workers already warmed their shared pool before reading
+    // input. Only a new, single-thread script starts with a smaller pool.
+    let Ok(Some(pool)) = configured(true) else {
+        return;
+    };
+    let Ok(state) = pool.state.lock() else {
         return;
     };
     let _ = pool
         .ready
-        .wait_timeout_while(state, Duration::from_millis(10), |s| s.total == 0);
+        .wait_timeout_while(state, PROBE_WARMUP, |s| s.total == 0 && !s.failed);
 }
 
 pub(super) struct Slot {
@@ -248,7 +266,7 @@ impl Slot {
     pub fn writer(&mut self) -> Option<&mut Writer> {
         if self.active.is_none() {
             self.missed = true;
-            let Some(pool) = configured().ok()? else {
+            let Some(pool) = configured(false).ok()? else {
                 self.missed = false;
                 return None;
             };
