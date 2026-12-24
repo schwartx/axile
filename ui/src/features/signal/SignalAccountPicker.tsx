@@ -1,5 +1,6 @@
 import { Select } from '@/components/ui/Select'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
+import { brokerLabel } from '@/features/dashboard/display'
 import { useDomainStore } from '@/stores/domain'
 import { signalAccountCandidates } from './signalAccountSources'
 
@@ -27,6 +28,6 @@ export function SignalAccountPicker({ broker_type, accountId, onChange, label, a
     </div>
     {error && <span className="text-xs text-warn">{error.message}</span>}
     {missing && <p role="alert" className="text-xs text-warn">账户已归档或删除，请重新选择</p>}
-    {accounts && !sources.length && !alternative && !missing && <p className="text-xs text-warn">请先添加{broker_type === 'ctp' ? ' CTP ' : '该市场的'}账户，或关闭跟随</p>}
+    {accounts && !sources.length && !alternative && !missing && <p className="text-xs text-warn">请先添加 {brokerLabel(broker_type, '')} 账户</p>}
   </div>
 }
