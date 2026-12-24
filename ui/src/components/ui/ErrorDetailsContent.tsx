@@ -46,9 +46,9 @@ function DetailText({ label, value, structured, prefix }: ErrorEvidence) {
   return <pre tabIndex={0} aria-label={label} className="max-w-full overflow-x-auto whitespace-pre font-mono text-[13px] leading-relaxed text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">{value}</pre>
 }
 
-function ContentSection({ label, value, structured, prefix }: ErrorEvidence) {
-  const [open, setOpen] = useState(true)
+function ContentSection({ label, value, structured, prefix, compact }: ErrorEvidence & { compact: boolean }) {
   const collapsible = /traceback|stack|调用栈/i.test(label)
+  const [open, setOpen] = useState(!collapsible || !compact)
   return <section className="min-w-0 border-t border-line py-3">
     {collapsible ? <button type="button" aria-expanded={open} onClick={() => setOpen((previous) => !previous)} className="mb-2 inline-flex cursor-pointer items-center gap-2 text-[12px] text-ink-2 hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
       <span aria-hidden="true">{open ? '▾' : '▸'}</span>{fieldLabel(label)}
@@ -68,8 +68,8 @@ function readableMessage(message: string): string {
 }
 
 /** 可嵌入现有弹窗；正文和复制均使用冻结的同一份详情。 */
-export function ErrorDetailsContent({ info }: { info: ErrorInfo }) {
-  const [rawOpen, setRawOpen] = useState(true)
+export function ErrorDetailsContent({ info, compact = false }: { info: ErrorInfo; compact?: boolean }) {
+  const [rawOpen, setRawOpen] = useState(!compact)
   const message = readableMessage(info.message)
   const seen = new Set([message])
   const details = info.details.filter(({ value }) => {
@@ -80,12 +80,12 @@ export function ErrorDetailsContent({ info }: { info: ErrorInfo }) {
   const metadata = [...info.evidence, ...details.filter((entry) => detailKind(entry) === 'metadata')]
   const content = details.filter((entry) => detailKind(entry) === 'content')
   const raw = details.filter((entry) => detailKind(entry) === 'raw')
-  return <div className="min-w-0 text-[13px]">
+  return <div className={compact ? "min-w-0 text-[13px] [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere" : "min-w-0 text-[13px]"}>
     <p className="mb-3 whitespace-pre-wrap [overflow-wrap:anywhere] text-[15px] leading-relaxed text-ink-1">{message}</p>
     <dl className="mb-4 flex flex-wrap gap-x-6 gap-y-1.5">{metadata.map(({ label, value }, index) => <div key={index} className="flex min-w-0 items-baseline gap-2">
       <dt className="shrink-0 text-ink-3">{fieldLabel(label)}</dt><dd className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-ink-2">{fieldValue(label, value)}</dd>
     </div>)}</dl>
-    {content.map((entry, index) => <ContentSection key={`${entry.label}-${index}`} {...entry} />)}
+    {content.map((entry, index) => <ContentSection key={`${entry.label}-${index}`} {...entry} compact={compact} />)}
     {raw.length > 0 && <section className="min-w-0 border-t border-line py-3">
       <button type="button" aria-expanded={rawOpen} onClick={() => setRawOpen((open) => !open)} className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-ink-2 hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
         <span aria-hidden="true">{rawOpen ? '▾' : '▸'}</span>原始错误

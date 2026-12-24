@@ -7,11 +7,11 @@ export function ErrorDetailsModal({ selection, onClose, copyLabel = '复制错�
   onClose: () => void
   copyLabel?: string
 }) {
-  return <CenteredModal open={selection !== null} title={selection?.title ?? '错误详情'} onClose={onClose} widthClassName="w-[1200px]"
-    footer={<div className="flex flex-wrap items-center justify-end gap-3 border-t border-line px-[22px] py-4">
+  return <CenteredModal open={selection !== null} title={selection?.title ?? '错误详情'} onClose={onClose} widthClassName="w-[600px]"
+    footer={<div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-4 py-3 sm:px-5">
       {selection && <ErrorCopyButton text={selection.info.text} label={copyLabel} />}
       <button type="button" onClick={onClose} className="cursor-pointer rounded-lg bg-ink-1 px-4 py-2 text-[13px] text-surface">关闭详情</button>
     </div>}>
-    {selection && <ErrorDetailsContent info={selection.info} />}
+    {selection && <ErrorDetailsContent info={selection.info} compact />}
   </CenteredModal>
 }
