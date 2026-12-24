@@ -555,6 +555,7 @@ fn collect_evidence(
 }
 
 business_operations! { register_json_operations, business_json_operation, PyBytes;
+    analysis_query_json => crate::analysis::query,
     list_execution_events_json => crate::audit_ops::list_execution_events_json,
     list_execution_artifacts_json => crate::audit_ops::list_execution_artifacts_json,
     account_runtime_sync_json => crate::runtime_sync::public_state,

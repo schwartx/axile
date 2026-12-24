@@ -98,23 +98,26 @@ export interface AnalysisExecutionSummary {
   record_id: number
   execution_id: string | null
   time_ms: number
-  created_at: string | null
   is_success: number | null
   noop: boolean
   has_transactions: boolean
   trade_symbols: string[]
-  duration_sec: number | null
-  symbol_count: number | null
-  position_count: number | null
-  positions_present: boolean
   reason: string | null
   summary: CostSummary
 }
 
-export interface AnalysisChartResponse extends AnalysisChart {
+// Compact execution_summary from storage. Trade and position details use the record endpoint.
+type ExecutionRow = [
+  recordId: number, executionId: string | null, timeMs: number, success: number | null,
+  noop: boolean, symbols: string[], reason: string | null, value: number | null, cost: number | null,
+  lossBp: number | null, coverage: number | null, covered: number, coveredValue: number | null,
+  count: number, amountComplete: boolean, fees: Record<string, number>, feeCovered: number, estimated: number,
+]
+
+export type AnalysisChartResponse = Omit<AnalysisChart, 'execution_index'> & {
   schema_version: 1
   account_id: number
-}
+} & ({ execution_rows: ExecutionRow[] } | { execution_index: AnalysisExecutionSummary[] })
 
 /** A complete lightweight chart. It contains no execution details or holdings. */
 export interface AnalysisChart {
@@ -169,7 +172,7 @@ export function previewFees(id: number, query: { version: string; range: Perform
   return apiGet<FeePreview>(`/account/analysis/${id}/fee-preview?${analysisQuery(query)}`, signal)
 }
 export const getAnalysisStatus = (id: number, signal?: AbortSignal) => apiGet<AnalysisMetadata>(`/account/analysis/${id}/status`, signal)
-export const getAnalysisChart = (id: number, snapshotId: string, range: PerformanceRange, signal?: AbortSignal, curveOnly = false) => apiGet<AnalysisChartResponse>(`/account/analysis/${id}?${analysisQuery({ version: snapshotId, range, curve_only: curveOnly || undefined })}`, signal)
+export const getAnalysisChart = (id: number, snapshotId: string, range: PerformanceRange, signal?: AbortSignal, curveOnly = false) => apiGet<AnalysisChartResponse>(`/account/analysis/${id}?${analysisQuery({ version: snapshotId, range, ...(curveOnly ? { curve_only: true } : { compact: true }) })}`, signal)
 export const getAnalysisExecutionDetail = (id: number, query: AnalysisDetailQuery, signal?: AbortSignal) => {
   const { record_id: recordId, ...params } = query
   return apiGet<AnalysisExecutionDetail>(`/account/analysis/${id}/execution/${recordId}?${analysisQuery(params)}`, signal)

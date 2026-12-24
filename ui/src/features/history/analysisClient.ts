@@ -42,5 +42,19 @@ export function decodeAnalysisChart(response: AnalysisChartResponse): AnalysisCh
     })) throw new Error('绩效曲线数值无效')
   }
   if (response.contributions) contributionRows({ columns: ['idx', 'symbol', 'product', 'currency', 'gross_pnl', 'fee', 'fee_missing', 'issues', 'trades'], rows: response.contributions.map(row => [row.idx, row.symbol, row.product, row.currency, row.gross_pnl, row.fee, row.fee_missing, row.issues, row.trades]) }, response.result.points.length)
+  if ('execution_rows' in response) {
+    const { execution_rows, ...chart } = response
+    const execution_index = execution_rows.map(row => {
+      if (!Array.isArray(row) || row.length !== 18 || !Array.isArray(row[5])) throw new Error('绩效成交摘要无效')
+      const [record_id, execution_id, time_ms, is_success, noop, trade_symbols, reason,
+        value, cost, lossBp, coverage, covered, coveredValue, count, amountComplete, fees, feeCovered, estimated] = row
+      return {
+        record_id, execution_id, time_ms, is_success, noop, trade_symbols, reason,
+        has_transactions: trade_symbols.length > 0,
+        summary: { value, cost, lossBp, coverage, covered, coveredValue: coveredValue ?? undefined, count, amountComplete, fees, feeCovered, estimated },
+      }
+    })
+    return { ...chart, execution_index }
+  }
   return response
 }

@@ -143,6 +143,15 @@ pub(crate) fn rows(
     query: &str,
     args: &[&dyn rusqlite::ToSql],
 ) -> Result<Vec<Value>, AnalysisError> {
+    map_rows(c, query, args, Ok)
+}
+
+fn map_rows<T>(
+    c: &Connection,
+    query: &str,
+    args: &[&dyn rusqlite::ToSql],
+    mut map: impl FnMut(Value) -> Result<T, AnalysisError>,
+) -> Result<Vec<T>, AnalysisError> {
     let mut q = c.prepare(query).map_err(sql)?;
     let names = q
         .column_names()
@@ -166,7 +175,7 @@ pub(crate) fn rows(
                 },
             );
         }
-        out.push(Value::Object(body));
+        out.push(map(Value::Object(body))?);
     }
     Ok(out)
 }
@@ -331,7 +340,7 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let version = q["version"].as_str().unwrap_or("");
     crate::with_read_snapshot(Path::new(path), |c| match command {
         "status" => status(c, id),
-        "chart" => chart(c, id, version, key, q["curve_only"] == true),
+        "chart" => chart(c, id, version, key, q),
         "repairs" => manual_quotes::repairs(c, &read::guard(c, id, version, key)?),
         "quote_gaps" => Ok(json!(manual_quotes::gaps(
             c,

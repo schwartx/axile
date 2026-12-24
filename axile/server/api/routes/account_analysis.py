@@ -46,6 +46,7 @@ class ChartQuery(AnalysisQuery):
     """首屏只取已发布的曲线，明细按同一版本另读。"""
 
     curve_only: bool = False
+    compact: bool = False
 
 
 @dataclass(kw_only=True)
@@ -86,10 +87,13 @@ class InputsQuery(AnalysisQuery, CostSelection):
 
 async def _query(account_id: int, command: str, **query):
     try:
-        return await native_operation(
-            "analysis_save_quotes" if command == "save_quotes" else "analysis_query",
-            {"account_id": account_id, "command": command, **query},
-        )
+        payload = {"account_id": account_id, "command": command, **query}
+        if command == "chart":
+            # Avoid materializing the entire chart again as Python objects.
+            return Response(
+                content=await native_operation("analysis_query_json", payload), media_type="application/json"
+            )
+        return await native_operation("analysis_save_quotes" if command == "save_quotes" else "analysis_query", payload)
     except _core.NativeError as error:
         code, message = error.args[:2]
         status = {
