@@ -2,7 +2,7 @@
 name = "axile"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-version = "0.42.2"
+version = "0.42.3"
 description = "通过 Web UI 配置和运行的多渠道交易执行服务"
 readme = "README.md"
 requires-python = ">=3.12"
