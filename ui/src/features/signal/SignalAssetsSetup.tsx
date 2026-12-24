@@ -11,10 +11,12 @@ export function SignalAssetsSetup({ value, errors, showErrors, market, heading, 
   footer: ReactNode
   onChange: (patch: Partial<SignalDraft>) => void
 }) {
-  return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-    {heading}
-    <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-      <SignalManualAssets value={value} stockFollow={market === 'cn_stock'} domestic={market === 'cn_futures'} errors={showErrors ? errors : undefined} onChange={onChange} />
+  return <div className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+    <div className="quiet-scrollbar -mr-8 min-h-0 flex-1 overflow-y-auto">
+      <div className="grid w-[100cqw] gap-3">
+        {heading}
+        <SignalManualAssets value={value} stockFollow={market === 'cn_stock'} domestic={market === 'cn_futures'} errors={showErrors ? errors : undefined} onChange={onChange} />
+      </div>
     </div>
     {footer}
   </div>
