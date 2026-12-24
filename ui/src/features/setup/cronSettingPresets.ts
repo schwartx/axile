@@ -1,8 +1,9 @@
-import { DEFAULT_FUTURES_CRON } from '@/features/setup/cron'
-
 /** 与参考组件相同的快捷选择；完整时段替换整组，其余替换当前规则。 */
 export const CRON_SETTING_PRESETS = [
-  { label: '期货默认执行配置', value: DEFAULT_FUTURES_CRON },
+  { label: '期货日夜盘（多时点）', value: [
+    '1,3,5,16,18,20,31,33,35,46,48,50 10,11,13,14,15,22,23,0,1,2 * * *',
+    '8,16,18,20,31,33,35,46,48,50 9,21 * * *',
+  ].join(' | ') },
   { label: 'A股上午交易(9:30起每5分钟)', value: '30/5 9 * * *' },
   { label: 'A股上午交易(10点每5分钟)', value: '*/5 10 * * *' },
   { label: 'A股上午交易(11点特定分钟)', value: '0,5,10,15,20,25,29 11 * * *' },
