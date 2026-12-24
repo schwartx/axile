@@ -219,9 +219,9 @@ pub fn prepare() {
     let _ = configured();
 }
 
-/// Only the disposable, non-trading validation executable uses this during
-/// setup. Never wait on a trade, retry, push callback or worker checkout.
-pub(crate) fn prepare_probe() {
+/// Only for setup in disposable, non-trading validation and script probes.
+/// Never wait on a trade, retry, push callback or worker checkout.
+pub fn prepare_probe() {
     let Ok(Some(pool)) = configured() else { return };
     let Ok(state) = pool.state.try_lock() else {
         return;

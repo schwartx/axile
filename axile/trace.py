@@ -14,17 +14,12 @@ from types import CodeType
 from typing import Any
 
 _leg = ContextVar("trace_leg", default=0)
-_operation: ContextVar[object | None] = ContextVar("trace_operation", default=None)
-
-
-_startup: ContextVar[Callable[[], object | None] | None] = ContextVar("trace_startup", default=None)
+_operation: ContextVar[Callable[[], object | None] | None] = ContextVar("trace_operation", default=None)
 
 
 def _local():
-    active = _operation.get()
-    if active is None and (get := _startup.get()) is not None:
-        return get()
-    return active
+    get = _operation.get()
+    return get() if get is not None else None
 
 
 def capture():
@@ -41,7 +36,11 @@ def invoke(owner: Any, function: Callable, *args: Any, **kwargs: Any):
     """每个队列请求恢复自己的操作。业务函数只执行一次，异常照常传递。"""
     if owner is None:
         return function(*args, **kwargs)
-    return owner.call(function, *args, **kwargs)
+    try:
+        return owner.call(function, *args, **kwargs)
+    finally:
+        # An SDK Future may keep the exception and this frame indefinitely.
+        del owner
 
 
 @contextmanager
@@ -50,11 +49,11 @@ def starting(function: Callable[[], None]) -> Iterator[Callable[[], None]]:
     current = capture()
 
     def start() -> None:
-        token = _startup.set(lambda: current)
+        token = _operation.set(lambda: current)
         try:
             function()
         finally:
-            _startup.reset(token)
+            _operation.reset(token)
 
     try:
         yield start
@@ -88,27 +87,28 @@ def child_identity() -> tuple[int, str] | None:
 
 
 @contextmanager
-def enter_child(identity: tuple[int, str] | None) -> Iterator[None]:
+def enter_child(identity: tuple[int, str] | None, *, probe: bool = False) -> Iterator[None]:
     """一次性子进程返回时归还上下文，不让进程退出丢掉结尾。"""
     owner = None
     if identity:
         try:
             from axile.shared._native import _core
 
-            warmup()
+            _core.trace_warmup(probe=probe)
             owner = _core.TraceOperation(*identity)
-        except (ImportError, AttributeError, ValueError, RuntimeError):
+        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
             pass
-    token = _operation.set(owner)
+    token = _operation.set(lambda: owner)
     try:
         yield
     finally:
+        owner = None
         _operation.reset(token)
 
 
 def child_gap() -> bool:
     """子进程首条记录也可能未能领取 Ring。仅回传本次上下文的丢失事实。"""
-    return getattr(_operation.get(), "incomplete", True)
+    return getattr(_local(), "incomplete", True)
 
 
 def inherit_gap() -> None:

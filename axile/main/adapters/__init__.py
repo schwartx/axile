@@ -22,23 +22,22 @@ def callbacks():
         "custom_quotes": partial(_invoke, test_custom_quotes),
         "portfolio_sample": partial(_invoke, portfolio.sample),
         "editor_contract": partial(_invoke, editor.contract),
-        "list_algorithms": partial(_algorithm, algorithms.list_registered_algorithms),
-        "load_algorithm": partial(_algorithm, algorithms.load_algorithm_file),
+        "list_algorithms": partial(
+            _invoke, algorithms.list_registered_algorithms, prepare=algorithms.ensure_algorithms
+        ),
+        "load_algorithm": partial(_invoke, algorithms.load_algorithm_file, prepare=algorithms.ensure_algorithms),
     }
 
 
-async def _algorithm(function, args, operation=None):
-    from axile.main.adapters.algorithms import ensure_algorithms
-
-    await ensure_algorithms()
-    return await _invoke(function, args, operation)
-
-
-async def _invoke(function, args, operation=None):
+async def _invoke(function, args, operation=None, *, prepare=None):
     from axile.trace import _operation
 
-    token = _operation.set(operation)
+    # asyncio.to_thread copies the context. An exception may retain that copy
+    # until cyclic GC, so release the shared reference when this call returns.
+    token = _operation.set(lambda: operation)
     try:
+        if prepare is not None:
+            await prepare()
         if inspect.iscoroutinefunction(function):
             result = await function(**args)
         else:
@@ -46,5 +45,6 @@ async def _invoke(function, args, operation=None):
     except AccountControlConfigError as exc:
         raise AdapterError(500, exc.details) from exc
     finally:
+        operation = None
         _operation.reset(token)
     return to_payload(result, mode="json")

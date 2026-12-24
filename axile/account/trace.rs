@@ -10,8 +10,7 @@ mod operation;
 #[path = "trace_pool.rs"]
 mod pool;
 pub use operation::{lost, Operation};
-pub(super) use pool::prepare_probe;
-pub use pool::{prepare, stats};
+pub use pool::{prepare, prepare_probe, stats};
 
 thread_local! {
     static STREAM: Cell<Option<NonZeroU128>> = const { Cell::new(None) };

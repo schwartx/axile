@@ -173,7 +173,7 @@ def _run_portfolio(
 
 
 def _child(target, pipe, args, identity):
-    with enter_child(identity):
+    with enter_child(identity, probe=True):
         target(pipe, *args)
 
 

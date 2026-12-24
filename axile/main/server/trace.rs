@@ -368,8 +368,13 @@ pub(crate) fn trace_stats() -> std::collections::HashMap<&'static str, u64> {
 }
 
 #[pyfunction]
-pub(crate) fn trace_warmup() {
-    crate::runtime::trace::prepare();
+#[pyo3(signature = (*, probe=false))]
+pub(crate) fn trace_warmup(probe: bool) {
+    if probe {
+        crate::runtime::trace::prepare_probe();
+    } else {
+        crate::runtime::trace::prepare();
+    }
 }
 
 #[pyfunction]

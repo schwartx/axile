@@ -389,7 +389,8 @@ class GMStrategyBridge:
             return bridge_request.future.result(timeout=timeout)
         except FutureTimeoutError as exc:
             # 未出队的请求直接取消，已出队的由 SDK 线程在发包前检查时限。
-            bridge_request.future.cancel()
+            if bridge_request.future.cancel():
+                bridge_request.owner = None
             raise TimeoutError(f"GM bridge 调用超时: operation={bridge_request.operation}, timeout={timeout}") from exc
 
     def _fail_pending_requests(self, error: Exception) -> None:
@@ -414,6 +415,7 @@ class GMStrategyBridge:
             except queue.Empty:
                 return
 
+            request.owner = None
             if request.future.set_running_or_notify_cancel():
                 request.future.set_exception(error)
 

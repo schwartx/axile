@@ -73,6 +73,8 @@ class _Command:
             self.future.set_exception(exc)
         else:
             self.future.set_result(result)
+        finally:
+            del owner
 
 
 @dataclass(slots=True)
@@ -138,15 +140,16 @@ class TQRuntime:
 
     def call(self, operation: Callable[[TqApi], T], *, timeout: float | None = None) -> T:
         """仅取消排队超时的命令。报撤一旦开始，等 SDK 返回实际结果。"""
-        command = _Command(operation)
         # 入队与停机共用条件锁，防止命令在队列清空后才提交。
         with self._quote_condition:
             if self._stopped.is_set():
                 raise self._stopped_error()
+            command = _Command(operation)
             self._commands.put(command)
         limit = self._command_timeout if timeout is None else timeout
         future = command.future
         if wait((future,), timeout=limit).not_done and future.cancel():
+            command.owner = None
             raise TimeoutError("TqSdk 命令排队超时")
         try:
             return cast(T, future.result())
@@ -201,6 +204,8 @@ class TQRuntime:
             invoke(owner, self._first_quote, api, symbol, state)
         except Exception:
             invoke(owner, self._subscription_failed, symbol, state)
+        finally:
+            del owner
 
     def _first_quote(self, api, symbol: str, state: _QuoteSubscription) -> None:
         # @trace 天勤已响应行情订阅
@@ -509,7 +514,10 @@ class TQRuntime:
                 pending = self._commands.get_nowait()
             except queue.Empty:
                 break
-            if pending is not None and pending.future.set_running_or_notify_cancel():
+            if pending is None:
+                continue
+            pending.owner = None
+            if pending.future.set_running_or_notify_cancel():
                 pending.future.set_exception(self._stopped_error())
         if api is not None:
             self._market_connection(False)
