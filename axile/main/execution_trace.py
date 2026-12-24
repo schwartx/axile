@@ -31,12 +31,13 @@ def _root() -> Path:
 
 
 def setup_trace() -> None:
-    """在服务和账户工作线程启动前配置同一个实例的私有目录。"""
+    """目录校验通过后，异步预热当前进程的 Ring，不等待文件创建。"""
     from axile.shared.config import is_configured
 
     if is_configured() or os.environ.get("AXILE_TRACE_DIR"):
         try:
             os.environ["AXILE_TRACE_DIR"] = str(_root())
+            _core.trace_warmup()
         except (OSError, ValueError):
             print("无法初始化 Trace 目录", file=sys.stderr)
             os.environ.pop("AXILE_TRACE_DIR", None)

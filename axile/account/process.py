@@ -32,6 +32,12 @@ def main(clock_for=None):
     """将主管管道与 SDK 输出隔离，握手后由 Rust 管理账户。"""
     with os.fdopen(os.dup(1), "wb") as output:
         os.dup2(2, 1)
+        from axile.main.execution_trace import setup_trace
+
+        prepare_only = sys.argv[1:] == ["--prepare"]
+        if not prepare_only:
+            setup_trace()
+
         from axile.algorithms.algorithm_loading import (
             load_configured_algorithm_directories,
             load_configured_algorithm_modules,
@@ -40,7 +46,7 @@ def main(clock_for=None):
 
         load_configured_algorithm_directories()
         load_configured_algorithm_modules()
-        if sys.argv[1:] == ["--prepare"]:
+        if prepare_only:
             from axile.algorithms.config import validate_algorithms
 
             try:
@@ -53,11 +59,12 @@ def main(clock_for=None):
         if not line:
             return
         from axile.algorithms.utils.clock import set_default_clock
-        from axile.main.execution_trace import setup_trace
         from axile.shared.native_store import database_path
 
         def initialize(account_id):
-            setup_trace()
+            # 仅验证算法的进程收到正式账户握手后才需要 Ring。
+            if prepare_only:
+                setup_trace()
             clock = clock_for(account_id) if clock_for else _core.AccountClock()
             set_default_clock(clock)
             return _settings(), clock
