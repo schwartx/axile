@@ -667,6 +667,7 @@ export function AccountDetail({
               )}
             </>}
             table={comparisonLoading || showComparisonPanel ? {
+              symbolControls: displayConfig,
               holdings: comparisonLoading ? null : currentHoldings,
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
               observed: positionsObserved,
