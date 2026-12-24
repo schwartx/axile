@@ -65,10 +65,16 @@ def _normalize_target(target: object) -> PortfolioTarget:
     return PortfolioTarget.from_result(target)
 
 
-def calculate_portfolio_target(code: str, context: Context) -> PortfolioTarget:
+def calculate_portfolio_target(
+    code: str, context: Context, *, cache_prefix: str | None = None, output: dict[str, str] | None = None
+) -> PortfolioTarget:
     """在当前 Python 运行环境执行 ``calculate_portfolio(context)``."""
     try:
         namespace: dict[str, object] = {}
+        if cache_prefix and output is not None:
+            from axile.server.trial_http import trial_namespace
+
+            namespace = trial_namespace(cache_prefix, output)
         exec(compile(code, "<portfolio>", "exec"), namespace)  # noqa: S102 - 用户明确提供 Python 函数
         function = namespace.get("calculate_portfolio")
         if not callable(function):

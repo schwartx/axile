@@ -36,6 +36,10 @@ export function refreshPortfolioTargetSnapshot(id: number): Promise<TargetWeight
   return apiSend<TargetWeightSnapshot>('POST', `/portfolio/${id}/target_snapshot/refresh`)
 }
 
+export function clearTrialCache(token: string) {
+  return apiSend<void>('POST', '/portfolio/trial_cache/clear', { token })
+}
+
 /**
  * 校验一段自定义组合脚本（不落库、不自动调仓；脚本主动调用 executor 除外）。
  *
@@ -44,6 +48,7 @@ export function refreshPortfolioTargetSnapshot(id: number): Promise<TargetWeight
  * 脚本错误以 `{ valid: false }` 结构化返回（HTTP 200）；仅账户不存在等调用错误会抛 `ApiError`。
  */
 export function validateCustomCalc(body: {
+  trial_cache?: string
   custom_calc_py_code: string
   account_id?: number | null
   simulation_channel?: string | null

@@ -1311,6 +1311,7 @@ class WorkerBackendManager:
         leverage_overrides: dict[str, float] | None = None,
         trial: bool = False,
         output: dict[str, str] | None = None,
+        cache_prefix: str | None = None,
     ) -> PortfolioTarget:
         """正式执行使用常驻 worker；交易未就绪时仍可试跑行情逻辑。"""
         if execution_id is None:
@@ -1321,7 +1322,9 @@ class WorkerBackendManager:
             except AccountConnectionUnavailable:
                 if not trial or get_channel(str(account.trade_channel)).configure_market_data is None:
                     raise
-                return await self._calculate_market_trial(account, code, leverage_overrides, output=output)
+                return await self._calculate_market_trial(
+                    account, code, leverage_overrides, output=output, cache_prefix=cache_prefix
+                )
         termination_controller = self._termination_controller(execution_id)
         request = WorkerBackendRequest(
             request_id=uuid4().hex,
@@ -1331,6 +1334,7 @@ class WorkerBackendManager:
             payload={
                 "code": code,
                 **({"trial": True} if trial else {}),
+                **({"cache_prefix": cache_prefix} if trial and cache_prefix else {}),
                 **({"capture_output": True} if output is not None else {}),
                 **({"leverage_overrides": leverage_overrides} if leverage_overrides else {}),
             },
@@ -1370,6 +1374,7 @@ class WorkerBackendManager:
         leverage_overrides: dict[str, float] | None,
         *,
         output: dict[str, str] | None = None,
+        cache_prefix: str | None = None,
     ) -> PortfolioTarget:
         from axile.server.execution.execution_algorithms import resolve_account_leverages
 
@@ -1388,6 +1393,7 @@ class WorkerBackendManager:
                 str(account.trade_channel), account.account_config, symbols, timeout=timeout
             ),
             output=output,
+            cache_prefix=cache_prefix,
         )
 
     async def execute_trade(

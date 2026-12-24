@@ -16,6 +16,7 @@ dependencies = [
     "pandas>=2.2.3",
     "python-dotenv>=1.1.0",
     "python-multipart>=0.0.18",
+    "requests>=2.32.4,<3",
     "typer>=0.20.1",
     "tomlkit>=0.15.0",
     "ty>=0.0.83,<0.1",

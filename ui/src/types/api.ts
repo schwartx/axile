@@ -699,6 +699,7 @@ export interface TargetWeightSnapshot {
 
 /** 自定义组合脚本校验结果，对应后端 `ValidateCustomCalcResponse`。 */
 export interface ValidateCustomCalcResult {
+  http_cache?: { hit: string | null; saved: string | null }
   output?: PythonOutput | null
   target_mode?: TargetMode
   /** 脚本是否成功执行并返回合法权重。 */

@@ -22,6 +22,7 @@ async def calculate_portfolio_for_account(
     leverage_overrides: dict[str, float] | None = None,
     trial: bool = False,
     output: dict[str, str] | None = None,
+    cache_prefix: str | None = None,
 ) -> PortfolioTarget:
     """运行自定义组合函数，试跑可在交易未就绪时只取行情。"""
     from axile.server.db.models import Account
@@ -34,7 +35,12 @@ async def calculate_portfolio_for_account(
 
             target = (
                 await calculate_signal(
-                    resolved_account, code, leverage_overrides=leverage_overrides, trial=trial, output=output
+                    resolved_account,
+                    code,
+                    leverage_overrides=leverage_overrides,
+                    trial=trial,
+                    output=output,
+                    cache_prefix=cache_prefix if trial else None,
                 )
             ).target
             assert target is not None
@@ -46,6 +52,7 @@ async def calculate_portfolio_for_account(
             leverage_overrides=leverage_overrides,
             trial=trial,
             output=output,
+            cache_prefix=cache_prefix if trial else None,
         )
     except asyncio.CancelledError:
         # 任务取消必须原样上抛：在这里转成失败结果会截断终止协议，

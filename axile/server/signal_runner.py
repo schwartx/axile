@@ -314,6 +314,7 @@ def _run_child(
     follow_prices: dict[str, float] | None = None,
     settle_follow: bool = False,
     capture_output: bool = False,
+    cache_prefix: str | None = None,
 ) -> None:
     output: dict[str, str] | None = {} if capture_output else None
     payload: object
@@ -336,7 +337,7 @@ def _run_child(
         elif code is not None:
             context = _SignalContext(queries, settings=settings)
             with capture_python_output(output):
-                result.target = calculate_portfolio_target(code, context)
+                result.target = calculate_portfolio_target(code, context, cache_prefix=cache_prefix, output=output)
             if size_weights and result.target.mode == "weight":
                 result.normalized_weights, result.quantities, result.sizing_prices = _size_weight_target(
                     metadata["market"], result.target.targets, context.settings, queries
@@ -434,6 +435,7 @@ def run_signal(
     follow_prices: dict[str, float] | None = None,
     settle_follow: bool = False,
     output: dict[str, str] | None = None,
+    cache_prefix: str | None = None,
     read_contracts: ContractReader | None = None,
     market_config: MarketDataConfiguration | None = None,
 ) -> SignalCalculation:
@@ -461,6 +463,7 @@ def run_signal(
         follow_prices,
         settle_follow,
         output is not None,
+        cache_prefix,
     )
     return cast(
         SignalCalculation,

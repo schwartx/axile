@@ -158,6 +158,7 @@ class ValidateCustomCalcRequest:
     leverage_overrides: TrialLeverageOverrides | None = None
     simulation_channel: str | None = None
     simulation_account: SimulationAccount | None = None
+    trial_cache: Annotated[str, Meta(pattern="^[0-9a-f]{32}$")] | None = None
 
     __forbid_unknown__ = True
 

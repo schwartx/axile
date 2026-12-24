@@ -103,6 +103,7 @@ def _run_sample_portfolio_child(
     simulation_account: SimulationAccount | None,
     read_market: bool,
     capture_output: bool,
+    cache_prefix: str | None = None,
 ) -> None:
     """在子进程内构造独立账户快照并返回函数结果载荷。"""
     output: dict[str, str] | None = {} if capture_output else None
@@ -114,7 +115,9 @@ def _run_sample_portfolio_child(
         elif read_market:
             executor = _MarketPortfolioExecutor(connection)
         with capture_python_output(output):
-            result = calculate_portfolio_target(code, Context(executor, settings=settings))
+            result = calculate_portfolio_target(
+                code, Context(executor, settings=settings), cache_prefix=cache_prefix, output=output
+            )
         payload = {"mode": result.mode, "targets": result.targets}
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
         payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
@@ -146,6 +149,7 @@ def calculate_sample_portfolio(
     leverage_overrides: dict[str, float] | None = None,
     simulation_account: SimulationAccount | None = None,
     output: dict[str, str] | None = None,
+    cache_prefix: str | None = None,
 ) -> PortfolioTarget:
     """在一次性子进程中试跑；保留无账户内部调用兼容，不用于正式目标保存。"""
     values = (
@@ -155,7 +159,12 @@ def calculate_sample_portfolio(
     )
     values.update(leverage_overrides or {})
     return _run_portfolio(
-        code, ContextSettings(**values), timeout=timeout, simulation_account=simulation_account, output=output
+        code,
+        ContextSettings(**values),
+        timeout=timeout,
+        simulation_account=simulation_account,
+        output=output,
+        cache_prefix=cache_prefix,
     )
 
 
@@ -166,9 +175,12 @@ def calculate_market_portfolio(
     *,
     timeout: float = PORTFOLIO_FUNCTION_TIMEOUT_SECONDS,
     output: dict[str, str] | None = None,
+    cache_prefix: str | None = None,
 ) -> PortfolioTarget:
     """在独立子进程按需取行情，复用主服务的行情源和配置。"""
-    return _run_portfolio(code, settings, timeout=timeout, read_quotes=read_quotes, output=output)
+    return _run_portfolio(
+        code, settings, timeout=timeout, read_quotes=read_quotes, output=output, cache_prefix=cache_prefix
+    )
 
 
 def _quote_reply(
@@ -205,11 +217,19 @@ def _run_portfolio(
     simulation_account: SimulationAccount | None = None,
     read_quotes: QuoteReader | None = None,
     output: dict[str, str] | None = None,
+    cache_prefix: str | None = None,
 ) -> PortfolioTarget:
     try:
         payload = run_portfolio_child(
             _run_sample_portfolio_child,
-            (code, settings, copy_data(simulation_account, deep=True), read_quotes is not None, output is not None),
+            (
+                code,
+                settings,
+                copy_data(simulation_account, deep=True),
+                read_quotes is not None,
+                output is not None,
+                cache_prefix,
+            ),
             timeout,
             read_quotes,
             name="axile-portfolio-trial",

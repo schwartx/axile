@@ -324,7 +324,10 @@ def _handle_calculate_portfolio(
         try:
             output: dict[str, str] | None = {} if request.payload.get("capture_output") else None
             with capture_python_output(output):
-                result = calculate_portfolio_target(code, context)
+                prefix = request.payload.get("cache_prefix") if is_trial and not request.execution_id else None
+                result = calculate_portfolio_target(
+                    code, context, cache_prefix=prefix if isinstance(prefix, str) else None, output=output
+                )
         except PortfolioFunctionError as exc:
             result = exc
         reference_quotes = context.reference_quotes
