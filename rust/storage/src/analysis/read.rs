@@ -36,9 +36,18 @@ pub(super) fn guard(
     version: &str,
     key: &str,
 ) -> Result<State, AnalysisError> {
+    published(c, id, version, key, false).map(|(s, _)| s)
+}
+fn published(
+    c: &Connection,
+    id: i64,
+    version: &str,
+    key: &str,
+    allow_stale: bool,
+) -> Result<(State, bool), AnalysisError> {
     account(c, id)?;
     let state =
-        store::state(c, id, key)?.ok_or_else(|| failure("ANALYSIS_PENDING", "分析尚未完成"))?;
+        store::state(c, id, "all")?.ok_or_else(|| failure("ANALYSIS_PENDING", "分析尚未完成"))?;
     let source: i64 = c
         .query_row(
             "SELECT source_version FROM account_analysis WHERE account_id=?1",
@@ -47,7 +56,7 @@ pub(super) fn guard(
         )
         .map_err(sql)?;
     if state.version.to_string() != version
-        || state.version != source
+        || (!allow_stale && state.version != source)
         || state.logic_version != store::LOGIC_VERSION
         || state.engine_version != crate::replay::ENGINE_VERSION
     {
@@ -56,7 +65,8 @@ pub(super) fn guard(
             "分析或业务事实已更新，请重新读取",
         ));
     }
-    Ok(state)
+    let stale = state.version != source;
+    Ok((super::window::project(c, state, key)?, stale))
 }
 pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     account(c, id)?;
@@ -81,15 +91,22 @@ pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     } else {
         "empty"
     };
-    Ok(
-        json!({"schema_version":1,"status":state,"source_version":source,"version":s.as_ref().filter(|_|compatible).map(|s|s.version.to_string()),"logic_version":store::LOGIC_VERSION,"engine_version":crate::replay::ENGINE_VERSION,"computed_at":s.as_ref().map(|s|iso(s.computed_at)).transpose()?,"data_until":optional_iso(s.as_ref().and_then(|s|s.last_time))?,"error":q["error"],"retry_at":q["retry_at_us"].as_i64().map(|v| v as f64 / 1_000_000.0)}),
-    )
+    Ok(json!({
+        "schema_version":1,"status":state,"source_version":source,
+        "processed_observations":s.as_ref().filter(|_|compatible).map_or(0,|s|s.observations),
+        "processed_until":optional_iso(s.as_ref().filter(|_|compatible).and_then(|s|s.last_time))?,
+        "version":s.as_ref().filter(|_|compatible).map(|s|s.version.to_string()),
+        "logic_version":store::LOGIC_VERSION,"engine_version":crate::replay::ENGINE_VERSION,
+        "computed_at":s.as_ref().map(|s|iso(s.computed_at)).transpose()?,
+        "data_until":optional_iso(s.as_ref().and_then(|s|s.last_time))?,
+        "error":q["error"],"retry_at":q["retry_at_us"].as_i64().map(|v|v as f64/1_000_000.0)
+    }))
 }
 fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
     let mut points = store::rows(
         c,
-        "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?2 ORDER BY day",
-        &[&s.account_id, &s.range_key],
+        "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key='all' AND observed_at_us>=?2 ORDER BY day",
+        &[&s.account_id, &s.baseline_time],
     )?;
     for p in &mut points {
         let body = p.as_object_mut().unwrap();
@@ -105,22 +122,48 @@ fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
         let b = body["sizing_fallback"] == 1;
         body.insert("sizing_fallback".into(), json!(b));
     }
+    window_points(s, points)
+}
+
+fn window_points(s: &State, mut points: Vec<Value>) -> Result<Vec<Value>, AnalysisError> {
+    super::window::rebase(s, &mut points);
     if let (Some(time), Some(equity)) = (&s.baseline_time, s.baseline_asset) {
         points.insert(0,json!({"date":crate::time_us::local_datetime(*time).map_err(|e|failure("ANALYSIS_TIME",e))?.format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),"observed_at":iso(*time)?,"record_id":s.baseline_id,"execution_id":s.baseline_execution,"account_return":0.0,"account_equity":equity,"account_daily_return":null,"portfolio_return":s.executable_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"portfolio_daily_return":null,"target_portfolio_return":s.target_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"target_portfolio_daily_return":null,"difference":s.executable_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"sizing_fallback":false}));
     }
     Ok(points)
 }
+pub(super) fn fee_preview(c: &Connection, mut s: State, q: &Value) -> Result<Value, AnalysisError> {
+    let fee = q["fee_rate"]
+        .as_f64()
+        .filter(|f| (0.0..1.0).contains(f))
+        .ok_or_else(|| failure("INVALID_REQUEST", "invalid fee rate"))?;
+    let (daily, samples) = crate::performance::preview::replay(
+        c,
+        &mut s,
+        fee,
+        q["symbol"].as_str(),
+        q["target"] == true,
+    )?;
+    let mut points = window_points(&s, daily)?;
+    crate::cash_flows::published(c, &s, &mut points)?;
+    Ok(
+        json!({"points":points,"samples":samples,"simulation_opening":s.anchor.unwrap_or([s.initial_equity;2])}),
+    )
+}
+
 pub(crate) fn summaries(c: &Connection, ids: &[i64]) -> Result<Value, AnalysisError> {
     let mut out = serde_json::Map::new();
     for id in ids {
         let meta = status(c, *id)?;
         let s = store::state(c, *id, "all")?;
-        let mut points = s
-            .as_ref()
-            .map(|s| point_rows(c, s))
-            .transpose()?
-            .unwrap_or_default();
-        crate::cash_flows::adjust(c, *id, &mut points)?;
+        let points = match s.as_ref().filter(|_| !meta["version"].is_null()) {
+            Some(s) => {
+                let mut points = point_rows(c, s)?;
+                crate::cash_flows::published(c, s, &mut points)?;
+                points
+            }
+            None => Vec::new(),
+        };
         let last = points.last().cloned().unwrap_or(Value::Null);
         out.insert(id.to_string(),json!({"version":meta["version"],"status":meta["status"],"computed_at":meta["computed_at"],"observed_at":last["observed_at"],"account_equity":last["account_equity"],"account_daily_return":last["account_daily_return"],"points":points}));
     }
@@ -144,52 +187,108 @@ struct Record {
     time: i64,
 }
 fn records(c: &Connection, s: &State, only: Option<i64>) -> Result<Vec<Record>, AnalysisError> {
+    map_records(c, s, only, false, |record| record)
+}
+
+// Reduce each record while the cursor is open. Chart reads must not retain
+// every execution header, fill and position alongside the response.
+fn map_records<T>(
+    c: &Connection,
+    s: &State,
+    only: Option<i64>,
+    compact: bool,
+    mut map: impl FnMut(Record) -> T,
+) -> Result<Vec<T>, AnalysisError> {
     let start = s.baseline_time.unwrap_or(i64::MIN);
     let end = s.last_time.unwrap_or(i64::MIN);
-    let heads=store::rows(c,"SELECT * FROM executerecord WHERE account_id=?1 AND result_staged=0 AND (?2 IS NULL OR id=?2) AND created_at_us>=?3 AND created_at_us<=?4 ORDER BY created_at_us,id",&[&s.account_id,&only,&start,&end])?;
+    let fields = if compact {
+        "id,execution_id,created_at_us,is_success,display_status,display_error"
+    } else {
+        "*"
+    };
+    let query = format!("SELECT {fields} FROM executerecord WHERE account_id=?1 AND result_staged=0 AND (?2 IS NULL OR id=?2) AND created_at_us>=?3 AND created_at_us<=?4 ORDER BY created_at_us,id");
     let mut ticks = crate::fact_ticks::TickReader::new(c).map_err(sql)?;
     let mut reader = crate::fact_trades::TradeReader::new(c).map_err(sql)?;
     let mut position_reader = crate::fact_positions::PositionReader::new(c).map_err(sql)?;
-    let mut out = Vec::new();
-    for mut head in heads {
-        let id = head["id"].as_i64().unwrap();
-        let when = head["created_at_us"].as_i64().unwrap();
-        let prices = ticks.read(id).map_err(sql)?;
-        let trades = reader
-            .read(id, when, &prices)
-            .map_err(|e| failure("ANALYSIS_FACTS", e))?;
-        let positions = position_reader
-            .read(id)
-            .map_err(|e| failure("ANALYSIS_FACTS", e))?
-            .map(|v| v.len());
-        let has_fills:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM execution_order WHERE record_id=?1 AND filled_volume>0)",[id],|r|r.get(0)).map_err(sql)?;
-        let (has_symbols,non_noop):(bool,bool)=c.query_row("SELECT count(*)>0,COALESCE(sum(status IS NOT 'NOOP'),0)>0 FROM execution_symbol_result WHERE record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(sql)?;
-        let noop = head["is_success"] == 1
-            && trades.is_empty()
-            && !has_fills
-            && (head["display_status"] == "NOOP" || has_symbols && !non_noop);
-        let time = when;
-        head["created_at"] = json!(iso(when)?);
-        head["execution_time"] = json!(head["execution_time_us"]
-            .as_i64()
-            .map(|v| v as f64 / 1_000_000.0));
-        out.push(Record {
-            head,
-            trades,
-            positions,
-            noop,
-            time,
-        });
-    }
-    Ok(out)
+    let mut has_fills = c
+        .prepare(
+            "SELECT EXISTS(SELECT 1 FROM execution_order WHERE record_id=?1 AND filled_volume>0)",
+        )
+        .map_err(sql)?;
+    let mut symbols = c.prepare("SELECT count(*)>0,COALESCE(sum(status IS NOT 'NOOP'),0)>0 FROM execution_symbol_result WHERE record_id=?1").map_err(sql)?;
+    store::map_rows(
+        c,
+        &query,
+        &[&s.account_id, &only, &start, &end],
+        |mut head| {
+            let id = head["id"].as_i64().unwrap();
+            let when = head["created_at_us"].as_i64().unwrap();
+            let prices = ticks.read(id).map_err(sql)?;
+            let trades = reader
+                .read(id, when, &prices)
+                .map_err(|e| failure("ANALYSIS_FACTS", e))?;
+            let mut positions = None;
+            if !compact {
+                positions = position_reader
+                    .read(id)
+                    .map_err(|e| failure("ANALYSIS_FACTS", e))?
+                    .map(|v| v.len());
+                head["created_at"] = json!(iso(when)?);
+                head["execution_time"] = json!(head["execution_time_us"]
+                    .as_i64()
+                    .map(|v| v as f64 / 1_000_000.0));
+            }
+            let noop = head["is_success"] == 1
+                && trades.is_empty()
+                && !has_fills
+                    .query_row([id], |r| r.get::<_, bool>(0))
+                    .map_err(sql)?
+                && (head["display_status"] == "NOOP"
+                    || symbols
+                        .query_row([id], |r| Ok(r.get::<_, bool>(0)? && !r.get::<_, bool>(1)?))
+                        .map_err(sql)?);
+            Ok(map(Record {
+                head,
+                trades,
+                positions,
+                noop,
+                time: when,
+            }))
+        },
+    )
 }
-fn execution_summary(r: &Record) -> Value {
+fn execution_summary(r: &Record, compact: bool) -> Value {
     let trade_symbols: BTreeSet<_> = r
         .trades
         .iter()
         .filter(|trade| trade.quantity.is_some())
         .map(|trade| trade.symbol.as_str())
         .collect();
+    let cost = summary(&r.trades).output();
+    if compact {
+        // Keep in sync with ExecutionRow in the browser. Single-execution
+        // details (including positions) remain available by record ID.
+        return json!([
+            r.head["id"],
+            r.head["execution_id"],
+            ms(r.time),
+            r.head["is_success"],
+            r.noop,
+            trade_symbols,
+            r.head["display_error"],
+            cost["value"],
+            cost["cost"],
+            cost["lossBp"],
+            cost["coverage"],
+            cost["covered"],
+            cost["coveredValue"],
+            cost["count"],
+            cost["amountComplete"],
+            cost["fees"],
+            cost["feeCovered"],
+            cost["estimated"]
+        ]);
+    }
     json!({
         "record_id": r.head["id"], "execution_id": r.head["execution_id"],
         "time_ms": ms(r.time), "created_at": r.head["created_at"], "is_success": r.head["is_success"],
@@ -197,19 +296,27 @@ fn execution_summary(r: &Record) -> Value {
         "duration_sec": r.head["execution_time"], "symbol_count": trade_symbols.len(),
         "trade_symbols": trade_symbols, "position_count": r.positions,
         "positions_present": r.positions.is_some(), "reason": r.head["display_error"],
-        "summary": summary(&r.trades).output(),
+        "summary": cost,
     })
 }
 fn events(c: &Connection, s: &State) -> Result<(Vec<Value>, usize), AnalysisError> {
     let start = s.baseline_time.unwrap_or(s.start);
     let mut rows=store::rows(c,"SELECT created_at_us AS time,'换绑' AS tag,CASE WHEN portfolio_id IS NULL THEN '解绑组合' ELSE '组合 #'||portfolio_id END AS text,NULL AS executionId FROM portfolioaccount WHERE account_id=?1 AND created_at_us>=?2 AND created_at_us<=?3 UNION ALL SELECT triggered_at_us,'跳过',CASE WHEN reason_code='BUSY' THEN '执行中' ELSE '休市' END,NULL FROM schedule_skip WHERE account_id=?1 AND triggered_at_us>=?2 AND triggered_at_us<=?3",&[&s.account_id,&start,&s.last_time])?;
     let mut labels = crate::fact_events::EventReader::new(c).map_err(sql)?;
-    for r in store::rows(c,"SELECT id,created_at_us,execution_id,display_status,task_status,reason_code FROM executerecord WHERE account_id=?1 AND result_staged=0 AND created_at_us>=?2 AND created_at_us<=?3",&[&s.account_id,&start,&s.last_time])? {
+    // Only the latest 100 executions can survive the merged timeline limit.
+    // Count the full range without allocating the discarded event objects.
+    let args: &[&dyn rusqlite::ToSql] = &[&s.account_id, &start, &s.last_time];
+    let count: usize = c.query_row(
+        "SELECT count(*) FROM executerecord WHERE account_id=?1 AND result_staged=0 AND created_at_us BETWEEN ?2 AND ?3",
+        args, |row| row.get(0),
+    ).map_err(sql)?;
+    let total = rows.len() + count;
+    for r in store::rows(c, "SELECT id,created_at_us,execution_id,display_status,task_status,reason_code
+        FROM executerecord WHERE account_id=?1 AND result_staged=0 AND created_at_us BETWEEN ?2 AND ?3
+        ORDER BY created_at_us DESC,id DESC LIMIT 100", args)? {
         let text=labels.label(r["id"].as_i64().unwrap(),r["display_status"].as_str(),r["task_status"].as_str(),r["reason_code"].as_str()).map_err(sql)?;
         rows.push(json!({"time":r["created_at_us"],"tag":"执行","text":text,"executionId":r["execution_id"]}));
     }
-    let total = rows.len();
-    let mut rows = rows;
     rows.sort_by_key(|v| std::cmp::Reverse(v["time"].as_i64().unwrap()));
     rows.truncate(100);
     for row in &mut rows {
@@ -253,21 +360,38 @@ pub(crate) fn chart(
     id: i64,
     version: &str,
     key: &str,
+    query: &Value,
 ) -> Result<Value, AnalysisError> {
-    let s = guard(c, id, version, key)?;
+    let (s, stale) = published(c, id, version, key, true)?;
     let mut points = point_rows(c, &s)?;
-    let cash_flow_adjustment = crate::cash_flows::adjust(c, id, &mut points)?;
-    let mut income = store::rows(
+    let cash_flow_adjustment = crate::cash_flows::published(c, &s, &mut points)?;
+    let mut income = if stale {
+        Vec::new()
+    } else {
+        store::rows(
         c,
         "SELECT occurred_at_us AS occurred_at,kind,symbol,amount*rate AS amount,value_currency AS currency,rate_at_us
         FROM account_income_adjustment WHERE account_id=?1 AND kind IN ('funding','rebate')
         AND occurred_at_us>?2 AND occurred_at_us<=?3 ORDER BY occurred_at_us,external_id",
         &[&id, &s.baseline_time, &s.last_time],
-    )?;
+    )?
+    };
     for entry in &mut income {
         entry["occurred_at"] = json!(iso(entry["occurred_at"].as_i64().unwrap())?);
     }
-    let mut result = json!({"range":key,"settings":{"backtest_weight_type":"cs","backtest_fee_rate":s.fee_rate},"engine_version":s.engine_version,"backtest_included":true,"baseline":optional_iso(s.baseline_time)?,"end":optional_iso(s.last_time)?,"record_count":c.query_row("SELECT count(*) FROM executerecord WHERE account_id=?1 AND result_staged=0",[id],|r|r.get::<_,i64>(0)).map_err(sql)?,"observation_count":s.observations,"used_record_count":s.used,"target_used_record_count":s.target_used,"invalid_asset_count":s.invalid_assets,"skips":{"count":s.skipped,"missing_target":s.missing_target,"missing_ticks":s.missing_price,"first_time":optional_iso(s.skip_first)?,"last_time":optional_iso(s.skip_last)?},"target_skips":{"count":s.target_skipped,"missing_target":s.target_missing_target,"missing_ticks":s.target_missing_price,"first_time":optional_iso(s.target_skip_first)?,"last_time":optional_iso(s.target_skip_last)?},"sizing_fallback_count":s.fallback_count,"points":points,"bindings":[],"calendar":null});
+    // A live-only opening can predate the first capital available for replay.
+    let opening = s.anchor.unwrap_or([s.initial_equity; 2]);
+    let mut result = json!({"range":key,"simulation_opening":opening,"settings":{"backtest_weight_type":"cs","backtest_fee_rate":s.fee_rate},"engine_version":s.engine_version,"backtest_included":true,"baseline":optional_iso(s.baseline_time)?,"end":optional_iso(s.last_time)?,"record_count":if stale {s.observations} else {c.query_row("SELECT count(*) FROM executerecord WHERE account_id=?1 AND result_staged=0",[id],|r|r.get::<_,i64>(0)).map_err(sql)?},"observation_count":s.observations,"used_record_count":s.used,"target_used_record_count":s.target_used,"invalid_asset_count":s.invalid_assets,"skips":{"count":s.skipped,"missing_target":s.missing_target,"missing_ticks":s.missing_price,"first_time":optional_iso(s.skip_first)?,"last_time":optional_iso(s.skip_last)?},"target_skips":{"count":s.target_skipped,"missing_target":s.target_missing_target,"missing_ticks":s.target_missing_price,"first_time":optional_iso(s.target_skip_first)?,"last_time":optional_iso(s.target_skip_last)?},"sizing_fallback_count":s.fallback_count,"points":points,"bindings":[],"calendar":null});
+    if stale {
+        // The stored curve and cash flows form one snapshot. Live execution
+        // facts may have been corrected since then; never join them to it.
+        result["cash_flow_adjustment"] = cash_flow_adjustment;
+        result["uncollected_asset_count"] = json!(0);
+        result["calendar"] = json!({"status":"unavailable","calendar_id":null,"label":null,"closed_ranges":[],"unavailable_ranges":[]});
+        return Ok(
+            json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":[],"quote_gaps":[],"daily_costs":{},"events":[],"event_count":0,"execution_index":[],"external_trades":[],"contributions":[],"partial":true}),
+        );
+    }
     result["uncollected_asset_count"] =
         json!(super::manual_quotes::uncollected_assets(c, &s, s.start)?.len());
     result["cash_flow_adjustment"] = cash_flow_adjustment;
@@ -275,15 +399,37 @@ pub(crate) fn chart(
         result["statement_income"] = Value::Array(income);
     }
     crate::calendar::enrich(c, id, &mut result).map_err(|e| failure("ANALYSIS_CALENDAR", e))?;
-    let records = records(c, &s, None)?;
+    let dates = points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p["date"].as_str().map(|d| (d.to_owned(), i)))
+        .collect::<BTreeMap<_, _>>();
+    let mut contributions = super::window::contributions(c, &s)?;
+    for row in &mut contributions {
+        let day = row.as_object_mut().unwrap().remove("day").unwrap();
+        row["idx"] = json!(dates
+            .get(day.as_str().unwrap())
+            .copied()
+            .ok_or_else(|| failure("ANALYSIS_STATE", "contribution has no daily point"))?);
+    }
+    if query["curve_only"] == true {
+        return Ok(
+            json!({"schema_version":1,"account_id":id,"version":version,"range":key,
+            "computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,
+            "result":result,"daily_costs":{},"events":[],"event_count":0,"execution_index":[],
+            "contributions":contributions,"curve_only":true}),
+        );
+    }
+    let compact = query["compact"] == true;
     let mut days = BTreeMap::<String, Summary>::new();
-    for r in &records {
+    let index = map_records(c, &s, None, compact, |r| {
         for t in &r.trades {
             days.entry(t.day.clone())
                 .or_insert_with(Summary::empty)
                 .push(t);
         }
-    }
+        execution_summary(&r, compact)
+    })?;
     let daily = days
         .into_iter()
         .map(|(day, s)| (day, s.output()))
@@ -293,22 +439,13 @@ pub(crate) fn chart(
         (Some(start), Some(end)) => super::external::effective(c, &s, start, end)?,
         _ => Vec::new(),
     };
-    let dates = points
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| p["date"].as_str().map(|d| (d.to_owned(), i)))
-        .collect::<BTreeMap<_, _>>();
-    let mut contributions=store::rows(c,"SELECT day,symbol,product,currency,gross_pnl,fee,fee_missing,issues,trades FROM analysis_contribution_day WHERE account_id=?1 AND range_key=?2 ORDER BY day,symbol",&[&id,&key])?;
-    for row in &mut contributions {
-        let day = row.as_object_mut().unwrap().remove("day").unwrap();
-        row["idx"] = json!(dates
-            .get(day.as_str().unwrap())
-            .copied()
-            .ok_or_else(|| failure("ANALYSIS_STATE", "contribution has no daily point"))?);
-    }
-    Ok(
-        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":target_reviews(c,&s)?,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions}),
-    )
+    let mut response = json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":target_reviews(c,&s)?,"quote_gaps":super::manual_quotes::gaps(c,&s)?,"daily_costs":daily,"events":events,"event_count":count,"external_trades":external_trades,"contributions":contributions});
+    response[if compact {
+        "execution_rows"
+    } else {
+        "execution_index"
+    }] = Value::Array(index);
+    Ok(response)
 }
 fn trade_json(t: &Trade, id: i64, index: usize, execution: &Value) -> Value {
     json!({"record_id":id,"execution_id":execution,"trade_id":index,"symbol":t.symbol,"time":ms(t.time),"day":t.day,"timeEstimated":t.estimated,"side":t.side,"quantity":t.quantity,"price":t.price,"reference":t.reference,"referenceSource":t.reference_source,"value":t.value,"cost":t.cost,"lossBp":t.loss_bp,"fee":t.fee,"feeCurrency":t.fee_currency})

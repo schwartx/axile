@@ -6,7 +6,7 @@ from typing import Annotated, Literal, cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from msgspec import Meta
 
 from axile.channels import get_channel
@@ -19,7 +19,7 @@ from axile.server.api.routes.account_ctp_tools import local_statement_days, quer
 from axile.server.api.routes.account_support import _get_account_snapshot_or_404, ensure_account_current
 from axile.server.connection_state import connection_config_key
 from axile.server.core.db import database_path
-from axile.server.db.models.performance import RangeKey
+from axile.server.db.models.performance import FeeRate, RangeKey
 from axile.server.history_repair import HistoryProgress, fetch_quotes, fetch_trades
 from axile.server.income_statements import SHANGHAI, income_operation, preview_income
 from axile.server.native_store import native_operation
@@ -42,6 +42,23 @@ class AnalysisQuery:
 
 
 @dataclass(kw_only=True)
+class ChartQuery(AnalysisQuery):
+    """首屏只取已发布的曲线，明细按同一版本另读。"""
+
+    curve_only: bool = False
+    compact: bool = False
+
+
+@dataclass(kw_only=True)
+class FeePreviewQuery(AnalysisQuery):
+    """临时费率只对这次只读回放生效。"""
+
+    fee_rate: FeeRate
+    symbol: Annotated[str, Meta(min_length=1, max_length=256)] | None = None
+    target: bool = False
+
+
+@dataclass(kw_only=True)
 class DetailQuery(AnalysisQuery):
     """单次执行的有界明细读取。"""
 
@@ -51,7 +68,7 @@ class DetailQuery(AnalysisQuery):
 
 @dataclass(kw_only=True)
 class InputsQuery(AnalysisQuery, CostSelection):
-    """成本输入只读取选区；费率试算保留完整窗口。"""
+    """成本输入只读取选区；旧版费率输入读取全部历史。"""
 
     cursor: Annotated[str, Meta(max_length=1024)] | None = field(default=None)
     kind: Literal["costs", "fees"] = "costs"
@@ -70,10 +87,13 @@ class InputsQuery(AnalysisQuery, CostSelection):
 
 async def _query(account_id: int, command: str, **query):
     try:
-        return await native_operation(
-            "analysis_save_quotes" if command == "save_quotes" else "analysis_query",
-            {"account_id": account_id, "command": command, **query},
-        )
+        payload = {"account_id": account_id, "command": command, **query}
+        if command == "chart":
+            # Avoid materializing the entire chart again as Python objects.
+            return Response(
+                content=await native_operation("analysis_query_json", payload), media_type="application/json"
+            )
+        return await native_operation("analysis_save_quotes" if command == "save_quotes" else "analysis_query", payload)
     except _core.NativeError as error:
         code, message = error.args[:2]
         status = {
@@ -95,9 +115,17 @@ async def get_status(account_id: AccountId):
 
 
 @router.get("/analysis/{account_id}", response_model=None)
-async def get_chart(account_id: AccountId, query: Annotated[AnalysisQuery, Depends(query_params(AnalysisQuery))]):
+async def get_chart(account_id: AccountId, query: Annotated[ChartQuery, Depends(query_params(ChartQuery))]):
     """返回日级成果及按需读取的展示数据。"""
     return await _query(account_id, "chart", **to_payload(query, exclude_none=True))
+
+
+@router.get("/analysis/{account_id}/fee-preview", response_model=None)
+async def preview_fees(
+    account_id: AccountId, query: Annotated[FeePreviewQuery, Depends(query_params(FeePreviewQuery))]
+):
+    """按临时费率回放全部历史，仅返回所选区间，不写入正式账本。"""
+    return await _query(account_id, "fee_preview", **to_payload(query, exclude_none=True))
 
 
 @router.get("/analysis/{account_id}/costs", response_model=None)
@@ -123,10 +151,13 @@ async def get_detail(
 
 
 @router.post("/analysis/{account_id}/refresh", status_code=202, response_model=None)
-async def refresh(account_id: AccountId):
-    """请求重放，不影响交易执行。"""
+async def refresh(request: Request, account_id: AccountId, rebuild: bool = False):
+    """默认追赶最新进度，显式重建才丢弃增量起点。"""
     await _query(account_id, "status")
-    await enqueue(database_path(), account_id, force=True)
+    await enqueue(database_path(), account_id, force=rebuild)
+    manager = getattr(request.app.state, "analysis_manager", None)
+    if manager is not None:
+        manager.wake.set()
     return {"status": "pending", "account_id": account_id}
 
 

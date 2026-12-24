@@ -555,6 +555,7 @@ fn collect_evidence(
 }
 
 business_operations! { register_json_operations, business_json_operation, PyBytes;
+    analysis_query_json => crate::analysis::query,
     list_execution_events_json => crate::audit_ops::list_execution_events_json,
     list_execution_artifacts_json => crate::audit_ops::list_execution_artifacts_json,
     account_runtime_sync_json => crate::runtime_sync::public_state,
@@ -749,9 +750,16 @@ fn close_database(py: Python<'_>, path: String) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn queue_claim(py: Python<'_>, path: &str, now: f64, token: &str) -> PyResult<Py<PyAny>> {
+#[pyo3(signature = (path, now, token, after_account=0))]
+fn queue_claim(
+    py: Python<'_>,
+    path: &str,
+    now: f64,
+    token: &str,
+    after_account: i64,
+) -> PyResult<Py<PyAny>> {
     let result = py
-        .detach(|| crate::analysis_queue::claim(path, now, token))
+        .detach(|| crate::analysis_queue::claim(path, now, token, after_account))
         .map_err(raise)?;
     json_to_py(py, &result.unwrap_or(Value::Null))
 }

@@ -350,6 +350,7 @@ export interface PerformancePoint {
 }
 
 export interface AccountPerformance {
+  simulation_opening?: [number | null, number | null] | null
   statement_income?: { occurred_at: string; rate_at_us: number | null; kind: 'funding' | 'rebate'; symbol: string; currency: string; amount: number }[]
   cash_flow_adjustment?: {
     method: 'modified_dietz'

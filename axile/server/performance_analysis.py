@@ -12,7 +12,7 @@ from axile.server.core.db import database_path
 from axile.server.native_store import native_call, native_operation
 
 # 按已确认的平仓和持仓核对结果回放数量目标。
-LOGIC_VERSION = "41"
+LOGIC_VERSION = "46"
 ENGINE_VERSION = "equity-ledger-1"
 
 
@@ -50,8 +50,8 @@ def ensure_native_capabilities() -> None:
     )
     if getattr(_core, "ANALYSIS_FACT_SCHEMA", None) != 42:
         raise RuntimeError("Native analysis extension requires direct business facts schema 0035; rebuild the wheel")
-    if getattr(_core, "PUBLIC_HEAD", None) != "0046":
-        raise RuntimeError("Native analysis extension requires migration head 0046; rebuild the wheel")
+    if getattr(_core, "PUBLIC_HEAD", None) != "0047":
+        raise RuntimeError("Native analysis extension requires migration head 0047; rebuild the wheel")
     missing = [name for name in required if not callable(getattr(_core, name, None))]
     if missing:
         raise RuntimeError(f"Native analysis extension must export {', '.join(missing)}; rebuild the wheel")
@@ -70,6 +70,7 @@ class AnalysisManager:
         self.task = None
         self.stopping = False
         self.compute_lock = asyncio.Lock()
+        self.last_account = 0
 
     async def start(self) -> None:
         """Recover interrupted jobs and invalidate results from older calculation engines."""
@@ -106,7 +107,13 @@ class AnalysisManager:
         return database_path()
 
     async def _claim(self):
-        return await native_call(_core.queue_claim, self._database_path(), get_default_clock().time(), uuid4().hex)
+        # 从上次领取的账户之后继续，避免频繁失效的小 ID 账户连续占用计算槽。
+        row = await native_call(
+            _core.queue_claim, self._database_path(), get_default_clock().time(), uuid4().hex, self.last_account
+        )
+        if row is not None:
+            self.last_account = row["account_id"]
+        return row
 
     async def _run_native(self, row) -> None:
         """Python 准备渠道日历；Rust 直接读取业务事实并原子发布。"""

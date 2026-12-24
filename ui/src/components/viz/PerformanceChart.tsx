@@ -577,7 +577,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
           {showExternalCount && <span>外部成交 {externalCount} 笔</span>}
           {readingCost && readingCost.count > 0 && <span className="text-ink-3">{costScope}</span>}
           {emptyCost && !showExternalCount && <span className="text-ink-2">{costInterval ? '区间内无成交' : readingExecution ? '本次执行无成交' : '当日无成交'}</span>}
-          {!emptyCost && COST_LABELS.map((label, index) => <div key={label} className="whitespace-nowrap">
+          {costReady && !emptyCost && COST_LABELS.map((label, index) => <div key={label} className="whitespace-nowrap">
             {label}{' '}<ReadoutValue text={costValues[index]} samples={costSamples[index]} className={costColors[index]} signed={index === 1 || index === 2} coverage={index === 3} />
           </div>)}
           {costInterval && intervalCost && <><span>区间手续费 {feeText(intervalCost)}</span>{estimated > 0 && <span className="text-warn">区间内 {estimated} 笔使用执行时间</span>}</>}

@@ -1,5 +1,5 @@
 import { apiGet } from '@/lib/api/client'
-import type { AnalysisChart, AnalysisTable, CostQuery, PerformanceRange } from '@/lib/api/performance'
+import type { AnalysisTable, CostQuery, PerformanceRange } from '@/lib/api/performance'
 import { decodeAnalysisTable } from './analysisClient'
 import type { CostSummary } from './costs'
 
@@ -48,7 +48,6 @@ export async function loadAnalysisInputs(accountId: number, version: string, ran
   return result!
 }
 
-interface PreviewMode { start: number | null; used: number; skipped: number; closes: Record<string, { cumulative_return: number | null; daily_return: number | null }> }
 export interface LocalResult {
   summary: CostSummary & { estimated: number }
   symbols: { symbol: string; summary: CostSummary }[]
@@ -65,29 +64,4 @@ export interface CostView {
   unknown: number
   rows: { symbol: string; buy?: CostSummary; sell?: CostSummary; hasUnknownSide: boolean }[]
   detail: { symbol: string; side: string; result: LocalResult } | null
-}
-export interface FeeResult {
-  preview: { sized: PreviewMode; target: PreviewMode } | null
-  preview_error: string | null
-}
-/** Keep the published account line and dates; replace only hypothetical portfolio returns. */
-export function previewPerformance(chart: AnalysisChart, preview: NonNullable<FeeResult['preview']>, fee: number): AnalysisChart['result'] {
-  const carried = { sized: null as number | null, target: null as number | null }
-  return { ...chart.result, settings: { ...chart.result.settings, backtest_fee_rate: fee }, points: chart.result.points.map((point, index) => {
-    const values = (mode: 'sized' | 'target') => {
-      const input = preview[mode]
-      if (index === 0 && point.account_daily_return == null) {
-        const start = input.start == null ? null : input.start / 1000
-        carried[mode] = start != null && start <= Date.parse(point.observed_at ?? point.date) ? 0 : null
-        return { cumulative_return: carried[mode], daily_return: null }
-      }
-      const close = input.closes[point.date.slice(0, 10)]
-      if (close) { carried[mode] = close.cumulative_return; return close }
-      return { cumulative_return: carried[mode], daily_return: carried[mode] == null ? null : 0 }
-    }
-    const sized = values('sized'), target = values('target')
-    return { ...point, portfolio_return: sized.cumulative_return, portfolio_daily_return: sized.daily_return,
-      target_portfolio_return: target.cumulative_return, target_portfolio_daily_return: target.daily_return,
-      difference: point.account_return != null && sized.cumulative_return != null ? sized.cumulative_return - point.account_return : null }
-  }) }
 }

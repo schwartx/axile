@@ -62,7 +62,7 @@ export interface CostQuery {
 export function selectionQuery(selection: ChartSelection) {
   return selection?.kind === 'execution' ? { record_id: selection.recordId } : selection?.kind === 'day' ? { day: selection.day } : selection?.kind === 'interval' ? { start: selection.start, end: selection.end } : {}
 }
-export const refreshPerformance = (id: number) => apiSend('POST', `/account/analysis/${id}/refresh`)
+export const refreshPerformance = (id: number, rebuild = false) => apiSend('POST', `/account/analysis/${id}/refresh${rebuild ? '?rebuild=true' : ''}`)
 export function getPerformanceCosts<T = CostExecutionRow | CostSymbolRow | CostTrade>(id: number, query: CostQuery, signal?: AbortSignal) {
   const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)]))
   return apiGet<CostPage<T>>(`/account/analysis/${id}/costs?${params}`, signal)
@@ -74,6 +74,8 @@ export function savePerformanceSettings(id: number, settings: PerformanceSetting
 
 /** Source revision and the last complete native calculation. */
 export interface AnalysisMetadata {
+  processed_observations?: number
+  processed_until?: string | null
   schema_version: 1
   status: 'empty' | 'pending' | 'ready' | 'stale' | 'failed'
   source_version: number
@@ -96,26 +98,31 @@ export interface AnalysisExecutionSummary {
   record_id: number
   execution_id: string | null
   time_ms: number
-  created_at: string | null
   is_success: number | null
   noop: boolean
   has_transactions: boolean
   trade_symbols: string[]
-  duration_sec: number | null
-  symbol_count: number | null
-  position_count: number | null
-  positions_present: boolean
   reason: string | null
   summary: CostSummary
 }
 
-export interface AnalysisChartResponse extends AnalysisChart {
+// Compact execution_summary from storage. Trade and position details use the record endpoint.
+type ExecutionRow = [
+  recordId: number, executionId: string | null, timeMs: number, success: number | null,
+  noop: boolean, symbols: string[], reason: string | null, value: number | null, cost: number | null,
+  lossBp: number | null, coverage: number | null, covered: number, coveredValue: number | null,
+  count: number, amountComplete: boolean, fees: Record<string, number>, feeCovered: number, estimated: number,
+]
+
+export type AnalysisChartResponse = Omit<AnalysisChart, 'execution_index'> & {
   schema_version: 1
   account_id: number
-}
+} & ({ execution_rows: ExecutionRow[] } | { execution_index: AnalysisExecutionSummary[] })
 
 /** A complete lightweight chart. It contains no execution details or holdings. */
 export interface AnalysisChart {
+  partial?: boolean
+  curve_only?: boolean
   quote_gaps?: QuoteGap[]
   target_reviews?: {
     record_id: number
@@ -160,8 +167,12 @@ function analysisQuery(query: object): string {
   return new URLSearchParams(Object.entries(query).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)])).toString()
 }
 
+type FeePreview = Pick<AccountPerformance, 'points' | 'simulation_opening'> & { samples: [number, number][] }
+export function previewFees(id: number, query: { version: string; range: PerformanceRange; fee_rate: number; symbol?: string; target: boolean }, signal: AbortSignal) {
+  return apiGet<FeePreview>(`/account/analysis/${id}/fee-preview?${analysisQuery(query)}`, signal)
+}
 export const getAnalysisStatus = (id: number, signal?: AbortSignal) => apiGet<AnalysisMetadata>(`/account/analysis/${id}/status`, signal)
-export const getAnalysisChart = (id: number, snapshotId: string, range: PerformanceRange, signal?: AbortSignal) => apiGet<AnalysisChartResponse>(`/account/analysis/${id}?${analysisQuery({ version: snapshotId, range })}`, signal)
+export const getAnalysisChart = (id: number, snapshotId: string, range: PerformanceRange, signal?: AbortSignal, curveOnly = false) => apiGet<AnalysisChartResponse>(`/account/analysis/${id}?${analysisQuery({ version: snapshotId, range, ...(curveOnly ? { curve_only: true } : { compact: true }) })}`, signal)
 export const getAnalysisExecutionDetail = (id: number, query: AnalysisDetailQuery, signal?: AbortSignal) => {
   const { record_id: recordId, ...params } = query
   return apiGet<AnalysisExecutionDetail>(`/account/analysis/${id}/execution/${recordId}?${analysisQuery(params)}`, signal)

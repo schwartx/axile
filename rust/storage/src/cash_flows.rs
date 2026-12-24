@@ -374,7 +374,7 @@ pub fn operation(path: &str, r: &Value) -> Result<Value, AnalysisError> {
     writer_scope::immediate(&c, || write(&c, account, r))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Flow {
     pub time: i64,
     pub amount: f64,
@@ -574,7 +574,9 @@ fn load_for_points(
     account: i64,
     points: &[Value],
 ) -> Result<Vec<Flow>, AnalysisError> {
-    let mut flows = load(c, account)?;
+    Ok(place_flows(load(c, account)?, points)?)
+}
+fn place_flows(mut flows: Vec<Flow>, points: &[Value]) -> Result<Vec<Flow>, AnalysisError> {
     // 日终权益沿用当天最后一次实际观测时间，可能早于 15:15。净额应落到同一绩效点。
     if flows.iter().any(|f| f.statement) {
         let closes: HashMap<_, _> = points
@@ -608,6 +610,57 @@ pub(crate) fn adjust(
             |r| r.get(0),
         )
         .map_err(analysis::sql)?;
+    apply_flows(flows, pending, points)
+}
+pub(crate) fn published(
+    c: &Connection,
+    state: &analysis::State,
+    points: &mut [Value],
+) -> Result<Value, AnalysisError> {
+    let (payload, pending): (String, i64) = c
+        .query_row(
+            "SELECT entries,pending FROM analysis_flows WHERE account_id=?1",
+            [state.account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(analysis::sql)?;
+    let mut flows: Vec<Flow> =
+        serde_json::from_str(&payload).map_err(|e| invalid(e.to_string()))?;
+    // Test membership at the statement cutoff, before mapping flows to daily closes.
+    // A later manual close must not reintroduce a deposit already in opening equity.
+    flows.retain(|f| {
+        state.baseline_time.is_some_and(|t| f.time > t)
+            && state.last_time.is_some_and(|t| f.time <= t)
+    });
+    // A settled close may share its recorded execution time with the opening
+    // sample. Give the displayed equity its effective time, leaving fill and
+    // position cutoffs in the persisted execution history unchanged.
+    if flows.iter().any(|f| f.statement) {
+        let closes: HashMap<_, _> = points
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(i, p)| Some((p["date"].as_str()?.to_owned(), i)))
+            .collect();
+        for f in flows.iter().filter(|f| f.statement) {
+            let day = time_us::local_datetime(f.time)
+                .map_err(invalid)?
+                .date()
+                .to_string();
+            if let Some(&i) = closes.get(&day) {
+                if timestamp(&points[i], "observed_at")? < f.time {
+                    points[i]["observed_at"] = json!(time_us::format(f.time).map_err(invalid)?);
+                }
+            }
+        }
+    }
+    apply_flows(flows, pending, points)
+}
+fn apply_flows(
+    flows: Vec<Flow>,
+    pending: i64,
+    points: &mut [Value],
+) -> Result<Value, AnalysisError> {
     let first = points
         .first()
         .and_then(|p| p["observed_at"].as_str())

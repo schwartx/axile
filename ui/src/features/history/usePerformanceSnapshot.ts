@@ -13,7 +13,11 @@ export function usePerformanceSnapshot(id: number, range: PerformanceRange) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const schedule = () => {
       clearTimeout(timer)
-      if (!disposed && !document.hidden && shouldPollPerformance(entry)) timer = setTimeout(() => { void check(false) }, 2000)
+      if (!disposed && !document.hidden && shouldPollPerformance(entry)) {
+        const status = entry.state.metadata?.status
+        const delay = status === 'pending' || status === 'stale' ? 300 : 2000
+        timer = setTimeout(() => { void check(false) }, delay)
+      }
     }
     const check = async (retryResult: boolean) => {
       clearTimeout(timer)
@@ -29,7 +33,7 @@ export function usePerformanceSnapshot(id: number, range: PerformanceRange) {
     void check(true)
     return () => { disposed = true; clearTimeout(timer); entry.listeners.delete(schedule); document.removeEventListener('visibilitychange', visibility) }
   }, [id, range, entry])
-  return { ...state, refresh: useCallback(() => requestPerformanceRefresh(id), [id]), check: useCallback(() => checkPerformance(id, range), [id, range]) }
+  return { ...state, refresh: useCallback((rebuild = false) => requestPerformanceRefresh(id, rebuild), [id]), check: useCallback(() => checkPerformance(id, range), [id, range]) }
 }
 
 export const useAnalysisSnapshot = usePerformanceSnapshot

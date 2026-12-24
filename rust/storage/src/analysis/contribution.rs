@@ -1,4 +1,5 @@
 //! Current contribution balances; current-day marking is reversible without replaying its fills.
+use super::multipliers::Multipliers;
 use super::{self as store, failure, sql, State};
 use crate::{
     contributions::{self, Fill},
@@ -112,13 +113,23 @@ pub(crate) fn advance(
         s.contribution_time = s.baseline_time;
         s.contribution_day = None;
     }
-    let bounded = contributions::FILLS.replace(
-        "ORDER BY r.created_at_us,r.id,t.ordinal",
-        "AND r.created_at_us<=?3 ORDER BY r.created_at_us,r.id,t.ordinal",
-    );
-    let first=contributions::FILLS.replace("ORDER BY r.created_at_us,r.id,t.ordinal","AND COALESCE(NULLIF(t.symbol,''),'[unknown]')=?3 AND t.trade_id=?4 AND COALESCE(json_extract(t.extra,'$.trading_day'),'')=?5 AND COALESCE(json_extract(t.extra,'$.exchange_id'),'')=?6 ORDER BY r.created_at_us,r.id,t.ordinal LIMIT 1");
-    let mut query = source.prepare(&bounded).map_err(sql)?;
-    let mut first = source.prepare(&first).map_err(sql)?;
+    let window = s.range_key != "all";
+    let after = if reset && !window {
+        None
+    } else {
+        s.contribution_time
+    };
+    let until = points
+        .last()
+        .map_or(s.contribution_time.unwrap_or(baseline), |p| p.observed_at);
+    let mut multipliers =
+        Multipliers::load(source, s.account_id, after, until, window).map_err(sql)?;
+    let mut query = source
+        .prepare(&contributions::fills_sql(false))
+        .map_err(sql)?;
+    let mut first = source
+        .prepare(&contributions::fills_sql(true))
+        .map_err(sql)?;
     for point in points {
         let cutoff = point.observed_at;
         let after = s.contribution_time.unwrap_or(i64::MIN);
@@ -144,6 +155,7 @@ pub(crate) fn advance(
             source,
             &mut query,
             &mut first,
+            &mut multipliers,
             s,
             &mut balances,
             &after,
@@ -201,6 +213,9 @@ pub(crate) fn advance(
         s.contribution_time = Some(cutoff);
         s.contribution_day = Some(point.date.clone());
     }
+    if !window {
+        multipliers.save(stage).map_err(sql)?;
+    }
     for b in balances.values() {
         store::put(
             stage,
@@ -215,6 +230,7 @@ fn apply_fills(
     source: &Connection,
     query: &mut rusqlite::Statement<'_>,
     first: &mut rusqlite::Statement<'_>,
+    multipliers: &mut Multipliers<'_>,
     s: &State,
     balances: &mut BTreeMap<String, Balance>,
     after: &i64,
@@ -227,7 +243,12 @@ fn apply_fills(
     let mut resolved = BTreeMap::new();
     let mut seen = BTreeMap::<String, usize>::new();
     while let Some(row) = fills.next().map_err(sql)? {
-        let t = contributions::fill(row, &s.trade_channel).map_err(sql)?;
+        let t = contributions::fill(
+            row,
+            &s.trade_channel,
+            multipliers.resolve(row).map_err(sql)?,
+        )
+        .map_err(sql)?;
         let b = balances
             .entry(t.symbol.clone())
             .or_insert_with(|| new_balance(s, &t.symbol, &t.product));
@@ -246,36 +267,34 @@ fn apply_fills(
                         t.exchange_id
                     ],
                     |r| {
-                        Ok((
-                            r.get::<_, i64>(14)?,
-                            r.get::<_, String>(15)?,
-                            contributions::fill(r, &s.trade_channel)?,
-                        ))
+                        if r.get::<_, i64>(14)? == row.get::<_, i64>(14)?
+                            && r.get::<_, String>(15)? == row.get::<_, String>(15)?
+                        {
+                            return Ok(None);
+                        }
+                        contributions::fill(r, &s.trade_channel, multipliers.resolve(r)?).map(Some)
                     },
                 )
                 .optional()
-                .map_err(sql)?;
-            if let Some((record, path, prior)) = original {
-                if record != row.get::<_, i64>(14).map_err(sql)?
-                    || path != row.get::<_, String>(15).map_err(sql)?
-                {
-                    if (
-                        t.quantity,
-                        t.amount,
-                        t.fee,
-                        &t.currency,
-                        &t.converted_currency,
-                    ) != (
-                        prior.quantity,
-                        prior.amount,
-                        prior.fee,
-                        &prior.currency,
-                        &prior.converted_currency,
-                    ) {
-                        b.issues += 1;
-                    }
-                    continue;
+                .map_err(sql)?
+                .flatten();
+            if let Some(prior) = original {
+                if (
+                    t.quantity,
+                    t.amount,
+                    t.fee,
+                    &t.currency,
+                    &t.converted_currency,
+                ) != (
+                    prior.quantity,
+                    prior.amount,
+                    prior.fee,
+                    &prior.currency,
+                    &prior.converted_currency,
+                ) {
+                    b.issues += 1;
                 }
+                continue;
             }
         } else {
             b.issues += 1;

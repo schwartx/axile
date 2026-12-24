@@ -1,18 +1,26 @@
 //! Backend analysis: typed current state and daily outputs, without frozen fact copies.
 pub(crate) mod contribution;
 pub(crate) mod external;
+mod history;
 pub(crate) mod income;
 mod inputs;
 pub(crate) mod manual_quotes;
+mod multipliers;
 mod read;
 pub(crate) mod settlement;
+pub(crate) mod window;
 use crate::error::AnalysisError;
 pub(crate) use read::{chart, costs, detail, status, summaries};
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-pub(crate) const LOGIC_VERSION: &str = "41";
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::time::{Duration, Instant};
+pub(crate) const LOGIC_VERSION: &str = "46";
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",
@@ -91,6 +99,8 @@ pub(crate) struct State {
     pub contribution_day: Option<String>,
     pub contribution_currency: Option<String>,
     pub initial_known: i64,
+    #[serde(skip)]
+    pub anchor: Option<[Option<f64>; 2]>,
 }
 
 /// Bind named typed columns. JSON only crosses the Rust value boundary; no JSON body is stored.
@@ -133,6 +143,15 @@ pub(crate) fn rows(
     query: &str,
     args: &[&dyn rusqlite::ToSql],
 ) -> Result<Vec<Value>, AnalysisError> {
+    map_rows(c, query, args, Ok)
+}
+
+fn map_rows<T>(
+    c: &Connection,
+    query: &str,
+    args: &[&dyn rusqlite::ToSql],
+    mut map: impl FnMut(Value) -> Result<T, AnalysisError>,
+) -> Result<Vec<T>, AnalysisError> {
     let mut q = c.prepare(query).map_err(sql)?;
     let names = q
         .column_names()
@@ -156,7 +175,7 @@ pub(crate) fn rows(
                 },
             );
         }
-        out.push(Value::Object(body));
+        out.push(map(Value::Object(body))?);
     }
     Ok(out)
 }
@@ -173,6 +192,102 @@ pub(crate) fn state(
     .pop()
     .map(|v| serde_json::from_value(v).map_err(|e| failure("ANALYSIS_STATE", e.to_string())))
     .transpose()
+}
+
+// Pin the WAL reader and rotate dirty_record under the same short writer lock.
+// The pinned reader still sees both dirty ranges. Subsequent writers start a
+// fresh range, while release/recovery can restore the entire claimed range.
+fn pin_claim(
+    writer: &Connection,
+    source: &Connection,
+    account: i64,
+    claimed: i64,
+    token: &str,
+) -> Result<Option<i64>, AnalysisError> {
+    crate::writer_scope::immediate(writer, || {
+        let observed: Option<i64> = source
+            .query_row(
+                "SELECT source_version FROM account_analysis
+             WHERE account_id=?1 AND running_version=?2 AND running_token=?3
+               AND (source_version=?2 OR dirty_record>0)",
+                params![account, claimed, token],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        if observed.is_some() {
+            writer.execute(
+                "UPDATE account_analysis SET claimed_dirty=coalesce(min(claimed_dirty,dirty_record),dirty_record),
+                    dirty_record=NULL WHERE account_id=?1 AND dirty_record IS NOT NULL",
+                [account]).map_err(sql)?;
+        }
+        Ok(observed)
+    })
+}
+
+fn owns_claim(
+    c: &Connection,
+    account: i64,
+    version: i64,
+    observed: i64,
+    token: &str,
+) -> Result<bool, AnalysisError> {
+    c.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM account_analysis WHERE account_id=?1
+         AND (source_version=?4 OR dirty_record>0) AND running_version=?2 AND running_token=?3)",
+    )
+    .and_then(|mut statement| {
+        statement.query_row(params![account, version, token, observed], |r| r.get(0))
+    })
+    .map_err(sql)
+}
+
+fn compute_while_claimed(
+    path: &str,
+    account: i64,
+    version: i64,
+    token: &str,
+    compute: impl FnOnce(&Connection, i64) -> Result<(), AnalysisError>,
+) -> Result<bool, AnalysisError> {
+    let stale = Arc::new(AtomicBool::new(false));
+    crate::with_read_snapshot(Path::new(path), |source| {
+        let observed = {
+            let writer = crate::storage_connection::open_writer(Path::new(path), false)?;
+            pin_claim(&writer, source, account, version, token)?
+        };
+        let Some(observed) = observed else {
+            return Ok(false);
+        };
+        // A snapshot cannot see later commits. Poll a separate autocommit reader
+        // even during long SQL statements. Only a confirmed mismatch interrupts.
+        let mut live = Mutex::new(crate::storage_connection::open_reader(Path::new(path))?);
+        let claim = token.to_owned();
+        let cancelled = Arc::clone(&stale);
+        let mut checked = Instant::now();
+        source.progress_handler(
+            2000,
+            Some(move || {
+                if checked.elapsed() < Duration::from_millis(100) {
+                    return false;
+                }
+                checked = Instant::now();
+                if matches!(
+                    owns_claim(live.get_mut().unwrap(), account, version, observed, &claim),
+                    Ok(false)
+                ) {
+                    cancelled.store(true, Ordering::Relaxed);
+                    return true;
+                }
+                false
+            }),
+        );
+        let result = compute(source, observed);
+        source.progress_handler(0, None::<fn() -> bool>);
+        if stale.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        result.map(|()| true)
+    })
 }
 
 /// Calculate in an independent scratch database, then atomically compare and apply only changed days.
@@ -192,76 +307,21 @@ pub(crate) fn update(path: &str, request: &Value) -> Result<Value, AnalysisError
         .as_str()
         .ok_or_else(|| failure("INVALID_REQUEST", "computed_at is required"))?;
     let now = crate::time_us::parse(now).map_err(|e| failure("INVALID_REQUEST", e))?;
-    let stage = Connection::open_in_memory().map_err(sql)?;
-    stage
-        .execute_batch("PRAGMA foreign_keys=OFF")
-        .map_err(sql)?;
-    stage
-        .execute_batch(include_str!("analysis/schema.sql"))
-        .map_err(sql)?;
-    let mut rebuilt = Vec::new();
-    let mut processed = 0;
-    let ready = crate::with_read_snapshot(Path::new(path), |source| {
-        let current: i64 = source
-            .query_row(
-                "SELECT source_version FROM account_analysis WHERE account_id=?1",
-                [account],
-                |r| r.get(0),
-            )
-            .map_err(sql)?;
-        if current != version {
-            return Ok(false);
-        }
-        for range in ["30", "90", "all"] {
-            let (rebuild, count) = crate::performance::incremental::compute(
-                source, &stage, account, range, version, now,
-            )?;
-            if rebuild {
-                rebuilt.push(range);
-            }
-            processed += count;
-        }
-        Ok(true)
+    let stage = history::scratch()?;
+    let mut completed = None;
+    let ready = compute_while_claimed(path, account, version, token, |source, observed| {
+        let batch =
+            crate::performance::incremental::compute(source, &stage, account, observed, now)?;
+        history::save_flows(source, &stage, account)?;
+        completed = Some(batch);
+        Ok(())
     })?;
+    let Some(batch) = completed.filter(|_| ready) else {
+        return Ok(json!({"updated":false,"version":version,"account_id":account}));
+    };
     let writer = crate::storage_connection::open_writer(Path::new(path), false)?;
     crate::writer_scope::immediate(&writer, || {
-        let current:Option<(i64,Option<i64>,Option<String>)>=writer.query_row("SELECT source_version,running_version,running_token FROM account_analysis WHERE account_id=?1",[account],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(sql)?;
-        if !ready
-            || current.as_ref().is_none_or(|(v, r, t)| {
-                *v != version || *r != Some(version) || t.as_deref() != Some(token)
-            })
-        {
-            return Ok(json!({"updated":false,"version":version,"account_id":account}));
-        }
-        for range in rebuilt {
-            for table in TABLES {
-                writer
-                    .execute(
-                        &format!("DELETE FROM {table} WHERE account_id=?1 AND range_key=?2"),
-                        params![account, range],
-                    )
-                    .map_err(sql)?;
-            }
-        }
-        for range in ["30", "90", "all"] {
-            for table in ["analysis_replay_position", "analysis_contribution_state"] {
-                writer
-                    .execute(
-                        &format!("DELETE FROM {table} WHERE account_id=?1 AND range_key=?2"),
-                        params![account, range],
-                    )
-                    .map_err(sql)?;
-            }
-        }
-        for table in TABLES {
-            for row in rows(&stage, &format!("SELECT * FROM {table}"), &[])? {
-                put(&writer, table, &row)?;
-            }
-        }
-        writer.execute("UPDATE account_analysis SET requested=0,running_version=NULL,running_token=NULL,failures=0,retry_at_us=0,error=NULL,dirty_record=NULL WHERE account_id=?1",[account]).map_err(sql)?;
-        Ok(
-            json!({"updated":true,"version":version,"account_id":account,"processed_observations":processed}),
-        )
+        history::publish(&writer, &stage, &batch, version, token)
     })
 }
 
@@ -280,7 +340,7 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let version = q["version"].as_str().unwrap_or("");
     crate::with_read_snapshot(Path::new(path), |c| match command {
         "status" => status(c, id),
-        "chart" => chart(c, id, version, key),
+        "chart" => chart(c, id, version, key, q),
         "repairs" => manual_quotes::repairs(c, &read::guard(c, id, version, key)?),
         "quote_gaps" => Ok(json!(manual_quotes::gaps(
             c,
@@ -290,6 +350,7 @@ pub(crate) fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         "settlement_preview" => settlement::preview(c, &read::guard(c, id, version, key)?, q),
         "trade_candidates" => external::candidates(c, &read::guard(c, id, version, key)?, q),
         "costs" => costs(c, id, version, key, q),
+        "fee_preview" => read::fee_preview(c, read::guard(c, id, version, key)?, q),
         "inputs" => inputs::inputs(c, id, version, key, q),
         "detail" => {
             let record = q["record_id"]

@@ -96,6 +96,13 @@ struct Participants {
 }
 
 impl Participants {
+    fn capital(&self) -> Option<f64> {
+        self.ledger
+            .as_ref()
+            .filter(|l| l.initialized)
+            .map(|l| l.equity)
+    }
+
     fn new(equity: Option<f64>, fee: f64, target_weight: bool) -> Result<Self, String> {
         Ok(Self {
             previous_symbols: BTreeSet::new(),
@@ -242,8 +249,11 @@ pub(crate) fn bounds(c: &Connection, account: i64) -> rusqlite::Result<(Option<i
     c.query_row(
         &format!(
             "SELECT min(first),max(last) FROM (
-        SELECT min(created_at_us) AS first,max(created_at_us) AS last FROM executerecord
-        WHERE account_id=?1 AND result_staged=0
+        -- Separate index seeks. SQLite scans the entire account for a combined min/max.
+        SELECT (SELECT created_at_us FROM executerecord WHERE account_id=?1 AND result_staged=0
+                ORDER BY created_at_us LIMIT 1) AS first,
+               (SELECT created_at_us FROM executerecord WHERE account_id=?1 AND result_staged=0
+                ORDER BY created_at_us DESC LIMIT 1) AS last
         UNION ALL SELECT min(s.created_at_us),max(s.created_at_us) {MANUAL_ASSETS}
         UNION ALL SELECT min(cutoff_us),max(cutoff_us) FROM account_settlement_equity WHERE account_id=?1)"
         ),
@@ -252,91 +262,118 @@ pub(crate) fn bounds(c: &Connection, account: i64) -> rusqlite::Result<(Option<i
     )
 }
 
-impl RangeState {
-    // Merge equity after replay so an asset refresh cannot place a theoretical trade.
-    fn merge_assets(&mut self, c: &Connection, account: i64, after: i64) -> Result<(), String> {
-        let mut stmt = c
-            .prepare(&format!(
-                "SELECT s.created_at_us,a.total_asset {MANUAL_ASSETS}
-            AND s.created_at_us>=?2 AND s.created_at_us>?3 ORDER BY s.created_at_us,s.id"
-            ))
-            .map_err(database_error)?;
-        let start = self.baseline.as_ref().map_or(self.start, |b| b.time);
-        let rows = stmt
-            .query_map(rusqlite::params![account, start, after], |row| {
-                Ok(Sample {
-                    id: None,
-                    execution_id: None,
-                    time: row.get(0)?,
-                    asset: row.get(1)?,
-                })
-            })
-            .map_err(database_error)?;
-        for row in rows {
-            let sample = row.map_err(database_error)?;
-            if self.baseline.is_none() {
-                if !sample.asset.is_some_and(|v| v > 0.0) {
-                    continue;
-                }
-                self.baseline = Some(sample.clone());
-            }
-            self.end = Some(self.end.map_or(sample.time, |end| end.max(sample.time)));
-            self.count += 1;
-            let day = parse_time(sample.time)?.date().to_string();
-            let samples = self.days.entry(day).or_insert_with(|| DaySamples {
-                last: sample.clone(),
-                participant: None,
-                closed: true,
+// Live-only events are streamed alongside executions. Ties are processed as
+// execution, manual, settlement, without sending an equity event to replay.
+#[derive(Clone, Copy)]
+struct EquityEvent {
+    time: i64,
+    asset: f64,
+    settlement: bool,
+}
+
+fn equity_statement(c: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
+    c.prepare(&format!(
+        "SELECT s.created_at_us,a.total_asset,0,s.id {MANUAL_ASSETS}
+         AND s.created_at_us>?2 AND s.created_at_us<=?3
+         UNION ALL
+         SELECT cutoff_us,equity,1,0 FROM account_settlement_equity
+         WHERE account_id=?1 AND cutoff_us>?2 AND cutoff_us<=?3
+         ORDER BY 1,3,4"
+    ))
+}
+
+struct EquityEvents<'a> {
+    rows: rusqlite::Rows<'a>,
+    next: Option<EquityEvent>,
+}
+
+impl<'a> EquityEvents<'a> {
+    fn new(
+        stmt: &'a mut rusqlite::Statement<'_>,
+        account: i64,
+        after: i64,
+        until: i64,
+    ) -> rusqlite::Result<Self> {
+        Ok(Self {
+            rows: stmt.query([account, after, until])?,
+            next: None,
+        })
+    }
+
+    fn before(&mut self, limit: Option<i64>) -> rusqlite::Result<Option<EquityEvent>> {
+        if self.next.is_none() {
+            let Some(row) = self.rows.next()? else {
+                return Ok(None);
+            };
+            self.next = Some(EquityEvent {
+                time: row.get(0)?,
+                asset: row.get(1)?,
+                settlement: row.get(2)?,
             });
-            if sample.time > samples.participant.as_ref().unwrap_or(&samples.last).time {
-                samples.participant = Some(sample.clone());
-                if samples.last.id.is_none() {
-                    samples.last = sample;
-                }
-            }
         }
-        // Settlement equity is a daily total. Preserve the actual position observation and fills cutoff.
-        let mut stmt = c
-            .prepare(
-                "SELECT day,cutoff_us,equity FROM account_settlement_equity
-            WHERE account_id=?1 AND cutoff_us>=?2 AND day>=?3 ORDER BY day",
-            )
-            .map_err(database_error)?;
-        let first = if after == i64::MIN {
-            String::new()
-        } else {
-            parse_time(after)?.date().to_string()
+        Ok(self
+            .next
+            .take_if(|event| limit.is_none_or(|t| event.time < t)))
+    }
+}
+
+impl RangeState {
+    fn push_equity(&mut self, event: EquityEvent) -> Result<(), String> {
+        let EquityEvent {
+            time,
+            asset,
+            settlement,
+        } = event;
+        if time < self.start {
+            return Ok(());
+        }
+        let same_time = self.end == Some(time);
+        self.end = Some(time);
+        let sample = Sample {
+            time,
+            asset: Some(asset),
+            id: None,
+            execution_id: None,
         };
-        let mut rows = stmt
-            .query(rusqlite::params![account, start, first])
-            .map_err(database_error)?;
-        while let Some(row) = rows.next().map_err(database_error)? {
-            let day: String = row.get(0).map_err(database_error)?;
-            let time: i64 = row.get(1).map_err(database_error)?;
-            let asset = Some(row.get(2).map_err(database_error)?);
-            self.end = Some(self.end.map_or(time, |end| end.max(time)));
-            if let Some(samples) = self.days.get_mut(&day) {
-                samples
-                    .participant
-                    .as_mut()
-                    .unwrap_or(&mut samples.last)
-                    .asset = asset;
-            } else {
-                self.count += 1;
-                self.days.insert(
-                    day,
-                    DaySamples {
-                        last: Sample {
-                            time,
-                            asset,
-                            id: None,
-                            execution_id: None,
-                        },
-                        participant: None,
-                        closed: true,
-                    },
-                );
+        if self.baseline.is_none() {
+            // Only keep an open day if finish() can emit its row.
+            if asset <= 0.0 {
+                return Ok(());
             }
+            self.baseline = Some(sample.clone());
+        } else if settlement
+            && self.baseline.as_ref().is_some_and(|b| b.time == time)
+            && asset > 0.0
+        {
+            self.baseline.as_mut().unwrap().asset = Some(asset);
+        }
+        let day = parse_time(time)?.date().to_string();
+        if !same_time {
+            self.count += 1;
+        }
+        let Some(samples) = self.days.get_mut(&day) else {
+            self.days.insert(
+                day,
+                DaySamples {
+                    last: sample,
+                    participant: None,
+                    closed: true,
+                },
+            );
+            return Ok(());
+        };
+        let close = samples.participant.as_ref().unwrap_or(&samples.last);
+        if settlement {
+            // Keep the real position and fill cutoff. Persist the corrected
+            // close separately from the raw last execution for hydration.
+            let mut corrected = close.clone();
+            corrected.asset = Some(asset);
+            samples.participant = Some(corrected);
+        } else if time > close.time || (time == close.time && close.asset.is_none()) {
+            if samples.last.id.is_none() {
+                samples.last = sample.clone();
+            }
+            samples.participant = Some(sample);
         }
         Ok(())
     }
@@ -361,18 +398,22 @@ impl RangeState {
         Ok(())
     }
 
-    fn push(
-        &mut self,
-        item: &Observation,
-        time: i64,
-        include_backtest: bool,
-    ) -> Result<(), String> {
-        if time < self.start {
+    fn push(&mut self, item: &Observation, fee: f64, include_backtest: bool) -> Result<(), String> {
+        if item.time < self.start {
             return Ok(());
         }
         self.count += 1;
         self.invalid_assets += usize::from(item.asset.is_none());
         self.end = Some(item.time);
+        // Live equity may already be known from a manual refresh or settlement.
+        // Start trading only with capital observed at an open execution.
+        if include_backtest && self.executable.ledger.is_none() {
+            if item.session_closed || !item.asset.is_some_and(|v| v > 0.0) {
+                return Ok(());
+            }
+            self.executable = Participants::new(item.asset, fee, false)?;
+            self.target = Participants::new(item.asset, fee, true)?;
+        }
         let day = parse_time(item.time)?.date().to_string();
         if item.session_closed {
             return self.close_session(&day, item);
@@ -733,9 +774,10 @@ fn calculate_states(
     })?;
     let mut states = Vec::new();
     for baseline in baselines {
-        let (start, initial_equity) = match baseline.candidate {
-            Some((time, asset)) => (time, Some(asset)),
-            None => (baseline.cutoff, baseline.fallback_equity),
+        let (start, initial_equity) = match (baseline.key, baseline.candidate) {
+            ("all", _) => (baseline.cutoff, None),
+            (_, Some((time, asset))) => (time, Some(asset)),
+            (_, None) => (baseline.cutoff, baseline.fallback_equity),
         };
         let executable = Participants::new(
             if include_backtest {
@@ -772,18 +814,29 @@ fn calculate_states(
         });
     }
     if let Some(start) = states.iter().map(|state| state.start).min() {
+        let mut stmt = equity_statement(connection).map_err(database_error)?;
+        let mut events =
+            EquityEvents::new(&mut stmt, account_id, start.saturating_sub(1), i64::MAX)
+                .map_err(database_error)?;
         scan(connection, account_id, start, |item| {
-            let time = item.time;
+            while let Some(event) = events.before(Some(item.time)).map_err(database_error)? {
+                for state in &mut states {
+                    state.push_equity(event)?;
+                }
+            }
             for state in &mut states {
-                state.push(item, time, include_backtest)?;
+                state.push(item, fee, include_backtest)?;
             }
             Ok(())
         })?;
-    }
-    for state in &mut states {
-        state.merge_assets(connection, account_id, i64::MIN)?;
+        while let Some(event) = events.before(None).map_err(database_error)? {
+            for state in &mut states {
+                state.push_equity(event)?;
+            }
+        }
     }
     Ok((states, settings, record_count))
 }
 
 pub(crate) mod incremental;
+pub(crate) mod preview;

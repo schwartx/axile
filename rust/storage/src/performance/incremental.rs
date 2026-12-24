@@ -2,26 +2,8 @@
 use super::*;
 use crate::analysis::{self, State};
 use crate::error::AnalysisError;
-fn error(e: impl ToString) -> AnalysisError {
+pub(super) fn error(e: impl ToString) -> AnalysisError {
     analysis::failure("ANALYSIS_COMPUTE", e.to_string())
-}
-fn range(value: &str) -> &'static str {
-    match value {
-        "30" => "30",
-        "90" => "90",
-        _ => "all",
-    }
-}
-fn request(account: i64, key: &str, fee: f64) -> PerformanceRequest {
-    PerformanceRequest {
-        account_id: account,
-        range: Some(range(key)),
-        include_backtest: true,
-        include_metadata: false,
-        require_observation_facts: true,
-        expected_source_version: SourceVersionCheck::Skip,
-        backtest_fee_rate: fee,
-    }
 }
 pub(crate) fn point(value: Value) -> Result<Point, AnalysisError> {
     let mut v = value;
@@ -151,117 +133,219 @@ fn hydrate(
     Ok(RangeState{key:s.range_key.clone(),start:s.start.clone(),count:s.observations as usize,invalid_assets:s.invalid_assets as usize,end:s.last_time.clone(),baseline,days,executable:participants(c,s,"executable")?,target:participants(c,s,"target")?,fallback_days:analysis::rows(c,"SELECT day FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day=?3 AND sizing_fallback=1",&[&s.account_id,&s.range_key,&s.current_day])?.iter().filter_map(|p|p["day"].as_str().map(str::to_owned)).collect(),fallback_count:s.fallback_count as usize,fallback_ranges:Vec::new(),in_fallback:false})
 }
 
-fn baseline_moves(c: &Connection, s: &State, last: i64) -> Result<bool, AnalysisError> {
-    if s.baseline_asset.is_none() {
+const BATCH: usize = 500;
+
+pub(crate) struct Batch {
+    // A manual write can fall inside this batch but after the published cursor.
+    pub snapshot_id: i64,
+    pub rebuild: bool,
+    pub more: bool,
+    pub processed: usize,
+    pub state: State,
+}
+
+fn needs_rebuild(
+    source: &Connection,
+    old: &State,
+    dirty: Option<i64>,
+    fee: f64,
+    channel: &str,
+) -> Result<bool, AnalysisError> {
+    if old.logic_version != analysis::LOGIC_VERSION
+        || old.engine_version != ENGINE_VERSION
+        || old.trade_channel != channel
+        || old.fee_rate != fee
+        || dirty.is_some_and(|id| id <= old.max_id)
+    {
         return Ok(true);
     }
-    let mut reader = crate::fact_observation::ObservationReader::new(c).map_err(analysis::sql)?;
-    let confirmed = s
-        .baseline_id
-        .map(|id| reader.read(s.account_id, id).map_err(error))
-        .transpose()?
-        .as_ref()
-        .is_some_and(baseline_eligible);
-    if confirmed && s.range_key == "all" {
-        return Ok(false);
-    }
-    let cutoff = if confirmed {
-        canonical_time(
-            parse_time(last).map_err(error)?
-                - Duration::days(s.range_key.parse::<i64>().map_err(error)?),
-        )
-    } else {
-        last
-    };
-    let after = if confirmed {
-        s.baseline_time
-    } else {
-        s.last_time
-    };
-    let ids=analysis::rows(c,"SELECT max(id) AS id FROM executerecord WHERE account_id=?1 AND result_staged=0 AND created_at_us>?2 AND created_at_us<=?3 GROUP BY created_at_us ORDER BY created_at_us DESC",&[&s.account_id,&after.unwrap_or(i64::MIN),&cutoff])?;
-    for id in ids {
-        let item = reader
-            .read(s.account_id, id["id"].as_i64().unwrap())
-            .map_err(error)?;
-        if baseline_eligible(&item) && (!confirmed || item.closed_symbols.is_empty()) {
+    if let Some(id) = dirty {
+        let time: Option<i64> = source.query_row(
+            "SELECT min(created_at_us) FROM executerecord WHERE account_id=?1 AND id>=?2 AND result_staged=0",
+            rusqlite::params![old.account_id,id], |r|r.get(0)).map_err(analysis::sql)?;
+        if time.is_some_and(|t| Some(t) <= old.last_time) {
             return Ok(true);
         }
     }
+    if channel == "ctp" && old.invalid_assets > 0 && old.last_asset.is_none() {
+        if let Some(id) = old.last_id {
+            let item = crate::fact_observation::ObservationReader::new(source)
+                .map_err(analysis::sql)?
+                .read(old.account_id, id)
+                .map_err(error)?;
+            if item.asset.is_some() {
+                return Ok(true);
+            }
+        }
+    }
     Ok(false)
+}
+
+pub(super) fn empty_runtime(fee: f64, start: i64) -> Result<RangeState, AnalysisError> {
+    Ok(RangeState {
+        key: "all".into(),
+        start,
+        count: 0,
+        invalid_assets: 0,
+        end: None,
+        baseline: None,
+        days: BTreeMap::new(),
+        executable: Participants::new(None, fee, false).map_err(error)?,
+        target: Participants::new(None, fee, true).map_err(error)?,
+        fallback_days: BTreeSet::new(),
+        fallback_count: 0,
+        fallback_ranges: Vec::new(),
+        in_fallback: false,
+    })
+}
+
+fn counters(p: &Participants) -> [usize; 3] {
+    [p.used, p.skips.missing_target, p.skips.missing_ticks]
+}
+
+fn observe(
+    stage: &Connection,
+    account: i64,
+    r: &mut RangeState,
+    item: &Observation,
+    fee: f64,
+) -> Result<(), AnalysisError> {
+    let a = counters(&r.executable);
+    let b = counters(&r.target);
+    let fallback = r.fallback_count;
+    r.push(item, fee, true).map_err(error)?;
+    let delta = |p: &Participants, old: [usize; 3]| {
+        let now = counters(p);
+        [now[0] - old[0], now[1] - old[1], now[2] - old[2]]
+    };
+    let x = delta(&r.executable, a);
+    let y = delta(&r.target, b);
+    stage
+        .prepare_cached("INSERT INTO analysis_observation VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .and_then(|mut q| {
+            q.execute(rusqlite::params![
+                account,
+                item.time,
+                item.id,
+                item.execution_id,
+                item.asset,
+                r.executable.capital(),
+                r.target.capital(),
+                x[0],
+                y[0],
+                x[1],
+                x[2],
+                y[1],
+                y[2],
+                r.fallback_count - fallback,
+            ])
+        })
+        .map_err(analysis::sql)?;
+    Ok(())
 }
 
 pub(crate) fn compute(
     source: &Connection,
     stage: &Connection,
     account: i64,
-    key: &str,
     version: i64,
     now: i64,
-) -> Result<(bool, usize), AnalysisError> {
+) -> Result<Batch, AnalysisError> {
     let (channel,raw):(String,Option<String>)=source.query_row("SELECT a.trade_channel,s.backtest FROM account a LEFT JOIN account_settings s ON s.account_id=a.id WHERE a.id=?1",[account],|r|Ok((r.get(0)?,r.get(1)?))).map_err(analysis::sql)?;
     let settings: Value = raw
         .map(|v| serde_json::from_str(&v).map_err(error))
         .transpose()?
-        .unwrap_or_else(|| json!({}));
+        .unwrap_or(Value::Null);
     let fee = settings["backtest_fee_rate"].as_f64().unwrap_or(0.0);
-    if !fee.is_finite() || !(0.0..1.0).contains(&fee) {
+    if !(0.0..1.0).contains(&fee) {
         return Err(error("invalid fee rate"));
     }
-    let old = analysis::state(source, account, key)?;
     let dirty: Option<i64> = source
         .query_row(
-            "SELECT dirty_record FROM account_analysis WHERE account_id=?1",
+            "SELECT coalesce(min(claimed_dirty,dirty_record),claimed_dirty,dirty_record) FROM account_analysis WHERE account_id=?1",
             [account],
             |r| r.get(0),
         )
         .map_err(analysis::sql)?;
-    let maximum: i64 = source
-        .query_row(
-            "SELECT COALESCE(max(id),0) FROM executerecord WHERE account_id=?1 AND result_staged=0",
-            [account],
-            |r| r.get(0),
-        )
-        .map_err(analysis::sql)?;
-    let pending=analysis::rows(source,"SELECT max(id) AS id,created_at_us AS time FROM executerecord WHERE account_id=?1 AND result_staged=0 AND id>?2 GROUP BY created_at_us ORDER BY created_at_us",&[&account,&old.as_ref().map_or(0,|s|s.max_id)])?;
-    let reset = needs_replay(source, old.as_ref(), dirty, &pending, fee, &channel)?;
-    let runtime = if reset {
-        calculate_states(source, &request(account, key, fee))
-            .map_err(error)?
-            .0
-            .remove(0)
+    let old = match analysis::state(source, account, "all")? {
+        Some(s) if !needs_rebuild(source, &s, dirty, fee, &channel)? => Some(s),
+        _ => None,
+    };
+    let rebuild = old.is_none();
+    let after = old.as_ref().and_then(|s| s.last_time).unwrap_or(i64::MIN);
+    let mut pending = analysis::rows(
+        source,
+        "SELECT max(id) AS id,created_at_us AS time FROM executerecord
+        WHERE account_id=?1 AND result_staged=0 AND created_at_us>?2
+        GROUP BY created_at_us ORDER BY created_at_us LIMIT ?3",
+        &[&account, &after, &(BATCH + 1)],
+    )?;
+    let more = pending.len() > BATCH;
+    pending.truncate(BATCH);
+    let until = if more {
+        pending[BATCH - 1]["time"].as_i64().unwrap()
     } else {
-        crate::fact_integrity::validate_since(source, account, old.as_ref().unwrap().max_id)
-            .map_err(error)?;
-        let mut reader =
-            crate::fact_observation::ObservationReader::new(source).map_err(analysis::sql)?;
-        let mut runtime = hydrate(source, old.as_ref().unwrap(), &mut reader)?;
-        for p in &pending {
-            let item = reader
-                .read(account, p["id"].as_i64().unwrap())
-                .map_err(error)?;
-            runtime
-                .push(&item, p["time"].as_i64().unwrap(), true)
-                .map_err(error)?;
+        i64::MAX
+    };
+    crate::fact_integrity::validate_window(source, account, after, until).map_err(error)?;
+    let mut reader =
+        crate::fact_observation::ObservationReader::new(source).map_err(analysis::sql)?;
+    let mut items = Vec::with_capacity(pending.len());
+    for row in pending {
+        items.push(
+            reader
+                .read(account, row["id"].as_i64().unwrap())
+                .map_err(error)?,
+        );
+    }
+    let maximum = items
+        .iter()
+        .map(|v| v.id)
+        .max()
+        .unwrap_or(0)
+        .max(old.as_ref().map_or(0, |s| s.max_id));
+    let mut runtime = match old.as_ref() {
+        Some(s) => hydrate(source, s, &mut reader)?,
+        None => empty_runtime(
+            fee,
+            bounds(source, account)
+                .map_err(analysis::sql)?
+                .0
+                .unwrap_or(0),
+        )?,
+    };
+    let mut stmt = equity_statement(source).map_err(analysis::sql)?;
+    let mut events = EquityEvents::new(&mut stmt, account, after, until).map_err(analysis::sql)?;
+    let mut record = stage
+        .prepare(
+            "INSERT INTO analysis_observation VALUES(?1,?2,NULL,NULL,?3,NULL,NULL,0,0,0,0,0,0,0)
+         ON CONFLICT(account_id,observed_at_us) DO UPDATE SET asset=excluded.asset
+         WHERE ?4 OR analysis_observation.asset IS NULL",
+        )
+        .map_err(analysis::sql)?;
+    let mut apply_equity = |r: &mut RangeState, limit| -> Result<(), AnalysisError> {
+        while let Some(event) = events.before(limit).map_err(analysis::sql)? {
+            r.push_equity(event).map_err(error)?;
+            record
+                .execute(rusqlite::params![
+                    account,
+                    event.time,
+                    event.asset,
+                    event.settlement
+                ])
+                .map_err(analysis::sql)?;
         }
-        runtime
-            .merge_assets(
-                source,
-                account,
-                old.as_ref().unwrap().last_time.unwrap_or(i64::MIN),
-            )
-            .map_err(error)?;
-        runtime
+        Ok(())
     };
-    let processed = if reset {
-        runtime.count
-    } else {
-        runtime.count - old.as_ref().unwrap().observations as usize
-    };
-    let mut saved = if reset {
-        State::default()
-    } else {
-        old.unwrap()
-    };
+    for item in &items {
+        apply_equity(&mut runtime, Some(item.time))?;
+        observe(stage, account, &mut runtime, item, fee)?;
+    }
+    apply_equity(&mut runtime, None)?;
+    let reset = old.as_ref().is_none_or(|s| s.baseline_time.is_none());
+    let processed = items.len();
+    let mut saved = old.unwrap_or_default();
+    let key = "all";
     saved.account_id = account;
     saved.range_key = key.into();
     saved.version = version;
@@ -302,9 +386,22 @@ pub(crate) fn compute(
     analysis::put(
         stage,
         "analysis_state",
-        &serde_json::to_value(saved).map_err(error)?,
+        &serde_json::to_value(&saved).map_err(error)?,
     )?;
-    Ok((reset, processed))
+    let snapshot_id = source
+        .query_row(
+            "SELECT coalesce(max(id),0) FROM account_asset_snapshot WHERE account_id=?1",
+            [account],
+            |r| r.get(0),
+        )
+        .map_err(analysis::sql)?;
+    Ok(Batch {
+        snapshot_id,
+        rebuild,
+        more,
+        processed,
+        state: saved,
+    })
 }
 
 fn save_runtime(stage: &Connection, r: &RangeState, s: &mut State) -> Result<(), AnalysisError> {
@@ -382,50 +479,24 @@ fn save_runtime(stage: &Connection, r: &RangeState, s: &mut State) -> Result<(),
     Ok(())
 }
 
-fn needs_replay(
-    source: &Connection,
-    old: Option<&State>,
-    dirty: Option<i64>,
-    pending: &[Value],
-    fee: f64,
-    channel: &str,
-) -> Result<bool, AnalysisError> {
-    // The first later broker snapshot can confirm the previous missing observation.
-    if let Some(s) =
-        old.filter(|s| channel == "ctp" && s.invalid_assets > 0 && s.last_asset.is_none())
-    {
-        if let Some(id) = s.last_id {
-            let item = crate::fact_observation::ObservationReader::new(source)
-                .map_err(analysis::sql)?
-                .read(s.account_id, id)
-                .map_err(error)?;
-            if item.asset.is_some() {
-                return Ok(true);
-            }
-        }
+#[test]
+fn targets_before_opening_capital_do_not_earn_returns() {
+    let stage = crate::migrations::test_database();
+    let mut r = empty_runtime(0., 0).unwrap();
+    for (id, price, asset) in [(1, 90., None), (2, 100., Some(100.)), (3, 110., Some(110.))] {
+        let target = BTreeMap::from([("A".into(), 1.)]);
+        let item = Observation {
+            id,
+            time: 1767312000000000 + id,
+            asset,
+            prices: BTreeMap::from([("A".into(), price)]),
+            target: Some(target.clone()),
+            target_weight: Some(target),
+            ..Observation::default()
+        };
+        observe(&stage, 1, &mut r, &item, 0.).unwrap();
     }
-    let mut reset = old.is_none_or(|s| {
-        s.logic_version != analysis::LOGIC_VERSION
-            || s.engine_version != ENGINE_VERSION
-            || s.fee_rate != fee
-            || s.trade_channel != channel
-            || dirty.is_some_and(|id| id <= s.max_id)
-            || pending.first().is_some_and(|p| {
-                s.last_time
-                    .is_some_and(|t| p["time"].as_i64().unwrap() <= t)
-            })
-    });
-    if !reset {
-        if let Some(s) = old {
-            let last = if s.range_key == "all" {
-                pending.last().and_then(|v| v["time"].as_i64())
-            } else {
-                bounds(source, s.account_id).map_err(analysis::sql)?.1
-            };
-            if let Some(time) = last.filter(|t| Some(*t) > s.last_time) {
-                reset = baseline_moves(source, s, time)?;
-            }
-        }
-    }
-    Ok(reset)
+    assert_eq!((r.executable.used, r.target.used), (2, 2));
+    assert!((r.executable.ledger.unwrap().equity - 110.).abs() < 1e-9);
+    assert!((r.target.ledger.unwrap().equity - 110.).abs() < 1e-9);
 }

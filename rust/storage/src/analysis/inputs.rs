@@ -40,12 +40,22 @@ pub(super) fn inputs(
     range: &str,
     q: &Value,
 ) -> Result<Value, AnalysisError> {
-    let state = read::guard(c, account, version, range)?;
     let kind = match q["kind"].as_str().unwrap_or("costs") {
         "costs" => InputKind::Costs,
         "fees" => InputKind::Fees,
         _ => return Err(failure("INVALID_REQUEST", "invalid analysis input kind")),
     };
+    // Legacy fee consumers must also start from the full account history.
+    let state = read::guard(
+        c,
+        account,
+        version,
+        if kind == InputKind::Fees {
+            "all"
+        } else {
+            range
+        },
+    )?;
     let selection: Value = ["day", "start", "end", "record_id"]
         .into_iter()
         .filter_map(|key| {
