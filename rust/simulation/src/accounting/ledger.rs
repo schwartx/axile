@@ -260,7 +260,13 @@ impl PyLedger {
 
     fn mark_updates(&mut self, quotes: &Bound<'_, PyDict>) -> PyResult<Updates<'_>> {
         for (symbol, row) in quotes {
-            let (price, unit, closed, valid): QuoteRow = row.extract()?;
+            // 保留原四字段接口；CTP 额外区分仅供计算货值的跨日参考价。
+            let (price, unit, closed, valid, notional_only) = if row.len()? == 5 {
+                row.extract()?
+            } else {
+                let (price, unit, closed, valid): QuoteRow = row.extract()?;
+                (price, unit, closed, valid, false)
+            };
             self.live.update(
                 symbol.extract()?,
                 Market {
@@ -268,6 +274,7 @@ impl PyLedger {
                     unit,
                     closed,
                     valid,
+                    notional_only,
                 },
             );
         }

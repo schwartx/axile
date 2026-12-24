@@ -43,8 +43,10 @@ impl<'a> ObservationReader<'a> {
                       AND NOT EXISTS(SELECT 1 FROM execution_order WHERE record_id=e.id)
                       AND NOT EXISTS(SELECT 1 FROM business_trade WHERE record_id=e.id)
                       AND NOT EXISTS(SELECT 1 FROM execution_symbol_result s WHERE s.record_id=e.id
-                          AND (s.status IS NOT 'BLOCKED' OR s.reason_code IS NOT 'COMMON.POSITION.UNCONFIRMED'))
-                 FROM executerecord e LEFT JOIN execution_input i ON i.id=e.input_id AND i.account_id=e.account_id
+                          AND (s.status IS NOT 'BLOCKED' OR s.reason_code IS NOT 'COMMON.POSITION.UNCONFIRMED')),
+                    coalesce(a.trade_channel,e.channel_type,'')
+                 FROM executerecord e LEFT JOIN account a ON a.id=e.account_id
+                 LEFT JOIN execution_input i ON i.id=e.input_id AND i.account_id=e.account_id
                  WHERE e.id=?1 AND e.account_id=?2",
             )?,
             target: connection.prepare("SELECT map_key,value FROM execution_input_target WHERE input_id=?1 AND role='curr_target' ORDER BY map_key")?,
@@ -57,8 +59,8 @@ impl<'a> ObservationReader<'a> {
                    AND NOT EXISTS(SELECT 1 FROM execution_order o WHERE o.record_id=s.record_id AND o.path=s.path || '/orders')
                    AND NOT EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=s.record_id AND t.collection_path=s.path || '/trades')",
             )?,
-            assets: connection.prepare("SELECT a.total_asset FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id WHERE b.record_id=?1 AND b.path='/account_assets' AND a.observation_valid=1
-                 UNION ALL SELECT a.total_asset FROM execution_asset_reference ref
+            assets: connection.prepare("SELECT a.total_asset,cast(json_extract(a.extra,'$.trading_day') as text) FROM business_asset_binding b JOIN business_asset_snapshot a ON a.asset_id=b.asset_id WHERE b.record_id=?1 AND b.path='/account_assets' AND a.observation_valid=1
+                 UNION ALL SELECT a.total_asset,cast(json_extract(a.extra,'$.trading_day') as text) FROM execution_asset_reference ref
                  JOIN executerecord e ON e.id=ref.record_id
                  JOIN account_asset_snapshot s ON s.id=ref.snapshot_id AND s.account_id=e.account_id
                  JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
@@ -125,6 +127,7 @@ impl<'a> ObservationReader<'a> {
             failed_before_input,
             closed_count,
             position_blocked,
+            channel,
         ) = self
             .header
             .query_row(params![record, account], |row| {
@@ -139,6 +142,7 @@ impl<'a> ObservationReader<'a> {
                     row.get::<_, bool>(7)?,
                     row.get::<_, Option<usize>>(8)?,
                     row.get::<_, bool>(9)?,
+                    row.get::<_, String>(10)?,
                 ))
             })
             .map_err(|error| error.to_string())?;
@@ -262,12 +266,16 @@ impl<'a> ObservationReader<'a> {
             && target_weight
                 .as_ref()
                 .is_some_and(|weights| !weights.is_empty());
-        let asset: Option<f64> = self
+        let (asset, raw_day): (Option<f64>, Option<String>) = self
             .assets
-            .query_row([record], |row| row.get(0))
+            .query_row([record], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()
             .map_err(|error| error.to_string())?
-            .flatten();
+            .unwrap_or_default();
+        let trading_day =
+            crate::calendar::trading_day(self.connection, &channel, created_at, raw_day.as_deref())
+                .map_err(|e| e.to_string())?
+                .map(|day| day.to_string());
         let mut asset = corrected_asset.or(asset);
         if asset.is_none() && !self.originals && input_id.is_some() {
             asset = crate::ctp_fees::reconstruction::equity(
@@ -288,6 +296,7 @@ impl<'a> ObservationReader<'a> {
                 id: record,
                 execution_id,
                 time: created_at,
+                trading_day,
                 asset: asset.filter(|value| value.is_finite()),
                 carry_forward: held
                     || (failed_before_input && target.is_none() && target_weight.is_none()),

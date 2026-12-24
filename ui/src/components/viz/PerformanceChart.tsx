@@ -28,7 +28,7 @@ import { amount, feeText, shanghaiDay, shanghaiTime, type CostSummary } from '@/
 import { returnColor, returnText } from '@/features/history/performance'
 import { assetCoverage, bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import { externalMarkers } from '@/features/history/externalTrades'
-import { tradeMarkerPoint, BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
+import { tradeMarkerPoint, BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointDay, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
 import { closedGaps, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { rangeExecutions, rangeReturnPoints, rangeZoom, type RangeTarget } from '@/features/history/rangeZoom'
 
@@ -499,7 +499,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
         <span className="mr-2 tabular-nums" title={interval
           ? `${timeLabel(shownSelection.start)} → ${timeLabel(shownSelection.end)} · 上海时间`
           : `${timeLabel(viewport.start)} → ${timeLabel(viewport.end)} · 上海时间`}>
-          {interval ? intervalLabel(shownSelection.start, shownSelection.end) : dateWithWeekday(times[pointIndex])}
+          {interval ? intervalLabel(shownSelection.start, shownSelection.end) : dateWithWeekday(pointDay(point))}
         </span>
         <button type="button" title="缩小" aria-label="缩小" disabled={!zoomed} onClick={() => animateZoom(1.4)}><Minus size={15} /></button>
         <button type="button" title="放大" aria-label="放大" onClick={() => animateZoom(0.7)}><Plus size={15} /></button>

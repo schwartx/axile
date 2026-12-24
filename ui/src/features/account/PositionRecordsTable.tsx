@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
-import { positionAttributes, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject } from '@/features/account/positionRecordsModel'
+import { positionAttributes, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject, valuationLabel } from '@/features/account/positionRecordsModel'
 import type { PositionColumn } from '@/features/account/positionRecordsModel'
 import type { ChannelCapability, Position } from '@/types/api'
 
@@ -34,7 +34,7 @@ function PositionRow({ position, channel, units, currency, columns, estimated }:
     ['原生品种代码', extra.gm_symbol ?? extra.tq_symbol], ['计价币种', positionCurrencyUnit(extra.quote_asset)],
     ['组合持仓来源', extra.combination_origin],
     ['估值价格', extra.valuation_status === 'priced' ? positionDecimalText(extra.last_price) : provenance.source === 'tq_last_price' ? positionDecimalText(provenance.price) : null], ['合约乘数', extra.volume_multiple ?? provenance.multiplier],
-    ['行情时间', extra.quote_update_time ?? provenance.quote_time], ['估值来源', extra.valuation_source ?? provenance.source],
+    ['行情时间', extra.quote_update_time ?? provenance.quote_time], ['估值来源', valuationLabel(position) ?? extra.valuation_source ?? provenance.source],
     ['估值状态', extra.valuation_status], ['估值缺失原因', extra.valuation_reason ?? provenance.reason],
   ].filter(([, value]) => value != null && value !== '')
   return <tbody className="border-b border-line" data-activity-record>

@@ -212,6 +212,37 @@ def quote_to_unified(row: object) -> UnifiedPriceData:
     )
 
 
+def _valuation_fields(quote: UnifiedPriceData | None, reason: str | None) -> dict[str, Any]:
+    """记录持仓价格及其有效期，避免参考价被当成实时成交价。"""
+    metadata = quote.extra if quote is not None else {}
+    fields = {
+        "last_price": quote.last_price if quote is not None else None,
+        "quote_trading_day": metadata.get("trading_day"),
+        "quote_timestamp": quote.timestamp if quote is not None else None,
+        "quote_update_time": quote.update_time if quote is not None else None,
+        "valuation_status": "unavailable" if reason else "priced",
+        "valuation_source": None if reason else metadata.get("valuation_source", "ctp_last_price"),
+        "valuation_reference": metadata.get("valuation_reference", False),
+    }
+    if reason:
+        fields["valuation_reason"] = reason
+    elif "valuation_expires_at" in metadata:
+        fields["valuation_expires_at"] = metadata["valuation_expires_at"]
+    return fields
+
+
+def _static_balance(account: object) -> float | None:
+    """柜台昨结权益加本交易日净入金。缺项不能按零处理。"""
+    previous = native_number(_value(account, "PreBalance"))
+    deposit = native_number(_value(account, "Deposit"))
+    withdraw = native_number(_value(account, "Withdraw"))
+    if previous is None or deposit is None or withdraw is None or deposit < 0 or withdraw < 0:
+        return None
+    if native_number(_value(account, "Balance")) is None:
+        return None
+    return native_number(previous + deposit - withdraw)
+
+
 def account_to_unified(
     account: object,
     position_rows: list[object],
@@ -307,16 +338,8 @@ def account_to_unified(
             "frozen": group["frozen"],
             "position_cost": cost,
             "volume_multiple": multiplier if multiplier > 0 else None,
-            "last_price": quote.last_price if quote is not None else None,
-            "quote_trading_day": quote.extra.get("trading_day") if quote is not None else None,
-            "quote_timestamp": quote.timestamp if quote is not None else None,
-            "quote_update_time": quote.update_time if quote is not None else None,
-            "valuation_status": "unavailable" if reason else "priced",
-            "valuation_source": None if reason else quote.extra.get("valuation_source", "ctp_last_price"),
-            "valuation_reference": quote.extra.get("valuation_reference", False) if quote is not None else False,
+            **_valuation_fields(quote, reason),
         }
-        if reason:
-            extra["valuation_reason"] = reason
         if group["origin"]:
             extra["combination_origin"] = group["origin"]
         positions.append(
@@ -342,6 +365,7 @@ def account_to_unified(
         extra={
             "account_id": str(_value(account, "AccountID", "") or ""),
             "trading_day": str(_value(account, "TradingDay", "") or ""),
+            "static_balance": _static_balance(account),
             **native_position_attributes(account, {"commission": "Commission"}, {"commission_currency": "CurrencyID"}),
             **({"closed_position_fees": closed_fees} if closed_fees else {}),
         },

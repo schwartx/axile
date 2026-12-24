@@ -3,7 +3,7 @@ import { canvasLine as line, drawCrosshair, drawSeries, drawTimeAxis as drawShar
 export { readCanvasTheme, type CanvasTheme } from '@/components/viz/chartCanvas'
 import type { PerformancePoint } from '@/types/api'
 import type { AnalysisChart, AnalysisExecutionSummary, CostExecutionRow } from '@/lib/api/performance'
-import { axisPercent, niceReturnAxis, returnText } from '@/features/history/performance'
+import { axisPercent, chartTime, niceReturnAxis, returnText } from '@/features/history/performance'
 import { amount, shanghaiTime } from '@/features/history/costs'
 import { pointTime, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import type { TimeScale } from '@/features/history/timeScale'
@@ -188,6 +188,11 @@ export function dateWithWeekday(time: number) {
   return timeLabel(time).slice(0, 10) + ' ' + weekdayLabel(shanghaiDay(time))
 }
 
+/** 交易日只用于日点标签。横坐标和区间边界始终使用实际观测时刻。 */
+export function pointDay(point: PerformancePoint) {
+  return point.date.length === 10 ? chartTime(point.date) : pointTime(point)
+}
+
 function drawWeekAxis(ctx: CanvasRenderingContext2D, scene: ChartScene, domain: Viewport, exclude?: { left: number; right: number }) {
   const { layout = chartLayout(), times, width, viewport, scale, theme } = scene
   const plot = plotBounds(width, layout)
@@ -199,8 +204,9 @@ function drawWeekAxis(ctx: CanvasRenderingContext2D, scene: ChartScene, domain: 
     const time = times[i]
     if (time < domain.start || time > domain.end) continue
     // 首日同时有基准和收益点时，日期对齐收益点。
-    if (i === 0 && times[1] <= domain.end && shanghaiDay(times[1]) === shanghaiDay(time)) continue
-    const day = shanghaiDay(time)
+    const labelTime = pointDay(scene.data.points[i])
+    const day = shanghaiDay(labelTime)
+    if (i === 0 && times[1] <= domain.end && shanghaiDay(pointDay(scene.data.points[1])) === day) continue
     if (day === lastDay) continue
     const weekStart = day - weekday(day)
     const newWeek = lastDay < weekStart
@@ -211,7 +217,7 @@ function drawWeekAxis(ctx: CanvasRenderingContext2D, scene: ChartScene, domain: 
     if (newWeek && !exclude && weekStart > shanghaiDay(domain.start)) {
       line(ctx, x, plot.top, x, plot.bottom, theme.line)
     }
-    const label = tickLabel(time, false, domain)
+    const label = tickLabel(labelTime, false, domain)
     const half = measuredWidth(ctx, label) / 2
     const center = Math.max(plot.left + half, Math.min(x, plot.right - half))
     if (center - half < edge + 8) continue
@@ -236,14 +242,14 @@ function drawTimeAxis(ctx: CanvasRenderingContext2D, scene: ChartScene, exclude?
     return
   }
   // 压缩休市日后只在真实观测处标日期，不在两个观测间插入虚构日期。
-  const visible = times.filter(time => time >= tickDomain.start && time <= tickDomain.end)
+  const visible = scene.data.points.filter((_, i) => times[i] >= tickDomain.start && times[i] <= tickDomain.end)
   const stride = Math.max(1, Math.ceil((visible.length - 1) / Math.max(1, Math.floor((plot.right - plot.left) / 98))))
   let previous = '', edge = -Infinity
   ctx.fillStyle = theme.ink
   for (let i = 0; i < visible.length; i += stride) {
-    const x = xPosition(visible[i], width, viewport, scale)
-    const label = tickLabel(visible[i], false, tickDomain)
-    if (i === 0 && stride === 1 && visible[1] && label === tickLabel(visible[1], false, tickDomain)) continue
+    const x = xPosition(pointTime(visible[i]), width, viewport, scale)
+    const label = tickLabel(pointDay(visible[i]), false, tickDomain)
+    if (i === 0 && stride === 1 && visible[1] && label === tickLabel(pointDay(visible[1]), false, tickDomain)) continue
     if (label === previous || x < plot.left || x > plot.right) continue
     const w = ctx.measureText(label).width
     const left = Math.max(plot.left, Math.min(x - w / 2, plot.right - w))
@@ -404,13 +410,14 @@ export function drawOverlay(canvas: HTMLCanvasElement, scene: ChartScene, hover:
     ctx.fillStyle = theme.bg; ctx.strokeStyle = color; ctx.lineWidth = 2
     ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.lineWidth = 1
   })
-  drawCursorDate(ctx, scene, x, time)
+  drawCursorDate(ctx, scene, x, time, data.points[hover])
 }
 
-function drawCursorDate(ctx: CanvasRenderingContext2D, scene: ChartScene, x: number, time: number) {
+function drawCursorDate(ctx: CanvasRenderingContext2D, scene: ChartScene, x: number, time: number, point?: PerformancePoint) {
   const { layout = chartLayout(), theme } = scene
   const right = plotRight(scene.width)
-  const label = dateWithWeekday(time) + timeLabel(time).slice(10)
+  const label = point && shanghaiDay(pointDay(point)) !== shanghaiDay(time)
+    ? pointLabel(point) : dateWithWeekday(time) + timeLabel(time).slice(10)
   const labelWidth = ctx.measureText(label).width + 12
   const labelX = Math.max(PLOT.left, Math.min(right - labelWidth, x - labelWidth / 2))
   ctx.fillStyle = theme.bg; ctx.fillRect(PLOT.left, layout.bottom + 1, right - PLOT.left, 34)
@@ -431,5 +438,6 @@ export function bindingAtObservation(data: AnalysisChart['result'], times: numbe
 }
 
 export function pointLabel(point: PerformancePoint): string {
-  return point.observed_at ? timeLabel(pointTime(point)) : point.date.replace('T', ' ')
+  const observed = point.observed_at ? timeLabel(pointTime(point)) : point.date.replace('T', ' ')
+  return point.date.length === 10 && !observed.startsWith(point.date) ? `${point.date} 交易日 · ${observed.slice(5)} 观测` : observed
 }

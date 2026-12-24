@@ -18,6 +18,9 @@ pub struct Observation {
     pub execution_id: Option<String>,
     /// UTC Unix microseconds supplied by the storage projection.
     pub time: i64,
+    /// Trading date for domestic futures. Keep time unchanged for fills, flows and ordering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trading_day: Option<String>,
     pub asset: Option<f64>,
     pub target: Option<BTreeMap<String, f64>>,
     pub prices: BTreeMap<String, f64>,
@@ -36,6 +39,13 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn day(&self) -> Result<String, String> {
+        match &self.trading_day {
+            Some(day) => Ok(day.clone()),
+            None => Ok(local_datetime(self.time)?.date().to_string()),
+        }
+    }
+
     pub fn replay_target(&self, target_weight: bool) -> Option<&BTreeMap<String, f64>> {
         if self.quantity_target {
             self.target_units.as_ref()
@@ -147,7 +157,7 @@ impl ReplayLedger {
         if marked == 0 {
             return Ok(false);
         }
-        let day = local_datetime(item.time)?.date().to_string();
+        let day = item.day()?;
         self.closes
             .insert(day, (marked == self.positions.len()).then_some(self.equity));
         Ok(true)
@@ -159,7 +169,7 @@ impl ReplayLedger {
     /// turnover before this baseline is deliberately not charged. For fixed quantities
     /// an unpriced symbol keeps its previous position and mark until a quote arrives.
     pub fn push(&mut self, item: &Observation) -> Result<(), String> {
-        let day = local_datetime(item.time)?.date().to_string();
+        let day = item.day()?;
 
         // Compute the complete transition before replacing state, so a missing
         // price or invalid weight transition never partially advances a ledger.
@@ -373,9 +383,7 @@ pub fn replay_observations(
         if missing {
             skipped += 1;
             if !item.quantity_target {
-                ledger
-                    .closes
-                    .insert(local_datetime(item.time)?.date().to_string(), None);
+                ledger.closes.insert(item.day()?, None);
                 continue;
             }
         }

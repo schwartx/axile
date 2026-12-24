@@ -52,7 +52,7 @@ from axile.server.execution.runtime_locks import account_runtime_lock
 from axile.server.execution.scheduler import delete_job
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
-from axile.server.performance import close_before, local_time
+from axile.server.performance import close_before, futures_daily_pnl, futures_trading_day, local_time
 from axile.server.signal_sources import validate_signal_sources
 from axile.server.target_sizing import canonical_target_symbols
 from axile.server.trading_calendar import CalendarDecisionStatus, evaluate_channel_calendar_moment, schedule_windows
@@ -451,9 +451,9 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
 
     Notes
     -----
-    当前金额、持仓与偏离来自有效资产观测；日收益与曲线来自已发布历史绩效。
-    ``previous_close`` 保留原始前收。 ``live_daily_pnl`` 提供观测日扣除净入金后的盈亏和加权本金，
-    两者之比为 ``live_daily_return``。
+    当前金额、持仓与偏离来自有效资产观测，曲线和 ``previous_close`` 来自已发布历史绩效。
+    ``live_daily_pnl`` 提供盈亏和本金，两者之比为 ``live_daily_return``。国内期货按交易日
+    和柜台静态权益计算，其他渠道沿用自然日扣净入金后的盈亏和时间加权本金。
     执行记录、资产、目标与绩效均批量读取，避免逐账户查询。
     """
     context = await _account_operation(
@@ -537,6 +537,15 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
             if latest_snapshot is not None
             else None
         )
+        trading_day = None
+        daily = persisted.get("live_daily_pnl")
+        daily_return = persisted.get("live_daily_return")
+        if account["trade_channel"] in ("ctp", "tq") and latest_snapshot is not None:
+            trading_day = futures_trading_day(
+                account["trade_channel"], (assets.get("extra") or {}).get("trading_day"), latest_snapshot["created_at"]
+            )
+            daily = futures_daily_pnl(assets, trading_day)
+            daily_return = daily["amount"] / daily["capital"] if daily else None
         target = persisted["target"]
         target_mode = target["target_mode"]
         off_symbol_count = None
@@ -598,8 +607,9 @@ async def account_dashboard(sched: SchedDep, archived: bool = False, include_arc
                 "performance": performance,
                 "asset_observed_at": latest_snapshot["created_at"] if latest_snapshot is not None else None,
                 "previous_close": previous_close,
-                "live_daily_return": persisted.get("live_daily_return"),
-                "live_daily_pnl": persisted.get("live_daily_pnl"),
+                "trading_day": trading_day,
+                "live_daily_return": daily_return,
+                "live_daily_pnl": daily,
                 "signal_daily_pnl": persisted.get("signal_daily_pnl"),
                 "last_is_success": latest["is_success"] if latest is not None else None,
                 "last_exec_at": latest["created_at"] if latest is not None else None,

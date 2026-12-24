@@ -11,6 +11,10 @@ async def ensure_calendar_facts(trade_channel: str | None, first_day: str | None
     if trade_channel is None or first_day is None or last_day is None:
         return 0
     current, last = date.fromisoformat(first_day), date.fromisoformat(last_day)
+    if trade_channel in ("ctp", "tq"):
+        # 增量分析从当前交易日开始，周一交易日可能仍在周五夜盘。
+        current -= timedelta(days=3)
+        last += timedelta(days=3)
     rows = []
     terminal_status: str | None = None
     while current <= last:

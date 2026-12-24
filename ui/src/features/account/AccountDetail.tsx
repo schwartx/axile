@@ -22,6 +22,7 @@ import { CurrentOrdersButton, CurrentOrdersDialog } from '@/features/account/Cur
 import { useCurrentOrders } from '@/features/account/useCurrentOrders'
 import { HoldingsComparison } from '@/features/account/HoldingsComparison'
 import { HoldingDetailDialog } from '@/features/account/HoldingDetailDialog'
+import { settlementSymbols } from '@/features/account/positionRecordsModel'
 import { holdingPreviewRows } from '@/features/account/holdingDetailModel'
 import { NotificationIndicator } from '@/features/account/NotificationIndicator'
 import { executionOutcome } from '@/features/account/executionOutcome'
@@ -220,7 +221,7 @@ export function AccountDetail({
   const { estimate, live: liveHoldings, records, observedAt } = holdingObservation(frame, snapshot)
   const positions = estimate?.positions ?? records ?? []
   const positionsObserved = records != null
-  const { equity, pnl } = displayedEquity(item, estimate)
+  const { equity, pnl, tradingDay } = displayedEquity(item, estimate)
   const holdingsCount = positionsObserved ? positions.length : null
   const comparisonLoading = comparison.data === null && comparison.loading
   const comparisonError = comparison.error
@@ -238,6 +239,7 @@ export function AccountDetail({
   const targetCount = weights.data ? portfolioTargetSummary(weights.data).activeCount : 0
   const closedTargetCount = weights.data?.portfolio_closed_symbols?.length ?? 0
   const closedComparison = planStale ? null : closedComparisonText(comparison.data)
+  const settled = settlementSymbols(positions)
   const currentHoldings = holdingPreviewRows(
     positions, estimate ? (estimate.equity ?? 0) : observedTotalAsset(latestAssets, item.total_asset),
     weights.data, positionsObserved, quantityComparison?.rows,
@@ -473,7 +475,7 @@ export function AccountDetail({
             onRefresh={onRefreshAssets}
             feedback={<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={connectedAssets.error} />}
             summary={<span className="inline-flex items-baseline whitespace-nowrap text-[14.5px] text-ink-2">
-              <TodayPnl pnl={pnl} />
+              <TodayPnl pnl={pnl} tradingDay={tradingDay} />
               {item.performance?.status !== 'ready' && <PerformanceStatus status={item.performance?.status} />}
             </span>}
           />
@@ -646,6 +648,7 @@ export function AccountDetail({
               </div>
               {estimate && <div className="mt-1"><Exposure estimate={estimate} /></div>}
               {closedComparison && <p className="mt-1 text-[13px] text-ink-2">{closedComparison}</p>}
+              {settled && <p className="mt-1 break-words text-[13px] text-ink-2">{settled} · 昨结算价估值</p>}
               {plan.off > 0 && (
                 <>
                   <div className="mt-1 text-[14px] text-ink-2">

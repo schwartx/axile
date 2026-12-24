@@ -143,9 +143,7 @@ impl Participants {
             if !item.quantity_target || target.is_none() {
                 if missing {
                     if let Some(ledger) = self.ledger.as_mut() {
-                        ledger
-                            .closes
-                            .insert(parse_time(item.time)?.date().to_string(), None);
+                        ledger.closes.insert(item.day()?, None);
                     }
                 }
                 return Ok(false);
@@ -266,6 +264,7 @@ pub(crate) fn bounds(c: &Connection, account: i64) -> rusqlite::Result<(Option<i
 // execution, manual, settlement, without sending an equity event to replay.
 #[derive(Clone, Copy)]
 struct EquityEvent {
+    day: Option<chrono::NaiveDate>,
     time: i64,
     asset: f64,
     settlement: bool,
@@ -273,28 +272,40 @@ struct EquityEvent {
 
 fn equity_statement(c: &Connection) -> rusqlite::Result<rusqlite::Statement<'_>> {
     c.prepare(&format!(
-        "SELECT s.created_at_us,a.total_asset,0,s.id {MANUAL_ASSETS}
+        "SELECT s.created_at_us,a.total_asset,0,s.id,cast(json_extract(a.extra,'$.trading_day') as text) {MANUAL_ASSETS}
          AND s.created_at_us>?2 AND s.created_at_us<=?3
          UNION ALL
-         SELECT cutoff_us,equity,1,0 FROM account_settlement_equity
+         SELECT cutoff_us,equity,1,0,NULL FROM account_settlement_equity
          WHERE account_id=?1 AND cutoff_us>?2 AND cutoff_us<=?3
          ORDER BY 1,3,4"
     ))
 }
 
 struct EquityEvents<'a> {
+    connection: &'a Connection,
+    channel: String,
     rows: rusqlite::Rows<'a>,
     next: Option<EquityEvent>,
 }
 
 impl<'a> EquityEvents<'a> {
     fn new(
+        connection: &'a Connection,
         stmt: &'a mut rusqlite::Statement<'_>,
         account: i64,
         after: i64,
         until: i64,
     ) -> rusqlite::Result<Self> {
         Ok(Self {
+            connection,
+            channel: connection
+                .query_row(
+                    "SELECT trade_channel FROM account WHERE id=?1",
+                    [account],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or_default(),
             rows: stmt.query([account, after, until])?,
             next: None,
         })
@@ -305,8 +316,15 @@ impl<'a> EquityEvents<'a> {
             let Some(row) = self.rows.next()? else {
                 return Ok(None);
             };
+            let time = row.get(0)?;
             self.next = Some(EquityEvent {
-                time: row.get(0)?,
+                time,
+                day: crate::calendar::trading_day(
+                    self.connection,
+                    &self.channel,
+                    time,
+                    row.get::<_, Option<String>>(4)?.as_deref(),
+                )?,
                 asset: row.get(1)?,
                 settlement: row.get(2)?,
             });
@@ -320,6 +338,7 @@ impl<'a> EquityEvents<'a> {
 impl RangeState {
     fn push_equity(&mut self, event: EquityEvent) -> Result<(), String> {
         let EquityEvent {
+            day,
             time,
             asset,
             settlement,
@@ -347,7 +366,7 @@ impl RangeState {
         {
             self.baseline.as_mut().unwrap().asset = Some(asset);
         }
-        let day = parse_time(time)?.date().to_string();
+        let day = day.unwrap_or(parse_time(time)?.date()).to_string();
         if !same_time {
             self.count += 1;
         }
@@ -414,7 +433,7 @@ impl RangeState {
             self.executable = Participants::new(item.asset, fee, false)?;
             self.target = Participants::new(item.asset, fee, true)?;
         }
-        let day = parse_time(item.time)?.date().to_string();
+        let day = item.day()?;
         if item.session_closed {
             return self.close_session(&day, item);
         }
@@ -519,13 +538,14 @@ impl RangeState {
 fn replay_close(
     daily: Option<&BTreeMap<String, ReplayClose>>,
     day: &str,
+    observed_at: i64,
     start: Option<i64>,
     previous: Option<f64>,
 ) -> Result<Option<ReplayClose>, String> {
     let (Some(daily), Some(start)) = (daily, start) else {
         return Ok(None);
     };
-    if day < parse_time(start)?.date().to_string().as_str() {
+    if observed_at < start {
         return Ok(None);
     }
     Ok(Some(*daily.get(day).unwrap_or(&ReplayClose {
@@ -581,8 +601,9 @@ fn merge_daily(
                 .map(|previous| amount / previous - 1.0)
         });
         previous_asset = last.asset;
-        let close = replay_close(daily, day, start, portfolio)?;
-        let target_close = replay_close(target_daily, day, target_start, target_portfolio)?;
+        let close = replay_close(daily, day, last.time, start, portfolio)?;
+        let target_close =
+            replay_close(target_daily, day, last.time, target_start, target_portfolio)?;
         if let Some(close) = close {
             portfolio = close.cumulative_return;
         }
@@ -815,9 +836,14 @@ fn calculate_states(
     }
     if let Some(start) = states.iter().map(|state| state.start).min() {
         let mut stmt = equity_statement(connection).map_err(database_error)?;
-        let mut events =
-            EquityEvents::new(&mut stmt, account_id, start.saturating_sub(1), i64::MAX)
-                .map_err(database_error)?;
+        let mut events = EquityEvents::new(
+            connection,
+            &mut stmt,
+            account_id,
+            start.saturating_sub(1),
+            i64::MAX,
+        )
+        .map_err(database_error)?;
         scan(connection, account_id, start, |item| {
             while let Some(event) = events.before(Some(item.time)).map_err(database_error)? {
                 for state in &mut states {

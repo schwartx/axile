@@ -315,7 +315,8 @@ pub(crate) fn compute(
         )?,
     };
     let mut stmt = equity_statement(source).map_err(analysis::sql)?;
-    let mut events = EquityEvents::new(&mut stmt, account, after, until).map_err(analysis::sql)?;
+    let mut events =
+        EquityEvents::new(source, &mut stmt, account, after, until).map_err(analysis::sql)?;
     let mut record = stage
         .prepare(
             "INSERT INTO analysis_observation VALUES(?1,?2,NULL,NULL,?3,NULL,NULL,0,0,0,0,0,0,0)

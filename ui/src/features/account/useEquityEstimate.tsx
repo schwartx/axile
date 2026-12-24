@@ -77,6 +77,17 @@ export function useEquityEstimate(accountId: number, channel: ChannelCapability 
 
 export function displayedEquity(item: AccountDashboardItem, estimate: Estimate | null) {
   const equity = estimate ? estimate.equity : currentEquity(item)
+  if (item.trade_channel === 'ctp' || item.trade_channel === 'tq') {
+    // 估值可能先于落库快照切换交易日。日期、本金和权益必须来自同一次资金观测。
+    const tradingDay = (estimate ? estimate.trading_day : item.trading_day) || null
+    const capital = estimate ? estimate.static_balance : item.live_daily_pnl?.capital
+    if (!tradingDay || estimate?.expired || equity == null || capital == null || capital <= 0) {
+      return { equity, pnl: null, tradingDay }
+    }
+    const amount = equity - capital
+    const pct = amount / capital * 100
+    return { equity, pnl: Number.isFinite(pct) ? { amount, pct } : null, tradingDay }
+  }
   const daily = item.live_daily_pnl
   const today = shanghaiDay(new Date().toISOString())
   if (equity == null || !daily || !item.asset_observed_at || shanghaiDay(item.asset_observed_at) !== today

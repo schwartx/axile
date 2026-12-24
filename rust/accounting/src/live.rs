@@ -7,6 +7,8 @@ pub struct Market {
     pub unit: Option<f64>,
     pub closed: bool,
     pub valid: bool,
+    /// 跨交易日的休市参考价仅计算货值，权益和当日盈亏沿用柜台快照。
+    pub notional_only: bool,
 }
 
 impl Default for Market {
@@ -16,6 +18,7 @@ impl Default for Market {
             unit: None,
             closed: false,
             valid: true,
+            notional_only: false,
         }
     }
 }
@@ -190,7 +193,12 @@ impl LiveLedger {
             let changed = row.changed || row.mark.is_none();
             let mark = *row.mark.get_or_insert_with(|| {
                 let m = row.market;
-                leg.mark(leg.data.quote(m.price, m.unit, m.closed, m.valid))
+                let mut mark = leg.mark(leg.data.quote(m.price, m.unit, m.closed, m.valid));
+                if m.notional_only && mark.closed && leg.position.qty > 0. {
+                    mark.daily = leg.data.profit;
+                    mark.change = mark.value.map(|_| 0.);
+                }
+                mark
             });
             expired |= !mark.valid;
             projected |= leg.data.frozen_change != 0.;
