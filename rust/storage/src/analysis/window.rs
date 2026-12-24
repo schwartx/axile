@@ -90,6 +90,32 @@ pub(super) fn project(c: &Connection, mut s: State, key: &str) -> Result<State, 
     Ok(s)
 }
 
+pub(crate) fn opening(
+    c: &Connection,
+    account: i64,
+    start: i64,
+) -> Result<Option<axile_analysis_core::equity::Opening>, AnalysisError> {
+    let raw: Option<String> = c
+        .query_row(
+            "SELECT holdings FROM analysis_observation WHERE account_id=?1
+             AND observed_at_us<=?2 AND record_id IS NOT NULL ORDER BY observed_at_us DESC LIMIT 1",
+            params![account, start],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?
+        .flatten();
+    raw.map(|data| {
+        serde_json::from_str(&data)
+            .map(|holdings| axile_analysis_core::equity::Opening {
+                time: start,
+                holdings,
+            })
+            .map_err(|e| failure("ANALYSIS_STATE", e.to_string()))
+    })
+    .transpose()
+}
+
 pub(super) fn rebase(s: &State, points: &mut [Value]) {
     let Some(bases) = s.anchor else { return };
     for (i, p) in points.iter_mut().enumerate() {

@@ -7,7 +7,7 @@ mod inputs;
 pub(crate) mod manual_quotes;
 mod read;
 pub(crate) mod settlement;
-mod window;
+pub(crate) mod window;
 use crate::error::AnalysisError;
 pub(crate) use read::{chart, costs, detail, status, summaries};
 use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};

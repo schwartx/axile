@@ -7,6 +7,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+const PAGE_BYTES: usize = 2 * 1024 * 1024;
 const TRADE_COLUMNS: &[&str] = &[
     "symbol",
     "time_us",
@@ -93,6 +94,13 @@ pub(super) fn inputs(
     } else {
         state.baseline_time.unwrap_or(i64::MIN)
     };
+    // Only the first page carries the post-trade book at the window boundary.
+    // A manual or settlement observation inherits the last execution's book.
+    let opening = if kind == InputKind::Fees && state.anchor.is_some() && cursor.is_none() {
+        super::window::opening(c, account, start)?
+    } else {
+        None
+    };
     let end = state.last_time.unwrap_or(i64::MIN);
     // Candidate pruning keeps unknown/invalid trade times for the canonical reader's fallback.
     let mut statement = c.prepare("SELECT e.id,e.created_at_us,CASE WHEN ?6='fees' THEN NOT EXISTS(SELECT 1 FROM executerecord n WHERE n.account_id=e.account_id AND n.result_staged=0 AND n.created_at_us=e.created_at_us AND n.id>e.id) ELSE 0 END FROM executerecord e WHERE e.account_id=?1 AND e.result_staged=0 AND e.created_at_us>=?2 AND e.created_at_us<=?3 AND (?4 IS NULL OR e.created_at_us>?4 OR (e.created_at_us=?4 AND e.id>?5)) AND (?7 IS NULL OR e.id=?7) AND (?8 IS NULL OR EXISTS(SELECT 1 FROM business_trade t WHERE t.record_id=e.id AND ((t.trade_time_us>?8 AND t.trade_time_us<=?9) OR (t.trade_time_us IS NULL AND e.created_at_us>?8 AND e.created_at_us<=?9) OR (t.trade_time_us IS NOT NULL AND datetime(t.trade_time_us/1000000,'unixepoch') IS NULL)))) ORDER BY e.created_at_us,e.id").map_err(sql)?;
@@ -127,6 +135,14 @@ pub(super) fn inputs(
         .map_err(sql)?;
     let mut records = Vec::new();
     let mut size = 1024usize;
+    if let Some(book) = &opening {
+        size += serde_json::to_vec(book)
+            .map_err(|e| failure("ANALYSIS_INPUTS", e.to_string()))?
+            .len();
+        if size > PAGE_BYTES {
+            return Err(failure("ANALYSIS_INPUT_LIMIT", "期初持仓超过本地分析上限"));
+        }
+    }
     let mut last = None;
     let mut more = false;
     while let Some(row) = rows.next().map_err(sql)? {
@@ -199,7 +215,7 @@ pub(super) fn inputs(
         });
         let bytes =
             serde_json::to_vec(&record).map_err(|e| failure("ANALYSIS_INPUTS", e.to_string()))?;
-        if size + bytes.len() > 2 * 1024 * 1024 {
+        if size + bytes.len() > PAGE_BYTES {
             if records.is_empty() {
                 return Err(failure(
                     "ANALYSIS_INPUT_LIMIT",
@@ -228,6 +244,6 @@ pub(super) fn inputs(
     };
     Ok(
         json!({"protocol":PROTOCOL,"kind":kind,"algorithm":ALGORITHM,"account_id":account,"version":version,"range":range,
-        "selection":selection,"initial_equity":if kind == InputKind::Fees { state.anchor.map_or(state.initial_equity,|v|v[0]) } else { None },"target_initial_equity":if kind==InputKind::Fees {state.anchor.map_or(state.initial_equity,|v|v[1])} else {None},"records":records,"next_cursor":next}),
+        "selection":selection,"opening":opening,"initial_equity":if kind == InputKind::Fees { state.anchor.map_or(state.initial_equity,|v|v[0]) } else { None },"target_initial_equity":if kind==InputKind::Fees {state.anchor.map_or(state.initial_equity,|v|v[1])} else {None},"records":records,"next_cursor":next}),
     )
 }

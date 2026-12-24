@@ -3,6 +3,7 @@ import type { AnalysisChart, AnalysisTable, CostQuery, PerformanceRange } from '
 import { decodeAnalysisTable } from './analysisClient'
 import type { CostSummary } from './costs'
 
+type OpeningPositions = Record<string, { units: number; quantity: number | null; mark: number }> | null
 export interface LocalInputs {
   protocol: 2
   kind: 'costs' | 'fees'
@@ -12,6 +13,7 @@ export interface LocalInputs {
   range: PerformanceRange
   initial_equity: number | null
   target_initial_equity?: number | null
+  opening?: { time: number; holdings: [OpeningPositions, OpeningPositions] } | null
   records: { record_id: string; observation: unknown; trades: unknown[] }[]
 }
 export type CostSelection = Pick<CostQuery, 'day' | 'start' | 'end' | 'record_id'>

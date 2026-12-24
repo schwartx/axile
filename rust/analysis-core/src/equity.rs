@@ -84,7 +84,7 @@ pub struct ReplayClose {
     pub daily_return: Option<f64>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Holding {
     /// Price-to-account-currency sensitivity, which can include conversion.
     pub units: f64,
@@ -331,13 +331,26 @@ pub struct PreviewMode {
     pub closes: BTreeMap<String, ReplayClose>,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct Opening {
+    pub time: i64,
+    pub holdings: [Option<BTreeMap<String, Holding>>; 2],
+}
+
+impl Opening {
+    pub fn positions(&self, target: bool) -> Option<&BTreeMap<String, Holding>> {
+        self.holdings[usize::from(target)].as_ref()
+    }
+}
+
 pub fn preview(
     items: &[Observation],
     equity: f64,
     fee: f64,
     target_weight: bool,
+    opening: Option<&Opening>,
 ) -> Result<PreviewMode, String> {
-    replay_observations(items, equity, fee, target_weight, |_, _| Ok(()))
+    replay_observations(items, equity, fee, target_weight, opening, |_, _| Ok(()))
 }
 
 /// Observe the incoming portfolio before settling and replacing its positions.
@@ -346,11 +359,21 @@ pub fn replay_observations(
     equity: f64,
     fee: f64,
     target_weight: bool,
+    opening: Option<&Opening>,
     mut observe: impl FnMut(&ReplayLedger, &Observation) -> Result<(), String>,
 ) -> Result<PreviewMode, String> {
     let mut ledger = ReplayLedger::new(equity, fee, target_weight)?;
-    let mut previous = BTreeSet::new();
     let mut start = None;
+    if let Some(book) = opening {
+        if let Some(positions) = book.positions(target_weight) {
+            ledger.positions.clone_from(positions);
+            ledger.initialized = true;
+            start = Some(book.time);
+        }
+    }
+    let mut previous = ledger.positions.keys().cloned().collect::<BTreeSet<_>>();
+    // The opening book already includes the anchor trade and its fees.
+    let items = &items[items.partition_point(|item| start.is_some_and(|t| item.time <= t))..];
     let mut used = 0;
     let mut skipped = 0;
     for item in items {

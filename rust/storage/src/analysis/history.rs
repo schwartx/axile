@@ -11,15 +11,18 @@ pub(super) fn scratch() -> Result<Connection, AnalysisError> {
     Ok(c)
 }
 
-fn append_only(c: &Connection, s: &State) -> Result<bool, AnalysisError> {
+fn append_only(c: &Connection, batch: &Batch) -> Result<bool, AnalysisError> {
+    let s = &batch.state;
     let Some(end) = s.last_time else {
         return Ok(false);
     };
     c.query_row("SELECT dirty_record IS NOT NULL AND dirty_record>?2
         AND NOT EXISTS(SELECT 1 FROM executerecord WHERE account_id=?1 AND id>=dirty_record AND created_at_us<=?3)
         AND EXISTS(SELECT 1 FROM executerecord WHERE account_id=?1 AND id=dirty_record AND created_at_us>?3)
+        AND NOT EXISTS(SELECT 1 FROM account_asset_snapshot
+            WHERE account_id=?1 AND id>?4 AND source='manual' AND created_at_us<=?3)
         FROM account_analysis WHERE account_id=?1",
-        params![s.account_id,s.max_id,end],|r|r.get(0)).map_err(sql)
+        params![s.account_id,s.max_id,end,batch.snapshot_id],|r|r.get(0)).map_err(sql)
 }
 
 pub(super) fn save_flows(
@@ -64,7 +67,7 @@ pub(super) fn publish(
         )
         .optional()
         .map_err(sql)?;
-    if current.is_none() || (current != Some(version) && !append_only(writer, s)?) {
+    if current.is_none() || (current != Some(version) && !append_only(writer, batch)?) {
         return Ok(json!({"updated":false,"version":version,"account_id":id}));
     }
     for table in TABLES
@@ -123,25 +126,25 @@ pub(super) fn publish(
 
 #[test]
 fn publish_accepts_later_append_but_rejects_historical_change() {
-    let append = "INSERT INTO executerecord(account_id,is_success,created_at_us,facts_complete)
-                  VALUES(1,1,1767312000000003,1)";
+    let insert = "INSERT INTO executerecord(account_id,is_success,created_at_us,facts_complete)";
+    let append = format!("{insert} VALUES(1,1,1767312000000003,1)");
     let edit = "UPDATE executerecord SET is_success=0 WHERE id=1";
-    for (change, allowed) in [(append, true), (edit, false)] {
+    let manual = "INSERT INTO account_asset_snapshot(account_id,source,created_at_us)";
+    let mixed = format!("{append}; {manual} VALUES(1,'manual',1767312000000000)");
+    for (change, allowed) in [(&append[..], true), (edit, false), (&mixed, false)] {
         let db = crate::migrations::test_database();
-        let claim = 1;
-        db.execute_batch(
+        db.execute_batch(&format!(
             "INSERT INTO account_analysis(account_id,source_version,running_version,running_token)
              VALUES(1,1,1,'a');
-             INSERT INTO executerecord(account_id,is_success,created_at_us,facts_complete)
-             VALUES(1,1,1767312000000001,1);",
-        )
+             {insert} VALUES(1,1,1767312000000001,1);"
+        ))
         .unwrap();
-        let observed = pin_claim(&db, &db, 1, claim, "a").unwrap().unwrap();
+        let observed = pin_claim(&db, &db, 1, 1, "a").unwrap().unwrap();
         let stage = scratch().unwrap();
         let batch = crate::performance::incremental::compute(&db, &stage, 1, observed, 1).unwrap();
         assert_eq!(batch.processed, 1);
-        db.execute(change, []).unwrap();
-        let result = publish(&db, &stage, &batch, claim, "a").unwrap();
+        db.execute_batch(change).unwrap();
+        let result = publish(&db, &stage, &batch, 1, "a").unwrap();
         assert_eq!(result["updated"], allowed);
         assert_eq!(result["more"] == true, allowed);
     }
@@ -152,20 +155,16 @@ fn settlement_changes_window_equity_only_at_cutoff() -> Result<(), Box<dyn std::
     let db = crate::migrations::test_database();
     let day = 86_400_000_000_i64;
     let cutoff = crate::time_us::parse("2026-01-03T15:15:00+08:00")?;
-    db.execute(
+    db.execute_batch(&format!(
         "INSERT INTO executerecord(account_id,is_success,created_at_us,facts_complete)
-        VALUES(1,1,?1,1)",
-        [cutoff - 26_100_000_000],
-    )?;
-    db.execute(
-        "INSERT INTO account_settlement_equity VALUES(1,'2026-01-03',?1,150000)",
-        [cutoff],
-    )?;
+         VALUES(1,1,{},1);
+         INSERT INTO account_settlement_equity VALUES(1,'2026-01-03',{cutoff},150000)",
+        cutoff - 26_100_000_000
+    ))?;
     let stage = scratch()?;
     let mut s = crate::performance::incremental::compute(&db, &stage, 1, 1, 1)?.state;
     stage.execute_batch(
-        "UPDATE analysis_observation SET asset=100002,executable=110000,target=120000
-         WHERE record_id=1",
+        "UPDATE analysis_observation SET asset=100002,executable=110000,target=120000 WHERE record_id=1"
     )?;
     assert_eq!(s.baseline_time, Some(cutoff));
     s.baseline_time = Some(cutoff - day);
