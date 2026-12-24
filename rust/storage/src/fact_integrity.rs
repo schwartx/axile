@@ -11,9 +11,26 @@ pub(crate) fn validate_since(
     account: i64,
     after: i64,
 ) -> Result<(), String> {
+    check(connection, account, after, i64::MIN, i64::MAX)
+}
+pub(crate) fn validate_window(
+    connection: &Connection,
+    account: i64,
+    after: i64,
+    until: i64,
+) -> Result<(), String> {
+    check(connection, account, i64::MIN, after, until)
+}
+fn check(
+    connection: &Connection,
+    account: i64,
+    id: i64,
+    after: i64,
+    until: i64,
+) -> Result<(), String> {
     let invalid = connection.query_row(
         "SELECT e.id FROM executerecord e
-         WHERE e.account_id=?1 AND e.id>?2 AND e.result_staged=0 AND (
+         WHERE e.account_id=?1 AND e.id>?2 AND e.created_at_us>?3 AND e.created_at_us<=?4 AND e.result_staged=0 AND (
              e.facts_complete IS NOT 1
              OR (e.input_id IS NOT NULL AND NOT EXISTS (
                  SELECT 1 FROM execution_input i WHERE i.id=e.input_id AND i.account_id=e.account_id))
@@ -31,8 +48,8 @@ pub(crate) fn validate_since(
              OR EXISTS (SELECT 1 FROM business_trade_collection c
                  WHERE c.record_id=e.id AND c.state='array' AND c.member_count IS NOT
                      (SELECT COUNT(*) FROM business_trade t WHERE t.record_id=e.id AND t.collection_path=c.path))
-         ) ORDER BY e.id LIMIT 1",
-        [account, after], |row| row.get::<_, i64>(0),
+         ) ORDER BY e.created_at_us,e.id LIMIT 1",
+        [account,id,after,until], |row| row.get::<_, i64>(0),
     ).optional().map_err(|error| format!("SOURCE_FACTS_READ: {error}"))?;
     match invalid {
         Some(id) => Err(format!(

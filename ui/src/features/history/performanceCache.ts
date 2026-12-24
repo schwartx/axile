@@ -81,7 +81,9 @@ export async function readChart(id: number, snapshotId: string, range: Performan
 }
 function requestResult(id: number, range: PerformanceRange, entry: Entry, retryResult: boolean) {
   const snapshotId = readableId(entry.state.metadata)
-  if (!snapshotId || entry.state.displayed?.version === snapshotId || entry.resultFlight) return
+  if (!snapshotId || entry.resultFlight) return
+  const { displayed, metadata } = entry.state
+  if (displayed?.version === snapshotId && !(displayed.partial && metadata?.status === 'ready')) return
   if (!retryResult && entry.failedResultId === snapshotId) return
   publish(entry, { loadingResult: true, resultError: null })
   let expired = false
@@ -110,14 +112,14 @@ export function checkPerformance(id: number, range: PerformanceRange, retryResul
   const entry = performanceEntry(id, range)
   return checkMetadata(id, range, entry).then(success => { if (success) requestResult(id, range, entry, retryResult) })
 }
-export function requestPerformanceRefresh(id: number): Promise<boolean> {
+export function requestPerformanceRefresh(id: number, rebuild = false): Promise<boolean> {
   const existing = refreshes.get(id)
   if (existing) return existing
   let matching = [...entries].filter(([key]) => key.startsWith(`${id}:`))
   for (const [, entry] of matching) entry.epoch++
   const flight = (async () => {
     try {
-      await refreshPerformance(id)
+      await refreshPerformance(id, rebuild)
       // A range can mount while the mutation is pending. Observe it after POST too.
       matching = [...entries].filter(([key]) => key.startsWith(`${id}:`))
       for (const [, entry] of matching) entry.epoch++
@@ -141,7 +143,7 @@ export function requestPerformanceRefresh(id: number): Promise<boolean> {
 export const snapshotPending = (metadata: Pick<AnalysisMetadata, 'status' | 'retry_at'> | null) => metadata?.status === 'pending' || metadata?.status === 'stale' || (metadata?.status === 'failed' && metadata.retry_at != null)
 export function shouldPollPerformance(entry: Entry): boolean {
   const target = readableId(entry.state.metadata)
-  return snapshotPending(entry.state.metadata) || entry.state.loadingResult || !!(target && target !== entry.state.displayed?.version)
+  return snapshotPending(entry.state.metadata) || entry.state.loadingResult || !!(target && (target !== entry.state.displayed?.version || (entry.state.displayed.partial && entry.state.metadata?.status === 'ready')))
 }
 /** Dashboard hints invalidate an in-flight status observation and schedule a fresh one. */
 export function reconcilePerformanceVersion(id: number, snapshotId: string | null) {

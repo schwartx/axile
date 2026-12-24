@@ -374,7 +374,7 @@ pub fn operation(path: &str, r: &Value) -> Result<Value, AnalysisError> {
     writer_scope::immediate(&c, || write(&c, account, r))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Flow {
     pub time: i64,
     pub amount: f64,
@@ -574,7 +574,9 @@ fn load_for_points(
     account: i64,
     points: &[Value],
 ) -> Result<Vec<Flow>, AnalysisError> {
-    let mut flows = load(c, account)?;
+    Ok(place_flows(load(c, account)?, points)?)
+}
+fn place_flows(mut flows: Vec<Flow>, points: &[Value]) -> Result<Vec<Flow>, AnalysisError> {
     // 日终权益沿用当天最后一次实际观测时间，可能早于 15:15。净额应落到同一绩效点。
     if flows.iter().any(|f| f.statement) {
         let closes: HashMap<_, _> = points
@@ -608,6 +610,28 @@ pub(crate) fn adjust(
             |r| r.get(0),
         )
         .map_err(analysis::sql)?;
+    apply_flows(flows, pending, points)
+}
+pub(crate) fn published(
+    c: &Connection,
+    account: i64,
+    points: &mut [Value],
+) -> Result<Value, AnalysisError> {
+    let (payload, pending): (String, i64) = c
+        .query_row(
+            "SELECT entries,pending FROM analysis_flows WHERE account_id=?1",
+            [account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(analysis::sql)?;
+    let flows = serde_json::from_str(&payload).map_err(|e| invalid(e.to_string()))?;
+    apply_flows(place_flows(flows, points)?, pending, points)
+}
+fn apply_flows(
+    flows: Vec<Flow>,
+    pending: i64,
+    points: &mut [Value],
+) -> Result<Value, AnalysisError> {
     let first = points
         .first()
         .and_then(|p| p["observed_at"].as_str())

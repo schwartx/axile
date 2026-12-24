@@ -42,6 +42,7 @@ pub struct Inputs {
     pub kind: InputKind,
     pub algorithm: String,
     pub initial_equity: Option<f64>,
+    pub target_initial_equity: Option<f64>,
     pub records: Vec<Record>,
 }
 #[derive(Default, Deserialize)]
@@ -85,6 +86,7 @@ pub struct Account {
     kind: InputKind,
     fee_cache: VecDeque<(u64, Value)>,
     equity: Option<f64>,
+    target_equity: Option<f64>,
     observations: Vec<Observation>,
     trades: Vec<Trade>,
 }
@@ -136,6 +138,7 @@ impl Account {
             kind: input.kind,
             fee_cache: VecDeque::new(),
             equity: input.initial_equity,
+            target_equity: input.target_initial_equity.or(input.initial_equity),
             observations,
             trades,
         })
@@ -156,7 +159,12 @@ impl Account {
                 let mut samples = Vec::new();
                 equity::replay_observations(
                     &self.observations,
-                    self.equity.ok_or("此窗口没有有效的回测权益基线")?,
+                    (if target_weight {
+                        self.target_equity
+                    } else {
+                        self.equity
+                    })
+                    .ok_or("此窗口没有有效的回测权益基线")?,
                     q.fee_rate.ok_or("fee_rate is required")?,
                     target_weight,
                     |ledger, item| {
@@ -238,7 +246,7 @@ impl Account {
             return Ok(value.clone());
         }
         let preview = self.equity.ok_or_else(|| "此窗口没有有效的回测权益基线".to_string()).and_then(|equity| {
-            Ok(json!({"sized": equity::preview(&self.observations, equity, fee, false)?, "target": equity::preview(&self.observations, equity, fee, true)?}))
+            Ok(json!({"sized": equity::preview(&self.observations, equity, fee, false)?, "target": equity::preview(&self.observations, self.target_equity.unwrap_or(equity), fee, true)?}))
         });
         let result = match preview {
             Ok(value) => json!({"preview":value,"preview_error":null}),

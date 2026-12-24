@@ -749,9 +749,16 @@ fn close_database(py: Python<'_>, path: String) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn queue_claim(py: Python<'_>, path: &str, now: f64, token: &str) -> PyResult<Py<PyAny>> {
+#[pyo3(signature = (path, now, token, after_account=0))]
+fn queue_claim(
+    py: Python<'_>,
+    path: &str,
+    now: f64,
+    token: &str,
+    after_account: i64,
+) -> PyResult<Py<PyAny>> {
     let result = py
-        .detach(|| crate::analysis_queue::claim(path, now, token))
+        .detach(|| crate::analysis_queue::claim(path, now, token, after_account))
         .map_err(raise)?;
     json_to_py(py, &result.unwrap_or(Value::Null))
 }

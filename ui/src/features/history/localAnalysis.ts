@@ -11,6 +11,7 @@ export interface LocalInputs {
   version: string
   range: PerformanceRange
   initial_equity: number | null
+  target_initial_equity?: number | null
   records: { record_id: string; observation: unknown; trades: unknown[] }[]
 }
 export type CostSelection = Pick<CostQuery, 'day' | 'start' | 'end' | 'record_id'>
@@ -32,7 +33,7 @@ export async function loadAnalysisInputs(accountId: number, version: string, ran
     const page = await fetchPage(cursor)
     if (page.protocol !== 2 || page.kind !== kind || page.algorithm !== 'local-analysis-1' || page.account_id !== accountId || page.version !== version || page.range !== range
       || (['day', 'start', 'end', 'record_id'] as const).some(key => (page.selection?.[key] ?? null) !== (selection[key] ?? null))
-      || result && page.initial_equity !== result.initial_equity) throw new Error('分析数据版本或选区已变更，请刷新绩效')
+      || result && (page.initial_equity !== result.initial_equity || page.target_initial_equity !== result.target_initial_equity)) throw new Error('分析数据版本或选区已变更，请刷新绩效')
     bytes += new TextEncoder().encode(JSON.stringify(page)).byteLength
     const records = page.records.map(record => ({ ...record, trades: Array.isArray(record.trades) ? record.trades : decodeAnalysisTable(record.trades, tradeColumns) }))
     trades += records.reduce((n, record) => n + record.trades.length, 0)

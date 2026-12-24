@@ -62,7 +62,7 @@ export interface CostQuery {
 export function selectionQuery(selection: ChartSelection) {
   return selection?.kind === 'execution' ? { record_id: selection.recordId } : selection?.kind === 'day' ? { day: selection.day } : selection?.kind === 'interval' ? { start: selection.start, end: selection.end } : {}
 }
-export const refreshPerformance = (id: number) => apiSend('POST', `/account/analysis/${id}/refresh`)
+export const refreshPerformance = (id: number, rebuild = false) => apiSend('POST', `/account/analysis/${id}/refresh${rebuild ? '?rebuild=true' : ''}`)
 export function getPerformanceCosts<T = CostExecutionRow | CostSymbolRow | CostTrade>(id: number, query: CostQuery, signal?: AbortSignal) {
   const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value != null).map(([key, value]) => [key, String(value)]))
   return apiGet<CostPage<T>>(`/account/analysis/${id}/costs?${params}`, signal)
@@ -74,6 +74,8 @@ export function savePerformanceSettings(id: number, settings: PerformanceSetting
 
 /** Source revision and the last complete native calculation. */
 export interface AnalysisMetadata {
+  processed_observations?: number
+  processed_until?: string | null
   schema_version: 1
   status: 'empty' | 'pending' | 'ready' | 'stale' | 'failed'
   source_version: number
@@ -116,6 +118,7 @@ export interface AnalysisChartResponse extends AnalysisChart {
 
 /** A complete lightweight chart. It contains no execution details or holdings. */
 export interface AnalysisChart {
+  partial?: boolean
   quote_gaps?: QuoteGap[]
   target_reviews?: {
     record_id: number

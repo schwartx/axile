@@ -211,7 +211,24 @@ pub(crate) fn fill(row: &rusqlite::Row<'_>, channel: &str) -> rusqlite::Result<F
     })
 }
 
-pub(crate) const FILLS:&str="SELECT r.created_at_us,COALESCE(NULLIF(t.symbol,''),'[unknown]'),t.trade_id,t.trade_volume,t.trade_price,
+pub(crate) fn fills_sql(first: bool) -> String {
+    // Keep range scans in execution order, but drive identity lookups from trade_id.
+    let (tables, filter, limit) = if first {
+        (
+            "business_trade t INDEXED BY ix_business_trade_identity CROSS JOIN executerecord r",
+            "AND COALESCE(NULLIF(t.symbol,''),'[unknown]')=?3 AND t.trade_id=?4
+             AND COALESCE(json_extract(t.extra,'$.trading_day'),'')=?5
+             AND COALESCE(json_extract(t.extra,'$.exchange_id'),'')=?6",
+            "LIMIT 1",
+        )
+    } else {
+        (
+            "executerecord r JOIN business_trade t",
+            "AND r.created_at_us<=?3",
+            "",
+        )
+    };
+    format!("SELECT r.created_at_us,COALESCE(NULLIF(t.symbol,''),'[unknown]'),t.trade_id,t.trade_volume,t.trade_price,
         COALESCE(z.unit_multiplier,(
             SELECT previous.unit_multiplier FROM execution_symbol_sizing previous
             JOIN executerecord pr ON pr.id=previous.record_id
@@ -225,8 +242,10 @@ pub(crate) const FILLS:&str="SELECT r.created_at_us,COALESCE(NULLIF(t.symbol,'')
         CASE WHEN v.state='malformed' AND v.malformed_value='null' THEN 0 ELSE t.conversion_recorded END,
         v.rate,v.value_currency,
         (SELECT o.direction FROM execution_order o WHERE o.record_id=t.record_id AND o.order_id=t.order_id ORDER BY o.ordinal DESC LIMIT 1),r.id,t.path,v.price_currency
-        FROM executerecord r JOIN business_trade t ON t.record_id=r.id
+        FROM {tables} ON t.record_id=r.id
         LEFT JOIN execution_symbol_sizing z ON z.record_id=t.record_id AND z.path=substr(t.collection_path,1,length(t.collection_path)-7) || '/sizing'
         LEFT JOIN account_income_adjustment f ON f.record_id=t.record_id AND f.trade_path=t.path AND f.account_id=r.account_id
         LEFT JOIN business_trade_conversion v ON v.record_id=t.record_id AND v.trade_path=t.path
-        WHERE r.account_id=?1 AND r.result_staged=0 AND r.created_at_us>?2 ORDER BY r.created_at_us,r.id,t.ordinal";
+        WHERE r.account_id=?1 AND r.result_staged=0 AND r.created_at_us>?2 {filter}
+        ORDER BY r.created_at_us,r.id,t.ordinal {limit}")
+}

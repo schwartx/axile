@@ -2,7 +2,7 @@
 use super::{self as store, failure, sql, State};
 use crate::{cost_summary::Summary, error::AnalysisError, fact_trades::Trade};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,9 +36,18 @@ pub(super) fn guard(
     version: &str,
     key: &str,
 ) -> Result<State, AnalysisError> {
+    published(c, id, version, key, false).map(|(s, _)| s)
+}
+fn published(
+    c: &Connection,
+    id: i64,
+    version: &str,
+    key: &str,
+    allow_stale: bool,
+) -> Result<(State, bool), AnalysisError> {
     account(c, id)?;
     let state =
-        store::state(c, id, key)?.ok_or_else(|| failure("ANALYSIS_PENDING", "分析尚未完成"))?;
+        store::state(c, id, "all")?.ok_or_else(|| failure("ANALYSIS_PENDING", "分析尚未完成"))?;
     let source: i64 = c
         .query_row(
             "SELECT source_version FROM account_analysis WHERE account_id=?1",
@@ -47,7 +56,7 @@ pub(super) fn guard(
         )
         .map_err(sql)?;
     if state.version.to_string() != version
-        || state.version != source
+        || (!allow_stale && state.version != source)
         || state.logic_version != store::LOGIC_VERSION
         || state.engine_version != crate::replay::ENGINE_VERSION
     {
@@ -56,7 +65,8 @@ pub(super) fn guard(
             "分析或业务事实已更新，请重新读取",
         ));
     }
-    Ok(state)
+    let stale = state.version != source;
+    Ok((super::window::project(c, state, key)?, stale))
 }
 pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     account(c, id)?;
@@ -66,6 +76,16 @@ pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     let compatible = s.as_ref().is_some_and(|s| {
         s.logic_version == store::LOGIC_VERSION && s.engine_version == crate::replay::ENGINE_VERSION
     });
+    // The status version is shared by all three ranges. An incomplete legacy
+    // cache must not hide the newly published prefix for the other ranges.
+    let previous = store::rows(
+        c,
+        "SELECT version,data_until,computed_at FROM analysis_previous
+         WHERE account_id=?1 AND range_key IN ('all','30','90')
+         GROUP BY version,data_until,computed_at HAVING count(*)=3",
+        &[&id],
+    )?
+    .pop();
     let state = if !q["error"].is_null() {
         "failed"
     } else if compatible
@@ -81,15 +101,33 @@ pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     } else {
         "empty"
     };
-    Ok(
-        json!({"schema_version":1,"status":state,"source_version":source,"version":s.as_ref().filter(|_|compatible).map(|s|s.version.to_string()),"logic_version":store::LOGIC_VERSION,"engine_version":crate::replay::ENGINE_VERSION,"computed_at":s.as_ref().map(|s|iso(s.computed_at)).transpose()?,"data_until":optional_iso(s.as_ref().and_then(|s|s.last_time))?,"error":q["error"],"retry_at":q["retry_at_us"].as_i64().map(|v| v as f64 / 1_000_000.0)}),
-    )
+    let mut meta = json!({
+        "schema_version":1,"status":state,"source_version":source,
+        "processed_observations":s.as_ref().filter(|_|compatible).map_or(0,|s|s.observations),
+        "processed_until":optional_iso(s.as_ref().filter(|_|compatible).and_then(|s|s.last_time))?,
+        "version":s.as_ref().filter(|_|compatible).map(|s|s.version.to_string()),
+        "logic_version":store::LOGIC_VERSION,"engine_version":crate::replay::ENGINE_VERSION,
+        "computed_at":s.as_ref().map(|s|iso(s.computed_at)).transpose()?,
+        "data_until":optional_iso(s.as_ref().and_then(|s|s.last_time))?,
+        "error":q["error"],"retry_at":q["retry_at_us"].as_i64().map(|v|v as f64/1_000_000.0)
+    });
+    if let Some(previous) = previous {
+        for key in ["version", "data_until", "computed_at"] {
+            meta[key] = previous[key].clone();
+        }
+    }
+    Ok(meta)
 }
 fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
+    let stored_key = if s.logic_version == store::LOGIC_VERSION {
+        "all"
+    } else {
+        &s.range_key
+    };
     let mut points = store::rows(
         c,
-        "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?2 ORDER BY day",
-        &[&s.account_id, &s.range_key],
+        "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?3 AND observed_at_us>=?2 ORDER BY day",
+        &[&s.account_id, &s.baseline_time,&stored_key],
     )?;
     for p in &mut points {
         let body = p.as_object_mut().unwrap();
@@ -105,6 +143,7 @@ fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
         let b = body["sizing_fallback"] == 1;
         body.insert("sizing_fallback".into(), json!(b));
     }
+    super::window::rebase(s, &mut points);
     if let (Some(time), Some(equity)) = (&s.baseline_time, s.baseline_asset) {
         points.insert(0,json!({"date":crate::time_us::local_datetime(*time).map_err(|e|failure("ANALYSIS_TIME",e))?.format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),"observed_at":iso(*time)?,"record_id":s.baseline_id,"execution_id":s.baseline_execution,"account_return":0.0,"account_equity":equity,"account_daily_return":null,"portfolio_return":s.executable_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"portfolio_daily_return":null,"target_portfolio_return":s.target_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"target_portfolio_daily_return":null,"difference":s.executable_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"sizing_fallback":false}));
     }
@@ -115,12 +154,28 @@ pub(crate) fn summaries(c: &Connection, ids: &[i64]) -> Result<Value, AnalysisEr
     for id in ids {
         let meta = status(c, *id)?;
         let s = store::state(c, *id, "all")?;
-        let mut points = s
-            .as_ref()
-            .map(|s| point_rows(c, s))
-            .transpose()?
-            .unwrap_or_default();
-        crate::cash_flows::adjust(c, *id, &mut points)?;
+        let points = if let Some(mut previous) =
+            retained(c, *id, "all", meta["version"].as_str().unwrap_or_default())?
+        {
+            previous["result"]["points"]
+                .as_array_mut()
+                .map(std::mem::take)
+                .unwrap_or_default()
+        } else {
+            let mut points = s
+                .as_ref()
+                .map(|s| point_rows(c, s))
+                .transpose()?
+                .unwrap_or_default();
+            if s.as_ref()
+                .is_some_and(|v| v.logic_version == store::LOGIC_VERSION)
+            {
+                crate::cash_flows::published(c, *id, &mut points)?;
+            } else {
+                crate::cash_flows::adjust(c, *id, &mut points)?;
+            }
+            points
+        };
         let last = points.last().cloned().unwrap_or(Value::Null);
         out.insert(id.to_string(),json!({"version":meta["version"],"status":meta["status"],"computed_at":meta["computed_at"],"observed_at":last["observed_at"],"account_equity":last["account_equity"],"account_daily_return":last["account_daily_return"],"points":points}));
     }
@@ -248,26 +303,117 @@ fn target_reviews(c: &Connection, state: &State) -> Result<Vec<Value>, AnalysisE
     Ok(reviews)
 }
 
+fn retained(
+    c: &Connection,
+    id: i64,
+    key: &str,
+    version: &str,
+) -> Result<Option<Value>, AnalysisError> {
+    let payload:Option<String>=c.query_row("SELECT chart FROM analysis_previous WHERE account_id=?1 AND range_key=?2 AND version=?3",rusqlite::params![id,key,version],|r|r.get(0)).optional().map_err(sql)?;
+    payload
+        .map(|raw| serde_json::from_str(&raw).map_err(|e| failure("ANALYSIS_STATE", e.to_string())))
+        .transpose()
+}
+
+pub(super) fn retain_curves(
+    c: &Connection,
+    stage: &Connection,
+    id: i64,
+) -> Result<(), AnalysisError> {
+    let Some(old) = store::state(c, id, "all")? else {
+        return Ok(());
+    };
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM analysis_previous WHERE account_id=?1)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )
+    .map_err(sql)?
+    {
+        return Ok(());
+    }
+    for key in ["all", "30", "90"] {
+        let s = if old.logic_version == store::LOGIC_VERSION {
+            super::window::project(c, old.clone(), key)?
+        } else if let Some(s) = store::state(c, id, key)? {
+            s
+        } else {
+            stage
+                .execute("DELETE FROM analysis_previous WHERE account_id=?1", [id])
+                .map_err(sql)?;
+            return Ok(());
+        };
+        let value = display(c, id, &s.version.to_string(), key, s, true)?;
+        stage
+            .execute(
+                "INSERT INTO analysis_previous VALUES(?,?,?,?,?,?)",
+                rusqlite::params![
+                    id,
+                    key,
+                    old.version.to_string(),
+                    optional_iso(old.last_time)?,
+                    iso(old.computed_at)?,
+                    value.to_string()
+                ],
+            )
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn chart(
     c: &Connection,
     id: i64,
     version: &str,
     key: &str,
 ) -> Result<Value, AnalysisError> {
-    let s = guard(c, id, version, key)?;
+    if let Some(value) = retained(c, id, key, version)? {
+        return Ok(value);
+    }
+    let (s, stale) = published(c, id, version, key, true)?;
+    display(c, id, version, key, s, stale)
+}
+fn display(
+    c: &Connection,
+    id: i64,
+    version: &str,
+    key: &str,
+    s: State,
+    stale: bool,
+) -> Result<Value, AnalysisError> {
     let mut points = point_rows(c, &s)?;
-    let cash_flow_adjustment = crate::cash_flows::adjust(c, id, &mut points)?;
-    let mut income = store::rows(
+    let cash_flow_adjustment = if s.logic_version == store::LOGIC_VERSION {
+        crate::cash_flows::published(c, id, &mut points)?
+    } else {
+        crate::cash_flows::adjust(c, id, &mut points)?
+    };
+    let mut income = if stale {
+        Vec::new()
+    } else {
+        store::rows(
         c,
         "SELECT occurred_at_us AS occurred_at,kind,symbol,amount*rate AS amount,value_currency AS currency,rate_at_us
         FROM account_income_adjustment WHERE account_id=?1 AND kind IN ('funding','rebate')
         AND occurred_at_us>?2 AND occurred_at_us<=?3 ORDER BY occurred_at_us,external_id",
         &[&id, &s.baseline_time, &s.last_time],
-    )?;
+    )?
+    };
     for entry in &mut income {
         entry["occurred_at"] = json!(iso(entry["occurred_at"].as_i64().unwrap())?);
     }
-    let mut result = json!({"range":key,"settings":{"backtest_weight_type":"cs","backtest_fee_rate":s.fee_rate},"engine_version":s.engine_version,"backtest_included":true,"baseline":optional_iso(s.baseline_time)?,"end":optional_iso(s.last_time)?,"record_count":c.query_row("SELECT count(*) FROM executerecord WHERE account_id=?1 AND result_staged=0",[id],|r|r.get::<_,i64>(0)).map_err(sql)?,"observation_count":s.observations,"used_record_count":s.used,"target_used_record_count":s.target_used,"invalid_asset_count":s.invalid_assets,"skips":{"count":s.skipped,"missing_target":s.missing_target,"missing_ticks":s.missing_price,"first_time":optional_iso(s.skip_first)?,"last_time":optional_iso(s.skip_last)?},"target_skips":{"count":s.target_skipped,"missing_target":s.target_missing_target,"missing_ticks":s.target_missing_price,"first_time":optional_iso(s.target_skip_first)?,"last_time":optional_iso(s.target_skip_last)?},"sizing_fallback_count":s.fallback_count,"points":points,"bindings":[],"calendar":null});
+    // A live-only opening can predate the first capital available for replay.
+    let opening = s.anchor.unwrap_or([s.initial_equity; 2]);
+    let mut result = json!({"range":key,"simulation_opening":opening,"settings":{"backtest_weight_type":"cs","backtest_fee_rate":s.fee_rate},"engine_version":s.engine_version,"backtest_included":true,"baseline":optional_iso(s.baseline_time)?,"end":optional_iso(s.last_time)?,"record_count":if stale {s.observations} else {c.query_row("SELECT count(*) FROM executerecord WHERE account_id=?1 AND result_staged=0",[id],|r|r.get::<_,i64>(0)).map_err(sql)?},"observation_count":s.observations,"used_record_count":s.used,"target_used_record_count":s.target_used,"invalid_asset_count":s.invalid_assets,"skips":{"count":s.skipped,"missing_target":s.missing_target,"missing_ticks":s.missing_price,"first_time":optional_iso(s.skip_first)?,"last_time":optional_iso(s.skip_last)?},"target_skips":{"count":s.target_skipped,"missing_target":s.target_missing_target,"missing_ticks":s.target_missing_price,"first_time":optional_iso(s.target_skip_first)?,"last_time":optional_iso(s.target_skip_last)?},"sizing_fallback_count":s.fallback_count,"points":points,"bindings":[],"calendar":null});
+    if stale {
+        // The stored curve and cash flows form one snapshot. Live execution
+        // facts may have been corrected since then; never join them to it.
+        result["cash_flow_adjustment"] = cash_flow_adjustment;
+        result["uncollected_asset_count"] = json!(0);
+        result["calendar"] = json!({"status":"unavailable","calendar_id":null,"label":null,"closed_ranges":[],"unavailable_ranges":[]});
+        return Ok(
+            json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":[],"quote_gaps":[],"daily_costs":{},"events":[],"event_count":0,"execution_index":[],"external_trades":[],"contributions":[],"partial":true}),
+        );
+    }
     result["uncollected_asset_count"] =
         json!(super::manual_quotes::uncollected_assets(c, &s, s.start)?.len());
     result["cash_flow_adjustment"] = cash_flow_adjustment;
@@ -298,7 +444,7 @@ pub(crate) fn chart(
         .enumerate()
         .filter_map(|(i, p)| p["date"].as_str().map(|d| (d.to_owned(), i)))
         .collect::<BTreeMap<_, _>>();
-    let mut contributions=store::rows(c,"SELECT day,symbol,product,currency,gross_pnl,fee,fee_missing,issues,trades FROM analysis_contribution_day WHERE account_id=?1 AND range_key=?2 ORDER BY day,symbol",&[&id,&key])?;
+    let mut contributions = super::window::contributions(c, &s)?;
     for row in &mut contributions {
         let day = row.as_object_mut().unwrap().remove("day").unwrap();
         row["idx"] = json!(dates

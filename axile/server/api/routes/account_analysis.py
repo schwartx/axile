@@ -123,10 +123,10 @@ async def get_detail(
 
 
 @router.post("/analysis/{account_id}/refresh", status_code=202, response_model=None)
-async def refresh(account_id: AccountId):
-    """请求重放，不影响交易执行。"""
+async def refresh(account_id: AccountId, rebuild: bool = False):
+    """默认追赶最新进度，显式重建才丢弃增量起点。"""
     await _query(account_id, "status")
-    await enqueue(database_path(), account_id, force=True)
+    await enqueue(database_path(), account_id, force=rebuild)
     return {"status": "pending", "account_id": account_id}
 
 

@@ -29,7 +29,7 @@ export function usePerformanceSnapshot(id: number, range: PerformanceRange) {
     void check(true)
     return () => { disposed = true; clearTimeout(timer); entry.listeners.delete(schedule); document.removeEventListener('visibilitychange', visibility) }
   }, [id, range, entry])
-  return { ...state, refresh: useCallback(() => requestPerformanceRefresh(id), [id]), check: useCallback(() => checkPerformance(id, range), [id, range]) }
+  return { ...state, refresh: useCallback((rebuild = false) => requestPerformanceRefresh(id, rebuild), [id]), check: useCallback(() => checkPerformance(id, range), [id, range]) }
 }
 
 export const useAnalysisSnapshot = usePerformanceSnapshot

@@ -89,7 +89,7 @@ pub(super) fn inputs(
         .transpose()
         .map_err(|_| failure("INVALID_REQUEST", "输入游标与当前窗口不匹配"))?;
     let start = if kind == InputKind::Fees {
-        state.start
+        state.baseline_time.unwrap_or(state.start)
     } else {
         state.baseline_time.unwrap_or(i64::MIN)
     };
@@ -228,6 +228,6 @@ pub(super) fn inputs(
     };
     Ok(
         json!({"protocol":PROTOCOL,"kind":kind,"algorithm":ALGORITHM,"account_id":account,"version":version,"range":range,
-        "selection":selection,"initial_equity":if kind == InputKind::Fees { state.initial_equity } else { None },"records":records,"next_cursor":next}),
+        "selection":selection,"initial_equity":if kind == InputKind::Fees { state.anchor.map_or(state.initial_equity,|v|v[0]) } else { None },"target_initial_equity":if kind==InputKind::Fees {state.anchor.map_or(state.initial_equity,|v|v[1])} else {None},"records":records,"next_cursor":next}),
     )
 }

@@ -61,7 +61,7 @@ fn read_context(connection: &Connection, account: i64) -> Result<Value, Analysis
     if let Some(state) = crate::analysis::state(connection, account, "all")? {
         let dirty: Option<i64> = connection
             .query_row(
-                "SELECT dirty_record FROM account_analysis WHERE account_id=?1",
+                "SELECT coalesce(min(dirty_record,claimed_dirty),dirty_record,claimed_dirty) FROM account_analysis WHERE account_id=?1",
                 [account],
                 |r| r.get(0),
             )
@@ -151,7 +151,7 @@ fn committed(connection: &Connection, request: &Value) -> Result<Value, Analysis
     let source = integer(request, "source_version")?;
     let logic = text(request, "logic_version")?;
     let engine = text(request, "engine_version")?;
-    connection.query_row("SELECT EXISTS(SELECT 1 FROM analysis_state WHERE account_id=?1 AND range_key='all' AND version=?2 AND logic_version=?3 AND engine_version=?4)",params![account,source,logic,engine],|r|r.get::<_,bool>(0)).map(|v|json!(v)).map_err(database_error)
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM analysis_state WHERE account_id=?1 AND range_key='all' AND version=?2 AND logic_version=?3 AND engine_version=?4 AND NOT EXISTS(SELECT 1 FROM account_analysis WHERE account_id=?1 AND running_version IS NOT NULL))",params![account,source,logic,engine],|r|r.get::<_,bool>(0)).map(|v|json!(v)).map_err(database_error)
 }
 
 pub fn commit_confirmed(path: &str, request: &Value) -> Result<Value, AnalysisError> {

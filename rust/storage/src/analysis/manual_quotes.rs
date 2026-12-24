@@ -360,6 +360,24 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
                 super::income::apply(&c, &state, settlements, q)?;
             }
         }
+        // A settlement or an external fill can affect more than one execution.
+        let dirty = if trade_edits || !settlements.is_empty() {
+            0
+        } else {
+            let first = edits.iter().map(|e| e.time).min();
+            let edited: Option<i64> = c
+                .query_row(
+                    "SELECT min(id) FROM executerecord WHERE account_id=?1 AND created_at_us>=?2",
+                    params![account, first],
+                    |r| r.get(0),
+                )
+                .map_err(sql)?;
+            edited
+                .into_iter()
+                .chain(fees.iter().map(|e| e.record))
+                .min()
+                .unwrap_or(0)
+        };
         for edit in fees {
             if let Some(amount) = edit.amount {
                 c.execute("INSERT INTO account_manual_fee(record_id,fee_key,amount) VALUES(?1,?2,?3) ON CONFLICT(record_id,fee_key) DO UPDATE SET amount=excluded.amount",params![edit.record,edit.key,amount]).map_err(sql)?;
@@ -386,7 +404,7 @@ pub(crate) fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
                 (None,None) => c.execute("DELETE FROM account_manual_asset WHERE account_id=?1 AND observed_at_us=?2",params![account,t]),
             }.map_err(sql)?;
         }
-        c.execute("UPDATE account_analysis SET source_version=source_version+1,dirty_record=0,requested=1,failures=0,retry_at_us=0,error=NULL WHERE account_id=?1",[account]).map_err(sql)?;
+        c.execute("UPDATE account_analysis SET source_version=source_version+1,dirty_record=coalesce(min(dirty_record,?2),?2),requested=1,failures=0,retry_at_us=0,error=NULL WHERE account_id=?1",[account,dirty]).map_err(sql)?;
         Ok(json!({"status":"pending"}))
     })
 }
