@@ -46,11 +46,18 @@ pub enum QuoteUse {
 pub(super) struct Host {
     // 断开连接取得写锁，等在途回报入账后再清除账本。
     account: RwLock<Weak<Account>>,
+    trace_linked: bool,
     clock: Arc<Clock>,
     callbacks: AxHost,
     pub(super) quotes: crate::runtime::quotes::Quotes,
     pub(super) streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
+}
+
+impl Host {
+    pub(super) fn trace_account(&self) -> Option<i64> {
+        Some(self.account.try_read().ok()?.upgrade()?.account_id)
+    }
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -107,6 +114,7 @@ struct Call<'a> {
 
 impl<'a> Call<'a> {
     fn new(host: &'a Host, session: Option<&'a Session>, authorize: Option<Authorize<'a>>) -> Self {
+        super::trace::Operation::check_broker(host.trace_linked);
         Self {
             host,
             meter: session.map(Meter::new),
@@ -252,8 +260,9 @@ impl Broker {
         account: Weak<Account>,
         clock: Arc<Clock>,
     ) -> Result<Self> {
-        let api = entry.load()?;
+        let (api, trace_linked) = entry.load()?;
         let mut host = Box::new(Host {
+            trace_linked,
             account: RwLock::new(account),
             clock,
             callbacks: AxHost::default(),
@@ -287,29 +296,53 @@ impl Broker {
     }
     pub fn request<'a>(
         &'a self,
-        name: &str,
+        name: &'static str,
         args: &Value,
         session: Option<&'a Session>,
         confirm: Option<Authorize<'a>>,
     ) -> Result<Response> {
+        use super::trace::Operation;
         let mut call = Call::new(&self.host, session, confirm);
-        let code = unsafe {
-            self.api.request.unwrap()(
-                self.handle,
-                S::borrow(name),
-                S::borrow(&args.to_string()),
-                &call.callbacks(),
-            )
+        let invoke = || {
+            let code = unsafe {
+                self.api.request.unwrap()(
+                    self.handle,
+                    S::borrow(name),
+                    S::borrow(&args.to_string()),
+                    &call.callbacks(),
+                )
+            };
+            (code, call.finish(code))
         };
-        call.finish(code)
+        // Polling and unsolicited callbacks do not create business operations.
+        if name == "state" {
+            return invoke().1;
+        }
+        let Some(parent) = Operation::current() else {
+            return invoke().1;
+        };
+        // Each query has its own Context under the same external operation.
+        parent.request(|| {
+            // @trace $柜台操作
+            trace!(name);
+            let (code, result) = invoke();
+            let error = result.as_ref().err();
+            let broker = error.and_then(|e| e.details["error_id"].as_i64());
+            trace!(status = error.map(|e| e.code), code, broker);
+            result
+        })
     }
-    pub fn query(&self, name: &str, args: Value) -> Result<Response> {
+    pub fn query(&self, name: &'static str, args: Value) -> Result<Response> {
         let account = self.account()?;
         with_session(&account, name == "instruments", |s| {
             self.request(name, &args, Some(s), None)
         })
     }
-    pub fn query_json<T: serde::de::DeserializeOwned>(&self, name: &str, args: Value) -> Result<T> {
+    pub fn query_json<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &'static str,
+        args: Value,
+    ) -> Result<T> {
         Ok(serde_json::from_value(self.query(name, args)?.value)?)
     }
     pub(super) fn state(&self) -> Result<BrokerState> {

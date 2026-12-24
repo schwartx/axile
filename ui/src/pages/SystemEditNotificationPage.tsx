@@ -1,3 +1,4 @@
+import { trialFailure } from '@/lib/api/operation'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { useRead } from '@/lib/hooks/useRead'
 import { useEffect, useRef, useState } from 'react'
@@ -33,8 +34,8 @@ export function SystemEditNotificationPage() {
   const trial = usePythonRun<SystemNotificationTestResult>({
     code: draft?.code ?? '', contextKey: JSON.stringify([key, sample, draft?.mode, state.configured]), enabled: !state.saveState.saving && !loading,
     execute: (code) => testSystemNotificationFunction(code, key, sample),
-    failed: (cause) => ({ ok: false, message: cause instanceof Error ? cause.message : String(cause) }),
-    toEditorResult: (result) => ({ valid: result.ok, errorMessage: result.ok ? null : result.message, errorLine: result.error_line, traceback: result.traceback, output: result.output }),
+    failed: trialFailure,
+    toEditorResult: (result) => ({ valid: result.ok, errorMessage: result.ok ? null : result.message, errorLine: result.error_line, operation: result.operation, output: result.output }),
   })
   if (state.loadError && !draft) return <ErrorNotice intent="read" title="系统告警配置读取失败" error={state.loadError} onRetry={() => void state.reload()} />
   if (templateError && defaultCode === null) return <ErrorNotice intent="read" title="系统告警模板读取失败" error={templateError} onRetry={() => void loadTemplate()} />

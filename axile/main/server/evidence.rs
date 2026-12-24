@@ -1,4 +1,4 @@
-//! 只读快照、补充日志与脱敏归档共享预算，响应持有临时文件直至下载结束。
+//! 只读快照、按执行提取的 Trace 与证据归档共享预算，响应持有临时文件直至下载结束。
 mod archive;
 mod bindings;
 mod logs;
@@ -209,6 +209,7 @@ async fn download(
             snapshot,
             internal,
             &app.config["version"],
+            internal.then(|| super::trace::Catalog::new(&app)),
             app.config["trace_root"].as_str().map(std::path::Path::new),
             &mut budget,
         )?;

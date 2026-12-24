@@ -258,6 +258,13 @@ impl Resident {
                 self.publish(key.clone(), self.session.sampled.clone());
             }
             let run = &mut self.session.execution;
+            if let Some(reservation) = run.reservations.get_mut(&key.0) {
+                for (id, _) in &mut reservation.early_traces {
+                    if *id == old.1 {
+                        id.clone_from(&client);
+                    }
+                }
+            }
             if let Some(phase) = run.owned.remove(&old) {
                 run.owned.entry(key.clone()).or_insert(phase);
             }

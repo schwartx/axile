@@ -30,11 +30,13 @@ impl Callbacks {
 
     pub async fn call(&self, action: &'static str, request: Value) -> Result<Value> {
         let future = with_python(|py| {
+            let context =
+                super::trace::TraceOperation::capture().and_then(|op| Py::new(py, op).ok());
             let coroutine = self
                 .callbacks
                 .get(action)
                 .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(action))?
-                .call1(py, (json_to_py(py, &request)?,))?;
+                .call1(py, (json_to_py(py, &request)?, context))?;
             into_future_with_locals(&self.locals, coroutine.into_bound(py))
         })
         .map_err(exception)?;
@@ -58,7 +60,8 @@ fn exception(err: PyErr) -> Error {
                 return Error::new(status, detail);
             }
         }
-        err.print(py);
+        // @trace 脚本适配器未完成调用
+        trace!();
         Error::new(500, "服务器错误")
     })
 }

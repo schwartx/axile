@@ -27,14 +27,17 @@ def callbacks():
     }
 
 
-async def _algorithm(function, args):
+async def _algorithm(function, args, operation=None):
     from axile.main.adapters.algorithms import ensure_algorithms
 
     await ensure_algorithms()
-    return await _invoke(function, args)
+    return await _invoke(function, args, operation)
 
 
-async def _invoke(function, args):
+async def _invoke(function, args, operation=None):
+    from axile.trace import _operation
+
+    token = _operation.set(operation)
     try:
         if inspect.iscoroutinefunction(function):
             result = await function(**args)
@@ -42,4 +45,6 @@ async def _invoke(function, args):
             result = await asyncio.to_thread(function, **args)
     except AccountControlConfigError as exc:
         raise AdapterError(500, exc.details) from exc
+    finally:
+        _operation.reset(token)
     return to_payload(result, mode="json")

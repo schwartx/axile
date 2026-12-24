@@ -108,7 +108,10 @@ impl Broker {
     pub fn assets(&self, execution: Option<&str>, refresh: bool) -> Result<BasisRow> {
         let a = self.account()?;
         let ledger = &a.ledger;
+        let _trace = crate::runtime::trace::observe(axile_accounting::decision::current());
         if !refresh && !ledger.lock().complete() {
+            // @trace 委托未核清，先刷新委托
+            trace!();
             self.refresh_orders(None, None)?;
         }
         let (revision, day) = {
@@ -136,8 +139,10 @@ impl Broker {
                 book.wallet_snapshot(wallet, funds, details, revision, (scope, refresh))?
             }
             Assets::Snapshot(basis) => {
-                let (_, _, _, _, _, source, funds) = &basis.0;
-                if assets::DEGRADED_SOURCES.contains(&source.as_str()) || (!refresh && !funds.8) {
+                let (.., source, (.., confirmed)) = &basis.0;
+                if assets::DEGRADED_SOURCES.contains(&source.as_str()) || (!refresh && !confirmed) {
+                    // @trace 缺少已确认的资产快照，账本保持不变
+                    trace!(refresh, confirmed);
                     return Err(Error::unavailable("账户缺少已确认的资产快照"));
                 }
                 let basis = *basis;
@@ -204,6 +209,8 @@ impl Broker {
                 }
             }
         };
+        // @trace $采用快照
+        trace!(revision, refresh, installed);
         if !installed {
             return Err(changed());
         }

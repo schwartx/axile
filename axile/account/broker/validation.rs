@@ -1,5 +1,6 @@
 //! 临时验证会话。原生可执行文件和适配器宿主共用进程协议。
 use super::*;
+use crate::runtime::trace::Operation;
 use std::{
     fs::File,
     io::{self, Write},
@@ -34,8 +35,23 @@ fn output() -> io::Result<File> {
 }
 
 pub fn run_validation_worker() -> io::Result<()> {
-    let mut pipe = output()?;
-    let mut input: Value = serde_json::from_reader(io::stdin().lock())?;
+    crate::runtime::trace::prepare();
+    let pipe = output()?;
+    let input: Value = serde_json::from_reader(io::stdin().lock())?;
+    let run = input["run_id"]
+        .as_str()
+        .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+        .map(str::to_owned)
+        .unwrap_or_else(crate::runtime::id);
+    let operation = if input.get("op").is_some() {
+        Operation::new(input["account_id"].as_i64().unwrap_or(0), run, "market")
+    } else {
+        Operation::validation(input["account_id"].as_i64(), run)
+    };
+    operation.run(|| session(pipe, input))
+}
+
+fn session(mut pipe: File, mut input: Value) -> io::Result<()> {
     let id = input["broker_type"]
         .as_str()
         .ok_or(io::ErrorKind::InvalidData)?
@@ -45,12 +61,13 @@ pub fn run_validation_worker() -> io::Result<()> {
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
+    super::super::trace::prepare_probe();
     if input.get("op").is_some() {
         let plugin =
             crate::broker_registry::resolve(&id).map_err(|e| io::Error::other(e.message))?;
         let result = public::query(&plugin, &input);
         public::close();
-        return writeln!(pipe, "{result}");
+        return writeln!(pipe, "{}", Operation::child_reply(result));
     }
     let config = input["account_config"].take();
     let prepare = || -> Result<_> {
@@ -66,7 +83,11 @@ pub fn run_validation_worker() -> io::Result<()> {
     if let Err(e) = &prepared {
         if e.code == tonic::Code::InvalidArgument || e.reason() == Some("CONNECTION.INVALID_CONFIG")
         {
-            return writeln!(pipe, "{}", json!({"invalid":e.details}));
+            return writeln!(
+                pipe,
+                "{}",
+                Operation::child_reply(json!({"invalid":e.details}))
+            );
         }
     }
     writeln!(pipe, "{}", json!({"accepted":true}))?;
@@ -74,13 +95,23 @@ pub fn run_validation_worker() -> io::Result<()> {
         Err(e) => Err(e),
         Ok((plugin, broker, session)) => {
             let (tx, rx) = mpsc::channel();
-            let task = runtime.spawn_blocking(move || broker.check(&plugin, session, tx));
+            let task =
+                runtime.spawn_blocking(crate::runtime::trace::Operation::capture(move || {
+                    broker.check(&plugin, session, tx)
+                }));
             for update in rx {
                 writeln!(pipe, "{update}")?;
             }
             runtime.block_on(task).map_err(io::Error::other)?
         }
     };
-    let error = outcome.err().map(|e| e.details);
-    writeln!(pipe, "{}", json!({"done":true,"error":error}))
+    // The parent only decides the completion state. No second diagnostic payload.
+    if let Err(e) = &outcome {
+        trace!(e.code);
+    }
+    writeln!(
+        pipe,
+        "{}",
+        Operation::child_reply(json!({"done":true,"passed":outcome.is_ok()}))
+    )
 }

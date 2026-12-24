@@ -45,13 +45,12 @@ impl Ledger {
         f(&mut self.lock())
     }
     pub fn start_writer(&self, path: &str, id: i64) -> Result<TradeWriter> {
-        let (send, worker) =
-            axile_storage::start_trade_writer(path.into(), id, |account, error| {
-                crate::runtime::trace::diagnostic(
-                    311,
-                    format_args!("账户 {account} 成交写入失败，保留本批重试: {error}"),
-                );
-            })?;
+        let (send, worker) = axile_storage::start_trade_writer(path.into(), id, |account, _| {
+            crate::runtime::trace::Operation::start(account, "ledger").run(|| {
+                // @trace 写入成交失败，保留本批重试
+                trace!()
+            });
+        })?;
         *self.inner.sender.lock().unwrap() = Some(send);
         Ok(TradeWriter(worker))
     }

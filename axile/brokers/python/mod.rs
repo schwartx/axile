@@ -106,7 +106,7 @@ fn report(py: Python<'_>, call: &AxCall, error: PyErr, invalid_config: bool) {
         }
         encode(&info)
     };
-    let message = details().unwrap_or_else(|_| json!({"message":error.to_string()}).to_string());
+    let message = details().unwrap_or_else(|_| r#"{"message":"交易接口操作失败"}"#.to_owned());
     unsafe { call.error.unwrap()(call.ctx, s(&message)) }
 }
 

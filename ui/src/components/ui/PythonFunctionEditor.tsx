@@ -1,3 +1,5 @@
+import type { Operation } from '@/lib/api/operation'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 import type { PythonOutput } from '@/types/api'
@@ -45,7 +47,7 @@ export interface PythonValidationState {
   errorLine?: number | null
   errorType?: string | null
   errorMessage?: string | null
-  traceback?: string | null
+  operation?: Operation
   error?: unknown
   output?: PythonOutput | null
 }
@@ -81,7 +83,7 @@ export const PYTHON_RUN_STYLE: Record<PythonRunStatus, { rail: string; band: str
   fail: { rail: 'border-warn', band: 'border-warn/30 bg-warn/10', text: 'text-warn', body: '未通过' },
 }
 
-/** 结果正文（console 结果带与 PythonRunPanel 共用）：通过 → resultContent；未通过 → 错误摘要 + traceback。 */
+/** 结果正文（console 结果带与 PythonRunPanel 共用）：通过 → resultContent；未通过 → 错误摘要 + 诊断信息。 */
 export function PythonRunResultBody({
   result,
   stale,
@@ -94,11 +96,11 @@ export function PythonRunResultBody({
   return (
     <div className={stale ? 'opacity-55' : undefined}>
       {result.valid ? (
-        (resultContent ?? <p className="text-[14px] text-ink-2">函数执行成功。</p>)
+        <>{resultContent ?? <p className="text-[14px] text-ink-2">函数执行成功。</p>}<DiagnosticButton target={result.operation} /></>
       ) : (
         <>
           <ErrorNotice intent="mutation" title="Python 试跑失败" error={result.error ?? {
-            message: [result.errorType, result.errorMessage].filter(Boolean).join(': ') || '执行出错', traceback: result.traceback,
+            message: result.errorMessage || '执行出错', operation: result.operation,
           }} />
         </>
       )}
@@ -390,7 +392,7 @@ export function PythonFunctionEditor({
       if (!current || current.valid || outdated || current.errorLine == null) return []
       const line = editor.state.doc.line(Math.min(Math.max(current.errorLine, 1), editor.state.doc.lines))
       return [{ from: line.from, to: line.to, severity: 'error', source: '试跑',
-        message: [current.errorType, current.errorMessage].filter(Boolean).join(': ') || '试跑未通过' }]
+        message: current.errorMessage || '试跑未通过' }]
     }, { needsRefresh: (update) => update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(runtimeChanged))) }),
     EditorView.updateListener.of((update) => {
       if (update.selectionSet || update.docChanged) {

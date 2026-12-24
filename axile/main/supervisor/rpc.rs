@@ -85,6 +85,11 @@ impl Client {
         request
             .metadata_mut()
             .insert("authorization", self.token.clone());
+        if let Some(id) = crate::runtime::trace::Operation::current()
+            .and_then(|op| MetadataValue::try_from(op.id()).ok())
+        {
+            request.metadata_mut().insert("x-axile-run", id);
+        }
         if web {
             request
                 .metadata_mut()
@@ -108,24 +113,36 @@ impl Client {
             request.set_timeout(limit);
         }
         let call = async { self.ready().await?.unary(request, path, Raw).await };
-        let response = match limit {
+        let mut response = match limit {
             // tonic 的通道计时器会把本机超时报告成 CANCELLED，优先交付调用方的截止时间。
             Some(limit) => tokio::select! {
                 biased;
                 _ = sleep(limit) => return Err(Status::deadline_exceeded("账户请求超时")),
-                result = call => result?,
+                result = call => result,
             },
-            None => call.await?,
+            None => call.await,
         };
-        Ok(response.into_inner())
+        use crate::runtime::trace::Operation;
+        let metadata = match &mut response {
+            Ok(reply) => reply.metadata_mut(),
+            Err(status) => status.metadata_mut(),
+        };
+        if metadata.remove(Operation::GAP_HEADER).is_some() {
+            Operation::child_lost();
+        }
+        Ok(response?.into_inner())
     }
 
     pub async fn mirror_quota(&self) -> Result<Streaming<Bytes>, Status> {
-        self.ready().await?.server_streaming(
-            self.request(Bytes::new(), false),
-            PathAndQuery::from_static("/axile.account.v1.AccountService/MirrorQuota"),
-            Raw,
-        ).await.map(|response| response.into_inner())
+        self.ready()
+            .await?
+            .server_streaming(
+                self.request(Bytes::new(), false),
+                PathAndQuery::from_static("/axile.account.v1.AccountService/MirrorQuota"),
+                Raw,
+            )
+            .await
+            .map(|response| response.into_inner())
     }
 
     pub async fn stream(

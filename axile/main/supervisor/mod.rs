@@ -152,11 +152,12 @@ impl Manager {
             old.mirror.recover(&path, ms, &now)?;
             axile_storage::recover_interrupted(&path, &json!({"account_id":id.account_id,"created_at":now}))?;
             let failure = (code != 0).then(|| {
-                let message = format!("账户进程异常退出 ({code})");
-                json!({"observed_at":now,"message":message,"error":{
-                    "message":message,"technical_detail":message,"exception_type":"ChildProcessError",
-                    "traceback":format!("ChildProcessError: {message}\n")
-                }})
+                let op=crate::runtime::trace::Operation::start(id.account_id,"worker");
+                op.run(||{
+// @trace 账户进程异常退出，退出码 {code}
+trace!(code)
+});
+                json!({"observed_at":now,"run_id":op.id(),"message":"账户进程异常退出","error":{"exit_code":code}})
             });
             axile_storage::connection_end(&path, &json!({
                 "binding":{"account_id":id.account_id,"config_key":id.config_key,"instance_id":id.instance_id},
@@ -357,6 +358,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<server::Settings>()?;
     server::evidence::register(m)?;
     m.add_class::<server::trace::TraceSite>()?;
+    m.add_class::<server::trace::TraceOperation>()?;
+    m.add_function(pyo3::wrap_pyfunction!(server::trace::trace_build, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(server::trace::trace_collect, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(server::trace::trace_stats, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(server::trace::trace_warmup, m)?)?;

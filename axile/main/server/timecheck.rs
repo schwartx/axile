@@ -5,6 +5,7 @@ use super::{App, Error, Result};
 use crate::runtime::{
     clock::{iso, local, Local},
     schedule::Cron,
+    trace::Operation,
 };
 use crate::supervisor::now_us;
 use crate::supervisor::server::params::Input;
@@ -19,11 +20,11 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{net::IpAddr, sync::OnceLock, time::Duration};
+use std::{net::IpAddr, sync::OnceLock};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
-    time::{sleep, Instant},
+    time::sleep,
 };
 use uuid::Uuid;
 
@@ -126,7 +127,7 @@ enum Command {
     Save(Settings, Cron),
     Run,
 }
-type Request = (Command, oneshot::Sender<Result<Value>>);
+type Request = (Command, oneshot::Sender<Result<Value>>, Option<Operation>);
 
 #[derive(Default)]
 pub(super) struct TimeCheck {
@@ -153,7 +154,7 @@ impl TimeCheck {
         self.commands
             .get()
             .ok_or_else(unavailable)?
-            .send((cmd, tx))
+            .send((cmd, tx, Operation::current()))
             .await
             .map_err(|_| unavailable())?;
         rx.await.map_err(|_| unavailable())?
@@ -168,7 +169,7 @@ struct Monitor {
     schedule: Cron,
     next: Option<Local>,
     probe: JoinSet<(Settings, Value)>,
-    last_warning: Option<(Vec<String>, Instant)>,
+    pending: Option<Operation>,
 }
 
 pub(super) async fn start(app: &App) -> Result<JoinHandle<()>> {
@@ -190,7 +191,7 @@ pub(super) async fn start(app: &App) -> Result<JoinHandle<()>> {
         next: schedule.next(local(now_us()), false),
         schedule,
         probe: JoinSet::new(),
-        last_warning: None,
+        pending: None,
     };
     let mut first_run = false;
     if app.config["time_check_first_run"] == true && monitor.state["first_claimed"] != true {
@@ -257,12 +258,26 @@ impl Monitor {
         if !self.probe.is_empty() {
             return Ok(());
         }
+        let op = Operation::current().unwrap_or_else(|| Operation::start(0, "timecheck"));
+        op.run(|| {
+            // @trace $检查系统时间
+            trace!(reason)
+        });
         let mut state = self.state.clone();
         state["running"] = json!(true);
         state["trigger"] = json!(reason);
         state["started_at"] = json!(iso(local(now_us())));
-        app.operation(time_check_persist, json!({"state":state}))
-            .await?;
+        if let Err(error) = app
+            .operation(time_check_persist, json!({"state":state}))
+            .await
+        {
+            op.run(|| {
+                // @trace 无法保存检查状态
+                trace!()
+            });
+            return Err(error);
+        }
+        self.pending = Some(op);
         self.state = state;
         let settings = self.settings.clone();
         self.probe.spawn(async move {
@@ -285,7 +300,10 @@ impl Monitor {
         alerts.remove("interrupted");
         if let Some(offset) = ntp["offset_ms"].as_f64() {
             alerts.remove("reference");
-            if offset.abs() > f64::from(settings.threshold_ms) {
+            let exceeded = offset.abs() > f64::from(settings.threshold_ms);
+            // @trace $时间偏差
+            trace!(offset, settings.threshold_ms, exceeded);
+            if exceeded {
                 alerts.insert(
                     "offset".into(),
                     json!({
@@ -300,6 +318,8 @@ impl Monitor {
             ntp["checked_at"] = json!(finished);
             self.state["last_success"] = ntp;
         } else {
+            // @trace 未取得有效时间样本
+            trace!();
             // 探测失败不能证明上一次偏差告警已恢复。
             alerts.insert(
                 "reference".into(),
@@ -322,38 +342,23 @@ impl Monitor {
             }
             Err(error) => Err(Error::from(error)),
         };
-        if let Err(error) = result {
-            log("ERROR", "时间检查失败", &error.1);
+        if result.is_err() {
+            // @trace 系统时间检查中断
+            trace!();
             self.state["alerts"]["interrupted"] =
                 json!({"message":"检查异常中断，请重新检查", "checked_at":iso(local(now_us()))});
-            if let Err(error) = app
+            if app
                 .operation(time_check_persist, json!({"state":self.state}))
                 .await
+                .is_err()
             {
-                log("ERROR", "时间检查中断状态保存失败", &error.1);
+                {
+                    // @trace 无法保存检查状态
+                    trace!()
+                };
             }
-        } else {
-            log("INFO", "系统时间检查完成", &self.state["result"]);
         }
         self.publish(app);
-        let alerts = &self.state["alerts"];
-        let mut signature = alerts
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(key, data)| format!("{}:{}", key, data["message"]))
-            .collect::<Vec<_>>();
-        signature.sort_unstable();
-        if signature.is_empty() {
-            if self.last_warning.take().is_some() {
-                log("INFO", "系统时间检查告警已恢复", alerts);
-            }
-        } else if self.last_warning.as_ref().is_none_or(|(last, at)| {
-            *last != signature || at.elapsed() >= Duration::from_secs(3600)
-        }) {
-            log("WARNING", "系统时间检查告警", alerts);
-            self.last_warning = Some((signature, Instant::now()));
-        }
     }
 
     async fn tick(&mut self, app: &App) {
@@ -367,11 +372,8 @@ impl Monitor {
             .schedule
             .latest(now)
             .is_some_and(|at| now - at <= chrono::Duration::seconds(1));
-        if due && self.probe.is_empty() {
-            match self.begin(app, "automatic").await {
-                Ok(()) => return,
-                Err(error) => log("ERROR", "时间检查调度失败", &error.1),
-            }
+        if due && self.probe.is_empty() && self.begin(app, "automatic").await.is_ok() {
+            return;
         }
         self.publish(app);
     }
@@ -380,14 +382,18 @@ impl Monitor {
         loop {
             tokio::select! {
                 _ = app.stop.cancelled() => break,
-                Some((cmd, reply)) = commands.recv() => {
-                    let result = match cmd {
+                Some((cmd, reply, operation)) = commands.recv() => {
+                    let op=operation.unwrap_or_else(||Operation::start(0,"timecheck"));
+                    let result = op.scope(async { match cmd {
                         Command::Run => self.begin(&app, "manual").await,
                         Command::Save(settings, schedule) => self.save(&app, settings, schedule).await,
-                    };
+                    }}).await;
                     let _ = reply.send(result.and_then(|_| app.time.snapshot()));
                 }
-                Some(sample) = self.probe.join_next() => self.finish(&app, sample).await,
+                Some(sample) = self.probe.join_next() => {
+                    let op=self.pending.take().unwrap_or_else(||Operation::start(0,"timecheck"));
+                    op.scope(self.finish(&app,sample)).await;
+                },
                 _ = wait_until(self.next) => self.tick(&app).await,
             }
         }
@@ -401,10 +407,6 @@ async fn wait_until(point: Option<Local>) {
     } else {
         std::future::pending::<()>().await;
     }
-}
-
-fn log(level: &str, message: &str, data: &Value) {
-    crate::runtime::trace::diagnostic(329, format_args!("{level} {message} {data}"));
 }
 
 pub(super) fn routes() -> Router<App> {

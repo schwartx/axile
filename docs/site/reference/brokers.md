@@ -47,7 +47,9 @@ ABI v4 要求核心和插件一起重新编译。插件在 `AxBrokerApi` 中填�
 
 委托、成交、资金和持仓只传递业务字段。成交的已实现盈亏使用 `AxTrade.realized_pnl`，由 `has_realized_pnl` 区分零值和未知值。账户数据库升级到 0055 时回填历史盈亏，后续分析直接读取成交列。
 
-诊断字段由插件按白名单写入 Trace。原生插件通过 `axile_broker_schemas_v1` 提供静态布局，宿主返回的基址加上布局下标后，使用 `2 * (base + index + 1)` 作为编号。异步回报通过 `axile_broker_trace_v1` 把字段和宿主回调放入同一条记录。Python 插件可直接调用 `trace(a, b, c)`。只传基础类型，禁止写入密钥或签名。源码映射保存在构建机。
+插件只记录已取得的标量事实。Rust 用 `trace!(price, tick, valid)`，C++ 用 `AX_TRACE(request_id, count)`，Python 在模块导入时调用 `bind(__file__)` 后使用 `trace(...)`。工具从调用位置和字段自动生成站点与布局。需要展示的站点在上一行写一句 `@trace`，批量翻译单独随该模块维护。禁止传入凭据、签名、完整请求响应、用户代码或原始异常。
+
+可选的 `axile_broker_trace_build_v1` 和 `axile_broker_trace_link_v1` 分别提供构建标识和宿主回调。异步查询保留原请求的 Context，委托和成交回报在独立作用域内绑定执行腿。诊断不可用时仍按交易 ABI 完成调用。已安装的原生插件缺少这些入口时，诊断信息标明接口内部记录缺失，仍可核对宿主收到的结果。正式发布附精简生产映射，开发者需要复查时才从对应版本生成源码映射。
 
 - `instrument_kind` 取 `stock`、`spot`、`linear`、`futures` 或 `integer_futures`。后两种使用国内期货合约目录，组合目标传本地代码（如 `rb2705`），下单的 `instrument` 携带交易所限定代码。`uppercase_symbols` 让完整交易对按大写匹配算法配置。
 - `max_parallel_symbols` 省略时串行执行，正整数限制同时执行的标的数，`null` 使用宿主的并发上限。`daily_limits` 要求按交易日核对合约和价格限制。

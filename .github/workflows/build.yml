@@ -98,9 +98,10 @@ jobs:
           ~/.cargo/registry
           ~/.cargo/git
           /tmp/axile-replay-heat-*
-        key: wasm-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-bindgen-0.2.130-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock', 'ui/scripts/build-replay-heat.ts') }}-${{ github.sha }}
+          /tmp/axile-trace-*
+        key: wasm-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-bindgen-0.2.130-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock', 'ui/scripts/build-replay-heat.ts', 'ui/scripts/build-trace.ts') }}-${{ github.sha }}
         restore-keys: |
-          wasm-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-bindgen-0.2.130-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock', 'ui/scripts/build-replay-heat.ts') }}-
+          wasm-${{ runner.os }}-${{ runner.arch }}-rust-1.99.1-bindgen-0.2.130-${{ hashFiles('Cargo.lock', 'axile/shared/**/Cargo.lock', 'ui/scripts/build-replay-heat.ts', 'ui/scripts/build-trace.ts') }}-
     - run: bun run build
       working-directory: ui
     - uses: actions/upload-artifact@v4

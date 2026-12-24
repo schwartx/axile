@@ -1,0 +1,130 @@
+//! Select typed facts without materializing field values. Scope selection and
+//! authorization are the caller's responsibility. No bytes from a rejected
+//! fact, arbitrary scalar metadata or unused descriptor reach the result.
+use crate::{
+    envelopes,
+    schema::{Spec, Table, TABLE},
+    wire::{self, invalid, FIELD, PANIC, TRUNCATED},
+    Envelope, MAGIC4,
+};
+use std::{collections::HashSet, io};
+
+#[derive(Default)]
+struct Segment<'a> {
+    table: Table,
+    descriptor: &'a [u8],
+    kept: HashSet<Spec>,
+    rows: Vec<u8>,
+}
+
+impl Segment<'_> {
+    fn flush(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        let mut source = self.descriptor;
+        wire::reference(&mut source)?;
+        out.extend(&self.descriptor[..self.descriptor.len() - source.len()]);
+        while !source.is_empty() {
+            let entry = source;
+            let (_, spec) = crate::schema::descriptor(&mut source)?;
+            if self.kept.contains(&spec) {
+                out.extend(&entry[..entry.len() - source.len()]);
+            }
+        }
+        out.extend([TABLE, 0]);
+        out.append(&mut self.rows);
+        self.kept.clear();
+        Ok(())
+    }
+
+    fn fact(
+        &mut self,
+        raw: &[u8],
+        input: &mut &[u8],
+        select: &mut impl FnMut(Spec) -> bool,
+    ) -> io::Result<()> {
+        let (_, spec) = self.table.header(input)?;
+        self.table.skip_cells(input, spec)?;
+        if select(spec) {
+            self.kept.insert(spec);
+            self.rows.extend(&raw[..raw.len() - input.len()]);
+        }
+        Ok(())
+    }
+
+    fn scoped(
+        &mut self,
+        raw: &[u8],
+        mut events: &[u8],
+        select: &mut impl FnMut(Spec) -> bool,
+    ) -> io::Result<bool> {
+        let before = self.rows.len();
+        let suffix = &raw[events.len()..];
+        while !events.is_empty() {
+            let fact = events;
+            match u32::try_from(wire::number(&mut events)?).map_err(|_| invalid())? {
+                TRUNCATED | PANIC => self.rows.push(fact[0]),
+                FIELD if wire::number(&mut events)? == wire::TYPED => {
+                    self.fact(fact, &mut events, select)?
+                }
+                // Routing metadata must already have been removed by the
+                // scope index. Old/untyped content cannot be shared.
+                _ => return Err(invalid()),
+            }
+        }
+        if self.rows.len() == before {
+            return Ok(false);
+        }
+        self.rows.extend(suffix);
+        Ok(true)
+    }
+}
+
+/// Input is an uncompressed, scope-selected AXTRACE4 frame. Keep explicit
+/// late bindings even if they were written on a different thread. The caller
+/// includes the corresponding Bind in the selected frame with each Pending.
+pub fn project(data: &[u8], mut select: impl FnMut(Spec) -> bool) -> io::Result<Vec<u8>> {
+    let mut out = MAGIC4.to_vec();
+    let mut segment = Segment::default();
+    let mut pending = HashSet::new();
+    let mut bindings = vec![];
+    for (raw, envelope) in envelopes(data)? {
+        match envelope? {
+            Envelope::Table => {
+                segment.flush(&mut out)?;
+                segment.descriptor = &raw[..raw.len() - 2];
+                segment.table.load(segment.descriptor)?;
+            }
+            Envelope::Gap | Envelope::Unknown(_) => out.push(0),
+            Envelope::Bind(id, _) => bindings.push((id, raw)),
+            Envelope::Context(_, events) | Envelope::Leg(_, events) => {
+                segment.scoped(raw, events, &mut select)?;
+            }
+            Envelope::Pending(id) => {
+                let (events, _) = wire::pending(&raw[..raw.len() - 2], raw[raw.len() - 2])?;
+                if segment.scoped(raw, events, &mut select)? {
+                    pending.insert(id);
+                }
+            }
+            Envelope::Standalone(mut body) => {
+                let before = segment.rows.len();
+                let source = body;
+                segment.fact(source, &mut body, &mut select)?;
+                if !body.is_empty() {
+                    return Err(invalid());
+                }
+                if before < segment.rows.len() {
+                    segment.rows.extend(&raw[source.len()..]);
+                }
+            }
+        }
+    }
+    segment.flush(&mut out)?;
+    for (id, raw) in bindings {
+        if pending.contains(&id) {
+            out.extend(raw)
+        }
+    }
+    Ok(out)
+}

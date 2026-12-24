@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
-import sys
 from collections.abc import Iterable
 from importlib import metadata
 
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 def load_default_algorithms() -> None:
@@ -72,4 +73,4 @@ def load_entrypoint_algorithms(group: str = "axile.algorithms", *, strict: bool 
         except Exception:
             if strict:
                 raise
-            trace(ep.name, ep.value, str(sys.exception()))
+            trace(ep.name)

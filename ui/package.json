@@ -10,13 +10,14 @@
     "@codemirror/view": "6.43.13"
   },
   "scripts": {
-    "dev": "bun run build:heat && vite",
-    "build": "bun run build:heat && bun run typecheck && vite build",
+    "dev": "bun run build:heat && bun run build:trace && vite",
+    "build": "bun run build:heat && bun run build:trace && bun run typecheck && vite build",
     "typecheck": "tsrs -b --noEmit",
     "generate:runtime": "buf generate && mv src/lib/api/runtime/axile_protocol/*_pb.ts src/lib/api/runtime/",
     "test": "bun test",
     "lint": "oxlint",
     "preview": "vite preview",
+    "build:trace": "bun scripts/build-trace.ts",
     "build:heat": "bun scripts/build-replay-heat.ts"
   },
   "dependencies": {

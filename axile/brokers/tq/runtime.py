@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import queue
 import re
-import sys
 import threading
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import Future, wait
@@ -17,11 +16,13 @@ from typing import TYPE_CHECKING, TypeVar, cast
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, RealClock, clock_monotonic, get_default_clock
 from axile.brokers.python.broker import Broker
 from axile.brokers.python.connection_state import ConnectionMonitor
-from axile.brokers.tq.connection import report_tq_failure
 from axile.brokers.tq.converters import has_position, to_order, to_price_data, to_trade
 from axile.shared._native import Instrument, _trading
 from axile.shared._native._core import FUTURES_EXCHANGES, tq_to_axile
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+from axile.trace import capture, invoke, report, starting
+
+trace = bind_trace(__file__)
 
 if TYPE_CHECKING:
     from tqsdk import TqApi
@@ -60,12 +61,14 @@ def from_tq(row: dict) -> Instrument:
 class _Command:
     operation: Callable[[TqApi], object]
     future: Future[object] = field(default_factory=Future)
+    owner: object | None = field(default_factory=capture)
 
     def run(self, api: TqApi) -> None:
+        owner, self.owner = self.owner, None
         if not self.future.set_running_or_notify_cancel():
             return
         try:
-            result = self.operation(api)
+            result = invoke(owner, self.operation, api)
         except BaseException as exc:  # noqa: BLE001 - 跨线程交付 SDK 错误
             self.future.set_exception(exc)
         else:
@@ -77,8 +80,7 @@ class _QuoteSubscription:
     started: float = field(default_factory=clock_monotonic)
     entity: Mapping | None = None
     snapshot: _trading.PriceData | None = None
-    error: Exception | None = None
-    warned: bool = False
+    failed: bool = False
 
 
 class TQRuntime:
@@ -99,7 +101,7 @@ class TQRuntime:
         self._ready = threading.Event()
         self._stopped = threading.Event()
         self._startup_error: BaseException | None = None
-        self._runtime_error: BaseException | None = None
+        self._runtime_failed = False
         self._close_error: BaseException | None = None
         self._subscriptions: dict[str, _QuoteSubscription] = {}
         self._execution: set[str] = set()
@@ -109,23 +111,26 @@ class TQRuntime:
         self.synchronized = True
         self.market_synchronized = True
         self.connection_revision = 0
-        self._thread = threading.Thread(target=self._run, name="axile-tqsdk-runtime", daemon=True)
-        self._thread.start()
-        if broker is not None:
-            try:
-                self.wait_ready(command_timeout)
-            except TimeoutError as error:
-                self._commands.put(None)
-                report_tq_failure(self._connection, error, "天勤连接超时", "运行时初始化等待")
-                self._connection.close()
-                raise
+        with starting(self._run) as target:
+            self._thread = threading.Thread(target=target, name="axile-tqsdk-runtime", daemon=True)
+            self._thread.start()
+            if broker is not None:
+                try:
+                    self.wait_ready(command_timeout)
+                except TimeoutError as error:
+                    self._commands.put(None)
+                    # @summary 天勤初始化超时，请检查交易服务
+                    trace(command_timeout)
+                    self._connection.failed(error)
+                    self._connection.close()
+                    raise
 
     def wait_ready(self, timeout: float) -> None:
         """有界等待已启动的 SDK 初始化，等待超时不重建会话。"""
         if not self._ready.wait(timeout):
             raise TimeoutError("TqSdk 运行时初始化超时")
         if self._startup_error is not None:
-            raise RuntimeError(f"TqSdk 运行时初始化失败: {self._startup_error}") from self._startup_error
+            raise RuntimeError("TqSdk 运行时初始化失败") from self._startup_error
 
     def is_alive(self) -> bool:
         """返回 owner thread 是否仍在运行."""
@@ -148,11 +153,11 @@ class TQRuntime:
         except (RuntimeError, ValueError):
             raise
         except BaseException as exc:  # noqa: BLE001 - 保留原始 SDK 异常链
-            raise RuntimeError(f"TqSdk 命令失败: {exc}") from exc
+            raise RuntimeError("TqSdk 命令失败") from exc
 
     def _stopped_error(self) -> RuntimeError:
-        if self._runtime_error is not None:
-            return RuntimeError(f"TqSdk 运行时异常停止: {self._runtime_error}")
+        if self._runtime_failed:
+            return RuntimeError("TqSdk 运行时异常停止")
         return RuntimeError("TqSdk 运行时已经停止")
 
     def select_execution(self, symbols: list[str]) -> None:
@@ -170,7 +175,7 @@ class TQRuntime:
         pending = {}
         for symbol in dict.fromkeys(symbols):
             state = self._subscriptions.get(symbol)
-            if state is None or state.error is not None:
+            if state is None or state.failed:
                 state = _QuoteSubscription()
                 pending[symbol] = state
                 self._subscriptions[symbol] = state
@@ -180,30 +185,34 @@ class TQRuntime:
         return states
 
     def _start_subscriptions(self, api, pending: dict[str, _QuoteSubscription]) -> None:
+        owner = capture()
         for symbol, state in pending.items():
-            coroutine = self._subscribe_quote(api, symbol, state)
+            coroutine = self._subscribe_quote(api, symbol, state, owner)
             try:
                 api.create_task(coroutine)
-            except Exception as exc:
+            except Exception:
                 coroutine.close()
-                self._subscription_failed(symbol, state, exc)
+                self._subscription_failed(symbol, state)
 
-    async def _subscribe_quote(self, api, symbol: str, state: _QuoteSubscription) -> None:
+    async def _subscribe_quote(self, api, symbol: str, state: _QuoteSubscription, owner: object | None) -> None:
         try:
             # 同步 get_quote 有约 30 秒 SDK 超时；在 SDK 协程中 await 才不会独占 owner。
             state.entity = await api.get_quote(symbol)
-            self._publish_quote(api, symbol, state)
-        except Exception as exc:
-            self._subscription_failed(symbol, state, exc)
-            return
-        if state.warned:
-            trace(symbol, clock_monotonic() - state.started)
+            invoke(owner, self._first_quote, api, symbol, state)
+        except Exception:
+            invoke(owner, self._subscription_failed, symbol, state)
 
-    def _subscription_failed(self, symbol: str, state: _QuoteSubscription, error: Exception) -> None:
+    def _first_quote(self, api, symbol: str, state: _QuoteSubscription) -> None:
+        # @trace 天勤已响应行情订阅
+        trace(symbol, clock_monotonic() - state.started)
+        self._publish_quote(api, symbol, state)
+
+    def _subscription_failed(self, symbol: str, state: _QuoteSubscription) -> None:
         with self._quote_condition:
-            state.error = error
+            state.failed = True
             self._quote_condition.notify_all()
-        trace(symbol, clock_monotonic() - state.started, str(error))
+        # @trace 天勤行情订阅失败
+        trace(symbol, clock_monotonic() - state.started)
 
     def _publish_quote(self, api, symbol: str, state: _QuoteSubscription) -> None:
         if not self.market_synchronized or state.entity is None:
@@ -231,7 +240,7 @@ class TQRuntime:
             while True:
                 if self._stopped.is_set():
                     raise self._stopped_error()
-                pending = {s: state for s, state in states.items() if state.snapshot is None and state.error is None}
+                pending = {s: state for s, state in states.items() if state.snapshot is None and not state.failed}
                 remaining = deadline - clock_monotonic()
                 if not pending or remaining <= 0:
                     break
@@ -239,9 +248,8 @@ class TQRuntime:
                     raise RuntimeError("TQ owner 线程不能等待首笔行情")
                 self._quote_condition.wait(remaining)
             for symbol, state in pending.items():
-                if not state.warned:
-                    state.warned = True
-                    trace(symbol, clock_monotonic() - state.started)
+                # @trace 本次等待天勤首笔行情超时，继续保留订阅
+                trace(symbol, clock_monotonic() - state.started)
             return {symbol: state.snapshot for symbol, state in states.items() if state.snapshot is not None}
 
     def cached_quote_snapshots(self, symbols: list[str]) -> dict[str, _trading.PriceData]:
@@ -265,7 +273,7 @@ class TQRuntime:
         if self._thread.is_alive():
             raise TimeoutError("TqSdk 运行时关闭超时")
         if self._close_error is not None:
-            raise RuntimeError(f"TqSdk 运行时关闭失败: {self._close_error}") from self._close_error
+            raise RuntimeError("TqSdk 运行时关闭失败") from self._close_error
 
     def instrument_specs(self, keys: list[str], by_product: bool, *, deadline: float | None = None) -> list[Instrument]:
         """按品种或已解析的合约代码读取静态规格，不建立行情订阅。"""
@@ -340,7 +348,7 @@ class TQRuntime:
         try:
             callback(*args)
         except Exception:
-            trace(str(sys.exception()))
+            trace()
             return False
         return True
 
@@ -432,10 +440,14 @@ class TQRuntime:
                 self._pending_trades.update(dict.fromkeys(trades))
             self._forward(self._pending_trades, trades, to_trade, broker.on_trade)
 
+    @report
+    def _publish(self, send, convert, row) -> bool:
+        return self._deliver(send, convert(row))
+
     def _forward(self, pending, rows, convert, send) -> None:
         for key in tuple(pending):
             row = rows.get(key)
-            if row is None or self._deliver(send, convert(row)):
+            if row is None or self._publish(send, convert, row):
                 del pending[key]
 
     def _run(self) -> None:
@@ -452,13 +464,20 @@ class TQRuntime:
         except BaseException as exc:  # noqa: BLE001 - 初始化和事件泵异常均须通知调用方
             if not self._ready.is_set():
                 self._startup_error = exc
-                stage = "API 工厂初始化" if api is None else "事件泵初始化"
-                report_tq_failure(self._connection, exc, "天勤连接失败", stage)
+                if api is None:
+                    # @summary 天勤接口初始化失败，请检查网络与连接设置
+                    trace()
+                else:
+                    # @summary 天勤交易数据初始化失败
+                    trace()
+                self._connection.failed(exc)
             else:
-                self._runtime_error = exc
+                self._runtime_failed = True
                 self.synchronized = False
                 self._disconnected()
-                report_tq_failure(self._connection, exc, "天勤运行时异常", "事件泵运行")
+                # @summary 天勤运行时异常，请检查交易服务
+                trace()
+                self._connection.failed(exc)
         finally:
             self._ready.set()
             self._shutdown(api)

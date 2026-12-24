@@ -175,17 +175,24 @@ impl Account {
         self.execution_changed();
         let account = self.clone();
         let execution_id = key.clone();
+        let op = super::trace::Operation::new(account.account_id, key.clone(), "execution");
         tokio::spawn(async move {
-            let result = account
-                .blocking(move |account| account.run_execution(&key, market, control))
-                .await;
-            if let Err(error) = result {
-                account.stop(false);
-                crate::runtime::trace::diagnostic(310, format_args!("账户执行未能收尾 {error:?}"));
-            }
-            *account.execution.lock().unwrap() = None;
-            drop(slot);
-            account.execution_changed();
+            op.scope(async move {
+                // @trace $受理执行
+                trace!(clear);
+                let result = account
+                    .blocking(move |account| account.run_execution(&key, market, control))
+                    .await;
+                if result.is_err() {
+                    account.stop(false);
+                    // @trace 执行收尾失败
+                    trace!();
+                }
+                *account.execution.lock().unwrap() = None;
+                drop(slot);
+                account.execution_changed();
+            })
+            .await
         });
         Ok(pb::ExecutionAccepted { execution_id })
     }
@@ -205,6 +212,8 @@ impl Account {
             .filter(|e| e.progress.execution_id.as_deref() == Some(key))
         {
             if index(phase) > index(&run.progress.phase) {
+                // @trace $执行阶段
+                trace!(phase);
                 run.progress.phase = phase.to_string();
                 run.progress.changed_at = changed;
                 self.watch.notify(Topic::Execution);

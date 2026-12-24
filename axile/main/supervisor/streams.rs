@@ -229,14 +229,27 @@ pub(super) async fn signal_parameters(process: &Process, owner: &Manager) {
                     .filter(|p| p.identity.account_id != process.identity.account_id);
                 let result = match peer {
                     Some(peer) => {
-                        peer.call(
+                        use crate::runtime::trace::Operation;
+                        // One operation crosses accounts. Each side is indexed
+                        // under its own account and queried independently.
+                        let call = peer.call(
                             "GetSignalParameters",
                             Symbols {
                                 symbols: request.symbols,
                             },
                             Some(Duration::from_secs(60)),
-                        )
-                        .await
+                        );
+                        match request
+                            .run_id
+                            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+                        {
+                            Some(run) => {
+                                Operation::new(request.account_id, run, "market")
+                                    .scope(call)
+                                    .await
+                            }
+                            None => call.await,
+                        }
                     }
                     None => Err(Status::unavailable("合约参数来源账户不可用")),
                 };

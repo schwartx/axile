@@ -253,11 +253,15 @@ impl Account {
             if !self.idle() {
                 continue;
             }
-            if let Err(e) = self
-                .blocking(move |account| account.dispatch((slot, pending)))
+            let op = super::trace::Operation::start(self.account_id, "schedule");
+            if let Err(e) = op
+                .scope(self.blocking(move |account| account.dispatch((slot, pending))))
                 .await
             {
-                crate::runtime::trace::diagnostic(316, format_args!("账户排程失败 {e:?}"));
+                op.run(|| {
+                    // @trace 账户排程失败，稍后重试
+                    trace!(e.code)
+                });
                 let delay = self.clock.monotonic() + 5.;
                 tokio::select! {
                     _=self.timer.notified()=>(),
@@ -271,8 +275,14 @@ impl Account {
         let now = self.clock.shanghai();
         let action = self.schedule.lock().unwrap().due(now);
         match action {
-            Some(Action::Refresh) => self.refresh_step(),
+            Some(Action::Refresh) => {
+                // @trace 定时刷新账户
+                trace!();
+                self.refresh_step()
+            }
             Some(Action::PreheatFees) => {
+                // @trace 开始准备费率
+                trace!();
                 let Some(open) = OPENS
                     .into_iter()
                     .find(|&m| (m - PREPARE..m).contains(&time(now)))
@@ -289,6 +299,8 @@ impl Account {
                 Ok(())
             }
             Some(Action::Master(point, next)) => {
+                // @trace 检查主排程执行条件
+                trace!();
                 let market = self.scheduled_market(point, now)?;
                 let supplement =
                     market.is_some() && !self.config.lock().unwrap()["supplement"].is_null();
@@ -316,6 +328,8 @@ impl Account {
                 Ok(())
             }
             Some(Action::Supplement(point, step)) => {
+                // @trace 检查补单执行条件
+                trace!();
                 if let Some(market) = self.scheduled_market(point, now)? {
                     self.scheduled_accept(permits, point, market, Some(step))?;
                 } else {

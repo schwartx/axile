@@ -1,5 +1,6 @@
+import type { Operation } from '@/lib/api/operation'
 /** 首启初始化向导接口。 */
-import { apiGet, apiSend } from '@/lib/api/client'
+import { apiGet, apiSend, apiTrial } from '@/lib/api/client'
 import type { PythonOutput } from '@/types/api'
 
 /** 初始化状态中可安全返回给浏览器的配置摘要。 */
@@ -37,6 +38,7 @@ export interface InitStatus {
 
 /** 连通性测试 / 保存操作结果。 */
 export interface TestResult {
+  operation?: Operation
   ok: boolean
   message: string
 }
@@ -88,12 +90,12 @@ export function saveBrowserTitle(browserTitle: string): Promise<TestResult> {
 
 /** 测试数据库连通性。 */
 export function testDb(uri: string): Promise<TestResult> {
-  return apiSend<TestResult>('POST', '/init/test-db', { uri })
+  return apiTrial<TestResult>('/init/test-db', { uri })
 }
 
 /** 测试执行告警飞书机器人连通性（向其推送一张联通测试卡片）。 */
 export function testFeishu(key: string | null): Promise<TestResult> {
-  return apiSend<TestResult>('POST', '/init/test-feishu', { key })
+  return apiTrial<TestResult>('/init/test-feishu', { key })
 }
 
 /** 保存系统级执行错误告警配置；成功后当前服务进程立即使用新值。 */
@@ -112,7 +114,7 @@ export function saveExecutionAlert(exeErrFeishuKey: string | null, mode: 'defaul
 
 /** 用样例异常运行系统通知函数草稿。 */
 export function testSystemNotificationFunction(code: string, key: string | null = null, eventType: SystemNotificationEvent = 'execution_error'): Promise<SystemNotificationTestResult> {
-  return apiSend<SystemNotificationTestResult>('POST', '/init/execution-alert/function/test', { code, key, event_type: eventType })
+  return apiTrial<SystemNotificationTestResult>('/init/execution-alert/function/test', { code, key, event_type: eventType })
 }
 
 /** 保存初始化配置；成功后后端将自退出并由 supervisor 拉起重启。 */
@@ -135,7 +137,6 @@ export function initSavePayload(values: InitValues, isEdit: boolean) {
 export type SystemNotificationEvent = 'execution_error' | 'execution_timeout' | 'account_control.warning'
 export interface SystemNotificationTestResult extends TestResult {
   error_line?: number | null
-  traceback?: string | null
   output?: PythonOutput | null
 }
 export interface SystemNotificationResult {

@@ -31,16 +31,16 @@ function detail(value: NonNullable<AccountUpdate['connection']>): AccountConnect
   const trading = value.trading
   const session = trading?.session
   const status = trading?.status === 'ok' && !value.ready ? 'recovering' : statuses[trading?.status ?? ''] ?? 'unknown'
-  const presentation = status === 'unavailable' ? session?.presentation ?? null : null
   return {
     status, worker_alive: true,
     observed_at: session?.observedAt ?? null, sampled_at: new Date(Number(value.sampledAtMs)).toISOString(),
     message: status === 'recovering' ? '账户尚未完成核对' : session?.message ?? null,
     label: status === 'unavailable' ? session?.label : null,
-    error: null, presentation,
+    can_connect_account: status === 'unavailable' && !!session?.canConnectAccount,
     progress: trading?.progress ? connectionRun(trading.progress) : null,
     market_status: value.market?.status as MarketDataStatus | undefined,
     last_success_at: value.lastSuccessAt ?? null, last_failure_at: value.lastFailureAt ?? null,
+    last_failure_run_id: value.lastFailureRunId,
   }
 }
 

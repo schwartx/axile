@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -59,66 +58,6 @@ pub fn config_key(broker_type: &str, config: &Value) -> Result<String, AnalysisE
     Ok(format!("{:x}", Sha256::digest(wire.as_bytes())))
 }
 
-#[derive(Deserialize, Serialize)]
-struct PresentationFact {
-    label: String,
-    value: String,
-}
-
-#[derive(Deserialize, Serialize)]
-struct PresentationSection {
-    title: Option<String>,
-    text: Option<String>,
-    #[serde(default)]
-    fields: Vec<PresentationFact>,
-    #[serde(default)]
-    steps: Vec<String>,
-}
-
-#[derive(Deserialize, Serialize)]
-struct PresentationAction {
-    label: String,
-    intent: String,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Presentation {
-    title: Option<String>,
-    summary: Option<String>,
-    #[serde(default)]
-    sections: Vec<PresentationSection>,
-    #[serde(default)]
-    actions: Vec<PresentationAction>,
-}
-
-fn presentation_snapshot(value: &Value) -> Value {
-    let Ok(presentation) = serde_json::from_value::<Presentation>(value.clone()) else {
-        return Value::Null;
-    };
-    let content = presentation
-        .title
-        .as_ref()
-        .is_some_and(|text| !text.trim().is_empty())
-        || presentation
-            .summary
-            .as_ref()
-            .is_some_and(|text| !text.trim().is_empty())
-        || presentation.sections.iter().any(|section| {
-            section.text.as_ref().is_some_and(|text| !text.is_empty())
-                || !section.fields.is_empty()
-                || !section.steps.is_empty()
-        })
-        || presentation
-            .actions
-            .iter()
-            .any(|action| !action.label.trim().is_empty() && !action.intent.trim().is_empty());
-    if content {
-        serde_json::to_value(presentation).expect("presentation fields are JSON values")
-    } else {
-        Value::Null
-    }
-}
-
 fn public_failure(value: &Value) -> Result<Value, AnalysisError> {
     match value {
         Value::Null => return Ok(Value::Null),
@@ -131,11 +70,11 @@ fn public_failure(value: &Value) -> Result<Value, AnalysisError> {
         return Err(invalid("last_failure.error must be an object or null"));
     }
     Ok(json!({
-        "observed_at": text(value,"observed_at")?,
+        "observed_at": text(value,"observed_at")?, "run_id":optional_text(value,"run_id")?,
         "message": optional_text(value,"message")?,
         "label": optional_text(value,"label")?,
         "error": error,
-        "presentation": presentation_snapshot(&value["presentation"]),
+        "can_connect_account": value["can_connect_account"] == true,
     }))
 }
 
@@ -174,6 +113,7 @@ pub fn public_connection(
         failure = public_failure(&state["last_failure"])?;
         if !failure.is_null() {
             current["last_failure_at"] = failure["observed_at"].clone();
+            current["last_failure_run_id"] = failure["run_id"].clone();
         }
     }
     if detail {
@@ -183,11 +123,7 @@ pub fn public_connection(
         } else {
             Value::Null
         };
-        current["presentation"] = if active {
-            failure["presentation"].clone()
-        } else {
-            Value::Null
-        };
+        current["can_connect_account"] = json!(active && failure["can_connect_account"] == true);
         current["last_failure"] = failure;
     }
     Ok(current)
@@ -256,8 +192,17 @@ pub fn connection_begin(database: &str, request: &Value) -> Result<Value, Analys
                 params![account_id, instance],
             )
             .map_err(database_error)?;
+        // Restore a reference only for the same saved configuration. This is
+        // not a live failure or a reason to defer a new connection.
+        let previous=connection.query_row(
+            "SELECT last_failure FROM account_connection_state WHERE account_id=?1 AND config_key=?2",
+            params![account_id,key],|row|row.get::<_,String>(0)).ok()
+            .and_then(|raw|serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|row|Some(json!({"kind":"session","observed_at":row["observed_at"].as_str()?,
+                                          "run_id":row["run_id"].as_str()?})));
         Ok(json!({
             "account_id": account_id, "config_key": key, "instance_id": instance,
+            "previous_failure":previous
         }))
     })
 }
@@ -284,15 +229,9 @@ fn enqueue_connection_failure_on(
     let event_id = format!("connection:{:x}", Sha256::digest(epoch.as_bytes()));
     let mut failure: Value =
         serde_json::from_str(&raw_failure).map_err(|error| invalid(error.to_string()))?;
-    let message = failure
-        .pointer("/presentation/summary")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            failure["message"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-        })
+    let message = failure["message"]
+        .as_str()
+        .filter(|s| !s.is_empty())
         .unwrap_or("账户连接不可用");
     let event_type = crate::notifications::CONNECTION_FAILURE;
     crate::notifications::enqueue_in_connection(
@@ -347,7 +286,6 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
     let message = optional_text(observation, "message")?;
     let label = optional_text(observation, "label")?;
     let error = optional_object(observation, "error")?;
-    let presentation = optional_object(observation, "presentation")?;
     let history = request.get("history").filter(|value| !value.is_null());
     if history.is_some_and(|value| !value.is_object()) {
         return Err(invalid("history must be an object or null"));
@@ -359,8 +297,8 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
         .or_else(|| (kind == "access" && status == "ok").then_some(observed_at));
     let failure = matches!(status, "error" | "cooldown").then(|| {
         json!({
-            "observed_at": observed_at, "message": message, "label": label,
-            "error": observation["error"], "presentation": observation["presentation"],
+            "observed_at": observed_at, "run_id":observation["run_id"], "message": message, "label": label,
+            "error": observation["error"], "can_connect_account": observation["can_connect_account"] == true,
         })
         .to_string()
     });
@@ -376,8 +314,8 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
     let changed = connection
         .execute(
             "UPDATE account_connection_state SET sequence=?4,status=?5,observed_at_us=?6,
-             message=?7,error=?8,label=?9,presentation=?10,
-             last_success_at_us=COALESCE(?11,last_success_at_us),last_failure=COALESCE(?12,last_failure)
+             message=?7,error=?8,label=?9,presentation=NULL,
+             last_success_at_us=COALESCE(?10,last_success_at_us),last_failure=COALESCE(?11,last_failure)
              WHERE account_id=?1 AND config_key=?2 AND instance_id=?3 AND sequence<?4",
             params![
                 account_id,
@@ -389,7 +327,6 @@ fn observe_on(connection: &Connection, request: &Value) -> Result<Value, Analysi
                 message,
                 error,
                 label,
-                presentation,
                 last_success
                     .map(crate::time_us::parse)
                     .transpose()

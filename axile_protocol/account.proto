@@ -84,6 +84,7 @@ message Connection {
   MarketConnection market = 12;
   optional string last_success_at = 13;
   optional string last_failure_at = 14;
+  optional string last_failure_run_id = 15;
 }
 message TradingConnection {
   string status = 1;
@@ -102,7 +103,9 @@ message ConnectionSession {
   optional string label = 4;
   string kind = 5;
   reserved 6, 7;
-  Presentation presentation = 8;
+  reserved 8;
+  reserved "presentation";
+  bool can_connect_account = 9;
 }
 message ExecuteRequest {
   enum Kind { UNSPECIFIED = 0; REBALANCE = 1; CLEAR_POSITIONS = 2; }
@@ -211,7 +214,7 @@ message CorrectionResult {
   uint32 remaining = 5;
 }
 message SignalParameters { reserved 1; string error = 2; axile.quota.v1.Object parameters = 3; }
-message SignalParameterRequest { int64 account_id = 1; repeated string symbols = 2; }
+message SignalParameterRequest { int64 account_id = 1; repeated string symbols = 2; optional string run_id = 3; }
 message Trades { reserved 1; repeated RepairTrade rows = 2; }
 message PortfolioRequest {
   int64 portfolio_id = 1;
@@ -505,6 +508,7 @@ message RuntimeFrame {
   optional bytes payload = 3; // 请求省略载荷表示取消，空字节仍是合法消息。
   string method = 4;
   uint32 status = 5; // 原生 gRPC 状态码。
+  optional string run_id = 6; // 只接受服务端分配的操作 ID。
 }
 
 message ReferenceQuote { string symbol = 1; string update_time = 2; }
@@ -555,12 +559,8 @@ message ConnectionRun {
   repeated ConnectionStage steps = 5;
   string created_at = 6;
   optional string finished_at = 7;
-  ConnectionIssue error = 8;
-}
-
-message ConnectionIssue {
-  string reason_code = 1;
-  string message = 2;
+  reserved 8;
+  reserved "error";
 }
 
 message ConnectionStage {
@@ -569,32 +569,9 @@ message ConnectionStage {
   string status = 3;
   optional string started_at = 4;
   optional string finished_at = 5;
-  ConnectionIssue error = 6;
+  reserved 6;
+  reserved "error";
   StepDetails details = 7;
-}
-
-message Presentation {
-  optional string title = 1;
-  optional string summary = 2;
-  repeated Section sections = 3;
-  repeated PresentationAction actions = 4;
-}
-
-message Section {
-  optional string title = 1;
-  optional string text = 2;
-  repeated PresentationField fields = 3;
-  repeated string steps = 4;
-}
-
-message PresentationField {
-  string label = 1;
-  string value = 2;
-}
-
-message PresentationAction {
-  string label = 1;
-  string intent = 2;
 }
 
 message LastExecution {

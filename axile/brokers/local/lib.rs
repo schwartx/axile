@@ -1,4 +1,6 @@
 //! 本地同步撮合。委托只消费本轮报价，先持久化再发布成交。
+use axile_broker_abi::trace::emit as trace_sink;
+axile_broker_abi::install_trace!();
 mod quotes;
 mod settlement;
 mod trace;

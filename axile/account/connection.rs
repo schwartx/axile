@@ -1,4 +1,5 @@
 //! 登录、同代核对、断线冷却和恢复。SDK 观察不能直接把失效的账本重新置为就绪。
+use super::trace::{self, Operation};
 use super::{broker::BrokerState, db, id, pb, Account, Broker, Error, Result, Topic};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -9,7 +10,7 @@ const COOLDOWN: f64 = 30.;
 #[derive(Default)]
 pub(super) struct Connection {
     revision: Option<u64>,
-    failure: Option<Error>,
+    failed: bool,
     retry: f64,
     cooldown: f64,
     sequence: u64,
@@ -21,18 +22,17 @@ pub(super) struct Connection {
 }
 
 impl Connection {
+    pub(super) fn new(previous: Value) -> Self {
+        Self {
+            last_failure: previous,
+            ..Self::default()
+        }
+    }
     fn status(&self) -> &str {
         self.session["status"].as_str().unwrap_or("uninitialized")
     }
     fn reconcile(&self) -> bool {
         matches!(self.status(), "error" | "recovering")
-    }
-}
-
-fn redact(step: &mut Value) {
-    if !step["error"].is_null() {
-        step["error"] =
-            json!({"reason_code":step["error"]["reason_code"],"message":"连接步骤失败"});
     }
 }
 
@@ -50,7 +50,7 @@ pub fn connection_checks(settlement_queries: bool) -> &'static [(&'static str, &
 }
 
 impl Account {
-    fn begin_progress(&self, recovery: bool) {
+    fn begin_progress(&self, recovery: bool, run: &str) {
         let mut steps = if recovery {
             Vec::new()
         } else {
@@ -66,7 +66,7 @@ impl Account {
             step["status"] = json!("pending");
         }
         let mut state = self.connection.lock().unwrap();
-        state.progress = json!({"broker_type":self.plugin.id(),"run_id":id(),"status":"running","created_at":self.clock.now(),
+        state.progress = json!({"broker_type":self.plugin.id(),"run_id":run,"status":"running","created_at":self.clock.now(),
             "purpose":if recovery{"recovery"}else{"connect"},"steps":steps});
         state.sequence += 1;
         self.notify(Topic::Connection);
@@ -97,34 +97,25 @@ impl Account {
         self.notify(Topic::Connection);
     }
 
-    fn finish_progress(&self, issue: Option<&Error>) {
+    fn finish_progress(&self, success: bool) {
         let mut state = self.connection.lock().unwrap();
         let progress = &mut state.progress;
         let time = self.clock.now();
-        let error=issue.map(|e|json!({"message":e.message,"reason_code":e.reason().unwrap_or("CONNECTION.FAILED")}));
-        let mut failed = false;
         for step in progress["steps"].as_array_mut().unwrap() {
             if step["status"] == "passed" {
                 continue;
             }
-            if step["id"] == "ready" && issue.is_none() {
+            if step["id"] == "ready" && success {
                 step["status"] = json!("passed");
-            } else if issue.is_some() && !failed {
-                failed = true;
+            } else if !success && step["status"] == "running" {
                 step["status"] = json!("failed");
-                step["error"] = json!(error);
             } else {
                 step["status"] = json!("skipped");
             }
             step["finished_at"] = json!(time);
         }
-        progress["status"] = json!(if issue.is_some() {
-            "failed"
-        } else {
-            "succeeded"
-        });
+        progress["status"] = json!(if !success { "failed" } else { "succeeded" });
         progress["finished_at"] = json!(time);
-        progress["error"] = json!(error);
         state.sequence += 1;
         self.notify(Topic::Connection);
     }
@@ -136,7 +127,12 @@ impl Account {
         self.maintenance.notify_one();
     }
 
-    pub fn observe(&self, observation: Value) {
+    pub fn observe(&self, mut observation: Value) {
+        if let Some(op) = Operation::current().filter(|op| op.account() == self.account_id) {
+            if observation.is_object() {
+                observation["run_id"] = json!(op.id());
+            }
+        }
         let mut state = self.connection.lock().unwrap();
         let kind = observation["kind"].as_str().unwrap_or_default();
         if kind == "progress" {
@@ -168,8 +164,8 @@ impl Account {
         let mut history = json!({"last_success_at":state.success});
         if !state.last_failure.is_null() && state.last_failure["kind"] != "session" {
             let last = &state.last_failure;
-            history["last_failure"] = json!({"observed_at":last["observed_at"],"message":last["message"],
-                "label":last["label"],"error":last["error"],"presentation":last["presentation"]});
+            history["last_failure"] = json!({"observed_at":last["observed_at"],"run_id":last["run_id"],"message":last["message"],
+                "label":last["label"],"error":last["error"],"can_connect_account":last["can_connect_account"] == true});
         }
         drop(state);
         if kind == "session" {
@@ -177,8 +173,9 @@ impl Account {
                 observation["error"]["trader_disconnected"] == true && self.after_close();
             let request = json!({"binding":{"account_id":self.account_id,"instance_id":self.instance,"config_key":self.key},
                 "sequence":sequence,"observation":observation,"history":history,"post_close_trader_disconnect":post_close});
-            if let Err(e) = db::connection_observe(&self.path, &request) {
-                crate::runtime::trace::diagnostic(303, format_args!("账户连接观察保存失败 {e}"));
+            if db::connection_observe(&self.path, &request).is_err() {
+                // @trace 保存连接状态失败
+                trace!();
             }
         } else if status == "error" || (status == "recovering" && reconcile) {
             self.ledger
@@ -215,10 +212,25 @@ impl Account {
             if let Some(extra) = source["error"].as_object() {
                 fields.extend(extra.clone());
             }
+            fields.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "trader_disconnected"
+                        | "requires_session_recovery"
+                        | "blocked"
+                        | "retry_after"
+                        | "limited_until"
+                        | "error_scope"
+                        | "error_id"
+                        | "http_status"
+                        | "timed_out"
+                        | "code"
+                )
+            });
             fields.insert("retry_after_seconds".into(), json!(COOLDOWN as i64));
         }
         self.observe(json!({"status":status,"observed_at":self.clock.now(),"kind":"session",
-            "label":source["label"].as_str().or(label),"message":message,"error":details,"presentation":source["presentation"]}));
+            "label":source["label"].as_str().or(label),"message":message,"error":details,"can_connect_account":source["can_connect_account"] == true}));
     }
 
     pub(super) fn connection_table(
@@ -249,22 +261,13 @@ impl Account {
         if let Some(object) = progress.as_object_mut() {
             object.remove("tables");
         }
-        redact(&mut progress);
-        if let Some(steps) = progress.get_mut("steps").and_then(Value::as_array_mut) {
-            steps.iter_mut().for_each(redact);
-        }
-        let presentation = session
-            .get("presentation")
-            .filter(|v| !v.is_null())
-            .map(pb::Presentation::deserialize)
-            .transpose()?;
         let session = (!session.is_null()).then(|| pb::ConnectionSession {
             status: status.clone(),
             observed_at: session["observed_at"].as_str().unwrap_or_default().into(),
             message: session["message"].as_str().map(String::from),
             label: session["label"].as_str().map(String::from),
             kind: session["kind"].as_str().unwrap_or_default().into(),
-            presentation,
+            can_connect_account: session["can_connect_account"] == true,
         });
         Ok(pb::Connection {
             ready,
@@ -279,6 +282,7 @@ impl Account {
             market,
             last_success_at: state.success.clone(),
             last_failure_at: state.last_failure["observed_at"].as_str().map(String::from),
+            last_failure_run_id: state.last_failure["run_id"].as_str().map(String::from),
         })
     }
 
@@ -296,7 +300,7 @@ impl Account {
             return false;
         }
         let state = self.connection.lock().unwrap();
-        state.status() == "ok" && state.failure.is_none() && state.revision == Some(broker.revision)
+        state.status() == "ok" && !state.failed && state.revision == Some(broker.revision)
     }
 
     fn advance_day(&self) -> Result<()> {
@@ -321,7 +325,7 @@ impl Account {
 
     fn failed(&self, error: &Error) {
         let mut state = self.connection.lock().unwrap();
-        state.failure = Some(error.clone());
+        state.failed = true;
         state.cooldown = self.clock.monotonic() + COOLDOWN;
         drop(state);
         self.session(
@@ -345,11 +349,6 @@ impl Account {
         } else {
             "账户连接不可用，请重新连接；当前委托状态待确认".to_string()
         });
-        if let Some(cause) = &state.failure {
-            for name in ["technical_detail", "traceback"] {
-                issue.details[name] = cause.details[name].clone();
-            }
-        }
         issue.details["retry_after"] = json!(remaining);
         issue.details["error_scope"] = json!("account_connection");
         issue
@@ -362,10 +361,7 @@ impl Account {
         if self.ready_at(Some(&state)) {
             return Ok(broker);
         }
-        if !state.connected
-            && !state.recovering
-            && self.connection.lock().unwrap().failure.is_none()
-        {
+        if !state.connected && !state.recovering && !self.connection.lock().unwrap().failed {
             self.ledger
                 .invalidate_orders("账户连接异常，委托状态待确认");
             self.failed(&Error::unavailable("账户交易连接已断开"));
@@ -384,16 +380,39 @@ impl Account {
         if self.ready_at(current.as_ref()) {
             return Ok(());
         }
+        // Only actual connection work owns a new recovery. A ready check is
+        // part of the caller and must not displace a previous failed run.
+        let op = Operation::current()
+            .filter(|op| op.account() == self.account_id && op.kind() == "connect")
+            .unwrap_or_else(|| {
+                Operation::start(self.account_id, if force { "connect" } else { "recovery" })
+            });
+        op.run(|| self.connect_once(force, login, op.id(), current))
+    }
+
+    fn connect_once(
+        &self,
+        force: bool,
+        login: bool,
+        run: &str,
+        current: Option<BrokerState>,
+    ) -> Result<()> {
+        // @trace $连接
+        trace!(force, login);
         if !force && self.clock.monotonic() < self.connection.lock().unwrap().cooldown {
+            // @trace 连接仍在冷却期，未发起请求
+            trace!();
             return Err(self.unavailable());
         }
         if current.as_ref().is_some_and(|s| s.recovering) {
             return Err(Error::unavailable("交易接口正在恢复连接"));
         }
         let connected = current.as_ref().is_some_and(|s| s.connected);
-        if !connected && (current.is_some() || self.connection.lock().unwrap().failure.is_some()) {
+        if !connected && (current.is_some() || self.connection.lock().unwrap().failed) {
             if !force {
                 let mut e = Error::unavailable("交易会话已失效，需重建账户进程");
+                // @trace 交易会话已失效，需要重建账户进程
+                trace!();
                 e.details["code"] = json!("ACCOUNT_RESTART_REQUIRED");
                 return Err(e);
             }
@@ -402,9 +421,12 @@ impl Account {
         if !connected {
             self.session("connecting", None, None);
         }
-        self.begin_progress(connected);
+        self.begin_progress(connected, run);
         let result = self.establish(connected, login);
-        self.finish_progress(result.as_ref().err());
+        let ready = result.is_ok();
+        self.finish_progress(ready);
+        // @trace $连接结果
+        trace!(ready, code = result.as_ref().err().map(|e| e.code));
         if let Err(error) = &result {
             if !connected {
                 let _ = self.release_session();
@@ -425,7 +447,9 @@ impl Account {
             return Err(Error::unavailable("账户连接初始化结束，但交易通道尚未就绪"));
         }
         self.progress_step("account_assets", "running", &Value::Null);
-        let ((total, available, _, currency, _, source, _), _) = broker.assets(None, false)?;
+        let assets = broker.assets(None, false);
+        trace::assets(&assets);
+        let ((total, available, _, currency, _, source, _), _) = assets?;
         self.progress_step(
             "account_assets",
             "passed",
@@ -443,8 +467,10 @@ impl Account {
             }
         }
         if self.plugin.manifest["history_trades"] == true {
-            for error in self.sync_activity(&broker, "", false, true)? {
-                crate::runtime::trace::diagnostic(304, format_args!("账户成交补查未完成 {error}"));
+            let issues = self.sync_activity(&broker, "", false, true)?;
+            if !issues.is_empty() {
+                // @trace 成交补查有 {count} 项未完成
+                trace!(count = issues.len());
             }
         }
         let current = broker.state()?;
@@ -457,6 +483,14 @@ impl Account {
             || current.recovering
             || initial.revision != current.revision
         {
+            // @trace 委托未核清或会话已改变，需要重新核对
+            trace!(
+                complete,
+                current.connected,
+                current.recovering,
+                initial = initial.revision,
+                current.revision
+            );
             self.ledger.invalidate_orders("委托尚未完成核对");
             return Err(Error::unavailable("订单回报通道或跨会话委托尚未核清"));
         }
@@ -482,7 +516,7 @@ impl Account {
             self.generation.fetch_add(1, Ordering::Release);
         }
         state.revision = Some(revision);
-        state.failure = None;
+        state.failed = false;
         state.cooldown = 0.;
         state.retry = 0.;
         drop(state);
@@ -491,8 +525,9 @@ impl Account {
     }
 
     pub(super) fn finish_quota(&self) {
-        if let Err(error) = self.risk.finish(self) {
-            crate::runtime::trace::diagnostic(305, format_args!("账户额度会话提交失败 {error:?}"));
+        if self.risk.finish(self).is_err() {
+            // @trace 提交额度会话失败
+            trace!();
             self.stop(false);
         }
         self.maintenance.notify_one();
@@ -528,7 +563,7 @@ impl Account {
         }
         self.release_session()?;
         let mut state = self.connection.lock().unwrap();
-        state.failure = None;
+        state.failed = false;
         state.retry = 0.;
         state.cooldown = 0.;
         drop(state);
@@ -547,7 +582,7 @@ impl Account {
         let broker = self.broker_state()?;
         let deadline = {
             let state = self.connection.lock().unwrap();
-            if (broker.is_none() && state.failure.is_none()) || state.status() == "disconnected" {
+            if (broker.is_none() && !state.failed) || state.status() == "disconnected" {
                 return Ok(None);
             }
             state.cooldown.max(state.retry)
@@ -599,7 +634,10 @@ impl Account {
                 Ok(Some(at)) => at,
                 Ok(None) => continue,
                 Err(error) => {
-                    crate::runtime::trace::diagnostic(306, format_args!("账户恢复失败 {error:?}"));
+                    Operation::start(self.account_id, "maintenance").run(|| {
+                        // @trace 账户维护暂未完成，已安排下一次检查
+                        trace!(error.code)
+                    });
                     self.clock.monotonic() + COOLDOWN
                 }
             };

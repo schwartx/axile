@@ -11,7 +11,7 @@ from pathlib import Path
 
 from axile.algorithms.algorithm_loading import get_algorithm_directories
 from axile.main.adapters import callbacks
-from axile.main.execution_trace import setup_trace, trace_root
+from axile.main.execution_trace import setup_trace
 from axile.main.supervisor import account_services
 from axile.notifications.default_account import DEFAULT_ACCOUNT_NOTIFICATION_CODE
 from axile.notifications.default_system import DEFAULT_SYSTEM_NOTIFICATION_CODE
@@ -40,7 +40,7 @@ def _configuration(headless: bool) -> dict:
             if (spec := find_spec(tool)) and spec.origin
         },
         "package_root": str(Path(__file__).resolve().parents[2]),
-        "trace_root": str(trace_root()) if is_configured() else None,
+        "trace_root": os.environ.get("AXILE_TRACE_DIR") or None,
         "algorithm_directories": [str(path.expanduser().resolve()) for path in get_algorithm_directories()],
         "default_account_notification_code": DEFAULT_ACCOUNT_NOTIFICATION_CODE,
         "default_system_notification_code": DEFAULT_SYSTEM_NOTIFICATION_CODE,

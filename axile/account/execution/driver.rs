@@ -159,11 +159,7 @@ pub struct Run {
 }
 impl Run {
     fn trace_owner(&self, id: u64) {
-        crate::runtime::trace::record(111, || {
-            axile_trace::bind_leg(id);
-            axile_trace::value(111, &self.inputs.account_id);
-            axile_trace::value(111, &self.key);
-        });
+        crate::runtime::trace::owner(id, self.inputs.account_id, &self.key);
     }
     pub fn complete(&self, cmd: Arc<Command>, reply: Response) {
         self.completed.lock().unwrap().push((cmd, reply));
@@ -296,7 +292,7 @@ impl Run {
                         account.progress(&run.key, "executing");
                     }
                     let run = run.clone();
-                    workers.spawn_blocking(move || {
+                    workers.spawn_blocking(crate::runtime::trace::Operation::capture(move || {
                         let reply = super::dispatch::with_command(
                             &run.session.identity.instance_id,
                             &run.engine,
@@ -304,7 +300,7 @@ impl Run {
                             || super::commands::perform(&run, &cmd),
                         );
                         (cmd, reply)
-                    });
+                    }));
                 }
             }
             if batch.finished {
@@ -375,8 +371,9 @@ pub(super) fn drive(
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
         let args = serde_json::json!({"symbols": [], "contracts": {}});
-        if let Err(error) = run.broker.request("subscribe", &args, None, None) {
-            crate::runtime::trace::diagnostic(307, format_args!("结束执行行情订阅失败 {error}"));
+        if run.broker.request("subscribe", &args, None, None).is_err() {
+            // @trace 结束执行行情订阅失败
+            trace!();
         }
     }
     let (summary, assets) = {

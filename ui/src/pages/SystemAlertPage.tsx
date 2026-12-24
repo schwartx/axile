@@ -1,3 +1,5 @@
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
+import { trialFailure } from '@/lib/api/operation'
 import { BrowserNotificationSetting } from '@/features/notification/BrowserNotificationSetting'
 import { ExternalLink } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
@@ -18,8 +20,8 @@ export function SystemAlertPage() {
   const test = usePythonRun<TestResult>({
     code: 'default', contextKey: JSON.stringify([key, draft?.mode, state.configured]),
     enabled: !state.saveState.saving && draft?.mode === 'default' && Boolean(key ?? state.configured),
-    execute: () => testFeishu(key), failed: (cause) => ({ ok: false, message: String(cause) }),
-    toEditorResult: (result) => ({ valid: result.ok, errorMessage: result.ok ? null : result.message }),
+    execute: () => testFeishu(key), failed: trialFailure,
+    toEditorResult: (result) => ({ valid: result.ok, errorMessage: result.ok ? null : result.message, operation: result.operation }),
   })
   if (state.loadError && !draft) return <ErrorNotice intent="read" title="系统告警配置读取失败" error={state.loadError} onRetry={() => void state.reload()} />
   if (!draft || !baseline) return <EditLoading />
@@ -41,7 +43,7 @@ export function SystemAlertPage() {
             </button>
           )}
         />
-        {test.result && <p role="status" className={`mt-2 break-words text-[13px] ${test.result.ok ? 'text-ink-2' : 'text-warn'}`}>{test.stale ? '上次测试结果 · ' : ''}{test.result.message}</p>}
+        {test.result && <p role="status" className={`mt-2 break-words text-[13px] ${test.result.ok ? 'text-ink-2' : 'text-warn'}`}>{test.stale ? '上次测试结果 · ' : ''}{test.result.message} <DiagnosticButton target={test.result.operation} /></p>}
         <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-ink-3">
           <Link data-setting="自定义执行通知函数" to="/settings/notification" className="inline-flex items-center gap-1 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">
             自定义执行通知函数 <ExternalLink size={13} aria-hidden />

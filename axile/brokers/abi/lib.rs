@@ -1,4 +1,6 @@
 //! Shared declarations generated from the public C header.
+pub mod trace;
+pub use axile_trace_site::trace;
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
 
 impl AxStr {

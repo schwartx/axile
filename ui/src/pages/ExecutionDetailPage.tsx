@@ -17,7 +17,8 @@ import { NumberTicker } from '@/components/ui/NumberTicker'
 import { withViewTransition } from '@/lib/viewTransition'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { formatDuration } from '@/components/ui/duration'
-import { ExecutionErrorEvidence } from '@/features/history/ExecutionErrorEvidence'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
+import { catalogEvidence } from '@/features/history/executionErrorAdapter'
 import { readEvidencePages, type EvidencePage } from '@/features/history/executionErrorAdapter'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
@@ -490,11 +491,10 @@ function BookendRow({
  * （意图→决策→下单→成交→到位）、外层生命周期脊柱、可下钻的原始证据。成功时安静、失败时在
  * 断点处变红。
  */
-function ExecutionCopyActions({ executionId, attachments, disabled }: {
-  executionId: string; attachments: ExecutionArtifact[]; disabled: boolean
+function ExecutionIdentity({ executionId, accountId }: {
+  executionId: string; accountId: number
 }) {
-  type Target = 'id' | 'attachments'
-  const [feedback, setFeedback] = useState<{ target: Target; ok: boolean } | null>(null)
+  const [feedback, setFeedback] = useState<{ ok: boolean } | null>(null)
   const lastRequest = useRef(0)
   useEffect(() => {
     if (!feedback?.ok) return
@@ -502,17 +502,17 @@ function ExecutionCopyActions({ executionId, attachments, disabled }: {
     return () => window.clearTimeout(timer)
   }, [feedback])
 
-  async function copy(target: Target) {
+  async function copy() {
     const request = ++lastRequest.current
     setFeedback(null)
     try {
-      await navigator.clipboard.writeText(target === 'id' ? executionId : JSON.stringify(attachments, null, 2))
-      if (request === lastRequest.current) setFeedback({ target, ok: true })
+      await navigator.clipboard.writeText(executionId)
+      if (request === lastRequest.current) setFeedback({ ok: true })
     } catch {
-      if (request === lastRequest.current) setFeedback({ target, ok: false })
+      if (request === lastRequest.current) setFeedback({ ok: false })
     }
   }
-  const icon = (target: Target) => feedback?.ok && feedback.target === target
+  const icon = feedback?.ok
     ? <Check size={14} aria-hidden="true" className="text-accent" /> : <Copy size={14} aria-hidden="true" />
   const buttonClass = 'inline-flex min-h-6 items-center justify-center gap-1 rounded-sm px-1 text-ink-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40'
   return <div className="flex flex-wrap items-center gap-x-3 text-[12px] text-ink-3">
@@ -523,14 +523,12 @@ function ExecutionCopyActions({ executionId, attachments, disabled }: {
         </span>
       </Tooltip>
       <Tooltip content="复制执行 ID">
-        <button type="button" aria-label="复制执行 ID" className={buttonClass} onClick={() => void copy('id')}>{icon('id')}</button>
+        <button type="button" aria-label="复制执行 ID" className={buttonClass} onClick={() => void copy()}>{icon}</button>
       </Tooltip>
     </span>
-    {attachments.length > 0 && <button type="button" className={buttonClass} disabled={disabled} onClick={() => void copy('attachments')}>
-      {icon('attachments')}复制原始附件（{attachments.length}）
-    </button>}
+    <DiagnosticButton target={{ accountId, runId: executionId }} />
     <span role="status" className={feedback && !feedback.ok ? 'text-warn' : 'sr-only'}>
-      {feedback && (feedback.target === 'id' ? '执行 ID' : '原始附件') + (feedback.ok ? '已复制' : '复制失败，请重试')}
+      {feedback && '执行 ID' + (feedback.ok ? '已复制' : '复制失败，请重试')}
     </span>
   </div>
 }
@@ -622,15 +620,14 @@ export function ExecutionDetailPage() {
       {progressStale ? `进度更新中断 · ${phaseLabel(phase)}` : knownPhase ? `当前阶段 · ${phaseLabel(phase)}` : '进度待同步'}
     </SpineRow>
   )
-  const conclusionState = model?.conclusion.state
-  const errorDetails = conclusionState !== 'SUCCEEDED' && conclusionState !== 'NOOP' && (
-    <ExecutionErrorEvidence accountId={accountId} executionId={executionId} status={status.data} events={rawEvents}
-      showError={model?.conclusion.warning === true}
-      summary={model?.failure ? shortErrorReason(model.failure.human) : undefined}
-      label={model?.failure ? '查看错误详情 ›' : undefined} className="mt-2" />
-  )
-  const identity = executionId && <ExecutionCopyActions key={executionId} executionId={executionId} attachments={model?.artifacts ?? []}
-    disabled={artifacts.data?.complete !== true || !!artifacts.error || artifacts.loading || artifacts.refreshing} />
+  const errorDetails = model?.conclusion.warning && <div className="mt-2 space-y-1 text-[13px] text-warn">
+    {rawEvents.map(event => {
+      const item = catalogEvidence(event)
+      return item && <p key={event.id ?? event.seq}>{item.label.split(' · ')[0]} {shortErrorReason(item.value)}</p>
+    })}
+    {model.failure && <p>{shortErrorReason(model.failure.human)}</p>}
+  </div>
+  const identity = executionId && <ExecutionIdentity key={executionId} accountId={accountId} executionId={executionId} />
 
   return (
     <section>

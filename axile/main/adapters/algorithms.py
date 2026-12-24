@@ -8,6 +8,9 @@ from axile.algorithms.algorithm_loading import load_configured_algorithm_directo
 from axile.algorithms.core.base import AlgorithmMetadata, list_algorithms_metadata
 from axile.main.adapters import AdapterError
 from axile.shared.config import is_configured
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 _load_lock = asyncio.Lock()
 _loaded = False
@@ -99,5 +102,7 @@ def load_algorithm_file(preview: dict, file: str) -> list[dict[str, Any]]:
         if not result:
             raise ValueError("文件未成功注册算法")
         return result
-    except Exception as exc:
-        raise AdapterError(status_code=400, detail=f"加载失败：{exc}") from exc
+    except Exception:
+        # @trace 算法文件未能加载
+        trace()
+        raise AdapterError(status_code=400, detail="加载失败，请检查算法文件及依赖") from None

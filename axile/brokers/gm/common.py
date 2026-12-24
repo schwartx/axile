@@ -21,7 +21,9 @@ from axile.shared._native._core import gm_to_axile
 from axile.shared._native._trading import Order, PriceData, Trade
 from axile.shared.constants import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 def from_gm_price(tick: dict[str, Any], *, source: str = "") -> PriceData:
@@ -143,25 +145,36 @@ def _effect(row: dict[str, Any]) -> str:
 def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
     """仅将有效成交回报转换为成交；其他回报保留在交易接口日志中。"""
     if trade.get("exec_type") != ExecType_Trade:
-        trace(trade.get("symbol"), trade.get("exec_id"), trade.get("volume"), trade.get("price"))
+        trace(trade.get("symbol"), trade.get("exec_id"), trade.get("exec_type"))
         return None
     try:
         trade_volume = float(trade.get("volume", 0))
         trade_price = float(trade.get("price", 0))
     except (TypeError, ValueError, OverflowError):
-        trace(trade.get("symbol"), trade.get("exec_id"), trade.get("volume"), trade.get("price"))
+        # @trace 成交数量或价格无法转换
+        trace(trade.get("symbol"), trade.get("exec_id"))
         return None
     if any(isinstance(trade.get(key), bool) for key in ("volume", "price")) or not (
         math.isfinite(trade_volume) and trade_volume > 0 and math.isfinite(trade_price) and trade_price > 0
     ):
-        trace(trade.get("symbol"), trade.get("exec_id"), trade.get("volume"), trade.get("price"))
+        # @trace 成交数量或价格无效
+        trace(trade.get("symbol"), trade.get("exec_id"), trade_volume, trade_price)
         return None
     trade_time = trade.get("created_at")
     if isinstance(trade_time, datetime):
         trade_time = trade_time.isoformat()
 
     gm_symbol = str(trade.get("symbol", ""))
-    trace(trade.get("symbol"), trade.get("exec_id"), trade.get("order_id"), trade.get("amount"), trade.get("cost"))
+    trace(
+        gm_symbol,
+        trade.get("exec_id"),
+        trade.get("order_id"),
+        trade.get("cl_ord_id"),
+        trade_volume,
+        trade_price,
+        trade.get("amount"),
+        trade.get("cost"),
+    )
     return Trade(
         direction={OrderSide_Buy: "BUY", OrderSide_Sell: "SELL"}.get(trade.get("side"), ""),
         offset=_effect(trade),
@@ -201,15 +214,19 @@ def from_gm_order(order: dict[str, Any]) -> Order:
 
     gm_symbol = str(order.get("symbol", ""))
     trace(
-        order.get("symbol"),
+        gm_symbol,
         order.get("order_id"),
+        order.get("cl_ord_id"),
+        order.get("status"),
+        order.get("volume"),
+        order.get("filled_volume"),
+        order.get("price"),
         order.get("ex_ord_id"),
         order.get("order_business"),
         order.get("order_style"),
         order.get("order_duration"),
         order.get("order_qualifier"),
         order.get("ord_rej_reason"),
-        order.get("ord_rej_reason_detail"),
         order.get("algo_order_id"),
         order.get("filled_amount"),
         order.get("value"),

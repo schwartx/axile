@@ -286,15 +286,6 @@ impl Driver {
             let cmd = &self.quota_waits[&key];
             let _leg = crate::decision::leg(cmd.leg);
             let check = self.eligible(book, risk, cmd, now, &risk.controls[&id], &window);
-            if !matches!(check, Ok(true)) {
-                let failure = check.as_ref().err();
-                crate::decision::emit(crate::decision::Decision::Dispatch {
-                    ticket: cmd.ticket,
-                    allowed: false,
-                    error: failure.map_or("", |e| e.code.as_str()),
-                    retry: failure.and_then(|e| e.retry_after),
-                });
-            }
             let failure = if matches!(&check, Ok(true)) {
                 let usage = risk.controls.get_mut(&id).unwrap();
                 match risk.quota.reserve(usage, key, &window)? {
@@ -324,7 +315,14 @@ impl Driver {
                 }
             } else {
                 risk.quota.release(key, wall);
-                check.err()
+                let failure = check.err();
+                // @trace 未授权发送本次请求
+                trace!(
+                    cmd.ticket,
+                    error = failure.as_ref().map(|e| e.code.as_str()),
+                    retry = failure.as_ref().and_then(|e| e.retry_after),
+                );
+                failure
             };
             let cmd = self.quota_waits.remove(&key).unwrap();
             self.respond(

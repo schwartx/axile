@@ -27,7 +27,12 @@ pub(crate) fn market_config(plugin: &Plugin, source: &Value) -> Result<Value> {
     Ok(config)
 }
 
-pub fn read(plugin: &Plugin, source: &Value, operation: &str, args: &Value) -> Result<Response> {
+pub fn read(
+    plugin: &Plugin,
+    source: &Value,
+    operation: &'static str,
+    args: &Value,
+) -> Result<Response> {
     let config = match operation {
         "income_start" | "signal_contract" | "signal_parameters" => json!({}),
         "subscribe" | "signal_quotes" | "history_prices" => market_config(plugin, source)?,

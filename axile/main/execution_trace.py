@@ -12,12 +12,13 @@ from axile.shared._native import _core
 
 def trace_root() -> Path:
     """每个业务数据库使用独立的 Trace 目录。"""
+    from axile.shared.config import CONFIG_TOML_PATH, is_configured
     from axile.shared.native_store import database_path
 
-    if directory := os.environ.get("AXILE_TRACE_DIR"):
-        return Path(directory)
-    database = Path(database_path()).resolve()
-    return database.with_name(database.name + ".trace")
+    if "AXILE_TRACE_DIR" in os.environ:
+        return Path(os.environ["AXILE_TRACE_DIR"])
+    owner = Path(database_path()).resolve() if is_configured() else CONFIG_TOML_PATH
+    return owner.with_name(owner.name + ".trace")
 
 
 def _root() -> Path:
@@ -30,28 +31,29 @@ def _root() -> Path:
     return root
 
 
-def setup_trace() -> None:
-    """目录校验通过后，异步预热当前进程的 Ring，不等待文件创建。"""
-    from axile.shared.config import is_configured
+def _directory() -> str:
+    # Empty propagates an explicit failure/disable to all child processes.
+    # Removing the variable would silently re-enable the default directory.
+    if os.environ.get("AXILE_TRACE_DIR") == "":
+        return ""
+    try:
+        return str(_root())
+    except (OSError, ValueError, RuntimeError):
+        print("无法初始化 Trace 目录", file=sys.stderr)
+        return ""
 
-    if is_configured() or os.environ.get("AXILE_TRACE_DIR"):
-        try:
-            os.environ["AXILE_TRACE_DIR"] = str(_root())
-            _core.trace_warmup()
-        except (OSError, ValueError):
-            print("无法初始化 Trace 目录", file=sys.stderr)
-            os.environ.pop("AXILE_TRACE_DIR", None)
+
+def setup_trace() -> None:
+    """目录校验通过后异步预热。初始向导使用配置文件旁的独立目录。"""
+    directory = _directory()
+    os.environ["AXILE_TRACE_DIR"] = directory
+    if directory:
+        _core.trace_warmup()
 
 
 def trace_environment() -> dict[str, str]:
-    """仅给账户子进程传递 Rust Trace 的内部目录。"""
-    env = os.environ.copy()
-    try:
-        env["AXILE_TRACE_DIR"] = str(_root())
-    except (OSError, ValueError):
-        print("无法初始化 Trace 目录", file=sys.stderr)
-        env.pop("AXILE_TRACE_DIR", None)
-    return env
+    """仅给账户子进程传递已核实的 Trace 目录或禁用状态。"""
+    return {**os.environ, "AXILE_TRACE_DIR": _directory()}
 
 
 def collect(pid: int | None = None) -> None:

@@ -2,158 +2,31 @@
 #include <algorithm>
 #include <charconv>
 
-static std::atomic<AxTraceScope> trace_scope{nullptr};
-
-extern "C" AX_EXPORT void axile_broker_trace_v1(AxTraceScope scope) {
-    trace_scope.store(scope);
-}
-
 namespace ctp {
-static std::atomic<AxTraceEmit> trace_emit{nullptr};
-static std::atomic<uint32_t> trace_base{0};
-static constexpr uint8_t types_101[] = {7, 7, 2, 2, 3, 3, 5, 7, 7, 2, 7, 7, 2, 7, 7, 7, 5, 7, 2, 2, 7, 7, 2, 3, 2, 7, 7};
-static constexpr uint8_t types_102[] = {7, 7, 7, 3, 5, 7, 7, 7, 7, 2, 2, 2, 7};
-static constexpr uint8_t types_103[] = {3, 7};
-static constexpr uint8_t types_112[] = {7, 7, 5, 5, 5};
-static constexpr uint8_t types_113[] = {7, 7, 2, 2, 2, 3, 3, 3, 5, 5, 5, 5, 5, 5, 5, 5, 5, 3, 5, 3, 3, 5, 5, 5, 5, 3, 3, 5, 5, 5, 7};
-static constexpr AxTraceLayout layouts[] = {
-    {101, {types_101, sizeof(types_101)}},
-    {102, {types_102, sizeof(types_102)}},
-    {103, {types_103, sizeof(types_103)}},
-    {112, {types_112, sizeof(types_112)}},
-    {113, {types_113, sizeof(types_113)}},
-};
-static void ready(uint32_t base, AxTraceEmit emit) {
-    trace_base.store(base);
-    trace_emit.store(emit);
-}
-extern "C" AX_EXPORT const AxTraceLayout *axile_broker_schemas_v1(size_t *count, AxTraceReady *set) {
-    *count=std::size(layouts);
-    *set=ready;
-    return layouts;
-}
-static AxTraceValue number_bits(double n) {
-    uint64_t bits;
-    std::memcpy(&bits,&n,sizeof(bits));
-    return {bits,{}};
-}
 static void trace_fields(const Order &r) {
-    if (auto emit = trace_emit.load(std::memory_order_acquire)) {
-        AxTraceValue fields[] = {
-            {0, view(r.OrderRef)},
-            {0, view(r.OrderSysID)},
-            {uint8_t(r.OrderSubmitStatus), {}},
-            {uint8_t(r.ForceCloseReason), {}},
-            {uint64_t(r.MinVolume), {}},
-            {uint64_t(r.VolumeTraded), {}},
-            number_bits(r.LimitPrice),
-            {0, view(r.ActiveTime)},
-            {0, view(r.CancelTime)},
-            {uint8_t(r.ContingentCondition), {}},
-            {0, view(r.GTDDate)},
-            {0, view(r.CombHedgeFlag)},
-            {uint8_t(r.OrderPriceType), {}},
-            {0, view(r.UpdateTime)},
-            {0, view(r.OrderLocalID)},
-            {0, view(r.StatusMsg)},
-            number_bits(r.StopPrice),
-            {0, view(r.SuspendTime)},
-            {uint8_t(r.TimeCondition), {}},
-            {uint8_t(r.VolumeCondition), {}},
-            {0, view(r.InstrumentID)},
-            {0, view(r.ExchangeID)},
-            {uint8_t(r.OrderStatus), {}},
-            {uint64_t(r.VolumeTotalOriginal), {}},
-            {uint8_t(r.Direction), {}},
-            {0, view(r.CombOffsetFlag)},
-            {0, view(r.TradingDay)}
-        };
-        static_assert(std::size(fields) == sizeof(types_101));
-        emit((trace_base.load() + 1) * 2, &layouts[0], fields);
-    }
+    AX_TRACE(r.OrderRef, r.OrderSysID, r.OrderSubmitStatus, r.ForceCloseReason, r.MinVolume, r.VolumeTraded,
+             r.LimitPrice, r.ActiveTime, r.CancelTime, r.ContingentCondition, r.GTDDate, r.CombHedgeFlag,
+             r.OrderPriceType, r.UpdateTime, r.OrderLocalID, r.StopPrice, r.SuspendTime, r.TimeCondition,
+             r.VolumeCondition, r.InstrumentID, r.ExchangeID, r.OrderStatus, r.VolumeTotalOriginal,
+             r.Direction, r.CombOffsetFlag, r.TradingDay);
 }
 static void trace_fields(const Trade &r) {
-    if (auto emit = trace_emit.load(std::memory_order_acquire)) {
-        AxTraceValue fields[] = {
-            {0, view(r.OrderRef)},
-            {0, view(r.OrderSysID)},
-            {0, view(r.TradeID)},
-            {uint64_t(r.Volume), {}},
-            number_bits(r.Price),
-            {0, view(r.TradeTime)},
-            {0, view(r.TradeDate)},
-            {0, view(r.InstrumentID)},
-            {0, view(r.ExchangeID)},
-            {uint8_t(r.Direction), {}},
-            {uint8_t(r.OffsetFlag), {}},
-            {uint8_t(r.HedgeFlag), {}},
-            {0, view(r.TradingDay)}
-        };
-        static_assert(std::size(fields) == sizeof(types_102));
-        emit((trace_base.load() + 2) * 2, &layouts[1], fields);
-    }
+    AX_TRACE(r.OrderRef, r.OrderSysID, r.TradeID, r.Volume, r.Price, r.TradeTime, r.TradeDate, r.InstrumentID,
+             r.ExchangeID, r.Direction, r.OffsetFlag, r.HedgeFlag, r.TradingDay);
 }
 static void trace_fields(const Info &r) {
-    if (auto emit = trace_emit.load(std::memory_order_acquire)) {
-        AxTraceValue fields[] = {
-            {uint64_t(r.ErrorID), {}},
-            {0, view(r.ErrorMsg)}
-        };
-        static_assert(std::size(fields) == sizeof(types_103));
-        emit((trace_base.load() + 3) * 2, &layouts[2], fields);
-    }
+    AX_TRACE(r.ErrorID);
 }
 static void trace_fields(const CThostFtdcTradingAccountField &r) {
-    if (auto emit = trace_emit.load(std::memory_order_acquire)) {
-        AxTraceValue fields[] = {
-            {0, view(r.TradingDay)},
-            {0, view(r.CurrencyID)},
-            number_bits(r.Balance),
-            number_bits(r.Available),
-            number_bits(r.Commission)
-        };
-        static_assert(std::size(fields) == sizeof(types_112));
-        emit((trace_base.load() + 4) * 2, &layouts[3], fields);
-    }
+    AX_TRACE(r.TradingDay, r.CurrencyID, r.Balance, r.Available, r.Commission);
 }
 static void trace_fields(const CThostFtdcInvestorPositionField &r) {
-    if (auto emit = trace_emit.load(std::memory_order_acquire)) {
-        AxTraceValue fields[] = {
-            {0, view(r.InstrumentID)},
-            {0, view(r.ExchangeID)},
-            {uint8_t(r.PosiDirection), {}},
-            {uint8_t(r.PositionDate), {}},
-            {uint8_t(r.HedgeFlag), {}},
-            {uint64_t(r.YdPosition), {}},
-            {uint64_t(r.LongFrozen), {}},
-            {uint64_t(r.ShortFrozen), {}},
-            number_bits(r.OpenCost),
-            number_bits(r.CloseProfit),
-            number_bits(r.CloseProfitByDate),
-            number_bits(r.CloseProfitByTrade),
-            number_bits(r.UseMargin),
-            number_bits(r.ExchangeMargin),
-            number_bits(r.FrozenMargin),
-            number_bits(r.FrozenCash),
-            number_bits(r.FrozenCommission),
-            {uint64_t(r.StrikeFrozen), {}},
-            number_bits(r.StrikeFrozenAmount),
-            {uint64_t(r.AbandonFrozen), {}},
-            {uint64_t(r.TasPosition), {}},
-            number_bits(r.TasPositionCost),
-            number_bits(r.SettlementPrice),
-            number_bits(r.MarginRateByMoney),
-            number_bits(r.MarginRateByVolume),
-            {uint64_t(r.Position), {}},
-            {uint64_t(r.TodayPosition), {}},
-            number_bits(r.PositionCost),
-            number_bits(r.PositionProfit),
-            number_bits(r.PreSettlementPrice),
-            {0, view(r.TradingDay)}
-        };
-        static_assert(std::size(fields) == sizeof(types_113));
-        emit((trace_base.load() + 5) * 2, &layouts[4], fields);
-    }
+    AX_TRACE(r.InstrumentID, r.ExchangeID, r.PosiDirection, r.PositionDate, r.HedgeFlag, r.YdPosition,
+             r.LongFrozen, r.ShortFrozen, r.OpenCost, r.CloseProfit, r.CloseProfitByDate,
+             r.CloseProfitByTrade, r.UseMargin, r.ExchangeMargin, r.FrozenMargin, r.FrozenCash,
+             r.FrozenCommission, r.StrikeFrozen, r.StrikeFrozenAmount, r.AbandonFrozen, r.TasPosition,
+             r.TasPositionCost, r.SettlementPrice, r.MarginRateByMoney, r.MarginRateByVolume, r.Position,
+             r.TodayPosition, r.PositionCost, r.PositionProfit, r.PreSettlementPrice, r.TradingDay);
 }
 struct Identity {
     string id, system, sys, exchange, ref, front_id, session_id;
@@ -303,17 +176,22 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
 #undef QUERY
 
     // The Rust scope owns the record until receive() and the host callback both return.
-    template <class F> void trace_receive(uint32_t site, F fn) noexcept {
-        auto body = [&]() noexcept { receive(fn); };
-        if (auto scope = trace_scope.load()) {
-            scope(site, [](void *p) noexcept { (*static_cast<decltype(body) *>(p))(); }, &body);
-        } else {
-            body();
+    template <class F> void trace_receive(F fn) noexcept {
+        bool called = false;
+        auto body = [&]() noexcept {
+            if (!called) {
+                called = true;
+                receive(fn);
+            }
+        };
+        if (auto scope = diagnostic::scope.load()) {
+            scope([](void *p) noexcept { (*static_cast<decltype(body) *>(p))(); }, &body);
         }
+        if (!called) body();
     }
     void OnRtnOrder(Order *p) override {
         if (p)
-            trace_receive(101, [&] { return report(*p); });
+            trace_receive([&] { return report(*p); });
     }
     int report(const Order &r, const AxCall *call = nullptr, const string &target = "", bool pending = false) {
         trace_fields(r);
@@ -351,7 +229,7 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
     }
     void OnRtnTrade(Trade *p) override {
         if (p)
-            trace_receive(102, [&] { return report(*p); });
+            trace_receive([&] { return report(*p); });
     }
     int report(const Trade &r, const AxCall *call = nullptr) {
         trace_fields(r);
@@ -401,10 +279,10 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
         return host.order(host.ctx, &o);
     }
     void OnRspOrderInsert(CThostFtdcInputOrderField *p, Info *e, int, bool) override {
-        trace_receive(103, [&] { return rejected_order(p, e); });
+        trace_receive([&] { return rejected_order(p, e); });
     }
     void OnErrRtnOrderInsert(CThostFtdcInputOrderField *p, Info *e) override {
-        trace_receive(104, [&] { return rejected_order(p, e); });
+        trace_receive([&] { return rejected_order(p, e); });
     }
     int cancel_error(int id, Info *e) {
         if (!e || !e->ErrorID)
@@ -423,10 +301,10 @@ struct Broker final : Connection, CThostFtdcTraderSpi {
                                          {"message", message(e)}});
     }
     void OnRspOrderAction(CThostFtdcInputOrderActionField *p, Info *e, int id, bool) override {
-        trace_receive(105, [&] { return cancel_error(id ? id : (p ? p->RequestID : 0), e); });
+        trace_receive([&] { return cancel_error(id ? id : (p ? p->RequestID : 0), e); });
     }
     void OnErrRtnOrderAction(CThostFtdcOrderActionField *p, Info *e) override {
-        trace_receive(106, [&] { return cancel_error(p ? p->RequestID : 0, e); });
+        trace_receive([&] { return cancel_error(p ? p->RequestID : 0, e); });
     }
     int option_report(const string &ref, const Info *e, char result = 0, char submit = 0) {
         std::lock_guard guard(mutex);

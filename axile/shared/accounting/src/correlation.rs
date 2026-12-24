@@ -225,9 +225,37 @@ impl Resident {
         }
     }
 
+    /// Even a push with an order number can precede its synchronous receipt.
+    /// A symbol selects a reservation, never a leg. Only its confirmed order
+    /// number (or an explicit exchange alias) can release these references.
+    pub fn report_leg(
+        &mut self,
+        key: &crate::resident::Key,
+        pending: impl FnOnce() -> Option<NonZeroU128>,
+    ) -> Option<u64> {
+        if self.session.identity_conflict || key.1.is_empty() {
+            return None;
+        }
+        if let Some(leg) = self.order_leg(key) {
+            return Some(leg);
+        }
+        let reservation = self.session.execution.reservations.get_mut(&key.0)?;
+        if reservation.state == crate::execution::SendState::Sending {
+            const MAX_EARLY_CALLBACKS: usize = 256;
+            if reservation.early_traces.len() < MAX_EARLY_CALLBACKS {
+                if let Some(reference) = pending() {
+                    reservation.early_traces.push((key.1.clone(), reference));
+                }
+            }
+        }
+        None
+    }
+
     fn resolve_trace(&mut self, reference: Option<NonZeroU128>, row: &TradeRow) {
         if let Some(reference) = reference {
-            if let Some(leg) = self.order_leg(&(row.0 .0.clone(), row.1 .0.clone())) {
+            if let Some(leg) =
+                self.report_leg(&(row.0 .0.clone(), row.1 .0.clone()), || Some(reference))
+            {
                 self.session.resolved_traces.push((reference, leg));
             }
         }

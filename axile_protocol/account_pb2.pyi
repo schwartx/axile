@@ -83,7 +83,7 @@ class ConnectRequest(_message.Message):
     def __init__(self, force: bool = ..., connect_account: bool = ...) -> None: ...
 
 class Connection(_message.Message):
-    __slots__ = ("ready", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market", "last_success_at", "last_failure_at")
+    __slots__ = ("ready", "needs_reconciliation", "sequence", "sampled_at_ms", "trading", "market", "last_success_at", "last_failure_at", "last_failure_run_id")
     READY_FIELD_NUMBER: _ClassVar[int]
     NEEDS_RECONCILIATION_FIELD_NUMBER: _ClassVar[int]
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
@@ -92,6 +92,7 @@ class Connection(_message.Message):
     MARKET_FIELD_NUMBER: _ClassVar[int]
     LAST_SUCCESS_AT_FIELD_NUMBER: _ClassVar[int]
     LAST_FAILURE_AT_FIELD_NUMBER: _ClassVar[int]
+    LAST_FAILURE_RUN_ID_FIELD_NUMBER: _ClassVar[int]
     ready: bool
     needs_reconciliation: bool
     sequence: int
@@ -100,7 +101,8 @@ class Connection(_message.Message):
     market: MarketConnection
     last_success_at: str
     last_failure_at: str
-    def __init__(self, ready: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ..., last_success_at: _Optional[str] = ..., last_failure_at: _Optional[str] = ...) -> None: ...
+    last_failure_run_id: str
+    def __init__(self, ready: bool = ..., needs_reconciliation: bool = ..., sequence: _Optional[int] = ..., sampled_at_ms: _Optional[int] = ..., trading: _Optional[_Union[TradingConnection, _Mapping]] = ..., market: _Optional[_Union[MarketConnection, _Mapping]] = ..., last_success_at: _Optional[str] = ..., last_failure_at: _Optional[str] = ..., last_failure_run_id: _Optional[str] = ...) -> None: ...
 
 class TradingConnection(_message.Message):
     __slots__ = ("status", "session", "progress")
@@ -121,20 +123,20 @@ class MarketConnection(_message.Message):
     def __init__(self, status: _Optional[str] = ..., sampled_at_ms: _Optional[int] = ...) -> None: ...
 
 class ConnectionSession(_message.Message):
-    __slots__ = ("status", "observed_at", "message", "label", "kind", "presentation")
+    __slots__ = ("status", "observed_at", "message", "label", "kind", "can_connect_account")
     STATUS_FIELD_NUMBER: _ClassVar[int]
     OBSERVED_AT_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_FIELD_NUMBER: _ClassVar[int]
     LABEL_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
-    PRESENTATION_FIELD_NUMBER: _ClassVar[int]
+    CAN_CONNECT_ACCOUNT_FIELD_NUMBER: _ClassVar[int]
     status: str
     observed_at: str
     message: str
     label: str
     kind: str
-    presentation: Presentation
-    def __init__(self, status: _Optional[str] = ..., observed_at: _Optional[str] = ..., message: _Optional[str] = ..., label: _Optional[str] = ..., kind: _Optional[str] = ..., presentation: _Optional[_Union[Presentation, _Mapping]] = ...) -> None: ...
+    can_connect_account: bool
+    def __init__(self, status: _Optional[str] = ..., observed_at: _Optional[str] = ..., message: _Optional[str] = ..., label: _Optional[str] = ..., kind: _Optional[str] = ..., can_connect_account: bool = ...) -> None: ...
 
 class ExecuteRequest(_message.Message):
     __slots__ = ("trigger_source", "supplement_step_id", "forbidden_session", "kind", "command_id")
@@ -383,12 +385,14 @@ class SignalParameters(_message.Message):
     def __init__(self, error: _Optional[str] = ..., parameters: _Optional[_Union[_quota_pb2.Object, _Mapping]] = ...) -> None: ...
 
 class SignalParameterRequest(_message.Message):
-    __slots__ = ("account_id", "symbols")
+    __slots__ = ("account_id", "symbols", "run_id")
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    RUN_ID_FIELD_NUMBER: _ClassVar[int]
     account_id: int
     symbols: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, account_id: _Optional[int] = ..., symbols: _Optional[_Iterable[str]] = ...) -> None: ...
+    run_id: str
+    def __init__(self, account_id: _Optional[int] = ..., symbols: _Optional[_Iterable[str]] = ..., run_id: _Optional[str] = ...) -> None: ...
 
 class Trades(_message.Message):
     __slots__ = ("rows",)
@@ -988,18 +992,20 @@ class AccountList(_message.Message):
     def __init__(self, ids: _Optional[_Iterable[int]] = ..., archived: _Optional[_Iterable[_Union[ArchivedAccount, _Mapping]]] = ...) -> None: ...
 
 class RuntimeFrame(_message.Message):
-    __slots__ = ("account_id", "request_id", "payload", "method", "status")
+    __slots__ = ("account_id", "request_id", "payload", "method", "status", "run_id")
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     REQUEST_ID_FIELD_NUMBER: _ClassVar[int]
     PAYLOAD_FIELD_NUMBER: _ClassVar[int]
     METHOD_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
+    RUN_ID_FIELD_NUMBER: _ClassVar[int]
     account_id: int
     request_id: int
     payload: bytes
     method: str
     status: int
-    def __init__(self, account_id: _Optional[int] = ..., request_id: _Optional[int] = ..., payload: _Optional[bytes] = ..., method: _Optional[str] = ..., status: _Optional[int] = ...) -> None: ...
+    run_id: str
+    def __init__(self, account_id: _Optional[int] = ..., request_id: _Optional[int] = ..., payload: _Optional[bytes] = ..., method: _Optional[str] = ..., status: _Optional[int] = ..., run_id: _Optional[str] = ...) -> None: ...
 
 class ReferenceQuote(_message.Message):
     __slots__ = ("symbol", "update_time")
@@ -1078,7 +1084,7 @@ class SettlementDocument(_message.Message):
     def __init__(self, trading_day: _Optional[str] = ..., settlement_id: _Optional[int] = ..., currency: _Optional[str] = ..., content: _Optional[str] = ..., downloaded_at_us: _Optional[int] = ...) -> None: ...
 
 class ConnectionRun(_message.Message):
-    __slots__ = ("run_id", "broker_type", "purpose", "status", "steps", "created_at", "finished_at", "error")
+    __slots__ = ("run_id", "broker_type", "purpose", "status", "steps", "created_at", "finished_at")
     RUN_ID_FIELD_NUMBER: _ClassVar[int]
     BROKER_TYPE_FIELD_NUMBER: _ClassVar[int]
     PURPOSE_FIELD_NUMBER: _ClassVar[int]
@@ -1086,7 +1092,6 @@ class ConnectionRun(_message.Message):
     STEPS_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     FINISHED_AT_FIELD_NUMBER: _ClassVar[int]
-    ERROR_FIELD_NUMBER: _ClassVar[int]
     run_id: str
     broker_type: str
     purpose: str
@@ -1094,74 +1099,23 @@ class ConnectionRun(_message.Message):
     steps: _containers.RepeatedCompositeFieldContainer[ConnectionStage]
     created_at: str
     finished_at: str
-    error: ConnectionIssue
-    def __init__(self, run_id: _Optional[str] = ..., broker_type: _Optional[str] = ..., purpose: _Optional[str] = ..., status: _Optional[str] = ..., steps: _Optional[_Iterable[_Union[ConnectionStage, _Mapping]]] = ..., created_at: _Optional[str] = ..., finished_at: _Optional[str] = ..., error: _Optional[_Union[ConnectionIssue, _Mapping]] = ...) -> None: ...
-
-class ConnectionIssue(_message.Message):
-    __slots__ = ("reason_code", "message")
-    REASON_CODE_FIELD_NUMBER: _ClassVar[int]
-    MESSAGE_FIELD_NUMBER: _ClassVar[int]
-    reason_code: str
-    message: str
-    def __init__(self, reason_code: _Optional[str] = ..., message: _Optional[str] = ...) -> None: ...
+    def __init__(self, run_id: _Optional[str] = ..., broker_type: _Optional[str] = ..., purpose: _Optional[str] = ..., status: _Optional[str] = ..., steps: _Optional[_Iterable[_Union[ConnectionStage, _Mapping]]] = ..., created_at: _Optional[str] = ..., finished_at: _Optional[str] = ...) -> None: ...
 
 class ConnectionStage(_message.Message):
-    __slots__ = ("id", "label", "status", "started_at", "finished_at", "error", "details")
+    __slots__ = ("id", "label", "status", "started_at", "finished_at", "details")
     ID_FIELD_NUMBER: _ClassVar[int]
     LABEL_FIELD_NUMBER: _ClassVar[int]
     STATUS_FIELD_NUMBER: _ClassVar[int]
     STARTED_AT_FIELD_NUMBER: _ClassVar[int]
     FINISHED_AT_FIELD_NUMBER: _ClassVar[int]
-    ERROR_FIELD_NUMBER: _ClassVar[int]
     DETAILS_FIELD_NUMBER: _ClassVar[int]
     id: str
     label: str
     status: str
     started_at: str
     finished_at: str
-    error: ConnectionIssue
     details: StepDetails
-    def __init__(self, id: _Optional[str] = ..., label: _Optional[str] = ..., status: _Optional[str] = ..., started_at: _Optional[str] = ..., finished_at: _Optional[str] = ..., error: _Optional[_Union[ConnectionIssue, _Mapping]] = ..., details: _Optional[_Union[StepDetails, _Mapping]] = ...) -> None: ...
-
-class Presentation(_message.Message):
-    __slots__ = ("title", "summary", "sections", "actions")
-    TITLE_FIELD_NUMBER: _ClassVar[int]
-    SUMMARY_FIELD_NUMBER: _ClassVar[int]
-    SECTIONS_FIELD_NUMBER: _ClassVar[int]
-    ACTIONS_FIELD_NUMBER: _ClassVar[int]
-    title: str
-    summary: str
-    sections: _containers.RepeatedCompositeFieldContainer[Section]
-    actions: _containers.RepeatedCompositeFieldContainer[PresentationAction]
-    def __init__(self, title: _Optional[str] = ..., summary: _Optional[str] = ..., sections: _Optional[_Iterable[_Union[Section, _Mapping]]] = ..., actions: _Optional[_Iterable[_Union[PresentationAction, _Mapping]]] = ...) -> None: ...
-
-class Section(_message.Message):
-    __slots__ = ("title", "text", "fields", "steps")
-    TITLE_FIELD_NUMBER: _ClassVar[int]
-    TEXT_FIELD_NUMBER: _ClassVar[int]
-    FIELDS_FIELD_NUMBER: _ClassVar[int]
-    STEPS_FIELD_NUMBER: _ClassVar[int]
-    title: str
-    text: str
-    fields: _containers.RepeatedCompositeFieldContainer[PresentationField]
-    steps: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, title: _Optional[str] = ..., text: _Optional[str] = ..., fields: _Optional[_Iterable[_Union[PresentationField, _Mapping]]] = ..., steps: _Optional[_Iterable[str]] = ...) -> None: ...
-
-class PresentationField(_message.Message):
-    __slots__ = ("label", "value")
-    LABEL_FIELD_NUMBER: _ClassVar[int]
-    VALUE_FIELD_NUMBER: _ClassVar[int]
-    label: str
-    value: str
-    def __init__(self, label: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
-
-class PresentationAction(_message.Message):
-    __slots__ = ("label", "intent")
-    LABEL_FIELD_NUMBER: _ClassVar[int]
-    INTENT_FIELD_NUMBER: _ClassVar[int]
-    label: str
-    intent: str
-    def __init__(self, label: _Optional[str] = ..., intent: _Optional[str] = ...) -> None: ...
+    def __init__(self, id: _Optional[str] = ..., label: _Optional[str] = ..., status: _Optional[str] = ..., started_at: _Optional[str] = ..., finished_at: _Optional[str] = ..., details: _Optional[_Union[StepDetails, _Mapping]] = ...) -> None: ...
 
 class LastExecution(_message.Message):
     __slots__ = ("last_exec_at", "last_is_success", "last_output_status")

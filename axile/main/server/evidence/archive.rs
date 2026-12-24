@@ -106,30 +106,70 @@ impl Writer<'_> {
         account: i64,
         run: &str,
         key: &str,
+        catalog: &mut super::super::trace::Catalog,
     ) -> Result<Value> {
-        let selection =
+        let Ok(selection) =
             super::super::trace::Selection::load(db, account, run, super::MAX_ROWS as usize)
-                .map_err(Error::internal)?;
+        else {
+            return Ok(json!({"execution_id":run,"coverage":"unavailable"}));
+        };
         let mut missing = selection.missing;
-        let path = format!("executions/{}/trace.bin", report::folder(key));
-        if selection.chunks.is_empty() {
+        // References and compact Context ids are local to a process. Never
+        // concatenate chunks from distinct instances into a single frame.
+        let mut by_instance = std::collections::BTreeMap::new();
+        for (stream, pos) in &selection.chunks {
+            if let Some(id) = super::super::trace::instance(stream) {
+                by_instance
+                    .entry(id)
+                    .or_insert_with(Vec::new)
+                    .push((stream, *pos));
+            } else {
+                missing += 1;
+            }
+        }
+        if by_instance.is_empty() {
             return Ok(json!({"execution_id":run,"coverage":"unavailable","missing":missing}));
         }
-        let chunks = selection.chunks.iter().map(|(stream, pos)| {
-            selection
-                .extract(db, stream, *pos, &mut missing)
-                .map_err(Error::internal)
-        });
-        self.member(
-            &path,
-            "trace.sqlite3; AXTRACE4",
-            std::iter::once(Ok(axile_trace::MAGIC4.to_vec())).chain(chunks),
-            |_| None,
-        )?;
-        let incomplete = missing > 0 || selection.uncertain || selection.evicted;
+        let before = catalog.omitted;
+        let prefix = format!("executions/{}", report::folder(key));
+        let multiple = by_instance.len() > 1;
+        let mut files = Vec::new();
+        for (id, blocks) in by_instance {
+            let path = if multiple {
+                format!("{prefix}/trace/{id}/trace.bin")
+            } else {
+                format!("{prefix}/trace.bin")
+            };
+            let chunks = blocks.into_iter().map(|(stream, pos)| {
+                match selection.extract(db, stream, pos, &mut missing, catalog, false) {
+                    Ok(mut part) => {
+                        part.drain(..axile_trace::MAGIC4.len());
+                        Ok(part)
+                    }
+                    Err(_) => {
+                        missing += 1;
+                        Ok(vec![0])
+                    }
+                }
+            });
+            self.member(
+                &path,
+                "trace.sqlite3; AXTRACE4",
+                std::iter::once(Ok(axile_trace::MAGIC4.to_vec())).chain(chunks),
+                |_| None,
+            )?;
+            files.push(json!({"instance":id,"path":path}));
+        }
+        let omitted = catalog.omitted - before;
+        let incomplete = missing > 0
+            || omitted > 0
+            || selection.uncertain
+            || selection.evicted
+            || selection.pending
+            || selection.lost;
         Ok(json!({
-            "execution_id":run,"path":path,"missing":missing,
-            "instance_gap_or_pending":selection.uncertain,"evicted":selection.evicted,
+            "execution_id":run,"path":(!multiple).then(||&files[0]["path"]),"files":files,"missing":missing,"unmapped":omitted,
+            "instance_gap_or_pending":selection.uncertain || selection.pending,"evicted":selection.evicted,"lost":selection.lost,
             "coverage":if incomplete {"incomplete"} else {"best_effort"}
         }))
     }
@@ -267,6 +307,7 @@ pub(super) fn build(
     snapshot: Snapshot,
     internal: bool,
     version: &Value,
+    mut catalog: Option<super::super::trace::Catalog>,
     trace_root: Option<&Path>,
     budget: &mut Budget,
 ) -> Result<()> {
@@ -293,11 +334,9 @@ pub(super) fn build(
         files: Vec::new(),
     };
     let trace_db = if internal {
-        trace_root
-            .map(super::super::trace::snapshot)
-            .transpose()
-            .map_err(Error::internal)?
-            .flatten()
+        // A missing or damaged diagnostics database must not prevent a
+        // verified export of the ledger. The manifest reports unavailable.
+        trace_root.and_then(|root| super::super::trace::snapshot(root).ok().flatten())
     } else {
         None
     };
@@ -305,8 +344,16 @@ pub(super) fn build(
     let mut counts = report::Counts::default();
     let mut reports = Vec::new();
     for item in data["executions"].as_object_mut().unwrap().values_mut() {
-        if let (Some(db), Some(run)) = (&trace_db, item["execution_id"].as_str()) {
-            traces.push(writer.trace(db, account_id, run, item["key"].as_str().unwrap())?);
+        if let (Some(db), Some(run), Some(catalog)) =
+            (&trace_db, item["execution_id"].as_str(), catalog.as_mut())
+        {
+            traces.push(writer.trace(
+                db,
+                account_id,
+                run,
+                item["key"].as_str().unwrap(),
+                catalog,
+            )?);
         }
         clean(item, &mut redactor);
         report::count_controls(&mut counts, window, item);

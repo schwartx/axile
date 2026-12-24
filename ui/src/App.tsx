@@ -1,3 +1,4 @@
+import { DiagnosticHost } from '@/features/diagnostics/Diagnostics'
 import { SignalSetupPage } from '@/pages/setup/SignalSetupPage'
 import { SignalRecordsPage } from '@/pages/SignalRecordsPage'
 import { accountSettingsSections, accountSettingsUrl, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
@@ -71,6 +72,10 @@ function Splash() {
  * 未完成初始化时整屏渲染初始化向导；否则进入正常应用。
  */
 function AppRoot() {
+  return <><DiagnosticHost /><Application /></>
+}
+
+function Application() {
   const [phase, setPhase] = useState<'loading' | 'setup' | 'ready' | 'offline'>(navigator.onLine ? 'loading' : offlineEditorPath.test(window.location.pathname) ? 'offline' : 'ready')
   const [initial, setInitial] = useState<InitValues | null>(null)
 
