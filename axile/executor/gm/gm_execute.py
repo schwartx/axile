@@ -565,6 +565,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
     def stop(self) -> None:
         """停止回调客户端并清理资源."""
+        self.continuous.stop()
         connection_monitor(self).close()
         try:
             self.stop_callback_monitoring()

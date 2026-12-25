@@ -20,9 +20,16 @@ from axile.domain.execution import (
     ExecutionReasonFamily,
 )
 from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.algorithms.core.base import AlgorithmFunc, AlgorithmInput, ExecutorProtocol, resolve_algorithm
+from axile.executor.algorithms.core.base import (
+    AlgorithmFunc,
+    AlgorithmInput,
+    ExecutorProtocol,
+    is_continuous_algorithm,
+    resolve_algorithm,
+)
 from axile.executor.algorithms.exceptions import execution_error_message
 from axile.executor.algorithms.utils.outcome import TARGET_NOT_REACHED, summarize_outcome
+from axile.executor.continuous import CONTINUOUS_ACCEPTED
 from axile.executor.execution_runtime import ExecutionRuntime
 from axile.executor.execution_session import ExecutionSession
 from axile.executor.futures_close_policy import futures_product
@@ -40,7 +47,7 @@ from axile.executor.models.unified_account_assets import (
     UnifiedAccountAssets,
     is_degraded_snapshot_source,
 )
-from axile.executor.models.unified_input import UnifiedStandardInput
+from axile.executor.models.unified_input import TradeAlgorithm, UnifiedStandardInput
 from axile.executor.models.unified_order import UnifiedOrder
 from axile.executor.models.unified_output import UnifiedStandardOutput
 from axile.executor.models.unified_price import UnifiedPriceData, clone_price_data
@@ -208,6 +215,7 @@ class _PreparedSymbolAlgorithm:
     audit_context: AuditContext | None = None
     sizing: TargetSizingDecision | None = None
     reduction_basis: tuple[TargetVolumeValue, float] | None = None
+    continuous: bool = False
 
 
 @dataclass(frozen=True)
@@ -222,6 +230,7 @@ class _PlannedSymbolAlgorithm:
     current_volume: float
     final_target_volume: TargetVolumeValue
     sizing: TargetSizingDecision
+    continuous: bool = False
 
 
 @dataclass(frozen=True)
@@ -247,9 +256,14 @@ class _DispatchDecision:
 class _DispatchPhases:
     """按阶段拆分后的执行任务与直接结果。"""
 
+    continuous_tasks: list[_PreparedSymbolAlgorithm]
     phase_one_tasks: list[_PreparedSymbolAlgorithm]
     phase_two_plans: list[_PlannedSymbolAlgorithm]
     direct_results: list[AlgorithmResult]
+
+    @property
+    def has_tasks(self) -> bool:
+        return bool(self.continuous_tasks or self.phase_one_tasks or self.phase_two_plans)
 
 
 @dataclass(frozen=True)
@@ -286,7 +300,13 @@ class ExecutionEngine:
         """执行通用编排流程."""
         self._reference_quotes = {}
         self._quantity_only = None
-        results = self._run_symbol_algorithms(standard_input)
+        continuous = self._owner.continuous
+        try:
+            continuous.reconcile(standard_input)
+            results = self._run_symbol_algorithms(standard_input)
+        except Exception:
+            continuous.stop()
+            raise
         output = self._create_standard_output_from_results(standard_input, results)
         self._attach_replay_references(standard_input, output)
         return output
@@ -325,8 +345,6 @@ class ExecutionEngine:
 
     def _run_symbol_algorithm(self, task: _PreparedSymbolAlgorithm) -> AlgorithmResult:
         """执行单个品种的算法任务."""
-        session = self._create_symbol_session(task.symbol, task.audit_context)
-        session.handle_termination_checkpoint()
         if replay_enabled(self._owner):
             observe(
                 self._owner,
@@ -339,6 +357,11 @@ class ExecutionEngine:
                     "algorithm": task.algorithm_name,
                 },
             )
+        if task.continuous:
+            self._owner.handle_termination_checkpoint(task.symbol)
+            return self._owner.continuous.submit(task, self._runtime)
+        session = self._create_symbol_session(task.symbol, task.audit_context)
+        session.handle_termination_checkpoint()
         return self._run_algorithm_with_session(session, task.algorithm_name, task.algorithm_input)
 
     def _run_algorithm_with_session(
@@ -396,14 +419,11 @@ class ExecutionEngine:
         self._owner.handle_termination_checkpoint()
         # planning 阶段只做“算清楚每个 symbol 应该做什么”，不真正触发算法执行。
         self._runtime.report_progress("planning")
-        planning = self._build_symbol_algorithm_plans(standard_input)
+        planning, dispatch_phases = self._plan_dispatch(standard_input)
         previous_orders = cast("list[ObjectDict]", standard_input.extra.get("pending_order_terminals", []))
         clearing = standard_input.extra.get("close_all_positions") is True
-        # dispatch 阶段把计划拆成可直接返回的 NOOP、第一阶段减仓、第二阶段开仓三类。
-        dispatch_phases = self._build_dispatch_phases(planning)
-        has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
         # 全部被拒绝时保留原有行为，只有正常的空计划才按缓存检查余单。
-        dispatch = has_dispatch or clearing
+        dispatch = dispatch_phases.has_tasks or clearing
         eligible = dispatch or (
             not planning.planning_failures
             and all(row.status == ExecutionStatus.NOOP for row in dispatch_phases.direct_results)
@@ -412,7 +432,8 @@ class ExecutionEngine:
         try:
             canceled = self._prepare_account_for_symbol_dispatch() if check_orders else {}
         except CancelNotAllowedError as exc:
-            if not has_dispatch:
+            self._owner.continuous.stop()
+            if not dispatch_phases.has_tasks:
                 raise
             direct_symbols = {result.symbol for result in dispatch_phases.direct_results}
             return [
@@ -440,15 +461,20 @@ class ExecutionEngine:
         if canceled or previous_orders:
             assets, blocked = self._reconcile_previous_orders(standard_input, previous_orders)
             if blocked:
+                self._owner.continuous.stop()
                 self._emit_symbol_decision_events(standard_input, blocked)
                 return blocked
             self._quantity_only = None
             self._reference_quotes = {}
-            planning = self._build_symbol_algorithm_plans(standard_input, assets)
-            dispatch_phases = self._build_dispatch_phases(planning)
-            has_dispatch = bool(dispatch_phases.phase_one_tasks or dispatch_phases.phase_two_plans)
-        if has_dispatch:
+            planning, dispatch_phases = self._plan_dispatch(standard_input, assets)
+        if dispatch_phases.has_tasks:
             self._runtime.report_progress("executing")
+        # 旧单核清后独立交付持续目标，不受其他合约的减仓结果影响。
+        if tasks := dispatch_phases.continuous_tasks:
+            new_symbols = [task.symbol for task in tasks if task.symbol not in self._owner.continuous.tasks]
+            if new_symbols:
+                self._owner.initialize_websocket(new_symbols)
+            dispatch_phases.direct_results.extend(self._run_symbol_algorithms_serially(tasks))
         phase_one_results = self._run_phase_one_dispatch(dispatch_phases.phase_one_tasks)
         # 第二阶段只有在第一阶段没有未成功结果时才继续，避免边减仓失败边开新仓。
         phase_two_results = self._run_phase_two_dispatch(
@@ -788,6 +814,19 @@ class ExecutionEngine:
         _ = symbol
         return None
 
+    def _plan_dispatch(
+        self, standard_input: UnifiedStandardInput, assets: UnifiedAccountAssets | None = None
+    ) -> tuple[_DispatchPlanningResult, _DispatchPhases]:
+        while True:
+            planning = self._build_symbol_algorithm_plans(standard_input, assets)
+            phases = self._build_dispatch_phases(planning)
+            if not self._owner.continuous.retire_changed(phases.continuous_tasks, planning.planning_failures):
+                return planning, phases
+            # 接管前重读持仓，把撤单期间的成交计入新计划。
+            self._quantity_only = None
+            self._reference_quotes = {}
+            assets = self._read_execution_account_assets(initial=False)
+
     def _build_symbol_algorithm_plans(
         self,
         standard_input: UnifiedStandardInput,
@@ -936,6 +975,19 @@ class ExecutionEngine:
         trade_rule = dict(standard_input.trade_rules.get(symbol, {}))
         futures_supported = isinstance(self._owner, FuturesCloseRuntimeMixin)
         risk_symbol = standard_input.matches_symbol_control(symbol, standard_input.risk_symbols)
+        continuous = is_continuous_algorithm(algorithm_name)
+        if continuous and (
+            risk_symbol or symbol not in standard_input.curr_target or standard_input.extra.get("close_all_positions")
+        ):
+            # 风控和移除合约产生的补零不能启动做市，即使账户默认算法为持续模式。
+            empty = cast(
+                TradeAlgorithm, standard_input.extra.get("empty_algorithm") or self._owner._get_default_algorithm()
+            )
+            algorithm_name = str(empty["method"])
+            if is_continuous_algorithm(algorithm_name):
+                raise ValueError("清仓算法不能使用持续模式")
+            resolved_algorithm = standard_input._parse_algorithm_config_params(empty, algorithm_name)
+            continuous = False
         avoid_close_today = (
             futures_supported
             and futures_product(symbol) in standard_input.futures_close_policy.avoid_close_today
@@ -954,6 +1006,7 @@ class ExecutionEngine:
             symbol=symbol,
             algorithm_name=algorithm_name,
             params=resolved_algorithm.get("params"),
+            continuous=continuous,
             trade_rule=trade_rule,
             audit_context=self._build_symbol_audit_context(standard_input, symbol, algorithm_name),
             current_volume=current_volume,
@@ -1142,12 +1195,16 @@ class ExecutionEngine:
         return _DispatchDecision(phase_one_target_volume=0, run_phase_two=True, is_noop=False)
 
     def _build_dispatch_phases(self, planning: _DispatchPlanningResult) -> _DispatchPhases:
-        """将按品种计划拆分为第一阶段、第二阶段与直接结果。"""
+        """持续任务接收完整净目标，普通调仓按先减后增拆分。"""
+        continuous_tasks: list[_PreparedSymbolAlgorithm] = []
         phase_one_tasks: list[_PreparedSymbolAlgorithm] = []
         phase_two_plans: list[_PlannedSymbolAlgorithm] = []
         direct_results: list[AlgorithmResult] = []
 
         for plan in planning.plans:
+            if plan.continuous:
+                continuous_tasks.append(self._build_prepared_symbol_algorithm(plan, plan.final_target_volume))
+                continue
             try:
                 decision = self._classify_symbol_dispatch_phases(plan, planning.account_assets)
             except ValueError as exc:
@@ -1177,6 +1234,7 @@ class ExecutionEngine:
                 phase_two_plans.append(plan)
 
         return _DispatchPhases(
+            continuous_tasks=continuous_tasks,
             phase_one_tasks=phase_one_tasks,
             phase_two_plans=phase_two_plans,
             direct_results=direct_results,
@@ -1189,6 +1247,8 @@ class ExecutionEngine:
     def _prepare_account_for_symbol_dispatch(self) -> dict[tuple[str, str], float]:
         """撤销账户旧委托，并保留撤单期间新增的成交。"""
         self._owner.handle_termination_checkpoint()
+        if self._owner.continuous.tasks:
+            return self._owner.cancel_all_orders(exclude_continuous=True)
         return self._owner.cancel_all_orders()
 
     def _run_phase_one_dispatch(
@@ -1371,6 +1431,9 @@ class ExecutionEngine:
                 continue
             values = {name: getattr(result, name) for name in (item.name for item in fields(AlgorithmResult))}
             values.update(final_volume=final, account_assets=assets)
+            if result.reason_code == CONTINUOUS_ACCEPTED:
+                reconciled.append(AlgorithmResult(**values))
+                continue
             if result.expected_volume is not None:
                 confirmed = self._is_same_volume(final, result.expected_volume)
                 values.update(position_confirmed=confirmed, final_volume=final if confirmed else None)
@@ -1410,6 +1473,7 @@ class ExecutionEngine:
             ),
             audit_context=plan.audit_context,
             sizing=sizing or plan.sizing,
+            continuous=plan.continuous,
         )
 
     def _build_noop_algorithm_result(

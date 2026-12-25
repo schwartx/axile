@@ -341,6 +341,16 @@ async def _terminate_account_execution(
         mode=payload.mode,
     )
     if state is None:
+        from axile.server.execution.worker_backend.manager import get_worker_backend_manager
+
+        if await get_worker_backend_manager().stop_continuous(account_id):
+            response.status_code = status.HTTP_200_OK
+            return {
+                "message": "持续算法已停止并核清委托",
+                "account_id": account_id,
+                "execution_id": None,
+                "status": None,
+            }
         if cancelled_supplement:
             response.status_code = status.HTTP_200_OK
             return {"message": "已取消剩余补发", "account_id": account_id, "execution_id": None, "status": None}

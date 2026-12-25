@@ -119,6 +119,16 @@ algorithm = {
 
 接口定义见[算法注册与协议](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/core/base.py)，加载过程见[加载器](https://github.com/zengbin93/axile/blob/main/axile/executor/algorithms/core/loader.py)。这里列出的是接口和现有实现，尚无完整的自定义算法开发案例。
 
+### 持续运行
+
+普通算法默认为 `execution_mode="rebalance"`。在 `@register_algorithm("MY-ALGO", slots=["trade"], execution_mode="continuous")` 中声明持续模式后，账户执行器为每个合约保留一个算法实例，即使当前持仓等于目标也会启动。
+
+账户核清旧单后，先把目标交给持续任务，再执行普通调仓。其他合约减仓失败时，持续任务仍保留窗口和挂单。账户风控、清仓和委托终态核对继续生效。调仓批次的 `COMMON.CONTINUOUS.ACCEPTED` 仅表示目标已交付，实际持仓仍看 `final_volume`。
+
+1. 算法自行维护行情窗口和库存。用 `executor.sleep_or_terminate(seconds)` 或终止检查点配合停止。函数返回即退出。
+2. 每个实例只处理 `AlgorithmInput.target_volume` 这一个目标。换算后的手数、算法、参数和交易规则都相同时，保留实例和挂单。任一项变化就停止旧实例，撤单核清并重读持仓，再启动新实例。新实例需重新积累行情，算法应先处理调仓，预热只影响新增报价。
+3. 显式目标 0 可作为库存中心。移除合约、风控清仓、人工终止或断开账户连接时结束旧实例。进程重启后需要重新交付目标。
+
 ## 股指平今转锁仓
 
 CTP 与天勤的平仓规则支持 IF、IH、IC、IM，默认开启「平今转锁仓」，适用于各算法的常规调仓。

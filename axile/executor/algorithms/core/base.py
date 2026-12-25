@@ -265,6 +265,9 @@ AlgorithmSlot = Literal["trade", "empty"]
 """算法可用槽位：``trade`` 为主交易（调仓到目标），``empty`` 为清仓（目标清空时平仓）."""
 
 
+type AlgorithmMode = Literal["rebalance", "continuous"]
+
+
 @dataclass(slots=True, frozen=True)
 class AlgorithmMetadata:
     """
@@ -295,6 +298,8 @@ class AlgorithmMetadata:
     slots : frozenset[AlgorithmSlot] | None
         算法可用的槽位集合；为 ``None`` 时表示主交易与清仓两槽通用，
         为空集合时表示两槽都不适用（如期权行权等特种任务）。
+    execution_mode : AlgorithmMode
+        单次调仓或跨批次持续运行。
     """
 
     name: str
@@ -307,6 +312,7 @@ class AlgorithmMetadata:
     order_param_models: frozenset[str] | None = None
     params_class: type | None = None
     slots: frozenset[AlgorithmSlot] | None = None
+    execution_mode: AlgorithmMode = "rebalance"
 
     def __str__(self) -> str:
         """返回紧凑的算法元数据字符串表示."""
@@ -338,6 +344,7 @@ def register_algorithm(
     order_param_models: list[OrderParamModel] | None = None,
     params_class: type | None = None,
     slots: list[AlgorithmSlot] | None = None,
+    execution_mode: AlgorithmMode = "rebalance",
     label: str | None = None,
     description: str | None = None,
     default_params: dict[str, object] | None = None,
@@ -360,6 +367,8 @@ def register_algorithm(
         算法适用的槽位列表；``None`` 表示主交易与清仓两槽通用，
         空列表 ``[]`` 表示两槽都不适用。与 ``channels`` 不同，此处空列表
         不等价于 ``None``，用于把特种任务（如期权行权）排除在两槽之外。
+    execution_mode : AlgorithmMode, default="rebalance"
+        continuous 仅用于 trade，由账户执行器持续托管，目标一致时也运行。
     label : str | None, default=None
         面向用户的算法名称；为空时使用注册名称。
     description : str | None, default=None
@@ -378,6 +387,12 @@ def register_algorithm(
     ``resolve_algorithm``，这样模块导入阶段不会因为当前上下文缺失而失败。
     槽位不参与执行期校验，仅供上层（如 UI）过滤候选算法。
     """
+    if execution_mode not in ("rebalance", "continuous"):
+        raise ValueError(f"未知算法执行模式: {execution_mode}")
+    if execution_mode == "continuous":
+        if slots is not None and slots != ["trade"]:
+            raise ValueError("持续算法只能用于 trade")
+        slots = ["trade"]
 
     def decorator(func: AlgorithmFunc) -> AlgorithmFunc:
         resolved_description = description
@@ -406,6 +421,7 @@ def register_algorithm(
             order_param_models=frozenset(str(model) for model in order_param_models) if order_param_models else None,
             params_class=params_class,
             slots=frozenset(slots) if slots is not None else None,
+            execution_mode=execution_mode,
         )
         _algorithm_registry[name] = metadata
         return func
@@ -456,6 +472,13 @@ def get_algorithm(name: str) -> AlgorithmFunc:
     if name not in _algorithm_registry:
         raise ValueError(f"未找到算法: {name}")
     return _algorithm_registry[name].func
+
+
+def is_continuous_algorithm(name: str) -> bool:
+    """仅显式声明的算法持续执行。未知算法仍由执行阶段按品种报错。"""
+    _ensure_algorithms_loaded()
+    meta = _algorithm_registry.get(name)
+    return meta is not None and meta.execution_mode == "continuous"
 
 
 def get_algorithm_metadata(name: str) -> AlgorithmMetadata:

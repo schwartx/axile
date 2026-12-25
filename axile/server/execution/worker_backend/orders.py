@@ -64,6 +64,9 @@ def _command(state: Any, payload: dict[str, Any]) -> dict[str, Any]:
     from axile.server.connection_state import ConnectionBinding, ConnectionCollector
     from axile.server.execution.worker_backend import worker_state
 
+    if payload["command"] == "stop_continuous":
+        with state.resource_lock:
+            return {"stopped": worker_state.stop_continuous(state.executor)}
     account = from_payload(AccountSnapshot, payload["account"])
     assert account.id is not None
     # 同一资源锁只保护连接准备、人工操作与收尾，不覆盖算法执行。

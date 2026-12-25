@@ -30,8 +30,6 @@ from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.context import quota_wait_budget
 from axile.executor.account_control.decorators import run_controlled_call
 from axile.executor.account_control.exceptions import AccountControlBlockedError
-from axile.executor.account_control.guard import AccountControlGuard
-from axile.executor.account_control.quota_state import AccountControlQuotaState
 from axile.executor.algorithms.utils import clock_now
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.catalog_execution import CatalogExecutionMixin
@@ -460,7 +458,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         self._init_instrument_catalog()
         self._catalog_query_state = threading.local()
         self._catalog_control_factory = None
-        self._control_quota_state = AccountControlQuotaState()
         self._validation_catalog: Callable[[], Mapping[str, InstrumentRecord]] | None = None
         self._trader_api = self._market_api = None
         self._last_observation = None
@@ -826,21 +823,6 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
         deadline = getattr(state, "fee_deadline", None)
         if deadline is not None and clock_monotonic() >= deadline:
             raise TimeoutError("手续费查询超时")
-
-    @override
-    def get_account_control_guard(self) -> AccountControlGuard | None:
-        """公开操作进入额度检查前即绑定会话总量，覆盖人工操作的局部 guard。"""
-        guard = super().get_account_control_guard()
-        if guard is not None:
-            guard.share_quota_state(self._control_quota_state)
-        return guard
-
-    @override
-    def set_account_control_guard(self, guard: AccountControlGuard | None) -> None:
-        """新执行读取基线后合入会话总量，不重置其他上下文已占用的额度。"""
-        if guard is not None:
-            guard.share_quota_state(self._control_quota_state)
-        super().set_account_control_guard(guard)
 
     def _send_trader_request(self, operation, name, req, *, symbol=None, before_send=None) -> int:
         """经通用账户控制发送一次 TraderApi 请求，不在适配层重试。"""
@@ -3466,6 +3448,7 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
 
     def close(self):
         """按行情、交易顺序幂等释放 API。"""
+        self.continuous.stop()
         with self._market_start_lock, self._lock:
             if self._closed:
                 return

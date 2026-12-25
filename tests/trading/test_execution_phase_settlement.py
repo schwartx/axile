@@ -1,10 +1,14 @@
 """复用已有账户查询统一阶段与收尾结果，保持各渠道正常调度路径。"""
 
+from functools import partial
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
 
+from axile.common.serialization import copy_data
 from axile.common.trade_channel import TradeChannel
+from axile.executor.algorithms.core import base
 from axile.executor.algorithms.utils.outcome import (
     summarize_outcome,
 )
@@ -20,6 +24,7 @@ from axile.executor.models.unified_order import (
 )
 from tests.trading.test_base_executor_symbol_dispatch import (
     _assets,
+    _price,
     _TestExecutor,
 )
 
@@ -104,3 +109,42 @@ def test_reverse_closes_before_replanning_with_new_equity(monkeypatch):
     assert first.args[0][0].algorithm_input.target_volume == 0
     assert second.args[0][0].algorithm_input.target_volume == -6
     assert output.symbol_results[SELL].success
+
+
+def _resting_quote(submitted, session, _):
+    session.place_order(OrderDirection.SELL, OrderType.LIMIT, 400, 100, market_data=_price(SELL))
+    submitted.set()
+    session.sleep_or_terminate(60)
+
+
+def test_continuous_unconfirmed_cancel_blocks_takeover(monkeypatch):
+    """旧单仍可能成交时，重复启动或放行另一算法都会造成重复下单。"""
+    submitted = Event()
+    base.get_algorithm_metadata("SINGLE-MAKER")
+    monkeypatch.setattr(base, "_algorithm_registry", base._algorithm_registry.copy())
+    base.register_algorithm("QUOTE", execution_mode="continuous")(partial(_resting_quote, submitted))
+    broker = Mock()
+    broker.submit.return_value = sell_order()
+    broker.cancel.return_value = True
+    owner = _TestExecutor([assets()])
+    owner.initialize_websocket = broker.subscribe
+    owner._place_order_impl = broker.submit
+    owner._cancel_order_impl = broker.cancel
+    request = inputs(ExecutionEngine(owner), False)
+    request.symbol_algorithms[SELL] = {"method": "QUOTE"}
+
+    ExecutionEngine(owner).run(request)
+    assert submitted.wait(2)
+    owner.clear_execution_runtime()
+    frozen = copy_data(owner._assets.positions[0], update={"symbol": BUY, "available_volume": 0})
+    owner._assets.positions.append(frozen)
+    results = ExecutionEngine(owner).run(request).symbol_results
+    assert results[BUY].status == ExecutionStatus.BLOCKED
+    broker.cancel.assert_not_called()
+    request.symbol_algorithms.clear()
+    with pytest.raises(RuntimeError, match="终态未确认"):
+        ExecutionEngine(owner).run(request)
+    broker.submit.assert_called_once()
+    broker.cancel.assert_called_once()
+    owner.account_orders.apply(sell_order(status=OrderStatus.CANCELED))
+    assert ExecutionEngine(owner).run(request).symbol_results[SELL].status == ExecutionStatus.NOOP

@@ -107,6 +107,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
 
             # 非交易时间直接在入口层返回休市结果，避免继续进入规划和下单阶段。
             if not executor._check_trading_time():
+                executor.continuous.reconcile(standard_input)
                 executor.logger.info("非交易时段")
                 output = executor._create_non_trading_output(standard_input)
             else:
@@ -149,7 +150,7 @@ class AbstractExecutorExecutionLifecycleMixin(AbstractExecutorExecutionRuntimeFa
         finally:
             executor._release_instrument_catalog()
             # cleanup 与 runtime 生命周期分开控制，便于长连接或排障场景单独保留 runtime。
-            if cleanup:
+            if cleanup and not executor.continuous.tasks:
                 executor._cleanup()
             if not retain_runtime:
                 executor.clear_execution_runtime()

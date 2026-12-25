@@ -11,14 +11,18 @@ import asyncio
 import threading
 from dataclasses import dataclass, field
 from functools import partial
+from types import SimpleNamespace
 from typing import Any, cast
 
 from loguru import logger
 
+from axile.common.serialization import to_payload
 from axile.common.trade_channel import TradeChannel
 from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
+from axile.executor.account_control.presets import resolve_account_control_policy
 from axile.executor.connection_state import connection_observer_scope
+from axile.executor.continuous import ContinuousAlgorithms
 from axile.executor.termination import ExecutionTerminationController
 from axile.server.connection_state import ConnectionBinding, ConnectionCollector
 from axile.server.db.models.account import AccountSnapshot
@@ -141,6 +145,7 @@ def _close_executor(executor: object | None) -> None:
     """清理请求级状态并释放缓存执行器。"""
     if executor is None:
         return
+    stop_continuous(executor)
     monitor = getattr(executor, "_connection_monitor", None)
     if monitor is not None:
         monitor.close()
@@ -228,7 +233,19 @@ def _prepare_executor(
     if callable(set_audit_sink):
         set_audit_sink(build_server_execution_audit_sink())
 
-    guard = asyncio.run(build_account_control_guard(account, execution_id, context_kind=context_kind, source=source))
+    continuous = getattr(executor, "continuous", None)
+    resident = continuous.guard if isinstance(continuous, ContinuousAlgorithms) else None
+    # 原生策略对象每次解析都会新建，按有效规则比较，避免每轮重启持续任务。
+    if resident is not None and to_payload(resident.policy) != to_payload(
+        resolve_account_control_policy(account.account_control_preset, account.account_control_override)
+    ):
+        stop_continuous(executor)
+        resident = None
+    guard = asyncio.run(
+        build_account_control_guard(
+            account, execution_id, context_kind=context_kind, source=source, register_monitor=resident is None
+        )
+    )
     if guard is not None and quota_client is not None:
         guard.counter_mirror = quota_client
     set_account_control_guard = getattr(executor, "set_account_control_guard", None)
@@ -380,6 +397,27 @@ def _initialize_worker_connection(state: _WorkerBackendState, executor: object) 
         raise
 
 
+def _flush_resident(continuous: ContinuousAlgorithms) -> None:
+    guard = continuous.guard
+    if guard is None:
+        return
+    adapter = SimpleNamespace(
+        export_account_control_records=guard.flush_records, get_account_control_guard=lambda: guard
+    )
+    asyncio.run(flush_account_control_records(adapter))
+    continuous.guard = None
+
+
+def stop_continuous(executor: object | None) -> bool:
+    """在断开连接或人工终止前停下所有持续任务并核清委托。"""
+    continuous = getattr(executor, "continuous", None)
+    if not isinstance(continuous, ContinuousAlgorithms) or not continuous.tasks:
+        return False
+    continuous.stop()
+    _flush_resident(continuous)
+    return True
+
+
 def _finalize_executor(executor: object | None) -> None:
     """
     清理执行器上的运行时与账户控制残留状态。
@@ -400,7 +438,12 @@ def _finalize_executor(executor: object | None) -> None:
     # 先刷盘，再逐项解除绑定；刷盘或单个 setter 失败也必须清理其他请求状态。
     error: Exception | None = None
     try:
-        asyncio.run(flush_account_control_records(executor))
+        continuous = getattr(executor, "continuous", None)
+        resident = continuous.guard if isinstance(continuous, ContinuousAlgorithms) else None
+        if resident is None or cast(AbstractExecutor, executor).get_account_control_guard() is not resident:
+            asyncio.run(flush_account_control_records(executor))
+        if isinstance(continuous, ContinuousAlgorithms) and resident is not None and not continuous.tasks:
+            _flush_resident(continuous)
     except Exception as exc:
         error = exc
     request_bindings = (
