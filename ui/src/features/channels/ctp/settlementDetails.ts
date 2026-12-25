@@ -39,6 +39,38 @@ export function settlementDetails(content: string) {
   return { funds, tables }
 }
 
+export type StatementSort = { column: number; descending: boolean }
+export const statementTotal = /^(共\s*\d+\s*条|合计|总计)/
+const collator = new Intl.Collator('zh-CN', { numeric: true })
+
+export function nextStatementSort(current: StatementSort | undefined, column: number, label: string) {
+  const firstDescending = /价|金额|成交额|盈亏|费用|手续费|权利金|保证金|手数|数量|成交量|持仓量|买持仓|卖持仓|时间|日期|交易日|利息|市值|余额|汇率/.test(label)
+  if (current?.column !== column) return { column, descending: firstDescending }
+  if (current.descending === firstDescending) return { column, descending: !firstDescending }
+  return undefined
+}
+
+function sortValue(text: string | undefined) {
+  if (!text || /^[-—–]+$/.test(text)) return null
+  const plain = text.replaceAll(',', '').replace(/\s*%$/, '')
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(plain)) return text
+  const value = Number(plain)
+  return Math.abs(value) <= Number.MAX_SAFE_INTEGER ? value : text
+}
+
+/** 原文行号同时作为稳定标识和同值时的顺序；汇总行不参与排序。 */
+export function statementOrder(rows: string[][], sort?: StatementSort) {
+  const indices = rows.flatMap((row, i) => statementTotal.test(row[0]) ? [] : [i])
+  if (!sort) return indices
+  const values = rows.map(row => sortValue(row[sort.column]))
+  return indices.sort((i, j) => {
+    const a = values[i], b = values[j]
+    if (a == null || b == null) return Number(a == null) - Number(b == null)
+    const result = typeof a === 'number' && typeof b === 'number' ? a - b : collator.compare(String(a), String(b))
+    return sort.descending ? -result : result
+  })
+}
+
 export function settlementOverview(funds: Map<string, number>) {
   const start = funds.get('期初结存')
   const end = funds.get('期末结存')

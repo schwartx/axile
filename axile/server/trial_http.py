@@ -19,6 +19,15 @@ _TTL = 86_400_000
 _MAX_BODY = 4 * 1024 * 1024
 
 
+def _can_save(response) -> bool:
+    return (
+        response.status_code == 200
+        and not response.history
+        and not response.is_redirect
+        and len(response.content) <= _MAX_BODY
+    )
+
+
 @lru_cache(maxsize=1)
 def _root() -> TemporaryDirectory:
     return TemporaryDirectory(prefix="axile-trial-")
@@ -72,7 +81,9 @@ def _read(path, request, session):
 
 
 def _write(path, response, now):
-    meta = dict(at=now, headers=dict(response.headers), encoding=response.encoding, reason=response.reason)
+    # 试跑只复用数据，不保存或回放服务端的 Cookie、会话头。
+    headers = {key: response.headers[key] for key in ("Content-Type", "Content-Language") if key in response.headers}
+    meta = dict(at=now, headers=headers, encoding=response.encoding, reason=response.reason)
     with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as f:
         f.write(json.dumps(meta).encode() + b"\n")
         f.write(response.content)
@@ -80,14 +91,15 @@ def _write(path, response, now):
         os.replace(f.name, path)
 
 
-def _requests_view(prefix: str, output: dict[str, str]) -> ModuleType:
+def _requests_view(prefix: str, output: dict[str, str], namespace: dict[str, object]) -> ModuleType:
     import requests
 
     class TrialSession(requests.Session):
         def send(self, request, **kwargs):
             if (
-                request.method != "GET"
-                or request.body is not None
+                request.method not in {"GET", "POST"}
+                or (request.method == "GET" and request.body is not None)
+                or (request.method == "POST" and not isinstance(request.body, bytes))
                 or kwargs.get("stream", self.stream)
                 or kwargs.get("cert", self.cert)
                 or request.hooks.get("response")
@@ -96,8 +108,15 @@ def _requests_view(prefix: str, output: dict[str, str]) -> ModuleType:
                 or "no-store" in str(request.headers.get("Cache-Control", "")).lower()
             ):
                 return super().send(request, **kwargs)
+            # 只读 POST 由脚本声明，不向第三方接口发送额外请求头。
+            if request.method == "POST":
+                urls = namespace.get("TRIAL_READ_ONLY_POSTS")
+                if not isinstance(urls, (tuple, list, set, frozenset)) or request.url not in urls:
+                    return super().send(request, **kwargs)
             identity = [
+                request.method,
                 request.url,
+                sha256(request.body).hexdigest() if request.body is not None else None,
                 sorted(request.headers.items()),
                 kwargs.get("verify", self.verify),
                 kwargs.get("proxies"),
@@ -110,14 +129,7 @@ def _requests_view(prefix: str, output: dict[str, str]) -> ModuleType:
                 output["cache_hit"] = str(min(int(output.get("cache_hit") or at), at))
                 return response
             response = super().send(request, **kwargs)
-            if (
-                response.status_code == 200
-                and not response.history
-                and not response.is_redirect
-                and "Set-Cookie" not in response.headers
-                and "no-store" not in response.headers.get("Cache-Control", "").lower()
-                and len(response.content) <= _MAX_BODY
-            ):
+            if _can_save(response):
                 now = clock_now_ms()
                 with suppress(OSError, TypeError):
                     _write(path, response, now)
@@ -131,8 +143,11 @@ def _requests_view(prefix: str, output: dict[str, str]) -> ModuleType:
     def get(url, params=None, **kwargs):
         return request("GET", url, params=params, **kwargs)
 
+    def post(url, data=None, json=None, **kwargs):
+        return request("POST", url, data=data, json=json, **kwargs)
+
     view = ModuleType("requests")
-    vars(view).update(vars(requests), Session=TrialSession, session=TrialSession, get=get, request=request)
+    vars(view).update(vars(requests), Session=TrialSession, session=TrialSession, get=get, post=post, request=request)
     return view
 
 
@@ -145,8 +160,9 @@ def trial_namespace(prefix: str, output: dict[str, str]) -> dict[str, object]:
         module = builtins.__import__(name, globals, locals, fromlist, level)
         if level == 0 and module.__name__ == "requests" and name.split(".")[0] == "requests":
             if view is None:
-                view = _requests_view(prefix, output)
+                view = _requests_view(prefix, output, namespace)
             return view
         return module
 
-    return {"__builtins__": {**vars(builtins), "__import__": load}}
+    namespace: dict[str, object] = {"__builtins__": {**vars(builtins), "__import__": load}}
+    return namespace
