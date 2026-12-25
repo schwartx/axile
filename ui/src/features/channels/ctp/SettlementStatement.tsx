@@ -251,12 +251,18 @@ function SortArrow({ descending }: { descending?: boolean }) {
   </svg>
 }
 
+function offsetTone(text: string) {
+  if (text === '开' || text === '开仓') return 'bg-position-increase/10 text-position-increase'
+  if (['平', '平仓', '平今', '平昨'].includes(text)) return 'bg-position-reduce/10 text-position-reduce'
+  return 'bg-fill text-ink-2'
+}
+
 function statementCell(column: string, text: string) {
   if (column === '买/卖' || column === '方向') {
     const tone = text === '买' ? 'bg-up/15 text-up' : text === '卖' ? 'bg-down/15 text-down' : ''
     return <span className={`rounded-chip px-1.5 py-0.5 ${tone}`}>{text}</span>
   }
-  if (column === '开平' && text) return <span className="rounded-chip bg-fill px-1.5 py-0.5">{text}</span>
+  if (column === '开平' && text) return <span className={`rounded-chip px-1.5 py-0.5 ${offsetTone(text)}`}>{text}</span>
   if (column === '合约') return <strong className="font-semibold">{text}</strong>
   if (column === '品种') return <span className="text-ink-2">{text}</span>
   if (/盈亏|手续费|金额|成交额|权利金|保证金/.test(column) && /^[+-]?[\d,]+(\.\d+)?$/.test(text)) {
