@@ -64,12 +64,22 @@ def _error_from_exception(exc: BaseException) -> PortfolioFunctionError:
 
 
 def calculate_portfolio_target(
-    code: str, context: Context, *, checkpoint: Callable[[], None] | None = None
+    code: str,
+    context: Context,
+    *,
+    checkpoint: Callable[[], None] | None = None,
+    cache_prefix: str | None = None,
+    output: dict[str, str] | None = None,
 ) -> PortfolioTarget:
     """在当前 Python 运行环境执行 ``calculate_portfolio(context)``."""
     try:
+        namespace: dict[str, object] = {}
+        if cache_prefix and output is not None:
+            from axile.portfolio.trial_http import trial_namespace
+
+            namespace = trial_namespace(cache_prefix, output)
         if checkpoint is None:
-            return _evaluate(code, context)
+            return _evaluate(code, context, namespace)
 
         def trace(frame, event, _arg):
             if frame.f_code.co_filename != "<portfolio>":
@@ -82,7 +92,7 @@ def calculate_portfolio_target(
         previous = sys.gettrace()
         try:
             sys.settrace(trace)
-            return _evaluate(code, context)
+            return _evaluate(code, context, namespace)
         finally:
             sys.settrace(previous)
             # 脚本可能吞掉中断，或在最后一次原生调用中超时。
@@ -95,8 +105,7 @@ def calculate_portfolio_target(
         raise _error_from_exception(exc) from exc
 
 
-def _evaluate(code: str, context: Context) -> PortfolioTarget:
-    namespace: dict[str, object] = {}
+def _evaluate(code: str, context: Context, namespace: dict[str, object]) -> PortfolioTarget:
     exec(compile(code, "<portfolio>", "exec"), namespace)  # noqa: S102 - 用户明确提供 Python 函数
     function = namespace.get("calculate_portfolio")
     if not callable(function):

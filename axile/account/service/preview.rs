@@ -68,8 +68,11 @@ impl Account {
             } else {
                 "default"
             });
-        let parameters = json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"],
+        let mut parameters = json!({"long_leverage":long,"short_leverage":short,"weight_precision":config["weight_precision"],
             "capture_output":request.capture_output,"trial":request.trial,"reference_mode":reference_mode,"preview":plan,"ready":ready,"deadline":deadline});
+        if plan && request.trial && request.capture_output && request.draft_source.is_some() {
+            parameters["trial_cache_prefix"] = json!(request.trial_cache_prefix);
+        }
         let calculate = || (self.strategy.portfolio)(self, &code, None, &parameters);
         let raw = if ready {
             self.with_query(|_| calculate())?

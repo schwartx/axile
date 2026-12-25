@@ -6,7 +6,7 @@ import { shanghaiLabel } from '@/features/history/costs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useOutletContext, useParams, useViewTransitionState } from 'react-router'
-import { ChevronRight, CircleUserRound, Layers, Pencil, Play, RefreshCw, Zap } from 'lucide-react'
+import { ChevronRight, Circle, CircleCheck, CircleHelp, CircleUserRound, Layers, Pencil, Play, RefreshCw, Zap } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
 import { Chip } from '@/components/ui/Card'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -50,6 +50,7 @@ import { marketLabel, useBrokerCatalogStore } from '@/stores/brokers'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useNavigationStore, useToastStore } from '@/stores/ui'
 
+const TRIAL_BUTTON = 'inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border-0 px-2.5 text-[14px] font-[550] disabled:cursor-default disabled:opacity-45'
 const INSPECTOR_WIDTH_KEY = 'axon.portfolioWorkbench.inspectorWidth'
 
 const PANEL_SPLIT_KEY = 'axon.portfolioWorkbench.panelSplit'
@@ -416,19 +417,48 @@ export function PortfolioEditPage() {
                   试跑时调用交易接口仍可能产生真实委托。
                 </p>
                 )}
-                <button
-                  type="button"
-                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border-0 bg-ink-1 px-3 py-1.5 text-[14px] font-[550] text-surface disabled:cursor-default disabled:opacity-45"
-                  onClick={() => void calc.run()}
-                  disabled={!calc.canRun || saving}
-                >
-                  <Play size={14} />
-                  <InkRewrite
-                    tone="label"
-                    text={calc.validating ? '试跑中…' : saving ? '保存中…' : '试跑'}
-                    textClassName="text-surface"
-                  />
-                </button>
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center">
+                    <button type="button" aria-pressed={calc.cacheEnabled} onClick={calc.toggleCache}
+                      disabled={calc.validating || saving}
+                      className={`${TRIAL_BUTTON} ${calc.cacheEnabled ? 'bg-accent-soft text-accent' : 'bg-fill text-ink-2 hover:text-ink-1'}`}>
+                      {calc.cacheEnabled ? <CircleCheck size={14} /> : <Circle size={14} />}
+                      缓存
+                    </button>
+                    <Tooltip arrow content={<>
+                      {calc.cacheEnabled && calc.cacheStatus && <div className="mb-1 font-medium">{calc.cacheStatus}</div>}
+                      仅试跑时复用相同 GET 请求的结果，最长 24 小时。刷新会重新取数，关闭会清空缓存。正式调仓不受影响。
+                    </>}>
+                      <button type="button" aria-label="试跑缓存说明" onClick={event => event.currentTarget.focus()}
+                        className="grid size-6 cursor-help place-items-center rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent">
+                        <CircleHelp size={15} />
+                      </button>
+                    </Tooltip>
+                  </div>
+                  <button
+                    type="button"
+                    className={`${TRIAL_BUTTON} min-w-0 flex-1 bg-ink-1 text-surface`}
+                    onClick={() => void calc.run()}
+                    disabled={!calc.canRun || saving}
+                  >
+                    <Play size={14} />
+                    <InkRewrite
+                      tone="label"
+                      text={calc.validating ? '试跑中…' : saving ? '保存中…' : '试跑'}
+                      textClassName="text-surface"
+                    />
+                  </button>
+                  {calc.cacheEnabled && (
+                    <Tooltip arrow content="重新获取数据并试跑">
+                      <button type="button" aria-label="重新获取数据并试跑" onClick={calc.refreshCache}
+                        disabled={!calc.canRun || saving}
+                        className={`${TRIAL_BUTTON} w-8 px-0! bg-fill text-ink-2 hover:text-accent`}>
+                        <RefreshCw size={14} className="shrink-0" />
+                      </button>
+                    </Tooltip>
+                  )}
+                  <span role="status" className="sr-only">{calc.cacheStatus}</span>
+                </div>
                 {calc.blockedReason && <p className="text-xs text-ink-3">{calc.blockedReason}</p>}
             </div>
 

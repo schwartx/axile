@@ -397,20 +397,22 @@ class Trades(_message.Message):
     def __init__(self, rows: _Optional[_Iterable[_Union[RepairTrade, _Mapping]]] = ...) -> None: ...
 
 class PortfolioRequest(_message.Message):
-    __slots__ = ("portfolio_id", "long_leverage", "short_leverage", "trial", "capture_output", "draft_source")
+    __slots__ = ("portfolio_id", "long_leverage", "short_leverage", "trial", "capture_output", "draft_source", "trial_cache_prefix")
     PORTFOLIO_ID_FIELD_NUMBER: _ClassVar[int]
     LONG_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
     SHORT_LEVERAGE_FIELD_NUMBER: _ClassVar[int]
     TRIAL_FIELD_NUMBER: _ClassVar[int]
     CAPTURE_OUTPUT_FIELD_NUMBER: _ClassVar[int]
     DRAFT_SOURCE_FIELD_NUMBER: _ClassVar[int]
+    TRIAL_CACHE_PREFIX_FIELD_NUMBER: _ClassVar[int]
     portfolio_id: int
     long_leverage: float
     short_leverage: float
     trial: bool
     capture_output: bool
     draft_source: str
-    def __init__(self, portfolio_id: _Optional[int] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., trial: bool = ..., capture_output: bool = ..., draft_source: _Optional[str] = ...) -> None: ...
+    trial_cache_prefix: str
+    def __init__(self, portfolio_id: _Optional[int] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., trial: bool = ..., capture_output: bool = ..., draft_source: _Optional[str] = ..., trial_cache_prefix: _Optional[str] = ...) -> None: ...
 
 class RebalancePlan(_message.Message):
     __slots__ = ("portfolio", "rows", "planning_error")

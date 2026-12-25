@@ -12,6 +12,7 @@ dependencies = [
     "numpy==2.3.2",
     "pandas>=2.2.3",
     "python-dotenv>=1.1.0",
+    "requests>=2.32.4,<3",
     "typer>=0.20.1",
     "ty>=0.0.83,<0.1",
     "ruff>=0.11,<1",

@@ -1,7 +1,7 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import { usePythonRun } from '@/components/ui/pythonWorkbenchState'
 import type { PythonValidationState } from '@/components/ui/PythonFunctionEditor'
-import { validateCustomCalc } from '@/lib/api/portfolios'
+import { clearTrialCache, validateCustomCalc } from '@/lib/api/portfolios'
 import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { useSimulationAccounts } from '@/stores/simulationAccounts'
@@ -9,9 +9,26 @@ import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectionOperation } from '@/stores/connectionOperations'
 import type { AccountOverview, BrokerCapability, SimulationAccount, TrialLeverageOverrides, ValidateCustomCalcResult } from '@/types/api'
 
-type TrialResult = ValidateCustomCalcResult & { trialAccountId?: number | null }
+function subscribeCache(update: () => void) {
+  window.addEventListener('storage', update)
+  window.addEventListener('axile-trial-cache', update)
+  return () => {
+    window.removeEventListener('storage', update)
+    window.removeEventListener('axile-trial-cache', update)
+  }
+}
+
+function newCacheToken() {
+  return crypto.randomUUID().replaceAll('-', '')
+}
+
+type TrialResult = ValidateCustomCalcResult & { cacheToken?: string; trialAccountId?: number | null }
 
 export interface CustomCalcValidation {
+  cacheEnabled: boolean
+  toggleCache: () => void
+  refreshCache: () => void
+  cacheStatus: string
   validating: boolean
   /** 原始校验结果（含 target 权重），供结果区渲染。 */
   result: TrialResult | null
@@ -80,15 +97,32 @@ export function useCustomCalcValidation(
           : connection.status === 'ready' ? null
             : connection.status === 'unknown' ? '正在确认账户连接状态'
               : '请先连接账户，确认就绪后再试跑'
+  // 每个组合单独记住开关。换一枚随机标识即可彻底隔离旧响应，浏览器不保存响应内容。
+  const storageKey = 'axile.trialCache.' + portfolioId
+  const token = useSyncExternalStore(subscribeCache, () => portfolioId == null ? undefined
+    : localStorage.getItem(storageKey) ?? undefined)
+  const changeCache = (enable: boolean) => {
+    const next = enable ? newCacheToken() : undefined
+    if (next) localStorage.setItem(storageKey, next)
+    else localStorage.removeItem(storageKey)
+    window.dispatchEvent(new Event('axile-trial-cache'))
+    // 旧标识已失效。网络中断时服务端仍会按有效期自动回收。
+    if (token) void clearTrialCache(token).catch(() => {})
+    return next
+  }
+  const execute = async (draft: string, cacheToken = token) => {
+    const context = contextAccountId === null
+      ? { account_id: null, simulation_broker: simulationBroker?.broker_type, simulation_account: simulationAccount }
+      : { account_id: contextAccountId, leverage_overrides: overrides }
+    const value = await validateCustomCalc({ ...context, custom_calc_py_code: draft, trial_cache: cacheToken })
+    return { ...value, trialAccountId: contextAccountId, cacheToken }
+  }
   const trial = usePythonRun<TrialResult>({
     code, contextKey: JSON.stringify(contextAccountId === null ? [simulationBroker?.broker_type, simulationAccount] : [contextAccountId,
       overrides?.long_leverage ?? selected?.long_leverage ?? broker?.defaults.long_leverage ?? 1,
       overrides?.short_leverage ?? selected?.short_leverage ?? broker?.defaults.short_leverage ?? 1]),
     enabled: blockedReason === null,
-    execute: (draft) => validateCustomCalc(contextAccountId === null
-      ? { custom_calc_py_code: draft, account_id: null, simulation_broker: simulationBroker?.broker_type, simulation_account: simulationAccount }
-      : { custom_calc_py_code: draft, account_id: contextAccountId, leverage_overrides: overrides })
-      .then(value => ({ ...value, trialAccountId: contextAccountId })),
+    execute,
     failed: (error) => {
       const message = error instanceof Error ? error.message : String(error)
       return { valid: false, target: null, error: message, traceback: null, error_line: null,
@@ -99,7 +133,16 @@ export function useCustomCalcValidation(
   })
   const { running: validating, result, editorResult, stale, run } = trial
 
+  const info = token && result?.cacheToken === token && result.trialAccountId === contextAccountId ? result.http_cache : null
+  const at = info?.hit ?? info?.saved
+  const label = info?.hit ? (info.saved ? '部分使用缓存' : '使用缓存') : '已获取新数据'
+  const cacheStatus = at ? label + ' · ' + new Date(Number(at)).toLocaleTimeString('zh-CN', { hour12: false })
+    : info ? '本次未缓存请求' : ''
   return {
+    cacheEnabled: !!token,
+    toggleCache: () => changeCache(!token),
+    refreshCache: () => { void run(draft => execute(draft, changeCache(true))) },
+    cacheStatus,
     validating,
     result,
     editorResult,
