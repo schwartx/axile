@@ -27,8 +27,8 @@
  *   code-bg/code-fg     代码编辑器
  */
 @theme {
-  --color-position-increase: #285aa8;
-  --color-position-reduce: #764698;
+  --color-position-increase: var(--position-blue);
+  --color-position-reduce: var(--position-purple);
   --color-bg: #eef1f4;
   --color-surface: #ffffff;
   --color-card: var(--color-surface);
@@ -118,6 +118,10 @@
 }
 
 :root {
+  --position-blue: #285aa8;
+  --position-purple: #764698;
+  --position-orange: #993f00;
+  --position-cyan: #006670;
   --palette-cyan: #0d7f96;
   --palette-wheat: #705d29;
   --palette-mauve: #75528e;
@@ -125,8 +129,10 @@
 
 /* 深色：夜航蓝黑（驾驶舱主场）。重写同名角色变量。 */
 .dark {
-  --color-position-increase: #94bcff;
-  --color-position-reduce: #ceaaef;
+  --position-blue: #94bcff;
+  --position-purple: #ceaaef;
+  --position-orange: var(--color-market-orange);
+  --position-cyan: var(--color-market-cyan);
   --color-chart-1: #8fb8ff;
   --color-chart-2: #c0a5e8;
   --color-chart-3: #88c4d0;
@@ -183,7 +189,7 @@
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
-/* 明暗与无障碍偏好互相独立；在同一根节点上解析方向映射。 */
+/* 买卖与开平共享行情偏好，方向占用蓝或紫时只替换冲突的动作色。 */
 :root.market-green-up {
   --color-up: var(--color-market-green);
   --color-down: var(--color-market-red);
@@ -191,19 +197,22 @@
 :root.market-purple-up {
   --color-up: var(--color-market-purple);
   --color-down: var(--color-market-green);
+  --color-position-reduce: var(--position-orange);
 }
-/* 行情蓝／橙／青仅映射方向，不复用运行和警告 token。 */
 :root.market-blue-up {
   --color-up: var(--color-market-blue);
   --color-down: var(--color-market-orange);
+  --color-position-increase: var(--position-cyan);
 }
 :root.market-red-cyan {
   --color-up: var(--color-market-red);
   --color-down: var(--color-market-cyan);
 }
 :root.contrast-more {
-  --color-position-increase: #153f80;
-  --color-position-reduce: #542d72;
+  --position-blue: #153f80;
+  --position-purple: #542d72;
+  --position-orange: var(--color-market-orange);
+  --position-cyan: var(--color-market-cyan);
   --color-market-red: #b4232c;
   --color-market-green: #126637;
   --color-market-purple: #6f36a8;
@@ -228,8 +237,8 @@
   --color-equity-area: var(--color-accent-soft);
 }
 :root.dark.contrast-more {
-  --color-position-increase: #bed6ff;
-  --color-position-reduce: #e4c9ff;
+  --position-blue: #bed6ff;
+  --position-purple: #e4c9ff;
   --color-market-red: #ff8c92;
   --color-market-green: #63dfa0;
   --color-market-purple: #d1b3ff;

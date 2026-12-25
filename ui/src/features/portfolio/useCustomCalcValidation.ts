@@ -29,6 +29,7 @@ export interface CustomCalcValidation {
   cacheEnabled: boolean
   toggleCache: () => void
   refreshCache: () => void
+  refreshingCache: boolean
   cacheStatus: string
   validating: boolean
   /** 原始校验结果（含 target 权重），供结果区渲染。 */
@@ -100,6 +101,7 @@ export function useCustomCalcValidation(
             : connection.status === 'unknown' ? '正在确认账户连接状态'
               : '请先连接账户，确认就绪后再试跑'
   // 每个组合单独记住开关。换一枚随机标识即可彻底隔离旧响应，浏览器不保存响应内容。
+  const [refreshingCache, setRefreshingCache] = useState(false)
   const storageKey = 'axile.trialCache.' + portfolioId
   const token = useSyncExternalStore(subscribeCache, () => portfolioId == null ? undefined
     : localStorage.getItem(storageKey) ?? undefined)
@@ -143,7 +145,14 @@ export function useCustomCalcValidation(
   return {
     cacheEnabled: !!token,
     toggleCache: () => changeCache(!token),
-    refreshCache: () => { void run(draft => execute(draft, changeCache(true))) },
+    refreshingCache,
+    refreshCache: () => {
+      void run(async draft => {
+        setRefreshingCache(true)
+        try { return await execute(draft, changeCache(true)) }
+        finally { setRefreshingCache(false) }
+      })
+    },
     cacheStatus,
     validating,
     result,

@@ -39,10 +39,10 @@ export function ToolsButton() {
   if (!account) return null
   const tools = channelTools.get(account.trade_channel)
   if (!tools?.length) return null
-  return <ChannelToolbox key={account.trade_channel} accountId={account.account_id} tools={tools} />
+  return <ChannelToolbox key={account.trade_channel} channel={account.trade_channel} accountId={account.account_id} tools={tools} />
 }
 
-function ChannelToolbox({ accountId, tools }: { accountId: number; tools: AccountTool[] }) {
+function ChannelToolbox({ channel, accountId, tools }: { channel: string; accountId: number; tools: AccountTool[] }) {
   const id = useId()
   const tabPanelId = `${id}-tab-panel`
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -52,7 +52,19 @@ function ChannelToolbox({ accountId, tools }: { accountId: number; tools: Accoun
   const [open, setOpen] = useState(false)
   // x 记录右侧留白，宽度变化时关闭按钮保持原位。
   const [position, setPosition] = useState<Point | null>(null)
-  const [tab, setTab] = useState(tools[0].value)
+  const tabKey = `axile:toolbox-tab:${channel}`
+  const [tab, setTab] = useState(() => {
+    try {
+      const saved = localStorage.getItem(tabKey)
+      if (saved && tools.some(tool => tool.value === saved)) return saved
+    } catch { /* 本地存储不可用时打开首项。 */ }
+    return tools[0].value
+  })
+
+  function selectTab(value: string) {
+    setTab(value)
+    try { localStorage.setItem(tabKey, value) } catch { /* 当前页面仍可切换。 */ }
+  }
 
   useLayoutEffect(() => {
     const panel = panelRef.current
@@ -130,7 +142,7 @@ function ChannelToolbox({ accountId, tools }: { accountId: number; tools: Accoun
                 setPosition(clampToViewport({ x: window.innerWidth - rect.right - delta.x, y: rect.y + delta.y }, rect))
               }}>
               <Wrench size={15} className="shrink-0 text-ink-3" aria-hidden />
-              <Segmented size="sm" className="max-[360px]:[&_button]:px-1" ariaLabel="工具" panelId={tabPanelId} options={tools} value={tab} onChange={setTab} />
+              <Segmented size="sm" className="max-[360px]:[&_button]:px-1" ariaLabel="工具" panelId={tabPanelId} options={tools} value={tab} onChange={selectTab} />
             </div>
             <button type="button" aria-label="关闭工具箱" onClick={close}
               className="grid h-7 w-7 cursor-pointer place-items-center rounded-chip text-ink-3 hover:bg-fill hover:text-ink-1">

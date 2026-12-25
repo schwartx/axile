@@ -1,24 +1,29 @@
-import { ChevronDown, CircleHelp } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { DatePicker } from '@/components/ui/DatePicker'
 import { formatDay, parseDay } from '@/components/ui/datePickerModel'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { getPreviousTradingDay, getSettlementStatement, getStatementDays, removeStatement, type SettlementDocument } from '@/features/channels/ctp/accountToolsApi'
-import { settlementDetails, settlementOverview, type DetailTable } from '@/features/channels/ctp/settlementDetails'
+import { nextStatementSort, settlementDetails, settlementOverview, statementOrder, statementTotal, type DetailTable, type StatementSort } from '@/features/channels/ctp/settlementDetails'
+import { animateStatementSort } from '@/features/channels/ctp/statementSortMotion'
 import type { AccountToolProps } from '@/features/tools/ToolsButton'
 import { formatMoney } from '@/lib/derive'
 import { StatementRange } from './StatementRange'
 
+const stepButton = 'grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-accent disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent motion-safe:transition-colors'
+
+function statementDay(doc: SettlementDocument) {
+  return doc.trading_day.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
+}
+
 export function SettlementStatement({ accountId, open }: AccountToolProps) {
   const batchId = useId()
-  const dateHintId = useId()
   const today = formatDay(Date.now() + 8 * 3600000)
   const [local, setLocal] = useState<string[]>([])
   const [batch, setBatch] = useState(false)
   const [confirm, setConfirm] = useState(false)
-  const [cached, setCached] = useState(false)
   const [day, setDay] = useState('')
   const [previousDay, setPreviousDay] = useState('')
   const [documents, setDocuments] = useState<SettlementDocument[] | null>(null)
@@ -38,6 +43,11 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     return () => controller.abort()
   }, [today, accountId, open])
 
+  const days = useMemo(() => [...local].sort().reverse(), [local])
+  const valid = parseDay(day) != null
+  const previous = !day ? days[0] : valid ? days.find(date => date < day) : undefined
+  const next = valid ? days.findLast(date => date > day) : undefined
+
   async function query(refresh = false, selected = day) {
     const day = selected
     if (request.current) return
@@ -51,19 +61,19 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     }
     const controller = new AbortController()
     request.current = controller
-    setDocuments(null)
+    // 切换期间保留上一份及其日期，避免工具窗先缩回再展开。
     setError('')
     setBusy(true)
     setConfirm(false)
     try {
       const result = await getSettlementStatement(accountId, day, controller.signal, refresh)
       if (!controller.signal.aborted) {
-        setDocuments(result.documents)
-        setCached(!!result.local)
         const doc = result.documents[0]
+        setDay(doc ? statementDay(doc) : day)
+        setDocuments(result.documents)
         if (doc?.downloaded_at_us) {
-          const saved = doc.trading_day.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
-          setLocal(prev => [...new Set([saved, ...prev])].sort().reverse())
+          const saved = statementDay(doc)
+          setLocal(prev => [...new Set([saved, ...prev])])
         }
       }
     } catch (cause) {
@@ -87,30 +97,46 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
   }
 
   return <>
-    <form onSubmit={event => { event.preventDefault(); void query() }} className="ml-auto flex w-fit flex-wrap items-center gap-2 text-sm">
-      <span className="text-ink-2">交易日</span>
-      <DatePicker ariaLabel="交易日" markedDays={local} describedBy={dateHintId} value={day} max={today} disabled={busy} className="flex-[1_1_8.5rem]"
-        shortcut={{ label: '上一交易日', day: previousDay }}
-        onChange={value => { setDay(value); setConfirm(false); setDocuments(null); setError('') }} />
-      <button type="submit" disabled={busy}
-        className="cursor-pointer rounded-md border border-line px-2.5 py-1 hover:bg-fill disabled:cursor-not-allowed disabled:opacity-45">
-        {busy ? '查询中…' : '查询结算单'}
-      </button>
-      <span id={dateHintId} className="order-first text-xs text-ink-2 max-sm:order-last max-sm:w-full">留空查询柜台最近一份</span>
+    <form onSubmit={event => { event.preventDefault(); void query() }}
+      className={`ml-auto flex max-w-full flex-row-reverse flex-wrap items-center justify-between gap-x-5 gap-y-1 text-sm ${documents?.length ? 'w-full' : 'w-fit'}`}>
+      <div className="flex max-w-full flex-wrap items-center justify-end gap-2">
+        <span className="flex items-center gap-1 text-ink-2">交易日
+          <Tooltip arrow content="日期留空时查询柜台最近一份。左右箭头切换本地结算单，日历中加粗的日期已下载。">
+            <button type="button" aria-label="交易日查询说明" className="grid size-5 cursor-help place-items-center text-ink-3 hover:text-ink-1"><CircleHelp size={14} /></button>
+          </Tooltip>
+        </span>
+        <div className="flex min-w-0 items-center gap-1">
+          <button type="button" className={stepButton} aria-label="上一份本地结算单" title={previous ? `上一份 · ${previous}` : '没有更早的本地结算单'}
+            disabled={busy || !previous} onClick={() => void query(false, previous)}>
+            <ChevronLeft size={17} aria-hidden />
+          </button>
+          <DatePicker ariaLabel="交易日" markedDays={local} value={day} max={today} disabled={busy} className="h-8 w-40"
+            shortcut={{ label: '上一交易日', day: previousDay }}
+            onChange={value => { setDay(value); setConfirm(false); setDocuments(null); setError('') }} />
+          <button type="button" className={stepButton} aria-label="下一份本地结算单" title={next ? `下一份 · ${next}` : '没有更新的本地结算单'}
+            disabled={busy || !next} onClick={() => void query(false, next)}>
+            <ChevronRight size={17} aria-hidden />
+          </button>
+        </div>
+        <button type="submit" disabled={busy}
+          className="h-8 min-w-24 cursor-pointer rounded-md border border-line px-2.5 hover:bg-fill disabled:cursor-not-allowed disabled:opacity-45">
+          {busy ? '查询中…' : '查询结算单'}
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-xs text-ink-2">
+        <span>本地 {days.length} 天</span>
+        {days.length > 0 && <button type="button" disabled={busy} className="min-h-8 cursor-pointer text-accent disabled:opacity-45" onClick={() => void query(false, days[0])}>本地最近一份</button>}
+        <button type="button" aria-expanded={batch} aria-controls={batchId} onClick={() => setBatch(!batch)}
+          className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-sm text-accent outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+          批量下载
+          <ChevronDown aria-hidden size={14} className={`transition-transform duration-200 motion-reduce:transition-none ${batch ? 'rotate-180' : ''}`} />
+        </button>
+        {local.includes(day) && <>
+          <button type="button" disabled={busy} className="min-h-8 cursor-pointer hover:text-ink-1" onClick={() => void query(true)}>重新下载</button>
+          {version != null && <button type="button" disabled={busy} className="min-h-8 cursor-pointer hover:text-ink-1" onClick={() => setConfirm(!confirm)}>{confirm ? '取消清除' : '清除原文'}</button>}
+        </>}
+      </div>
     </form>
-    <div className="mt-2 flex flex-wrap items-center justify-end gap-3 text-xs text-ink-2">
-      <span>本地 {local.length} 天 · 日历加粗日期已下载</span>
-      {local.length > 0 && <button type="button" disabled={busy} className="text-accent" onClick={() => { setDay(local[0]); void query(false, local[0]) }}>本地最近一份</button>}
-      <button type="button" aria-expanded={batch} aria-controls={batchId} onClick={() => setBatch(!batch)}
-        className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm text-accent outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-        批量下载
-        <ChevronDown aria-hidden size={14} className={`transition-transform duration-200 motion-reduce:transition-none ${batch ? 'rotate-180' : ''}`} />
-      </button>
-      {local.includes(day) && <>
-        <button type="button" disabled={busy} onClick={() => void query(true)}>重新下载</button>
-        {version != null && <button type="button" disabled={busy} onClick={() => setConfirm(!confirm)}>{confirm ? '取消清除' : '清除原文'}</button>}
-      </>}
-    </div>
     {confirm && version != null && <p className="mt-2 text-xs text-warn">同一 CTP 账号共用的 {day} 原文将被清除，已采用的流水和绩效修正保留。
       <button type="button" className="ml-2 underline" disabled={busy} onClick={() => void remove(version)}>确认清除</button></p>}
     {open && <div id={batchId} inert={!batch}
@@ -125,7 +151,9 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     {documents?.length === 0 && <p role="status" className="mt-3 text-sm text-ink-2">柜台未返回结算单。</p>}
     {documents?.map((document, index) => (
       <section key={`${document.trading_day}-${document.settlement_id}-${document.currency}-${index}`} className="tool-enter mt-3 w-[min(54rem,100vw-3rem)] max-w-full text-xs tabular-nums">
-        <h3 className="text-sm font-medium">{document.trading_day.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')}{document.currency && ` · ${document.currency === 'CNY' ? '人民币' : document.currency}`} · {cached ? '本地' : document.downloaded_at_us ? '已下载' : '未归档'}</h3>
+        {(documents.length > 1 || (document.currency && document.currency !== 'CNY')) && (
+          <h3 className="text-sm font-medium">{statementDay(document)} · {document.currency || `结算单 ${index + 1}`}</h3>
+        )}
         <SettlementDetails content={document.content} />
         <details className="mt-2"><summary className="cursor-pointer text-ink-2">查看原文</summary>
           <pre className="mt-2 overflow-auto">{document.content}</pre></details>
@@ -197,14 +225,44 @@ function SettlementDetails({ content }: { content: string }) {
 }
 
 const secondary = /^(投资单元|交易编码|成交序号|资金账号|投\/保)$/
-const total = /^(共\s*\d+\s*条|合计|总计)/
+const unsortable = new Set(['成交日期', '交易所', '投资单元', '交易编码', '品种', '合约', '买/卖'])
+
+function SortArrow({ descending }: { descending?: boolean }) {
+  const arrow = useRef<SVGSVGElement>(null)
+  const previous = useRef(descending)
+  useLayoutEffect(() => {
+    const from = previous.current
+    previous.current = descending
+    // 取消排序时保留当前箭头朝向，只补回另一端。仅在反向排序时旋转。
+    if (descending == null) return
+    const icon = arrow.current!
+    icon.style.rotate = descending ? '0deg' : '180deg'
+    if (from == null || from === descending || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const turn = icon.animate([{ transform: 'rotate(-180deg)' }, { transform: 'rotate(0)' }],
+      { duration: 200, easing: 'cubic-bezier(.32,.72,0,1)' })
+    return () => turn.cancel()
+  }, [descending])
+  return <svg ref={arrow} aria-hidden viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"
+    className={`size-3 shrink-0 transition-colors duration-150 motion-reduce:transition-none ${
+      descending == null ? 'text-ink-3 group-hover:text-ink-1 group-focus-visible:text-ink-1' : 'text-accent'
+    }`}>
+    <path d="M6 1.5v9 M2.75 7.25 6 10.5l3.25-3.25" />
+    <path d="M2.75 4.75 6 1.5l3.25 3.25" className={`transition-opacity duration-150 motion-reduce:transition-none ${descending == null ? '' : 'opacity-0'}`} />
+  </svg>
+}
+
+function offsetTone(text: string) {
+  if (text === '开' || text === '开仓') return 'bg-position-increase/10 text-position-increase'
+  if (['平', '平仓', '平今', '平昨'].includes(text)) return 'bg-position-reduce/10 text-position-reduce'
+  return 'bg-fill text-ink-2'
+}
 
 function statementCell(column: string, text: string) {
   if (column === '买/卖' || column === '方向') {
     const tone = text === '买' ? 'bg-up/15 text-up' : text === '卖' ? 'bg-down/15 text-down' : ''
     return <span className={`rounded-chip px-1.5 py-0.5 ${tone}`}>{text}</span>
   }
-  if (column === '开平' && text) return <span className="rounded-chip bg-fill px-1.5 py-0.5">{text}</span>
+  if (column === '开平' && text) return <span className={`rounded-chip px-1.5 py-0.5 ${offsetTone(text)}`}>{text}</span>
   if (column === '合约') return <strong className="font-semibold">{text}</strong>
   if (column === '品种') return <span className="text-ink-2">{text}</span>
   if (/盈亏|手续费|金额|成交额|权利金|保证金/.test(column) && /^[+-]?[\d,]+(\.\d+)?$/.test(text)) {
@@ -218,35 +276,65 @@ function StatementTables({ tables }: { tables: DetailTable[] }) {
   const panelId = useId()
   const [index, setIndex] = useState('0')
   const [expanded, setExpanded] = useState(false)
+  const [sorts, setSorts] = useState<Record<string, StatementSort | undefined>>({})
+  const panel = useRef<HTMLDivElement>(null)
+  const stopMotion = useRef<(() => void) | undefined>(undefined)
+  useLayoutEffect(() => () => stopMotion.current?.(), [index, expanded])
   const options = tables.map(({ title, rows }, i) => ({
     value: String(i), label: title || `明细 ${i + 1}`,
-    badge: <span className="text-ink-2">{rows.filter(row => !total.test(row[0])).length}</span>,
+    badge: <span className="text-ink-2">{rows.filter(row => !statementTotal.test(row[0])).length}</span>,
   }))
   const { columns, rows } = tables[Number(index)]
   const visible = columns.map((label, i) => ({ label, i })).filter(({ label }) => expanded || !secondary.test(label))
+  const sort = sorts[index]
+  const order = useMemo(() => statementOrder(rows, sort), [rows, sort])
+  function toggleColumns() {
+    if (expanded) {
+      const retained = { ...sorts }
+      for (const [key, active] of Object.entries(sorts)) {
+        if (active && secondary.test(tables[Number(key)].columns[active.column])) delete retained[key]
+      }
+      setSorts(retained)
+    }
+    setExpanded(!expanded)
+  }
+  function sortBy(column: number) {
+    stopMotion.current?.()
+    const next = nextStatementSort(sort, column, columns[column])
+    stopMotion.current = animateStatementSort(panel.current!, () => setSorts({ ...sorts, [index]: next }))
+  }
+  function renderRow(r: number, summary: boolean) {
+    const row = rows[r]
+    return <tr key={r} className={`border-t border-line ${summary ? 'bg-fill font-semibold' : 'hover:bg-fill'}`}>
+      {visible.map(({ label, i }, j) => <td key={i} className="px-1.5 py-2">
+        {summary && !j ? row[0] : statementCell(label, row[i] ?? '')}
+      </td>)}
+    </tr>
+  }
   return <div className="mt-3 border-t border-line pt-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="overflow-x-auto whitespace-nowrap">
         <Segmented size="sm" highlight="accent" ariaLabel="结算明细" options={options} value={index} onChange={setIndex} panelId={panelId} />
       </div>
       {columns.some(label => secondary.test(label)) && <button type="button" className="cursor-pointer text-ink-2 hover:text-ink-1"
-        aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '精简列' : '全部列'}</button>}
+        aria-expanded={expanded} onClick={toggleColumns}>{expanded ? '精简列' : '全部列'}</button>}
     </div>
-    <div key={index} role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${index}`} className="mt-2 max-h-[42dvh] overflow-auto">
+    <div ref={panel} key={index} role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${index}`} className="relative mt-2 max-h-[42dvh] overflow-auto [overflow-anchor:none]">
       <table className="w-full whitespace-nowrap text-right text-xs">
-        <thead className="sticky top-0 bg-popover text-ink-2"><tr>
-          {visible.map(({ label, i }) => <th key={i} scope="col" className="px-1.5 py-1.5 font-normal">{label}</th>)}
-        </tr></thead>
-        <tbody>
-          {rows.map((row, r) => {
-            const summary = total.test(row[0])
-            return <tr key={r} className={`border-t border-line ${summary ? 'bg-fill font-semibold' : 'hover:bg-fill'}`}>
-              {visible.map(({ label, i }, j) => <td key={i} className="px-1.5 py-2">
-                {summary && !j ? row[0] : statementCell(label, row[i] ?? '')}
-              </td>)}
-            </tr>
+        <thead className="sticky top-0 z-10 bg-popover text-ink-2"><tr>
+          {visible.map(({ label, i }) => {
+            if (unsortable.has(label)) return <th key={i} scope="col" className="px-1.5 py-1.5 font-normal">{label}</th>
+            const descending = sort?.column === i ? sort.descending : undefined
+            return <th key={i} scope="col" className="p-0 font-normal" aria-sort={descending == null ? undefined : descending ? 'descending' : 'ascending'}>
+              <button type="button" onClick={() => sortBy(i)}
+                className={`group flex w-full cursor-pointer items-center justify-end gap-1 px-1.5 py-1.5 transition-colors duration-150 hover:text-ink-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none ${descending == null ? '' : 'text-ink-1'}`}>
+                <SortArrow descending={descending} />{label}
+              </button>
+            </th>
           })}
-        </tbody>
+        </tr></thead>
+        <tbody>{order.map(r => renderRow(r, false))}</tbody>
+        <tfoot>{rows.map((row, r) => statementTotal.test(row[0]) ? renderRow(r, true) : null)}</tfoot>
       </table>
     </div>
   </div>

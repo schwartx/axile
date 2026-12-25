@@ -5,7 +5,7 @@ import { shanghaiLabel } from '@/features/history/costs'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useOutletContext, useParams, useViewTransitionState } from 'react-router'
-import { ChevronRight, Circle, CircleCheck, CircleHelp, CircleUserRound, Layers, Pencil, Play, RefreshCw, Zap } from 'lucide-react'
+import { ChevronRight, CircleHelp, CircleUserRound, Layers, Pencil, Play, RefreshCw, Zap } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
 import { Chip } from '@/components/ui/Card'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -417,17 +417,21 @@ export function PortfolioEditPage() {
                   试跑时调用交易接口仍可能产生真实委托。
                 </p>
                 )}
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center">
+                <div className="flex items-center">
+                  <div className="mr-2 flex items-center">
                     <button type="button" aria-pressed={calc.cacheEnabled} onClick={calc.toggleCache}
                       disabled={calc.validating || saving}
-                      className={`${TRIAL_BUTTON} ${calc.cacheEnabled ? 'bg-accent-soft text-accent' : 'bg-fill text-ink-2 hover:text-ink-1'}`}>
-                      {calc.cacheEnabled ? <CircleCheck size={14} /> : <Circle size={14} />}
+                      className={`${TRIAL_BUTTON} motion-safe:transition-colors motion-safe:duration-200 ${calc.cacheEnabled ? 'bg-accent-soft text-accent' : 'bg-fill text-ink-2 hover:text-ink-1'}`}>
+                      <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="12" r="10" />
+                        <path d="m8 12 3 3 5-6" pathLength="1" strokeDasharray="1 1.2" strokeDashoffset={calc.cacheEnabled ? 0 : 1.1}
+                          className="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-[180ms]" />
+                      </svg>
                       缓存
                     </button>
                     <Tooltip arrow content={<>
                       {calc.cacheEnabled && calc.cacheStatus && <div className="mb-1 font-medium">{calc.cacheStatus}</div>}
-                      仅试跑时复用相同 GET 请求的结果，最长 24 小时。刷新会重新取数，关闭会清空缓存。正式调仓不受影响。
+                      试跑时，Python requests 的 GET 和脚本声明为只读的 POST 可复用本地快照，最长 24 小时。刷新会重新取数，关闭会清空缓存。正式调仓不受影响。
                     </>}>
                       <button type="button" aria-label="试跑缓存说明" onClick={event => event.currentTarget.focus()}
                         className="grid size-6 cursor-help place-items-center rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent">
@@ -448,15 +452,20 @@ export function PortfolioEditPage() {
                       textClassName="text-surface"
                     />
                   </button>
-                  {calc.cacheEnabled && (
+                  <div inert={!calc.cacheEnabled}
+                    className={`relative h-8 shrink-0 overflow-clip motion-safe:transition-[width] motion-safe:duration-[240ms] motion-safe:ease-[cubic-bezier(.32,.72,0,1)] ${calc.cacheEnabled ? 'w-10' : 'w-0'}`}>
                     <Tooltip arrow content="重新获取数据并试跑">
                       <button type="button" aria-label="重新获取数据并试跑" onClick={calc.refreshCache}
-                        disabled={!calc.canRun || saving}
-                        className={`${TRIAL_BUTTON} w-8 px-0! bg-fill text-ink-2 hover:text-accent`}>
-                        <RefreshCw size={14} className="shrink-0" />
+                        disabled={!calc.cacheEnabled || !calc.canRun || saving}
+                        className={`${TRIAL_BUTTON} absolute right-0 top-0 w-8 px-0! bg-fill text-ink-2 hover:text-accent focus-visible:-outline-offset-2 motion-safe:transition-opacity ${
+                          calc.cacheEnabled ? 'motion-safe:delay-[60ms] motion-safe:duration-[180ms]' : 'opacity-0! motion-safe:duration-100'
+                        }`}>
+                        <RefreshCw size={14} className={`shrink-0 motion-safe:transition-[rotate] ${
+                          calc.cacheEnabled ? 'motion-safe:delay-[60ms] motion-safe:duration-[180ms]' : '-rotate-45 motion-safe:duration-100'
+                        } ${calc.refreshingCache ? 'motion-safe:animate-spin' : ''}`} />
                       </button>
                     </Tooltip>
-                  )}
+                  </div>
                   <span role="status" className="sr-only">{calc.cacheStatus}</span>
                 </div>
                 {calc.blockedReason && <p className="text-xs text-ink-3">{calc.blockedReason}</p>}
