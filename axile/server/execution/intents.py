@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal, cast
 
 import loguru
@@ -23,6 +24,7 @@ from axile.server.execution.registry import (
     ExecutionTaskState,
     clear_queued_execution,
     clear_running_execution,
+    finalize_execution_task_state,
     get_execution_task_state,
     get_queued_execution_id,
     get_running_execution_id,
@@ -292,6 +294,7 @@ async def _insert_intent(
     kind: ExecutionKind,
     trigger_source: str,
     payload: dict[str, object],
+    replace_execution_id: str | None = None,
 ) -> IntentSnapshot:
     if str(account.trade_channel) == "gm" and kind == ExecutionKind.REBALANCE:
         from axile.channels.gm_sessions import (
@@ -322,6 +325,7 @@ async def _insert_intent(
     )
     if kind == ExecutionKind.REBALANCE and (account.algorithm_schedule or account.product_algorithms):
         algorithm = None  # 等待阶段尚未选定，不能把默认算法显示成实际算法。
+    created_at = now_str()
     row = await _intent_operation(
         "intent_insert",
         {
@@ -332,11 +336,15 @@ async def _insert_intent(
             "channel": account.trade_channel,
             "algorithm": algorithm,
             "payload": payload,
-            "created_at": now_str(),
+            "created_at": created_at,
+            "stop_for_clear": kind == ExecutionKind.CLEAR_POSITIONS,
+            "replace_execution_id": replace_execution_id,
             **_request_context(account, payload),
         },
     )
     snap = _snapshot(row)
+    if replace_execution_id:
+        clear_queued_execution(snap.account_id, replace_execution_id)
     _ensure_memory_queued(account, snap)
     return snap
 
@@ -356,43 +364,26 @@ async def _supersede_queued_with_clear(
     queued: IntentSnapshot,
     trigger_source: str,
     payload: dict[str, object],
-) -> IntentSnapshot | None:
-    requested_at = now_str()
-    updated = await cas_intent_status(
-        queued.execution_id,
-        ExecutionTaskStatus.QUEUED,
-        ExecutionTaskStatus.TERMINATED,
-        finished_at=requested_at,
-        cancel_requested_at=requested_at,
-        cancel_reason=SUPERSEDED_BY_CLEAR,
-        terminate_mode=ExecutionTerminateMode.GRACEFUL.value,
+) -> IntentSnapshot:
+    from axile.server.execution.registry import _finalize_terminated_queued_execution, request_execution_termination
+
+    created = await _insert_intent(
+        account=account,
+        kind=ExecutionKind.CLEAR_POSITIONS,
+        trigger_source=trigger_source,
+        payload=payload,
+        replace_execution_id=queued.execution_id,
     )
-    if updated:
-        from axile.server.execution.registry import request_execution_termination
-
-        request_execution_termination(
-            queued.execution_id,
-            reason=SUPERSEDED_BY_CLEAR,
-            mode=ExecutionTerminateMode.GRACEFUL,
-        )
-        clear_queued_execution(queued.account_id, queued.execution_id)
-        state = get_execution_task_state(queued.execution_id)
-        if state is not None:
-            from axile.server.execution.registry import _finalize_terminated_queued_execution
-
+    request_execution_termination(queued.execution_id, reason=SUPERSEDED_BY_CLEAR, mode=ExecutionTerminateMode.GRACEFUL)
+    state = get_execution_task_state(queued.execution_id)
+    if state is not None:
+        try:
             await _finalize_terminated_queued_execution(
-                state,
-                reason=SUPERSEDED_BY_CLEAR,
-                mode=ExecutionTerminateMode.GRACEFUL,
+                state, reason=SUPERSEDED_BY_CLEAR, mode=ExecutionTerminateMode.GRACEFUL
             )
-        return await _insert_intent(
-            account=account,
-            kind=ExecutionKind.CLEAR_POSITIONS,
-            trigger_source=trigger_source,
-            payload=payload,
-        )
-    clear_queued_execution(queued.account_id, queued.execution_id)
-    return None
+        except Exception:  # noqa: BLE001 - 清仓票已经提交，补写失败不能误报清仓未受理
+            loguru.logger.exception("旧调仓终止记录补写失败 execution_id={}", queued.execution_id)
+    return created
 
 
 async def submit_intent(
@@ -422,7 +413,9 @@ async def submit_intent(
     return result
 
 
-async def _coalesce(execution_id: str, account: AccountContext, payload: dict[str, object]) -> SubmitResult:
+async def _coalesce(
+    execution_id: str, account: AccountContext, payload: dict[str, object], trigger_source: str
+) -> SubmitResult:
     """保留共享执行承接的每一条触发需求。"""
     try:
         await _intent_operation(
@@ -430,6 +423,7 @@ async def _coalesce(execution_id: str, account: AccountContext, payload: dict[st
             {
                 "execution_id": execution_id,
                 "account_id": account.id,
+                "manual_request": trigger_source == "manual",
                 "payload": payload,
                 **_request_context(account, payload),
             },
@@ -472,6 +466,15 @@ async def _submit_intent(
     running, queued = await load_active_intents(account_id)
     memory_running_id = get_running_execution_id(account_id)
     memory_queued_id = get_queued_execution_id(account_id)
+    if memory_queued_id and queued is None:
+        # 暂停在数据库中作废定时票，不能让陈旧的内存槽永久占用账户。
+        old = await get_intent(memory_queued_id)
+        if old is not None and old.status == ExecutionTaskStatus.TERMINATED:
+            clear_queued_execution(account_id, memory_queued_id)
+            update_execution_task_state(memory_queued_id, status=old.status, finished_at=old.finished_at)
+            finalize_execution_task_state(memory_queued_id)
+            sync_account_live(account_id)
+            memory_queued_id = None
 
     has_running = running is not None or memory_running_id is not None
     has_queued = queued is not None or memory_queued_id is not None
@@ -486,30 +489,34 @@ async def _submit_intent(
 
     busy_msg = f"账户 {account_id} 已有调仓任务在执行中"
 
+    if trigger_source == "scheduler":
+        # 补发有独立的组、有效期与合并语义，不能当作普通 cron 丢弃。
+        ordinary = payload.get("supplement_step_id") is None
+        if (ordinary and (has_running or has_queued)) or not account.is_started or not account.cron_expr:
+            return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
+        scheduled = payload.get("scheduled_at")
+        if isinstance(scheduled, str) and datetime.fromisoformat(scheduled) < datetime.fromisoformat(
+            account.updated_at
+        ):
+            return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message="调度配置已变更")
+        payload["schedule_revision"] = account.updated_at
+
     if running_kind == ExecutionKind.CLEAR_POSITIONS or (has_running and kind == ExecutionKind.CLEAR_POSITIONS):
         return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
 
-    if queued_kind == ExecutionKind.CLEAR_POSITIONS and (has_running or kind != ExecutionKind.CLEAR_POSITIONS):
+    if queued_kind == ExecutionKind.CLEAR_POSITIONS:
         return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
 
     if queued_kind == ExecutionKind.REBALANCE and kind == ExecutionKind.CLEAR_POSITIONS:
         if queued is None:
             return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
         created = await _supersede_queued_with_clear(account, queued, trigger_source, payload)
-        if created is None:
-            return await _submit_intent(
-                account_id,
-                kind,
-                trigger_source,
-                payload=payload,
-                on_conflict=on_conflict,
-            )
         sync_account_live(account_id)
         return SubmitResult(outcome="created", execution_id=created.execution_id, account_id=account_id)
 
-    if queued_kind in (ExecutionKind.REBALANCE, ExecutionKind.CLEAR_POSITIONS):
+    if queued_kind == ExecutionKind.REBALANCE:
         execution_id = queued.execution_id if queued is not None else cast("str", memory_queued_id)
-        return await _coalesce(execution_id, account, payload)
+        return await _coalesce(execution_id, account, payload, trigger_source)
 
     if has_running and has_queued:
         return _conflict(kind=kind, on_conflict=on_conflict, account_id=account_id, message=busy_msg)
@@ -528,6 +535,32 @@ def _wake(account_id: int) -> None:
     from axile.server.execution.dispatcher import wake_account_dispatcher
 
     wake_account_dispatcher(account_id)
+
+
+def expired_request(intent: IntentSnapshot, account: AccountSnapshot, *, restarting: bool = False) -> str | None:
+    """人工清仓不能跨重启续跑；普通定时票不能跨调度代次，补发仍单独核对。"""
+    if intent.channel is not None and intent.channel != account.trade_channel:
+        return "账户渠道已变化，需重新授权"
+    scheduled = intent.trigger_source == "scheduler" and intent.payload.get("supplement_step_id") is None
+    clear = intent.kind == ExecutionKind.CLEAR_POSITIONS
+    if restarting and (clear or scheduled or intent.trigger_source == "manual"):
+        return "重启后旧人工或定时指令失效，请重新确认"
+    if scheduled and (
+        not account.is_started or not account.cron_expr or intent.payload.get("schedule_revision") != account.updated_at
+    ):
+        return "账户已暂停或调度配置已变更"
+    if clear or scheduled or intent.trigger_source == "manual":
+        try:
+            created = datetime.fromisoformat(intent.created_at)
+            origin = (
+                datetime.fromisoformat(intent.payload.get("scheduled_at", intent.created_at)) if scheduled else created
+            )
+            age = (datetime.fromisoformat(now_str()) - origin).total_seconds()
+            if not 0 <= age <= 300 or datetime.fromisoformat(account.updated_at) > created:
+                return "排队授权已过期或账户已变更，请重新确认"
+        except (TypeError, ValueError):
+            return "执行授权时间无效"
+    return None
 
 
 async def promote_intent_to_running(execution_id: str, account_id: int, *, algorithm: str | None = None) -> None:
@@ -567,6 +600,14 @@ async def _promote_intent_to_running(execution_id: str, account_id: int, *, algo
     if intent.status != ExecutionTaskStatus.QUEUED:
         raise IntentNotRunnable(f"intent {execution_id} 状态为 {intent.status.value}，不能开跑")
 
+    account = await _require_account(account_id)
+    if intent.account_id != account_id:
+        raise IntentNotRunnable("执行票账户不匹配")
+    if reason := expired_request(intent, account):
+        await mark_intent_finished(execution_id, ExecutionTaskStatus.TERMINATED, error=reason)
+        clear_queued_execution(account_id, execution_id)
+        update_execution_task_state(execution_id, status=ExecutionTaskStatus.TERMINATED, finished_at=now_str())
+        raise IntentNotRunnable(reason)
     memory = get_execution_task_state(execution_id)
     if memory is not None and memory.status in {
         ExecutionTaskStatus.TERMINATED,

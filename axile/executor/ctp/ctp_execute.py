@@ -322,11 +322,8 @@ class CtpExecutionEngine(ExecutionEngine):
             if isinstance(self._owner, CTPExecutor):
                 groups = standard_input.extra.get("pending_order_terminals") or []
                 day = self._owner._trading_day
-                current = [group for group in groups if not _prior_gfd_group(group, day)]
-                self._refresh_after_rollover = len(current) != len(groups)
-                if self._refresh_after_rollover:
-                    extra = {**standard_input.extra, "pending_order_terminals": current}
-                    standard_input = copy_data(standard_input, update={"extra": extra})
+                # 日切只证明 GFD 不再可成交，不能证明到期前零成交。刷新快照但不删除未决证据。
+                self._refresh_after_rollover = any(_prior_gfd_group(group, day) for group in groups)
             return super()._run_symbol_algorithms(standard_input)
         finally:
             if isinstance(self._owner, CTPExecutor):
@@ -684,6 +681,11 @@ class CTPExecutor(CatalogExecutionMixin, AbstractExecutor, UnifiedCallbackClient
                     self._require_new_order_ready(symbol)
                 else:
                     self._require_new_order_ready(symbol, require_quote=False)
+                if name != "ReqOrderInsert" and hasattr(self, "_live_order_authority"):
+                    authorize = getattr(self, "_live_order_authority", None)
+                    if authorize is None:
+                        raise CtpRequestError("行权或自对冲缺少实盘授权")
+                    authorize()
                 if name == "ReqOrderInsert":
                     validate_order_submission()
                     if quote_price is None:

@@ -93,6 +93,7 @@ pub fn summary(
             "SELECT coalesce(json_extract(data,'$.operation'),'place_order'),
          json_extract(data,'$.send_status'),json_extract(data,'$.broker_status'),count(*)
          FROM order_submission WHERE account_id=?1 AND occurred_at_us>=?2 AND occurred_at_us<?3
+         AND coalesce(json_extract(data,'$.channel'),'ctp')='ctp'
          GROUP BY 1,2,3",
         )
         .map_err(database)?;
@@ -216,6 +217,7 @@ pub fn page(
     let summary = summary(connection, account_id, start, end)?;
     let mut statement = connection.prepare(
         "SELECT data FROM order_submission WHERE account_id=?1 AND occurred_at_us>=?2 AND occurred_at_us<?3
+         AND coalesce(json_extract(data,'$.channel'),'ctp')='ctp'
          ORDER BY occurred_at_us DESC,submission_uid LIMIT ?4"
     ).map_err(database)?;
     let rows = statement
@@ -433,6 +435,9 @@ pub fn save_order_submission(path: &str, request: &Value) -> Result<Value, Analy
             params![fact.submission_uid, fact.account_id, crate::time_us::from_millis(fact.occurred_at_ms)?, fact.revision,
                 serde_json::to_string(&fact).expect("fact is serializable")],
         ).map_err(database)? != 0;
+        if applied && fact.channel != "ctp" {
+            return Ok(json!({"applied":true}));
+        }
         if applied {
             if let Some(config) = stored_settings(&connection, fact.account_id)? {
                 record_warnings(

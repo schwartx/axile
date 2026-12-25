@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from axile.common.config import settings
+from axile.common.config import STARTUP_DIRECTORY, settings
 from axile.common.serialization import to_payload
 from axile.executor.algorithms.utils.clock import clock_now_ms
 from axile.executor.order_submissions import OrderSubmissionFact, OrderSubmissionRecorder
@@ -15,7 +15,7 @@ from axile.server.native_store import native_operation_sync
 
 
 def create_order_submission_recorder(account_id: int, *, source: str = "script") -> OrderSubmissionRecorder:
-    """使用服务数据库创建 CTP 记录器，供原生脚本和主程序共同调用。
+    """使用服务数据库创建原生报单记录器，供原生脚本和主程序共同调用。
 
     Notes
     -----
@@ -34,7 +34,7 @@ def submission_database() -> str:
     database = url.path.removeprefix("/")
     if url.scheme not in {"sqlite", "sqlite+aiosqlite"} or url.netloc or not database or database == ":memory:":
         raise ValueError("原生报单记录需要持久化 SQLite 服务数据库")
-    return database
+    return str(STARTUP_DIRECTORY / database)
 
 
 def _save_fact(database: str, fact: OrderSubmissionFact) -> None:

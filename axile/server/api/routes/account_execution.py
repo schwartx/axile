@@ -41,7 +41,7 @@ from axile.server.execution.registry import (
 from axile.server.execution.scheduler import delete_job
 from axile.server.integrity import plan_executable_target
 from axile.server.native_store import native_operation
-from axile.server.repositories import get_latest_portfolio_id_by_account_id, stop_account_for_clear_positions
+from axile.server.repositories import get_latest_portfolio_id_by_account_id
 from axile.server.target_sizing import read_account_target as _account_target_public
 from axile.server.target_weight_snapshots import (
     append_target_weight_snapshot,
@@ -190,6 +190,33 @@ async def account_rebalance_plan(account_id: int) -> dict[str, Any]:
         "observed_at": assets_snapshot["created_at"],
         "target_calculated_at": snapshot["calculated_at"],
         **({"closed_calculation": retained_target["closed_calculation"]} if retained_target else {}),
+    }
+
+
+@router.get("/reconciliation/{account_id}", response_model=None)
+async def account_reconciliation(account_id: int) -> dict[str, Any]:
+    """只读监测：列出待核对证据，不查柜台，不提供强制解除入口。"""
+    ensure_trading_account(await _get_account_or_404(account_id))
+    evidence = await native_operation("execution_read", {"op": "reconciliation", "account_id": account_id})
+    groups = evidence["pending_order_terminals"]
+    sources = evidence["position_sources"]
+    times = [source["observed_at_us"] for source in sources.values()]
+    times.extend(group["created_at_us"] for group in groups if group["created_at_us"] is not None)
+    return {
+        "account_id": account_id,
+        "must_reconcile": bool(groups or sources),
+        "oldest_known_at_us": min(times, default=None),
+        "positions": evidence["pending_positions"],
+        "position_sources": sources,
+        "orders": [
+            {
+                "execution_id": group["execution_id"],
+                "symbol": group["symbol"],
+                "order_ids": list(group["pending"]),
+                "created_at_us": group["created_at_us"],
+            }
+            for group in groups
+        ],
     }
 
 
@@ -418,12 +445,6 @@ async def empty_all_positions(
             detail=str(exc),
         ) from exc
 
-    # 先停调度，再入队一次性清仓，避免 CRON 在人工清仓期间再次拉起执行。
-    db_account = await stop_account_for_clear_positions(account_id)
-    delete_job(sched, account_id)
-    if db_account.trade_channel in {TradeChannel("ctp"), TradeChannel("tq")}:
-        await reconcile_china_channel_account(db_account)
-
     try:
         submitted = await enqueue_empty_positions(account_id, algorithm=algorithm)
     except HTTPException:
@@ -447,6 +468,17 @@ async def empty_all_positions(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"账户 {account_id} 已有调仓任务在执行中",
         )
+    # 停调度、撤销旧票和接受清仓已在同一个原生事务内完成。外部清理失败不能误报未受理。
+    try:
+        from axile.server.execution.notification_outbox import wake_notifications
+
+        wake_notifications(account_id)
+        delete_job(sched, account_id)
+        db_account = await _get_account_or_404(account_id)
+        if db_account.trade_channel in {TradeChannel("ctp"), TradeChannel("tq")}:
+            await reconcile_china_channel_account(db_account)
+    except Exception:  # noqa: BLE001
+        logger.exception("清仓已受理，但调度清理失败 execution_id={}", execution_id)
     return {
         "message": "已与等待中的清仓合并" if submitted.outcome == "coalesced" else "已触发清仓",
         "execution_id": execution_id,

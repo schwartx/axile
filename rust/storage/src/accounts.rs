@@ -423,7 +423,21 @@ fn settings(data: &Value, fields: &[&str]) -> Value {
 
 pub(crate) const SIGNAL_CHANNEL: &str = "rebalance_signal";
 
+fn validate_precision(value: Option<&Value>) -> Result<(), AnalysisError> {
+    if let Some(step) = value.filter(|v| !v.is_null()) {
+        let allowed = [1.0, 0.1, 0.01, 0.001, 0.0001, 0.00001, 0.000001];
+        if !step.as_f64().is_some_and(|v| allowed.contains(&v)) {
+            return Err(AnalysisError::new(
+                "ACCOUNT_INPUT",
+                "权重精度必须为 0.000001 至 1 之间的十进制步长",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, AnalysisError> {
+    validate_precision(data.get("weight_precision"))?;
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_INPUT")?;
     crate::control_policy::parse_override(data["account_control_override"].clone())
         .map_err(|error| AnalysisError::caused_by("ACCOUNT_INPUT", error))?;
@@ -723,6 +737,7 @@ fn patch_on(
     now: &str,
 ) -> Result<(), AnalysisError> {
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_INPUT")?;
+    validate_precision(data.get("weight_precision"))?;
     let mut columns = vec!["updated_at_us=?1".to_owned()];
     let mut arguments = vec![SqlValue::Integer(
         crate::time_us::parse(now).map_err(invalid)?,
@@ -846,6 +861,10 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 None,
                 now,
             )?;
+        }
+        if runtime_changed || schedule_changed || data.get("is_started") == Some(&json!(false)) {
+            // 与暂停/换绑一起提交；恢复调度不能复活旧指令。手动票和共享补发由各自授权处理。
+            connection.execute("UPDATE execution_intent SET status='TERMINATED',finished_at_us=?2,cancel_requested_at_us=?2,cancel_reason='schedule_invalidated' WHERE account_id=?1 AND status='QUEUED' AND trigger_source='scheduler'", params![account_id,crate::time_us::parse(now).map_err(invalid)?]).map_err(sql)?;
         }
         let is_signal = previous["trade_channel"] == SIGNAL_CHANNEL;
         let becomes_signal = data
@@ -1096,26 +1115,34 @@ pub fn account_update_backtest(path: &str, request: &Value) -> Result<Value, Ana
     })
 }
 
+pub(crate) fn stop_for_clear_on(
+    connection: &Connection,
+    account_id: i64,
+    now: &str,
+) -> Result<(), AnalysisError> {
+    require_on(connection, account_id)?;
+    ensure_current_on(connection, account_id)?;
+    crate::supplements::cancel_groups_in_connection(
+        connection,
+        account_id,
+        "account_stopped",
+        None,
+        now,
+    )?;
+    patch_on(
+        connection,
+        account_id,
+        json!({"is_started":false}).as_object().unwrap(),
+        now,
+    )
+}
+
 pub fn account_stop_for_clear(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = id(request)?;
     let now = now(request)?;
     let connection = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&connection, || {
-        require_on(&connection, account_id)?;
-        ensure_current_on(&connection, account_id)?;
-        crate::supplements::cancel_groups_in_connection(
-            &connection,
-            account_id,
-            "account_stopped",
-            None,
-            now,
-        )?;
-        patch_on(
-            &connection,
-            account_id,
-            json!({"is_started": false}).as_object().unwrap(),
-            now,
-        )?;
+        stop_for_clear_on(&connection, account_id, now)?;
         snapshot_on(&connection, account_id)?
             .ok_or_else(|| AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在"))
     })

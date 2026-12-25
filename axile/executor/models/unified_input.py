@@ -28,7 +28,6 @@ from axile.executor.models.unified_input_support import (
     TradeRule,
     _algorithm_dict,
     _as_dict,
-    _as_float_dict,
     _as_str_list,
     _build_account_config,
     _collect_unified_input_extra,
@@ -165,8 +164,7 @@ class UnifiedStandardInput:
         if not isinstance(value, Mapping):
             return value
         payload = dict(value)
-        if payload.get("target_mode") == "quantity":
-            payload["curr_target"] = PortfolioTarget.validate_targets(payload.get("curr_target", {}))
+        payload["curr_target"] = PortfolioTarget.validate_targets(payload.get("curr_target"))
         channel = _resolve_input_channel(payload, None)
         plugin_defaults = _get_channel_default_algorithm(channel)
         if not payload.get("algorithm"):
@@ -190,6 +188,9 @@ class UnifiedStandardInput:
         UnifiedStandardInput
             校验完成后的当前输入对象。
         """
+        if self.target_mode not in ("weight", "quantity"):
+            raise ValueError("未知目标口径")
+        PortfolioTarget.validate_targets(self.curr_target)
         self.futures_close_policy.validate_channel(self.channel_type)
         if not isinstance(self.product_algorithms, dict):
             raise ValueError("品种算法必须是对象")
@@ -283,17 +284,16 @@ class UnifiedStandardInput:
         notification_code_obj = data.get("execution_notification_code")
         execution_timeout_obj = data.get("execution_timeout", DEFAULT_EXECUTION_TIMEOUT_SECONDS)
         extra = _collect_unified_input_extra(data)
+        if data.get("target_mode", "weight") not in ("weight", "quantity"):
+            raise ValueError("未知目标口径")
 
         result = cls(
             channel_type=channel,
             account_config=account_config,
-            curr_target=(
-                PortfolioTarget.validate_targets(data.get("curr_target", {}))
-                if data.get("target_mode") == "quantity"
-                else _as_float_dict(data.get("curr_target", {}))
-            ),
+            # 本接口消费完整目标：漏项等价平仓，禁止过滤无效值或把缺字段当成空组合。
+            curr_target=PortfolioTarget.validate_targets(data.get("curr_target")),
             target_mode=cast("TargetMode", data.get("target_mode", "weight")),
-            last_target=_as_float_dict(data.get("last_target", {})),
+            last_target=PortfolioTarget.validate_targets(data.get("last_target", {})),
             algorithm=algorithm,
             symbol_algorithms=symbol_algorithms,
             product_algorithms=cast("SymbolAlgorithms", data.get("product_algorithms", {})),

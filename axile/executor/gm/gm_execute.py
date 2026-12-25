@@ -928,6 +928,22 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
 
         execution_runtime = self.get_active_execution_runtime()
         audit_context = get_order_submission_context()
+        recorder = getattr(self, "order_submission_recorder", None)
+        submission = recorder.bridge_submission("gm", audit_context, symbol) if recorder is not None else None
+        validate = get_order_submission_validator()
+
+        def check() -> None:
+            if not self._is_channel_calendar_open(clock_now(tz=SHANGHAI).date()):
+                raise RuntimeError("当前交易日历未确认开市，拒绝报单")
+            if validate is not None:
+                validate()
+
+        def before_send() -> None:
+            if submission is not None:
+                submission.begin(check)
+            else:
+                check()
+
         order_result = self._call_bridge(
             "order_volume",
             symbol=GM_SYMBOL_RESOLVER.to_gm(symbol),
@@ -938,7 +954,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             price=order_price,
             account=self.account_id,
             session=context,
-            submission_validator=get_order_submission_validator(),
+            submission_validator=before_send,
             timeout=10.0,
         )
 
@@ -951,6 +967,8 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
             price=order_price,
         )
         order_id = provisional_order.order_id
+        if submission is not None:
+            submission.accepted(order_id)
         if self._terminal_audit.register(order_id, execution_runtime, audit_context, symbol=symbol):
             # GM 返回委托 ID 前可能已推送终态，先登记再读取回报留在账本中的快照。
             early_terminal = self.account_orders.terminal_order(symbol, order_id)
@@ -1126,7 +1144,7 @@ class GMExecutor(AbstractExecutor, UnifiedCallbackClient):
         price: float,
     ) -> UnifiedOrder:
         """根据下单返回的 cl_ord_id 构建可追踪的临时订单视图."""
-        if not result or "cl_ord_id" not in result[0]:
+        if not result or not str(result[0].get("cl_ord_id") or "").strip():
             raise ValueError("下单结果缺少 cl_ord_id，无法构建临时订单")
 
         cl_ord_id = str(result[0]["cl_ord_id"])

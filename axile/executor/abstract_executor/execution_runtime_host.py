@@ -70,24 +70,21 @@ class AbstractExecutorExecutionRuntimeHostMixin:
         _executor(self)._channel_calendar_id = calendar_id
 
     def _is_channel_calendar_open(self, day: date | None = None) -> bool:
-        """查询渠道日历；未覆盖或读取失败时沿用旧版 fail-open。"""
+        """只有未声明日历的渠道无需日历；已绑定但缺失、覆盖外或故障时拒绝。"""
         executor = _executor(self)
-        calendar_id = cast("str | None", getattr(executor, "_channel_calendar_id", None))
+        calendar_id = executor._channel_calendar_id
         if calendar_id is None:
             return True
         current = day or clock_now().date()
-        calendar = cast("TradingCalendar | None", getattr(executor, "_trading_calendar", None))
-        if calendar is not None:
-            try:
-                is_open = calendar.is_open(calendar_id, current)
-                if is_open is not None:
-                    return is_open
-                executor.logger.warning("{} {} 缺少有效交易日历，继续放行", calendar_id, current)
-            except Exception as exc:  # noqa: BLE001 - 日历故障沿用兼容口径放行
-                executor.logger.warning("读取 {} {} 交易日历失败，继续放行: {}", calendar_id, current, exc)
-        else:
-            executor.logger.warning("未绑定本地交易日历，{} {} 继续放行", calendar_id, current)
-        return True
+        try:
+            calendar = executor._trading_calendar
+            decision = calendar.is_open(calendar_id, current) if calendar is not None else None
+        except Exception as exc:  # noqa: BLE001 - 日历服务异常不能放行交易
+            executor.logger.warning("读取 {} {} 交易日历失败: {}", calendar_id, current, exc)
+            return False
+        if decision is None:
+            executor.logger.warning("{} {} 缺少有效交易日历，已阻断交易", calendar_id, current)
+        return decision is True
 
     def _reset_execution_state(self, standard_input: UnifiedStandardInput) -> None:
         """

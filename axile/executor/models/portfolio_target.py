@@ -11,10 +11,17 @@ from axile.common.serialization import parse_input, provided_fields, to_payload
 TargetMode = Literal["weight", "quantity"]
 
 
+def validate_weight_precision(precision: float) -> None:
+    """与账户存储及界面使用相同的七个可表示步长，不用对数近似判断。"""
+    if isinstance(precision, bool) or precision not in (1, 0.1, 0.01, 0.001, 0.0001, 0.00001, 0.000001):
+        raise ValueError("权重精度必须是 0.000001 至 1 之间的十进制步长")
+
+
 def normalize_target_weights(
     targets: dict[str, float], long_leverage: float, short_leverage: float, precision: float
 ) -> dict[str, float]:
     """先应用方向杠杆，再按账户权重精度规整。"""
+    validate_weight_precision(precision)
     result = {}
     for symbol, weight in targets.items():
         scaled = weight * (long_leverage if weight > 0 else short_leverage)
@@ -38,8 +45,8 @@ class PortfolioTarget:
             raise TypeError("组合目标必须是 dict[str, float]")
         normalized: dict[str, float] = {}
         for key, number in cast("dict[object, object]", value).items():
-            if not isinstance(key, str):
-                raise TypeError(f"目标字典的键必须是品种字符串，实际为 {type(key).__name__}: {key!r}")
+            if not isinstance(key, str) or not key.strip() or key != key.strip():
+                raise TypeError(f"目标字典的键必须是非空且无首尾空格的品种字符串，实际为 {type(key).__name__}: {key!r}")
             if isinstance(number, bool) or not isinstance(number, (int, float)):
                 raise TypeError(f"品种 {key} 的目标必须是数字，实际为 {type(number).__name__}: {number!r}")
             target = float(number)

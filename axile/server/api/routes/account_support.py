@@ -129,8 +129,7 @@ async def _apply_account_job(sched: SchedDep, account: AccountContext, latest_po
     if (
         existing_job is not None
         and cron_triggers_equivalent(existing_job.trigger, desired_trigger)
-        and (getattr(existing_job, "func", None) == _scheduled_signal)
-        == bool(getattr(account, "supplement", None) or account.trade_channel in {"gm", SIGNAL_CHANNEL})
+        and getattr(existing_job, "func", None) == _scheduled_signal
     ):
         return
 

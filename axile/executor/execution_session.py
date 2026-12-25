@@ -65,6 +65,7 @@ class ExecutionSession:
     ) -> None:
         # session 只保存当前 symbol 的局部视图，避免算法直接接触整场 execution 的可变状态。
         self._owner = owner
+        self._authority = getattr(owner, "_live_order_authority", None)
         self._runtime = runtime
         self.symbol = symbol
         self.channel_type = owner.channel_type
@@ -174,10 +175,19 @@ class ExecutionSession:
             validate_futures_order(
                 self.symbol, direction, volume, self.get_account_assets(), offset=offset, protect_today=protect_today
             )
+        # 固定会话创建时的授权，上一轮迟到的算法线程不能借用下一轮执行票。
+        authorize = self._authority
+        if hasattr(self._owner, "_live_order_authority") and (
+            authorize is None or authorize is not getattr(self._owner, "_live_order_authority", None)
+        ):
+            raise RuntimeError("执行已结束，拒绝迟到报单")
+        budget = getattr(self._owner, "_live_risk_budget", None)
+        if budget is not None:
+            budget.reserve(self.symbol, volume)
         if quote_price is not None:
             if not self.supports_quote_at_send or order_type != OrderType.LIMIT:
                 raise ValueError("当前执行器或订单类型不支持发送前定价")
-            with order_submission_context(self.audit_context):
+            with order_submission_context(self.audit_context, validate=authorize):
                 return self._owner.place_order(
                     self.symbol, direction, order_type, volume, quote_price=quote_price, **kwargs
                 )
@@ -187,9 +197,11 @@ class ExecutionSession:
         )
 
         def validate() -> None:
+            if authorize is not None:
+                authorize()
             self._require_market_data(quote, purpose=purpose)
 
-        validate()
+        self._require_market_data(quote, purpose=purpose)
         with order_submission_context(self.audit_context, validate=validate):
             order = self._owner.place_order(self.symbol, direction, order_type, volume, price, **kwargs)
         return order

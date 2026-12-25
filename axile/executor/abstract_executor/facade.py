@@ -105,6 +105,11 @@ class AbstractExecutorFacadeMixin:
         executor = _executor(self)
         normalized_symbol = executor._normalize_symbol(symbol)
         try:
+            if hasattr(executor, "_live_order_authority") and (
+                not callable(getattr(executor, "_live_order_authority", None))
+                or get_order_submission_validator() is None
+            ):
+                raise RuntimeError("实盘执行器只允许通过已授权的下单会话报单")
             direction, order_type = normalize_order_enums(direction, order_type)
             if get_order_submission_validator() is not None or (
                 getattr(executor, "supports_quote_at_send", False) is True and callable(kwargs.get("quote_price"))
@@ -561,7 +566,9 @@ class AbstractExecutorFacadeMixin:
         account_assets = executor.get_account_assets()
         curr_target = self._build_empty_positions_curr_target(account_assets.positions)
         extra = _coerce_object_dict(kwargs.get("extra", {}))
-        if not executor.account_config and not (curr_target or extra.get("pending_order_terminals")):
+        if not executor.account_config and not (
+            curr_target or extra.get("pending_order_terminals") or extra.get("pending_positions")
+        ):
             return self._create_empty_positions_noop_output(account_assets)
 
         account_config = executor.account_config

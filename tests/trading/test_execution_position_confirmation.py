@@ -55,14 +55,17 @@ def pending(path, op="pending_order_terminals", account_id=1):
     return native_store_call(path, "execution_read", {"op": op, "account_id": account_id})
 
 
-@pytest.mark.parametrize("start", [None, 900])
-def test_recovered_late_fill_replans_from_broker_position(native_database, start):
+@pytest.mark.parametrize(
+    ("start", "observed", "status"),
+    [(800, 500, "NOOP"), (None, 500, "BLOCKED"), (900, 500, "BLOCKED"), (800, 800, "BLOCKED")],
+)
+def test_recovered_late_fill_replans_from_broker_position(native_database, start, observed, status):
     seed_account(native_database, 2)
     late = sell_order(300, OrderStatus.PARTIALLY_FILLED)
     tracker = OrderTracker(audited_source("late-fill"), start_volume=800)
     tracker.add_order(late)
     assert pending(native_database, account_id=2) == []
-    replacement = engine([assets(sell=900), assets()])
+    replacement = engine([assets(sell=900), assets(sell=observed)])
     attach_audit(replacement._runtime, "replacement")
     request = inputs(replacement, buy=False)
     groups = pending(native_database)
@@ -72,8 +75,8 @@ def test_recovered_late_fill_replans_from_broker_position(native_database, start
     terminal = copy_data(late, update={"status": OrderStatus.CANCELED})
     replacement._owner.reconcile_terminal_order = Mock(return_value=terminal)
 
-    assert replacement.run(request).status == "NOOP"
-    assert pending(native_database) == []
+    assert replacement.run(request).status == status
+    assert bool(pending(native_database)) == (status == "BLOCKED")
 
 
 def test_unknown_terminal_still_blocks(native_database):

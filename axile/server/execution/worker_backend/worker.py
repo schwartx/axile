@@ -15,6 +15,7 @@ from typing import cast
 
 from loguru import logger
 
+from axile.common.config import settings
 from axile.common.python_output import capture_python_output
 from axile.common.serialization import from_payload, to_payload
 from axile.domain.execution import ExecutionKind
@@ -22,6 +23,7 @@ from axile.executor.abstract_executor.base import AbstractExecutor
 from axile.executor.account_control.models import AccountControlContextKind, AccountControlSource
 from axile.executor.algorithms.utils.clock import clock_monotonic, get_default_clock
 from axile.executor.instrument_catalog import CatalogError
+from axile.executor.live_risk import LiveRiskBudget
 from axile.executor.models.portfolio_target import PortfolioTarget
 from axile.executor.models.unified_account_assets import UnifiedAccountAssets
 from axile.executor.models.unified_input import UnifiedStandardInput
@@ -31,6 +33,7 @@ from axile.executor.termination import ExecutionTerminated
 from axile.server.context import Context, ContextSettings, PortfolioExecutor
 from axile.server.db.models import now_str
 from axile.server.db.models.account import AccountSnapshot
+from axile.server.execution.authority import account_lock_path, exclusive_owner, require_authority
 from axile.server.execution.execution_algorithms import resolve_account_leverages, resolve_execution_algorithm_name
 from axile.server.execution.input_persistence import sanitize_execution_input
 from axile.server.execution.records import stage_execute_result_sync
@@ -67,6 +70,7 @@ from axile.server.execution.worker_backend.worker_state import (
     _resolve_prepared_executor,
     _WorkerBackendState,
 )
+from axile.server.native_store import native_operation_sync
 from axile.server.portfolio_function import PortfolioFunctionError, calculate_portfolio_target
 from axile.server.portfolio_runner import PORTFOLIO_FUNCTION_TIMEOUT_SECONDS
 
@@ -81,6 +85,10 @@ _SYMBOL_FIELDS = (
 
 def _finalize_with_orders(executor: object | None, state: _WorkerBackendState) -> None:
     """人工操作增量刷盘结束后，再收尾本次交易 guard。"""
+    if executor is not None and hasattr(executor, "_live_order_authority"):
+        setattr(executor, "_live_order_authority", None)
+        setattr(executor, "_live_deadline", None)
+        setattr(executor, "_live_risk_budget", None)
     with state.resource_lock:
         try:
             _finalize_executor(executor if executor is not None else state.executor)
@@ -401,7 +409,8 @@ def _execute_trade_with_audit(
         )
 
     if started is None:
-        write_audit(_capture_before_account_snapshot(executor, standard_input=standard_input))
+        if not write_audit(_capture_before_account_snapshot(executor, standard_input=standard_input)):
+            raise RuntimeError("调仓执行前审计未完整写入")
         return cast(UnifiedStandardOutput, execute(standard_input, cleanup=False, retain_runtime=True, **options))
 
     audit_attempted = False
@@ -438,6 +447,36 @@ def _execute_trade_with_audit(
     if not audit_attempted and not write_audit(_capture_before_account_snapshot(executor)):
         raise RuntimeError("休市调仓审计未完整写入")
     return output
+
+
+def _pending_evidence(account: AccountSnapshot) -> dict[str, object]:
+    evidence = native_operation_sync("execution_read", {"op": "reconciliation", "account_id": account.id})
+    if evidence["pending_positions"] or evidence["pending_order_terminals"]:
+        logger.warning("账户存在待核对证据，核对通过前禁止报单 account_id={}", account.id)
+    return evidence
+
+
+def _bind_execution_authority(executor: object, account: AccountSnapshot, request: WorkerBackendRequest) -> None:
+    deadline = cast("float | None", request.payload.get("execution_deadline"))
+
+    def authorize() -> None:
+        if getattr(executor, "_live_order_authority", None) is not authorize:
+            raise RuntimeError("委托所属执行已结束，禁止迟到报单")
+        require_authority(
+            account,
+            request.execution_id,
+            deadline,
+            kind="clear_positions" if request.command == "empty_positions" else "rebalance",
+        )
+
+    if settings.live_risk_limits:
+        limits = settings.live_risk_limits.get(str(account.id))
+        if limits is None:
+            raise RuntimeError("账户未配置实盘风险限额，拒绝执行")
+        setattr(executor, "_live_risk_budget", LiveRiskBudget(limits, clearing=request.command == "empty_positions"))
+    setattr(executor, "_live_order_authority", authorize)
+    authorize()
+    setattr(executor, "_live_deadline", deadline)
 
 
 def _handle_execute_trade(
@@ -484,6 +523,9 @@ def _handle_execute_trade(
             audit_context=audit_context,
             termination_controller=termination_controller,
         )
+        _bind_execution_authority(executor, account, request)
+        # 登录与排队期间可能有迟到回报。以 worker 获得独占权后的同一读事务为准。
+        standard_input.extra.update(_pending_evidence(account))
         normalize = getattr(executor, "_normalize_standard_input", lambda value: value)
         normalize_connected = getattr(executor, "_normalize_connected_standard_input", lambda value: value)
         standard_input = cast(UnifiedStandardInput, normalize(standard_input))
@@ -597,6 +639,9 @@ def _handle_empty_positions(
             audit_context=audit_context,
             termination_controller=termination_controller,
         )
+        _bind_execution_authority(executor, account, request)
+        cast(dict, empty_kwargs["extra"]).update(_pending_evidence(account))
+        audit_input = sanitize_execution_input(empty_kwargs)
         state.progress.report(request.execution_id, "snapshot")
         before_account_assets = _capture_before_account_snapshot(executor)
         positions = before_account_assets.get("positions", []) if before_account_assets is not None else []
@@ -735,10 +780,18 @@ def _handle_worker_request(
         return _handle_account_read(request, state)
     if request.command == "calculate_portfolio":
         return _handle_calculate_portfolio(request, state)
-    if request.command == "execute_trade":
-        return _handle_execute_trade(request, state)
-    if request.command == "empty_positions":
-        return _handle_empty_positions(request, state)
+    if request.command in {"execute_trade", "empty_positions"}:
+        account = from_payload(AccountSnapshot, request.account_payload)
+        with exclusive_owner(account_lock_path(account)):
+            require_authority(
+                account,
+                request.execution_id,
+                cast("float | None", request.payload.get("execution_deadline")),
+                kind="clear_positions" if request.command == "empty_positions" else "rebalance",
+            )
+            if request.command == "execute_trade":
+                return _handle_execute_trade(request, state)
+            return _handle_empty_positions(request, state)
     if request.command == "disconnect":
         account = from_payload(AccountSnapshot, request.account_payload)
         with state.resource_lock:

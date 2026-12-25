@@ -29,7 +29,7 @@ from axile.server.core.scheduler import scheduler
 from axile.server.core.single_worker import ensure_single_worker
 from axile.server.error_details import json_error_value
 from axile.server.execution.ctp_channels import register_china_channel_jobs
-from axile.server.execution.dispatcher import recover_intents_on_startup, shutdown_dispatchers
+from axile.server.execution.dispatcher import recover_owned_intents, shutdown_dispatchers
 from axile.server.execution.live import live_hub
 from axile.server.execution.worker_backend.manager import shutdown_worker_backend_manager
 from axile.server.initial_data import init_scheduler
@@ -243,6 +243,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     """
     # 多 worker 会让账户执行互斥锁、调度器与实盘进度镜像（均为进程内内存态）失效，
     # 可能重复调度与重复下单，因此在做任何事之前先拒绝启动，而不是带病运行。
+    from axile.server.execution.authority import exclusive_owner, service_lock_path
+
     ensure_single_worker()
     setup_logging()
 
@@ -255,6 +257,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         logger.warning("axile 未完成初始化配置，进入初始化向导模式（跳过调度与账户加载）。")
         yield
         return
+    # 必须先独占，再迁移、恢复和启动调度；锁覆盖后台任务及 worker 的完整收尾。
+    with exclusive_owner(service_lock_path()):
+        async with _configured_lifespan(_) as state:
+            yield state
+
+
+@asynccontextmanager
+async def _configured_lifespan(_: FastAPI) -> AsyncIterator[None]:
     from axile.server._native import _core
     from axile.server.core.db import database_path, initialize_database
     from axile.server.native_store import native_call
@@ -289,7 +299,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     notification_outbox.recovering = True
     try:
         await recover_supplements()
-        await recover_intents_on_startup()
+        await recover_owned_intents()
     finally:
         notification_outbox.recovering = False
     await notification_outbox.recover_notifications()

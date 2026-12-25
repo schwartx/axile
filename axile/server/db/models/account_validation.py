@@ -17,10 +17,9 @@ def _validate_weight_precision(value: float | None) -> float | None:
     """
     if value is None:
         return value
-    if value <= 0:
-        raise ValueError("weight_precision 必须是正数")
-    if not math.log10(value).is_integer():
-        raise ValueError("weight_precision 必须是10的负整数次幂, 如 1, 0.1, 0.01, 0.001")
+    from axile.executor.models.portfolio_target import validate_weight_precision
+
+    validate_weight_precision(value)
     return value
 
 
@@ -45,8 +44,8 @@ def _validate_leverage(value: Optional[float]) -> Optional[float]:
     """
     if value is None:
         return value
-    if value < 0:
-        raise ValueError("杠杆必须是非负数")
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("杠杆必须是有限非负数")
     if value > _MAX_LEVERAGE:
         raise ValueError(f"杠杆不得超过 {_MAX_LEVERAGE:.0f} 倍")
     return value

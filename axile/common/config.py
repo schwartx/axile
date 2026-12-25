@@ -9,6 +9,7 @@ Notes
 （仿真服务端仍读取其自身的 ``.env``）。
 """
 
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -37,6 +38,32 @@ CONFIG_TOML_ENV = "AXILE_CONFIG_TOML"
 CONFIG_TOML_PATH = Path(os.environ.get(CONFIG_TOML_ENV, "./config.toml"))
 
 SqliteDsn = str
+
+
+@dataclass(kw_only=True, frozen=True)
+class LiveRiskLimits:
+    """独立于策略脚本的账户限额，留空的单项不启用。"""
+
+    __forbid_unknown__ = True
+    max_order_volume: float | None = None
+    max_gross_weight: float | None = None
+    max_gross_notional: float | None = None
+    max_turnover_notional: float | None = None
+    max_flatten_fraction: float | None = None
+    allow_flat_target: bool = False
+
+    def validate(self) -> None:
+        """拒绝配置错误，不让 NaN 绕过金额比较。"""
+        for limit in (
+            self.max_order_volume,
+            self.max_gross_weight,
+            self.max_gross_notional,
+            self.max_turnover_notional,
+        ):
+            if limit is not None and (not math.isfinite(limit) or limit <= 0):
+                raise ValueError("实盘交易限额须为有限正数")
+        if self.max_flatten_fraction is not None and not 0 <= self.max_flatten_fraction <= 1:
+            raise ValueError("归零比例必须在 0 至 1 之间")
 
 
 @dataclass(kw_only=True)
@@ -84,6 +111,7 @@ class Settings:
     system_execution_notification_code: str = ""
     app_log_dir: Path = Path("./logs")
     axile_log_rotation: str = "1 day"
+    live_risk_limits: dict[str, LiveRiskLimits] = field(default_factory=dict)
     algorithm_modules: list[str] = field(default_factory=list)
     algorithm_directories: list[str] = field(default_factory=list)
 
@@ -103,6 +131,10 @@ def load_settings(**overrides) -> Settings:
         values["app_log_dir"] = Path(values["app_log_dir"])
     result = parse_input(Settings, values)
     validate_sqlite_dsn(result.sqlalchemy_database_uri)
+    for account_id, limits in result.live_risk_limits.items():
+        if not account_id.isdecimal() or int(account_id) < 1 or str(int(account_id)) != account_id:
+            raise ValueError("实盘限额须按账户正整数 ID 配置")
+        limits.validate()
     return result
 
 

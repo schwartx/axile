@@ -585,6 +585,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
         execution_runtime = self.get_active_execution_runtime()
         audit_context = get_order_submission_context()
         validate = get_order_submission_validator()
+        recorder = getattr(self, "order_submission_recorder", None)
+        submission = recorder.bridge_submission("tq", audit_context, symbol, order_id) if recorder is not None else None
 
         def submit(api: object) -> TQTradingTimeCheck | dict[str, object]:
             self._require_order_transport(symbol, runtime)
@@ -602,12 +604,16 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             }
             token = replay.begin_query(self, receipt, [symbol])
             try:
-                if validate is not None:
-                    validate()
-                self._terminal_audit.register(order_id, execution_runtime, audit_context)
-                native_order = replay.command(
-                    self, receipt, command_id, "place_order", arguments, lambda: insert_order(**arguments)
-                )
+
+                def send():
+                    if submission is not None:
+                        submission.begin(validate)
+                    elif validate is not None:
+                        validate()
+                    self._terminal_audit.register(order_id, execution_runtime, audit_context)
+                    return insert_order(**arguments)
+
+                native_order = replay.command(self, receipt, command_id, "place_order", arguments, send)
                 row = snapshot_entity(native_order)
                 row["order_id"] = order_id
 
@@ -622,6 +628,8 @@ class TQExecutor(CatalogExecutionMixin, AbstractExecutor):
             return row
 
         result = runtime.call(submit)
+        if submission is not None and not isinstance(result, TQTradingTimeCheck):
+            submission.accepted(order_id)
         if isinstance(result, TQTradingTimeCheck):
             self._terminal_audit.discard(order_id)
             raise AccountControlBlockedError(

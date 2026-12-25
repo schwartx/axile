@@ -30,6 +30,7 @@ from axile.server.execution.intents import (
     IntentSnapshot,
     SubmitResult,
     ensure_memory_from_intent,
+    expired_request,
     get_intent,
     mark_intent_finished,
     submit_intent,
@@ -350,10 +351,21 @@ async def _bind_queued_execution_state(account_id: int, execution_id: str) -> Ex
             _release_execution_slots(account_id, execution_id)
             await mark_intent_finished(execution_id, ExecutionTaskStatus.TERMINATED)
             return None
-        return state
 
+    # 内存槽只是投影，暂停/清仓可在数据库中撤票。连接渠道或调用策略前重读。
     intent = await get_intent(execution_id)
     if intent is not None and intent.status == ExecutionTaskStatus.QUEUED:
+        account = await get_account_snapshot(account_id)
+        reason = (
+            "执行账户不存在或不匹配"
+            if account is None or intent.account_id != account_id
+            else expired_request(intent, account)
+        )
+        if reason:
+            await mark_intent_finished(execution_id, ExecutionTaskStatus.TERMINATED, error=reason)
+            update_execution_task_state(execution_id, status=ExecutionTaskStatus.TERMINATED, finished_at=now_str())
+            _release_execution_slots(account_id, execution_id)
+            return None
         return ensure_memory_from_intent(intent, status=ExecutionTaskStatus.QUEUED)
 
     _release_execution_slots(account_id, execution_id)

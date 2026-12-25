@@ -176,7 +176,7 @@ export function executionHeadline(
   const pending = model.symbols.some(symbol => symbol.positionPending)
   return {
     level: model.conclusion.warning || pending ? 'warn' : 'neutral',
-    text: model.conclusion.text + (pending ? ' · 执行结束时持仓待核对' : ''),
+    text: model.conclusion.text + (pending ? ' · 持仓待核对，核对前禁止继续报单' : ''),
   }
 }
 
