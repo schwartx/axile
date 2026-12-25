@@ -178,6 +178,7 @@ cython_debug/
 .env.test
 t.*
 axile.db
+*.owner.lock
 dist2/
 certs/
 logs/*

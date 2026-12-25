@@ -115,7 +115,7 @@ export function AccountActions(props: AccountActionsProps) {
   ) : props.isStarted ? (
     <div className="flex flex-col gap-0.5">
       <span>暂停后不再按计划自动调仓。</span>
-      <span className="text-ink-2">手动执行不受影响。</span>
+      <span className="text-ink-2">不会自动撤销挂单或平仓，手动执行需重新确认。</span>
     </div>
   ) : (
     <div className="flex flex-col gap-0.5">
@@ -164,7 +164,7 @@ export function AccountActions(props: AccountActionsProps) {
             className={`${BTN} border-line text-ink-2 hover:border-ink-3/40 hover:bg-fill hover:text-ink-1 disabled:pointer-events-none disabled:opacity-40`}
             onClick={() => setConfirm({
               title: '一键清仓',
-              body: `把 ${props.name} 的所有持仓平掉、回到空仓。此操作不可撤销。`,
+              body: `受理后暂停 ${props.name} 的自动调仓，撤销全账户挂单（含手工单），尝试平掉所有持仓，包括禁止建仓的品种。受理不代表已平仓，请核对柜台。`,
               okText: '确认清仓',
               danger: true,
               primary: true,

@@ -9,6 +9,7 @@ from multiprocessing import get_context
 from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnContext, SpawnProcess
 from threading import Lock, Thread
+from time import monotonic
 from typing import Any, cast
 from uuid import uuid4
 
@@ -881,6 +882,10 @@ class WorkerBackendManager:
                         self.configure_catalog_account(account_snapshot)
                     if request.command in {"execute_trade", "empty_positions"}:
                         self._record_catalog_execution(account_id)
+                        # 绝对截止时刻与 IPC 等待共用起点；连接准备和资产读取也占预算。
+                        budget = account_snapshot.execution_timeout
+                        if budget > 0:
+                            request.payload["execution_deadline"] = monotonic() + budget
                 try:
                     handle.connection.send(request)
                     response, force_termination = self._receive_response(
@@ -916,6 +921,9 @@ class WorkerBackendManager:
                 if isinstance(failure, WorkerBackendTimeoutError)
                 else "账户执行器通信失败，会话已结束"
             )
+            if request.command in {"execute_trade", "empty_positions"}:
+                message += "；外部委托结果未知，须先核对柜台，禁止直接重试"
+                logger.error("{} account_id={} execution_id={}", message, account_id, request.execution_id)
             end_connection_instance(getattr(handle, "connection_binding", None), message, failure)
             if isinstance(failure, WorkerBackendTimeoutError):
                 self._force_drop_worker(account_id, handle)

@@ -23,8 +23,10 @@ class AccountOrderBook:
         self._orders: OrderedDict[tuple[str, str], UnifiedOrder] = OrderedDict()
         self._terminal_keys: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._changed: dict[tuple[str, str], int] = {}
+        self._active: dict[str, dict[str, UnifiedOrder]] = {}
         self._metadata: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
         self.version = 0
+        self._conflicted: set[tuple[str, str]] = set()
         self._invalidated_at = 0
         self._baseline_version = 0
         self.complete = False
@@ -52,6 +54,27 @@ class AccountOrderBook:
         with self._lock:
             return self.version
 
+    def active_for_symbol(self, symbol: str) -> list[UnifiedOrder]:
+        """只投影当前品种的非终态（含未知），不缓存成交均价，不作为已撤单证明。"""
+        with self._lock:
+            active = self._active.get(symbol)
+            if not active:
+                return []
+            projected, _ = self.activity.enrich_orders(list(active.values()))
+            return projected
+
+    @staticmethod
+    def _conflicts(old: UnifiedOrder, new: UnifiedOrder) -> bool:
+        if old.direction != new.direction or old.volume != new.volume:
+            return True
+        for field in ("account_id", "trading_day", "session_id", "exchange_order_id", "cl_ord_id"):
+            a, b = old.extra.get(field), new.extra.get(field)
+            if a not in (None, "") and b not in (None, "") and str(a) != str(b):
+                return True
+        if old.is_completed() and not new.is_completed() and new.filled_volume > old.filled_volume:
+            return True
+        return old.is_completed() and new.is_completed() and old.status != new.status
+
     def apply(self, order: UnifiedOrder) -> bool:
         """应用原生回报，返回是否接纳；累计成交和终态回退时返回 False。"""
         with self._lock:
@@ -60,6 +83,10 @@ class AccountOrderBook:
             value = merge_order(previous, order)
             completed = value.is_completed()
             if previous is not None:
+                if self._conflicts(previous, value):
+                    self._conflicted.add(key)
+                    self.invalidate("委托身份或终态冲突，请重新核对")
+                    return False
                 if key in self._terminal_keys and not completed:
                     return False
                 if value.filled_volume < previous.filled_volume:
@@ -73,9 +100,18 @@ class AccountOrderBook:
             self._orders.move_to_end(key)
             self._changed[key] = self.version
             if completed:
+                active = self._active.get(order.symbol)
+                if active is not None:
+                    active.pop(order.order_id, None)
+                    if not active:
+                        del self._active[order.symbol]
                 self._terminal_keys[key] = None
                 self._terminal_keys.move_to_end(key)
                 self._trim()
+            else:
+                active = self._active.setdefault(order.symbol, {})
+                active.pop(order.order_id, None)
+                active[order.order_id] = value
             return True
 
     def replace(self, orders: list[UnifiedOrder], watermark: int, *, drop_missing: bool = False) -> None:
@@ -83,13 +119,32 @@ class AccountOrderBook:
         with self._lock:
             if watermark < self._baseline_version:
                 return
-            incoming = {(order.symbol, order.order_id): order for order in orders}
+            incoming: dict[tuple[str, str], UnifiedOrder] = {}
+            for order in orders:
+                key = (order.symbol, order.order_id)
+                prior = incoming.get(key)
+                if prior is not None:
+                    if self._conflicts(prior, order):
+                        self._conflicted.add(key)
+                        self.invalidate("全量委托快照含冲突身份或终态")
+                        return
+                    if prior.filled_volume > order.filled_volume or (prior.is_completed() and not order.is_completed()):
+                        continue
+                incoming[key] = order
             for key, previous in list(self._orders.items()):
-                if (
+                newer = incoming.get(key)
+                if newer is not None and self._conflicts(previous, newer):
+                    self._conflicted.add(key)
+                    self.invalidate("委托身份或终态冲突，请重新核对")
+                    return
+                # 回调优先，但不得吞掉同一终态的更大累计成交，也不得恢复旧挂单。
+                higher_terminal = (
+                    newer is not None and newer.is_completed() and newer.filled_volume > previous.filled_volume
+                )
+                if not higher_terminal and (
                     self._changed.get(key, 0) > watermark
                     or previous.is_completed()
-                    or key in incoming
-                    and previous.filled_volume > incoming[key].filled_volume
+                    or (newer is not None and previous.filled_volume > newer.filled_volume)
                 ):
                     incoming[key] = previous
                 elif key not in incoming and not drop_missing:
@@ -100,10 +155,16 @@ class AccountOrderBook:
             self._terminal_keys = OrderedDict.fromkeys(
                 key for key, order in self._orders.items() if order.is_completed()
             )
+            self._active.clear()
             for order in self._orders.values():
+                if not order.is_completed():
+                    self._active.setdefault(order.symbol, {})[order.order_id] = order
                 self.activity.observe_order(order)
             if self._invalidated_at <= watermark:
-                self.complete, self.error = True, None
+                # 只有新查询中明确返回同一身份的终态才解除冲突，缺席不能证明已结单。
+                self._conflicted.difference_update((o.symbol, o.order_id) for o in orders if o.is_completed())
+                if not self._conflicted:
+                    self.complete, self.error = True, None
             self.version += 1
             self._baseline_version = self.version
             self._changed = {key: self._changed.get(key, self.version) for key in self._orders}
@@ -141,6 +202,8 @@ class AccountOrderBook:
     def terminal_order(self, symbol: str, order_id: str) -> UnifiedOrder | None:
         """读取指定订单已观察到的终态。"""
         with self._lock:
+            if (symbol, order_id) in self._conflicted:
+                return None
             order = self._orders.get((symbol, order_id))
             return copy_data(order, deep=True) if order is not None and order.is_completed() else None
 

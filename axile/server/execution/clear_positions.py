@@ -58,6 +58,7 @@ async def _run_clear_positions(
         notification_snapshot = await load_notification_snapshot(account)
         resolved_algorithm = resolve_empty_positions_algorithm(account, algorithm)
         empty_kwargs = {
+            "execution_timeout": account.execution_timeout,
             "trade_rules": account.trade_rules,
             "futures_close_policy": to_payload(account.futures_close_policy),
             "algorithm": resolved_algorithm,
@@ -76,9 +77,7 @@ async def _run_clear_positions(
                 "short_leverage": account.short_leverage,
             },
             "extra": {
-                "pending_order_terminals": await native_operation(
-                    "execution_read", {"op": "pending_order_terminals", "account_id": account.id}
-                ),
+                **await native_operation("execution_read", {"op": "reconciliation", "account_id": account.id}),
                 "audit": {
                     "execution_id": execution_id,
                     "account_id": account.id,

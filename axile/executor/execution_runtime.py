@@ -26,8 +26,7 @@ Notes
   deadline 是「开始解绑」的时刻而非「已经返回」的时刻。
 - **不保证**能中断渠道 SDK 内部的阻塞或死循环——那里没有我们的检查点。真要覆盖这种
   情况，只能靠进程级隔离与强杀。
-- **不覆盖**执行器构造与连接建立阶段：计时零点在 :meth:`reset_for_execute`，
-  而它在 ``execute()`` 内、连接就绪之后才被调用。
+- 服务端执行用主进程派发时确定的单调截止时间，包含连接准备；独立执行器仍从 reset_for_execute 计时。
 """
 
 from __future__ import annotations
@@ -36,6 +35,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import count
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from axile.domain.execution import (
@@ -118,6 +118,7 @@ class ExecutionRuntime:
         # 默认 0（不启用）：只有 execute() 里的 reset_for_execute 会装入真实额度，
         # 因此绕过 execute() 直接构造 runtime 的路径（测试、只读查询）天然不受 deadline 影响。
         self.execution_timeout = 0
+        self._live_deadline: float | None = None
         self.memory: dict[str, object] = {}
         self.audit_context: AuditContext = dict(bindings.audit_context)
         self.audit_sequence = count(1)
@@ -150,6 +151,7 @@ class ExecutionRuntime:
         """
         self.start_time = clock_now(tz=self.start_time.tzinfo)
         self.execution_timeout = int(execution_timeout)
+        self._live_deadline = getattr(self.owner, "_live_deadline", None)
         self.memory = {}
         with self._order_audit_metadata_lock:
             self._order_audit_metadata = {}
@@ -245,6 +247,8 @@ class ExecutionRuntime:
         """
         if self.execution_timeout <= 0:
             return None
+        if self._live_deadline is not None:
+            return self._live_deadline - monotonic()
         return float(self.execution_timeout) - self.elapsed_seconds()
 
     def _current_termination(self) -> _ActiveTermination | None:

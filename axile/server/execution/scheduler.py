@@ -118,9 +118,14 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
         account_id,
         ExecutionKind.REBALANCE,
         "scheduler",
-        payload={"gm_session": gm_session_context(to_payload(sessions or GMSessionSettings()), triggered_at)}
-        if str(channel) == "gm"
-        else None,
+        payload={
+            "scheduled_at": triggered_at.isoformat(),
+            **(
+                {"gm_session": gm_session_context(to_payload(sessions or GMSessionSettings()), triggered_at)}
+                if str(channel) == "gm"
+                else {}
+            ),
+        },
         on_conflict="skip",
     )
     if result.outcome == "skipped_busy":
@@ -133,7 +138,7 @@ async def execute_scheduled_rebalance(account_id: int, scheduled_at: str | None 
 
 
 async def _scheduled_signal(account_id: int) -> None:
-    """补发账户的 APScheduler 唤醒信号；计划时间由提交事件提供。"""
+    """账户的 APScheduler 唤醒信号；计划时间由提交事件提供。"""
 
 
 async def create_job(
@@ -187,14 +192,12 @@ async def create_job(
             return
 
     try:
-        if getattr(account, "supplement", None) or account.trade_channel in {"gm", SIGNAL_CHANNEL}:
-            _install_supplement_listener(sched)
+        # 所有交易渠道都使用 APScheduler 的原计划时间，而非事件循环恢复后的当前时间。
+        _install_supplement_listener(sched)
         trigger = combine_cron_triggers(triggers)
         next_run_time = trigger.get_next_fire_time(None, clock_now(tz=SCHEDULER_TIMEZONE))  # type: ignore[no-untyped-call]
         sched.add_job(  # type: ignore[no-untyped-call]
-            func=_scheduled_signal
-            if (getattr(account, "supplement", None) or account.trade_channel in {"gm", SIGNAL_CHANNEL})
-            else execute_scheduled_rebalance,
+            func=_scheduled_signal,
             args=[account.id],
             trigger=trigger,
             id=str(account.id),
@@ -258,8 +261,10 @@ def _install_supplement_listener(sched: Scheduler) -> None:
             return
         now = clock_now(tz=SCHEDULER_TIMEZONE)
         for planned in event.scheduled_run_times:
-            if (now - planned).total_seconds() < 1:
+            if 0 <= (now - planned).total_seconds() < 1:
                 asyncio.create_task(execute_scheduled_rebalance(int(event.job_id), planned.isoformat()))
+            else:
+                loguru.logger.warning("跳过失时排程 account_id={} scheduled_at={}", event.job_id, planned)
 
     sched.add_listener(submitted, EVENT_JOB_SUBMITTED)
     setattr(sched, "_supplement_listener_installed", True)

@@ -13,6 +13,7 @@ from axile.server.db.models import now_str
 from axile.server.execution.intents import (
     IntentNotRunnable,
     IntentSnapshot,
+    expired_request,
     load_active_intents,
     mark_intent_finished,
     sync_account_live,
@@ -132,6 +133,14 @@ async def _append_interrupted_record(intent: IntentSnapshot) -> None:
 
 
 async def recover_intents_on_startup() -> None:
+    """独立恢复入口也不得改写其他进程正在执行的任务。"""
+    from axile.server.execution.authority import exclusive_owner, service_lock_path
+
+    with exclusive_owner(service_lock_path()):
+        await recover_owned_intents()
+
+
+async def recover_owned_intents() -> None:
     """启动时中断 RUNNING/TERMINATING，修复中断终态并续跑 QUEUED."""
     from axile.server.execution.intents import (
         list_intents_by_status,
@@ -166,6 +175,11 @@ async def recover_intents_on_startup() -> None:
             continue
         from axile.server.execution.intents import _ensure_memory_queued
 
+        if reason := expired_request(intent, account, restarting=True):
+            await mark_intent_finished(intent.execution_id, ExecutionTaskStatus.TERMINATED, error=reason)
+            clear_queued_execution(intent.account_id, intent.execution_id)
+            loguru.logger.warning("启动跳过失效指令 execution_id={} reason={}", intent.execution_id, reason)
+            continue
         _ensure_memory_queued(account, intent)
         accounts.add(intent.account_id)
         sync_account_live(intent.account_id)

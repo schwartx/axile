@@ -18,3 +18,13 @@ algorithm_modules = []
 
 # 执行异常飞书通知密钥（向导暂不露出；可留空）
 exe_err_feishu_key = ""
+
+# 独立实盘限额（按本地账户 ID；示例不是推荐值）。不配置沿用原有策略权限。
+# 启用后必须为每个交易账户配置，未列出的账户禁止下单。修改后重启服务与 worker。
+# [live_risk_limits."1"]
+# max_order_volume = 10              # 单笔原生单位，含清仓
+# max_gross_weight = 1.0             # 规整后权重绝对值之和，仅权重模式
+# max_gross_notional = 100000.0      # 规划参考价下的总名义价值，双向不抵消
+# max_turnover_notional = 50000.0    # 单轮累计报单名义价值，含撤换单，不含独立清仓
+# max_flatten_fraction = 0.5         # 持仓品种被归零的比例（含遗漏）
+# allow_flat_target = false          # 不允许组合策略直接全平

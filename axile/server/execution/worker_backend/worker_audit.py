@@ -286,7 +286,8 @@ def _append_empty_positions_pre_execute_audit(
         )
     )
     _add_before_snapshot_artifact(batch, execution_id, input_id, before_account_assets)
-    append_execution_audit_batch_sync(batch)
+    if append_execution_audit_batch_sync(batch) != len(batch):
+        raise RuntimeError("清仓执行前审计未完整写入")
 
 
 def _append_success_audit(

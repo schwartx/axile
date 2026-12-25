@@ -10,7 +10,7 @@ from axile.server.account_control.store import AccountControlStore
 
 
 class QuotaClient:
-    """worker 只等待主进程确认收到计数。"""
+    """worker 等待主进程确认计数已持久化。"""
 
     def __init__(self, connection: Connection) -> None:
         self.connection = connection
@@ -37,7 +37,6 @@ class QuotaMirror:
         self._account_id = account_id
         self.process = process
         self._pending: dict[str, dict[str, AccountControlCounterDeltaWrite]] = {}
-        # shortcut: 主进程内存镜像不覆盖整机崩溃，需要该保证时升级为持久化确认。
         self._recovery_lock = Lock()
         self._thread = Thread(target=self._receive, name=f"quota-mirror-{account_id}", daemon=True)
         self._thread.start()
@@ -48,6 +47,12 @@ class QuotaMirror:
                 instance_id, deltas = self._connection.recv()
                 if deltas:
                     if any(delta.account_id != self._account_id for delta in deltas):
+                        self._connection.send(False)
+                        return
+                    # 每桶使用同一 UID 的累计量。只有提交成功才能放行，重放与最终刷盘取最大值。
+                    try:
+                        asyncio.run(_flush_quota(deltas))
+                    except Exception:  # noqa: BLE001 - 明确拒绝，worker 不能在数据库故障时放行
                         self._connection.send(False)
                         return
                     pending = self._pending.setdefault(instance_id, {})

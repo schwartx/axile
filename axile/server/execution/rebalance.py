@@ -7,6 +7,7 @@
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from typing import Any, cast
 
 import loguru
@@ -55,6 +56,7 @@ class _ResolvedRebalanceRequest:
     """承载调仓准备阶段解析出的目标权重."""
 
     portfolio_id: int
+    strategy_sha256: str
     curr_target: dict[str, float]
     target_mode: TargetMode = "weight"
     closed_symbols: list[str] | None = None
@@ -185,9 +187,16 @@ async def _resolve_rebalance_request(
 ) -> _ResolvedRebalanceRequest:
     """解析本次调仓实际要执行的目标权重."""
     portfolio = await _load_bound_portfolio(account, cast("int", account.id), execution_id)
+    if execution_id:
+        from axile.server.execution.intents import get_intent
+
+        intent = await get_intent(execution_id)
+        if intent is None or datetime.fromisoformat(portfolio.updated_at) > datetime.fromisoformat(intent.created_at):
+            raise ValueError("入队后组合发生变更，需重新授权")
     curr_target = await _execute_portfolio_function(account, portfolio, execution_id, logger)
     return _ResolvedRebalanceRequest(
         portfolio_id=cast("int", portfolio.id),
+        strategy_sha256=sha256(portfolio.custom_calc_py_code.encode()).hexdigest(),
         curr_target=curr_target.targets,
         target_mode=curr_target.mode,
         closed_symbols=curr_target.closed_symbols or None,
@@ -220,8 +229,11 @@ def _normalize_rebalance_target(
     这里必须先按多空杠杆缩放，再按账户精度离散化；否则审计看到的目标、
     执行器实际收到的目标以及账户界面展示值会产生漂移。
     """
+    curr_target = PortfolioTarget.validate_targets(curr_target)
     if target_mode == "quantity":
-        return dict(curr_target)
+        return curr_target
+    if target_mode != "weight":
+        raise ValueError("未知目标口径")
     long_leverage, short_leverage = resolve_account_leverages(account)
     return normalize_target_weights(curr_target, long_leverage, short_leverage, account.weight_precision)
 
@@ -357,6 +369,7 @@ async def _run_account_rebalance(
         logger.info("执行任务")
         await trade_channel_check(account, execution_id=execution_id)
         snapshot = await get_execution_target_snapshot(execution_id) if execution_id else None
+        strategy_sha256 = None
         if snapshot is not None:
             if (
                 snapshot["account_id"] != account_id
@@ -364,11 +377,11 @@ async def _run_account_rebalance(
                 or snapshot["normalized_weights"] is None
             ):
                 raise ValueError("执行目标快照不完整或不属于当前账户")
-            target_mode = PortfolioTarget(
-                mode=snapshot.get("target_mode", "weight"), targets=snapshot["raw_weights"]
-            ).mode
-            curr_target = snapshot["raw_weights"]
-            normalized_target = PortfolioTarget(mode=target_mode, targets=snapshot["normalized_weights"]).targets
+            target_mode = snapshot.get("target_mode", "weight")
+            if target_mode not in ("weight", "quantity"):
+                raise ValueError("历史目标口径无效")
+            curr_target = PortfolioTarget.validate_targets(snapshot["raw_weights"])
+            normalized_target = PortfolioTarget.validate_targets(snapshot["normalized_weights"])
             portfolio_id = None
             closed_symbols = snapshot.get("portfolio_closed_symbols")
         else:
@@ -378,6 +391,7 @@ async def _run_account_rebalance(
             normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
             portfolio_id = request.portfolio_id
             closed_symbols = request.closed_symbols
+            strategy_sha256 = request.strategy_sha256
         return await trade(
             account,
             curr_target,
@@ -386,6 +400,7 @@ async def _run_account_rebalance(
             logger=logger,
             normalized_target=normalized_target,
             portfolio_id=portfolio_id,
+            strategy_sha256=strategy_sha256,
             target_mode=target_mode,
             portfolio_closed_symbols=closed_symbols,
         )
@@ -408,7 +423,11 @@ async def _record_closed_session(
     account: AccountContext, standard: UnifiedStandardInput, audit_input: dict[str, object], execution_id: str | None
 ) -> dict[str, Any] | None:
     """全休市时复用历史资产 ID，保留逐合约休市证据，不派发交易。"""
-    if str(account.trade_channel) != "ctp" or standard.extra["pending_order_terminals"]:
+    if (
+        str(account.trade_channel) != "ctp"
+        or standard.extra["pending_order_terminals"]
+        or standard.extra.get("pending_positions")
+    ):
         return None
     symbols = set(standard.curr_target) | set(cast("list[str]", standard.extra.get("portfolio_closed_symbols", [])))
     now = clock_now(tz=SHANGHAI)
@@ -444,6 +463,7 @@ async def trade(
     normalized_target: dict[str, float] | None = None,
     target_mode: TargetMode = "weight",
     portfolio_id: int | None = None,
+    strategy_sha256: str | None = None,
     portfolio_closed_symbols: list[str] | None = None,
 ) -> dict[str, Any]:
     """
@@ -476,6 +496,10 @@ async def trade(
 
     if normalized_target is None:
         normalized_target = _normalize_rebalance_target(account, curr_target, target_mode=target_mode)
+    PortfolioTarget.validate_targets(curr_target)
+    PortfolioTarget.validate_targets(normalized_target)
+    if any(curr_target.values()) and not any(normalized_target.values()):
+        raise ValueError("规整后所有非零目标都变为零，请核对精度或明确提交空仓目标")
     last_target = await _load_last_target_snapshot(account) or {}
     notification_snapshot = await load_notification_snapshot(account)
     if last_target:
@@ -507,9 +531,7 @@ async def trade(
         **standard_input.extra,
         **({"portfolio_closed_symbols": portfolio_closed_symbols} if portfolio_closed_symbols else {}),
         "algorithm_selection": algorithm_selection,
-        "pending_order_terminals": await native_operation(
-            "execution_read", {"op": "pending_order_terminals", "account_id": account.id}
-        ),
+        **await native_operation("execution_read", {"op": "reconciliation", "account_id": account.id}),
     }
     if is_supplement_step or (execution_id and requires_notification_data(account.execution_notification_code)):
         standard_input.execution_notification_code = None
@@ -520,6 +542,12 @@ async def trade(
     record_input = {**standard_input_dict, "last_target": last_target}
     audit_input = sanitize_execution_input(record_input)
     audit_input["strategy_target"] = dict(curr_target)
+    audit_input["target_source"] = {
+        "portfolio_id": portfolio_id,
+        "strategy_sha256": strategy_sha256,
+        "account_revision": account.updated_at,
+        "restored": portfolio_id is None,
+    }
     audit_input["sizing_context"] = {
         "long_leverage": long_leverage,
         "short_leverage": short_leverage,

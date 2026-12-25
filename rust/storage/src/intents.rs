@@ -253,7 +253,33 @@ fn insert_in_connection(connection: &Connection, request: &Value) -> Result<Valu
 
 pub fn intent_insert(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = open_writer(Path::new(path))?;
-    immediate(&connection, || insert_in_connection(&connection, request))
+    immediate(&connection, || {
+        // 清仓授权、撤销已排队的调仓、停调度与插入新票必须同时成功或同时回滚。
+        if request["stop_for_clear"] == true {
+            let account = account_id(request)?;
+            let now = text(request, "created_at")?;
+            let busy: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM execution_intent WHERE account_id=?1 AND status IN ('RUNNING','TERMINATING'))", [account], |row|row.get(0)).map_err(database)?;
+            if busy || request["kind"] != "clear_positions" {
+                return Err(AnalysisError::new(
+                    "ACCOUNT_CONFLICT",
+                    "清仓未受理：账户忙或请求无效",
+                ));
+            }
+            if let Some(old) = nullable_text(request, "replace_execution_id")? {
+                let changed = connection.execute("UPDATE execution_intent SET status='TERMINATED',cancel_requested_at_us=?3,finished_at_us=?3,cancel_reason='superseded_by_clear',terminate_mode='graceful' WHERE execution_id=?1 AND account_id=?2 AND kind='rebalance' AND status='QUEUED'", params![old,account,moment(now)?]).map_err(database)?;
+                if changed != 1 {
+                    return Err(AnalysisError::new(
+                        "INTENT_CONFLICT",
+                        "queued rebalance changed",
+                    ));
+                }
+                let row = get_in_connection(&connection, old)?.expect("updated intent");
+                crate::supplements::finish_supplement_execution(&connection, &row, request)?;
+            }
+            crate::accounts::stop_for_clear_on(&connection, account, now)?;
+        }
+        insert_in_connection(&connection, request)
+    })
 }
 
 pub fn intent_coalesce(path: &str, request: &Value) -> Result<Value, AnalysisError> {
@@ -281,6 +307,14 @@ pub fn intent_coalesce(path: &str, request: &Value) -> Result<Value, AnalysisErr
                 "INTENT_CONFLICT",
                 "intent is no longer queued for this account",
             ));
+        }
+        if request["manual_request"] == true && row["trigger_source"] == "scheduler" {
+            connection
+                .execute(
+                    "UPDATE execution_intent SET trigger_source='manual' WHERE execution_id=?1",
+                    [execution_id],
+                )
+                .map_err(database)?;
         }
         crate::supplements::attach_step(
             &connection,

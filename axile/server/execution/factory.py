@@ -45,7 +45,9 @@ def create_executor_instance(account: AccountContext, *, initialize: bool = True
     try:
         account_id = getattr(account, "id", None)
         if account_id is not None:
-            if str(account.trade_channel) == "ctp":
+            # 常驻执行器还会被试跑、只读和准备命令复用；只有交易命令会绑定有效授权。
+            setattr(executor, "_live_order_authority", None)
+            if str(account.trade_channel) in {"ctp", "gm", "tq"}:
                 setattr(
                     executor,
                     "order_submission_recorder",

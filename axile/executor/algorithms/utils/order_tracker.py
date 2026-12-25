@@ -16,7 +16,7 @@ Notes
 
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field, is_dataclass
+from dataclasses import dataclass, field, is_dataclass, replace
 from decimal import Decimal
 from math import isclose, isfinite
 from typing import Any, cast
@@ -250,6 +250,9 @@ class OrderTracker:
 
     pending_orders: dict[str, UnifiedOrder] = field(default_factory=dict)
     completed_orders: dict[str, UnifiedOrder] = field(default_factory=dict)
+    _aliases: dict[tuple[str, str], set[str]] = field(default_factory=dict, init=False)
+    _indexed: dict[str, set[tuple[str, str]]] = field(default_factory=dict, init=False)
+    _identity_conflict: bool = field(default=False, init=False)
     order_trades: dict[str, list[TradeRecord]] = field(default_factory=dict)
     all_done_event: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -318,7 +321,7 @@ class OrderTracker:
     def outcome_inputs(self) -> dict[str, Any]:
         """持锁选出同一错误的说明与原因，供 summarize_outcome 一次判定。"""
         with self.lock:
-            error = self._explicit_error
+            error = "委托身份冲突，请核对回报" if self._identity_conflict else self._explicit_error
             reason = self._error_reason
             if not error and self._order_errors:
                 order_id = next(iter(self._order_errors))
@@ -411,7 +414,15 @@ class OrderTracker:
     def _register_order(self, order: UnifiedOrder, chase_info: dict[str, Any] | None) -> None:
         """登记受理、吸收早到回报，并在下一次渠道调用前保存本批证据。"""
         with self.lock:
+            if (
+                not order.order_id.strip()
+                or order.order_id in self.pending_orders
+                or order.order_id in self.completed_orders
+            ):
+                self._identity_conflict = True
+                raise RuntimeError("委托主键为空或被重复使用，已阻断报单")
             self.pending_orders[order.order_id] = order
+            self._index_identity(order)
             self._checkpoint_updates[order.order_id] = order
             self.order_trades.setdefault(order.order_id, [])
             if chase_info is not None:
@@ -441,17 +452,18 @@ class OrderTracker:
         fallback_submission: tuple[UnifiedOrder, dict[str, Any]] | None = None
 
         with self.lock:
-            tracked_order_id = self._resolve_order_target_id(order)
-            if tracked_order_id is None:
+            tracked_order_id = self._resolve_identity(order)
+            if tracked_order_id not in self.pending_orders:
                 # 迟到的终态可以上修累计成交，但不能把已结束的委托恢复成挂单。
-                completed_id = next(
-                    (key for key in self._extract_order_candidate_ids(order) if key in self.completed_orders), None
-                )
+                completed_id = tracked_order_id
+                if completed_id not in self.completed_orders:
+                    completed_id = None
                 if completed_id is None:
                     self._buffer_early_order_update(order)
                 elif order.is_completed() and order.filled_volume > self.completed_orders[completed_id].filled_volume:
                     updated = self._merge_order_update(completed_id, self.completed_orders[completed_id], order)
                     updated.order_id = completed_id
+                    self._index_identity(updated)
                     self.completed_orders[completed_id] = self._checkpoint_updates[completed_id] = updated
                 return
 
@@ -462,7 +474,9 @@ class OrderTracker:
             order = self._merge_order_update(tracked_order_id, tracked_order, order)
             order.order_id = tracked_order.order_id
             self.pending_orders[tracked_order_id] = order
+            self._index_identity(order)
             self._checkpoint_updates[order.order_id] = order
+            early_trades, early_orders = self._pop_early_events(order)
 
             if order.is_completed():
                 self.completed_orders[tracked_order_id] = order
@@ -495,6 +509,10 @@ class OrderTracker:
                 ):
                     self.all_done_event.set()
 
+        for early_trade in early_trades:
+            self.on_trade_record(early_trade)
+        for early_order in early_orders:
+            self.on_order_update(early_order)
         if fallback_submission is not None:
             completed_order, fallback_info = fallback_submission
             self._submit_market_fallback_order(completed_order, fallback_info)
@@ -511,7 +529,12 @@ class OrderTracker:
                 return
 
             tracked_trades = self.order_trades.setdefault(tracked_order_id, [])
-            tracked_trades.append(copy_data(trade, deep=True, update={"order_id": tracked_order_id}))
+            # 无渠道扩展的标准成交仅有标量；新建独立 extra 即可，不必 deepcopy 再 replace。
+            if not trade.extra and trade.value_conversion is None and not hasattr(trade, "_provided_fields"):
+                booked = replace(trade, order_id=tracked_order_id, extra={})
+            else:
+                booked = copy_data(trade, deep=True, update={"order_id": tracked_order_id})
+            tracked_trades.append(booked)
             evidence = self._position_order(tracked_order)
             if evidence is not tracked_order:
                 # 新对象可区分写库期间到达的成交，已提交的旧批次不能将其清除。
@@ -633,6 +656,8 @@ class OrderTracker:
         self._query_pending_orders()
         self.require_saved_orders()
         with self.lock:
+            if self._identity_conflict:
+                raise RuntimeError("委托身份冲突，拒绝继续下单")
             if self.pending_orders or self._chasing_order_id is not None or self._fallback_submitting:
                 raise RuntimeError("旧单尚未确认终态，拒绝继续下单")
 
@@ -1969,57 +1994,97 @@ class OrderTracker:
             return True
         return symbol == tracker_symbol
 
+    def _index_identity(self, order: UnifiedOrder) -> None:
+        """只在 tracker 锁内更新。完成后保留索引，迟到成交仍可能修正累计量。"""
+        key = order.order_id
+        aliases = {
+            (kind, str(order.extra[kind]).strip())
+            for kind in ("cl_ord_id", "exchange_order_id")
+            if order.extra.get(kind)
+        }
+        for old in self._indexed.get(key, set()) - aliases:
+            self._aliases[old].discard(key)
+            if not self._aliases[old]:
+                del self._aliases[old]
+        for alias in aliases:
+            self._aliases.setdefault(alias, set()).add(key)
+        self._indexed[key] = aliases
+
+    def _resolve_identity(self, event: TradeRecord | UnifiedOrder) -> str | None:
+        """区分订单别名类型；不把成交去重 ID 当作订单号。多个不同命中不得猜测。"""
+        if not self._matches_tracker_symbol(event.symbol):
+            return None
+        # 支持从已有委托快照构造的 tracker；正常注册和更新路径只增量维护。
+        if len(self._indexed) != len(self.pending_orders) + len(self.completed_orders):
+            self._indexed.clear()
+            self._aliases.clear()
+            for orders in (self.pending_orders, self.completed_orders):
+                for order in orders.values():
+                    self._index_identity(order)
+        # 无附加身份字段时仍须排除同值别名碰撞，不能仅因主键命中而提前接受。
+        key = event.order_id
+        if (
+            not event.extra
+            and key in self._indexed
+            and ("cl_ord_id", key) not in self._aliases
+            and ("exchange_order_id", key) not in self._aliases
+        ):
+            tracked = self.pending_orders.get(key) or self.completed_orders[key]
+            return key if tracked.symbol == event.symbol else None
+        raw = event.extra.get("raw_trade_data" if isinstance(event, TradeRecord) else "raw_order_data")
+        matches = self._identity_matches(event.order_id, event.extra, raw)
+        if len(matches) != 1:
+            if matches:
+                self._identity_conflict = True
+            return None
+        key = next(iter(matches))
+        tracked = self.pending_orders.get(key) or self.completed_orders[key]
+        if tracked.symbol != event.symbol:
+            return None
+        if self._identity_mismatch(tracked, event.extra) or (
+            isinstance(raw, dict) and self._identity_mismatch(tracked, raw)
+        ):
+            self._identity_conflict = True
+            return None
+        return key
+
+    @staticmethod
+    def _identity_mismatch(tracked: UnifiedOrder, source: dict[str, Any]) -> bool:
+        if not source:
+            return False
+        for field_name in ("account_id", "trading_day", "exchange_id", "session_id", "cl_ord_id", "exchange_order_id"):
+            own, other = tracked.extra.get(field_name), source.get(field_name)
+            if own not in (None, "") and other not in (None, "") and str(own) != str(other):
+                return True
+        return False
+
     def _resolve_trade_target_order_entry(self, trade: TradeRecord) -> tuple[str, UnifiedOrder] | None:
-        """根据成交记录里的订单主键定位已跟踪订单和内部主键."""
-        candidate_ids = self._extract_trade_order_ids(trade)
-        for order_id in candidate_ids:
-            if order_id in self.pending_orders:
-                return order_id, self.pending_orders[order_id]
-            if order_id in self.completed_orders:
-                return order_id, self.completed_orders[order_id]
-
-        if not candidate_ids:
+        key = self._resolve_identity(trade)
+        if key is None:
             return None
+        return key, self.pending_orders.get(key) or self.completed_orders[key]
 
-        # 不同渠道对“订单主键”的含义并不稳定：有的回调给本地下单号，有的给
-        # cl_ord_id，有的只给交易所订单号。直接主键命中失败后，再退回多候选
-        # 集合匹配，尽量把同一笔成交归并到已跟踪订单上。
-        tracked_orders = list(self.pending_orders.items()) + list(self.completed_orders.items())
-        for tracked_order_id, tracked_order in tracked_orders:
-            tracked_candidate_ids = {
-                str(tracked_order.order_id or ""),
-                str(tracked_order.extra.get("cl_ord_id", "") or ""),
-                str(tracked_order.extra.get("exchange_order_id", "") or ""),
-            }
-            if any(order_id and order_id in tracked_candidate_ids for order_id in candidate_ids):
-                return tracked_order_id, tracked_order
+    def _identity_matches(self, order_id: str, extra: dict[str, Any], raw: object) -> set[str]:
+        """order_id 可能来自不同渠道命名空间；显式别名按类型匹配。"""
+        matches: set[str] = set()
 
-        return None
+        def add_generic(value: str) -> None:
+            if value in self._indexed:
+                matches.add(value)
+            matches.update(self._aliases.get(("cl_ord_id", value), ()))
+            matches.update(self._aliases.get(("exchange_order_id", value), ()))
 
-    def _resolve_order_target_id(self, order: UnifiedOrder) -> str | None:
-        """根据订单更新里的候选主键定位已跟踪订单."""
-        candidate_ids = self._extract_order_candidate_ids(order)
-        for order_id in candidate_ids:
-            if order_id in self.pending_orders:
-                return order_id
-
-        if not candidate_ids:
-            return None
-
-        # 这里故意只在 pending 集合里做模糊归并。订单一旦进入 completed，
-        # 后续再来的异步更新不应把它重新拉回活动态，否则等待线程会观察到
-        # “终态订单复活”的伪状态。
-        for tracked_order_id, tracked_order in self.pending_orders.items():
-            tracked_candidate_ids = {
-                str(tracked_order_id or ""),
-                str(tracked_order.order_id or ""),
-                str(tracked_order.extra.get("cl_ord_id", "") or ""),
-                str(tracked_order.extra.get("exchange_order_id", "") or ""),
-            }
-            if any(order_id and order_id in tracked_candidate_ids for order_id in candidate_ids):
-                return tracked_order_id
-
-        return None
+        if order_id:
+            add_generic(str(order_id).strip())
+        for source in (extra, raw):
+            if not source or not isinstance(source, dict):
+                continue
+            if source.get("order_id"):
+                add_generic(str(source["order_id"]).strip())
+            for kind in ("cl_ord_id", "exchange_order_id"):
+                if source.get(kind):
+                    matches.update(self._aliases.get((kind, str(source[kind]).strip()), ()))
+        return matches
 
     def _extract_order_candidate_ids(self, order: UnifiedOrder) -> list[str]:
         """
@@ -2056,14 +2121,7 @@ class OrderTracker:
         return deduplicated_ids
 
     def _extract_trade_order_ids(self, trade: TradeRecord) -> list[str]:
-        """
-        从成交记录里提取可关联订单的候选主键。
-
-        Notes
-        -----
-        这里会把 ``trade_id`` 一并纳入候选集，目的是兼容极端通道只在成交事件里
-        暴露单一可追踪字段的情况；真正归并时仍会与已跟踪订单的候选键集合比对。
-        """
+        """仅供早到回报缓冲；实际归属由带类型的索引校验，成交号仅用于去重。"""
         raw_trade_data = trade.extra.get("raw_trade_data")
         candidates: list[object] = [
             trade.order_id,
@@ -2079,7 +2137,6 @@ class OrderTracker:
                     raw_trade_data.get("exchange_order_id"),
                 ]
             )
-        candidates.append(trade.trade_id)
 
         deduplicated_ids: list[str] = []
         seen: set[str] = set()

@@ -54,6 +54,43 @@ class OrderSubmissionRecorder:
         self._lock = RLock()
         self._requests: OrderedDict[int, OrderSubmissionFact] = OrderedDict()
         self._orders: dict[str, int] = {}
+        self._inflight: set[tuple[str | None, str]] = set()
+
+    def bridge_submission(
+        self,
+        channel: str,
+        context: dict[str, object] | None,
+        symbol: str,
+        order_id: str | None = None,
+    ) -> BridgeSubmission:
+        """GM/TQ 使用异步调用，不复用 CTP 的 request_id 和回报表。"""
+        execution_id = (context or {}).get("execution_id")
+        if not isinstance(execution_id, str) or not execution_id:
+            raise RuntimeError("服务报单缺少执行身份")
+        uid = uuid4().hex
+        fact = OrderSubmissionFact(
+            submission_uid=uid,
+            account_id=self.account_id,
+            source=self.source,
+            channel=channel,
+            execution_id=execution_id,
+            symbol=symbol,
+            order_id=order_id or f"unresolved:{uid}",
+            request_id=0,
+            occurred_at_ms=clock_now_ms(),
+        )
+        return BridgeSubmission(fact, self._bridge_sink)
+
+    def _bridge_sink(self, fact: OrderSubmissionFact) -> None:
+        key = (fact.execution_id, fact.symbol)
+        with self._lock:
+            if fact.send_status == "pending" and key in self._inflight:
+                raise RuntimeError("上一笔报单结果未知，禁止本轮重复发送")
+            self._sink(fact)
+            if fact.send_status == "pending":
+                self._inflight.add(key)
+            else:
+                self._inflight.discard(key)
 
     def submit(
         self,
@@ -129,3 +166,34 @@ class OrderSubmissionRecorder:
                 self._sink(updated)
             except Exception:
                 logger.exception("报单事实更新失败，保留待确认记录 submission_uid={}", fact.submission_uid)
+
+
+@dataclass
+class BridgeSubmission:
+    """SDK 消费线程先写待确认，等待方收到可跟踪单号才更新同一事实。"""
+
+    fact: OrderSubmissionFact
+    sink: Callable[[OrderSubmissionFact], None]
+
+    def begin(self, validate: Callable[[], None] | None) -> None:
+        """写失败不调用 SDK；写盘期间失去授权是明确未发送。"""
+        self.fact.occurred_at_ms = clock_now_ms()
+        self.sink(self.fact)
+        try:
+            if validate is not None:
+                validate()
+        except BaseException:
+            self._finish("not_sent", self.fact.order_id)
+            raise
+
+    def accepted(self, order_id: str) -> None:
+        """仅代表同步返回单号，不代表已成交或终态。"""
+        if not order_id.strip():
+            raise ValueError("缺少真实委托号，保留待核对记录")
+        self._finish("accepted", order_id)
+
+    def _finish(self, status: str, order_id: str) -> None:
+        try:
+            self.sink(copy_data(self.fact, update={"revision": 1, "send_status": status, "order_id": order_id}))
+        except Exception:  # noqa: BLE001 - 不把写失败转换为允许重试的报单失败
+            logger.exception("报单结果保存失败，保留待核对记录 submission_uid={}", self.fact.submission_uid)

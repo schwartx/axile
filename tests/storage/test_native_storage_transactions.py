@@ -144,7 +144,8 @@ def test_failed_recovery_terminal_commit_remains_recoverable(database, monkeypat
         assert _snapshot(database) == before
         _sql(database, "DROP TRIGGER fail_recovery")
         asyncio.run(dispatcher.recover_intents_on_startup())
-        assert registry.get_queued_execution_id(1) == "waiting"
+        assert registry.get_queued_execution_id(1) is None
+        assert native_store_call(database, "intent_get", {"execution_id": "waiting"})["status"] == "TERMINATED"
         assert [row["execution_id"] for row in _rows(database, "executerecord")] == ["interrupted"]
         committed = _snapshot(database)
         asyncio.run(dispatcher.recover_intents_on_startup())

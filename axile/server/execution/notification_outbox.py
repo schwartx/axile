@@ -51,6 +51,10 @@ async def _dispatch(account_id: int) -> None:
                         run_account_notification, code, context, account_id=account_id, feishu_key=key
                     )
                 )
+            if result is not None and not result.ok:
+                loguru.logger.error(
+                    "通知未送达 account_id={} sequence={}，请检查通知渠道", account_id, event["sequence"]
+                )
             receipt = await native_operation(
                 "notifications_finish",
                 {

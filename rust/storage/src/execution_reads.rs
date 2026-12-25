@@ -281,7 +281,8 @@ fn pending_order_terminals(
     let mut statement = connection.prepare(
         "WITH checked AS (
             SELECT execution_id,symbol,max(id) AS id FROM execution_event
-            WHERE account_id=?1 AND event_type='ORDER_POSITION_RECONCILED' GROUP BY execution_id,symbol
+            WHERE account_id=?1 AND event_type='ORDER_POSITION_RECONCILED'
+              AND coalesce(json_extract(details,'$.position_only'),0)=0 GROUP BY execution_id,symbol
         ), last_exchange AS (
             SELECT execution_id,symbol,max(id) AS id FROM execution_event
             WHERE account_id=?1 AND event_type='ORDER_TERMINAL'
@@ -331,7 +332,7 @@ fn pending_order_terminals(
                               WHERE z.execution_id=execution_event.execution_id AND z.symbol=execution_event.symbol)
         ), submissions AS (
             SELECT json_extract(data,'$.execution_id') AS execution_id,json_extract(data,'$.symbol') AS symbol,
-                   json_extract(data,'$.order_id') AS order_id
+                   json_extract(data,'$.order_id') AS order_id,upper(coalesce(json_extract(data,'$.channel'),'ctp')) AS channel
             FROM order_submission WHERE account_id=?1 AND json_extract(data,'$.execution_id') IS NOT NULL
               AND coalesce(json_extract(data,'$.operation'),'place_order')='place_order'
               AND json_extract(data,'$.send_status') IN ('accepted','pending','unknown')
@@ -369,7 +370,7 @@ fn pending_order_terminals(
                     AND e.event_type='POSITION_CHECKPOINT' AND json_extract(o.value,'$.order_id')=p.order_id
               )
             UNION
-            SELECT execution_id,symbol,order_id,'CTP' FROM orphan
+            SELECT execution_id,symbol,order_id,channel FROM orphan
         ), evidence AS (
             SELECT p.*,u.order_id AS orphan_id,COALESCE(t.body,CASE WHEN o.terminal THEN
                        json_set(o.body,'$.terminal_status',json_extract(o.body,'$.status')) END) AS terminal_body,
@@ -420,7 +421,12 @@ fn pending_order_terminals(
         };
         let pending: Value =
             serde_json::from_str(&pending).map_err(|error| invalid(error.to_string()))?;
+        let created: Option<i64> = connection.query_row(
+            "SELECT created_at_us FROM execution_intent WHERE account_id=?1 AND execution_id=?2",
+            params![account_id,execution], |row| row.get(0),
+        ).optional().map_err(sql)?;
         let mut group = json!({
+            "created_at_us": created,
             "execution_id": execution, "algorithm": algorithm, "symbol": symbol,
             "start_volume": details["start_volume"], "orders": details["orders"], "pending": pending,
         });
@@ -464,42 +470,76 @@ fn recorded_order_position(
 
 fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     match text(request, "op")? {
-        "pending_positions" => {
+        "send_authorized" => {
+            // 单条快照读，不在 SDK 调用期间持有写事务。更新配置即撤销在途旧版本授权。
+            let allowed: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM execution_intent i JOIN account a ON a.id=i.account_id
+                 JOIN account_settings s ON s.account_id=a.id
+                 WHERE i.account_id=?1 AND i.execution_id=?2 AND i.status='RUNNING' AND i.kind=?5
+                 AND i.channel=?3 AND a.trade_channel=?3 AND a.updated_at_us=?4 AND a.archived_at_us IS NULL
+                 AND (i.kind<>'rebalance' OR a.portfolio_id IS NULL OR EXISTS (
+                     SELECT 1 FROM portfolio p WHERE p.id=a.portfolio_id AND p.archived_at_us IS NULL
+                     AND p.updated_at_us<=i.created_at_us))
+                 AND (i.trigger_source<>'scheduler' OR (json_extract(s.schedule,'$.is_started')=1
+                     AND length(trim(json_extract(s.schedule,'$.cron_expr')))>0)))",
+                params![integer(request,"account_id")?,text(request,"execution_id")?,text(request,"channel")?,
+                    crate::time_us::parse(text(request,"updated_at")?).map_err(invalid)?,text(request,"kind")?], |row|row.get(0)
+            ).map_err(sql)?;
+            Ok(json!(allowed))
+        }
+        "pending_positions" | "reconciliation" => {
             // 新字段由既有审计证据无损保存；每个品种只采用最近一次持仓核对结论。
             let mut statement = connection.prepare(
                 "WITH evidence AS (
                     SELECT s.map_key AS symbol,
                            json_extract(s.audit_evidence,'$.unrecognized_fields.expected_volume') AS expected,
                            json_extract(s.audit_evidence,'$.unrecognized_fields.position_confirmed') AS confirmed,
-                           r.created_at_us AS observed_at,r.id AS record_id
+                           r.created_at_us AS observed_at,r.id AS record_id,r.execution_id AS source_id
                     FROM executerecord r JOIN execution_symbol_result s ON s.record_id=r.id
                     WHERE r.account_id=?1 AND s.node_kind='object'
                       AND json_type(s.audit_evidence,'$.unrecognized_fields.expected_volume') IN ('integer','real')
                     UNION ALL
-                    SELECT p.key,p.value,0,a.created_at_us,0
+                    SELECT p.key,p.value,0,a.created_at_us,0,i.execution_id
                     FROM execution_intent i JOIN execution_artifact a ON a.execution_id=i.execution_id
                     JOIN json_each(a.content,'$.positions') p
                     WHERE i.account_id=?1 AND a.artifact_type='POSITION_CONFIRMATION'
                       AND p.type IN ('integer','real')
                     UNION ALL
-                    SELECT symbol,json_extract(details,'$.expected_volume'),0,ts_persisted_us,0
+                    SELECT symbol,json_extract(details,'$.expected_volume'),
+                           event_type='ORDER_POSITION_RECONCILED',ts_persisted_us,id,execution_id
                     FROM execution_event WHERE account_id=?1
-                      AND event_type IN ('POSITION_CHECKPOINT','ORDER_POSITION_RECONCILED')
+                      AND event_type IN ('ORDER_POSITION_RECONCILED','POSITION_CHECKPOINT')
                       AND json_type(details,'$.expected_volume') IN ('integer','real')
                 ), latest AS (
                     SELECT *,row_number() OVER (
                         PARTITION BY symbol ORDER BY observed_at DESC,record_id DESC
                     ) AS rank FROM evidence
-                ) SELECT symbol,expected FROM latest WHERE rank=1 AND confirmed=0"
+                ) SELECT symbol,expected,observed_at,source_id FROM latest WHERE rank=1 AND confirmed=0"
             ).map_err(sql)?;
-            let rows = statement
-                .query_map([integer(request, "account_id")?], |row| {
-                    Ok((row.get::<_, String>(0)?, json!(row.get::<_, f64>(1)?)))
-                })
-                .map_err(sql)?
-                .collect::<Result<Map<_, _>, _>>()
-                .map_err(sql)?;
-            Ok(Value::Object(rows))
+            let account = integer(request, "account_id")?;
+            let mut positions = Map::new();
+            let mut sources = Map::new();
+            let mut rows = statement.query([account]).map_err(sql)?;
+            while let Some(row) = rows.next().map_err(sql)? {
+                let symbol: String = row.get(0).map_err(sql)?;
+                positions.insert(symbol.clone(), json!(row.get::<_, f64>(1).map_err(sql)?));
+                sources.insert(
+                    symbol,
+                    json!({
+                        "observed_at_us": row.get::<_, i64>(2).map_err(sql)?,
+                        "execution_id": row.get::<_, Option<String>>(3).map_err(sql)?,
+                    }),
+                );
+            }
+            if request["op"] == "pending_positions" {
+                return Ok(Value::Object(positions));
+            }
+            // 在一个 SQLite 读事务中获取持仓与委托，避免跨两个提交拼接证据。
+            let terminals = pending_order_terminals(connection, account)?;
+            Ok(
+                json!({"pending_positions": positions, "position_sources": sources,
+                      "pending_order_terminals": terminals}),
+            )
         }
         "pending_order_terminals" => {
             pending_order_terminals(connection, integer(request, "account_id")?)
