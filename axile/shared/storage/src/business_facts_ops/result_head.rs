@@ -36,6 +36,20 @@ const TERMINATION_FIELDS: &[(&str, &str)] = &[
 pub(crate) use axile_accounting::conclusion::outcome_from_status;
 use axile_accounting::conclusion::{Evidence, CLOSED};
 
+/// 中止时可能只留下委托事实。没有结论的品种既不算成功也不算失败。
+pub(crate) fn symbol_counts(symbols: &Map<String, Value>) -> (usize, usize) {
+    let mut succeeded = 0;
+    let mut failed = 0;
+    for symbol in symbols.values() {
+        match symbol["status"].as_str().and_then(outcome_from_status) {
+            Some("completed") => succeeded += 1,
+            Some(_) => failed += 1,
+            None => {}
+        }
+    }
+    (succeeded, failed)
+}
+
 fn evidence(row: &Map<String, Value>) -> Option<Evidence> {
     Some(Evidence {
         status: row.get("status")?.as_str()?.to_owned(),

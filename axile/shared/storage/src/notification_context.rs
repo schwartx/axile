@@ -1,9 +1,10 @@
 //! 唯一的执行通知投影；正常执行、预览和补发共用，不打开数据库。
 
 use crate::business_facts_ops::encode::is_truthy as truthy;
-use crate::business_facts_ops::result_head::outcome_from_status;
+use crate::business_facts_ops::result_head::{outcome_from_status, symbol_counts};
 use crate::error::AnalysisError;
 use crate::json_codec::number_value;
+use axile_accounting::activity;
 use serde_json::{json, Map, Value};
 
 pub fn build(request: &Value) -> Result<Value, AnalysisError> {
@@ -76,7 +77,9 @@ pub(crate) fn preview(
 }
 
 fn successful(value: &Value) -> bool {
-    matches!(value.as_str(), Some("SUCCEEDED" | "NOOP"))
+    value
+        .as_str()
+        .is_some_and(axile_accounting::conclusion::success)
 }
 
 fn outcome(status: &Value) -> Value {
@@ -86,14 +89,11 @@ fn outcome(status: &Value) -> Value {
         .unwrap_or("unknown"))
 }
 
-fn result_metadata(result: &Value, default_status: &str) -> Value {
-    let status = result
-        .get("status")
-        .cloned()
-        .unwrap_or_else(|| json!(default_status));
+fn result_metadata(result: &Value) -> Value {
+    let status = &result["status"];
     let error = result["error"].clone();
     let reason = result["reason_code"].clone();
-    json!({"status":status,"success":successful(&status),"error":error,"reason_code":reason,"outcome":result.get("outcome").filter(|value| !value.is_null()).cloned().unwrap_or_else(|| outcome(&status)),"outcome_reason":result.get("outcome_reason").cloned().unwrap_or(error)})
+    json!({"status":status,"success":successful(status),"error":error,"reason_code":reason,"outcome":result.get("outcome").filter(|value| !value.is_null()).cloned().unwrap_or_else(|| outcome(status)),"outcome_reason":result.get("outcome_reason").cloned().unwrap_or(error)})
 }
 
 fn empty_context(row: &Value, account: &Value) -> Value {
@@ -205,7 +205,7 @@ fn projected_trade(trade: &Value) -> Value {
 }
 
 fn symbol_context(symbol: &str, result: &Value) -> Value {
-    let mut context = result_metadata(result, "SUCCEEDED");
+    let mut context = result_metadata(result);
     for key in ["target_volume", "sizing", "first_tick"] {
         context[key] = result[key].clone()
     }
@@ -373,7 +373,7 @@ fn complete_metadata(
 
 fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) -> Option<Value> {
     let asset = &result["account_assets"];
-    let mut metadata = result_metadata(result, "");
+    let mut metadata = result_metadata(result);
     if number(&asset["total_asset"]).is_none()
         || number(&asset["available_cash"]).is_none()
         || !asset
@@ -414,15 +414,20 @@ fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) ->
         .cloned()
         .unwrap_or_default();
     account_context.insert("mark".into(), account["name"].clone());
-    let succeeded = projected_symbols
+    let (succeeded, failed) = symbol_counts(symbols);
+    let filled_orders = orders
         .iter()
-        .filter(|symbol| successful(&symbol["status"]))
+        .filter(|order| order["status"] == activity::FILLED)
+        .count();
+    let active_orders = orders
+        .iter()
+        .filter(|order| order["status"].as_str().is_some_and(activity::active))
         .count();
     let defaults = legacy_variables(account, now, &assets, &positions, &orders, &trades, inputs);
     let mut context = json!({"account":null,"execution":null,
         "strategy":{"algorithm":null,"symbol_algorithms":null,"trade_rules":null,"forbidden_symbols":null,"risk_symbols":null},
         "assets":null,"targets":{"current":null,"previous":null,"target_volume":null},"positions":null,
-        "summary":{"symbol_count":symbols.len(),"position_count":positions.as_array().map(Vec::len),"order_count":orders.len(),"filled_order_count":orders.iter().filter(|order| matches!(order["status"].as_str(),Some("已成交"|"已撤销"|"已拒绝"|"已过期"))).count(),"active_order_count":orders.iter().filter(|order| matches!(order["status"].as_str(),Some("待成交"|"已报"|"部分成交"))).count(),"trade_count":trades.len(),"trade_value":null,"succeeded_symbol_count":succeeded,"failed_symbol_count":symbols.len()-succeeded},
+        "summary":{"symbol_count":symbols.len(),"position_count":positions.as_array().map(Vec::len),"order_count":orders.len(),"filled_order_count":filled_orders,"active_order_count":active_orders,"trade_count":trades.len(),"trade_value":null,"succeeded_symbol_count":succeeded,"failed_symbol_count":failed},
         "orders":null,"trades":null,"symbols":null,"default_feishu_variables":null,"is_test":false});
     // 直接移动 Value，避免 serde_json::to_value 拒绝 Python 的非有限数。
     context["account"] = Value::Object(account_context);

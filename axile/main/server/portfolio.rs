@@ -1,12 +1,13 @@
 //! 组合配置、试跑与目标刷新。
 use crate::supervisor::server::params::Input;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axile_accounting::engine::Targets;
 use axile_storage::account::{
-    account_target_view, config_key, portfolio_operation, portfolio_query, target_operation,
+    account_target_view, config_key, portfolio_operation, portfolio_query, sizing_config,
+    target_operation,
 };
 use axum::{
     extract::{FromRequestParts, Path, State},
@@ -34,6 +35,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/portfolio/{portfolio_id}/archive", post(archive))
         .route("/portfolio/{portfolio_id}/restore", post(restore))
         .route("/portfolio/{portfolio_id}/target_snapshot", get(snapshot))
+        .route("/portfolio/target_snapshots", get(snapshots))
         .route(
             "/portfolio/{portfolio_id}/target_snapshot/refresh",
             post(refresh_portfolio),
@@ -85,6 +87,23 @@ async fn snapshot(State(app): State<App>, PortfolioId(id): PortfolioId) -> Resul
     )
     .await
     .map(Json)
+}
+
+async fn snapshots(State(app): State<App>, q: Params) -> Result<Json<Value>> {
+    q.only(&["ids"])?;
+    let mut ids = BTreeSet::new();
+    for value in q.required("ids")?.split(',') {
+        let id = super::params::decimal_id(value)
+            .filter(|&id| id > 0)
+            .ok_or_else(|| Error::invalid("组合 ID 必须为正整数"))?;
+        ids.insert(id);
+        if ids.len() > 100 {
+            return Err(Error::invalid("每次最多读取 100 个组合"));
+        }
+    }
+    app.operation(portfolio_query, json!({"op":"target_snapshots","ids":ids}))
+        .await
+        .map(Json)
 }
 
 // PATCH 需区分未提供和显式 null；只允许介绍、状态、标签清空。
@@ -363,10 +382,11 @@ async fn calculate(
     }
     let raw =
         json!({"targets":result.targets,"mode":result.mode,"closed_symbols":result.closed_symbols});
+    let (long, short) = (leverage("long_leverage")?, leverage("short_leverage")?);
     let normalized = normalize(
         &raw,
-        leverage("long_leverage")?,
-        leverage("short_leverage")?,
+        long,
+        short,
         precision,
         plugins["futures"][broker] == true,
     )
@@ -376,6 +396,9 @@ async fn calculate(
         "by_account":by_account, "calculated_at":now(), "target_mode":result.mode,
         "raw_weights":raw["targets"], "normalized_weights":normalized
     });
+    if by_account {
+        fields["sizing_config"] = sizing_config(account, long, short);
+    }
     if !result.closed_symbols.is_empty() {
         fields["portfolio_closed_symbols"] = json!(result.closed_symbols);
     }

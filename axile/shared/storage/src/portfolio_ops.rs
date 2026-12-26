@@ -248,6 +248,43 @@ fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, A
     Ok(json!({"account": account, "portfolio_id": portfolio_id, "portfolio": portfolio}))
 }
 
+fn target_snapshot(connection: &Connection, id: i64) -> Result<Value, AnalysisError> {
+    require_portfolio(connection, id)?;
+    crate::target_view::portfolio(target_ops::latest_portfolio_target_snapshot(
+        connection, id,
+    )?)
+}
+
+fn target_snapshots(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+    let ids = request["ids"]
+        .as_array()
+        .ok_or_else(|| invalid("缺少组合 ID"))?
+        .iter()
+        .map(|v| {
+            v.as_i64()
+                .filter(|&id| id > 0)
+                .ok_or_else(|| invalid("组合 ID 无效"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut batch = target_ops::latest_portfolio_targets(connection, &ids);
+    let mut response = json!({"data":{}, "errors":{}});
+    for id in ids {
+        let result = match &mut batch {
+            Ok(rows) => rows
+                .remove(&id)
+                .ok_or_else(|| AnalysisError::new("NOT_FOUND", "组合不存在"))
+                .and_then(crate::target_view::portfolio),
+            // 单条历史记录损坏时隔离失败，其他卡片仍可使用同一次读事务的结果。
+            Err(_) => target_snapshot(connection, id),
+        };
+        match result {
+            Ok(snapshot) => response["data"][id.to_string()] = snapshot,
+            Err(error) => response["errors"][id.to_string()] = json!(error),
+        }
+    }
+    Ok(response)
+}
+
 /// 纯 HTTP 查询返回最终视图，由绑定层直接编码为 JSON 字节。
 pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
@@ -275,14 +312,8 @@ pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisErr
             &connection,
             require_portfolio(&connection, integer(request, "portfolio_id")?)?,
         ),
-        "target_snapshot" => {
-            let id = integer(request, "portfolio_id")?;
-            require_portfolio(&connection, id)?;
-            crate::target_view::portfolio(target_ops::latest_portfolio_target_snapshot(
-                &connection,
-                id,
-            )?)
-        }
+        "target_snapshot" => target_snapshot(&connection, integer(request, "portfolio_id")?),
+        "target_snapshots" => target_snapshots(&connection, request),
         _ => Err(invalid("未知组合查询")),
     }
 }

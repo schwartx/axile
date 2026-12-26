@@ -1,8 +1,8 @@
 //! 委托、实时逐笔和资产校准共用会话内的委托身份及成交实体。
-use crate::activity::{OrderInfo, OrderRow, Shared, Trade, TradeInfo, TradeRow};
+use crate::activity::{Order, OrderInfo, OrderRow, Shared, Trade, TradeInfo, TradeRow};
 use crate::execution::same_fill;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident, TradeTerms};
-use crate::session::{Fill, PendingFill, Session};
+use crate::session::{Fields, Fill, PendingFill, Session};
 use std::collections::HashMap;
 use std::num::NonZeroU128;
 
@@ -21,6 +21,39 @@ fn trade_identity(row: &TradeRow) -> Option<Identity> {
 
 fn compatible(a: &str, b: &str) -> bool {
     a.is_empty() || b.is_empty() || a == b
+}
+
+impl Order {
+    /// 近期查询可给出首条推送前的创建时刻。更新时刻本身也可能是占位值。
+    pub(crate) fn observe_creation(&mut self, fields: &Fields, info: &OrderInfo) {
+        let seen = self.activity_created.as_ref().unwrap_or(&self.fields.7);
+        if fields.7 == *seen || fields.7 == fields.8 {
+            return;
+        }
+        let parse = chrono::DateTime::parse_from_rfc3339;
+        let (Ok(created), Ok(updated), Ok(current)) =
+            (parse(&fields.7), parse(&fields.8), parse(seen))
+        else {
+            return;
+        };
+        let prior = &self.info;
+        if created < current
+            && created < updated
+            && self.fields.0 == fields.0
+            && self.fields.1 == fields.1
+            && same_fill(self.fields.2, fields.2)
+            && (fields.1 == crate::activity::MARKET_ORDER || same_fill(self.fields.3, fields.3))
+            && compatible(&prior.trading_day, &info.trading_day)
+            && compatible(&prior.exchange_id, &info.exchange_id)
+            && compatible(&prior.exchange_order_id, &info.exchange_order_id)
+            && compatible(&prior.client_order_id, &info.client_order_id)
+            && compatible(&prior.position_side, &info.position_side)
+            && compatible(&prior.offset, &info.offset)
+            && !matches!((&prior.account_id, &info.account_id), (Some(a), Some(b)) if a != b)
+        {
+            self.activity_created = Some(fields.7.clone());
+        }
+    }
 }
 
 impl Trade {
@@ -276,6 +309,8 @@ pub(crate) fn side(
         "OPEN" => return Some((buy, true, None)),
         "CLOSETODAY" => Some(row.1 .2),
         "CLOSEYESTERDAY" => Some(0.),
+        // 股票买入量在成交时冻结。卖出只能扣减可卖的旧仓，混仓也不消耗今仓。
+        "CLOSE" if cash_stock => Some(0.),
         "CLOSE" => None,
         _ => return None,
     };

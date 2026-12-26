@@ -82,6 +82,11 @@ typedef struct {
     uint8_t weak_identity;
 } AxTrade;
 
+/* Optional axile_broker_trade_maker_v1 export, unchanged AxTrade layout.
+ * Only for the original row during a synchronous AxHost.trade or AxCall.trades
+ * callback. This account was maker (1), taker (0), or unknown (-1). */
+typedef int32_t (*AxTradeMaker)(const AxTrade *);
+
 typedef struct { double price, volume; } AxLevel;
 typedef struct {
     AxStr symbol, exchange_id;

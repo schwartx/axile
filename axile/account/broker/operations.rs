@@ -106,16 +106,33 @@ impl Broker {
         } else {
             "query_order"
         };
+        // 新入口自行逐笔申请额度，发现品种前没有成交查询可预扣。
+        // 旧插件、指定品种和已有预留凭据的请求继续使用原入口。
+        let metered = name == "recent_trades"
+            && symbol.is_none()
+            && order.is_none()
+            && ticket.is_none()
+            && a.plugin.manifest["metered_recent_trades"] == true;
         with_session(&a, false, |s| {
-            let charge = Meter::new(s).acquire(op, symbol, order, ticket)?;
+            let charge = if metered {
+                None
+            } else {
+                Some(Meter::new(s).acquire(op, symbol, order, ticket)?)
+            };
             let watermark = a.ledger.lock().order_version();
             let r = self.request(
-                name,
+                if metered {
+                    "metered_recent_trades"
+                } else {
+                    name
+                },
                 &json!({"symbol":symbol,"order_id":order}),
                 Some(s),
                 None,
             );
-            charge.finish(r.as_ref().err(), None)?;
+            if let Some(charge) = charge {
+                charge.finish(r.as_ref().err(), None)?;
+            }
             Ok((r?, watermark))
         })
     }

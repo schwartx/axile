@@ -245,7 +245,14 @@ impl Run {
         }
         let clock = &self.control.clock;
         let ms = clock.ms();
+        let waiting = risk.flow.quota.waiting_len();
         let batch = driver.advance(&mut book, &mut risk.flow, &self.key, clock.monotonic(), ms)?;
+        // 报单可能在进入柜台前排队，此时还没有计数变化可以唤醒监控。
+        if waiting != risk.flow.quota.waiting_len() {
+            if let Some(account) = &self.session.account {
+                account.stream.waiting_changed();
+            }
+        }
         if let Some(event) = risk
             .flow
             .quota
@@ -278,6 +285,9 @@ impl Run {
                 run.respond(&cmd, reply)?;
             }
             let batch = run.advance()?;
+            if batch.activity_changed {
+                account.activity_changed();
+            }
             if !batch.completed.is_empty() {
                 run.algorithms.deliver(batch.completed)?;
             }

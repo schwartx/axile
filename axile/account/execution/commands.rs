@@ -490,10 +490,11 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let failure = if let Err(e) = &result {
         let rejected = !authorized || e.details["order_rejected"] == true;
         let failure = book.fail_send(symbol, cmd.ticket, rejected);
-        let outcome = if matches!(failure, Ok(false)) {
-            "blocked"
-        } else {
-            "unknown"
+        // 释放发送占用只说明结果已确定。已授权后收到明确拒单，和未下发的拦截分开记录。
+        let outcome = match (&failure, authorized, rejected) {
+            (Ok(false), false, _) => "blocked",
+            (Ok(false), true, true) => "rejected",
+            _ => "unknown",
         };
         book.record_failure((
             crate::runtime::id(),

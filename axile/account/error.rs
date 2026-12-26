@@ -6,10 +6,18 @@ use tonic::{metadata::MetadataValue, Code, Status};
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone)]
+pub(crate) struct QuotaBlock {
+    pub failure: axile_accounting::activity::Failure,
+    pub nested: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct Error {
     pub code: Code,
     pub message: String,
     pub details: Box<Value>,
+    // 仅由本地额度预检设置，交易接口返回的 details 不能作为公开错误的依据。
+    pub(crate) quota_block: Option<Box<QuotaBlock>>,
 }
 
 impl Error {
@@ -18,6 +26,7 @@ impl Error {
         Self {
             code,
             details: Box::new(json!({"message":message,"technical_detail":message})),
+            quota_block: None,
             message,
         }
     }

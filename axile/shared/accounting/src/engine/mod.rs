@@ -171,6 +171,7 @@ pub struct Notice {
 
 #[derive(Default)]
 pub struct Batch {
+    pub activity_changed: bool,
     pub commands: Vec<Command>,
     pub completed: Vec<Notice>,
     pub wake: Option<f64>,

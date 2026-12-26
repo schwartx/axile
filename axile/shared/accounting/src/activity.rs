@@ -54,6 +54,7 @@ pub struct OrderInfo {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TradeInfo {
+    pub is_maker: Option<bool>,
     pub weak_identity: bool,
     pub native_trade_id: Option<String>,
     pub account_id: Option<String>,
@@ -64,6 +65,8 @@ pub struct TradeInfo {
     pub timestamp: Option<i64>,
     pub client_order_id: String,
     pub realized_pnl: Option<f64>,
+    // 柜台随逐笔给出的计价币种不依赖执行归属或冻结汇率。
+    pub quote_asset: String,
     pub commission: Option<f64>,
     pub commission_asset: String,
     pub hedge_flag: String,
@@ -83,7 +86,13 @@ pub type Failure = (
     String,
     String,
 );
-pub type Query = (String, Vec<String>, String);
+#[derive(Clone, Default)]
+pub struct Query {
+    pub scope: String,
+    pub time: String,
+    pub order_errors: Vec<String>,
+    pub trade_errors: Vec<String>,
+}
 
 pub fn fill_id(key: &FillKey) -> &str {
     let id = key.3.trim();
@@ -192,6 +201,8 @@ pub struct Order {
     pub(crate) reported: bool,
     pub(crate) fills: Vec<(FillKey, Shared<Trade>)>,
     pub(crate) revision: u64,
+    // 仅用于近期委托视图，历史核对不得改写实时回报和冻结的执行证据。
+    pub(crate) activity_created: Option<String>,
     pub fields: Fields,
     pub info: OrderInfo,
 }
@@ -328,6 +339,14 @@ impl Order {
         terminal(&self.fields.4)
     }
 
+    pub(crate) fn activity_row(&self, key: &Key) -> OrderRow {
+        let mut row = self.row(key);
+        if let Some(created) = &self.activity_created {
+            row.1 .7.clone_from(created);
+        }
+        row
+    }
+
     pub fn row(&self, key: &Key) -> OrderRow {
         (key.clone(), self.fields.clone(), self.info.clone())
     }
@@ -410,6 +429,10 @@ impl Activity {
             }
             info.timestamp = info.timestamp.or(old.info.timestamp);
             info.realized_pnl = old.info.realized_pnl.or(info.realized_pnl);
+            info.is_maker = old.info.is_maker.or(info.is_maker);
+            if !old.info.quote_asset.is_empty() {
+                info.quote_asset.clone_from(&old.info.quote_asset);
+            }
             if info.commission.is_none() {
                 info.commission = old.info.commission;
                 info.commission_asset.clone_from(&old.info.commission_asset);
@@ -469,7 +492,9 @@ impl Activity {
             .orders
             .iter()
             .map(|(k, _)| &k.0)
-            .chain(self.trades.iter().map(|(k, _)| &k.0));
+            .chain(self.trades.iter().map(|(k, _)| &k.0))
+            .chain(self.failures.iter().map(|(_, failure)| &failure.3))
+            .filter(|symbol| !symbol.is_empty());
         let mut symbols: Vec<_> = keys.cloned().collect::<HashSet<_>>().into_iter().collect();
         symbols.sort();
         symbols

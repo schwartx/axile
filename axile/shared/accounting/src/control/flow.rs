@@ -360,6 +360,10 @@ impl Quota {
         self.ready.insert(key);
         key
     }
+    pub fn waiting_len(&self) -> usize {
+        self.queue.len()
+    }
+
     pub fn waiting(&self) -> Vec<QueueRow> {
         self.queue
             .values()
@@ -709,6 +713,16 @@ impl Risk {
             .get(id)
             .ok_or_else(|| invalid("流控会话已结束"))
     }
+    /// 等待队列由账户共享，命中信息使用各请求进入时的会话时区。
+    pub fn waiting_session(&self, ticket: Ticket) -> LedgerResult<&ControlSession> {
+        let entry = self
+            .quota
+            .queue
+            .get(&ticket)
+            .ok_or_else(|| invalid("流控请求已离开队列"))?;
+        self.control(&entry.owner)
+    }
+
     pub fn enqueue_operation(
         &mut self,
         id: &str,

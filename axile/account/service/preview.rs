@@ -135,7 +135,19 @@ impl Account {
             Ok(_) if self.clock.monotonic() >= deadline => {
                 reply.planning_error = "组合计算超时".into()
             }
-            Ok(rows) => reply.rows = serde_json::from_value(rows)?,
+            Ok(mut rows) => {
+                for row in rows.as_array_mut().into_iter().flatten() {
+                    let Some(symbol) = row["symbol"].as_str() else {
+                        continue;
+                    };
+                    if row["sizing_mode"].is_string() {
+                        let strategy = raw["targets"].get(symbol);
+                        let normalized = weights.get(symbol);
+                        db::sizing_weights(row, strategy, normalized, &config["weight_precision"]);
+                    }
+                }
+                reply.rows = serde_json::from_value(rows)?;
+            }
             Err(error) => reply.planning_error = error.message,
         }
         Ok(reply)

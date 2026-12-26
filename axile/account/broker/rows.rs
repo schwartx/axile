@@ -141,7 +141,7 @@ fn trade_time(r: &AxTrade, symbol: &str, day: &str, exchange: &str) -> Result<St
     Ok(clock::iso(at + (date - at.date_naive())))
 }
 
-pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
+pub(super) fn trade(r: &AxTrade, trade_maker: AxTradeMaker) -> Result<Fill> {
     let id = text(&r.trade_id)?.trim();
     if r.symbol.len == 0
         || id.is_empty()
@@ -161,6 +161,12 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
     let exchange = text(&r.exchange_id)?;
     let time = trade_time(r, symbol, day, exchange)?;
     let info = a::TradeInfo {
+        // 必须在原始回调内查询，不能将地址留到回调结束之后。
+        is_maker: trade_maker.and_then(|read| match unsafe { read(r) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }),
         native_symbol: text(&r.native_symbol)?.into(),
         account_id: optional(&r.account_id)?,
         weak_identity: r.weak_identity != 0,
@@ -170,6 +176,7 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
         timestamp: (r.timestamp_ms > 0).then_some(r.timestamp_ms),
         client_order_id: text(&r.client_order_id)?.into(),
         realized_pnl: (r.has_realized_pnl != 0).then_some(r.realized_pnl),
+        quote_asset: text(&r.quote_asset)?.into(),
         commission: (r.has_commission != 0).then_some(r.commission),
         commission_asset: text(&r.commission_asset)?.into(),
         hedge_flag: text(&r.hedge_flag)?.into(),
@@ -191,7 +198,6 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
     );
     Ok(Fill {
         row,
-        quote_asset: text(&r.quote_asset)?.into(),
         unit: (r.unit > 0.).then_some(r.unit),
     })
 }

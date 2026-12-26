@@ -48,6 +48,7 @@ pub(super) struct Host {
     account: RwLock<Weak<Account>>,
     clock: Arc<Clock>,
     callbacks: AxHost,
+    trade_maker: AxTradeMaker,
     pub(super) quotes: crate::runtime::quotes::Quotes,
     pub(super) streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
@@ -82,7 +83,6 @@ impl Drop for Broker {
 
 struct Fill {
     row: TradeRow,
-    quote_asset: String,
     unit: Option<f64>,
 }
 
@@ -165,12 +165,18 @@ unsafe extern "C" fn meter(ctx: Ptr, op: S, symbol: S) -> i32 {
             .as_ref()
             .ok_or_else(|| Error::invalid("交易接口缺少额度会话"))?;
         let symbol = text(&symbol)?;
-        call.extra = Some(meter.acquire(
+        let request = meter.acquire(
             text(&op)?,
             (!symbol.is_empty()).then_some(symbol),
             None,
             None,
-        )?);
+        );
+        call.extra = Some(request.map_err(|mut error| {
+            if let Some(block) = &mut error.quota_block {
+                block.nested = true;
+            }
+            error
+        })?);
         Ok(())
     })
 }
@@ -210,7 +216,7 @@ unsafe extern "C" fn trades(ctx: Ptr, items: *const AxTrade, n: usize) {
     accept(ctx, |call| {
         let fills = call.result.trades.get_or_insert_default();
         for r in slice(items, n)? {
-            fills.push(rows::trade(r)?);
+            fills.push(rows::trade(r, call.host.trade_maker)?);
         }
         Ok(())
     });
@@ -257,6 +263,7 @@ impl Broker {
             account: RwLock::new(account),
             clock,
             callbacks: AxHost::default(),
+            trade_maker: entry.trade_maker(),
             quotes: Default::default(),
             streams: Default::default(),
             progress: Mutex::default(),

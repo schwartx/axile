@@ -932,6 +932,13 @@ impl Job {
                 if f.code == "COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED" {
                     op.cancels.remove(&key.1);
                     op.result = Some(Err(f));
+                } else if f.code == "COMMON.ACCOUNT_CONTROL.BLOCKED"
+                    && !book.session.get(key).is_some_and(|order| order.terminal())
+                {
+                    // 流控在发出前拒绝了撤单。保留原单的占用，禁止重报，后续成交仍按回报入账。
+                    f.message
+                        .push_str("，撤单未发送，原委托可能仍有效，请核对最近委托");
+                    op.result = Some(Err(f));
                 } else if f.code == "COMMON.CANCEL.RESTRICTED" {
                     op.result = Some(Err(f));
                 } else {

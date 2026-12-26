@@ -439,6 +439,9 @@ message Quota {
   reserved "control_json";
   int64 sampled_at_ms = 1;
   axile.quota.v1.Snapshot snapshot = 3;
+  // 无主执行时独立采样账户队列，保留最后一次执行的终态快照。
+  repeated axile.quota.v1.Waiting account_waiting = 4;
+  uint64 account_waiting_total = 5;
 }
 // 有此字段时 positions 仅含替换行，按 indices 写回基准数组，其余业务字段仍为全量。
 message PositionDelta {

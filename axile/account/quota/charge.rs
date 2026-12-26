@@ -99,6 +99,9 @@ impl<'a> Meter<'a> {
                     let event = waiter.get_or_insert_with(|| {
                         let event = Arc::new(Notify::new());
                         state.waiters.insert(key.1, event.clone());
+                        if let Some(account) = &session.account {
+                            account.stream.waiting_changed();
+                        }
                         event
                     });
                     state.signal_next(ms);
@@ -115,6 +118,12 @@ impl<'a> Meter<'a> {
         let next = state.flow.quota.release(key, ms);
         state.waiters.remove(&key.1);
         state.signal(next);
+        drop(state);
+        if waiter.is_some() {
+            if let Some(account) = &session.account {
+                account.stream.waiting_changed();
+            }
+        }
         result
     }
 
@@ -134,8 +143,21 @@ impl<'a> Meter<'a> {
             finished: false.into(),
         };
         let risk = session.risk.lock().unwrap();
-        if let Some(message) = risk.blocked(identity, index)? {
-            return Err(Error::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message));
+        if let Some((message, time)) = risk.blocked(identity, index)? {
+            let mut error = Error::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message);
+            error.quota_block = Some(Box::new(crate::runtime::error::QuotaBlock {
+                failure: (
+                    format!("quota:{}:{index}", identity.instance_id),
+                    op.into(),
+                    "blocked".into(),
+                    symbol.unwrap_or_default().into(),
+                    order.map(str::to_owned),
+                    error.message.clone(),
+                    time,
+                ),
+                nested: false,
+            }));
+            return Err(error);
         }
         if let Some(account) = &session.account {
             account

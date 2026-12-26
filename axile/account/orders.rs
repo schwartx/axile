@@ -207,8 +207,17 @@ impl Account {
         })
     }
 
+    fn record_query_block(&self, error: &Error) {
+        if let Some(block) = &error.quota_block {
+            self.ledger.lock().record_failure(block.failure.clone());
+            self.notify(Topic::Activity);
+        }
+    }
+
     fn verify_orders(&self, broker: &Broker) -> Result<()> {
-        broker.refresh_orders(None, None)?;
+        broker
+            .refresh_orders(None, None)
+            .inspect_err(|error| self.record_query_block(error))?;
         let tracked: Vec<_> = {
             let mut commands = self.cancellations.lock().unwrap();
             let book = self.ledger.lock();
@@ -222,7 +231,8 @@ impl Account {
                 .collect()
         };
         for key in tracked {
-            if broker.reconcile_order(&key, None).is_err() {
+            if let Err(error) = broker.reconcile_order(&key, None) {
+                self.record_query_block(&error);
                 crate::runtime::trace::diagnostic(312, format_args!("撤单终态待核实 {key:?}"));
             }
         }
@@ -237,12 +247,18 @@ impl Account {
     ) -> Result<(&'static str, &'static str, Option<pb::LiveOrder>)> {
         let broker = self.require_ready()?;
         self.risk.scoped(self, "manual_cancel", || {
+            // 撤单前的补查有独立额度。只报告被拦截的查询，实际撤单由发送路径记录。
+            let record_block = |error: &Error| self.record_query_block(error);
             if !self.ledger.read(|ledger| ledger.complete()) {
-                broker.refresh_orders(None, None)?;
+                broker
+                    .refresh_orders(None, None)
+                    .inspect_err(record_block)?;
             }
             let mut order = self.ledger.lock().order(key);
             if order.is_none() {
-                broker.reconcile_order(key, None)?;
+                broker
+                    .reconcile_order(key, None)
+                    .inspect_err(record_block)?;
                 order = self.ledger.lock().order(key);
             }
             let Some(order) = order else {

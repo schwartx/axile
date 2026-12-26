@@ -1,4 +1,4 @@
-//! 额度变化触发一次合并采样。
+//! 额度变化触发合并采样。仅有订阅者且确实排队时更新等待时长。
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,6 +12,7 @@ use super::{internal, observation, Manager, Result};
 
 struct Published {
     version: u64,
+    waiting: bool,
     snapshot: Arc<str>,
     update: Option<Arc<str>>,
 }
@@ -38,7 +39,12 @@ impl Monitor {
             if let Err(error) = self.refresh(owner, None).await {
                 owner.events.failed(0, format!("额度监控采样失败: {error}"));
             }
-            self.changed.notified().await;
+            let ticking = self.latest.receiver_count() > 0
+                && self.latest.borrow().as_ref().is_some_and(|p| p.waiting);
+            tokio::select! {
+                _ = self.changed.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(500)), if ticking => {}
+            }
         }
     }
 
@@ -70,12 +76,15 @@ impl Monitor {
                     id,
                     QuotaSample {
                         snapshot: sample.snapshot,
+                        account_waiting: sample.account_waiting,
+                        account_waiting_total: sample.account_waiting_total,
                         sampled_at_ms: sample.sampled_at_ms,
                         stale: !process.alive(),
                     },
                 );
             }
         }
+        let waiting = display && sources.values().any(|s| s.current_waiting().1 > 0);
         let path = owner.options.database.clone();
         let state = self.state.clone();
         let frames = tokio::task::spawn_blocking(move || {
@@ -97,6 +106,7 @@ impl Monitor {
         if let Some(snapshot) = frames.snapshot {
             self.latest.send_replace(Some(Arc::new(Published {
                 version: frames.version,
+                waiting,
                 snapshot: String::from_utf8(snapshot).map_err(internal)?.into(),
                 update: frames
                     .update
@@ -112,6 +122,10 @@ impl Monitor {
     pub async fn subscribe(&self, owner: &Manager) -> Result<Feed> {
         let rx = self.latest.subscribe();
         self.refresh(owner, None).await?;
+        // 观察者可能在请求入队后才订阅，不能等到下一次扣额才开始计时。
+        if rx.borrow().as_ref().is_some_and(|p| p.waiting) {
+            self.changed.notify_one();
+        }
         Ok(Feed { rx, last: None })
     }
 }

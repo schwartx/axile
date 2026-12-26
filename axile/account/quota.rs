@@ -34,6 +34,11 @@ impl QuotaStream {
         });
     }
 
+    // 排队和离队本身不改变计数，仍需唤醒订阅者重新采样。
+    pub fn waiting_changed(&self) {
+        self.0.send_if_modified(|state| state.is_some());
+    }
+
     pub(super) fn close(&self) {
         self.0.send_replace(None);
     }

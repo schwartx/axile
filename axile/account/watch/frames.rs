@@ -78,7 +78,7 @@ impl Account {
                 )?;
                 if !snapshot.is_null() {
                     let mut assets = snapshot["assets"].take();
-                    Self::summary_positions(&mut assets);
+                    self.summary_positions(&mut assets);
                     assets["id"] = snapshot["id"].take();
                     assets["created_at"] = snapshot["created_at"].take();
                     snapshot = assets;
@@ -141,7 +141,9 @@ impl Account {
         }
     }
 
-    fn summary_positions(assets: &mut Value) {
+    fn summary_positions(&self, assets: &mut Value) {
+        // 调仓信号的离线持仓来自这份观测。保留已知可用量，缺失值仍为未知。
+        let signal = self.plugin.manifest["signal"] == true;
         for position in assets
             .get_mut("positions")
             .and_then(Value::as_array_mut)
@@ -153,7 +155,7 @@ impl Account {
                 matches!(
                     k.as_str(),
                     "symbol" | "direction" | "volume" | "market_value"
-                )
+                ) || (signal && k == "available_volume")
             });
             if !net.is_null() {
                 position["net_position"] = net;

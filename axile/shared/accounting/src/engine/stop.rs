@@ -75,7 +75,14 @@ impl Shutdown {
             }
             Cleanup::Cancel(key) => {
                 let (state, reason) = match reply.failure {
-                    Some(f) if f.code == "COMMON.CANCEL.RESTRICTED" => ("restricted", f.message),
+                    Some(f)
+                        if matches!(
+                            f.code.as_str(),
+                            "COMMON.CANCEL.RESTRICTED" | "COMMON.ACCOUNT_CONTROL.BLOCKED"
+                        ) =>
+                    {
+                        ("restricted", f.message)
+                    }
                     Some(f) if f.code == "COMMON.CANCEL.FAILED" => ("failed", f.message),
                     Some(f) => ("unknown", f.message),
                     None => ("submitted", "撤单请求已提交，订单终态尚未确认".to_owned()),

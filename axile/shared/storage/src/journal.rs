@@ -11,7 +11,7 @@ const PAGE: &str = "WITH page AS (
     SELECT json_extract(value,'$[0]') AS id,json_extract(value,'$[1]') AS occurred_at,
            json_extract(value,'$[2]') AS kind FROM json_each(?1)),
     selected AS (SELECT id FROM page WHERE kind=0)";
-const OWNER_VALID: &str = "((a.record_id=r.id AND a.path=b.path AND a.scope=b.scope
+pub(crate) const OWNER_VALID: &str = "((a.record_id=r.id AND a.path=b.path AND a.scope=b.scope
     AND a.ordinal=b.ordinal AND a.map_key IS b.map_key) OR
     (a.input_id IN (r.input_id,r.result_input_id) AND i.account_id=r.account_id
     AND coalesce(i.owner_execution_id,i.execution_id) IS r.execution_id

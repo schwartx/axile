@@ -172,7 +172,8 @@ impl Quota {
             } else {
                 value >= limit
             };
-            let block = blocked || (index == 1 && limit == 0);
+            // A zero count cap never gains capacity at a window boundary.
+            let block = blocked || (index < 2 && limit == 0);
             if !exceeded {
                 continue;
             }
@@ -181,7 +182,8 @@ impl Quota {
                 scope.key.to_owned(),
                 (name, limit, value, block, wait),
             );
-            if block || index == 0 {
+            // Even a day-long wait must not mask a later hard block in this scope.
+            if block {
                 return Some(hit);
             }
             if best

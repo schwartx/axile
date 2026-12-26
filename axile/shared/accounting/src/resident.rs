@@ -782,6 +782,7 @@ impl Resident {
         let (key, fields, info) = row;
         // 历史查询不允许覆盖柜台实时回报。
         if let Some(entity) = self.session.reference(&key) {
+            entity.write().observe_creation(&fields, &info);
             self.session.activity.observe(key, entity);
             return;
         }
@@ -789,6 +790,7 @@ impl Resident {
         let entity = activity.orders.get(&key).cloned().unwrap_or_default();
         {
             let mut old = entity.write();
+            old.observe_creation(&fields, &info);
             if (old.terminal() && !crate::activity::terminal(&fields.4)) || old.fields.5 > fields.5
             {
                 return;
@@ -817,6 +819,10 @@ impl Resident {
                 return Err(invalid("补查成交与已有回报冲突"));
             }
             known.info.realized_pnl = known.info.realized_pnl.or(row.2.realized_pnl);
+            known.info.is_maker = known.info.is_maker.or(row.2.is_maker);
+            if known.info.quote_asset.is_empty() {
+                known.info.quote_asset.clone_from(&row.2.quote_asset);
+            }
             if known.info.commission.is_none() && row.2.commission.is_some() {
                 known.info.commission = row.2.commission;
                 known
@@ -888,8 +894,24 @@ impl Resident {
         }
     }
 
-    pub fn mark_query(&mut self, symbol: String, query: Query) {
-        self.session.activity.queries.insert(symbol, query);
+    pub fn mark_query(
+        &mut self,
+        symbol: String,
+        scope: String,
+        time: String,
+        orders: Option<Vec<String>>,
+        trades: Option<Vec<String>>,
+    ) {
+        let query = self.session.activity.queries.entry(symbol).or_default();
+        query.scope = scope;
+        query.time = time;
+        // 未核对的类别保留上次状态。只有本次成功核对才用空列表清除告警。
+        if let Some(errors) = orders {
+            query.order_errors = errors;
+        }
+        if let Some(errors) = trades {
+            query.trade_errors = errors;
+        }
     }
 
     pub fn activity_snapshot(&self, symbol: Option<&str>) -> ActivityView {
@@ -898,7 +920,7 @@ impl Resident {
             .orders
             .iter()
             .filter(|(k, _)| symbol.is_none_or(|s| s == k.0))
-            .map(|(k, o)| o.read().row(k))
+            .map(|(k, o)| o.read().activity_row(k))
             .collect();
         let failures = a
             .failures

@@ -242,7 +242,7 @@ pub(super) fn execution_report(item: &Value) -> Result<ExecutionReport> {
             &Value::Null
         };
         (
-            evidence_reconciliation(result, before),
+            evidence_reconciliation(result, before, &record["input"]),
             "record.json#/result (derived)",
         )
     } else {

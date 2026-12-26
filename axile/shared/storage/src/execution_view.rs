@@ -1,6 +1,7 @@
 //! 从冻结事实临时组装执行详情；不保存摘要或对账副本。
+use axile_accounting::activity;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const EPS: f64 = 1e-9;
 
@@ -92,23 +93,6 @@ fn side(direction: &Value) -> &'static str {
     }
 }
 
-fn order_average(order: &Value, trades: &[Value]) -> Option<f64> {
-    if let Some(price) = number(&order["avg_price"]).filter(|price| *price > 0.0) {
-        return Some(price);
-    }
-
-    let filled = number(&order["filled_volume"])?.abs();
-    let (mut quantity, mut value) = (0.0, 0.0);
-    for trade in trades {
-        let volume = number(&trade["volume"])?.abs();
-        let price = number(&trade["price"]).filter(|price| *price > 0.0)?;
-        quantity += volume;
-        value += volume * price;
-    }
-    // 不完整的成交明细不能代表整笔委托的均价。
-    (quantity > EPS && (quantity - filled).abs() <= EPS).then(|| value / quantity)
-}
-
 fn filled(orders: &[Value], prices: OrderPrices) -> (f64, Option<f64>, Option<f64>, Option<f64>) {
     let (mut quantity, mut value, mut native) = (0.0, Some(0.0), Some(0.0));
     for order in orders {
@@ -145,50 +129,185 @@ fn fee(trade: &Value, prices: OrderPrices) -> (Option<f64>, Option<&str>) {
     )
 }
 
-fn order_id(value: &Value) -> String {
-    match &value["order_id"] {
+fn identifier(value: &Value) -> String {
+    match value {
         Value::String(id) => id.clone(),
         Value::Number(id) => id.to_string(),
         _ => String::new(),
     }
 }
 
-fn orders_tree(result: &Value, prices: OrderPrices) -> Vec<Value> {
-    let mut by_order: HashMap<String, Vec<Value>> = HashMap::new();
-    for trade in array(&result["trades"]).iter().filter(|t| t.is_object()) {
-        let (fee, asset) = fee(trade, prices);
-        let native = number(&trade["trade_value"]);
-        let conversion = &trade["value_conversion"];
-        by_order.entry(order_id(trade)).or_default().push(json!({
-            "price":number(&trade["trade_price"]),"volume":number(&trade["trade_volume"]),
-            "value":converted(native,conversion),"native_value":native,
-            "price_currency":conversion["price_currency"],"value_currency":conversion["value_currency"],
-            "time":trade["trade_time"],"fee":fee,"fee_asset":asset
-        }));
+fn client_order_id(order: &Value, prices: OrderPrices) -> Option<&str> {
+    let extra = &order["extra"];
+    if matches!(prices, OrderPrices::Legacy) {
+        return extra["client_order_id"].as_str();
     }
-    array(&result["orders"])
+    [
+        &order["client_order_id"],
+        &extra["client_order_id"],
+        &extra["cl_ord_id"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|id| !id.trim().is_empty())
+}
+
+fn same_quantity(a: f64, b: f64) -> bool {
+    // 容许小数逐笔相加的浮点误差，不能按大单数量放大到一整个单位。
+    (a - b).abs() <= (a.abs().max(b.abs()) * 8.0 * f64::EPSILON).min(EPS)
+}
+
+fn matches_order(symbol: &str, order: &Value, trade: &Value) -> bool {
+    let client = client_order_id(order, OrderPrices::Confirmed);
+    let reported = client_order_id(trade, OrderPrices::Confirmed);
+    let direction = side(&trade["direction"]);
+    !order["symbol"].as_str().is_some_and(|s| s != symbol)
+        && !trade["symbol"].as_str().is_some_and(|s| s != symbol)
+        && (direction == "none" || direction == side(&order["direction"]))
+        && !client.zip(reported).is_some_and(|(a, b)| a != b)
+}
+
+// 缺省表示原币计价。有换算记录时，逐笔和委托必须使用同一组币种和冻结汇率。
+fn same_price_basis(order: &Value, trade: &Value) -> bool {
+    let a = &order["value_conversion"];
+    let b = &trade["value_conversion"];
+    if a.is_null() && b.is_null() {
+        return true;
+    }
+    ["price_currency", "value_currency"]
+        .iter()
+        .all(|&key| a[key].as_str().is_some_and(|s| !s.trim().is_empty()) && a[key] == b[key])
+        && number(&a["rate"])
+            .zip(number(&b["rate"]))
+            .is_some_and(|(x, y)| x > 0.0 && x == y)
+}
+
+// 持续挂单在收尾后仍可能成交。只用独立、完整的成交补全读取视图。
+fn confirmed_fills(order: &Value, trades: &[&Value]) -> Option<(f64, f64)> {
+    let mut ids = HashSet::new();
+    let (mut quantity, mut total) = (0.0, 0.0);
+    for trade in trades {
+        let id = identifier(&trade["trade_id"]);
+        if id.trim().is_empty()
+            || !ids.insert(id)
+            || trade["weak_identity"] == true
+            || trade["extra"]["weak_identity"] == true
+            || trade["conflict"] == true
+            || trade["extra"]["conflict"] == true
+            || !same_price_basis(order, trade)
+        {
+            return None;
+        }
+        let qty = number(&trade["trade_volume"]).filter(|q| *q > 0.0)?;
+        let price = number(&trade["trade_price"]).filter(|p| *p > 0.0)?;
+        quantity += qty;
+        total += price * qty;
+    }
+    let average = total / quantity;
+    (quantity.is_finite() && average.is_finite() && average > 0.0).then_some((quantity, average))
+}
+
+fn confirmed_order<'a>(order: &'a Value, trades: &[&Value]) -> (Option<f64>, Option<f64>, &'a str) {
+    let filled = number(&order["filled_volume"]);
+    let price = number(&order["avg_price"]).filter(|p| *p > 0.0);
+    let status = text(&order["status"]);
+    let original = (filled, price, status);
+    let (Some(recorded), Some(volume), Some((quantity, average))) = (
+        filled,
+        number(&order["volume"]),
+        confirmed_fills(order, trades),
+    ) else {
+        return original;
+    };
+    if side(&order["direction"]) == "none" || recorded < 0.0 || volume <= 0.0 {
+        return original;
+    }
+    if same_quantity(recorded, quantity) && (quantity <= volume || same_quantity(quantity, volume))
+    {
+        // 委托回报的均价可能已截短。逐笔齐全时仅校正读取视图，不改写原回报。
+        return (filled, Some(average), status);
+    }
+    if !activity::active(status) || recorded >= volume || quantity <= recorded {
+        return original;
+    }
+    if same_quantity(quantity, volume) {
+        (Some(volume), Some(average), activity::FILLED)
+    } else if quantity < volume {
+        (Some(quantity), Some(average), activity::PARTIALLY_FILLED)
+    } else {
+        original
+    }
+}
+
+fn trade_row(trade: &Value, prices: OrderPrices) -> Value {
+    let (fee, asset) = fee(trade, prices);
+    let native = number(&trade["trade_value"]);
+    let conversion = &trade["value_conversion"];
+    json!({
+        "price":number(&trade["trade_price"]),"volume":number(&trade["trade_volume"]),
+        "value":converted(native,conversion),"native_value":native,
+        "price_currency":conversion["price_currency"],"value_currency":conversion["value_currency"],
+        "time":trade["trade_time"],"fee":fee,"fee_asset":asset
+    })
+}
+
+fn orders_tree(symbol: &str, result: &Value, prices: OrderPrices) -> (Vec<Value>, f64) {
+    let mut by_order: HashMap<String, Vec<&Value>> = HashMap::new();
+    for trade in array(&result["trades"]).iter().filter(|t| t.is_object()) {
+        by_order
+            .entry(identifier(&trade["order_id"]))
+            .or_default()
+            .push(trade);
+    }
+    let mut seen = HashSet::new();
+    let mut ambiguous = HashSet::new();
+    let orders = array(&result["orders"]);
+    for order in orders {
+        let id = identifier(&order["order_id"]);
+        if !seen.insert(id.clone()) {
+            ambiguous.insert(id);
+        }
+    }
+    let mut snapshot_fill = 0.0;
+    let tree = orders
         .iter()
         .filter(|o| o.is_object())
         .map(|order| {
-            let id = order_id(order);
-            let trades = by_order.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-            let average = match prices {
-                OrderPrices::Confirmed => {
-                    order_average(order, if id.is_empty() { &[] } else { trades })
-                }
-                OrderPrices::Legacy => number(&order["avg_price"]),
+            let id = identifier(&order["order_id"]);
+            let original = number(&order["filled_volume"]);
+            let direction = side(&order["direction"]);
+            let sign = if direction == "sell" { -1.0 } else { 1.0 };
+            snapshot_fill += sign * original.unwrap_or_default().abs();
+            let matches = by_order.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+            let unambiguous = !id.trim().is_empty()
+                && !ambiguous.contains(&id)
+                && matches.iter().all(|t| matches_order(symbol, order, t));
+            let rows = if unambiguous || matches!(prices, OrderPrices::Legacy) {
+                matches
+            } else {
+                &[]
+            };
+            let trades: Vec<_> = rows.iter().map(|trade| trade_row(trade, prices)).collect();
+            let (quantity, average, status) = match prices {
+                OrderPrices::Confirmed => confirmed_order(order, rows),
+                OrderPrices::Legacy => (
+                    original,
+                    number(&order["avg_price"]),
+                    text(&order["status"]),
+                ),
             };
             json!({
-                "order_id":id,"side":side(&order["direction"]),
+                "order_id":id,"side":direction,
                 "order_type":text(&order["order_type"]).rsplit('.').next().unwrap_or(""),
                 "price":number(&order["price"]),"avg_price":average,
                 "value_conversion":order["value_conversion"],"volume":number(&order["volume"]),
-                "filled_volume":number(&order["filled_volume"]),"status":text(&order["status"]),
-                "client_order_id":order["extra"]["client_order_id"].as_str(),
+                "filled_volume":quantity,"status":status,
+                "client_order_id":client_order_id(order,prices),
                 "trades":trades
             })
         })
-        .collect()
+        .collect();
+    (tree, snapshot_fill)
 }
 
 fn liquidity(
@@ -216,8 +335,52 @@ fn liquidity(
     }
 }
 
-fn tca(result: &Value, average: Option<f64>, sell: bool, prices: OrderPrices) -> Value {
-    let orders = array(&result["orders"]);
+// 只读账户逐笔成交本身的标记。市场逐笔的买方是否挂单不能说明本账户的角色。
+fn reported_liquidity(trades: &[Value], orders: &[Value], filled: f64) -> Option<&'static str> {
+    if trades.is_empty()
+        || trades.len()
+            != orders
+                .iter()
+                .map(|o| array(&o["trades"]).len())
+                .sum::<usize>()
+    {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let (mut maker, mut taker, mut quantity) = (false, false, 0.0);
+    for trade in trades {
+        let id = identifier(&trade["trade_id"]);
+        if id.trim().is_empty() || !ids.insert(id) {
+            return None;
+        }
+        quantity += number(&trade["trade_volume"]).filter(|q| *q > 0.0)?;
+        if trade["is_maker"]
+            .as_bool()
+            .or_else(|| trade["extra"]["is_maker"].as_bool())?
+        {
+            maker = true;
+        } else {
+            taker = true;
+        }
+    }
+    same_quantity(quantity, filled).then_some(match (maker, taker) {
+        (true, true) => "mixed",
+        (true, false) => "passive",
+        _ => "aggressive",
+    })
+}
+
+fn tca(
+    result: &Value,
+    orders: &[Value],
+    average: Option<f64>,
+    sell: bool,
+    prices: OrderPrices,
+) -> Value {
+    let orders = match prices {
+        OrderPrices::Legacy => array(&result["orders"]),
+        OrderPrices::Confirmed => orders,
+    };
     let trades = array(&result["trades"]);
     let tick = &result["first_tick"];
     let bid = number(&tick["bids"][0][0]);
@@ -246,9 +409,18 @@ fn tca(result: &Value, average: Option<f64>, sell: bool, prices: OrderPrices) ->
         fees = fees.zip(amount).map(|(total, value)| total + value);
         asset = asset.or(currency);
     }
-    json!({"n_orders":orders.len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
+    let mut view = json!({"n_orders":orders.len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
         "arrival_mid":mid,"slippage_bps":slippage,"liquidity":liquidity(average,bid,ask,sell),
-        "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":fees.and(asset)})
+        "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":fees.and(asset)});
+    if matches!(prices, OrderPrices::Confirmed) {
+        if let Some(value) = reported_liquidity(trades, orders, filled) {
+            view["liquidity"] = json!(value);
+            view["liquidity_source"] = json!("account_trade");
+        } else if !view["liquidity"].is_null() {
+            view["liquidity_source"] = json!("arrival_quote");
+        }
+    }
+    view
 }
 
 fn symbol_row(
@@ -260,7 +432,7 @@ fn symbol_row(
     prices: OrderPrices,
 ) -> Value {
     let target = number(&result["target_volume"]);
-    let orders = orders_tree(result, prices);
+    let (orders, snapshot_fill) = orders_tree(symbol, result, prices);
     let (filled, value, native, average) = filled(&orders, prices);
     let moved = after.zip(before).map(|(a, b)| a - b);
     let (ratio, reached) = match target.zip(after) {
@@ -275,7 +447,22 @@ fn symbol_row(
         None => (None, None),
     };
     let sizing = result["sizing"].as_object();
-    let conversion = &result["sizing"]["value_conversion"];
+    let mut conversion = &result["sizing"]["value_conversion"];
+    if matches!(prices, OrderPrices::Confirmed) && !conversion.is_object() {
+        if let Some(first) = orders
+            .first()
+            .map(|o| &o["value_conversion"])
+            .filter(|c| c.is_object())
+        {
+            if orders.iter().all(|o| {
+                ["price_currency", "value_currency"]
+                    .iter()
+                    .all(|&key| o["value_conversion"][key] == first[key])
+            }) {
+                conversion = first;
+            }
+        }
+    }
     let currency_or = |key: &str| {
         conversion[key]
             .as_str()
@@ -288,8 +475,8 @@ fn symbol_row(
         "position_confirmed":result["position_confirmed"],
         "target":target,"filled":filled,"filled_value":value,"value_currency":currency_or("value_currency"),
         "filled_native_value":native,"native_currency":currency_or("price_currency"),"avg_price":average,
-        "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-filled),
-        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,average,filled<0.0,prices),
+        "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-snapshot_fill),
+        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,&orders,average,filled<0.0,prices),
         "orders":orders})
 }
 
@@ -322,6 +509,29 @@ fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value 
     }
     json!({"account":{"equity_before":equity(before),"equity_after":equity(after),
         "source_before":source(before),"source_after":source(after)},"symbols":symbols})
+}
+
+/// 只扩充读取视图，不改写执行结果或历史迁移校验使用的旧口径。
+pub(crate) fn from_facts(result: &Value, before: &Value, input: &Value) -> Value {
+    let mut view = build(result, before, OrderPrices::Confirmed);
+    if let Some(symbols) = view["reconciliation"]["symbols"].as_array_mut() {
+        for row in symbols {
+            let Some(symbol) = row["symbol"].as_str() else {
+                continue;
+            };
+            let strategy = input["strategy_target"].get(symbol);
+            let normalized = input["curr_target"].get(symbol);
+            if row["sizing"].is_object() {
+                crate::target_view::sizing_weights(
+                    &mut row["sizing"],
+                    strategy,
+                    normalized,
+                    &input["sizing_context"]["weight_precision"],
+                );
+            }
+        }
+    }
+    view
 }
 
 pub(crate) fn build(result: &Value, before: &Value, prices: OrderPrices) -> Value {
@@ -365,12 +575,14 @@ pub(crate) fn build(result: &Value, before: &Value, prices: OrderPrices) -> Valu
         .as_object()
         .filter(|s| !s.is_empty())
     {
-        let failed = symbols
-            .values()
-            .filter(|v| matches!(text(&v["status"]), "BLOCKED" | "PARTIAL" | "FAILED"))
-            .count();
+        let (succeeded, failed) = crate::business_facts_ops::result_head::symbol_counts(symbols);
+        // 0034 必须按升级前的算法核验已冻结的摘要，不改变新查询的口径。
+        let succeeded = match prices {
+            OrderPrices::Legacy => symbols.len() - failed,
+            OrderPrices::Confirmed => succeeded,
+        };
         let noop = symbols.values().filter(|v| v["status"] == "NOOP").count();
-        view["summary"] = json!({"symbols_total":symbols.len(),"symbols_succeeded":symbols.len()-failed,"symbols_failed":failed,"symbols_noop":noop});
+        view["summary"] = json!({"symbols_total":symbols.len(),"symbols_succeeded":succeeded,"symbols_failed":failed,"symbols_noop":noop});
         view["outcome_symbols"] = json!(symbols
             .iter()
             .filter(|(_, v)| matches!(text(&v["outcome"]), "not_reached" | "blocked"))

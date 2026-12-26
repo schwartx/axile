@@ -56,6 +56,7 @@ pub(crate) const TRADE_FACTS: &[&str] = &[
     "client_order_id",
     "commission",
     "commission_asset",
+    "is_maker",
     "hedge_flag",
     "order_sys_id",
     "offset_flag",

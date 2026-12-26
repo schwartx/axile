@@ -1,6 +1,28 @@
 //! 引擎按额度安排交易接口调用。调度时预留，交易接口领取时扣额，发送前确认。
 use super::*;
-use crate::control::{Admission, ControlSession};
+use crate::control::{Admission, ControlSession, Hit, Request};
+
+fn blocked_message(request: &Request, hit: &Hit) -> String {
+    let (_, _, operation, symbol, _) = request;
+    let (scope, key, (rule, limit, value, _, _)) = hit;
+    let scope = match *scope {
+        "symbol" => format!("合约级 {}", symbol.as_deref().unwrap_or_default()),
+        "group" => format!("账户共享操作组 {key}"),
+        _ => "账户级".to_owned(),
+    };
+    let usage = match *rule {
+        "min_interval_ms" => format!("已间隔 {value} 毫秒，要求至少 {limit} 毫秒"),
+        _ => {
+            let period = if *rule == "per_day" {
+                "每日"
+            } else {
+                "每分钟"
+            };
+            format!("{period}已用 {value} 次，上限 {limit} 次")
+        }
+    };
+    format!("账户流控阻断 {operation}.{rule}（{scope}，{usage}）")
+}
 
 impl Driver {
     fn operation_key(
@@ -317,7 +339,19 @@ impl Driver {
                             _ => None,
                         };
                         let hit = receipt.3.as_ref().unwrap();
-                        let message = format!("账户流控阻断 {}.{}", hit.1, hit.2 .0);
+                        let message = blocked_message(&receipt.0, hit);
+                        // 预检已拦截，不会进入交易接口的发送或撤单异常采集。
+                        let (serial, _, operation, symbol, _) = &receipt.0;
+                        book.record_failure((
+                            format!("quota:{run}:{serial}"),
+                            operation.clone(),
+                            "blocked".into(),
+                            symbol.clone().unwrap_or_default(),
+                            order.clone(),
+                            message.clone(),
+                            usage.control_timestamp(receipt.1)?.1,
+                        ));
+                        batch.activity_changed = true;
                         usage.record(receipt, &source, order, None);
                         Some(Failure::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message))
                     }

@@ -676,6 +676,114 @@ pub fn preview(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     })
 }
 
+// 旧信号以通知序号分页。新柜台用执行记录 ID，保留低位区间给历史游标，
+// 两种游标都在 JavaScript 安全整数范围内。切换柜台后不再写 signal.calculated。
+const EXECUTION_CURSOR: i64 = 1 << 52;
+
+fn simulation_records(
+    connection: &Connection,
+    request: &Value,
+    since: Option<i64>,
+    limit: usize,
+) -> Result<(Vec<Value>, Value, bool), AnalysisError> {
+    let before = request["before"].as_i64().unwrap_or(i64::MAX);
+    if before <= EXECUTION_CURSOR {
+        return Ok((Vec::new(), Value::Null, false));
+    }
+    // 在同一读快照内按页取目标、执行后资产和成交费用，不能用当前账户余额倒推。
+    let owner = crate::journal::OWNER_VALID;
+    let mut statement = connection.prepare(&format!(
+        "WITH page AS (
+          SELECT r.id, r.execution_id, r.created_at_us, r.account_id, r.input_id, r.result_input_id,
+                 r.facts_complete, r.display_status, r.display_error, r.display_outcome_reason,
+                 r.termination_reason, r.termination_cancel_unconfirmed,
+                 r.termination_trigger, r.termination_mode, e.trigger_source,
+                 CASE WHEN r.task_status IN ('SUCCEEDED','TERMINATED') THEN r.task_status ELSE 'FAILED' END AS result
+          FROM executerecord r JOIN execution_receipt e
+            ON e.account_id=r.account_id AND e.execution_id=r.execution_id
+          WHERE r.account_id=?1 AND r.id<?2 AND r.result_staged=0
+            -- 行情、组合等准备阶段失败时，明细尚未写入柜台类型。
+            AND e.broker_type='rebalance_signal' AND e.kind='rebalance'
+            AND (?3 IS NULL OR r.created_at_us>=?3) AND (?4 IS NULL OR result=?4)
+            AND (?5 IS NULL OR EXISTS (SELECT 1 FROM execution_symbol_result s
+                WHERE s.record_id=r.id AND instr(lower(s.map_key),lower(?5))>0))
+            AND (?6 IS NULL OR e.trigger_source=?6)
+          ORDER BY r.id DESC LIMIT ?7
+        ), fees AS (
+          SELECT t.execution_id, CASE WHEN count(t.fee)=count(*) AND
+            count(DISTINCT t.fee_currency)<=1 THEN sum(t.fee) END AS fee, max(t.fee_currency) AS currency
+          FROM account_trade t JOIN page p ON t.account_id=p.account_id AND t.execution_id=p.execution_id
+          WHERE t.account_id=?1 AND t.supplement IS NULL GROUP BY t.execution_id
+        )
+        SELECT r.execution_id,r.id,r.created_at_us,r.trigger_source,r.result,
+            r.display_error,
+            CASE WHEN r.result='TERMINATED' THEN r.termination_reason ELSE r.display_outcome_reason END,
+            CASE WHEN r.result='TERMINATED' THEN r.result ELSE r.display_status END,c.market,
+            (SELECT json_group_object(s.map_key,s.target_volume) FROM execution_symbol_result s
+             WHERE s.record_id=r.id AND s.target_volume IS NOT NULL),
+            CASE WHEN a.observation_valid AND {owner} THEN a.total_asset END,
+            CASE WHEN a.observation_valid AND {owner} THEN a.available_cash END,
+            a.currency, CASE WHEN f.execution_id IS NULL AND r.facts_complete THEN 0.0
+                WHEN f.currency IS NULL OR f.currency=a.currency THEN f.fee END,
+            n.status,n.error,r.termination_cancel_unconfirmed,r.termination_trigger,r.termination_mode
+        FROM page r JOIN account c ON c.id=r.account_id
+        LEFT JOIN business_asset_binding b ON b.record_id=r.id AND b.path='/account_assets'
+        LEFT JOIN business_asset_snapshot a ON a.asset_id=b.asset_id
+        LEFT JOIN execution_input i ON i.id=a.input_id
+        LEFT JOIN fees f ON f.execution_id=r.execution_id
+        LEFT JOIN notification_event n ON n.account_id=r.account_id AND n.id='execution:'||r.execution_id
+        ORDER BY r.id DESC"
+    )).map_err(database)?;
+    let args = params![
+        id(request, "account_id")?,
+        before - EXECUTION_CURSOR,
+        since,
+        optional_text(request, "status")?,
+        optional_text(request, "symbol")?,
+        optional_text(request, "trigger_source")?,
+        limit + 1
+    ];
+    let mut rows = statement.query(args).map_err(database)?;
+    let mut records = Vec::new();
+    let mut cursor = Value::Null;
+    while let Some(row) = rows.next().map_err(database)? {
+        if records.len() == limit {
+            return Ok((records, cursor, true));
+        }
+        let market: String = row.get(8).map_err(database)?;
+        let unit = match market.as_str() {
+            "cn_stock" => "股",
+            "cn_futures" => "手",
+            _ => "数量",
+        };
+        let targets: String = row.get(9).map_err(database)?;
+        let targets: Value = crate::json_codec::parse(&targets).map_err(invalid)?;
+        cursor = json!(EXECUTION_CURSOR + row.get::<_, i64>(1).map_err(database)?);
+        records.push(json!({
+            "id":row.get::<_,String>(0).map_err(database)?,
+            "created_at":crate::time_us::read(row,2).map_err(database)?,
+            "trigger_source":row.get::<_,String>(3).map_err(database)?,
+            "status":row.get::<_,String>(4).map_err(database)?,
+            "error":row.get::<_,Option<String>>(5).map_err(database)?,
+            "quantity_unit":unit,"targets":targets,
+            "simulation":{
+                "reason":row.get::<_,Option<String>>(6).map_err(database)?,
+                "status":row.get::<_,Option<String>>(7).map_err(database)?,
+                "cancel_unconfirmed":row.get::<_,Option<bool>>(16).map_err(database)?,
+                "termination_trigger":row.get::<_,Option<String>>(17).map_err(database)?,
+                "termination_mode":row.get::<_,Option<String>>(18).map_err(database)?,
+                "equity":row.get::<_,Option<f64>>(10).map_err(database)?,
+                "cash":row.get::<_,Option<f64>>(11).map_err(database)?,
+                "currency":row.get::<_,Option<String>>(12).map_err(database)?,
+                "fee":row.get::<_,Option<f64>>(13).map_err(database)?,
+            },
+            "notification_status":row.get::<_,Option<String>>(14).map_err(database)?.as_deref().unwrap_or("absent"),
+            "notification_error":row.get::<_,Option<String>>(15).map_err(database)?,
+        }));
+    }
+    Ok((records, cursor, false))
+}
+
 pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = id(request, "account_id")?;
     let limit = id(request, "limit")?.min(100) as usize;
@@ -692,6 +800,14 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let ledger = request["ledger"].as_bool().unwrap_or(false);
     let include_daily_pnl = request["include_daily_pnl"] == true;
     crate::with_read_snapshot(Path::new(path), |connection| {
+        let (mut records, mut cursor, more) = if request["include_simulation"] == true {
+            simulation_records(connection, request, since, limit)?
+        } else {
+            (Vec::new(), Value::Null, false)
+        };
+        if more {
+            return Ok(json!({"items":records, "next_cursor":cursor}));
+        }
         let mut statement = connection
             .prepare(&format!(
                 "SELECT {EVENT_COLUMNS} FROM notification_event
@@ -728,9 +844,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 ledger,
             ])
             .map_err(database)?;
-        let mut records = Vec::new();
         let mut daily_pnl = None;
-        let mut cursor = Value::Null;
         let mut has_more = false;
         while let Some(row) = rows.next().map_err(database)? {
             if records.len() == limit {

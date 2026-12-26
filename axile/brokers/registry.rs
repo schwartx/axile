@@ -60,6 +60,17 @@ pub(crate) struct Installation {
 }
 
 impl Installation {
+    pub(crate) fn trade_maker(&self) -> axile_broker_abi::AxTradeMaker {
+        let loaded = self.loaded.lock().unwrap();
+        let (library, _) = loaded.as_ref()?;
+        // 与交易接口共用安装记录，动态库在进程退出前不会卸载。
+        unsafe {
+            *library
+                .get::<axile_broker_abi::AxTradeMaker>(b"axile_broker_trade_maker_v1\0")
+                .ok()?
+        }
+    }
+
     fn request(&self, name: &str, args: &Value) -> Result<Value> {
         let api = self.load()?;
         let input = args.to_string();
