@@ -65,6 +65,10 @@ fn decimal(n: f64) -> LedgerResult<Decimal> {
     n.to_string().parse().map_err(|_| invalid("价格或数量无效"))
 }
 
+pub(crate) fn below_quantity(quantity: f64, minimum: Option<f64>) -> bool {
+    minimum.is_some_and(|v| quantity < v && !crate::execution::same_fill(quantity, v))
+}
+
 pub(crate) fn below_notional(quantity: f64, price: f64, minimum: f64) -> LedgerResult<bool> {
     if minimum == 0. {
         return Ok(false);
@@ -329,19 +333,32 @@ impl PlanPosition {
         };
         let mut unavailable = false;
         if kind == "linear" {
-            let quantity = quantize((target - current).abs(), step.unwrap())?;
-            let changed = !crate::execution::same(target, current);
+            // 反手先减后开。平掉的数量不能用来凑足新开仓的最小金额。
+            let (reduced, opening, unchanged) =
+                crate::execution::classify(current, self.long, self.short, target);
+            let boundary = reduced.unwrap_or(current);
+            let lot = step.unwrap();
+            let close = quantize((boundary - current).abs(), lot)?;
+            let quantity = if opening {
+                quantize((target - boundary).abs(), lot)?
+            } else {
+                close
+            };
             unavailable = fixed && reason == SMALL;
-            if changed && below_notional(quantity, native_price, notional.unwrap_or_default())? {
-                if (-self.short..=self.long).contains(&target) {
-                    reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
-                } else {
+            if !unchanged && below_notional(quantity, native_price, notional.unwrap_or_default())? {
+                if opening {
                     target = current;
                     unavailable = fixed;
                     reason = "BELOW_MIN_NOTIONAL";
+                } else {
+                    reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
                 }
             }
-            if fixed && changed && minimum.is_some_and(|m| quantity < m) {
+            if fixed
+                && !unchanged
+                && (below_quantity(quantity, minimum)
+                    || (opening && reduced.is_some() && below_quantity(close, minimum)))
+            {
                 unavailable = true;
                 reason = SMALL;
             }

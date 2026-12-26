@@ -698,11 +698,7 @@ impl Job {
                         notional: self.rules.min_notional,
                         closing,
                     });
-                    if self
-                        .rules
-                        .min_quantity
-                        .is_some_and(|v| quantity < v && !crate::execution::same_fill(quantity, v))
-                    {
+                    if crate::sizing::below_quantity(quantity, self.rules.min_quantity) {
                         return Err(Failure::blocked(
                             "COMMON.SIZING.BELOW_MIN_QUANTITY",
                             "委托量小于交易所最小数量",

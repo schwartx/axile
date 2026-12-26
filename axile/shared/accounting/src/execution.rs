@@ -101,7 +101,7 @@ pub(crate) fn confirmed_position<'a>(
     expected.is_finite().then_some(expected)
 }
 
-fn classify(current: f64, long: f64, short: f64, target: f64) -> Dispatch {
+pub(crate) fn classify(current: f64, long: f64, short: f64, target: f64) -> Dispatch {
     if same(current, target) {
         return (None, false, true);
     }
