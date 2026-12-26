@@ -22,6 +22,7 @@ import type { ClipboardCandidate } from '@/components/ui/connectionFieldClipboar
 import {
   connectionValueError,
   normalizeMoneyValue,
+  type ConnectionValidationContext,
 } from '@/components/ui/connectionFieldValue'
 import { createAccount, previewSchedule } from '@/lib/api/accounts'
 import { useDomainStore } from '@/stores/domain'
@@ -29,15 +30,13 @@ import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
 import { initialTimerForSchedule, useWizardStore } from '@/stores/wizard'
 import { useToastStore } from '@/stores/ui'
 import { formatPlannedAt } from '@/lib/scheduleTime'
-import { accountCreationSchedule, describeCron, timerEditorError } from '@/features/setup/cron'
+import { resolveCronList, cronToExpr, describeCron } from '@/features/setup/cron'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { ACCT_STEPS, SIGNAL_STEPS } from '@/features/setup/steps'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { algoLabel, validateAlgorithmRef } from '@/features/setup/algorithms'
 import { AlgorithmEditor } from '@/features/setup/AlgorithmEditor'
 import {
-  accountFieldError,
-  connectionErrors,
   brokerAccountFieldVisible,
   isConditionalRevealField,
   updateBrokerAccountConfig,
@@ -182,6 +181,29 @@ export function AcctConnect() {
     })
   }
 
+  const fieldValidationContext = (
+    field: Pick<BrokerAccountField, 'kind' | 'required' | 'label' | 'placeholder' | 'constraints'>,
+    value: string,
+  ): ConnectionValidationContext | null => {
+    if (field.kind === 'boolean' || field.kind === 'select') return null
+    return {
+      kind: field.kind,
+      value,
+      required: field.required,
+      label: field.label,
+      placeholder: field.placeholder,
+      constraints: field.constraints,
+    }
+  }
+
+  const validateScalarField = (
+    field: Pick<BrokerAccountField, 'kind' | 'required' | 'label' | 'placeholder' | 'constraints'>,
+    value: string,
+  ): string | null => {
+    const context = fieldValidationContext(field, value)
+    return context ? connectionValueError(context) : null
+  }
+
   const setFieldError = (name: string, error: string | null) => {
     setErrors((current) => {
       if (error) return current[name] === error ? current : { ...current, [name]: error }
@@ -206,7 +228,7 @@ export function AcctConnect() {
       setFieldError(field.name, null)
       return
     }
-    const error = accountFieldError(field, value)
+    const error = validateScalarField(field, value)
     setFieldError(field.name, error)
     if (!error && field.kind === 'money') {
       const normalized = normalizeMoneyValue(value)
@@ -259,7 +281,32 @@ export function AcctConnect() {
       return
     }
 
-    const nextErrors = connectionErrors(acct, fields)
+    const nextErrors: Record<string, string> = {}
+    const nameError = connectionValueError({
+      kind: 'text', value: acct.name, required: true, label: '账户名称',
+    })
+    if (nameError) nextErrors.name = nameError
+
+    for (const field of fields) {
+      if (!brokerAccountFieldVisible(field, acct.config)) continue
+      const value = String(acct.config[field.name] ?? field.default ?? '')
+      if (field.kind === 'boolean') {
+        if (field.required && typeof acct.config[field.name] !== 'boolean') nextErrors[field.name] = `请选择${field.label}`
+        continue
+      }
+      if (field.kind === 'select') {
+        const options = field.options ?? []
+        if ((field.required && !value.trim()) || (value && !options.some((option) => option.value === value))) {
+          nextErrors[field.name] = `请选择${field.label}`
+        }
+        continue
+      }
+      const error = validateScalarField(field, value)
+      if (error) {
+        nextErrors[field.name] = error
+      }
+    }
+
     setErrors(nextErrors)
     const first = scalarOrder().find((name) => nextErrors[name])
     if (Object.keys(nextErrors).length > 0) {
@@ -606,7 +653,7 @@ export function AcctTimer() {
   )
 
   return (
-    <WizardTimerPage footer={<WizardNav prevTo="/setup/acct/trade" nextTo="/setup/acct/confirm" nextDisabled={!schedule || !!timerEditorError(timerValue, schedule)} />}>
+    <WizardTimerPage footer={<WizardNav prevTo="/setup/acct/trade" nextTo="/setup/acct/confirm" nextDisabled={!schedule} />}>
       {schedule ? (
         <TimerEditor
           brokerType={acct.broker_type}
@@ -635,10 +682,8 @@ export function AcctConfirm() {
   const schedule = market?.schedule
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
 
-  const connectionError = Object.values(connectionErrors(acct, accountFields(descriptor)))[0]
-  const timerError = schedule && timerEditorError(acct, schedule)
-  const timing = schedule && !timerError ? accountCreationSchedule(schedule, acct) : null
-  const cronExpr = timing?.cron_expr ?? ''
+  const cronList = schedule ? resolveCronList(schedule, acct) : []
+  const cronExpr = cronToExpr(cronList)
   const scheduleDescription = schedule
     ? describeCron(schedule, cronExpr, acct.broker_type === 'gm' ? acct.gm_sessions : null)
     : null
@@ -669,14 +714,14 @@ export function AcctConfirm() {
 
   const submit = async () => {
     // 确认页重挂和失败提示的重试必须共享同一个请求状态。
-    if (connectionError || timerError || useWizardStore.getState().creating) return
+    if (useWizardStore.getState().creating) return
     useWizardStore.setState({ creating: true, createError: null })
     try {
-      if (!market || !descriptor || !timing) {
+      if (!market || !descriptor) {
         toast('交易接口描述尚未加载，请稍后重试')
         return
       }
-      if (timing.is_started && !cronExpr) {
+      if (!cronExpr) {
         toast('定时规则尚未就绪，请返回上一步检查')
         return
       }
@@ -706,8 +751,10 @@ export function AcctConfirm() {
         account_control_preset: descriptor.defaults.account_control_preset,
         account_control_override: null,
         account_config: visibleBrokerAccountConfig(accountFields(descriptor), acct.config),
-        ...timing,
+        is_started: acct.autoOn,
+        cron_expr: cronExpr,
         broker_options: acct.broker_type === 'gm' && acct.gm_sessions ? { gm: acct.gm_sessions } : {},
+        supplement: acct.supN > 0 ? { count: acct.supN, interval_minutes: acct.supM } : null,
         remark: null,
         brokerage: acct.broker_type,
         weight_precision: 0.01,
@@ -758,14 +805,10 @@ export function AcctConfirm() {
               接下来：{scheduleFires.join(' · ')}
             </div>
           )}
-          {connectionError && <button type="button" className="mt-3 block text-sm text-warn underline"
-            onClick={() => navigate('/setup/acct/connect')}>{connectionError} · 返回连接设置</button>}
-          {timerError && <button type="button" className="mt-3 block text-sm text-warn underline"
-            onClick={() => navigate('/setup/acct/timer')}>{timerError} · 返回定时设置</button>}
           <ErrorNotice intent="mutation" title="创建账户失败" error={createError} variant="mutation" onRetry={submit} />
         </WizardPage>
       </div>
-      <WizardNav prevTo="/setup/acct/timer" nextLabel={creating ? '处理中…' : '创建账户'} onNext={submit} nextDisabled={creating || !descriptor || !schedule || !!connectionError || !!timerError} />
+      <WizardNav prevTo="/setup/acct/timer" nextLabel={creating ? '处理中…' : '创建账户'} onNext={submit} nextDisabled={creating || !acct.name.trim()} />
     </div>
   )
 }

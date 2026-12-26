@@ -1,7 +1,5 @@
 /** 账户快捷时点由原生调度器提供。这里仅编辑和回显已保存的五字段 Cron。 */
 
-import { cronRuleError, parseCronRule } from '@/features/setup/cronSettingModel'
-
 export type GMSessions = Record<'opening_cancelable' | 'opening_locked' | 'closing_auction' | 'after_hours', { enabled: boolean; time: string }>
 
 export type StockPhases = Record<keyof GMSessions, { start: string; last: string; end: string; label: string }>
@@ -278,12 +276,8 @@ export function cronError(raw: string): string | null {
     .split('|')
     .map((s) => s.trim())
     .filter(Boolean)
-  if (raw.trim() && !rules.length) return '自定义节奏不能为空。'
-  for (const rule of rules) {
-    const error = cronRuleError(parseCronRule(rule, 'validation'))
-    if (error) return '自定义节奏格式有误：' + error
-  }
-  return null
+  const bad = rules.some((s) => s.split(/\s+/).length !== 5)
+  return bad ? '自定义节奏格式有误：每条规则须包含 5 项（分、时、日、月、星期）。' : null
 }
 
 /** 拼成后端要的单字符串（`|` 分隔）。 */
@@ -606,13 +600,4 @@ function gmSessionsSummary(sessions?: GMSessions | null): string {
   const labels = { opening_cancelable: '早盘可撤', opening_locked: '早盘不可撤', closing_auction: '收盘竞价', after_hours: '盘后定价' }
   return sessions ? Object.entries(sessions).filter(([, value]) => value.enabled)
     .map(([key, value]) => ` · ${labels[key as keyof GMSessions]} ${value.time}`).join('') : ''
-}
-
-/** 普通账户创建时，关闭自动调仓的草稿不能在之后连接账户时变成有效排程。 */
-export function accountCreationSchedule(schedule: MarketSchedule, state: TimerEditorState) {
-  return {
-    is_started: state.autoOn,
-    cron_expr: timerStateToCronExpr(schedule, state),
-    supplement: timerSupplement(state),
-  }
 }

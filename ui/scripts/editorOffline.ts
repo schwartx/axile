@@ -52,8 +52,7 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
-  // 首页文档在线时跟随服务版本，只有本地草稿入口优先使用缓存。
-  if (request.mode === 'navigate' && (['/', '/index.html', '/editor'].includes(url.pathname) || /^(\\/portfolios\\/[^/]+\\/edit|\\/accounts\\/[^/]+\\/edit\\/notification|\\/settings\\/notification)$/.test(url.pathname))) {
+  if (request.mode === 'navigate' && (url.pathname === '/editor' || /^(\\/portfolios\\/[^/]+\\/edit|\\/accounts\\/[^/]+\\/edit\\/notification|\\/settings\\/notification)$/.test(url.pathname))) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
       if (url.pathname === '/editor') return (await cache.match('/')) || fetch(request);

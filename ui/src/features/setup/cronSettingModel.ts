@@ -53,10 +53,9 @@ export function cronValueLabel(field: CronFieldDefinition, value: number): strin
 
 function numericExpression(field: CronFieldDefinition, expression: string): string {
   const names = field.id === 'week' ? WEEK_NAMES : field.id === 'month' ? MONTH_NAMES : []
-  // 名称只能作为独立值或区间端点；例如 1jan 不是 11，步长也必须是数字。
-  return expression.replace(/(^|[,-])([a-z]+)(?=[,/-]|$)/gi, (match, separator, name) => {
+  return expression.replace(/[a-z]+/gi, (name) => {
     const index = names.indexOf(name.toLowerCase())
-    return index < 0 ? match : separator + String(index + field.min)
+    return index < 0 ? name : String(index + field.min)
   })
 }
 
