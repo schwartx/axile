@@ -104,6 +104,9 @@ export function ExecutionEvidence({ model, links, units, currency, view: control
   const flat = after?.length === 0
   const state = !model ? '持仓变化' : flat ? hasFill ? '执行后空仓' : before?.length === 0 ? '持续空仓' : '执行后空仓' : after ? `执行后持仓 ${new Set(after.map(p => p.symbol)).size} 个品种` : '持仓状态未知'
   return <div data-testid="execution-evidence" className="pb-2" aria-busy={!model}>
+    {model?.terminationWarning && (
+      <p role="status" className="mb-2 rounded bg-warn-soft px-2.5 py-1.5 text-sm text-warn">{model.terminationWarning}</p>
+    )}
     <div className="mb-2 grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 lg:grid-cols-[auto_1fr_auto]">
       <span className="text-sm">{state}</span>
       {links && <div className="col-span-2 row-start-2 lg:col-span-1 lg:col-start-2 lg:row-start-1">{links}</div>}
