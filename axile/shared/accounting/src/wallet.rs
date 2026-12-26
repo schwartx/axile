@@ -53,11 +53,11 @@ pub(crate) struct Wallet {
     pub(crate) unsettled: HashMap<(String, i64), Option<f64>>,
     projected_at: HashMap<WalletKey, i64>,
     ahead: HashMap<WalletKey, Vec<Change>>,
-    // 同笔委托的一组撮合可能交替收到多次相同时间的绝对仓位与逐笔。
-    last_delayed: HashMap<WalletKey, DelayedFill>,
+    // 同一毫秒撮合的首笔可能当时入账，后续逐笔才跨到下一毫秒。
+    last_covered: HashMap<WalletKey, CoveredFill>,
 }
 
-struct DelayedFill {
+struct CoveredFill {
     order: String,
     time: i64,
     through: i64,
@@ -118,16 +118,18 @@ impl Wallet {
         let Some(changes) = self.ahead.get_mut(key) else {
             return false;
         };
+        let previous = self
+            .last_covered
+            .get(key)
+            .filter(|fill| fill.time == time && fill.order == order && fill.buy == (change > 0.));
         let Some(i) = changes.iter().position(|c| {
-            // 下一次推送和上一次同毫秒时，时间窗口为空。仅沿用已经核实的
-            // 同单、同方向、同撮合时间和同钱包时间，数量仍须由新变化覆盖。
-            let same_batch = c.after == c.through
-                && self.last_delayed.get(key).is_some_and(|fill| {
-                    fill.through == c.through
-                        && fill.time == time
-                        && fill.order == order
-                        && fill.buy == (change > 0.)
-                });
+            // 同批逐笔可核销同一仓位变化的余量，或衔接下一次变化。
+            // 只允许同毫秒连续推送，或从撮合当毫秒跨到下一毫秒。
+            let same_batch = previous.is_some_and(|fill| {
+                (fill.through == c.after || fill.through == c.through)
+                    && (c.after == c.through
+                        || (c.after == time && c.through == time.saturating_add(1)))
+            });
             (time == c.through || (time > c.after && time < c.through) || same_batch)
                 && c.remaining * change > 0.
                 && change.abs() <= c.remaining.abs() + 1e-12
@@ -135,10 +137,10 @@ impl Wallet {
             return false;
         };
         let through = changes[i].through;
-        if time < through && !order.is_empty() {
-            self.last_delayed.insert(
+        if !order.trim().is_empty() {
+            self.last_covered.insert(
                 key.clone(),
-                DelayedFill {
+                CoveredFill {
                     order: order.to_owned(),
                     time,
                     through,
@@ -146,7 +148,7 @@ impl Wallet {
                 },
             );
         } else {
-            self.last_delayed.remove(key);
+            self.last_covered.remove(key);
         }
         changes[i].remaining -= change;
         if changes[i].remaining.abs() <= 1e-12 {
@@ -301,7 +303,7 @@ impl LiveLedger {
                 if order {
                     self.wallet.observe(&key, time, delta);
                 } else {
-                    self.wallet.last_delayed.remove(&key);
+                    self.wallet.last_covered.remove(&key);
                 }
                 self.wallet.projected_at.remove(&key);
                 self.wallet.latest.insert(key.clone(), time);
@@ -328,7 +330,7 @@ impl LiveLedger {
                 self.wallet.observe(&key, *time, delta);
             }
         }
-        self.wallet.last_delayed.clear();
+        self.wallet.last_covered.clear();
         self.wallet.unsettled.clear();
         self.wallet.projected_at.clear();
         true
