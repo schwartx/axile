@@ -1,3 +1,4 @@
+import { hasShortcutModifier } from '@/lib/keyboard'
 import { useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react'
 
 /** 分段控件的单个选项：值与显示文案分离。 */
@@ -121,8 +122,7 @@ export function Segmented<T extends string>({
           className={`relative z-10 inline-flex items-center justify-center gap-1.5 font-medium transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40 ${sz.button} ${o.value === value ? 'text-ink-1' : 'text-ink-2 hover:text-ink-1'}`}
           onClick={() => onChange(o.value)}
           onKeyDown={(event) => {
-            if (event.altKey || event.ctrlKey || event.metaKey) return
-            if (!panelId && !radio) return
+            if ((!panelId && !radio) || hasShortcutModifier(event)) return
             const enabled = options.map((option, index) => option.disabled ? -1 : index).filter((index) => index >= 0)
             const current = enabled.indexOf(i)
             let next: number | undefined

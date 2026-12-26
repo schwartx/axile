@@ -1,10 +1,9 @@
+import { recordDecimal, recordMoney } from '@/features/account/recordNumbers'
 import type { CurrentOrder } from '@/lib/api/orders'
 
 export interface OrderColumn { key: string; label: string; numeric?: boolean; text: (order: CurrentOrder) => string }
-const decimal = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 12 })
-const amount = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const number = (value: unknown, money = false) => typeof value === 'number' && Number.isFinite(value)
-  ? (money ? amount : decimal).format(value) : '—'
+  ? (money ? recordMoney : recordDecimal)(value) : '—'
 const enums: Record<string, Record<string, string>> = {
   submit_status: { '0': '报单已提交', '1': '撤单已提交', '2': '改单已提交', '3': '已接受', '4': '报单被拒绝', '5': '撤单被拒绝', '6': '改单被拒绝' },
   order_duration: { '0': '未知', '1': '立即成交剩余撤销', '2': '全部成交否则撤销', '3': '当日有效', '4': '本节有效', '5': '指定日期有效', '6': '撤销前有效', '7': '集合竞价有效', '8': '盘后定价' },

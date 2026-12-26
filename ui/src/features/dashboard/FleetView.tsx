@@ -28,6 +28,33 @@ import { displayCurrencyUnit, withCurrency } from '@/lib/format'
 import { useRunning } from '@/stores/liveExec'
 import type { AccountOverview, BrokerCapability } from '@/types/api'
 
+// 持仓会换行，先按实际高度排版。置顶搬动节点时，屏外卡保留原高度，避免整列重新排版。
+function observeFleetRow(row: HTMLDivElement | null) {
+  if (!row) return
+  let width = 0
+  let frame = 0
+  const observer = new ResizeObserver(([entry]) => {
+    const size = entry.borderBoxSize[0]
+    if (!size?.blockSize) return
+    cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(() => {
+      if (width && width !== size.inlineSize) {
+        // 改变行宽后重新测量一次，避免换行后仍沿用旧高度。
+        width = 0
+        row.style.contentVisibility = ''
+        observer.unobserve(row)
+        observer.observe(row)
+        return
+      }
+      width = size.inlineSize
+      row.style.containIntrinsicBlockSize = `${size.blockSize}px`
+      row.style.contentVisibility = 'auto'
+    })
+  })
+  observer.observe(row)
+  return () => { observer.disconnect(); cancelAnimationFrame(frame) }
+}
+
 const FleetCard = memo(function FleetCard({
   broker,
   item,
@@ -60,9 +87,22 @@ const FleetCard = memo(function FleetCard({
   const { estimate, toggle } = useEquityEstimate(item.account_id, broker, connection.status === 'ready')
   const { equity, pnl } = displayedEquity(item, estimate)
   const positions = estimate?.positions ?? item.positions
-  const capital = estimate ? (estimate.equity ?? 0) : item.total_asset
-  const holdings = useMemo(() => currentHoldingPreview(positions ?? [], capital).filter(row => row.volume !== 0),
-    [positions, capital])
+  const holdingEquity = estimate ? (estimate.equity ?? 0) : item.total_asset
+  const currency = item.currency
+  // 置顶、打开复制弹窗或连接状态更新时，持仓没有变化就复用排序和展示内容。
+  const holdings = useMemo(() => currentHoldingPreview(positions ?? [], holdingEquity)
+    .filter(row => row.volume !== 0)
+    .map(({ key, symbol, direction, volume, value }) => (
+      <li key={key} className="max-w-full">
+        <Chip className="inline-flex flex-wrap items-center gap-x-1.5">
+          <span className="wrap-anywhere">{symbol}</span>
+          <span className={`font-[550] tabular-nums ${direction === 'long' ? 'text-up' : 'text-down'}`}>
+            {direction === 'long' ? '多' : '空'} {formatHoldingQuantity(volume)}{volume != null && unit ? ` ${unit}` : ''}
+          </span>
+          <span className="tabular-nums">{value == null ? '—' : withCurrency(formatMoney(Math.abs(value), positionValueDecimals), currency)}</span>
+        </Chip>
+      </li>
+    )), [positions, holdingEquity, currency, positionValueDecimals, unit])
 
   return <>
     <Card
@@ -73,8 +113,8 @@ const FleetCard = memo(function FleetCard({
         <IdentityHover name={item.name} id={item.account_id} kind="账户">
           <Link
             to={to}
-            onClick={event => event.stopPropagation()}
-            className="[view-transition-class:account-name] text-[16px] font-[620] hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+            onClick={(event) => event.stopPropagation()}
+            className="[view-transition-class:account-name] text-[16px] font-[620] focus-visible:outline-2 focus-visible:outline-accent"
             style={transitioning ? { viewTransitionName: `account-name-${item.account_id}` } : undefined}
           >
             {item.name}
@@ -150,17 +190,7 @@ const FleetCard = memo(function FleetCard({
         <span className="min-w-14 flex-none text-ink-3">当前持仓</span>
         {holdings.length > 0 ? (
           <ul className="flex min-w-0 flex-wrap gap-1.5" aria-label="当前持仓">
-            {holdings.map(({ key, symbol, direction, volume, value }) => (
-              <li key={key} className="max-w-full">
-                <Chip className="inline-flex flex-wrap items-center gap-x-1.5">
-                  <span className="wrap-anywhere">{symbol}</span>
-                  <span className={`font-[550] tabular-nums ${direction === 'long' ? 'text-up' : 'text-down'}`}>
-                    {direction === 'long' ? '多' : '空'} {formatHoldingQuantity(volume)}{volume != null && unit ? ` ${unit}` : ''}
-                  </span>
-                  <span className="tabular-nums">{value == null ? '—' : withCurrency(formatMoney(Math.abs(value), positionValueDecimals), item.currency)}</span>
-                </Chip>
-              </li>
-            ))}
+            {holdings}
           </ul>
         ) : (
           <span>{estimate ? '空仓' : !item.asset_observed_at ? '持仓尚未查询' : item.positions == null ? '持仓待刷新' : '空仓'}</span>
@@ -229,7 +259,7 @@ export function FleetView({
           showShort,
         )
         return (
-          <div key={item.account_id} data-pin-id={item.account_id} className="relative min-w-0">
+          <div key={item.account_id} ref={observeFleetRow} data-pin-id={item.account_id} className="relative min-w-0">
             <FleetCard
               broker={broker}
               pinned={pins.has(item.account_id)}

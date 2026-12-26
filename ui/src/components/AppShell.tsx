@@ -1,3 +1,4 @@
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { GlobalErrorContext } from '@/lib/errorPresentation'
 import { useCallback, useRef, useState } from 'react'
 import { BellRing, Settings2 } from 'lucide-react'
@@ -33,12 +34,12 @@ const settingsSections = [
 export function AppShell() {
   const [navigationOpen, setNavigationOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
-    typeof window !== 'undefined' && window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true',
+    readLayoutPreference(SIDEBAR_COLLAPSED_KEY) === 'true',
   )
   const toggleSidebar = () => {
     const collapsed = !sidebarCollapsed
     setSidebarCollapsed(collapsed)
-    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed))
+    saveLayoutPreference(SIDEBAR_COLLAPSED_KEY, collapsed)
   }
   const [pageHeader, setPageHeader] = useState<HTMLDivElement | null>(null)
   const navigationTriggerRef = useRef<HTMLButtonElement>(null)
@@ -61,14 +62,14 @@ export function AppShell() {
   )
 
   return (
-    <GlobalErrorContext.Provider value={true}><div data-app-shell="" className="relative isolate flex h-full overflow-hidden bg-shell">
+    <GlobalErrorContext.Provider value={true}><div data-app-shell="" className="relative flex h-full overflow-hidden bg-shell">
       <AppSidebar
         desktopCollapsed={sidebarCollapsed}
         mobileOpen={navigationOpen}
         navigationTriggerRef={navigationTriggerRef}
         onClose={closeNavigation}
       />
-      <div data-workspace-popups="" inert={navigationOpen} className="flex min-w-0 flex-1 flex-col bg-bg md:rounded-tl-xl [&[inert]]:isolate">
+      <div inert={navigationOpen} className="flex min-w-0 flex-1 flex-col bg-bg md:rounded-tl-xl">
         <TopBar pageHeaderRef={setPageHeader} navigationTriggerRef={navigationTriggerRef} onOpenNavigation={() => setNavigationOpen(true)}
           sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
         {/* 内容列在导航栏右侧的余量里居中；不设全局最小宽，窄视口（高 zoom）下

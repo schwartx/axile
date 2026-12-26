@@ -64,38 +64,27 @@ export function replayQuoteEnd(quote: ReplayQuote, nextTimeUs: number, cursorUs:
   return Math.max(quote.time_us, end)
 }
 
-/** 输入为已筛选的有效正价位。已知最小变动价位时无需排序。 */
-export function replayPriceBounds(prices: Set<number>, tick?: number | null): ReplayPriceView | null {
-  if (!prices.size) return null
-  let min = Infinity, max = -Infinity
-  for (const price of prices) {
-    min = Math.min(min, price)
-    max = Math.max(max, price)
+export function defaultReplayPriceView(quote: Pick<ReplayQuote, 'bids' | 'asks'> | undefined, orders: ReplayOrder[], tick?: number | null, marketTrades: ReplayTrade[] = []): ReplayPriceView | null {
+  const prices: number[] = []
+  if (quote) {
+    for (const level of quote.bids) if (Number.isFinite(level.price) && level.price > 0) prices.push(level.price)
+    for (const level of quote.asks) if (Number.isFinite(level.price) && level.price > 0) prices.push(level.price)
   }
+  if (!prices.length) for (const order of orders) if (order.price != null && order.price > 0) prices.push(order.price)
+  if (!prices.length) for (const trade of marketTrades) if (trade.price != null && Number.isFinite(trade.price) && trade.price > 0) prices.push(trade.price)
+  if (!prices.length) return null
+  prices.sort((a, b) => a - b)
   let step = tick
   if (step == null || !Number.isFinite(step) || step <= 0) {
-    step = Math.max(min * 0.0001, 0.000001)
-    if (prices.size > 1) {
-      const sorted = Array.from(prices).sort((a, b) => a - b)
-      step = Infinity
-      for (let i = 1; i < sorted.length; i++) step = Math.min(step, sorted[i] - sorted[i - 1])
+    // 录制可能含十几万个不同价位，不能把全部相邻价差作为 Math.min 的参数。
+    step = Infinity
+    for (let i = 1; i < prices.length; i++) {
+      const delta = prices[i] - prices[i - 1]
+      if (delta > 0 && delta < step) step = delta
     }
+    if (step === Infinity) step = Math.max(Math.abs(prices[0]) * 0.0001, 0.000001)
   }
-  return { min: min - step * 2, max: max + step * 2, tick: step }
-}
-
-export function defaultReplayPriceView(quote: Pick<ReplayQuote, 'bids' | 'asks'> | undefined, orders: ReplayOrder[], tick?: number | null, marketTrades: ReplayTrade[] = []): ReplayPriceView | null {
-  const prices = new Set<number>()
-  const add = (price: number | null) => {
-    if (price != null && Number.isFinite(price) && price > 0) prices.add(price)
-  }
-  if (quote) {
-    for (const level of quote.bids) add(level.price)
-    for (const level of quote.asks) add(level.price)
-  }
-  if (!prices.size) for (const order of orders) add(order.price)
-  if (!prices.size) for (const trade of marketTrades) add(trade.price)
-  return replayPriceBounds(prices, tick)
+  return { min: prices[0] - step * 2, max: prices[prices.length - 1] + step * 2, tick: step }
 }
 
 export function zoomReplayPrice(view: ReplayPriceView, factor: number): ReplayPriceView {

@@ -22,8 +22,6 @@ export function TimeCheckButton() {
   const [draft, setDraft] = useState<TimeCheckSettings | null>(null)
   const [timer, setTimer] = useState<TimerEditorState | null>(null)
   const [baseline, setBaseline] = useState('')
-  // 即使设置值没变，明确重载时也要丢弃输入框中未提交的文本。
-  const [draftRevision, setDraftRevision] = useState(0)
   const [pending, setPending] = useState<'save' | 'run' | null>(null)
   const busy = pending !== null
   const [actionError, setActionError] = useState<string | null>(null)
@@ -52,7 +50,6 @@ export function TimeCheckButton() {
     setDraft({ ...config })
     setTimer(parseSavedTimer(UNRESTRICTED, config.cron_expr, null))
     setBaseline(JSON.stringify(config))
-    setDraftRevision(revision => revision + 1)
   }
   useEffect(() => {
     if (open && !draft && snapshot) loadDraft()
@@ -66,7 +63,7 @@ export function TimeCheckButton() {
   const close = () => {
     if (busy) return
     if (dirty) {
-      setConfirm({ title: '放弃未保存的设置？', body: '检查配置尚未保存。关闭将放弃本次修改，正在运行的检查会继续。', okText: '放弃修改', danger: true, onConfirm: () => setOpen(false) })
+      setConfirm({ title: '放弃未保存的设置？', body: '检查配置尚未保存。关闭将放弃本次修改，正在运行的检查会继续。', okText: '放弃修改', danger: true, onConfirm: () => { setConfirm(null); setOpen(false) } })
     } else setOpen(false)
   }
   const save = async () => {
@@ -78,7 +75,6 @@ export function TimeCheckButton() {
       setDraft(saved.settings)
       setTimer(parseSavedTimer(UNRESTRICTED, saved.settings.cron_expr, null))
       setBaseline(JSON.stringify(saved.settings))
-      setDraftRevision(revision => revision + 1)
     } catch (error) { setActionError(error instanceof Error ? error.message : String(error)) }
     finally { setPending(null) }
   }
@@ -106,7 +102,7 @@ export function TimeCheckButton() {
           <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warn" />
         </span>
       </Tooltip> : undefined}
-      onClose={close} closeDisabled={busy} widthClassName="w-[960px] h-[min(720px,86dvh)]" scrollBody={false}
+      onClose={close} closeDisabled={busy || !!confirm} widthClassName="w-[960px] h-[min(720px,86dvh)]" scrollBody={false}
       footer={<div className="mt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-line px-[22px] py-3.5">
         <div className="min-w-0 flex-1">
           <div inert={!dirty} aria-hidden={!dirty}
@@ -137,7 +133,7 @@ export function TimeCheckButton() {
           <section aria-label="检查设置" className="min-w-0 space-y-5 border-t border-line pb-2 pt-5 md:min-h-0 md:overflow-y-auto md:overscroll-contain md:border-t-0 md:border-l md:pt-0 md:pl-8 md:[scrollbar-gutter:stable]">
             {draft && timer ? <fieldset disabled={busy} className="min-w-0">
               <TimeCheckSettingsPanel
-                key={draftRevision} draft={draft} onChange={setDraft} timer={timer} onTimerChange={setTimer}
+                key={baseline} draft={draft} onChange={setDraft} timer={timer} onTimerChange={setTimer}
                 rawError={rawError}
                 nextRun={snapshot?.settings.enabled ? date(snapshot.next_run_at) : '自动检查已关闭'}
                 conflict={!!conflict} onReload={loadDraft} />

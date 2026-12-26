@@ -11,6 +11,7 @@ import { ArrowUpRight, CircleHelp, Eye, EyeOff, Minus, Plus, RotateCcw, Triangle
 import { curvePath } from '@/components/viz/sparklineGeometry'
 import { BindingTrackButton } from '@/components/viz/BindingTrackButton'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { InkRewrite } from '@/components/ui/InkRewrite'
 import { ChartTradingOverlay } from '@/features/history/ChartTradingOverlay'
 import { executionSelection, hoverExecution } from '@/features/history/executionSelection'
 import { executionGroups, useExecutionMarkerInteraction } from '@/features/history/executionMarkers'
@@ -26,7 +27,7 @@ import { amount, feeText, shanghaiDay, shanghaiTime, type CostSummary } from '@/
 import { returnColor, returnText } from '@/features/history/performance'
 import { assetCoverage, bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import { externalMarkers } from '@/features/history/externalTrades'
-import { tradeMarkerPoint, BINDING_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
+import { tradeMarkerPoint, BINDING_HEIGHT, MIN_PLOT_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
 import { closedGaps, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { rangeExecutions, rangeReturnPoints, rangeZoom, type RangeTarget } from '@/features/history/rangeZoom'
 
@@ -63,12 +64,25 @@ function addReadoutSamples(samples: Set<string>[], values: string[]) {
   values.forEach((value, index) => samples[index].add(value.replace(/\d/g, '0')))
 }
 
-/** 十字线逐点更新，直接排印当前值。隐藏的等宽样本预留符号、分隔符和单位的位置。 */
-function ReadoutValue({ text, samples, className, signed = false }: {
-  text: string; samples: Set<string>; className?: string; signed?: boolean
+function CoverageReadout({ text, className }: { text: string; className?: string }) {
+  const percent = text.endsWith('%')
+  const lastPercent = useRef(text)
+  useLayoutEffect(() => { if (percent) lastPercent.current = text }, [percent, text])
+
+  // 只有覆盖状态切换时才换字，百分比直接跟随当前观测。
+  return <InkRewrite text={percent ? '%' : text} tone="quick" textClassName={className}
+    renderText={value => value === '%' ? (percent ? text : lastPercent.current) : value} />
+}
+
+function ReadoutValue({ text, samples, className, signed = false, coverage = false }: {
+  text: string; samples: Set<string>; className?: string; signed?: boolean; coverage?: boolean
 }) {
+  // 扫读时直接呈现已格式化的值，避免逐个数位测量布局。无符号的零仍保留符号位。
+  const reserveSign = signed && /^\d/.test(text)
   return <span className="inline-grid [&>span]:col-start-1 [&>span]:row-start-1">
-    <span className={className}>{text.replace(/^-(?=\d)/, '−')}</span>
+    {coverage ? <CoverageReadout text={text} className={className} /> : <span className={className}>
+      {reserveSign && <span className="invisible" aria-hidden="true">−</span>}{signed ? text.replace(/^-/, '−') : text}
+    </span>}
     {[...samples].map(sample => <span key={sample} className="invisible" aria-hidden="true">{signed ? sample.replace(/^[+-]?(?=\d)/, '−') : sample}</span>)}
   </span>
 }
@@ -82,37 +96,27 @@ function returnReadoutValues(account: number | null | undefined, portfolio: numb
   return [returnText(account), returnText(portfolio), returnText(account != null && portfolio != null ? portfolio - account : null, 'pp')]
 }
 
-// 切换范围会重新挂载图表。只在同一份绩效快照上复用金额、时间坐标和数字占位。
-const chartSnapshots = new WeakMap<Props['data'], ReturnType<typeof buildChartSnapshot>>()
-function buildChartSnapshot(data: Props['data']) {
-  const amounts = amountPoints(data)
-  const times = data.points.map(pointTime)
-  const exact = precisePoints(data.points)
-  const samples = (daily: boolean, mode: BacktestMode, currency: string) => {
-    const equitySamples = new Set<string>()
-    const returnSamples = RETURN_LABELS.map(() => new Set(['—']))
-    const amountSamples = RETURN_LABELS.map(() => new Set(['—']))
-    const [a, b] = seriesKeys(daily, mode)
-    data.points.forEach((p, i) => {
-      equitySamples.add(`${amount(p.account_equity ?? null)} ${currency}`.replace(/\d/g, '0'))
-      addReadoutSamples(returnSamples, returnReadoutValues(p[a], p[b]))
-      addReadoutSamples(amountSamples, amountReadoutValues(amounts[i][a], amounts[i][b], currency))
-    })
-    return { daily, mode, currency, equitySamples, returnSamples, amountSamples }
-  }
-  let last: ReturnType<typeof samples> | undefined
-  return { amounts, times, exact, readouts: (daily: boolean, mode: BacktestMode, currency: string) => {
-    if (!last || last.daily !== daily || last.mode !== mode || last.currency !== currency) last = samples(daily, mode, currency)
-    return last
-  } }
-}
+// 范围切换会重建图表。每份快照只保留最近一次口径的宽度样本，不保留整份格式化序列。
+const sampleCache = new WeakMap<Props['data'], {
+  daily: boolean; backtestMode: BacktestMode; currency: string
+  equitySamples: Set<string>; returnSamples: Set<string>[]; amountSamples: Set<string>[]
+}>()
 
-function chartSnapshot(data: Props['data']) {
-  const cached = chartSnapshots.get(data)
-  if (cached) return cached
-  const snapshot = buildChartSnapshot(data)
-  chartSnapshots.set(data, snapshot)
-  return snapshot
+function readoutSamples(data: Props['data'], amounts: ReturnType<typeof amountPoints>, daily: boolean, backtestMode: BacktestMode, currency: string) {
+  const cached = sampleCache.get(data)
+  if (cached && cached.daily === daily && cached.backtestMode === backtestMode && cached.currency === currency) return cached
+  const equitySamples = new Set<string>()
+  const returnSamples = RETURN_LABELS.map(() => new Set(['—']))
+  const amountSamples = RETURN_LABELS.map(() => new Set(['—']))
+  const [a, b] = seriesKeys(daily, backtestMode)
+  for (const p of data.points) {
+    equitySamples.add(`${amount(p.account_equity ?? null)} ${currency}`.replace(/\d/g, '0'))
+    addReadoutSamples(returnSamples, returnReadoutValues(p[a], p[b]))
+  }
+  for (const p of amounts) addReadoutSamples(amountSamples, amountReadoutValues(p[a], p[b], currency))
+  const result = { daily, backtestMode, currency, equitySamples, returnSamples, amountSamples }
+  sampleCache.set(data, result)
+  return result
 }
 
 function intervalLabel(start: number, end: number) {
@@ -138,9 +142,9 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const descriptor = useBrokerDescriptor(accountInfo?.broker_type)
   const currency = displayCurrencyUnit(accountInfo?.currency)
   const monetary = unit === 'amount'
-  const { amounts, times, exact, readouts } = chartSnapshot(data)
-  const { equitySamples, returnSamples, amountSamples } = readouts(daily, backtestMode, currency)
+  const amounts = useMemo(() => amountPoints(data), [data])
   const plotData = useMemo(() => monetary ? { ...data, points: amounts } : data, [data, amounts, monetary])
+  const times = useMemo(() => data.points.map(pointTime), [data.points])
   const calendarGaps = useMemo(() => closedGaps(times, data.calendar.closed_ranges), [times, data.calendar.closed_ranges])
   const timeScale = useMemo(() => createTimeScale(scaleMode, times), [scaleMode, times])
   const navigationTimes = useMemo(() => chartNavigationTimes(data.points, executionIndex), [data.points, executionIndex])
@@ -171,7 +175,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const [size, setSize] = useState({ width: 900, revision: 0 })
   const [availableHeight, setAvailableHeight] = useState(PLOT.bottom)
   const hasBindings = data.bindings.length > 0
-  const bottom = Math.max(245, Math.min(Math.round(size.width * 0.86), availableHeight - (hasBindings ? BINDING_HEIGHT : 0))) - 8
+  const bottom = Math.max(MIN_PLOT_HEIGHT, Math.min(Math.round(size.width * 0.86), availableHeight - (hasBindings ? BINDING_HEIGHT : 0))) - 8
   const zoomed = viewport.start > full.start || viewport.end < full.end
   const layout = useMemo(() => chartLayout(bottom, zoomed, hasBindings), [bottom, zoomed, hasBindings])
   useLayoutEffect(() => {
@@ -196,11 +200,11 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   cursorRef.current = cursor
   const overlay = useRef<HTMLCanvasElement>(null)
   const drag = useRef<Drag | null>(null)
-  const clickPoint = useRef<ReturnType<typeof locate> | null>(null)
-  const beforeClick = useRef<{ selection: ChartSelection; pinned: ChartSelection } | null>(null)
+  const beforeClick = useRef<ChartSelection>(null)
   const hoverRef = useRef<number | null>(null)
   const scene = useRef<ChartScene | null>(null)
   const selectionRef = useRef(selection)
+  const exact = useMemo(() => precisePoints(data.points), [data.points])
   const shownSelection = draft ?? selection
   selectionRef.current = shownSelection
   const readingSelection = pinned ?? selection
@@ -215,6 +219,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const interval = shownSelection?.kind === 'interval'
   const equity = (interval ? data.points[times.indexOf(shownSelection.end)] : point)?.account_equity
   const equityText = equity == null ? '—' : `${amount(equity)} ${currency}`.trimEnd()
+  const { equitySamples, returnSamples, amountSamples } = readoutSamples(data, amounts, daily, backtestMode, currency)
   const portfolioKey = backtestMode === 'target' ? 'target_portfolio_return' : 'portfolio_return'
   const account = interval ? intervalReturn(data.points, shownSelection, 'account_return') : point[keys[0]]
   const portfolio = interval ? intervalReturn(data.points, shownSelection, portfolioKey) : point[keys[1]]
@@ -222,13 +227,11 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const portfolioPnl = interval ? intervalReturn(amounts, shownSelection, portfolioKey, true) : amounts[pointIndex][keys[1]]
   const returnValues = returnReadoutValues(account, portfolio)
   const amountValues = amountReadoutValues(accountPnl, portfolioPnl, currency)
-  // 保留已选区间的统计，只向读屏用户播报下一次按回车会选中的观测。
-  const focusIndex = keyboardPreview && hover != null && !draft ? Math.min(lastPointIndex, hover) : null
-  const focusPointData = focusIndex != null ? data.points[focusIndex] : null
-  const spokenTime = focusPointData ? pointLabel(focusPointData) : interval ? timeLabel(shownSelection.end) : pointLabel(point)
-  const spokenReturns = focusPointData ? returnReadoutValues(focusPointData[keys[0]], focusPointData[keys[1]]) : returnValues
-  const spokenAmounts = focusIndex != null ? amountReadoutValues(amounts[focusIndex][keys[0]], amounts[focusIndex][keys[1]], currency) : amountValues
-  const spokenEquity = !focusPointData ? equityText : focusPointData.account_equity == null ? '—' : `${amount(focusPointData.account_equity)} ${currency}`.trimEnd()
+  // 区间统计保持固定。键盘移动时，读屏先报告回车将选中的单点。
+  const inspect = keyboardPreview && hover != null && interval && !draft && !pinned
+  const spokenReturns = inspect ? returnReadoutValues(point[keys[0]], point[keys[1]]) : returnValues
+  const spokenAmounts = inspect ? amountReadoutValues(amounts[pointIndex][keys[0]], amounts[pointIndex][keys[1]], currency) : amountValues
+  const spokenEquity = inspect ? `${amount(point.account_equity ?? null)} ${currency}`.trimEnd() : equityText
   const intervalSelected = readingSelection?.kind === 'interval'
   const hit = magnet == null ? null : hoverExecution(executionIndex, cursor)
   const marker = hit && groups.find(g => g.rows.includes(hit))
@@ -294,7 +297,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
     if (!rangeTarget || rangeTarget.chart.result.points.length < 2) return
     const target = rangeTarget.chart
     const targetTimes = chartNavigationTimes(target.result.points, target.execution_index)
-    const points = rangeReturnPoints(plotData.points, monetary ? chartSnapshot(target.result).amounts : target.result.points, monetary)
+    const points = rangeReturnPoints(plotData.points, monetary ? amountPoints(target.result) : target.result.points, monetary)
     const times = points.map(pointTime)
     const zoom = rangeZoom(viewport, { start: targetTimes[0], end: targetTimes.at(-1)! }, times, scaleMode)
     if (!zoom) return
@@ -324,7 +327,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   useEffect(() => {
     setViewport(view => {
       const next = clampViewport(view, navigationTimes)
-      return view.start === next.start && view.end === next.end ? view : next
+      return next.start === view.start && next.end === view.end ? view : next
     })
     setHover(null); hoverRef.current = null; setDraft(null); drag.current = null
     clearExecutionCursor()
@@ -381,7 +384,6 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   }
   const startDrag = (event: PointerEvent<HTMLElement>) => {
     if (!event.isPrimary || event.button !== 0) return
-    clickPoint.current = null
     const p = locate(event)
     if (p.x < PLOT.left || p.x > plotRight(size.width) || p.y < PLOT.top) return
     if (p.y > bottom && (!zoomed || p.y < layout.navTop || p.y > layout.navBottom)) return
@@ -443,7 +445,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
     } else if (active.moved) {
       if (active.kind !== 'pan' && active.pending) onSelect(active.pending)
     } else {
-      clickPoint.current = p
+      if (!pin(p, data.points[p.index].record_id != null)) selectPoint(p.index)
     }
     setDraft(null)
   }
@@ -471,7 +473,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
         {RETURN_LABELS.map((label, index) => {
           if (index > 0 && !hasComparison) return null
           const isHidden = hiddenSeries === index
-          // 两个数字始终留在各自的节点，切换单位只交换视觉顺序，避免跨单位滚数。
+          // 切换单位时只交换视觉顺序，保留各自的占位。
           const primary = `whitespace-nowrap text-sm font-semibold @sm:text-base motion-safe:animate-[performance-series-slide-in_200ms_ease-out] ${index === 0 ? returnColor(monetary ? accountPnl : account) : 'text-ink-1'}`
           const secondary = 'order-last whitespace-nowrap text-ink-2 motion-safe:animate-[ink-rewrite-in_180ms_ease-out]'
           const content = <>
@@ -523,33 +525,18 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
         onPointerCancel: () => { drag.current = null; setDraft(null); showHover(null) },
         onLostPointerCapture: () => { drag.current = null; setDraft(null) },
         onPointerLeave: () => { if (!drag.current) { showHover(null); clearExecutionCursor() } },
-        onBlur: () => {
-          beforeClick.current = null
-          if (!drag.current) showHover(null)
-        },
-        // 让浏览器识别连续点击。首击立即选点，双击时恢复原选择，拖动只提交区间。
-        onClick: event => {
-          const point = clickPoint.current
-          clickPoint.current = null
-          if (event.detail > 1) return
-          beforeClick.current = point ? { selection, pinned } : null
-          if (point && !pin(point, data.points[point.index].record_id != null)) selectPoint(point.index)
-        },
+        onBlur: () => { if (!drag.current) showHover(null) },
+        // 双击前的两次 pointerup 已即时选点。恢复时间轴时保留第一次按下前的查询范围。
+        onMouseDown: event => { if (event.detail === 1) beforeClick.current = selection },
         onDoubleClick: event => {
           event.preventDefault()
-          const saved = beforeClick.current
-          beforeClick.current = null
-          if (saved) {
-            if (selection !== saved.selection) onSelect(saved.selection)
-            setPinned(saved.pinned)
-          }
+          setViewport(full)
           showHover(null)
           clearExecutionCursor()
-          setViewport(full)
-          setReturnRange(null)
+          setPinned(null)
+          onSelect(beforeClick.current)
         },
         onKeyDown: event => {
-          beforeClick.current = null
           const index = hoverRef.current ?? pointIndex
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
@@ -613,7 +600,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
           {readingCost && readingCost.count > 0 && <span className="text-ink-3">{costScope}</span>}
           {emptyCost && !showExternalCount && <span className="text-ink-2">{costInterval ? '区间内无成交' : readingExecution ? '本次执行无成交' : '当日无成交'}</span>}
           {!emptyCost && COST_LABELS.map((label, index) => <div key={label} className="whitespace-nowrap">
-            {label}{' '}<ReadoutValue text={costValues[index]} samples={costSamples[index]} className={costColors[index]} signed={index === 1 || index === 2} />
+            {label}{' '}<ReadoutValue text={costValues[index]} samples={costSamples[index]} className={costColors[index]} signed={index === 1 || index === 2} coverage={index === 3} />
           </div>)}
           {costInterval && intervalCost && <><span>区间手续费 {feeText(intervalCost)}</span>{estimated > 0 && <span className="text-warn">区间内 {estimated} 笔使用执行时间</span>}</>}
           {backtestMode === 'sized' && !intervalSelected && point.sizing_fallback && <span>本次按目标权重回退</span>}
@@ -640,7 +627,10 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
       </div>
     </div>
 
-    <p id="performance-keyboard-reading" className="sr-only" aria-live="polite">{spokenTime}，{monetary && `账户权益 ${spokenEquity}，`}账户 {spokenReturns[0]} {spokenAmounts[0]}，回测 {spokenReturns[1]} {spokenAmounts[1]}。方向键选点，回车确认，Escape 清除，加减号缩放，0 恢复范围。</p>
+    <p id="performance-keyboard-reading" className="sr-only" aria-live="polite" aria-atomic="true">
+      {interval && !inspect ? `区间 ${timeLabel(shownSelection.start)} 至 ${timeLabel(shownSelection.end)}` : pointLabel(point)}，
+      {monetary && `账户权益 ${spokenEquity}，`}账户 {spokenReturns[0]} {spokenAmounts[0]}，回测 {spokenReturns[1]} {spokenAmounts[1]}。
+    </p>
     {scaleMode === 'observations' && <p className="sr-only">观测序列已压缩 {calendarGaps.reduce((sum, gap) => sum + gap.days, 0)} 个完整休市日。</p>}
     <div className={zoomed ? "text-[11px] text-ink-3" : "sr-only"}>
       <span data-testid="chart-viewport" className="tabular-nums">{timeLabel(viewport.start)} → {timeLabel(viewport.end)} · 上海时间</span>

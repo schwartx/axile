@@ -1,6 +1,7 @@
 import type { Position as RecordedPosition } from '@/types/api'
 import type { Position as LivePosition } from '@/lib/api/runtime/account_pb'
 import { isLivePosition } from '@/lib/derive'
+import { recordDecimal, recordMoney } from '@/features/account/recordNumbers'
 import { displayCurrencyUnit } from '@/lib/format'
 
 export type Position = LivePosition | RecordedPosition
@@ -44,13 +45,13 @@ export function positionNumber(value: unknown): number | null {
 export function positionText(value: unknown): string {
   const number = positionNumber(value)
   if (number == null) return '—'
-  return number !== 0 && Math.abs(number) < 1e-12 ? String(number) : number.toLocaleString('zh-CN', { maximumFractionDigits: 12 })
+  return number !== 0 && Math.abs(number) < 1e-12 ? String(number) : recordDecimal(number)
 }
 
 /** 价格、金额及盈亏统一保留两位小数；缺失值仍显示破折号。 */
 export function positionDecimalText(value: unknown): string {
   const number = positionNumber(value)
-  return number == null ? '—' : number.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return number == null ? '—' : recordMoney(number)
 }
 
 /** 持仓金额使用中文单位；只改显示名称，不换算金额。 */
@@ -62,8 +63,6 @@ export function positionCurrencyUnit(currency: unknown): string {
 }
 
 const columns: Record<string, PositionColumn[]> = {
-  // 调仓信号直接使用标准持仓字段，没有外部柜台的附加列。
-  rebalance_signal: [],
   ctp: [
     { key: 'today_yesterday', label: '今仓 / 昨仓' }, { key: 'position_price', label: '持仓均价' }, { key: 'position_profit', label: '持仓盈亏', pnl: true },
     { key: 'margin', label: '占用保证金' }, { key: 'open_cost', label: '开仓成本' }, { key: 'position_cost', label: '持仓成本' },

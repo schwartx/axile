@@ -2,7 +2,6 @@ import { marketLabel } from '@/stores/brokers'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { python } from '@codemirror/lang-python'
 import { Copy, X } from 'lucide-react'
-import { trapTab } from '@/components/ui/modalContext'
 import { pythonEditorTheme } from '@/components/ui/pythonEditorTheme'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { useToastStore } from '@/stores/ui'
@@ -62,9 +61,8 @@ export function PortfolioCodePreview({ portfolio, selected, onClose, onSelect }:
 
   return (
     <dialog ref={dialogRef} aria-labelledby="portfolio-code-title" onCancel={(event) => { event.preventDefault(); dismiss() }}
-      onKeyDown={(event) => {
-        // 预览位于原生顶层。外层设置不应再次处理预览的取消和焦点循环。
-        if (event.key === 'Tab' && !event.defaultPrevented) trapTab(event.nativeEvent, event.currentTarget)
+      onKeyDown={event => {
+        // 保留原生 dialog 的 cancel 和焦点循环，不让外层账户设置先处理同一次按键。
         if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation()
       }}
       onClick={(event) => { if (event.target === event.currentTarget) dismiss() }}

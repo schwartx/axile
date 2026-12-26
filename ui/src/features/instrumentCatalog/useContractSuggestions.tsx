@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { isCompositionKey } from '@/lib/keyboard'
 import { createPortal } from 'react-dom'
 
 import { useSuggestionPosition } from '@/components/ui/useSuggestionPosition'
@@ -16,12 +17,13 @@ export function useContractSuggestions(
   const [suggestions, setSuggestions] = useState<(CatalogSearch & { prefix: string; message?: string }) | null>(null)
   const [searchRevision, setSearchRevision] = useState(0)
   const [downloading, setDownloading] = useState(false)
-  const [highlight, setHighlight] = useState(-1)
+  const [cursor, setHighlight] = useState<number | 'last'>(-1)
   const [error, setError] = useState('')
   const downloadButton = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLUListElement>(null)
   const currentSuggestions = suggestions?.prefix === prefix ? suggestions : null
   const candidates = currentSuggestions?.data ?? []
+  const highlight = cursor === 'last' ? candidates.length - 1 : cursor
   const downloadProduct = currentSuggestions?.download_product
   const expanded = open && candidates.length > 0
 
@@ -73,27 +75,36 @@ export function useContractSuggestions(
     }
   }
 
+  function onFormKey(event: KeyboardEvent<HTMLFormElement>) {
+    if (event.key !== 'Escape' || !validPrefix.test(prefix) || input.current?.readOnly
+        || isCompositionKey(event.nativeEvent)) return
+    event.preventDefault()
+    event.stopPropagation()
+    dismissCandidates()
+    input.current?.focus()
+  }
+
   function onSearchKey(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing) return
-    if (event.key === 'Escape' && currentSuggestions) {
-      event.preventDefault()
-      event.stopPropagation()
-      dismissCandidates()
-      return
-    }
+    if (isCompositionKey(event.nativeEvent) || event.currentTarget.readOnly) return
     if (!expanded && event.key === 'ArrowDown' && downloadButton.current) {
       event.preventDefault()
       downloadButton.current.focus()
       return
     }
-    if (!expanded) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!expanded) {
+        const value = event.currentTarget.value.trim()
+        if (currentSuggestions || !validPrefix.test(value)) return
+        event.preventDefault()
+        setPrefix(value)
+        setHighlight(event.key === 'ArrowUp' ? 'last' : 0)
+        return
+      }
       event.preventDefault()
       const step = event.key === 'ArrowDown' ? 1 : -1
       const index = highlight < 0 && step < 0 ? candidates.length - 1 : (highlight + step + candidates.length) % candidates.length
       setHighlight(index)
-      document.getElementById(`${listId}-${index}`)?.scrollIntoView({ block: 'nearest' })
-    } else if (event.key === 'Enter' && highlight >= 0) {
+    } else if (event.key === 'Enter' && expanded && highlight >= 0) {
       event.preventDefault()
       onSelect(candidates[highlight].symbol)
     }
@@ -115,13 +126,19 @@ export function useContractSuggestions(
     {error && <p role="alert" className="break-words text-xs text-warn">{error}</p>}
   </>
   const inputProps = accountId === undefined ? {} : {
+    onClick: () => {
+      const field = input.current
+      if (!prefix && field && !field.readOnly && validPrefix.test(field.value.trim())) search(field.value)
+    },
     role: 'combobox', 'aria-autocomplete': 'list' as const, 'aria-expanded': expanded,
     'aria-controls': expanded ? listId : undefined,
     'aria-activedescendant': expanded && highlight >= 0 ? `${listId}-${highlight}` : undefined,
   }
-  return { inputProps, panel, search, dismissCandidates, onSearchKey, downloading, downloadButton,
+  return { inputProps, panel, search, dismissCandidates, onSearchKey, onFormKey, downloading, downloadButton,
     highlightFirst: (code: string) => {
+      input.current?.focus()
       setPrefix(code)
-      if (candidates.length) setHighlight(0)
+      setHighlight(0)
+      if (list.current) list.current.scrollTop = 0
     } }
 }

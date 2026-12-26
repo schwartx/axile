@@ -44,6 +44,8 @@ export function ContractRateQuery<T extends { instrumentId: string }>({
       }
       return
     }
+    // 查询期间按钮禁用，焦点留在只读输入框内，Esc 仍能退出工具箱。
+    input.current?.focus()
     suggestions.dismissCandidates()
     setSymbol(code)
     const controller = new AbortController()
@@ -64,7 +66,7 @@ export function ContractRateQuery<T extends { instrumentId: string }>({
 
   const pendingNew = pendingCode && !results.has(pendingCode.toLowerCase())
   return <>
-    <form onSubmit={event => { event.preventDefault(); void submit(symbol.trim()) }} className="space-y-2"
+    <form onKeyDown={suggestions.onFormKey} onSubmit={event => { event.preventDefault(); void submit(symbol.trim()) }} className="space-y-2"
       onBlur={event => {
         if (!event.currentTarget.contains(event.relatedTarget)) suggestions.dismissCandidates()
       }}>

@@ -11,15 +11,16 @@ export function replayTime(timeUs: number, date = false, micros = true): string 
   return `${date ? `${values.year}-${values.month}-${values.day} ` : ''}${clock}${fraction}`
 }
 
-// 同一精度在坐标轴和逐笔列表内反复使用，最多缓存两组各 13 种格式。
-const replayNumbers = new Map<number, Intl.NumberFormat>()
-function numberFormat(decimals: number, fixed = false) {
-  const digits = Number.isNaN(decimals) ? 6 : Math.trunc(Math.max(0, Math.min(12, decimals)))
-  const key = fixed ? 13 + digits : digits
-  let format = replayNumbers.get(key)
+// 高频读数只需 0 到 12 位两组格式，避免按报价重复构造本地化格式。
+const trimmed = new Map<number, Intl.NumberFormat>()
+const fixed = new Map<number, Intl.NumberFormat>()
+function numberFormat(decimals: number, pad = false) {
+  const digits = Math.max(0, Math.min(12, Math.trunc(decimals)))
+  const formats = pad ? fixed : trimmed
+  let format = formats.get(digits)
   if (!format) {
-    format = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: fixed ? digits : 0, maximumFractionDigits: digits })
-    replayNumbers.set(key, format)
+    format = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: pad ? digits : 0, maximumFractionDigits: digits })
+    formats.set(digits, format)
   }
   return format
 }
@@ -28,12 +29,24 @@ export function replayNumber(value: number | null | undefined, decimals: number 
   return value == null || !Number.isFinite(value) ? '未知' : numberFormat(decimals ?? 6).format(value)
 }
 
+const pricePrecision = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 12 })
+
+/** 旧录制的普通报价可直接读取最短十进制表示，科学计数法和超长尾数沿用原舍入规则。 */
+export function replayPriceDigits(price: number): number {
+  if (Number.isInteger(price)) return 0
+  const text = String(price)
+  const point = text.indexOf('.')
+  const digits = text.length - point - 1
+  if (point >= 0 && digits <= 12 && !text.includes('e')) return digits
+  return pricePrecision.format(price).split('.')[1]?.length ?? 0
+}
+
 /** 价格尺按品种精度补齐尾零，元数据未知时不伪造精度。 */
 export function replayAxisPrice(value: number | null, instrument: ReplayInstrument): string {
   if (value == null || !Number.isFinite(value)) return '未知'
   const tick = instrument.price_tick
   const decimals = instrument.price_decimals ?? (tick != null && Number.isFinite(tick) && tick > 0
-    ? (tick.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 12 }).split('.')[1]?.length ?? 0) : null)
+    ? replayPriceDigits(tick) : null)
   if (decimals == null) return replayNumber(value)
   return numberFormat(decimals, true).format(value)
 }

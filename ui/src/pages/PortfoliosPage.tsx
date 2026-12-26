@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ListToolbar } from '@/components/ListToolbar'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
@@ -41,8 +41,55 @@ import { marketLabel, useBrokerCatalogStore } from '@/stores/brokers'
 import { useToastStore } from '@/stores/ui'
 import type { AccountLink, AccountOverview, PortfolioLite } from '@/types/api'
 
+const EMPTY_FOLLOWERS: AccountOverview[] = []
+const LOADING_TARGET: PortfolioTargetState = { kind: 'loading' }
+const NO_TARGET: PortfolioTargetState = { kind: 'uncalculated' }
+
+// 常见的一行和三行品种摘要，换行使高度变化时用实际测量值替代。
+const estimatedHeight = (kind: string) => kind === 'uncalculated' ? 200 : kind === 'dense' ? 280 : 224
+
+function observePortfolioGrid(grid: HTMLDivElement | null) {
+  const main = grid?.closest('main')
+  if (!grid || !main) return
+  // 只观察实际排版的卡片内容，不对已跳过的屏外卡片强制布局。
+  const samples = new Map<string, { element: Element; width: number; height: number }>()
+  let frame = 0
+  // 屏外卡片的占位高度会反过来改变网格尺寸，不能在观察回调中写回。
+  const applyHeights = () => {
+    frame = 0
+    for (const [kind, { height }] of samples) {
+      const name = `--card-${kind}`
+      if (Math.abs(height - estimatedHeight(kind)) < 2) grid.style.removeProperty(name)
+      else grid.style.setProperty(name, `${height}px`)
+    }
+  }
+  let end = 0
+  const observer = new ResizeObserver(entries => {
+    for (const { target, borderBoxSize } of entries) {
+      const kind = target.parentElement?.dataset.cardSize
+      const size = borderBoxSize[0]
+      if (!kind || !size?.blockSize || kind === 'loading') continue
+      const sample = samples.get(kind)
+      if (sample && sample.width === size.inlineSize && sample.element !== target) continue
+      samples.set(kind, { element: target, width: size.inlineSize, height: size.blockSize })
+      if (!frame && sample?.height !== size.blockSize) frame = requestAnimationFrame(applyHeights)
+    }
+    // 跳到末尾后，卡片换行仍可能推高列表。仅跟随已经到达的底边。
+    const next = main.scrollHeight - main.clientHeight
+    if (end > 0 && next > end && Math.abs(main.scrollTop - end) <= 1) main.scrollTop = next
+    end = next
+  })
+  observer.observe(grid)
+  observer.observe(main)
+  grid.querySelectorAll(':scope > [data-pin-id] > :first-child').forEach(card => observer.observe(card))
+  return () => {
+    observer.disconnect()
+    cancelAnimationFrame(frame)
+  }
+}
+
 /** 组合列表 /portfolios —— 组合的「家」，保证每个组合始终可达 + 管理入口。 */
-function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
+function CurrentPortfolios({ toolbar }: { toolbar: HTMLDivElement | null }) {
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.toast)
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null)
@@ -71,8 +118,17 @@ function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
   const complete = useDomainStore(s => s.accountIds?.length === s.accounts?.length && !!s.accounts)
   const refreshPortfolios = useDomainStore((s) => s.refreshPortfolios)
 
-  const followersOf = (pid: number | null): AccountOverview[] =>
-    pid == null ? [] : (accounts ?? []).filter((a) => a.portfolio_id === pid)
+  const byPortfolio = useMemo(() => {
+    const groups = new Map<number, AccountOverview[]>()
+    for (const account of accounts ?? []) {
+      if (account.portfolio_id == null) continue
+      const group = groups.get(account.portfolio_id) ?? []
+      group.push(account)
+      groups.set(account.portfolio_id, group)
+    }
+    return groups
+  }, [accounts])
+  const followersOf = (pid: number | null) => pid == null ? EMPTY_FOLLOWERS : byPortfolio.get(pid) ?? EMPTY_FOLLOWERS
   const blockedPortfolio = blockedDeletion?.portfolio
   const blockedFollowers = blockedDeletion?.followers ?? []
 
@@ -94,7 +150,7 @@ function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
     }
   }
 
-  const askDelete = (p: PortfolioLite) => {
+  const askDelete = useCallback((p: PortfolioLite) => {
     if (p.id == null || !complete || !accounts || !archived || accountsError) return
     setDeleteError(null)
     const followers = [...accounts, ...archived].filter(account => account.portfolio_id === p.id)
@@ -119,17 +175,16 @@ function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
         }
       },
     })
-  }
+  }, [accounts, archived, accountsError, complete, toast, refreshPortfolios])
 
   const { pins, listRef, togglePin } = usePinnedCards('axile-pinned-portfolios')
 
   // 目标快照页面层统一拉取：卡片目标态与页头判词同一份派生结果，不各自为政。
-  const targetFetches = usePortfoliosTargets(portfolios)
+  const { states: targetFetches, refresh: refreshTarget } = usePortfoliosTargets((portfolios ?? []).map(p => p.id))
   const isPinned = (p: PortfolioLite) => p.id != null && pins.has(p.id)
   const list = [...(portfolios ?? [])].sort((a, b) => Number(isPinned(b)) - Number(isPinned(a)))
-  const targetStates = list.map((p): PortfolioTargetState =>
-    p.id == null ? { kind: 'uncalculated' } : targetFetches[p.id]?.state ?? { kind: 'loading' },
-  )
+  useLayoutEffect(() => observePortfolioGrid(listRef.current), [listRef, portfolios])
+  const targetStates = list.map(p => p.id == null ? NO_TARGET : targetFetches[p.id]?.state ?? LOADING_TARGET)
   const targetsReady = list.every((p) => p.id == null || (targetFetches[p.id] !== undefined && !targetFetches[p.id].loading))
   const unboundCount = accounts != null && !accountsError
     ? list.filter((p) => followersOf(p.id).length === 0).length
@@ -138,7 +193,7 @@ function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
   const onlyArchivedFollowers = blockedFollowers.length > 0 && blockedFollowers.every(account => account.archived_at)
 
   return <>
-    {tools && createPortal(<>
+    {toolbar && createPortal(<>
       <span className={`flex min-w-0 items-center gap-1.5 text-[13px] ${PORTFOLIO_ROLLUP_TEXT_CLASS[rollup.key]}`}>
         {rollup.text !== '组合' && rollup.key !== 'todo' && <span aria-hidden>{PORTFOLIO_ROLLUP_ICON[rollup.key]}</span>}
         <span className="truncate">{rollup.text}</span>
@@ -150,7 +205,7 @@ function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
       >
         <Plus size={14} aria-hidden />新建组合
       </button>
-    </>, tools)}
+    </>, toolbar)}
 
     <div className="w-full">
       {portfolios == null && !portfoliosError && (
@@ -199,9 +254,12 @@ function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
           {list.map((p, index) => {
             const targetFetch = p.id == null ? undefined : targetFetches[p.id]
             const contextBroker = accounts?.find((account) => account.account_id === targetFetch?.snapshot?.context_account_id)?.broker_type
-            return <div key={p.id} data-pin-id={p.id} className="relative min-w-0">
+            const state = targetStates[index]
+            const size = state.kind === 'ready' && state.summary.activeCount > 3 ? 'dense' : state.kind
+            return <div key={p.id} data-pin-id={p.id} data-card-size={size} className="relative min-w-0 [content-visibility:auto]"
+              style={{ containIntrinsicBlockSize: `auto var(--card-${size}, ${estimatedHeight(size)}px)` }}>
               <PortfolioCard p={p} pinned={isPinned(p)} onTogglePin={togglePin}
-                targetState={targetStates[index]} targetFetch={targetFetch}
+                targetState={state} targetFetch={targetFetch} refreshTarget={refreshTarget}
                 quantityUnit={portfolioQuantityUnit(brokers ?? [], p.market, contextBroker)}
                 followers={followersOf(p.id)} accountsReady={complete} accountsError={accountsError} onDelete={askDelete} onDuplicate={setCreateMode} />
             </div>
@@ -242,12 +300,13 @@ function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
 }
 
 /** 组合列表卡。抽成组件以便每卡独立用 useViewTransitionState 挂共享名（共享元素 FLIP）。目标态由页面层统一取数后传入。 */
-function PortfolioCard({
+const PortfolioCard = memo(function PortfolioCard({
   p,
   pinned,
   onTogglePin,
   targetState,
   targetFetch,
+  refreshTarget,
   quantityUnit,
   followers,
   accountsReady,
@@ -260,6 +319,7 @@ function PortfolioCard({
   onTogglePin: (id: number) => void
   targetState: PortfolioTargetState
   targetFetch?: import('@/features/portfolio/usePortfoliosTargets').PortfolioTargetFetch
+  refreshTarget: (id: number) => Promise<void>
   quantityUnit: string
   followers: AccountOverview[]
   accountsReady: boolean
@@ -279,7 +339,7 @@ function PortfolioCard({
     setRunError(null)
     try {
       await refreshPortfolioTargetSnapshot(p.id)
-      await targetFetch?.refresh()
+      await refreshTarget(p.id)
       toast(`「${p.name}」组合函数执行完成`)
     } catch (cause) {
       setRunError(cause instanceof Error ? cause : new Error(String(cause)))
@@ -357,10 +417,10 @@ function PortfolioCard({
       </div>
 
       <TargetSummary state={targetState} quantityUnit={quantityUnit} />
-      <div onClick={(event) => event.stopPropagation()}>
+      {runError && <div onClick={(event) => event.stopPropagation()}>
         <ErrorNotice intent="mutation" title="组合函数执行失败" error={runError} variant="compact" contextKey={p.id ?? undefined} onRetry={running ? undefined : () => void runPortfolio()} />
-      </div>
-      <div onClick={(event) => event.stopPropagation()}><ErrorNotice intent="read" title={`${p.name} 目标读取失败`} error={targetFetch?.error} hasData={targetFetch?.snapshot != null} evidence={[{ label: '组合 ID', value: String(p.id) }]} variant={targetFetch?.snapshot ? 'stale' : 'compact'} updatedAt={targetFetch?.updatedAt} onRetry={targetFetch?.refresh} contextKey={p.id ?? undefined} /></div>
+      </div>}
+      {targetFetch?.error && <div onClick={(event) => event.stopPropagation()}><ErrorNotice intent="read" title={`${p.name} 目标读取失败`} error={targetFetch?.error} hasData={targetFetch?.snapshot != null} evidence={[{ label: '组合 ID', value: String(p.id) }]} variant={targetFetch?.snapshot ? 'stale' : 'compact'} updatedAt={targetFetch?.updatedAt} onRetry={p.id == null ? undefined : () => refreshTarget(p.id!)} contextKey={p.id ?? undefined} /></div>}
 
       <div className="mt-auto min-w-0 pt-3">
         <div className={`min-w-0 border-t border-line pt-3 text-[13.5px] text-ink-3 ${accountsReady && !accountsError && followers.length === 0 ? 'hidden' : ''}`}>
@@ -380,7 +440,7 @@ function PortfolioCard({
       </div>
     </Card>
   )
-}
+})
 
 function TargetSummary({ state, quantityUnit }: { state: PortfolioTargetState; quantityUnit: string }) {
   if (state.kind === 'loading') {
@@ -491,7 +551,8 @@ function PortfolioFollowerLink({ account, showId = false }: { account: AccountLi
 
 /** 归档组合只读，不挂载当前组合的运行与复制入口。 */
 export function PortfoliosPage() {
-  const [tools, setTools] = useState<HTMLDivElement | null>(null)
+  // 切换范围时保留同一组按钮和键盘焦点，当前列表只提供右侧内容。
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null)
   const [params] = useSearchParams()
   const archived = params.get('archived') === '1'
   const refresh = useDomainStore(s => s.refreshPortfolios)
@@ -499,8 +560,8 @@ export function PortfoliosPage() {
     queryKey: 'archived-portfolios', enabled: archived,
   })
   return <section>
-    <ListToolbar kind="组合">{!archived && <div className="contents" ref={setTools} />}</ListToolbar>
-    {!archived ? <CurrentPortfolios tools={tools} /> : <div className="space-y-3">
+    <ListToolbar kind="组合"><div className="contents" ref={setToolbar} /></ListToolbar>
+    {!archived ? <CurrentPortfolios toolbar={toolbar} /> : <div className="space-y-3">
       <ErrorNotice intent="read" title="已归档组合加载失败" error={archive.error} onRetry={archive.refresh} />
       {archive.loading && <p className="text-sm text-ink-2">加载已归档组合…</p>}
       {archive.data?.data.length === 0 && <p className="text-sm text-ink-2">没有已归档组合。</p>}

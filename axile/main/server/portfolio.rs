@@ -1,6 +1,6 @@
 //! 组合配置、试跑与目标刷新。
 use crate::supervisor::server::params::Input;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -80,6 +80,24 @@ async fn info(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Js
         .map(Json)
 }
 
+// 列表首屏按组读取，限制每个读事务的大小，不触发计算或写入。
+async fn snapshots(State(app): State<App>, q: Params) -> Result<Json<Value>> {
+    q.only(&["ids"])?;
+    let mut ids = Vec::new();
+    for item in q.required("ids")?.split(',') {
+        let id = super::params::decimal_id(item)
+            .filter(|id| *id > 0)
+            .ok_or_else(|| Error::invalid("组合 ID 必须为正整数"))?;
+        if ids.len() >= 50 {
+            return Err(Error::invalid("一次最多读取 50 个组合目标"));
+        }
+        ids.push(id);
+    }
+    app.operation(portfolio_query, json!({"op":"target_snapshots","ids":ids}))
+        .await
+        .map(Json)
+}
+
 async fn snapshot(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
     app.operation(
         portfolio_query,
@@ -87,23 +105,6 @@ async fn snapshot(State(app): State<App>, PortfolioId(id): PortfolioId) -> Resul
     )
     .await
     .map(Json)
-}
-
-async fn snapshots(State(app): State<App>, q: Params) -> Result<Json<Value>> {
-    q.only(&["ids"])?;
-    let mut ids = BTreeSet::new();
-    for value in q.required("ids")?.split(',') {
-        let id = super::params::decimal_id(value)
-            .filter(|&id| id > 0)
-            .ok_or_else(|| Error::invalid("组合 ID 必须为正整数"))?;
-        ids.insert(id);
-        if ids.len() > 100 {
-            return Err(Error::invalid("每次最多读取 100 个组合"));
-        }
-    }
-    app.operation(portfolio_query, json!({"op":"target_snapshots","ids":ids}))
-        .await
-        .map(Json)
 }
 
 // PATCH 需区分未提供和显式 null；只允许介绍、状态、标签清空。

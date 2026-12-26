@@ -1,3 +1,4 @@
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { PlanRows } from '@/features/account/RebalancePreview'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { ArchivedPortfolioDetail } from '@/features/portfolio/ArchivedPortfolioDetail'
@@ -56,8 +57,7 @@ const INSPECTOR_WIDTH_KEY = 'axon.portfolioWorkbench.inspectorWidth'
 const PANEL_SPLIT_KEY = 'axon.portfolioWorkbench.panelSplit'
 
 function initialPanelSplit() {
-  if (typeof window === 'undefined') return 0.5
-  const stored = Number(window.localStorage.getItem(PANEL_SPLIT_KEY))
+  const stored = Number(readLayoutPreference(PANEL_SPLIT_KEY))
   return Number.isFinite(stored) && stored >= 0.2 && stored <= 0.8 ? stored : 0.5
 }
 
@@ -193,9 +193,6 @@ export function PortfolioEditPage() {
   const snapshotContextName =
     accounts?.find((account) => account.account_id === weights.data?.context_account_id)?.name
     ?? (weights.data?.context_account_id != null ? `#${weights.data.context_account_id}` : null)
-  const snapshotBlockedReason = weights.recalculating ? '正在重新计算目标'
-    : weights.loading ? '正在读取目标…'
-      : anyFollowerRunning ? '账户正在执行，结束后可重新计算' : undefined
   const snapshotStatusText = weights.data?.calculated_at
     ? `${weights.data.context_account_id == null ? '无账户' : `账户 ${snapshotContextName}`} · 目标更新于 ${shanghaiLabel(weights.data.calculated_at).slice(11, 16)}`
     : weights.error
@@ -207,17 +204,25 @@ export function PortfolioEditPage() {
   const snapshotStatus = (
     <span className="ml-auto flex min-w-0 items-center gap-1 px-3.5 text-[12.5px]">
       <span
-        title={weights.error && !weights.data?.calculated_at ? snapshotStatusText : targetSnapshotText(weights.data, snapshotContextName, snapshotBlockedReason)}
+        title={targetSnapshotText(weights.data, snapshotContextName)}
         className="min-w-0 text-ink-3"
       >
         <InkRewrite text={snapshotStatusText} tone="label" />
       </span>
-      <Tooltip content={snapshotBlockedReason ?? '重新计算当前目标'}>
+      <Tooltip
+        content={
+          anyFollowerRunning
+            ? '账户正在执行，结束后可重新计算'
+            : weights.recalculating
+              ? '正在重新计算目标'
+              : '重新计算当前目标'
+        }
+      >
         <span className="inline-flex flex-none">
           <button
             type="button"
             onClick={() => void weights.recalculate()}
-            disabled={!!snapshotBlockedReason}
+            disabled={anyFollowerRunning || weights.loading || weights.recalculating}
             aria-label={weights.recalculating ? '正在重新计算目标' : '重新计算当前目标'}
             className="grid h-6 w-6 cursor-pointer place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
           >
@@ -241,10 +246,11 @@ export function PortfolioEditPage() {
     const inspectorBounds = inspectorRef.current?.getBoundingClientRect()
     const controlsBounds = inspectorControlsRef.current?.getBoundingClientRect()
     if (!inspectorBounds || !controlsBounds) return panelSplit
-    const available = inspectorBounds.bottom - controlsBounds.bottom - 5
+    // 上下标题各占 36px，分隔条高 5px，只有两段正文参与 fr 分配。
+    const available = inspectorBounds.bottom - controlsBounds.bottom - 36 * 2 - 5
     if (available <= 0) return panelSplit
     const minShare = Math.min(0.45, 120 / available)
-    return Math.min(Math.max((clientY - controlsBounds.bottom) / available, minShare), 1 - minShare)
+    return Math.min(Math.max((clientY - controlsBounds.bottom - 36 - 2.5) / available, minShare), 1 - minShare)
   }
 
   // 七条轨道始终同构：控制区 / 弹性留白 / 结果标题 / 结果正文 / 分隔条 / 跟随账户标题 / 跟随账户正文。
@@ -488,7 +494,7 @@ export function PortfolioEditPage() {
               </div>
             )}
             statusOverride={targetTab === 'effective' ? snapshotStatus : undefined}
-            contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights} blockedReason={snapshotBlockedReason} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
+            contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
             resultContent={calc.result?.valid && calc.result.target ? <><WeightResult
               target={calc.result.target} mode={calc.result.target_mode}
               controls={calc.result.trialAccountId === calc.accountId && controls?.accountId === calc.accountId ? controls : null}
@@ -508,8 +514,8 @@ export function PortfolioEditPage() {
             disabled={!(resultFr && followersFr)} title="拖动分配面板高度 · 双击平均分配"
             className={`md:border-r md:border-line ${resultFr && followersFr ? 'block' : 'invisible'}`}
             valueAt={panelSplitAt} onChange={setPanelSplit}
-            onCommit={next => { setPanelSplit(next); window.localStorage.setItem(PANEL_SPLIT_KEY, String(next)) }}
-            onReset={() => { setPanelSplit(0.5); window.localStorage.setItem(PANEL_SPLIT_KEY, '0.5') }}
+            onCommit={next => { setPanelSplit(next); saveLayoutPreference(PANEL_SPLIT_KEY, next) }}
+            onReset={() => { setPanelSplit(0.5); saveLayoutPreference(PANEL_SPLIT_KEY, 0.5) }}
             onResizeChange={setResizingPanels}
           />
 

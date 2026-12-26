@@ -104,6 +104,20 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   return parse<T>(res)
 }
 
+let pendingWrites = 0
+export function hasPendingWrites() { return pendingWrites > 0 }
+
+async function write<T>(path: string, init: RequestInit, received?: (response: Response) => void): Promise<T> {
+  pendingWrites++
+  try {
+    const res = await fetch(BASE + path, init)
+    received?.(res)
+    return await parse<T>(res)
+  } finally {
+    pendingWrites--
+  }
+}
+
 /** 发起带 JSON body 的写请求（POST/PATCH/DELETE）。 */
 export async function apiSend<T>(
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -112,20 +126,17 @@ export async function apiSend<T>(
   signal?: AbortSignal,
   received?: (response: Response) => void,
 ): Promise<T> {
-  const res = await fetch(BASE + path, {
+  return write<T>(path, {
     method,
     headers: headers(),
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
-  })
-  received?.(res)
-  return parse<T>(res)
+  }, received)
 }
 
 /** 上传 multipart 文件；浏览器负责生成 Content-Type boundary。 */
 export async function apiUpload<T>(path: string, file: File): Promise<T> {
   const body = new FormData()
   body.append('file', file)
-  const res = await fetch(BASE + path, { method: 'POST', body })
-  return parse<T>(res)
+  return write<T>(path, { method: 'POST', body })
 }

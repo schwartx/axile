@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom'
 import { useSuggestionPosition } from '@/components/ui/useSuggestionPosition'
 import { X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
 
 import { appendUniqueSymbols, splitSymbols } from '@/components/ui/symbolTags'
 import { matchingProducts, moveProductHighlight } from '@/features/instrumentCatalog/productSuggestions'
@@ -23,7 +23,12 @@ interface SymbolTagInputProps {
   invalid?: boolean
   describedBy?: string
   onChange: (value: string[]) => void
-  otherGroup?: { label: string; value: string[]; onMove: (symbols: string[]) => void }
+  otherGroup?: {
+    label: string
+    conflicts: string[]
+    onAdd: (symbols: string[]) => void
+    onMove: () => void
+  }
 }
 
 /** 可连续录入、批量粘贴与快速删除的品种标签输入器。 */
@@ -46,7 +51,7 @@ export function SymbolTagInput({
   useSuggestionPosition(inputRef, panel, 160)
   const [text, setText] = useState('')
   const [armed, setArmed] = useState<string | null>(null)
-  const [conflicts, setConflicts] = useState<string[]>([])
+  const conflicts = otherGroup?.conflicts ?? []
 
   const tagClass = warn ? 'border-warn/45 bg-warn-tint text-warn' : 'border-line bg-fill text-ink-2'
 
@@ -56,14 +61,27 @@ export function SymbolTagInput({
   }, [compact, value.length])
 
   const request = useRef<AbortController | null>(null)
-  useEffect(() => () => request.current?.abort(), [value, otherGroup?.value])
+  useLayoutEffect(() => () => request.current?.abort(), [])
   const [active, setActive] = useState(-1)
   const [focused, setFocused] = useState(false)
+  const [clipped, setClipped] = useState(false)
+  const hasProducts = !!productControl
+  // 联想浮层挂在标签滚动区外。输入框被滚出视野时，不能让候选盖住另一组。
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (!focused || !hasProducts || !input) return
+    const observer = new IntersectionObserver(([entry]) => {
+      setClipped(entry.intersectionRatio < 0.5)
+    }, { threshold: 0.5 })
+    observer.observe(input)
+    return () => observer.disconnect()
+  }, [focused, hasProducts])
   const [validating, setValidating] = useState(false)
   const [error, setError] = useState('')
   const label = (code: string) => productControl ? algorithmScopeLabel(productControl.broker_type, code) : code
   const matches = productControl ? matchingProducts(productControl.products, value.filter(code => code.includes('.')).map(code => label(code).toLowerCase()), text) : []
-  const showSuggestions = productControl && focused && text.trim() && !validating && !error
+  const suggesting = hasProducts && focused && !!text.trim() && !validating && !error
+  const showSuggestions = suggesting && !clipped
   const expanded = Boolean(showSuggestions && matches.length)
   const edit = (next: string) => {
     setText(next)
@@ -90,14 +108,8 @@ export function SymbolTagInput({
         setValidating(false)
       }
     }
-    const other = new Set(otherGroup?.value)
-    const nextConflicts = incoming.filter((symbol) => other.has(symbol))
-    const additions = incoming.filter((symbol) => !other.has(symbol))
-    // 旧版允许裸代码。用户重新选中该品种时，才以规范键替换旧标签。
-    const confirmed = new Set(additions.map(code => label(code).toLowerCase()))
-    const retained = productControl ? value.filter(code => !confirmed.has(code.toLowerCase())) : value
-    onChange(appendUniqueSymbols(retained, additions))
-    setConflicts(appendUniqueSymbols([], nextConflicts))
+    if (otherGroup) otherGroup.onAdd(incoming)
+    else onChange(appendUniqueSymbols(value, incoming))
     edit('')
     setArmed(null)
   }
@@ -117,7 +129,14 @@ export function SymbolTagInput({
       edit('')
       return
     }
-    if (expanded && moveProductHighlight(event, id, matches, active, setActive)) return
+    if (clipped && suggesting && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter')) {
+      event.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        return
+      }
+    }
+    if (suggesting && moveProductHighlight(event, matches, active, setActive)) return
     if (expanded && event.key === 'Enter') {
       event.preventDefault()
       void commit(matches[active]?.code ?? matches.find(product => product.name === text.trim())?.code ?? text)
@@ -200,6 +219,7 @@ export function SymbolTagInput({
             const next = event.target.value
             if (/[\n,，\s]/.test(next)) void commit(next)
             else {
+              if (clipped) event.currentTarget.scrollIntoView({ block: 'nearest', behavior: 'instant' })
               edit(next)
               setFocused(true)
             }
@@ -210,7 +230,7 @@ export function SymbolTagInput({
         />
       </div>
       {showSuggestions && createPortal(<div ref={panel} className="select-pop-in fixed z-50 overflow-y-auto overscroll-contain rounded-lg border border-line bg-popover p-1 text-ink-1 shadow-card">
-        <ProductOptions compact id={id} matches={matches} active={active} pick={code => void commit(code)} />
+        <ProductOptions compact id={id} query={text} matches={matches} active={active} pick={code => void commit(code)} />
       </div>, inputRef.current?.closest('[popover]') ?? document.body)}
       {error && <p role="alert" className="mt-1 text-xs text-warn">{error}</p>}
       {/* 仅承载冲突提示（aria-live）；录入规则说明由调用方在整个分组级别给一次。 */}
@@ -223,8 +243,7 @@ export function SymbolTagInput({
               className="ml-2 cursor-pointer text-warn underline decoration-warn/40 underline-offset-2 hover:decoration-warn"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                otherGroup.onMove(conflicts)
-                setConflicts([])
+                otherGroup.onMove()
                 inputRef.current?.focus()
               }}
             >

@@ -49,8 +49,9 @@ export interface AccountDraft {
 }
 
 interface WizardState {
-  creating: boolean
   acct: AccountDraft
+  creating: boolean
+  createError: Error | null
   setAcct: (patch: Partial<AccountDraft>) => void
   resetAcct: () => void
 }
@@ -96,13 +97,13 @@ const initialAcct: AccountDraft = {
 
 /** 建号向导的跨步骤草稿。组合新建不走向导：列表页弹层创建后直接进编辑器。 */
 export const useWizardStore = create<WizardState>((set) => ({
-  creating: false,
   acct: { ...initialAcct },
-  setAcct: (patch) => set((s) => ({ acct: { ...s.acct, ...patch } })),
-  resetAcct: () => set({ acct: { ...initialAcct } }),
+  creating: false,
+  createError: null,
+  setAcct: (patch) => set((s) => ({ acct: { ...s.acct, ...patch }, createError: null })),
+  resetAcct: () => set({ acct: { ...initialAcct }, createError: null }),
 }))
 
-/** 两种向导、重试及重新进入确认页共用一次创建。离开后只提示，不覆盖新草稿。 */
 export function useWizardCreation() {
   const creating = useWizardStore(state => state.creating)
   const { key } = useLocation()

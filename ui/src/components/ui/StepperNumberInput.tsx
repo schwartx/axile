@@ -1,3 +1,4 @@
+import { hasShortcutModifier } from '@/lib/keyboard'
 import NumberFlow from '@number-flow/react'
 import { useRef, useState } from 'react'
 import type { KeyboardEvent, Ref } from 'react'
@@ -103,12 +104,14 @@ export function StepperNumberInput({
 
   const applyStep = (next: string) => {
     if (next === value) return
+    // 键盘步进仍保留真实光标和选区，失焦后再切回数字动画。
     onChange(next)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (disabled || event.altKey || event.ctrlKey || event.metaKey) return
+    if (disabled) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (hasShortcutModifier(event)) return
       event.preventDefault()
       applyStep(event.key === 'ArrowUp' ? increaseValue : decreaseValue)
       return

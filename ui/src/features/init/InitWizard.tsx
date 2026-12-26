@@ -75,7 +75,7 @@ const COPY: Record<WizardMode, Copy> = {
     confirmLead: '确认无误后保存；axile 会写入配置并自动重启进入正常模式。',
     saveLabel: '保存并启动',
     savingLabel: '启动中…',
-    savedToast: '配置已保存，axile 正在重启…',
+    savedToast: '配置已保存，axile 即将退出…',
   },
   edit: {
     brand: '系统配置',
@@ -621,9 +621,12 @@ export function InitWizard({
                 <span className="flex-1" />
                 <button
                   className="shrink-0 cursor-pointer whitespace-nowrap rounded-[11px] border border-ink-1 bg-ink-1 px-[22px] py-2.5 text-[15px] font-[550] text-surface disabled:opacity-45"
-                  onClick={(event) => {
-                    // 翻页后同一位置变为保存按钮。忽略连击，键盘激活的 detail 为 0。
-                    if (event.detail < 2) onNext()
+                  onKeyDown={event => {
+                    if (event.repeat && event.key === 'Enter') event.preventDefault()
+                  }}
+                  onClick={event => {
+                    // 双击翻页的第二次 click 仍落在原按钮上，不能当成确认。
+                    if (event.detail <= 1) onNext()
                   }}
                   disabled={nextDisabled || saving}
                 >

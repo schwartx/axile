@@ -1,8 +1,7 @@
 import { ChevronLeft } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { AccessibilitySettings } from '@/components/AccessibilitySettings'
-import { trackPanel } from '@/components/ui/panelPosition'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useAccessibilityStore } from '@/stores/accessibility'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
@@ -43,17 +42,49 @@ const OPTIONS: { mode: ThemeMode; label: string; Icon: () => ReactElement }[] = 
 ]
 
 const menuItem = 'flex min-h-7 w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm text-ink-1 hover:bg-option-hover focus-visible:bg-option-hover focus-visible:outline-2 focus-visible:outline-accent'
-const menuPanel = 'fixed overflow-y-auto overscroll-contain rounded-xl border border-line bg-popover p-1 shadow-popover'
 
-function useThemeMenu(open: boolean, trigger: RefObject<HTMLButtonElement | null>, submenu = false) {
-  const ref = useRef<HTMLDivElement>(null)
+const PALETTE_WIDTH = 128
+
+// 顶栏可能换行。菜单只在自己的可用区域内滚动，避免焦点带动整个应用外壳。
+function useThemeMenu(open: boolean, trigger: RefObject<HTMLButtonElement | null>, side: 'below' | 'left') {
+  const menu = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const anchor = trigger.current
-    const menu = ref.current
-    if (!open || !anchor || !menu) return
-    return trackPanel(anchor, menu, submenu ? 'left' : 'below')
-  }, [open, submenu, trigger])
-  return ref
+    const panel = menu.current
+    if (!open || !anchor || !panel) return
+
+    const place = () => {
+      const rect = anchor.getBoundingClientRect()
+      const inset = 6
+      const width = panel.offsetWidth
+      const top = side === 'below'
+        ? Math.max(inset, Math.min(rect.bottom + inset, window.innerHeight - rect.height - inset * 2))
+        : Math.max(inset, Math.min(rect.top, window.innerHeight - panel.offsetHeight - inset))
+      const left = side === 'below' ? Math.max(rect.right - width, PALETTE_WIDTH + inset) : rect.left - width
+      panel.style.top = `${top}px`
+      panel.style.left = `${Math.max(inset, Math.min(left, window.innerWidth - width - inset))}px`
+      if (side === 'below') panel.style.maxHeight = `${window.innerHeight - top - inset}px`
+    }
+
+    place()
+    const parent = anchor.closest('[role="menu"]')
+    const observer = new ResizeObserver(() => {
+      place()
+      if (panel.scrollHeight > panel.clientHeight) {
+        panel.querySelector('button[aria-expanded="true"], button:focus')?.scrollIntoView({ block: 'nearest' })
+      }
+    })
+    observer.observe(panel)
+    observer.observe(parent ?? anchor.closest('header') ?? anchor)
+    parent?.addEventListener('scroll', place)
+    window.addEventListener('resize', place)
+    return () => {
+      observer.disconnect()
+      parent?.removeEventListener('scroll', place)
+      window.removeEventListener('resize', place)
+    }
+  }, [open, side, trigger])
+  return menu
 }
 
 function PaletteMenu({ onSelect }: { onSelect: () => void }) {
@@ -62,45 +93,27 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
   const storageAvailable = useAccessibilityStore((s) => s.storageAvailable)
   const [expanded, setExpanded] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
-  const menu = useThemeMenu(expanded, trigger, true)
+  const menu = useThemeMenu(expanded, trigger, 'left')
   const closeTimer = useRef<number | undefined>(undefined)
-  const cancelClose = useCallback(() => {
+  useEffect(() => () => window.clearTimeout(closeTimer.current), [])
+
+  const expand = () => {
     window.clearTimeout(closeTimer.current)
-    closeTimer.current = undefined
-  }, [])
-  const deferClose = useCallback(() => {
-    cancelClose()
-    closeTimer.current = window.setTimeout(() => {
-      closeTimer.current = undefined
-      if (!menu.current?.contains(document.activeElement)) setExpanded(false)
-    }, 250)
-  }, [cancelClose, menu])
-  useEffect(() => {
-    if (!expanded) return
-    // 斜向经过相邻行时，只在指针仍向左侧子菜单靠近时延续等待。
-    const follow = (event: PointerEvent) => {
-      if (closeTimer.current === undefined || event.movementX >= 0 || event.pointerType !== 'mouse') return
-      const box = menu.current?.getBoundingClientRect()
-      if (box && event.clientX >= box.right && event.clientY >= box.top && event.clientY <= box.bottom) deferClose()
-    }
-    document.addEventListener('pointermove', follow)
-    return () => {
-      document.removeEventListener('pointermove', follow)
-      cancelClose()
-    }
-  }, [expanded, menu, deferClose, cancelClose])
-  const openFromKeyboard = () => {
-    cancelClose()
     setExpanded(true)
+  }
+  const openFromKeyboard = () => {
+    expand()
     requestAnimationFrame(() => menu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus())
   }
 
   return <div className="relative" onPointerEnter={(event) => {
-    if (event.pointerType !== 'mouse') return
-    cancelClose()
-    setExpanded(true)
+    if (event.pointerType === 'mouse') expand()
   }} onPointerLeave={(event) => {
-    if (event.pointerType === 'mouse') deferClose()
+    if (event.pointerType !== 'mouse') return
+    // 斜向移往子菜单时会短暂穿过相邻行。进入子菜单或用键盘展开时取消收起。
+    closeTimer.current = window.setTimeout(() => {
+      if (!menu.current?.contains(document.activeElement)) setExpanded(false)
+    }, 240)
   }} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false)
   }} onKeyDown={(event) => {
@@ -120,7 +133,8 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
       <span className="flex-1">主题色</span>
     </button>
     {expanded && <div ref={menu} role="menu" aria-label="主题色"
-      className={`${menuPanel} z-10 w-32`}
+      style={{ width: PALETTE_WIDTH }}
+      className="fixed z-10 max-h-[calc(100dvh-12px)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-popover p-1 shadow-popover"
       onKeyDown={(event) => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
         event.preventDefault()
@@ -145,11 +159,6 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
   </div>
 }
 
-/** 当前是否呈深色（用于触发按钮图标）。 */
-function effectiveDark(mode: ThemeMode): boolean {
-  return mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-}
-
 /** 主题切换及无障碍设置的唯一入口。 */
 export function ThemeToggle() {
   const mode = useThemeStore((s) => s.mode)
@@ -157,7 +166,7 @@ export function ThemeToggle() {
   const [open, setOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const menu = useThemeMenu(open, triggerRef)
+  const menu = useThemeMenu(open, triggerRef, 'below')
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -176,8 +185,6 @@ export function ThemeToggle() {
     }
   }, [open])
 
-  const Trigger = effectiveDark(mode) ? MoonIcon : SunIcon
-
   return (
     <div className="relative" ref={ref} onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
@@ -195,14 +202,15 @@ export function ThemeToggle() {
         aria-expanded={open}
         aria-label="切换主题"
       >
-        <Trigger />
+        <span className="dark:hidden"><SunIcon /></span>
+        <span className="hidden dark:block"><MoonIcon /></span>
       </button></Tooltip>
 
       {open && (
         <div
           ref={menu}
           role="menu"
-          className={`${menuPanel} z-[37] w-[150px]`}
+          className="fixed z-[37] min-w-[150px] overflow-y-auto overscroll-contain rounded-xl border border-line bg-popover p-1 shadow-popover"
           onKeyDown={(event) => {
             if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
             if ((event.target as HTMLElement).closest('[role="menu"]') !== event.currentTarget) return

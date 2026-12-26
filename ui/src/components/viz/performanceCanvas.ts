@@ -12,6 +12,7 @@ import { type ClosedGap, closedRangeLabel } from '@/features/history/timeScale'
 import { executionGroups, type ExecutionGroup, drawExecutionMarkers, drawExecutionRing, drawSelectionGuide } from '@/features/history/executionMarkers'
 
 export const CHART_HEIGHT = 528
+export const MIN_PLOT_HEIGHT = 245
 export const PLOT = { left: 12, right: 48, top: 8, bottom: 420 }
 export const BINDING_HEIGHT = 34
 export function chartLayout(bottom = PLOT.bottom, zoomed = false, hasBindings = false) {
@@ -84,9 +85,25 @@ export function chartAxis(scene: ChartScene) {
   if (scene.fixedAxis) return scene.fixedAxis
   if (scene.returnRange) return rangedValueAxis(scene.returnRange)
   const keys = seriesKeys(scene.daily, scene.backtestMode)
-  const values = scene.data.points.flatMap((p, i) => scene.times[i] >= scene.viewport.start && scene.times[i] <= scene.viewport.end || !scene.daily && (scene.times[i] < scene.viewport.start && (scene.times[i + 1] ?? Infinity) >= scene.viewport.start || scene.times[i] > scene.viewport.end && (scene.times[i - 1] ?? -Infinity) <= scene.viewport.end)
-    ? keys.flatMap(key => typeof p[key] === 'number' && Number.isFinite(p[key]) ? [p[key]!] : []) : [])
-  return niceReturnAxis(values)
+  // 只需可见点的极值。折线跨过视口边缘时也要计入相邻点。
+  const { times, viewport, daily } = scene
+  let low = 0, high = 0
+  for (let i = 0; i < scene.data.points.length; i++) {
+    const time = times[i]
+    const inside = time >= viewport.start && time <= viewport.end
+    const adjacent = !daily && (
+      (time < viewport.start && (times[i + 1] ?? Infinity) >= viewport.start) ||
+      (time > viewport.end && (times[i - 1] ?? -Infinity) <= viewport.end)
+    )
+    if (!inside && !adjacent) continue
+    for (const key of keys) {
+      const value = scene.data.points[i][key]
+      if (value == null || !Number.isFinite(value)) continue
+      low = Math.min(low, value)
+      high = Math.max(high, value)
+    }
+  }
+  return niceReturnAxis([low, high])
 }
 
 export function returnY(value: number, axis: ReturnType<typeof niceReturnAxis>, layout = PLOT) {

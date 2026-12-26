@@ -1,3 +1,4 @@
+import { hasShortcutModifier } from '@/lib/keyboard'
 import { useId, useRef, type ReactElement, type ReactNode } from 'react'
 import { Check } from 'lucide-react'
 
@@ -60,7 +61,7 @@ export function ChoiceGroup<T extends string>({
           className={`min-w-0 cursor-pointer text-left text-ink-2 hover:text-ink-1 aria-checked:text-ink-1 ${ITEM_LAYOUT[variant]} transition-colors duration-200 motion-reduce:transition-none focus-visible:outline-2 ${variant === 'pairedCards' ? '' : 'focus-visible:outline-offset-2'} focus-visible:outline-accent disabled:cursor-default disabled:opacity-40`}
           onClick={() => onChange(option.value)}
           onKeyDown={(event) => {
-            if (event.altKey || event.ctrlKey || event.metaKey) return
+            if (hasShortcutModifier(event)) return
             const current = enabled.indexOf(index)
             let target: number | undefined
             if (event.key === 'Home') target = enabled[0]

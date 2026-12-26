@@ -1,4 +1,6 @@
 import { journalLabels } from '@/features/account/useAccountNavigation'
+import { MIN_PLOT_HEIGHT } from '@/components/viz/performanceCanvas'
+import { anchorPerformancePanel } from '@/features/history/anchorPerformancePanel'
 import { performanceUnits, type PerformanceUnit } from '@/features/history/performanceAmounts'
 import { ReturnCalendar } from '@/features/history/ReturnCalendar'
 import { ManualQuotePanel } from '@/features/history/ManualQuotePanel'
@@ -19,7 +21,6 @@ import { PerformanceChartPlaceholder } from '@/features/history/PerformanceChart
 import { ObservationEndpointPicker } from '@/features/history/ObservationEndpointPicker'
 import { AccountPageTitle } from '@/features/account/pageHead'
 import { Toggle } from '@/features/account/editUi'
-import { anchorPanel } from '@/components/ui/panelPosition'
 import { FeeControl } from '@/features/history/FeeControl'
 import { getAccount } from '@/lib/api/accounts'
 import { updateAccount } from '@/features/account/updateAccount'
@@ -52,31 +53,30 @@ const BACKTEST_MODES: Array<{ value: BacktestMode; label: string }> = [
 const SCALES: Array<{ value: TimeScaleMode; label: string }> = [
   { value: 'observations', label: '观测序列' }, { value: 'natural', label: '自然时间' },
 ]
+/** 吸顶后至少保留一块完整的最小绘图区，键盘滚动也要让开筛选栏。 */
+function fitPerformanceHeader(header: HTMLDivElement | null) {
+  const main = header?.closest<HTMLElement>('main.app-workspace')
+  if (!header || !main) return
+  const previous = main.style.scrollPaddingTop
+  const fit = () => {
+    const height = header.offsetHeight
+    const sticky = main.clientHeight - height >= MIN_PLOT_HEIGHT
+    header.style.position = sticky ? '' : 'relative'
+    main.style.scrollPaddingTop = sticky ? `${height}px` : previous
+  }
+  const observer = new ResizeObserver(fit)
+  observer.observe(header)
+  observer.observe(main)
+  return () => {
+    observer.disconnect()
+    main.style.scrollPaddingTop = previous
+  }
+}
+
 function historyLoadingMessage(metadata: AnalysisMetadata | null, loadingResult: boolean) {
   if (loadingResult) return '正在读取绩效结果'
   if (metadata?.status === 'pending' || metadata?.status === 'stale') return '正在计算绩效'
   if (metadata?.status === 'failed' && metadata.retry_at != null) return '计算失败，等待重试'
-}
-
-/** 筛选栏换行后至少留下半个工作区，焦点滚动时避开吸顶区域。 */
-function fitPerformanceHeader(header: HTMLDivElement | null) {
-  const main = header?.closest<HTMLElement>('main.app-workspace')
-  if (!header || !main) return
-  const padding = main.style.scrollPaddingTop
-  const update = () => {
-    const height = header.offsetHeight
-    const sticky = height * 2 <= main.clientHeight
-    header.style.position = sticky ? '' : 'relative'
-    main.style.scrollPaddingTop = sticky ? `${height}px` : padding
-  }
-  const observer = new ResizeObserver(update)
-  observer.observe(header)
-  observer.observe(main)
-  update()
-  return () => {
-    observer.disconnect()
-    main.style.scrollPaddingTop = padding
-  }
 }
 
 function PerformanceRefresh({ busy, disabled, error, retrying, onRefresh }: {
@@ -98,13 +98,13 @@ function PerformanceRefresh({ busy, disabled, error, retrying, onRefresh }: {
     <Tooltip content={hint} arrow>
       <button type="button" aria-label={hint} aria-busy={busy} aria-disabled={!error && disabled}
         aria-haspopup={error ? 'dialog' : undefined} popoverTarget={error ? panelId : undefined}
-        ref={error ? anchorPanel : undefined} onClick={error || disabled ? undefined : onRefresh}
+        ref={error ? anchorPerformancePanel : undefined} onClick={error || disabled ? undefined : onRefresh}
         className={`grid size-8 shrink-0 place-items-center rounded-lg focus-visible:outline-accent ${error ? 'cursor-pointer text-warn hover:bg-fill' : disabled ? '' : 'cursor-pointer hover:bg-fill'}`}>
         {error ? <TriangleAlert size={16} aria-hidden /> : <RefreshCw size={16} aria-hidden className={spinning ? 'animate-spin motion-reduce:animate-none' : ''} />}
       </button>
     </Tooltip>
     {error && <div id={panelId} popover="auto" role="dialog" aria-label="绩效重算失败"
-      className="fixed inset-auto m-0 w-[19rem] overflow-y-auto overscroll-contain max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-popover p-3 text-sm text-ink-2 shadow-card">
+      className="fixed inset-auto m-0 [--panel-width:19rem] w-[var(--panel-width)] max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-popover p-3 text-sm text-ink-2 shadow-card">
       <ErrorNotice embedded intent="read" variant="compact" title="重算失败，当前展示上次结果" error={error} />
       <div className="mt-2 flex items-center justify-end gap-2 text-xs">
         {retrying && <span>等待自动重试</span>}
@@ -172,21 +172,20 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const pendingTarget = rangeChanged && nextSnapshot.range === range
     && lastSnapshot.result.observation_count >= 2 && lastSnapshot.result.points.length >= 2
     && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? nextSnapshot : null
-  if (nextSnapshot && nextSnapshot !== lastSnapshot && !pendingTarget) {
-    setLastSnapshot(nextSnapshot)
-  }
+  if (nextSnapshot && nextSnapshot !== lastSnapshot && !pendingTarget) setLastSnapshot(nextSnapshot)
   const rangeTarget = useMemo<RangeTarget | undefined>(() => pendingTarget ? {
     chart: pendingTarget,
-    finish: () => {
-      performanceViewports.delete(`${accountId}:${pendingTarget.range}`)
-      setLastSnapshot(pendingTarget)
-    },
-  } : undefined, [accountId, pendingTarget])
+    finish: () => setLastSnapshot(pendingTarget),
+  } : undefined, [pendingTarget])
   const snapshot = lastSnapshot
-  // 图表和明细查询同时使用新快照中的精确观测，避免切换范围时短暂查询旧选区。
-  const selection = useMemo(() => snapshot
+  // 新图接手时先核对观测，再生成成本查询和执行记录链接，避免短暂使用失效的端点。
+  const selection = useMemo(() => snapshot && requestedSelection
     ? reconcileSelection(requestedSelection, snapshot.result.points, snapshot.execution_index)
-    : requestedSelection, [snapshot, requestedSelection])
+    : requestedSelection, [requestedSelection, snapshot])
+  if (selection !== requestedSelection) {
+    setSelection(selection)
+    setSelectionNotice(!selection)
+  }
   const slideInterval = pickerSelection != null && pickerSelection === selection
   const repair = useRef<{ version: string; message: string } | null>(null)
   const toast = useToastStore(s => s.toast)
@@ -197,6 +196,11 @@ function AccountHistory({ accountId }: { accountId: number }) {
     }
   }, [snapshot, toast])
   const displayedRange = snapshot?.range ?? range
+  const selectRange = (next: RangeKey) => {
+    // 用户主动切换时展示整个目标范围，不依赖动画回调；从执行记录返回仍保留缩放。
+    if (next !== displayedRange) performanceViewports.delete(`${accountId}:${next}`)
+    setRange(next)
+  }
   const data = snapshot?.result
   const restoreScroll = useRef(performanceViews.get(accountId)?.scroll ?? null)
   useEffect(() => {
@@ -222,11 +226,6 @@ function AccountHistory({ accountId }: { accountId: number }) {
     })
     return () => cancelAnimationFrame(frame)
   }, [data])
-  useEffect(() => {
-    if (selection === requestedSelection) return
-    if (!selection) setSelectionNotice(true)
-    setSelection(selection)
-  }, [selection, requestedSelection])
   const selectionKey = JSON.stringify(selectionQuery(selection))
   const portfolios = useRead(useCallback((s: AbortSignal) => getPortfolios(s, 'all'), []), { queryKey: 'performance-portfolios' })
   const portfolioNames = useMemo(() => new Map(portfolios.data?.data.flatMap(p => p.id == null ? [] : [[p.id, p.name] as const]) ?? []), [portfolios.data])
@@ -362,7 +361,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const intervalEnd = selection?.kind === 'interval' ? selection.end : intervalTimes.at(-1)
 
   const settingsPanel = <div id={settingsId} popover="auto" role="dialog" aria-label="绩效图表设置"
-    className="fixed inset-auto m-0 w-[19rem] overflow-y-auto overscroll-contain max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-popover p-3.5 text-[13px] text-ink-2 shadow-card">
+    className="fixed inset-auto m-0 [--panel-width:19rem] w-[var(--panel-width)] max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain rounded-xl border border-line bg-popover p-3.5 text-[13px] text-ink-2 shadow-card">
     <div className="grid grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-x-3 gap-y-3">
       <div className="flex items-center">
         回测口径
@@ -382,10 +381,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
     </div>
     {!parsed && !editingFee && <p role="alert" className="mt-3 text-xs text-warn">费率须大于等于 0 且小于 10000 BP</p>}
     {draft && (dirty || !parsed || saving) && <div className="mt-3 flex justify-end gap-2 border-t border-line pt-3">
-      <button type="button" disabled={saving} onClick={event => {
-        event.currentTarget.closest('[popover]')?.querySelector('input')?.focus()
-        setDraft(null)
-      }}
+      <button type="button" disabled={saving} onClick={() => setDraft(null)}
         className="cursor-pointer rounded-lg px-3 py-1.5 hover:bg-fill disabled:opacity-45">还原</button>
       <button type="button" disabled={!dirty || saving || !settings || backtestBusy} onClick={() => void save()}
         className="cursor-pointer rounded-lg bg-ink-1 px-3 py-1.5 font-medium text-surface disabled:cursor-default disabled:opacity-45">
@@ -426,10 +422,10 @@ function AccountHistory({ accountId }: { accountId: number }) {
               <button type="button" aria-label="绩效数据说明" className="inline-flex h-[30px] w-6 min-h-0! shrink-0 items-center justify-center rounded text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent"><Info size={15} aria-hidden="true" /></button>
             </Tooltip>
           </div>
-          <fieldset><legend className="sr-only">绩效时间范围</legend><Segmented size="sm" className="[&_button]:min-h-6" value={range} options={RANGES} onChange={setRange} /></fieldset>
+          <fieldset><legend className="sr-only">绩效时间范围</legend><Segmented size="sm" className="[&_button]:min-h-6" value={range} options={RANGES} onChange={selectRange} /></fieldset>
           <div className="flex items-center gap-1.5">
             <button type="button" aria-label="自定义区间" aria-haspopup="dialog" popoverTarget={intervalId}
-              ref={anchorPanel} title={selectionLabel(selection) || '自定义区间'}
+              ref={anchorPerformancePanel} title={selectionLabel(selection) || '自定义区间'}
               className={`flex h-8 min-w-0 cursor-pointer items-center gap-1 rounded-lg px-1 text-xs @sm:gap-1.5 @sm:px-2 hover:bg-fill ${selection ? 'bg-fill text-accent' : 'text-ink-2'}`}>
               <CalendarDays size={14} className="shrink-0" aria-hidden />
               <span className="hidden @md:inline">{selection?.kind === 'interval' ? '已选区间' : '自定义区间'}</span>
@@ -442,16 +438,20 @@ function AccountHistory({ accountId }: { accountId: number }) {
           </div>
           <div id={intervalId} popover="auto" role="dialog" aria-label="分析区间"
             onBeforeToggle={event => {
-              if (event.target === event.currentTarget) setIntervalOpen(event.newState === 'open')
+              if (event.target === event.currentTarget && event.newState === 'open') setIntervalOpen(true)
             }}
-            className="fixed inset-auto m-0 w-[17rem] overflow-y-auto overscroll-contain max-w-[calc(100vw-1rem)] space-y-3 rounded-xl border border-line bg-popover p-4 text-sm text-ink-2 shadow-card">
+            onToggle={event => {
+              // 整层关闭并交还焦点后才丢弃未选时刻的日期，内层日历开关不打断本次编辑。
+              if (event.target === event.currentTarget && event.newState === 'closed') setIntervalOpen(false)
+            }}
+            className="fixed inset-auto m-0 [--panel-width:17rem] w-[var(--panel-width)] max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto overscroll-contain space-y-3 rounded-xl border border-line bg-popover p-4 text-sm text-ink-2 shadow-card">
             <h2 className="font-semibold text-ink-1">自定义区间</h2>
             {intervalOpen && [{ label: '起点', value: intervalStart, other: intervalEnd }, { label: '终点', value: intervalEnd, other: intervalStart }]
               .map(({ label, value, other }) => <ObservationEndpointPicker key={label} label={label} value={value} other={other}
                 times={intervalTimes} onChange={time => {
                   if (other == null) return
-                  const interval = intervalSelection(time, other)
                   setSelectionNotice(false)
+                  const interval = intervalSelection(time, other)
                   setPickerSelection(interval)
                   setSelection(interval)
                 }} />)}
@@ -468,7 +468,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
             <PerformanceRefresh busy={!!snapshot && (refreshing || computing) && !showingPreviousRange && !refreshError}
               disabled={saving || reloading || (!refreshError && (performance.checking || waitingForRange))}
               error={refreshError} retrying={retrying} onRefresh={() => void refresh()} />
-            <button type="button" aria-label="图表设置" aria-haspopup="dialog" popoverTarget={settingsId} ref={anchorPanel}
+            <button type="button" aria-label="图表设置" aria-haspopup="dialog" popoverTarget={settingsId} ref={anchorPerformancePanel}
               className={`grid size-8 cursor-pointer place-items-center rounded-lg hover:bg-fill ${dirty ? 'text-accent' : ''}`}>
               <Settings size={17} aria-hidden />
             </button>
@@ -500,7 +500,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
       <ErrorNotice intent="mutation" title="刷新请求失败" error={performance.refreshError} variant="compact" onRetry={() => void refresh()} />
     </>}
     {snapshot && loadingMessage && <p role="status" className="py-1 text-xs text-ink-3" data-testid="performance-loading-status">{loadingMessage}</p>}
-    {selectionNotice && <p role="status" className="py-1 text-xs text-ink-3">当前范围缺少原选区的观测，请重新选择。</p>}
+    {selectionNotice && <p role="status" className="py-1 text-xs text-ink-3">数据已更新，原选区已失效，请重新选择。</p>}
     <ErrorNotice intent="read" title="区间成本读取失败" error={intervalCosts.error} hasData={intervalCosts.data != null} variant="compact" onRetry={intervalCosts.refresh} />
     <ErrorNotice intent="read" title="费率试算不可用，当前保留正式曲线" error={dirty ? feeInputs.error ?? trial.error : null} variant="compact" onRetry={refreshFeeInputs} />
     {dirty && <p role="status" className="py-2 text-xs text-warn">费率试算 {fee} BP · 未保存 · {trialMessage}<button type="button" className="ml-3 text-accent hover:underline" onClick={() => setDraft(null)}>取消试算</button></p>}

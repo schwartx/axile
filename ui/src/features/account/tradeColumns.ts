@@ -1,3 +1,4 @@
+import { recordDecimal, recordMoney } from '@/features/account/recordNumbers'
 import { displayCurrencyUnit } from '@/lib/format'
 import { orderOffset } from '@/features/account/currentOrdersModel'
 import type { AccountTrade } from '@/lib/api/orders'
@@ -11,12 +12,10 @@ export interface TradeColumn {
   color?: (trade: AccountTrade) => string
 }
 
-const decimal = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 12 })
-const amount = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const number = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—'
-  : value !== 0 && Math.abs(value) < 1e-12 ? String(value) : decimal.format(value)
+  : value !== 0 && Math.abs(value) < 1e-12 ? String(value) : recordDecimal(value)
 const money = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—'
-  : amount.format(value)
+  : recordMoney(value)
 const offset: TradeColumn = { key: 'offset', label: '开平', text: trade => trade.offset ? orderOffset(trade.offset) : '—' }
 const fee: TradeColumn = { key: 'commission', label: '手续费', numeric: true, text: trade => number(trade.commission) }
 

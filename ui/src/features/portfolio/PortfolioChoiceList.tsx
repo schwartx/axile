@@ -33,7 +33,10 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
   const refresh = useDomainStore((s) => s.refreshPortfolios)
   const [preview, setPreview] = useState<PortfolioLite | null>(null)
   const groupName = useId()
-  const targets = usePortfoliosTargets(portfolios)
+  const { states, refresh: retryTarget } = usePortfoliosTargets(
+    portfolios?.map(p => p.id) ?? [],
+    portfolios?.map(p => `${p.id}:${p.updated_at}`).join(','),
+  )
 
   return (
     <div className="grid grid-cols-1 gap-3">
@@ -45,7 +48,7 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
           disabled={portfolios == null} onSelect={() => onSelect(null)} />}
         {portfolios?.map((p) => (
           <PortfolioChoiceCard compactRows={compactRows} key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
-            target={p.id == null ? undefined : targets[p.id]} onSelect={onSelect} onPreview={setPreview} />
+            target={p.id == null ? undefined : states[p.id]} onRetry={retryTarget} onSelect={onSelect} onPreview={setPreview} />
         ))}
         {preview && <PortfolioCodePreview portfolio={preview} selected={selectedId === preview.id && preview.id != null}
           onClose={() => setPreview(null)} onSelect={() => { onSelect(preview.id); setPreview(null) }} />}

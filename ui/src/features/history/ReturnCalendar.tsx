@@ -141,18 +141,20 @@ function CalendarMonth({ data, mode, trial, unit: initialUnit, currency }: Displ
     setHover(null)
     setMonth(value.slice(0, 7))
   }
-  // 原生 disabled 会在到达月界时把正在操作的按钮焦点交给页面正文。
-  const atFirst = month <= first.slice(0, 7)
-  const atLast = month >= today.slice(0, 7)
-  const thisMonth = month === today.slice(0, 7)
+  // 到达边界时保留按钮的当前焦点。原生 disabled 会把下一次空格交给底层页面。
+  const monthAction = (disabled: boolean, go: () => void) => ({
+    'aria-disabled': disabled,
+    tabIndex: disabled ? -1 : 0,
+    onClick: disabled ? undefined : go,
+  })
   const control = 'grid size-8 place-items-center rounded-lg hover:bg-fill aria-disabled:opacity-35 focus-visible:outline-accent'
   return <div className="px-2 py-3 text-xs text-ink-2 tabular-nums sm:px-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-1">
-        <button type="button" className={control} aria-label="上个月" aria-disabled={atFirst} onClick={atFirst ? undefined : () => changeMonth(moveMonth(month + '-01', -1))}><ChevronLeft size={16} /></button>
-        <strong className="w-24 text-center text-sm font-semibold text-ink-1">{month.slice(0, 4)} 年 {Number(month.slice(5))} 月</strong>
-        <button type="button" className={control} aria-label="下个月" aria-disabled={atLast} onClick={atLast ? undefined : () => changeMonth(moveMonth(month + '-01', 1))}><ChevronRight size={16} /></button>
-        <button type="button" className="h-7 rounded-md px-2 hover:bg-fill aria-disabled:opacity-50 focus-visible:outline-accent" aria-disabled={thisMonth} onClick={thisMonth ? undefined : () => changeMonth(today)}>本月</button>
+        <button type="button" className={control} aria-label="上个月" {...monthAction(month <= first.slice(0, 7), () => changeMonth(moveMonth(month + '-01', -1)))}><ChevronLeft size={16} /></button>
+        <strong aria-live="polite" className="w-24 text-center text-sm font-semibold text-ink-1">{month.slice(0, 4)} 年 {Number(month.slice(5))} 月</strong>
+        <button type="button" className={control} aria-label="下个月" {...monthAction(month >= today.slice(0, 7), () => changeMonth(moveMonth(month + '-01', 1)))}><ChevronRight size={16} /></button>
+        <button type="button" className="h-7 rounded-md px-2 hover:bg-fill aria-disabled:opacity-50 focus-visible:outline-accent" {...monthAction(month === today.slice(0, 7), () => changeMonth(today))}>本月</button>
       </div>
       <Segmented size="sm" radio ariaLabel="日历显示单位" value={unit} options={calendarUnits} onChange={setUnit} />
       <fieldset className="flex items-center gap-2"><legend className="sr-only">日历指标</legend><Segmented size="sm" options={unit === 'equity' ? [...metrics.slice(0, 2), { value: 'gap', label: '权益差' }] : metrics} value={metric} onChange={setMetric} />

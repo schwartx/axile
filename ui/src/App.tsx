@@ -3,7 +3,8 @@ import { accountSettingsSections, accountSettingsUrl, type AccountSettingsSectio
 import { AccountEditGuard } from '@/features/account/AccountEditGuard'
 import { LocalEditorPage } from '@/features/editor/LocalEditorPage'
 import { useEffect, useState } from 'react'
-import { createBrowserRouter, Navigate, useParams, useLocation, Outlet, RouterProvider, ScrollRestoration } from 'react-router'
+import { createBrowserRouter, matchPath, Navigate, useParams, useLocation, Outlet, ScrollRestoration } from 'react-router'
+import { RouterProvider } from 'react-router/dom'
 import { AccountConnectionAlerts } from '@/features/account/AccountConnectionAlerts'
 import { AppShell } from '@/components/AppShell'
 import { cancelCurveTransition, observeCurveNavigation } from '@/features/history/curveTransition'
@@ -12,6 +13,7 @@ import { initStatus, initValuesFromStatus, type InitValues } from '@/lib/api/ini
 import { browserTitle } from '@/lib/browserTitle'
 import { useDomainSync } from '@/stores/domain'
 import { useBrokerCatalogSync } from '@/stores/brokers'
+import { useUiUpdate } from '@/lib/hooks/useUiUpdate'
 import { useBusinessSync } from '@/lib/api/businessStream'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { AccountDetailPage } from '@/pages/AccountDetailPage'
@@ -58,6 +60,7 @@ function ConfiguredApp() {
   useBrokerCatalogSync()
   useDomainSync()
   useBusinessSync()
+  useUiUpdate()
   return (
     <>
       <AccountConnectionAlerts />
@@ -175,6 +178,28 @@ observeCurveNavigation(router.state.location, router.state.historyAction)
 const unsubscribeCurveNavigation = router.subscribe(state => observeCurveNavigation(state.location, state.historyAction))
 if (import.meta.hot) import.meta.hot.dispose(() => { unsubscribeCurveNavigation(); cancelCurveTransition() })
 
+// POP 会按路径复用之前的页面过渡，即使打开设置时明确禁用了过渡。
+// 仅过滤传给 Provider 的这次动画选项，保留路由的实时 getter 和原始历史记录。
+const appRouter: typeof router = Object.create(router)
+appRouter.subscribe = listener => router.subscribe((state, options) => {
+  const transition = options.viewTransitionOpts
+  if (state.historyAction === 'POP' && transition && transition.currentLocation.pathname === transition.nextLocation.pathname) {
+    const before = new URLSearchParams(transition.currentLocation.search)
+    const after = new URLSearchParams(transition.nextLocation.search)
+    if (['settings', 'accountSettings'].some(key => before.get(key) !== after.get(key))) {
+      return listener(state, { ...options, viewTransitionOpts: undefined })
+    }
+  }
+  // 从卡片进入详情时，在快照更新回调内完成换页，避免等待下一次渲染期间侧栏点击落在 HTML 上。
+  if (transition && (transition.currentLocation.pathname === '/' || transition.currentLocation.pathname === '/portfolios')) {
+    const to = transition.nextLocation.pathname
+    if (matchPath('/accounts/:id', to) || matchPath('/portfolios/:id/edit', to)) {
+      return listener(state, { ...options, flushSync: true })
+    }
+  }
+  listener(state, options)
+})
+
 export default function App() {
-  return <RouterProvider router={router} />
+  return <RouterProvider router={appRouter} />
 }

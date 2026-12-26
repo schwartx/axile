@@ -11,23 +11,15 @@ export type ChartSelection = { kind: 'day'; day: string; time: number }
   | { kind: 'execution'; recordId: number; time: number }
   | { kind: 'interval'; start: number; end: number } | null
 export type Viewport = { start: number; end: number }
-// 同一观测会参与切换动画、金额换算、选区和绘图。随观测对象一起释放时间缓存。
-const pointTimes = new WeakMap<PerformancePoint, { observed?: string; date: string; time: number }>()
-export function pointTime(point: PerformancePoint) {
-  const { observed_at: observed, date } = point
-  const cached = pointTimes.get(point)
-  if (cached && cached.observed === observed && cached.date === date) return cached.time
-  const time = observed ? shanghaiTime(observed) : chartTime(date)
-  pointTimes.set(point, { observed, date, time })
-  return time
-}
 
-/** 收益口径转换只替换数值，保留同一观测的时间。 */
-export function copyObservation(point: PerformancePoint) {
-  const copy = { ...point }
+// 金额、时间轴和选区共用快照观测。随观测释放缓存，不跨快照按日期复用。
+const pointTimes = new WeakMap<PerformancePoint, { date: string; observed?: string; time: number }>()
+export function pointTime(point: PerformancePoint) {
   const cached = pointTimes.get(point)
-  if (cached) pointTimes.set(copy, cached)
-  return copy
+  if (cached && cached.date === point.date && cached.observed === point.observed_at) return cached.time
+  const time = point.observed_at ? shanghaiTime(point.observed_at) : chartTime(point.date)
+  pointTimes.set(point, { date: point.date, observed: point.observed_at, time })
+  return time
 }
 
 export const precisePoints = (points: PerformancePoint[]) => points.length >= 2 && points.every(p => p.observed_at && Number.isFinite(pointTime(p)))
@@ -105,4 +97,11 @@ export function inSelection(selection: ChartSelection, time: number, recordId?: 
   if (selection.kind === 'execution') return selection.recordId === recordId
   if (selection.kind === 'day') return timeLabel(time).startsWith(selection.day)
   return time > selection.start && time <= selection.end
+}
+
+export function copyObservation(point: PerformancePoint) {
+  const copy = { ...point }
+  const cached = pointTimes.get(point)
+  if (cached) pointTimes.set(copy, cached)
+  return copy
 }

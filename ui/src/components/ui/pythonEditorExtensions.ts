@@ -9,7 +9,10 @@ import { indentationMarkers } from '@replit/codemirror-indentation-markers'
 export const isMac = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 /** 草稿与只读源码共用的阅读、查找及外观设置。 */
-export function readingExtensions() {
+// 主题和缩进线注册到文档，按模块复用，避免每次打开编辑器都追加 CSS 规则。
+export const readingExtensions = createReadingExtensions()
+
+function createReadingExtensions() {
   return [
     indentUnit.of('    '),
     EditorState.tabSize.of(4),
@@ -50,7 +53,7 @@ export function readingExtensions() {
 
 export function editingExtensions(format: () => void, run: () => void) {
   return [
-    readingExtensions(),
+    readingExtensions,
     Prec.high(keymap.of([
       { key: 'Mod-Enter', run: () => { run(); return true } },
       { key: 'Shift-Alt-f', run: () => { format(); return true } },

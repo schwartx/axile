@@ -1,6 +1,6 @@
+import { anchorPerformancePanel } from '@/features/history/anchorPerformancePanel'
 import { useEffect, useId, useRef } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
-import { anchorPanel } from '@/components/ui/panelPosition'
 import { FEE_OPTIONS, feeOption } from '@/features/history/performance'
 
 const PRESETS = FEE_OPTIONS.filter(option => option.value !== 'custom')
@@ -11,7 +11,7 @@ export function FeeControl({ fee, onChange, onEditingChange }: { fee: string; on
   const inputRef = useRef<HTMLInputElement>(null)
   const selected = feeOption(fee)
   const trigger = useRef<HTMLButtonElement>(null)
-  useEffect(() => anchorPanel(trigger.current), [])
+  useEffect(() => anchorPerformancePanel(trigger.current), [])
   return <div role="group" aria-label="单边费率 BP" className="relative flex h-7 min-w-0 items-center rounded-lg border border-line bg-field text-xs text-ink-2 focus-within:border-accent">
     <input ref={inputRef} aria-label="单边费率（BP）" type="text" inputMode="decimal" autoComplete="off" value={fee}
       onFocus={() => onEditingChange(true)} onBlur={() => onEditingChange(false)}
@@ -23,7 +23,7 @@ export function FeeControl({ fee, onChange, onEditingChange }: { fee: string; on
       <ChevronDown size={14} />
     </button>
     <div ref={menuRef} id={id} popover="auto" role="menu" aria-label="常用费率"
-      className="fixed inset-auto m-0 min-w-24 overflow-y-auto overscroll-contain rounded-lg border border-line bg-popover p-1 text-sm text-ink-2 shadow-card"
+      className="fixed inset-auto m-0 max-h-[calc(100dvh-1rem)] w-28 overflow-y-auto overscroll-contain rounded-lg border border-line bg-popover p-1 text-sm text-ink-2 shadow-card"
       onToggle={event => {
         if (event.newState === 'open') {
           const menu = menuRef.current
@@ -41,7 +41,7 @@ export function FeeControl({ fee, onChange, onEditingChange }: { fee: string; on
         }
         if (event.key === 'Escape' || event.key === 'Tab') {
           if (event.key === 'Escape') event.preventDefault()
-          menuRef.current?.hidePopover()
+          event.currentTarget.hidePopover()
           trigger.current?.focus({ preventScroll: true })
         }
       }}>

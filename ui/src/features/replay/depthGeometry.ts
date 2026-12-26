@@ -1,5 +1,5 @@
-import { currentReplayQuote, replayPriceBounds, replayOnBookOrder, replayPriceY, replayQuoteEnd, replayTimeX, type ReplayChartLayout, type ReplayPriceView } from '@/features/replay/chartGeometry'
-import type { ReplayGap, ReplayLevel, ReplayOrder, ReplayProjection, ReplayQuote, ReplayRange, ReplayTrade } from '@/features/replay/types'
+import { currentReplayQuote, defaultReplayPriceView, replayOnBookOrder, replayPriceY, replayQuoteEnd, type ReplayChartLayout, type ReplayPriceView } from '@/features/replay/chartGeometry'
+import type { ReplayGap, ReplayLevel, ReplayOrder, ReplayProjection, ReplayQuote, ReplayTrade } from '@/features/replay/types'
 
 export interface RecordedDepthLevel extends ReplayLevel { side: '买' | '卖'; rank: number | null }
 
@@ -22,85 +22,27 @@ export function replayBestLevel(quote: ReplayQuote, side: '买' | '卖'): Record
   return best ? { ...best, side, rank: 1 } : undefined
 }
 
-/** 买卖一价和有效期只随录制变化。保留空帧，避免跨停报断点连线。 */
-export function replayBestHistory(quotes: ReplayQuote[], through: number, gaps: ReplayGap[]) {
+/** 快照的有效区间和买卖一档只随录制变化；保留空行，避免跨无效报价连线。 */
+export function replayBestQuotes(quotes: ReplayQuote[], gaps: ReplayGap[], through: number) {
   return quotes.map((quote, index) => {
-    if (!currentReplayQuote(quote, quote.time_us, gaps)) return null
+    const next = quotes[index + 1]
+    const valid = currentReplayQuote(quote, quote.time_us, gaps)
+    const end = valid ? replayQuoteEnd(quote, next?.time_us ?? through, through, gaps) : quote.time_us
     return {
-      start: quote.time_us,
-      end: replayQuoteEnd(quote, quotes[index + 1]?.time_us ?? through, through, gaps),
-      recording: quote.recording_id,
-      bid: replayBestLevel(quote, '买')?.price,
-      ask: replayBestLevel(quote, '卖')?.price,
+      time_us: quote.time_us, end,
+      bid: valid ? replayBestLevel(quote, '买')?.price : undefined,
+      ask: valid ? replayBestLevel(quote, '卖')?.price : undefined,
+      join: next != null && end === next.time_us && quote.recording_id === next.recording_id,
     }
   })
-}
-
-/** 两个着色层共用可见的报价路径，每个观测保留独立起点和下一档的跳变。 */
-export function replayBestPaths(history: ReturnType<typeof replayBestHistory>, range: ReplayRange, view: ReplayPriceView, layout: ReplayChartLayout) {
-  // 过长的单条路径在密集盘口上栅格化较慢，分批提交且不截断相邻报价的跳变。
-  const paths: Record<'bid' | 'ask', Path2D[]> = { bid: [], ask: [] }
-  let visible = 0
-  const sides = ['bid', 'ask'] as const
-  for (let i = 0; i < history.length; i++) {
-    const item = history[i]
-    if (!item || item.end < range.start_us || item.start >= range.end_us) continue
-    if (visible++ % 256 === 0) {
-      paths.bid.push(new Path2D())
-      paths.ask.push(new Path2D())
-    }
-    const x = replayTimeX(Math.max(range.start_us, item.start), range, layout)
-    const right = replayTimeX(Math.min(range.end_us, item.end), range, layout)
-    const next = history[i + 1]
-    for (const side of sides) {
-      const price = item[side]
-      if (price == null) continue
-      const path = paths[side].at(-1)!, y = replayPriceY(price, view, layout)
-      path.moveTo(x, y)
-      path.lineTo(Math.max(x + 1, right), y)
-      if (next && next[side] != null && item.end === next.start && item.recording === next.recording) {
-        path.lineTo(right, replayPriceY(next[side], view, layout))
-      }
-    }
-  }
-  return paths
-}
-
-function visitPrices(quotes: ReplayQuote[], orders: ReplayOrder[], trades: ReplayTrade[], visit: (price: number) => void) {
-  for (const quote of quotes) {
-    for (const level of quote.bids) visit(level.price)
-    for (const level of quote.asks) visit(level.price)
-  }
-  for (const order of orders) if (order.price != null) visit(order.price)
-  for (const trade of trades) if (trade.price != null) visit(trade.price)
 }
 
 export function replayObservedPriceView(quotes: ReplayQuote[], orders: ReplayOrder[], trades: ReplayTrade[], tick?: number | null): ReplayPriceView | null {
   const prices = new Set<number>()
-  visitPrices(quotes, orders, trades, price => {
-    if (Number.isFinite(price) && price > 0) prices.add(price)
-  })
-  return replayPriceBounds(prices, tick)
-}
-
-const roundedPrice = new Intl.NumberFormat('en-US', { useGrouping: false, maximumFractionDigits: 12 })
-
-/** 旧录制按整段观察价格取最大小数位，科学计数及超过精度上限时沿用原有舍入。 */
-export function replayObservedDecimals(quotes: ReplayQuote[], orders: ReplayOrder[], trades: ReplayTrade[]): number | undefined {
-  let digits: number | undefined
-  visitPrices(quotes, orders, trades, price => {
-    if (digits === 12 || !Number.isFinite(price)) return
-    const text = String(price)
-    const dot = text.indexOf('.')
-    let places = dot < 0 ? 0 : text.length - dot - 1
-    if (places > 12 || text.includes('e')) {
-      const rounded = roundedPrice.format(price)
-      const point = rounded.indexOf('.')
-      places = point < 0 ? 0 : rounded.length - point - 1
-    }
-    digits = Math.max(digits ?? 0, places)
-  })
-  return digits
+  for (const quote of quotes) for (const level of [...quote.bids, ...quote.asks]) if (Number.isFinite(level.price) && level.price > 0) prices.add(level.price)
+  for (const row of [...orders, ...trades]) if (row.price != null && Number.isFinite(row.price) && row.price > 0) prices.add(row.price)
+  const levels = [...prices].map(price => ({ price, quantity: null }))
+  return levels.length ? defaultReplayPriceView({ bids: levels, asks: [] }, [], tick) : null
 }
 
 export interface ReplayDepthBucket {

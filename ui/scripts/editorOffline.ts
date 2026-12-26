@@ -32,13 +32,21 @@ export function editorOffline(): Plugin {
       }).join('\n')).digest('hex').slice(0, 20)
       // The UI imports the replay entry points, but their data/WASM are unnecessary for editing.
       const files = ['/', ...assets.filter(name => !/\.wasm(?:$|[-.])|raw\.worker|analysis\.worker/.test(name)).map(name => `/${name}`)]
+      const html = bundle['index.html']
+      if (html?.type !== 'asset') this.error('找不到管理前端 HTML')
+      html.source = String(html.source).replace('</head>', `<meta name="axile-ui-version" content="${version}"></head>`)
+      this.emitFile({ type: 'asset', fileName: 'assets/ui-version.json', source: JSON.stringify({
+        version, assets: files.filter(path => path.startsWith('/assets/')),
+      }) })
       this.emitFile({ type: 'asset', fileName: 'editor-sw.js', source: `
 const CACHE = 'axile-editor-${version}';
 const FILES = ${JSON.stringify(files)};
 self.addEventListener('install', event => event.waitUntil((async () => {
   try {
     const cache = await caches.open(CACHE);
-    await cache.addAll(FILES);
+    await cache.addAll(FILES.map(path => new Request(path, { cache: 'reload' })));
+    const home = await cache.match('/');
+    if (!(await home.text()).includes('name="axile-ui-version" content="${version}"')) throw new Error('入口与离线资源版本不一致');
   } catch (error) { await caches.delete(CACHE); throw error; }
 })()));
 self.addEventListener('activate', event => event.waitUntil((async () => {
@@ -52,15 +60,13 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
-  // 首页与在线编辑页都先请求当前版本。断网回退到同一次安装的入口和静态资源。
-  const home = url.pathname === '/' || url.pathname === '/index.html';
-  if (request.mode === 'navigate' && (home || url.pathname === '/editor' || /^(\\/portfolios\\/[^/]+\\/edit|\\/accounts\\/[^/]+\\/edit\\/notification|\\/settings\\/notification)$/.test(url.pathname))) {
+  if (request.mode === 'navigate' && (['/', '/index.html', '/editor'].includes(url.pathname) || /^(\\/portfolios\\/[^/]+\\/edit|\\/accounts\\/[^/]+\\/edit\\/notification|\\/settings\\/notification)$/.test(url.pathname))) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
       if (url.pathname === '/editor') return (await cache.match('/')) || fetch(request);
-      try { return await fetch(request); } catch { return (await cache.match('/')) || Response.error(); }
+      try { return await fetch(request, { cache: 'no-store' }); } catch { return (await cache.match('/')) || Response.error(); }
     })());
-  } else if (FILES.includes(url.pathname)) {
+  } else if (url.pathname.startsWith('/assets/') && FILES.includes(url.pathname)) {
     event.respondWith((async () => (await (await caches.open(CACHE)).match(url.pathname)) || fetch(request))());
   }
 });

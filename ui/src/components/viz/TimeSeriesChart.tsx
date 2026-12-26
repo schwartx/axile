@@ -43,23 +43,25 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
   const base = useRef<HTMLCanvasElement>(null)
   const series = useRef<HTMLCanvasElement>(null)
   const drawSeries = seriesLayer?.draw
-  const [size, setSize] = useState({ width: 0, revision: 0 })
+  // 首次布局同步量宽，跳过占位尺寸的画布分配与绘制。
+  const [size, setSize] = useState({ width: 900, revision: 0 })
   useLayoutEffect(() => {
     const element = surface.current
     if (!element) return
     let revision = 0
-    return observeCanvasSurface(element, width => {
-      const next = { width, revision: ++revision }
+    const measure = () => {
+      const next = { width: Math.max(240, element.clientWidth), revision: ++revision }
       setSize(next); onResize?.(next)
-    })
+    }
+    return observeCanvasSurface(element, measure)
   }, [surface, onResize])
 
   useLayoutEffect(() => {
-    if (!size.width || !surface.current || !base.current || windowMotion) return
+    if (!size.revision || !surface.current || !base.current || windowMotion) return
     draw(base.current, { width: size.width, height, theme: readCanvasTheme(surface.current) })
   }, [draw, height, size, surface, windowMotion])
   useLayoutEffect(() => {
-    if (!size.width || !windowMotion || !surface.current || !base.current) return
+    if (!size.revision || !windowMotion || !surface.current || !base.current) return
     const canvas = base.current, element = surface.current
     const frame = { width: size.width, height, theme: readCanvasTheme(element) }
     windowMotion.draw(canvas, frame, 0)
@@ -75,11 +77,11 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
     return () => cancelAnimationFrame(request)
   }, [windowMotion, height, size, surface])
   useLayoutEffect(() => {
-    if (!size.width || !surface.current || !series.current) return
+    if (!size.revision || !surface.current || !series.current) return
     drawSeries?.(series.current, { width: size.width, height, theme: readCanvasTheme(surface.current) })
   }, [drawSeries, height, size, surface])
   useLayoutEffect(() => {
-    if (!size.width || !surface.current || !overlay.current) return
+    if (!size.revision || !surface.current || !overlay.current) return
     if (windowMotion) prepareCanvas(overlay.current, size.width, height)
     else drawOverlay(overlay.current, { width: size.width, height, theme: readCanvasTheme(surface.current) })
   }, [draw, drawOverlay, height, size, surface, overlay, windowMotion])
@@ -107,12 +109,11 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
     {seriesLayer && <canvas ref={series} aria-hidden="true" className={`pointer-events-none absolute inset-0 h-full w-full${windowMotion ? ' invisible' : ''}`}
       data-chart-series={seriesLayer.transitionName}
       style={{ '--chart-series-name': seriesLayer.transitionName } as CSSProperties} />}
-    {size.width > 0 && interval && !windowMotion && <ChartIntervalHighlight {...interval} plot={navigation.plot(size.width)} viewport={navigation.viewport}
+    {interval && !windowMotion && <ChartIntervalHighlight {...interval} plot={navigation.plot(size.width)} viewport={navigation.viewport}
       scale={navigation.scale} start={navigation.times[0]} end={navigation.times.at(-1)!} />}
     <canvas {...interaction} ref={overlay} data-chart-overlay="" tabIndex={0} role="group" aria-label={label} className="absolute inset-0 h-full w-full cursor-crosshair touch-pan-y outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       onDoubleClick={event => { interaction.onDoubleClick?.(event); if (!event.defaultPrevented) navigation.onReset() }}
       onKeyDown={event => {
-        if (event.ctrlKey || event.metaKey || event.altKey) return
         interaction.onKeyDown?.(event)
         if (event.defaultPrevented) return
         const index = keyboardPoint(event.key, navigation.current, navigation.times.length)

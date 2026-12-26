@@ -1,5 +1,6 @@
-import { journalLabels } from '@/features/account/useAccountNavigation'
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
+import { journalLabels } from '@/features/account/useAccountNavigation'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { matchPath, useLocation } from 'react-router'
 import {
@@ -61,7 +62,8 @@ const SETTINGS_NAV: RailItem[] = [
   { label: '高级设置', icon: Settings2, to: '/settings/advanced', active: pathname => pathname === '/settings/advanced' },
 ]
 function sidebarDestination(to: string, location: ReturnType<typeof useLocation>) {
-  if (to !== '/settings' && to !== '/settings/advanced') return { to, viewTransition: false }
+  if (to === '/' || to === '/portfolios' || to.startsWith('/accounts/')) return { to, workspaceSwitch: true }
+  if (to !== '/settings' && to !== '/settings/advanced') return { to }
   const params = new URLSearchParams(location.search)
   params.set('settings', to === '/settings' ? 'alert' : 'advanced')
   return { to: { pathname: location.pathname, search: params.toString(), hash: location.hash },
@@ -77,8 +79,7 @@ function clampSidebarWidth(width: number): number {
 }
 
 function initialSidebarWidth(): number {
-  if (typeof window === 'undefined') return DEFAULT_WIDTH
-  const width = Number.parseInt(window.localStorage.getItem(SIDEBAR_WIDTH_KEY) ?? '', 10)
+  const width = Number.parseInt(readLayoutPreference(SIDEBAR_WIDTH_KEY) ?? '', 10)
   return Number.isFinite(width) ? clampSidebarWidth(width) : DEFAULT_WIDTH
 }
 
@@ -235,7 +236,7 @@ export function AppSidebar({
   const [dragWidth, setDragWidth] = useState<number | null>(null)
   const saveWidth = (next: number) => {
     setWidth(next)
-    window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next))
+    saveLayoutPreference(SIDEBAR_WIDTH_KEY, next)
   }
 
   useEffect(() => {
@@ -275,7 +276,7 @@ export function AppSidebar({
   const movingSettings = useRef(false)
   const settingsMoveTimers = useRef<number[]>([])
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (mobileOpen) closeButtonRef.current?.focus()
     else if (wasMobileOpen.current && !topModal()) navigationTriggerRef?.current?.focus()
     wasMobileOpen.current = mobileOpen
@@ -285,19 +286,17 @@ export function AppSidebar({
     if (!mobileOpen) return
     const desktop = window.matchMedia('(min-width: 48rem)')
     const closeOnDesktop = () => { if (desktop.matches) onClose?.() }
-    const onKey = (event: KeyboardEvent) => {
+    const keydown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || topModal()) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose?.()
-      } else trapTab(event, sidebarRef.current)
+      if (event.key === 'Escape') { event.preventDefault(); onClose?.() }
+      else trapTab(event, sidebarRef.current)
     }
     closeOnDesktop()
     desktop.addEventListener('change', closeOnDesktop)
-    window.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', keydown)
     return () => {
       desktop.removeEventListener('change', closeOnDesktop)
-      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', keydown)
     }
   }, [mobileOpen, onClose])
 
@@ -379,23 +378,16 @@ export function AppSidebar({
     <>
       <button
         type="button"
-        aria-hidden
+        aria-label="关闭主导航"
+        data-app-navigation=""
         tabIndex={-1}
         onClick={onClose}
         className={`fixed inset-0 z-30 bg-ink-1/20 transition-opacity duration-200 motion-reduce:transition-none md:hidden ${
           mobileOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
       />
-      <aside
+      <aside data-app-navigation=""
         ref={sidebarRef}
-        role={mobileOpen ? 'dialog' : undefined}
-        aria-modal={mobileOpen || undefined}
-        onClickCapture={event => {
-          const current = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[aria-current="page"]')
-          if (!current || current.getAttribute('href') !== location.pathname || !isCurrentTabClick(event, current.target)) return
-          event.preventDefault()
-          onClose?.()
-        }}
         style={{
           '--sidebar-width': `${desktopCollapsed ? RAIL_WIDTH : (dragWidth ?? width)}px`,
           '--sidebar-expanded-width': `${dragWidth ?? width}px`,
@@ -405,7 +397,18 @@ export function AppSidebar({
         } ${desktopCollapsed ? 'md:px-1' : ''} ${
           mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full md:visible'
         }`}
+        id="app-sidebar"
         aria-label="主导航"
+        data-return-focus={mobileOpen ? 'mobile-navigation-trigger' : undefined}
+        role={mobileOpen ? 'dialog' : undefined}
+        aria-modal={mobileOpen || undefined}
+        onClickCapture={event => {
+          // 当前高亮也可能指向详情的上级页；只有路径相同的普通点击才保留筛选。
+          const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[aria-current="page"]') : null
+          if (!link || link.pathname !== location.pathname || link.search || !isCurrentTabClick(event, link.target)) return
+          event.preventDefault()
+          onClose?.()
+        }}
       >
       <div className="mb-2 flex items-center justify-between px-2.5 md:hidden">
         <span className="text-[13px] font-medium text-ink-2">导航</span>
@@ -464,7 +467,7 @@ export function AppSidebar({
 
       <div className="mt-3 border-t border-line pt-3">
         <div className="grid grid-cols-2 gap-1.5">
-          {CREATE_NAV.map(item => <Link key={item.label} to={item.to} viewTransition={false}
+          {CREATE_NAV.map(item => <Link key={item.label} to={item.to}
             className="flex items-center justify-center whitespace-nowrap rounded-chip border border-line px-1.5 py-1.5 text-[13px] text-ink-2 hover:border-border-strong hover:text-ink-1">
             {item.label}
           </Link>)}

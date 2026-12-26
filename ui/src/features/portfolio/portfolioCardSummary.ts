@@ -77,7 +77,7 @@ export function targetDirectionClass(weight: number): string {
   return weight > 0 ? 'text-up' : 'text-down'
 }
 
-const shanghaiTime = new Intl.DateTimeFormat('zh-CN', {
+const targetDateFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
   year: 'numeric',
   month: 'numeric',
@@ -96,7 +96,8 @@ export function formatTargetUpdatedAt(iso: string, now = Date.now()): string {
 
   const parts = (date: Date) => {
     const values = Object.fromEntries(
-      shanghaiTime.formatToParts(date)
+      targetDateFormat
+        .formatToParts(date)
         .filter((part) => part.type !== 'literal')
         .map((part) => [part.type, Number(part.value)]),
     )

@@ -133,7 +133,9 @@
 .replay-crosshair { border-left: 1px dashed var(--color-ink-2); }
 .replay-crosshair-horizontal { border-top: 1px dashed var(--color-ink-2); }
 .replay-inspector-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; color: var(--color-ink-2); gap: 4px 8px; }
+/* 摘要和详情共享滚动区域，避免矮视窗里逐笔列表被压至零高。 */
 .replay-selected-inspection > * { flex-shrink: 0; }
+.replay-inspection-float:not([data-compact]) .replay-inspector-header { position: sticky; top: 0; z-index: 1; background: var(--color-surface); }
 .replay-inspector-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .replay-inspector-header button { display: inline-flex; align-items: center; justify-content: center; min-height: 24px; white-space: nowrap; }
 .replay-inspector-header button[aria-label] { width: 24px; flex-shrink: 0; }
@@ -205,6 +207,7 @@ button.replay-ladder-row:focus-visible { outline: 2px solid var(--color-accent);
 .replay-selected-inspection { font-size: 12px; line-height: 1.6; }
 
 .replay-inspection-float { position: absolute; z-index: 3; display: flex; flex-direction: column; overflow: hidden; padding: 12px; border: 1px solid var(--color-line); border-radius: var(--radius-card); background: var(--color-surface); box-shadow: var(--shadow-card); }
+.replay-inspection-float[data-compact] { padding-block: 6px; }
 .replay-selected-inspection { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 
 .replay-expanded-row > td { padding: 0; }

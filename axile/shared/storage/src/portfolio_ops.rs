@@ -248,41 +248,51 @@ fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, A
     Ok(json!({"account": account, "portfolio_id": portfolio_id, "portfolio": portfolio}))
 }
 
-fn target_snapshot(connection: &Connection, id: i64) -> Result<Value, AnalysisError> {
-    require_portfolio(connection, id)?;
+fn portfolio_target(connection: &Connection, id: i64) -> Result<Value, AnalysisError> {
+    let exists = connection
+        .prepare_cached("SELECT 1 FROM portfolio WHERE id=?1")
+        .map_err(sql)?
+        .exists([id])
+        .map_err(sql)?;
+    if !exists {
+        return Err(AnalysisError::new("NOT_FOUND", "组合不存在"));
+    }
     crate::target_view::portfolio(target_ops::latest_portfolio_target_snapshot(
         connection, id,
     )?)
 }
 
-fn target_snapshots(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+fn portfolio_targets(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let ids = request["ids"]
         .as_array()
-        .ok_or_else(|| invalid("缺少组合 ID"))?
+        .ok_or_else(|| invalid("缺少组合 ID 列表"))?
         .iter()
-        .map(|v| {
-            v.as_i64()
-                .filter(|&id| id > 0)
-                .ok_or_else(|| invalid("组合 ID 无效"))
+        .map(|value| {
+            value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| invalid("无效的组合 ID"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut batch = target_ops::latest_portfolio_targets(connection, &ids);
-    let mut response = json!({"data":{}, "errors":{}});
+    let mut targets = serde_json::Map::new();
     for id in ids {
-        let result = match &mut batch {
+        let snapshot = match &mut batch {
             Ok(rows) => rows
-                .remove(&id)
+                .get(&id)
+                .cloned()
                 .ok_or_else(|| AnalysisError::new("NOT_FOUND", "组合不存在"))
                 .and_then(crate::target_view::portfolio),
-            // 单条历史记录损坏时隔离失败，其他卡片仍可使用同一次读事务的结果。
-            Err(_) => target_snapshot(connection, id),
+            // 单条历史记录损坏时逐条读取，保留其余卡片以及各自的错误。
+            Err(_) => portfolio_target(connection, id),
         };
-        match result {
-            Ok(snapshot) => response["data"][id.to_string()] = snapshot,
-            Err(error) => response["errors"][id.to_string()] = json!(error),
-        }
+        let result = match snapshot {
+            Ok(snapshot) => json!({"snapshot":snapshot}),
+            Err(error) => json!({"error":error}),
+        };
+        targets.insert(id.to_string(), result);
     }
-    Ok(response)
+    Ok(Value::Object(targets))
 }
 
 /// 纯 HTTP 查询返回最终视图，由绑定层直接编码为 JSON 字节。
@@ -312,8 +322,8 @@ pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisErr
             &connection,
             require_portfolio(&connection, integer(request, "portfolio_id")?)?,
         ),
-        "target_snapshot" => target_snapshot(&connection, integer(request, "portfolio_id")?),
-        "target_snapshots" => target_snapshots(&connection, request),
+        "target_snapshot" => portfolio_target(&connection, integer(request, "portfolio_id")?),
+        "target_snapshots" => portfolio_targets(&connection, request),
         _ => Err(invalid("未知组合查询")),
     }
 }
