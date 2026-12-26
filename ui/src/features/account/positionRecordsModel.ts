@@ -1,6 +1,7 @@
 import type { Position as RecordedPosition } from '@/types/api'
 import type { Position as LivePosition } from '@/lib/api/runtime/account_pb'
 import { isLivePosition } from '@/lib/derive'
+import { recordDecimal, recordMoney } from '@/features/account/recordNumbers'
 import { displayCurrencyUnit } from '@/lib/format'
 
 export type Position = LivePosition | RecordedPosition
@@ -44,13 +45,13 @@ export function positionNumber(value: unknown): number | null {
 export function positionText(value: unknown): string {
   const number = positionNumber(value)
   if (number == null) return '—'
-  return number !== 0 && Math.abs(number) < 1e-12 ? String(number) : number.toLocaleString('zh-CN', { maximumFractionDigits: 12 })
+  return number !== 0 && Math.abs(number) < 1e-12 ? String(number) : recordDecimal(number)
 }
 
 /** 价格、金额及盈亏统一保留两位小数；缺失值仍显示破折号。 */
 export function positionDecimalText(value: unknown): string {
   const number = positionNumber(value)
-  return number == null ? '—' : number.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return number == null ? '—' : recordMoney(number)
 }
 
 /** 持仓金额使用中文单位；只改显示名称，不换算金额。 */
