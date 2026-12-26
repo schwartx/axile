@@ -4,6 +4,7 @@ use crate::business_facts_ops::encode::is_truthy as truthy;
 use crate::business_facts_ops::result_head::outcome_from_status;
 use crate::error::AnalysisError;
 use crate::json_codec::number_value;
+use axile_accounting::activity;
 use serde_json::{json, Map, Value};
 
 pub fn build(request: &Value) -> Result<Value, AnalysisError> {
@@ -422,7 +423,14 @@ fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) ->
     let mut context = json!({"account":null,"execution":null,
         "strategy":{"algorithm":null,"symbol_algorithms":null,"trade_rules":null,"forbidden_symbols":null,"risk_symbols":null},
         "assets":null,"targets":{"current":null,"previous":null,"target_volume":null},"positions":null,
-        "summary":{"symbol_count":symbols.len(),"position_count":positions.as_array().map(Vec::len),"order_count":orders.len(),"filled_order_count":orders.iter().filter(|order| matches!(order["status"].as_str(),Some("已成交"|"已撤销"|"已拒绝"|"已过期"))).count(),"active_order_count":orders.iter().filter(|order| matches!(order["status"].as_str(),Some("待成交"|"已报"|"部分成交"))).count(),"trade_count":trades.len(),"trade_value":null,"succeeded_symbol_count":succeeded,"failed_symbol_count":symbols.len()-succeeded},
+        "summary":{
+            "symbol_count":symbols.len(),"position_count":positions.as_array().map(Vec::len),
+            "order_count":orders.len(),
+            "filled_order_count":orders.iter().filter(|order| order["status"] == activity::FILLED).count(),
+            "active_order_count":orders.iter().filter(|order| order["status"].as_str().is_some_and(activity::active)).count(),
+            "trade_count":trades.len(),"trade_value":null,
+            "succeeded_symbol_count":succeeded,"failed_symbol_count":symbols.len()-succeeded
+        },
         "orders":null,"trades":null,"symbols":null,"default_feishu_variables":null,"is_test":false});
     // 直接移动 Value，避免 serde_json::to_value 拒绝 Python 的非有限数。
     context["account"] = Value::Object(account_context);

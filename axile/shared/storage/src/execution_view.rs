@@ -369,8 +369,16 @@ pub(crate) fn build(result: &Value, before: &Value, prices: OrderPrices) -> Valu
             .values()
             .filter(|v| matches!(text(&v["status"]), "BLOCKED" | "PARTIAL" | "FAILED"))
             .count();
+        // 终止时可能只留下委托，没有品种结论。仅 0034 迁移核对旧摘要时沿用旧算法。
+        let succeeded = match prices {
+            OrderPrices::Legacy => symbols.len() - failed,
+            OrderPrices::Confirmed => symbols
+                .values()
+                .filter(|v| axile_accounting::conclusion::success(text(&v["status"])))
+                .count(),
+        };
         let noop = symbols.values().filter(|v| v["status"] == "NOOP").count();
-        view["summary"] = json!({"symbols_total":symbols.len(),"symbols_succeeded":symbols.len()-failed,"symbols_failed":failed,"symbols_noop":noop});
+        view["summary"] = json!({"symbols_total":symbols.len(),"symbols_succeeded":succeeded,"symbols_failed":failed,"symbols_noop":noop});
         view["outcome_symbols"] = json!(symbols
             .iter()
             .filter(|(_, v)| matches!(text(&v["outcome"]), "not_reached" | "blocked"))
