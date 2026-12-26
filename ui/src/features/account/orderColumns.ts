@@ -21,8 +21,20 @@ const enums: Record<string, Record<string, string>> = {
   order_business: { '0': '普通交易', '200': '融资买入', '201': '融券卖出', '202': '买券还券', '203': '卖券还款', '204': '直接还券', '205': '融资平仓', '206': '融券平仓', '207': '担保品买入', '208': '担保品卖出', '209': '担保品转入', '210': '担保品转出', '402': '可转债转股', '403': '可转债回售', '404': '回售撤销' },
 }
 
-export function attributeText(order: CurrentOrder, key: string): string {
+function orderAttribute(order: CurrentOrder, key: string) {
   const value = order.attributes?.[key]
+  if (value != null && value !== '') return value
+  if (key === 'native_order_type') return order.nativeIdentity.native_order_type || order.orderType
+  if (key === 'position_side') return order.positionSide
+  if (key === 'reduce_only') {
+    // 平仓方向不能证明委托受只减仓约束。
+    const flag = order.nativeIdentity.reduce_only
+    if (flag === 'true' || flag === 'false') return flag === 'true'
+  }
+}
+
+export function attributeText(order: CurrentOrder, key: string): string {
+  const value = orderAttribute(order, key)
   if (value == null || value === '') return '—'
   if (typeof value === 'boolean') return value ? '是' : ['is_online', 'is_dead', 'is_error'].includes(key) ? '尚未确认' : '否'
   if (key === 'trading_day') return String(value).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
