@@ -14,6 +14,7 @@ import { initStatus, initValuesFromStatus, type InitValues } from '@/lib/api/ini
 import { browserTitle } from '@/lib/browserTitle'
 import { useDomainSync } from '@/stores/domain'
 import { useBrokerCatalogSync } from '@/stores/brokers'
+import { useUiUpdate } from '@/lib/hooks/useUiUpdate'
 import { useBusinessSync } from '@/lib/api/businessStream'
 import { DashboardPage } from '@/pages/DashboardPage'
 import { AccountDetailPage } from '@/pages/AccountDetailPage'
@@ -49,6 +50,7 @@ function ConfiguredApp() {
   useBrokerCatalogSync()
   useDomainSync()
   useBusinessSync()
+  useUiUpdate()
   return (
     <>
       <AccountConnectionAlerts />
