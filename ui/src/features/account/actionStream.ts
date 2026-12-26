@@ -1,4 +1,4 @@
-import { shanghaiLabel, shanghaiTime } from '@/features/history/costs'
+import { priceText, shanghaiLabel, shanghaiTime } from '@/features/history/costs'
 import { executionOutcome } from '@/features/account/executionOutcome'
 /**
  * 把执行事件流铺成每品种的「动作流」——因果排序的动词时间线（纯函数，便于测试）。
@@ -69,7 +69,7 @@ function fmtQty(v: number | null, units: ActionDisplayUnits): string {
 /** 价格按通用精度格式化，并在交易接口声明时追加报价单位。 */
 function fmtPrice(v: number | null, units: ActionDisplayUnits): string {
   if (v == null) return ''
-  const value = v.toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+  const value = priceText(v)
   return units.priceLabel ? `${value} ${displayCurrencyUnit(units.priceLabel)}` : value
 }
 

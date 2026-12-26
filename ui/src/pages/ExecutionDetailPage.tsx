@@ -2,7 +2,7 @@ import { Check, Copy, Hash } from 'lucide-react'
 import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
 import { algoLabel } from '@/features/setup/algorithms'
 import { directionChip } from '@/components/ui/directionChip'
-import { shanghaiLabel } from '@/features/history/costs'
+import { priceText, shanghaiLabel } from '@/features/history/costs'
 import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import { lossClass } from '@/features/history/costs'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
@@ -66,7 +66,8 @@ const DEFAULT_UNITS: DisplayUnits = {
 }
 
 /** 持仓/成交量按交易接口精度格式化，并在需要时追加单位。 */
-function fmtQty(v: number, units: DisplayUnits, withUnit = true): string {
+function fmtQty(v: number | null, units: DisplayUnits, withUnit = true): string {
+  if (v == null) return '—'
   const value = Math.abs(v).toLocaleString('zh-CN', {
     maximumFractionDigits: units.quantity_max_decimals,
   })
@@ -75,7 +76,7 @@ function fmtQty(v: number, units: DisplayUnits, withUnit = true): string {
 
 /** 价格按通用精度格式化，并追加交易接口报价单位。 */
 function fmtPrice(v: number, units: DisplayUnits, currency: string): string {
-  const value = Math.abs(v).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+  const value = priceText(Math.abs(v))
   const label = displayCurrencyUnit(units.price_label || currency)
   return label ? `${value} ${label}` : value
 }
@@ -201,13 +202,13 @@ function OrderTree({ orders, currency, units, finished, children }: {
             <div className="text-ink-2">
               {(o.side === 'buy' || o.side === 'sell') && <span className={directionChip(o.side === 'buy' ? 1 : -1)}>{o.side === 'buy' ? '买' : '卖'}</span>} {ORDER_TYPE_LABEL[o.order_type] ?? o.order_type}
               {o.order_type !== 'MARKET' && o.price != null && <span> @{fmtPrice(o.price, units, currency)}</span>}
-              {' · '}成交 {fmtQty(o.filled_volume ?? 0, units, false)}/{fmtQty(o.volume ?? 0, units)}
+              {' · '}成交 {fmtQty(o.filled_volume, units, false)}/{fmtQty(o.volume, units)}
               {o.status && <span className="text-ink-3"> · {needsCheck(o) && '历史记录为'}{o.status}</span>}
               {o.client_order_id && <span className="text-ink-3"> · {o.client_order_id}</span>}
             </div>
             {o.trades.map((t, i) => (
               <div key={i} className="pl-3 text-ink-2">
-                成交 {fmtQty(t.volume ?? 0, units)} @{fmtPrice(t.price ?? 0, units, currency)}
+                成交 {fmtQty(t.volume, units)}{t.price != null && ` @${fmtPrice(t.price, units, currency)}`}
                 {t.time && <span> · 回报时间 {shanghaiLabel(t.time)}</span>}
               </div>
             ))}
