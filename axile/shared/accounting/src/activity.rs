@@ -85,7 +85,14 @@ pub type Failure = (
     String,
     String,
 );
-pub type Query = (String, Vec<String>, String);
+
+#[derive(Clone, Default)]
+pub struct Query {
+    pub scope: String,
+    pub time: String,
+    pub order_errors: Vec<String>,
+    pub trade_errors: Vec<String>,
+}
 
 pub fn fill_id(key: &FillKey) -> &str {
     let id = key.3.trim();

@@ -125,7 +125,9 @@ impl Broker {
             "query_order"
         };
         with_session(&a, false, |s| {
-            let charge = Meter::new(s).acquire(op, symbol, order, ticket)?;
+            let charge = self
+                .host
+                .acquire(&Meter::new(s), op, symbol, order, ticket)?;
             let watermark = a.ledger.lock().order_version();
             let r = self.request(
                 name,
@@ -244,11 +246,7 @@ impl Broker {
 
     pub fn repair_trades(&self) -> Result<Vec<Value>> {
         let a = self.account()?;
-        let fills = self
-            .read("recent_trades", None, None, None)?
-            .0
-            .trades
-            .unwrap_or_default();
+        let fills = self.recent_trade_rows(None)?;
         let keys = fills
             .iter()
             .map(|r| r.row.0 .0.clone())
@@ -372,12 +370,22 @@ impl Broker {
     pub(in crate::runtime) fn recent_orders(&self, symbol: Option<&str>) -> Result<Vec<OrderRow>> {
         Ok(self.read("recent_orders", symbol, None, None)?.0.orders)
     }
+
+    fn recent_trade_rows(&self, symbol: Option<&str>) -> Result<Vec<Fill>> {
+        let a = self.account()?;
+        // 分品种查询要在接口确认品种后逐次申请。独立操作名让声明与旧插件不匹配时明确失败。
+        let response = if symbol.is_none() && a.plugin.manifest["metered_recent_trades"] == true {
+            with_session(&a, false, |s| {
+                self.request("metered_recent_trades", &Value::Null, Some(s), None)
+            })?
+        } else {
+            self.read("recent_trades", symbol, None, None)?.0
+        };
+        Ok(response.trades.unwrap_or_default())
+    }
+
     pub(super) fn recent_fills(&self, symbol: Option<&str>) -> Result<Vec<Fill>> {
-        let mut fills = self
-            .read("recent_trades", symbol, None, None)?
-            .0
-            .trades
-            .unwrap_or_default();
+        let mut fills = self.recent_trade_rows(symbol)?;
         self.identify(&mut fills, symbol)?;
         Ok(fills)
     }

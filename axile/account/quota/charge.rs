@@ -127,6 +127,10 @@ impl<'a> Meter<'a> {
         result
     }
 
+    pub(in crate::runtime) fn is_order_query(&self) -> bool {
+        self.source == "order_query"
+    }
+
     pub fn acquire(
         &self,
         op: &str,

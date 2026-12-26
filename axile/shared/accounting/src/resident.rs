@@ -897,8 +897,24 @@ impl Resident {
         }
     }
 
-    pub fn mark_query(&mut self, symbol: String, query: Query) {
-        self.session.activity.queries.insert(symbol, query);
+    pub fn mark_query(
+        &mut self,
+        symbol: String,
+        scope: String,
+        time: String,
+        orders: Option<Vec<String>>,
+        trades: Option<Vec<String>>,
+    ) {
+        let query = self.session.activity.queries.entry(symbol).or_default();
+        query.scope = scope;
+        query.time = time;
+        // 本次未核对的类别保留上次告警。核对成功时用空列表清除对应告警。
+        if let Some(errors) = orders {
+            query.order_errors = errors;
+        }
+        if let Some(errors) = trades {
+            query.trade_errors = errors;
+        }
     }
 
     pub fn activity_snapshot(&self, symbol: Option<&str>) -> ActivityView {

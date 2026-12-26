@@ -165,6 +165,37 @@ unsafe fn accept(ctx: Ptr, f: impl FnOnce(&mut Call<'_>) -> Result<()>) -> i32 {
         -1
     }
 }
+impl Host {
+    // 手动核对与插件追加查询共用入口。只在实际被拦的那次申请记录异常。
+    fn acquire(
+        &self,
+        meter: &Meter<'_>,
+        op: &str,
+        symbol: Option<&str>,
+        order: Option<&str>,
+        ticket: Option<u64>,
+    ) -> Result<Charge> {
+        meter.acquire(op, symbol, order, ticket).inspect_err(|e| {
+            if !meter.is_order_query() || e.reason() != Some("COMMON.ACCOUNT_CONTROL.BLOCKED") {
+                return;
+            }
+            let account = self.account.read().unwrap().upgrade();
+            if let Some(a) = account {
+                a.ledger.lock().record_failure((
+                    crate::runtime::id(),
+                    op.into(),
+                    "blocked".into(),
+                    symbol.unwrap_or_default().into(),
+                    order.map(str::to_owned),
+                    e.message.clone(),
+                    a.clock.now(),
+                ));
+                a.activity_changed();
+            }
+        })
+    }
+}
+
 unsafe extern "C" fn meter(ctx: Ptr, op: S, symbol: S) -> i32 {
     accept(ctx, |call| {
         if let Some(extra) = call.extra.take() {
@@ -175,7 +206,8 @@ unsafe extern "C" fn meter(ctx: Ptr, op: S, symbol: S) -> i32 {
             .as_ref()
             .ok_or_else(|| Error::invalid("交易接口缺少额度会话"))?;
         let symbol = text(&symbol)?;
-        call.extra = Some(meter.acquire(
+        call.extra = Some(call.host.acquire(
+            meter,
             text(&op)?,
             (!symbol.is_empty()).then_some(symbol),
             None,
