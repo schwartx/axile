@@ -37,6 +37,20 @@ const columns: Record<string, OrderColumn[]> = {
   gm: [column('filled_amount', '已成金额', true), column('order_business', '业务类型')],
   external: [column('native_order_type', '订单类型'), column('position_side', '持仓方向'), column('reduce_only', '只减仓')],
 }
+const orderNumber = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
+const marketTypes = new Set(['MARKET', '市价', 'STOP_MARKET', 'TAKE_PROFIT_MARKET', 'TRAILING_STOP_MARKET'])
+
+export function orderPriceText(order: CurrentOrder): string {
+  return marketTypes.has(order.orderType) ? '市价' : orderNumber(order.price)
+}
+
+export function orderQuantityText(order: CurrentOrder, field: 'volume' | 'filledVolume' | 'remainingVolume', unit?: string): string {
+  // 触发时全平没有固定委托量。保留真实成交量，不能拿当前仓位推算触发时的数量。
+  const value = order[field]
+  if (field !== 'filledVolume' && value === 0 && order.volume === 0 && order.nativeIdentity.close_position === 'true') return '全平'
+  return `${orderNumber(value)}${unit ? ` ${unit}` : ''}`
+}
+
 export const averageText = (order: CurrentOrder) => number(order.avgPrice)
 export function orderColumns(broker_type?: string): OrderColumn[] { return broker_type ? columns[broker_type] ?? columns.external : [] }
 
