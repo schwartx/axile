@@ -22,9 +22,21 @@ export function useSuggestionPosition(input: RefObject<HTMLElement | null>, pane
       })
     }
     place()
+    // 方向键和查询按钮都能改变高亮。只在挂载、重排或高度变化后显示当前项，
+    // 观察真正限高的外层，普通滚轮滚动不干预。
+    const activeId = anchor.getAttribute('aria-activedescendant')
+    const active = activeId ? document.getElementById(activeId) : null
+    let observer: ResizeObserver | undefined
+    if (active && popup.contains(active)) {
+      const reveal = () => active.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+      reveal()
+      observer = new ResizeObserver(reveal)
+      observer.observe(popup)
+    }
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
+      observer?.disconnect()
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
