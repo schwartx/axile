@@ -1,3 +1,4 @@
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { PythonSaveBar } from '@/components/ui/PythonSaveBar'
@@ -22,7 +23,7 @@ export function PythonWorkbench({ storageKey, inspector, children, resizingPanel
 }) {
   const container = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(() => {
-    const stored = typeof window === 'undefined' ? null : window.localStorage.getItem(storageKey)
+    const stored = readLayoutPreference(storageKey)
     return stored !== null && Number.isFinite(Number(stored)) && Number(stored) > 0
       ? clampInspectorWidth(Number(stored))
       : DEFAULT_WIDTH
@@ -36,7 +37,7 @@ export function PythonWorkbench({ storageKey, inspector, children, resizingPanel
   }
   const persist = (next: number) => {
     setWidth(next)
-    window.localStorage.setItem(storageKey, String(next))
+    saveLayoutPreference(storageKey, next)
   }
 
   return (

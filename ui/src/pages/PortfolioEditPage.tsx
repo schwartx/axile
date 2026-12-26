@@ -1,3 +1,4 @@
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { PlanRows } from '@/features/account/RebalancePreview'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
 import { ArchivedPortfolioDetail } from '@/features/portfolio/ArchivedPortfolioDetail'
@@ -56,8 +57,7 @@ const INSPECTOR_WIDTH_KEY = 'axon.portfolioWorkbench.inspectorWidth'
 const PANEL_SPLIT_KEY = 'axon.portfolioWorkbench.panelSplit'
 
 function initialPanelSplit() {
-  if (typeof window === 'undefined') return 0.5
-  const stored = Number(window.localStorage.getItem(PANEL_SPLIT_KEY))
+  const stored = Number(readLayoutPreference(PANEL_SPLIT_KEY))
   return Number.isFinite(stored) && stored >= 0.2 && stored <= 0.8 ? stored : 0.5
 }
 
@@ -246,10 +246,11 @@ export function PortfolioEditPage() {
     const inspectorBounds = inspectorRef.current?.getBoundingClientRect()
     const controlsBounds = inspectorControlsRef.current?.getBoundingClientRect()
     if (!inspectorBounds || !controlsBounds) return panelSplit
-    const available = inspectorBounds.bottom - controlsBounds.bottom - 5
+    // 上下标题各占 36px，分隔条高 5px，只有两段正文参与 fr 分配。
+    const available = inspectorBounds.bottom - controlsBounds.bottom - 36 * 2 - 5
     if (available <= 0) return panelSplit
     const minShare = Math.min(0.45, 120 / available)
-    return Math.min(Math.max((clientY - controlsBounds.bottom) / available, minShare), 1 - minShare)
+    return Math.min(Math.max((clientY - controlsBounds.bottom - 36 - 2.5) / available, minShare), 1 - minShare)
   }
 
   // 七条轨道始终同构：控制区 / 弹性留白 / 结果标题 / 结果正文 / 分隔条 / 跟随账户标题 / 跟随账户正文。
@@ -513,8 +514,8 @@ export function PortfolioEditPage() {
             disabled={!(resultFr && followersFr)} title="拖动分配面板高度 · 双击平均分配"
             className={`md:border-r md:border-line ${resultFr && followersFr ? 'block' : 'invisible'}`}
             valueAt={panelSplitAt} onChange={setPanelSplit}
-            onCommit={next => { setPanelSplit(next); window.localStorage.setItem(PANEL_SPLIT_KEY, String(next)) }}
-            onReset={() => { setPanelSplit(0.5); window.localStorage.setItem(PANEL_SPLIT_KEY, '0.5') }}
+            onCommit={next => { setPanelSplit(next); saveLayoutPreference(PANEL_SPLIT_KEY, next) }}
+            onReset={() => { setPanelSplit(0.5); saveLayoutPreference(PANEL_SPLIT_KEY, 0.5) }}
             onResizeChange={setResizingPanels}
           />
 
