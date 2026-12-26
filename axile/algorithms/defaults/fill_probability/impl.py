@@ -5,7 +5,9 @@ from math import ceil, exp, expm1, floor, isfinite
 from axile.algorithms.api import ALL_ORDER_PARAM_MODELS, AlgorithmContext, Number, Quote, parameters, register_algorithm
 from axile.algorithms.common.limits import execute_slice
 from axile.algorithms.common.params import wait_limit
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 @parameters

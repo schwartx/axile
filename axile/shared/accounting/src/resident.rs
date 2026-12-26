@@ -256,7 +256,7 @@ impl Resident {
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
         self.account.invalidate();
         if self.execution().is_some() {
-            self.session.execution.interruption = Some("账户连接中断".into());
+            self.session.execution.interruption = Some(session::Interruption::Disconnected);
         }
         self.session.invalidate(message.unwrap_or_default());
         self.session.basis = None;
@@ -294,15 +294,25 @@ impl Resident {
         self.trim_terminal();
     }
 
-    pub fn interruption(&self) -> Option<&str> {
-        self.session.execution.interruption.as_deref()
+    pub fn interruption(&self) -> Option<&session::Interruption> {
+        self.session.execution.interruption.as_ref()
     }
 
     pub(crate) fn register_submission(&mut self, key: Key) {
         let run = &mut self.session.execution;
         if run.id.is_some() {
             run.unclaimed.remove(&key);
-            let reserved = run.reservations.get(&key.0);
+            let mut reserved = run.reservations.get_mut(&key.0);
+            if let Some(r) = reserved.as_deref_mut() {
+                if r.leg != 0 && !self.session.identity_conflict {
+                    for (id, reference) in r.early_traces.drain(..) {
+                        if id == key.1 {
+                            self.session.resolved_traces.push((reference, r.leg));
+                        }
+                    }
+                }
+            }
+            let reserved = reserved.as_deref();
             let seq = reserved.map_or(run.owned.len() as u64, |r| r.token);
             let (leg, handle, parent) = reserved
                 .map(|r| (r.leg, r.handle, r.parent.as_ref().map(|p| p.0.clone())))
@@ -568,6 +578,36 @@ impl Resident {
         Ok((header, Vec::new(), rows))
     }
 
+    /// 模拟股票收尾时校准可卖量。保留本轮执行、委托和中断状态。
+    pub fn refresh_simulated_stock(
+        &mut self,
+        revision: u64,
+        execution: Option<&str>,
+        mut basis: BasisRow,
+        day: &str,
+    ) -> LedgerResult<bool> {
+        if self.execution_revision(execution)? != revision
+            || !self.settled()
+            || !self.readable(None)
+        {
+            return Ok(false);
+        }
+        let book = snapshot(&mut basis, day)?;
+        // 同一版本、所有成交均已入账且各方向数量一致时，才接受柜台的持仓。
+        if !self.account.sync(
+            book,
+            basis.0 .1,
+            None,
+            None,
+            true,
+            &mut self.session.activity,
+        ) {
+            return Ok(false);
+        }
+        self.session.basis = Some(Basis::new(self.account.revision, basis));
+        Ok(true)
+    }
+
     pub fn refresh_cash(
         &mut self,
         revision: u64,
@@ -782,6 +822,7 @@ impl Resident {
         let (key, fields, info) = row;
         // 历史查询不允许覆盖柜台实时回报。
         if let Some(entity) = self.session.reference(&key) {
+            entity.write().confirm_creation(&fields, &info);
             self.session.activity.observe(key, entity);
             return;
         }
@@ -815,6 +856,14 @@ impl Resident {
             }
             if !known.agrees(&row.1, &row.2) {
                 return Err(invalid("补查成交与已有回报冲突"));
+            }
+            known.info.is_maker = known.info.is_maker.or(row.2.is_maker);
+            row.2.is_maker = known.info.is_maker;
+            if known.info.quote_asset.is_empty()
+                && known.fields == row.1
+                && known.info.realized_pnl == row.2.realized_pnl
+            {
+                known.info.quote_asset.clone_from(&row.2.quote_asset);
             }
             known.info.realized_pnl = known.info.realized_pnl.or(row.2.realized_pnl);
             if known.info.commission.is_none() && row.2.commission.is_some() {
@@ -888,8 +937,24 @@ impl Resident {
         }
     }
 
-    pub fn mark_query(&mut self, symbol: String, query: Query) {
-        self.session.activity.queries.insert(symbol, query);
+    pub fn mark_query(
+        &mut self,
+        symbol: String,
+        scope: String,
+        time: String,
+        orders: Option<Vec<String>>,
+        trades: Option<Vec<String>>,
+    ) {
+        let query = self.session.activity.queries.entry(symbol).or_default();
+        query.scope = scope;
+        query.time = time;
+        // 本次未核对的类别保留上次告警。核对成功时用空列表清除对应告警。
+        if let Some(errors) = orders {
+            query.order_errors = errors;
+        }
+        if let Some(errors) = trades {
+            query.trade_errors = errors;
+        }
     }
 
     pub fn activity_snapshot(&self, symbol: Option<&str>) -> ActivityView {
@@ -898,7 +963,7 @@ impl Resident {
             .orders
             .iter()
             .filter(|(k, _)| symbol.is_none_or(|s| s == k.0))
-            .map(|(k, o)| o.read().row(k))
+            .map(|(k, o)| o.read().activity_row(k))
             .collect();
         let failures = a
             .failures

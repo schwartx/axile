@@ -1,3 +1,4 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
 import { holdingPnl, type Estimate } from '@/features/account/equityStream'
 import { EstimatePnl } from '@/features/account/EstimatedHoldings'
 import { positionDecimalText } from '@/features/account/positionRecordsModel'
@@ -11,8 +12,8 @@ import { quantityText, targetQuantityText } from '@/features/account/sizingEvide
 import { targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { fmtMoney, withCurrency } from '@/lib/format'
 import { formatBeijingTimestamp } from '@/lib/scheduleTime'
-import type { Account } from '@/types/api'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { matchesControl, type SymbolControls } from '@/lib/holdingComparison'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 /**
  * 账户详情「持仓 vs 目标」右栏的当前持仓快照。
@@ -32,24 +33,9 @@ function horizontalPadding(style: CSSStyleDeclaration) {
   return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
 }
 
-type SymbolControls = Pick<Account, 'broker_type' | 'forbidden_symbols' | 'risk_symbols'>
-
-function matchesControl(symbol: string, controls: SymbolControls | null | undefined, key: 'forbidden_symbols' | 'risk_symbols') {
-  const codes = controls?.[key]
-  if (!controls || !codes?.length) return false
-  if (codes.includes(symbol)) return true
-  if (controls.broker_type !== 'ctp' && controls.broker_type !== 'tq') return false
-  const match = /^(?:([a-z]+)\.)?([a-z]+)\d{3,4}$/i.exec(symbol)
-  if (!match) return false
-  const [, exchange, product] = match
-  return codes.some(code => {
-    const [market, name] = code.split('.')
-    return (!exchange || market === exchange.toUpperCase()) && name?.toLowerCase() === product.toLowerCase()
-  })
-}
-
 export function HoldingsPreviewTable({
   symbolControls,
+  height,
   observed = false,
   holdings,
   estimate,
@@ -66,6 +52,7 @@ export function HoldingsPreviewTable({
   onNumericWidthsChange,
 }: {
   symbolControls?: SymbolControls | null
+  height: number
   observed?: boolean
   estimate?: Estimate | null
   estimateEnabled?: boolean
@@ -82,10 +69,10 @@ export function HoldingsPreviewTable({
   numericWidths?: number[] | null
   onNumericWidthsChange?: (widths: number[]) => void
 }) {
+  const securityLabel = useSecurityNames(holdings?.map(row => row.symbol) ?? [])
   const viewport = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLTableElement>(null)
   const headerRow = useRef<HTMLTableRowElement>(null)
-  const dragStart = useRef<{ x: number; width: number } | null>(null)
   const [guide, setGuide] = useState<{ left: number; top: number; height: number } | null>(null)
   const [columns, setColumns] = useState<{ width: number; min: number; fit: number }[]>([])
   const canResize = !!holdings?.length && !!onNumericWidthsChange
@@ -94,7 +81,6 @@ export function HoldingsPreviewTable({
   if (positionValueLabel) headers.push(positionValueLabel)
   if (showWeight) headers.push('仓位 %')
   if (estimateEnabled) headers.push(!estimate ? '持仓盈亏' : estimate.priceBasis ? '浮动盈亏' : '当日持仓盈亏')
-  const positions = new Map(estimate?.positions.map(pos => [pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos]))
   const widths = canResize && numericWidths?.length === headers.length - 1 ? numericWidths : null
   const numberTextClass = widths ? 'block truncate' : undefined
 
@@ -149,6 +135,70 @@ export function HoldingsPreviewTable({
     })
   }
 
+  // 拖动辅助线、调整表高或列宽时复用表体。进入固定列宽模式后才需要为数值加省略和提示。
+  const holdingRows = useMemo(() => {
+    if (!holdings?.length) return null
+    const positions = new Map(estimate?.positions.map(pos => [pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos]))
+    return holdings.map((holding) => {
+      const dir = holding.direction === 'short' ? '空' : '多'
+      const weight = holding.targetOnly ? (observed ? '空仓' : '未查询')
+        : holding.weight == null ? `${dir}—` : `${dir}${Math.abs(holding.weight).toFixed(1)}%`
+      const signedVolume = holding.direction === 'short' && holding.volume != null ? -holding.volume : holding.volume
+      const volume = quantityMode ? quantityText(signedVolume) : formatHoldingQuantity(holding.volume)
+      const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
+      const forbidden = holding.quantityTarget?.action === 'forbidden' || matchesControl(holding.symbol, symbolControls, 'forbidden_symbols')
+      const label = forbidden ? '禁投' : matchesControl(holding.symbol, symbolControls, 'risk_symbols') ? '风险' : null
+      const needsAdjustment = !forbidden && quantityMode && !estimate?.projected && holding.quantityTarget?.aligned === false
+      const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
+      const positionTone = quantityMode && signedVolume ? targetDirectionClass(signedVolume) : undefined
+      const quantitiesCell = <td className={`num h-8 ${PREVIEW_NUMBER} text-ink-2`}>
+        <span className={numberTextClass} title={numberTextClass ? quantities : undefined}>
+          {positionTone ? <span className={positionTone}>{volume}</span> : volume}
+          {showAvailableVolume && `/${availableVolume}`}
+        </span>
+      </td>
+      const position = positions.get(holding.key)
+      const weightValue = holding.weight == null ? '—' : holding.weight.toFixed(2)
+      const value = holding.value == null ? '—' : withCurrency(estimate ? positionDecimalText(Math.abs(holding.value)) : fmtMoney(holding.value), currency)
+      const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
+      const keep = forbidden && quantityMode && !strategyQuantity
+      const targetValue = keep ? '保留原仓' : quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
+      const referenceTime = holding.quantityTarget?.reference_quote_time
+      const referenceLabel = referenceTime ? `参考价 ${formatBeijingTimestamp(referenceTime)}` : undefined
+      const directionValue = quantityMode ? targetQuantity : holding.weight
+      const targetTone = !keep && directionValue ? targetDirectionClass(directionValue) : undefined
+      return (
+        <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
+          className={`border-t border-line text-[13.5px] first:border-t-0 ${onSelect ? 'cursor-pointer hover:bg-fill has-[:focus-visible]:bg-fill' : ''}`}>
+          <td className={`h-8 max-w-0 ${SYMBOL_CELL} text-[14px] font-[560] text-ink-1`}>{onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${holding.symbol}${label ? `（${label}）` : ''} 持仓与目标`}
+            onClick={event => { event.stopPropagation(); onSelect(holding.symbol, event.detail === 0) }}
+            className="flex min-h-8 w-full cursor-pointer items-center gap-1.5 text-left focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
+            <OverflowText text={securityLabel(holding.symbol)} />
+            {label && <span className={`shrink-0 rounded-sm px-1 text-[12px] ${forbidden ? 'bg-warn-tint text-warn' : 'bg-fill text-(--palette-wheat)'}`}>{label}</span>}
+          </button> : <OverflowText text={securityLabel(holding.symbol)} className="block" />}</td>
+          {quantityMode && quantitiesCell}
+          <td className={`num h-8 ${PREVIEW_NUMBER} ${needsAdjustment ? 'font-semibold text-warn' : 'text-ink-2'}`}>
+            <span className={targetTone ? `${numberTextClass ?? ''} ${targetTone}`.trim() : numberTextClass}
+              title={referenceLabel ? `${targetValue} · ${referenceLabel}` : numberTextClass ? targetValue : undefined}>{targetValue}</span>
+            {referenceLabel && <span className="sr-only"> · {referenceLabel}</span>}
+            {needsAdjustment && <span className="sr-only"> · 待调整</span>}
+          </td>
+          {!quantityMode && quantitiesCell}
+          {positionValueLabel && <td className={`num h-8 ${PREVIEW_NUMBER} font-medium text-ink-1`}>
+            <span className={numberTextClass} title={numberTextClass ? value : undefined}>{value}</span>
+          </td>}
+          {showWeight && <td className={`num h-8 ${PREVIEW_NUMBER} text-ink-2`}>
+            <span className={numberTextClass} title={numberTextClass ? weightValue : undefined}>{weightValue}</span>
+          </td>}
+          {estimateEnabled && <td className={`num h-8 ${PREVIEW_NUMBER}`}>
+            <span className={numberTextClass}><EstimatePnl value={position && holdingPnl(position)} /></span>
+          </td>}
+        </tr>
+      )
+    })
+  }, [holdings, securityLabel, symbolControls, estimate, observed, quantityMode, strategyQuantity, quantityLabel, showAvailableVolume, currency, positionValueLabel,
+    showWeight, estimateEnabled, numberTextClass, onSelect])
+
   return (
     <div className="relative min-w-0">
       <div
@@ -156,7 +206,8 @@ export function HoldingsPreviewTable({
         tabIndex={0}
         role="region"
         aria-label="持仓表"
-        className="quiet-scrollbar relative h-(--holdings-height) min-w-0 overflow-auto overscroll-contain scroll-pt-8 pr-1 [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-line"
+        style={{ height }}
+        className="quiet-scrollbar relative min-w-0 overflow-auto overscroll-contain scroll-pt-8 pr-1 [scrollbar-gutter:stable] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-line"
       >
         <table ref={table} aria-label={quantityMode ? '目标数量与持仓' : '当前持仓'}
           className={`${widths ? 'table-fixed' : 'w-full table-auto'} border-separate border-spacing-0`}
@@ -184,14 +235,8 @@ export function HoldingsPreviewTable({
                     aria-valuetext={`${Math.round(currentWidth)} 像素`}
                     title={`拖动调整相邻两列宽度 · 双击贴合${resizeLabel}`}
                     className="absolute inset-y-2 left-0 w-2 -translate-x-1/2"
-                    valueAt={x => {
-                      const start = dragStart.current ??= { x, width: currentWidth }
-                      return clamp(start.width + x - start.x)
-                    }}
-                    onResizeChange={dragging => {
-                      dragStart.current = null
-                      if (!dragging) setGuide(null)
-                    }}
+                    valueAt={(_, { initial, delta }) => initial + delta}
+                    onResizeChange={dragging => { if (!dragging) setGuide(null) }}
                     onChange={next => previewBoundary(resizeIndex, next)}
                     onCommit={next => moveBoundary(resizeIndex, next)}
                     onReset={() => moveBoundary(resizeIndex, clamp(column.fit))}
@@ -225,66 +270,12 @@ export function HoldingsPreviewTable({
                 </td>
               </tr>
             ) : (
-              holdings.map((holding) => {
-                const dir = holding.direction === 'short' ? '空' : '多'
-                const weight = holding.targetOnly ? (observed ? '空仓' : '未查询')
-                  : holding.weight == null ? `${dir}—` : `${dir}${Math.abs(holding.weight).toFixed(1)}%`
-                const signedVolume = holding.direction === 'short' && holding.volume != null ? -holding.volume : holding.volume
-                const volume = quantityMode ? quantityText(signedVolume) : formatHoldingQuantity(holding.volume)
-                const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
-                const forbidden = matchesControl(holding.symbol, symbolControls, 'forbidden_symbols')
-                const label = forbidden ? '禁投' : matchesControl(holding.symbol, symbolControls, 'risk_symbols') ? '风险' : null
-                const needsAdjustment = !forbidden && quantityMode && !estimate?.projected && holding.quantityTarget?.aligned === false
-                const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
-                const positionTone = quantityMode && signedVolume ? targetDirectionClass(signedVolume) : undefined
-                const quantitiesCell = <td className={`num h-8 ${PREVIEW_NUMBER} text-ink-2`}>
-                  <span className={numberTextClass} title={widths ? quantities : undefined}>
-                    {positionTone ? <span className={positionTone}>{volume}</span> : volume}
-                    {showAvailableVolume && `/${availableVolume}`}
-                  </span>
-                </td>
-                const position = positions.get(holding.key)
-                const weightValue = holding.weight == null ? '—' : holding.weight.toFixed(2)
-                const value = holding.value == null ? '—' : withCurrency(estimate ? positionDecimalText(Math.abs(holding.value)) : fmtMoney(holding.value), currency)
-                const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
-                const targetValue = quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
-                const referenceTime = holding.quantityTarget?.reference_quote_time
-                const referenceLabel = referenceTime ? `参考价 ${formatBeijingTimestamp(referenceTime)}` : undefined
-                const directionValue = quantityMode ? targetQuantity : holding.weight
-                const targetTone = directionValue ? targetDirectionClass(directionValue) : undefined
-                return (
-                  <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
-                    className={`border-t border-line text-[13.5px] first:border-t-0 ${onSelect ? 'cursor-pointer hover:bg-fill has-[:focus-visible]:bg-fill' : ''}`}>
-                    <td className={`h-8 max-w-0 ${SYMBOL_CELL} text-[14px] font-[560] text-ink-1`}>{onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${holding.symbol}${label ? `（${label}）` : ''} 持仓与目标`}
-                      onClick={event => { event.stopPropagation(); onSelect(holding.symbol, event.detail === 0) }}
-                      className="flex min-h-8 w-full cursor-pointer items-center gap-1.5 text-left focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
-                      <OverflowText text={holding.symbol} />
-                      {label && <span className={`shrink-0 rounded-sm px-1 text-[12px] ${forbidden ? 'bg-warn-tint text-warn' : 'bg-fill text-(--palette-wheat)'}`}>{label}</span>}
-                    </button> : <OverflowText text={holding.symbol} className="block" />}</td>
-                    {quantityMode && quantitiesCell}
-                    <td className={`num h-8 ${PREVIEW_NUMBER} ${needsAdjustment ? 'font-semibold text-warn' : 'text-ink-2'}`}>
-                      <span className={targetTone ? `${numberTextClass ?? ''} ${targetTone}`.trim() : numberTextClass}
-                        title={referenceLabel ? `${targetValue} · ${referenceLabel}` : widths ? targetValue : undefined}>{targetValue}</span>
-                      {referenceLabel && <span className="sr-only"> · {referenceLabel}</span>}
-                      {needsAdjustment && <span className="sr-only"> · 待调整</span>}
-                    </td>
-                    {!quantityMode && quantitiesCell}
-                    {positionValueLabel && <td className={`num h-8 ${PREVIEW_NUMBER} font-medium text-ink-1`}>
-                      <span className={numberTextClass} title={widths ? value : undefined}>{value}</span>
-                    </td>}
-                    {showWeight && <td className={`num h-8 ${PREVIEW_NUMBER} text-ink-2`}>
-                      <span className={numberTextClass} title={widths ? weightValue : undefined}>{weightValue}</span>
-                    </td>}
-                    {estimateEnabled && <td className={`num h-8 ${PREVIEW_NUMBER}`}>
-                      <span className={numberTextClass}><EstimatePnl value={position && holdingPnl(position)} /></span>
-                    </td>}
-                  </tr>
-                )
-              })
+              holdingRows
             )}
           </tbody>
         </table>
-        {guide && <div aria-hidden="true" className="pointer-events-none absolute z-[2] w-px bg-accent" style={guide} />}
+        {/* 保持 table 的兄弟节点不变，避免拖动开始和结束时重新匹配整表的 :last-child 规则。 */}
+        <div aria-hidden="true" hidden={!guide} className="pointer-events-none absolute z-[2] w-px bg-accent" style={guide ?? undefined} />
       </div>
       {!!holdings?.length && <EdgeScrollHints target={viewport} label="持仓表" stickyHeader />}
     </div>

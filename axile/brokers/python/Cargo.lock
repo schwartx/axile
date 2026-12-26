@@ -15,6 +15,7 @@ dependencies = [
 name = "axile-broker-abi"
 version = "0.1.0"
 dependencies = [
+ "axile-trace-site",
  "bindgen",
 ]
 
@@ -27,6 +28,10 @@ dependencies = [
  "pyo3-build-config",
  "serde_json",
 ]
+
+[[package]]
+name = "axile-trace-site"
+version = "0.1.0"
 
 [[package]]
 name = "bindgen"

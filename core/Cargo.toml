@@ -29,7 +29,7 @@ async-stream = { version = "0.3" }
 prost = { version = "0.14" }
 subtle = { version = "2" }
 axile-storage = { path = "../axile/shared/storage", features = ["runtime"] }
-axile-trace = { path = "../axile/shared/trace" }
+axile-trace = { path = "../axile/shared/trace", features = ["transport"] }
 axile-replay = { path = "../axile/shared/replay" }
 serde_json = { version = "1" }
 axile-accounting = { path = "../axile/shared/accounting" }

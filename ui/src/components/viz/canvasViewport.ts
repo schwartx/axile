@@ -18,19 +18,25 @@ export function prepareCanvas(canvas: HTMLCanvasElement, width: number, height: 
 
 /** Both layers need repainting on a theme, size, font, or device-pixel-ratio change. */
 export function observeCanvasSurface(surface: HTMLElement, measure: () => void) {
-  let disposed = false
-  measure()
-  const resize = new ResizeObserver(measure); resize.observe(surface)
+  // 高度由图表的 height 属性驱动。同步测量后忽略同宽度、同像素比的首次通知。
+  let width = -1, ratio = 0
+  const checkSize = () => {
+    const nextWidth = surface.clientWidth, nextRatio = window.devicePixelRatio
+    if (width === nextWidth && ratio === nextRatio) return
+    width = nextWidth
+    ratio = nextRatio
+    measure()
+  }
+  checkSize()
+  const resize = new ResizeObserver(checkSize); resize.observe(surface)
   const mutation = new MutationObserver(measure)
   mutation.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
-  window.addEventListener('resize', measure)
+  window.addEventListener('resize', checkSize)
   document.fonts.addEventListener('loadingdone', measure)
-  void document.fonts.ready.then(() => { if (!disposed) measure() })
   return () => {
-    disposed = true
     resize.disconnect()
     mutation.disconnect()
-    window.removeEventListener('resize', measure)
+    window.removeEventListener('resize', checkSize)
     document.fonts.removeEventListener('loadingdone', measure)
   }
 }

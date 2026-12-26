@@ -744,6 +744,20 @@ fn decimal(value: f64) -> Option<Decimal> {
 }
 
 pub fn settle_follow(equity: f64, cash: f64, fee_bps: f64, rows: Vec<Row>) -> Result<Settlement> {
+    let fills = rows
+        .into_iter()
+        .map(|(before, after, price)| (before, after, price, price))
+        .collect();
+    settle_stock_fills(equity, cash, fee_bps, fills)
+}
+
+/// 股票成交以实际成交价结算现金和费用，持仓统一按最新价估值。
+pub fn settle_stock_fills(
+    equity: f64,
+    cash: f64,
+    fee_bps: f64,
+    rows: Vec<(f64, f64, f64, f64)>,
+) -> Result<Settlement> {
     if rows.iter().any(|r| r.0 < 0.0) {
         return Err("A 股跟随账本仅支持多头起始持仓".into());
     }
@@ -753,20 +767,25 @@ pub fn settle_follow(equity: f64, cash: f64, fee_bps: f64, rows: Vec<Row>) -> Re
     calculate(equity, cash, fee_bps, rows).ok_or_else(|| "跟随估值超出有效范围".into())
 }
 
-fn calculate(equity: f64, cash: f64, fee_bps: f64, rows: Vec<Row>) -> Option<Settlement> {
+fn calculate(
+    equity: f64,
+    cash: f64,
+    fee_bps: f64,
+    rows: Vec<(f64, f64, f64, f64)>,
+) -> Option<Settlement> {
     let mut change = Decimal::ZERO;
     let mut turnover = Decimal::ZERO;
     let mut exposure = Decimal::ZERO;
     let mut buying = false;
     let mut values = Vec::with_capacity(rows.len());
-    for (before, after, price) in rows {
+    for (before, after, price, mark) in rows {
         let price = decimal(price)?;
         let after = decimal(after)?;
         let trade = after.checked_sub(decimal(before)?)?.checked_mul(price)?;
         buying |= trade > Decimal::ZERO;
         turnover = turnover.checked_add(trade.abs())?;
         change = change.checked_sub(trade)?;
-        let value = money(after.checked_mul(price)?);
+        let value = money(after.checked_mul(decimal(mark)?)?);
         exposure = exposure.checked_add(value)?;
         values.push(value.to_f64()?);
     }

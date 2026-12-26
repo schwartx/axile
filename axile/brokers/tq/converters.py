@@ -6,12 +6,14 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from axile.algorithms.utils.clock import SCHEDULER_TIMEZONE, clock_now
-from axile.brokers.python.fields import closeable_volume, native_number, native_position_attributes
+from axile.brokers.python.fields import closeable_volume, native_number, native_text
 from axile.brokers.python.fields import field_float as _float
 from axile.shared._native import _trading
 from axile.shared._native._core import tq_to_axile, tq_trade_fields
 from axile.shared.constants.trading import OrderType, PositionDirection
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 def _iso_from_nano(nanos: int) -> str:
@@ -100,8 +102,13 @@ def to_order(row: Mapping) -> _trading.Order:
     filled = max(0.0, volume - _float(row, "volume_left"))
     price_type = row.get("price_type")
     trace(
+        full_symbol,
         row.get("order_id"),
         row.get("exchange_order_id"),
+        row.get("status"),
+        volume,
+        filled,
+        row.get("limit_price"),
         row.get("time_condition"),
         row.get("volume_condition"),
         row.get("offset_leg2"),
@@ -133,7 +140,14 @@ def to_trade(row: Mapping) -> _trading.Trade:
     exchange, full_symbol = _native_code(row)
     commission = native_number(row.get("commission"))
     symbol, offset = tq_trade_fields(full_symbol, exchange, row.get("offset") or "")
-    trace(row.get("trade_id"), row.get("exchange_trade_id"), row.get("order_id"))
+    trace(
+        symbol,
+        row.get("trade_id"),
+        row.get("exchange_trade_id"),
+        row.get("order_id"),
+        row.get("volume"),
+        row.get("price"),
+    )
     return _trading.Trade(
         trade_id=row.get("trade_id") or row.get("exchange_trade_id") or "",
         symbol=symbol,
@@ -171,12 +185,16 @@ def to_positions(
         price = quote.last_price if quote is not None and quote.last_price > 0 else None
         multiplier = multipliers.get(full_symbol)
         for direction, side in ((PositionDirection.LONG, "long"), (PositionDirection.SHORT, "short")):
-            today = _float(row, f"pos_{side}_today")
-            total = today + _float(row, f"pos_{side}_his")
+            today = native_number(row.get(f"pos_{side}_today"))
+            yesterday = native_number(row.get(f"pos_{side}_his"))
+            total = (today or 0.0) + (yesterday or 0.0)
             if not total:
                 continue
-            attrs = _position_attributes(row, side)
-            frozen = float(attrs.get("frozen", 0.0))
+            held = native_number(row.get(f"volume_{side}_frozen"))
+            frozen = held if held is not None else 0.0
+            avg_price = native_number(row.get(f"position_price_{side}"))
+            position_cost = native_number(row.get(f"position_cost_{side}"))
+            position_profit = native_number(row.get(f"position_profit_{side}"))
             value = _trading.Position.notional(total, price, multiplier)
             trace(
                 full_symbol,
@@ -185,17 +203,17 @@ def to_positions(
                 multiplier,
                 value,
                 quote.timestamp if quote else None,
-                attrs.get("today_volume"),
-                attrs.get("yesterday_volume"),
-                attrs.get("open_price"),
-                attrs.get("position_price"),
-                attrs.get("open_cost"),
-                attrs.get("position_cost"),
-                attrs.get("float_profit"),
-                attrs.get("position_profit"),
-                attrs.get("margin"),
-                attrs.get("frozen"),
-                attrs.get("frozen_today"),
+                today,
+                yesterday,
+                avg_price,
+                position_cost,
+                position_profit,
+                held,
+                row.get(f"open_price_{side}"),
+                row.get(f"open_cost_{side}"),
+                row.get(f"float_profit_{side}"),
+                row.get(f"margin_{side}"),
+                row.get(f"volume_{side}_frozen_today"),
             )
             positions.append(
                 _trading.Position(
@@ -204,41 +222,18 @@ def to_positions(
                     available_volume=closeable_volume(total, frozen),
                     market_value=value,
                     direction=direction,
-                    avg_price=attrs.get("position_price"),
-                    today_volume=today,
+                    avg_price=avg_price,
+                    today_volume=today or 0.0,
                     frozen=frozen,
-                    position_cost=attrs.get("position_cost"),
-                    position_profit=attrs.get("position_profit"),
+                    position_cost=position_cost,
+                    position_profit=position_profit,
                     native_symbol=full_symbol,
-                    exchange_id=str(attrs.get("exchange_id") or ""),
+                    exchange_id=native_text(row.get("exchange_id")) or "",
                     last_price=price,
                     volume_multiple=multiplier,
                 )
             )
     return positions
-
-
-def _position_attributes(row: Mapping, side: str) -> dict[str, float | str]:
-    """保留本方向原生价格、盈亏和保证金；未知值不补零。"""
-    return native_position_attributes(
-        row,
-        {
-            "today_volume": f"pos_{side}_today",
-            "yesterday_volume": f"pos_{side}_his",
-            "open_price": f"open_price_{side}",
-            "position_price": f"position_price_{side}",
-            "open_cost": f"open_cost_{side}",
-            "position_cost": f"position_cost_{side}",
-            "float_profit": f"float_profit_{side}",
-            "position_profit": f"position_profit_{side}",
-            "margin": f"margin_{side}",
-            "frozen": f"volume_{side}_frozen",
-            "frozen_today": f"volume_{side}_frozen_today",
-            "frozen_yesterday": f"volume_{side}_frozen_his",
-            "option_market_value": f"market_value_{side}",
-        },
-        {"exchange_id": "exchange_id", "native_symbol": "instrument_id"},
-    )
 
 
 __all__ = ["has_position", "to_order", "to_positions", "to_price_data", "to_trade"]

@@ -143,6 +143,8 @@ async fn language_server(
         .on_upgrade(move |mut socket| async move {
             let _permit = permit;
             if session(&app, &mut socket, ty).await.is_err() {
+                // @trace 编辑器语言服务中断
+                trace!();
                 let close = CloseFrame {
                     code: 1011,
                     reason: "".into(),
@@ -168,6 +170,11 @@ async fn session(app: &App, socket: &mut WebSocket, mut ty: Command) -> anyhow::
         _ = app.stop.cancelled() => Ok(()),
         result = relay(app, socket, &mut child, root.as_str(), &uri) => result,
     };
+    // The WebSocket reader queues a reply on Close. Flush it before dropping
+    // the split transport so the client can distinguish exit from a lost peer.
+    if result.is_ok() {
+        let _ = socket.flush().await;
+    }
     let _ = child.kill().await;
     result
 }

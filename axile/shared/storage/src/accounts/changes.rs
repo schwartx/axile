@@ -108,13 +108,14 @@ pub(super) fn record<'a>(
                              WHERE name='account_change')),?2,?3,?4,?5,?6)"
     ).map_err(sql)?;
     for (field, before, after) in diffs {
+        let hidden = hidden_field(&field);
         let row = stmt
             .insert(params![
                 group,
                 account,
                 field,
-                before.map(Value::to_string),
-                after.map(Value::to_string),
+                history_value(hidden, before),
+                history_value(hidden, after),
                 stamp
             ])
             .map_err(sql)?;
@@ -179,6 +180,21 @@ fn hidden_field(field: &str) -> bool {
         Some("account_config" | "broker_options" | "execution_notification_code")
     ) || field.split('.').any(sensitive)
 }
+// 先按原值判断差异，再写历史。保留缺失和显式清空的区别，不复制已替换的凭据。
+fn history_value(hidden: bool, value: Option<&Value>) -> Option<String> {
+    let value = value?;
+    if hidden && !value.is_null() {
+        return Some(json!("••••").to_string());
+    }
+    // 算法切换等场景会整组记录，嵌套参数同样按公开历史的规则处理。
+    if value.is_object() || value.is_array() {
+        let mut stored = value.clone();
+        redact(&mut stored);
+        return Some(stored.to_string());
+    }
+    Some(value.to_string())
+}
+
 fn public_value(hidden: bool, raw: Option<String>) -> Result<Value> {
     let Some(raw) = raw else {
         return Ok(json!({"missing":true}));

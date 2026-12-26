@@ -1,3 +1,5 @@
+import { PRE_ACCOUNT } from '@/lib/api/operation'
+import { DiagnosticButton, DiagnosticSummary } from '@/features/diagnostics/Diagnostics'
 import { useEffect, useRef, useState } from 'react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { InkRewrite } from '@/components/ui/InkRewrite'
@@ -5,8 +7,7 @@ import { ApiError } from '@/lib/api/client'
 import { ValidationCardHeader } from '@/features/account/connectionValidation/ValidationCardHeader'
 import { ConnectionValidationSession } from '@/features/account/connectionValidation/connectionValidationSession'
 import { connectionValidationApi, connectionValidationApiForAccount, validationRunning, type ConnectionValidationJob } from '@/lib/api/connectionValidation'
-import { ConnectionProgressView, ConnectionMessage } from '@/features/account/connectionProgress/ConnectionProgressView'
-import { ConnectionStepErrorModal, type ConnectionErrorSelection } from '@/features/account/connectionProgress/ConnectionStepErrorModal'
+import { ConnectionProgressView } from '@/features/account/connectionProgress/ConnectionProgressView'
 import type { BrokerCapability } from '@/types/api'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 import { useErrorPresentation } from '@/lib/errorPresentation'
@@ -30,7 +31,6 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
   accountId?: number
   embedded?: boolean
 }) {
-  const [selectedError, setSelectedError] = useState<ConnectionErrorSelection | null>(null)
   const [job, setJob] = useState<ConnectionValidationJob | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [starting, setStarting] = useState(false)
@@ -53,7 +53,6 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
     session.current?.dispose()
     session.current = null
     setJob(null)
-    setSelectedError(null)
     setError(null)
     setStarting(false)
     setCancelling(false)
@@ -68,13 +67,14 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
   const shownError = current ? error : null
   const busy = current && (starting || (!error && !!job && validationRunning(job)))
   const enabled = descriptor.available
-  const steps: ConnectionValidationJob["steps"] = shownJob?.steps ?? declaration.steps.map((step) => ({ ...step, status: 'pending' as const, error: null }))
+  const steps: ConnectionValidationJob["steps"] = shownJob?.steps ?? declaration.steps.map((step) => ({ ...step, status: 'pending' as const }))
+
+  const diagnostic = shownJob && !validationRunning(shownJob) ? { accountId: accountId ?? PRE_ACCOUNT, runId: shownJob.run_id } : undefined
 
   const start = () => {
     if (busy || !enabled) return
     session.current?.dispose()
     setJob(null)
-    setSelectedError(null)
     setError(null)
     setStarting(true)
     setResultVersion(configVersion)
@@ -106,11 +106,12 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
         disabled={!enabled || busy} loading={current && starting} onAction={start} />
       <ConnectionProgressView key={shownJob?.run_id ?? 'pending'} progress={shownJob ?? { status: 'queued', steps }}
         source={shownJob ? { kind: 'validation', validationId: shownJob.validation_id } : undefined} />
+      {diagnostic && shownJob?.status !== 'cancelled' &&
+        <DiagnosticSummary target={diagnostic} failed={shownJob?.status === 'failed'} />}
+      <DiagnosticButton target={diagnostic} />
       <ErrorNotice intent={shownJob ? "uncertain" : "mutation"} title="连接验证请求失败" error={shownError} contextKey={`${accountId}:${configVersion}`}
         onRetry={shownError instanceof ApiError && shownError.status === 404 || !shownJob ? start : () => { setError(null); void session.current?.refresh() }} />
       {shownError instanceof ApiError && shownError.status === 404 && <p className="text-[12px] text-warn">验证任务已过期，请重新验证。</p>}
-      <ConnectionMessage message={shownJob?.error && !shownJob.steps.some((step) => step.error) ? shownJob.error.message : null}
-        onDetails={shownJob?.error ? () => setSelectedError({ stage: '连接验证', error: shownJob.error! }) : undefined} />
       <div>
         {!descriptor.available && <p className="mt-2 text-[12px] text-warn">当前服务器缺少此交易接口依赖，安装后才能验证连接。</p>}
         <div inert={!shownJob?.finished_at && !(busy && shownJob)} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${shownJob?.finished_at || (busy && shownJob) ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
@@ -125,7 +126,6 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
           </div>
         </div>
       </div>
-      <ConnectionStepErrorModal selection={current ? selectedError : null} onClose={() => setSelectedError(null)} />
     </section>
   )
 }

@@ -75,7 +75,7 @@ const STATE_SELECT: &str = ",
     CASE WHEN c.account_id IS NOT NULL THEN json_object(
         'account_id',c.account_id,'config_key',c.config_key,'instance_id',c.instance_id,
         'sequence',c.sequence,'status',c.status,'observed_at_us',c.observed_at_us,'message',c.message,
-        'error',json(c.error),'label',c.label,'presentation',json(c.presentation),
+        'error',json(c.error),'label',c.label,
         'last_success_at_us',c.last_success_at_us,'last_failure',json(c.last_failure)) END,
     EXISTS(SELECT 1 FROM supplement_group g WHERE g.account_id=a.id AND g.status IN ('active','cancelling'))";
 const STATE_FROM: &str = " LEFT JOIN account_notification_state n ON n.account_id=a.id
@@ -748,8 +748,14 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         {
             return Err(AnalysisError::new("ACCOUNT_CONFLICT", "账户进程已失效"));
         }
-        if request.get("expected_updated_at").is_some_and(|v| !v.is_null() && v != &previous["updated_at"]) {
-            return Err(AnalysisError::new("ACCOUNT_CONFLICT", "账户配置已变化，请刷新后重新保存"));
+        if request
+            .get("expected_updated_at")
+            .is_some_and(|v| !v.is_null() && v != &previous["updated_at"])
+        {
+            return Err(AnalysisError::new(
+                "ACCOUNT_CONFLICT",
+                "账户配置已变化，请刷新后重新保存",
+            ));
         }
         let (override_, code) = match data.get("account_control_override") {
             Some(value) => (value, "ACCOUNT_INPUT"),

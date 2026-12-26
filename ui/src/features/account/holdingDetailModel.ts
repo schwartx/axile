@@ -70,6 +70,12 @@ export function holdingPreviewRows(
   const quantityMode = target?.target_mode === 'quantity'
   const values = quantityMode ? target.raw_targets ?? {} : target?.account_weights ?? target?.weights ?? {}
   appendTargetOnlyRows(rows, values, observed, quantityMode ? 0 : EPS)
+  if (quantityMode && target.sizing?.status === 'pending_execution') {
+    for (const row of rows) {
+      const goal = holdingTarget(target, row.symbol)
+      if (goal.sizingAvailable) row.snapshotQuantity = goal.quantity
+    }
+  }
   return rows
 }
 
@@ -138,24 +144,32 @@ export interface HoldingTarget {
   weight: number | null
   quantity: number | null
   evidence: TargetSizingRow | null
+  sizingAvailable: boolean
+  forbidden?: boolean
+}
+
+// 同批禁投品种没有换算行。只在本次执行的单品种明细里使用完整的冻结行。
+function currentSizing(target: TargetWeightSnapshot, symbol: string, row: TargetSizingRow | null): boolean {
+  const sizing = target.sizing
+  return sizing?.status === 'pending_execution' && target.source === 'execution'
+    && !!target.execution_id && target.execution_id === sizing.execution_id
+    && sizing.calculated_at === target.calculated_at && row?.status === 'SIZED'
+    && sameHoldingSymbol(row.symbol, symbol) && row.sizing_mode === target.target_mode
+    && finite(row.target_quantity) != null
 }
 
 /** 目标只认冻结的换算结果；对照接口按行情估算的数量不充当执行记录。 */
-export function holdingTarget(target: TargetWeightSnapshot | null, symbol: string): HoldingTarget {
+export function holdingTarget(target: TargetWeightSnapshot | null, symbol: string, forbidden = false): HoldingTarget {
   if (!target?.calculated_at || target.portfolio_closed_symbols?.some(closed => sameHoldingSymbol(closed, symbol))) {
-    return { weight: null, quantity: null, evidence: null }
+    return { weight: null, quantity: null, evidence: null, sizingAvailable: false, forbidden }
   }
   const evidence = symbolEntry(target.sizing?.rows, symbol) ?? null
-  if (target.target_mode === 'quantity') {
-    const raw = finite(symbolEntry(target.raw_targets, symbol) ?? 0)
-    const quantity = raw === 0 ? 0 : target.sizing?.status === 'available'
-      ? finite(evidence?.target_quantity ?? symbolEntry(target.quantities, symbol)) : null
-    return { weight: null, quantity, evidence }
-  }
-  const weight = finite(symbolEntry(target.account_weights ?? target.weights, symbol) ?? 0)
-  if (weight === 0) return { weight, quantity: 0, evidence }
-  if (target.sizing?.status !== 'available') return { weight, quantity: null, evidence }
-  return { weight, quantity: finite(evidence?.target_quantity ?? symbolEntry(target.quantities, symbol)), evidence }
+  const sizingAvailable = target.sizing?.status === 'available' || currentSizing(target, symbol, evidence)
+  const direct = target.target_mode === 'quantity'
+  const raw = finite(symbolEntry(direct ? target.raw_targets : target.account_weights ?? target.weights, symbol) ?? 0)
+  const quantity = raw === 0 ? 0 : sizingAvailable
+    ? finite(evidence?.target_quantity ?? symbolEntry(target.quantities, symbol)) : null
+  return { weight: direct ? null : raw, quantity: forbidden ? null : quantity, evidence, sizingAvailable, forbidden }
 }
 
 export interface HoldingAction {

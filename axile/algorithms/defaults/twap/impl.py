@@ -10,7 +10,9 @@ from axile.algorithms.api import (
 )
 from axile.algorithms.common.limits import execute_slice
 from axile.algorithms.common.params import wait_limit
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 ALGORITHM_NAME = "TWAP"
 
@@ -36,7 +38,7 @@ class TwapParams:
         max=1000,
         unit="片",
         order=20,
-        description="切片间隔＝执行时长÷片数，至少 0.1 秒。",
+        description="切片间隔＝执行时长÷片数，至少 0.1 秒。低于最小下单数量或金额的分片会跳过，小额委托可减少片数。",
     )
     price_strategy: str = Choice(
         "报价方式",

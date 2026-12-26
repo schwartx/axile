@@ -53,6 +53,15 @@ pub(crate) struct Wallet {
     pub(crate) unsettled: HashMap<(String, i64), Option<f64>>,
     projected_at: HashMap<WalletKey, i64>,
     ahead: HashMap<WalletKey, Vec<Change>>,
+    // 同一毫秒撮合的首笔可能当时入账，后续逐笔才跨到下一毫秒。
+    last_covered: HashMap<WalletKey, CoveredFill>,
+}
+
+struct CoveredFill {
+    order: String,
+    time: i64,
+    through: i64,
+    buy: bool,
 }
 
 // 钱包入账时间可以晚于撮合。只核销此持仓侧两次观测间有数量证据的变化。
@@ -105,17 +114,42 @@ impl Wallet {
         }
     }
 
-    fn covered(&mut self, key: &WalletKey, time: i64, change: f64) -> bool {
+    fn covered(&mut self, key: &WalletKey, order: &str, time: i64, change: f64) -> bool {
         let Some(changes) = self.ahead.get_mut(key) else {
             return false;
         };
+        let previous = self
+            .last_covered
+            .get(key)
+            .filter(|fill| fill.time == time && fill.order == order && fill.buy == (change > 0.));
         let Some(i) = changes.iter().position(|c| {
-            (time == c.through || (time > c.after && time < c.through))
+            // 同批逐笔可核销同一仓位变化的余量，或衔接下一次变化。
+            // 只允许同毫秒连续推送，或从撮合当毫秒跨到下一毫秒。
+            let same_batch = previous.is_some_and(|fill| {
+                (fill.through == c.after || fill.through == c.through)
+                    && (c.after == c.through
+                        || (c.after == time && c.through == time.saturating_add(1)))
+            });
+            (time == c.through || (time > c.after && time < c.through) || same_batch)
                 && c.remaining * change > 0.
                 && change.abs() <= c.remaining.abs() + 1e-12
         }) else {
             return false;
         };
+        let through = changes[i].through;
+        if !order.trim().is_empty() {
+            self.last_covered.insert(
+                key.clone(),
+                CoveredFill {
+                    order: order.to_owned(),
+                    time,
+                    through,
+                    buy: change > 0.,
+                },
+            );
+        } else {
+            self.last_covered.remove(key);
+        }
         changes[i].remaining -= change;
         if changes[i].remaining.abs() <= 1e-12 {
             changes.remove(i);
@@ -268,6 +302,8 @@ impl LiveLedger {
                 let delta = amount - self.wallet_amount(index);
                 if order {
                     self.wallet.observe(&key, time, delta);
+                } else {
+                    self.wallet.last_covered.remove(&key);
                 }
                 self.wallet.projected_at.remove(&key);
                 self.wallet.latest.insert(key.clone(), time);
@@ -294,6 +330,7 @@ impl LiveLedger {
                 self.wallet.observe(&key, *time, delta);
             }
         }
+        self.wallet.last_covered.clear();
         self.wallet.unsettled.clear();
         self.wallet.projected_at.clear();
         true
@@ -302,6 +339,7 @@ impl LiveLedger {
     pub(crate) fn wallet_fill(
         &mut self,
         key: WalletKey,
+        order: &str,
         time: i64,
         change: f64,
         price: f64,
@@ -311,7 +349,7 @@ impl LiveLedger {
             return false;
         }
         let rate = self.wallet.rates.contribution(&asset);
-        if self.wallet.covered(&key, time, change) {
+        if self.wallet.covered(&key, order, time, change) {
             return true;
         }
         // 较早的成交缺少同笔绝对变化证据，不能仅凭时间猜测它已被基准覆盖。
@@ -392,7 +430,14 @@ impl Resident {
         revision: u64,
         (execution, refresh): (Option<String>, bool),
     ) -> LedgerResult<bool> {
-        if revision != self.account.revision || (!refresh && self.execution().is_some()) {
+        if revision != self.account.revision {
+            // @summary 查询期间账本版本由 {revision} 变为 {current}，未安装钱包快照，请重新核对
+            trace!(revision, current = self.account.revision);
+            return Ok(false);
+        }
+        if !refresh && self.execution().is_some() {
+            // @summary 正在调仓，未安装钱包快照，请在调仓结束后核对
+            trace!(revision);
             return Ok(false);
         }
         if refresh {
@@ -592,9 +637,12 @@ fn wallet_covers_only_unmatched_fills_since_the_previous_observation() {
     let key = ("A".to_owned(), Some(true));
     wallet.latest.insert(key.clone(), 10);
     wallet.observe(&key, 20, -3.);
-    assert!(!wallet.covered(&key, 10, -3.));
-    assert!(wallet.covered(&key, 19, -1.));
-    assert!(!wallet.covered(&key, 19, -3.));
-    assert!(wallet.covered(&key, 19, -2.));
-    assert!(!wallet.covered(&key, 19, -1.));
+    assert!(!wallet.covered(&key, "order", 10, -3.));
+    assert!(wallet.covered(&key, "order", 19, -1.));
+    assert!(!wallet.covered(&key, "order", 19, -3.));
+    assert!(wallet.covered(&key, "order", 19, -2.));
+    wallet.latest.insert(key.clone(), 20);
+    wallet.observe(&key, 20, -1.);
+    assert!(wallet.covered(&key, "order", 19, -1.));
+    assert!(!wallet.covered(&key, "order", 19, -1.));
 }

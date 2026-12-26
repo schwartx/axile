@@ -21,10 +21,6 @@ pub(crate) fn from_py(error: PyErr) -> Error {
             .name()
             .map(|s| s.to_string())
             .unwrap_or_default();
-        let text = value
-            .str()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|_| name.clone());
         let field = |key: &str| {
             value
                 .getattr(key)
@@ -70,35 +66,34 @@ pub(crate) fn from_py(error: PyErr) -> Error {
         } else {
             Code::Internal
         };
-        let mut e = Error::new(code, text);
-        e.details["exception_type"] = json!(name);
+        // @trace $函数错误
+        trace!(code);
+        let summary = match code {
+            Code::Aborted => "账户正在处理其他操作",
+            Code::DeadlineExceeded => "操作超时",
+            Code::FailedPrecondition => "交易接口尚未就绪",
+            Code::NotFound => "找不到请求的记录",
+            Code::Unimplemented => "交易接口不支持此操作",
+            Code::InvalidArgument => "输入或函数返回值无效",
+            _ => "账户操作未完成",
+        };
+        let mut e = Error::new(code, field("execution_error").as_str().unwrap_or(summary));
         if !reason.is_null() {
-            e.details["code"] = reason.clone();
-            e.details["reason_code"] = reason;
+            e.details["code"] = reason;
         }
         for key in [
             "not_initialized",
             "trader_disconnected",
-            "technical_detail",
             "execution_error",
             "error_scope",
             "retry_after",
             "retryable",
-            "diagnostics",
             "error_id",
             "observation",
         ] {
             let data = field(key);
             if !data.is_null() {
                 e.details[key] = data;
-            }
-        }
-        e.details["traceback"] = field("formatted_traceback");
-        if e.details["traceback"].is_null() {
-            if let Some(traceback) = error.traceback(py) {
-                if let Ok(text) = traceback.format() {
-                    e.details["traceback"] = json!(text);
-                }
             }
         }
         e

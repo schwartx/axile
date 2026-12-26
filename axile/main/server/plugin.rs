@@ -61,7 +61,7 @@ impl Service {
         Ok(child)
     }
 
-    pub(super) async fn query_plugin(&self, id: Option<i64>, request: Value) -> Result<Value> {
+    pub(super) async fn query_plugin(&self, id: Option<i64>, mut request: Value) -> Result<Value> {
         let manager = self.manager()?;
         let Some(process) = id.and_then(|id| manager.current(id)) else {
             // 无常驻实例的公开查询复用只读验证进程，不启动账户或加载算法。
@@ -81,6 +81,10 @@ impl Service {
                 .kill_on_drop(true)
                 .spawn()
                 .map_err(Error::internal)?;
+            request["run_id"] = serde_json::json!(crate::runtime::trace::Operation::current()
+                .map(|op| op.id().to_owned())
+                .unwrap_or_else(crate::runtime::id));
+            request["account_id"] = serde_json::json!(id.unwrap_or(0));
             let output = timeout(Duration::from_secs(15), async {
                 let mut input = child.stdin.take().unwrap();
                 input.write_all(&serde_json::to_vec(&request)?).await?;
@@ -88,12 +92,20 @@ impl Service {
                 child.wait_with_output().await
             })
             .await
-            .map_err(|_| Error::new(504, "交易接口查询超时"))?
+            .map_err(|_| {
+                crate::runtime::trace::Operation::child_lost();
+                Error::new(504, "交易接口查询超时")
+            })?
+            .inspect_err(|_| crate::runtime::trace::Operation::child_lost())
             .map_err(Error::internal)?;
             if !output.status.success() {
+                crate::runtime::trace::Operation::child_lost();
                 return Err(Error::new(502, "交易接口查询进程异常退出"));
             }
-            return reply(serde_json::from_slice(&output.stdout).map_err(Error::internal)?);
+            let data = serde_json::from_slice(&output.stdout)
+                .inspect_err(|_| crate::runtime::trace::Operation::child_lost())
+                .map_err(Error::internal)?;
+            return reply(crate::runtime::trace::Operation::receive_reply(data));
         };
         let response: CommandResult = process
             .call(

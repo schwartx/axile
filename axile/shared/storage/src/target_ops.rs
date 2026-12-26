@@ -84,7 +84,12 @@ pub(crate) fn encode_snapshot_weights(
         };
         head.insert(format!("{role}_kind"), json!(kind));
     }
-    for field in ["signal_quantities", "sizing_prices", "reference_quotes"] {
+    for field in [
+        "signal_quantities",
+        "sizing_prices",
+        "reference_quotes",
+        "sizing_config",
+    ] {
         if let Some(values) = payload.get(field).filter(|value| value.is_object()) {
             metadata.insert(field.into(), values.clone());
         }
@@ -140,6 +145,7 @@ pub(crate) fn decode_snapshot_weights(
         "sizing_prices",
         "portfolio_closed_symbols",
         "reference_quotes",
+        "sizing_config",
     ] {
         if let Some(values) = head["weights_metadata"].get(field) {
             result.insert(field.into(), values.clone());
@@ -328,6 +334,37 @@ pub(crate) fn latest_portfolio_target_snapshot(
         "portfolio_id=?1 AND raw_weights_kind NOT IN ('null','missing')",
         [portfolio_id],
     )
+}
+
+/// 同一读事务中批量取各自最后一次有效来源，与单项查询按同一条件选择。
+/// 未计算的组合保留空值，不存在的组合不出现在结果中。
+pub(crate) fn latest_portfolio_targets(
+    connection: &Connection,
+    ids: &[i64],
+) -> Result<HashMap<i64, Option<Value>>, AnalysisError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT p.id AS requested_id,t.* FROM portfolio p
+         LEFT JOIN target_weight_snapshot t ON t.id=(
+            SELECT id FROM target_weight_snapshot
+            WHERE portfolio_id=p.id AND raw_weights_kind NOT IN ('null','missing')
+            ORDER BY id DESC LIMIT 1)
+         WHERE p.id IN (SELECT value FROM json_each(?1))",
+        )
+        .map_err(sql)?;
+    let mut results = HashMap::new();
+    let mut heads = Vec::new();
+    let mut rows = statement.query([json!(ids).to_string()]).map_err(sql)?;
+    while let Some(row) = rows.next().map_err(sql)? {
+        results.insert(row.get::<_, i64>("requested_id").map_err(sql)?, None);
+        if row.get::<_, Option<i64>>("id").map_err(sql)?.is_some() {
+            heads.push(head(row).map_err(sql)?);
+        }
+    }
+    for view in views(connection, heads)? {
+        results.insert(integer(&view, "portfolio_id")?, Some(view));
+    }
+    Ok(results)
 }
 
 fn target_history(connection: &Connection, snapshot: &Value) -> Result<Vec<Value>, AnalysisError> {

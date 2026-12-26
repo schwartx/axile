@@ -1,3 +1,7 @@
+import { useLayoutEffect, useRef } from 'react'
+import { useLocation } from 'react-router'
+import { createAccount } from '@/lib/api/accounts'
+import { useToastStore } from '@/stores/ui'
 import { defaultClosePolicy } from '@/features/account/futuresClosePolicy'
 import type { FuturesClosePolicy } from '@/types/api'
 import { create } from 'zustand'
@@ -46,6 +50,8 @@ export interface AccountDraft {
 
 interface WizardState {
   acct: AccountDraft
+  creating: boolean
+  createError: Error | null
   setAcct: (patch: Partial<AccountDraft>) => void
   resetAcct: () => void
 }
@@ -92,6 +98,32 @@ const initialAcct: AccountDraft = {
 /** 建号向导的跨步骤草稿。组合新建不走向导：列表页弹层创建后直接进编辑器。 */
 export const useWizardStore = create<WizardState>((set) => ({
   acct: { ...initialAcct },
-  setAcct: (patch) => set((s) => ({ acct: { ...s.acct, ...patch } })),
-  resetAcct: () => set({ acct: { ...initialAcct } }),
+  creating: false,
+  createError: null,
+  setAcct: (patch) => set((s) => ({ acct: { ...s.acct, ...patch }, createError: null })),
+  resetAcct: () => set({ acct: { ...initialAcct }, createError: null }),
 }))
+
+export function useWizardCreation() {
+  const creating = useWizardStore(state => state.creating)
+  const { key } = useLocation()
+  const owner = useRef(false)
+  useLayoutEffect(() => () => { owner.current = false }, [key])
+
+  const submitAccount = async (payload: Parameters<typeof createAccount>[0]) => {
+    if (useWizardStore.getState().creating) return
+    useWizardStore.setState({ creating: true })
+    owner.current = true
+    try {
+      const account = await createAccount(payload)
+      if (owner.current) return account
+      useToastStore.getState().toast(`账户「${account.name}」已创建`)
+    } catch (error) {
+      if (owner.current) throw error
+      useToastStore.getState().toast('上次创建账户未确认成功，请检查账户列表')
+    } finally {
+      useWizardStore.setState({ creating: false })
+    }
+  }
+  return { creating, submitAccount }
+}

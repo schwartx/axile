@@ -38,15 +38,19 @@ def account_stub(channel):
     return stub
 
 
-async def shutdown(stub):
-    """终止请求返回后，账户可能仍在提交执行结果。"""
-    await stub.Terminate(pb.TerminateRequest(), timeout=3)
+async def when_idle(method, request):
+    """后台维护或结果提交可能短暂占用账户，只等待明确拒绝的请求。"""
     async with asyncio.timeout(5):
-        call = stub.Shutdown(pb.Empty())
+        call = method(request)
         while await call.code() == grpc.StatusCode.ABORTED:
             await asyncio.sleep(0.01)
-            call = stub.Shutdown(pb.Empty())
-        await call
+            call = method(request)
+        return await call
+
+
+async def shutdown(stub):
+    await stub.Terminate(pb.TerminateRequest(), timeout=3)
+    await when_idle(stub.Shutdown, pb.Empty())
 
 
 @asynccontextmanager

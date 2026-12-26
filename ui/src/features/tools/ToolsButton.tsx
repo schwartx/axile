@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { useMatch } from 'react-router'
 
 import { Segmented } from '@/components/ui/Segmented'
+import { hasShortcutModifier, isCompositionKey } from '@/lib/keyboard'
 import { useDomainStore } from '@/stores/domain'
 import { useNavigationStore } from '@/stores/ui'
 
@@ -102,8 +103,16 @@ function BrokerToolbox({ accountId, tools }: { accountId: number; tools: Account
         className={`fixed z-30 ${open ? 'grid' : 'hidden'} grid-cols-[max-content] content-start justify-end overflow-clip rounded-xl ring-1 ring-inset ring-border-strong toolbox bg-popover text-ink-1 shadow-[0_6px_18px_rgba(0,0,0,0.28)]`}
         style={position ? { right: position.x, top: position.y } : { right: 20, top: (triggerRef.current?.getBoundingClientRect().bottom ?? 48) + 10 }}
         onKeyDown={event => {
-          if (event.key !== 'Escape' || event.defaultPrevented) return
+          if (event.key !== 'Escape' || event.defaultPrevented || isCompositionKey(event.nativeEvent)) return
           event.stopPropagation()
+          // 工具页签可以保留查询结果。Esc 先取消页内的确认，再关闭整个工具箱。
+          const cancel = event.currentTarget.querySelector<HTMLButtonElement>('[data-active-tool] [data-tool-cancel]')
+          if (cancel) {
+            event.preventDefault()
+            cancel.focus()
+            cancel.click()
+            return
+          }
           close()
         }}>
         <div ref={contentRef} className="flex max-h-[calc(100dvh-1rem)] w-max min-w-[min(21rem,100vw-1rem)] max-w-[min(64rem,100vw-1rem)] flex-col">
@@ -124,7 +133,7 @@ function BrokerToolbox({ accountId, tools }: { accountId: number; tools: Account
               onLostPointerCapture={() => { drag.current = null }}
               onKeyDown={event => {
                 const delta = ARROWS[event.key]
-                if (event.target !== event.currentTarget || !delta || !panelRef.current) return
+                if (event.target !== event.currentTarget || !delta || hasShortcutModifier(event) || !panelRef.current) return
                 event.preventDefault()
                 const rect = panelRef.current.getBoundingClientRect()
                 setPosition(clampToViewport({ x: window.innerWidth - rect.right - delta.x, y: rect.y + delta.y }, rect))

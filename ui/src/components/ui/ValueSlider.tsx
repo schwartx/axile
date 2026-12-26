@@ -1,5 +1,8 @@
+import { hasShortcutModifier } from '@/lib/keyboard'
 import { useRef, useState } from 'react'
 import { sliderValueAt } from '@/components/ui/sliderValue'
+
+type SliderSource = 'pointer' | 'keyboard'
 
 /** 自绘单值滑条：44px 操作区、指针捕获、刻度和完整键盘语义。 */
 export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, formatValue, label, unit = '', disabled = false, describedBy, invalid = false, variant = 'default' }: {
@@ -7,7 +10,7 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
   min: number
   max: number
   step: number
-  onChange: (value: number) => void
+  onChange: (value: number, source: SliderSource) => void
   onChangeEnd?: (value: number) => void
   formatValue?: (value: number) => string
   label: string
@@ -27,7 +30,7 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
   // 用易读的参考数值标刻度，位置仍按真实值计算，不改变参数精度。
   const marks = [...new Set([0.25, 0.5, 0.75].map((ratio) => Number((min + ratio * (max - min)).toPrecision(2))))]
     .filter((mark) => mark > min && mark < max)
-  const change = (next: number) => { pending.current = next; onChange(next) }
+  const change = (next: number, source: SliderSource) => { pending.current = next; onChange(next, source) }
   const commit = () => {
     const next = pending.current
     pending.current = null
@@ -41,7 +44,7 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
   const changeAt = (clientX: number) => {
     const rect = track.current?.getBoundingClientRect()
     if (!rect || rect.width === 0) return
-    change(sliderValueAt((clientX - rect.left) / rect.width, min, max, step))
+    change(sliderValueAt((clientX - rect.left) / rect.width, min, max, step), 'pointer')
   }
   return <div className={`w-full ${disabled ? 'opacity-40' : ''}`}>
     <div role="slider" aria-label={label} aria-describedby={describedBy} aria-orientation="horizontal"
@@ -50,7 +53,7 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
       aria-disabled={disabled || undefined} aria-invalid={invalid || undefined} tabIndex={disabled ? -1 : 0}
       className={`group relative flex h-11 ${variant === 'axis' ? 'touch-none rounded' : 'touch-pan-y rounded-lg focus-visible:ring-2 focus-visible:ring-accent/40'} select-none items-center px-3 outline-none ${disabled ? 'cursor-default' : dragging ? 'cursor-grabbing' : 'cursor-pointer'}`}
       onPointerDown={(event) => {
-        if (disabled || !event.isPrimary || event.button !== 0) return
+        if (disabled || pointer.current !== null || !event.isPrimary || event.button !== 0) return
         event.currentTarget.focus()
         event.currentTarget.setPointerCapture(event.pointerId)
         pointer.current = event.pointerId
@@ -66,11 +69,11 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
         finishPointer()
         event.currentTarget.releasePointerCapture(event.pointerId)
       }}
-      onLostPointerCapture={finishPointer}
-      onPointerCancel={finishPointer}
+      onLostPointerCapture={event => { if (pointer.current === event.pointerId) finishPointer() }}
+      onPointerCancel={event => { if (pointer.current === event.pointerId) finishPointer() }}
       onBlur={finishPointer}
       onKeyDown={(event) => {
-        if (disabled) return
+        if (disabled || hasShortcutModifier(event)) return
         let next: number
         if (event.key === 'Home') next = min
         else if (event.key === 'End') next = max
@@ -80,7 +83,7 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
           next = Number(Math.max(min, Math.min(max, (pending.current ?? bounded) + direction * delta)).toPrecision(15))
         } else return
         event.preventDefault()
-        change(next)
+        change(next, 'keyboard')
       }}
       onKeyUp={(event) => {
         if (['Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageUp', 'PageDown'].includes(event.key)) commit()

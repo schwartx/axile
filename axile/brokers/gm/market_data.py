@@ -20,6 +20,10 @@ from axile.brokers.python.market_data import MarketDataStatus
 from axile.shared._native._core import to_gm
 from axile.shared._native._trading import PriceData
 from axile.shared.market_data import MarketDataUnavailable
+from axile.trace import bind as bind_trace
+from axile.trace import child_gap, child_identity, enter_child, inherit_gap
+
+trace = bind_trace(__file__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,32 +60,55 @@ class GMMarketDataConfig:
 
 def _gm_quotes_worker(pipe: Connection, config: GMMarketDataConfig) -> None:
     """SDK 令牌及地址是进程全局状态，每个数据源单独持有。"""
+    current = None
     try:
-        from gm.api import current, set_serv_addr, set_token  # type: ignore[import-untyped]
-
-        from axile.brokers.gm.common import from_gm_current
-
-        set_token(config.token)
-        if config.address:
-            set_serv_addr(config.address)
         while True:
-            symbols = pipe.recv()
-            try:
-                rows = current(symbols=symbols, include_call_auction=True)
-            except Exception:
-                pipe.send(None)
-                continue
-            quotes: dict[str, PriceData] = {}
-            for row in rows or ():
-                try:
-                    quote = from_gm_current(dict(row))
-                    if quote.timestamp > 0 and (
-                        (isfinite(quote.last_price) and quote.last_price > 0) or quote.book_valid
-                    ):
-                        quotes[quote.symbol] = quote
-                except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+            identity, symbols = pipe.recv()
+            with enter_child(identity):
+                if current is None:
+                    try:
+                        from gm.api import current, set_serv_addr, set_token  # type: ignore[import-untyped]
+
+                        from axile.brokers.gm.common import from_gm_current
+
+                        set_token(config.token)
+                        if config.address:
+                            set_serv_addr(config.address)
+                    except Exception:
+                        # @summary 掘金行情服务初始化失败，请检查终端和授权
+                        trace()
+                        return
+                if isinstance(symbols, dict):
+                    try:
+                        from axile.brokers.gm.reference import security_info
+
+                        rows = security_info(symbols["securities"])
+                    except Exception:
+                        # @summary 掘金证券资料查询失败，请检查终端和数据权限
+                        trace()
+                        rows = None
+                    pipe.send((rows, child_gap()))
                     continue
-            pipe.send(quotes)
+                try:
+                    rows = current(symbols=symbols, include_call_auction=True)
+                except Exception:
+                    # @summary 掘金行情查询失败，请检查终端和行情权限
+                    trace(len(symbols))
+                    pipe.send((None, child_gap()))
+                    continue
+                quotes: dict[str, PriceData] = {}
+                for row in rows or ():
+                    try:
+                        quote = from_gm_current(dict(row))
+                        if quote.timestamp > 0 and (
+                            (isfinite(quote.last_price) and quote.last_price > 0) or quote.book_valid
+                        ):
+                            quotes[quote.symbol] = quote
+                            trace(quote.symbol, quote.timestamp, quote.last_price)
+                    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+                        # @trace 忽略无法解析的掘金报价
+                        trace()
+                pipe.send((quotes, child_gap()))
     except (EOFError, OSError, ImportError):
         pass
     finally:
@@ -124,7 +151,22 @@ class GMMarketData:
         finally:
             self._io.release()
 
+    def securities(self, symbols: list[str]) -> list[dict]:
+        """与行情查询共用隔离进程和串行管道，不登录交易账户。"""
+        deadline = clock_monotonic() + 10
+        if not self._io.acquire(timeout=10):
+            raise TimeoutError("等待掘金证券资料超时")
+        try:
+            return self._request({"securities": [to_gm(symbol) for symbol in symbols]}, deadline)
+        finally:
+            self._io.release()
+
     def _read(self, symbols: list[str], deadline: float) -> dict[str, PriceData]:
+        rows = self._request([to_gm(symbol) for symbol in symbols], deadline)
+        return {symbol: rows[symbol] for symbol in symbols if symbol in rows}
+
+    def _request(self, request, deadline: float):
+        symbols = request["securities"] if isinstance(request, dict) else request
         if self._status == "disconnected":
             raise MarketDataUnavailable("掘金行情源已关闭")
         if self._process is None or not self._process.is_alive():
@@ -132,11 +174,18 @@ class GMMarketData:
             self._status = "connecting"
         try:
             pipe = self._pipe if self._pipe is not None else self._start(deadline)
-            pipe.send([to_gm(symbol) for symbol in symbols])
+            # @trace 向掘金请求行情或证券资料
+            trace(len(symbols))
+            pipe.send((child_identity(), request))
             if not pipe.poll(max(0.0, deadline - clock_monotonic())):
                 raise TimeoutError("掘金行情查询超时")
-            rows = pipe.recv()
+            rows, gap = pipe.recv()
+            if gap:
+                inherit_gap()
         except TimeoutError:
+            inherit_gap()
+            # @summary 掘金行情查询超时，请检查本机终端
+            trace(len(symbols))
             self._status = "unavailable"
             self._stop()
             raise
@@ -144,6 +193,9 @@ class GMMarketData:
             self._status = "unavailable"
             raise
         except (EOFError, OSError, RuntimeError):
+            inherit_gap()
+            # @trace 掘金行情进程无法应答
+            trace()
             self._status = "unavailable"
             self._stop()
             raise MarketDataUnavailable("掘金行情进程不可用") from None
@@ -151,7 +203,9 @@ class GMMarketData:
             self._status = "unavailable"
             raise MarketDataUnavailable("掘金行情查询失败，请检查终端和行情权限")
         self._status = "ready"
-        return {symbol: rows[symbol] for symbol in symbols if symbol in rows}
+        # @trace 掘金行情或证券资料已返回
+        trace(len(symbols), len(rows))
+        return rows
 
     def _start(self, deadline: float) -> Connection:
         config = self._config
@@ -165,8 +219,10 @@ class GMMarketData:
                         raise TimeoutError("掘金本机终端仍在启动，请就绪后重试")
             except TimeoutError:
                 raise
-            except (OSError, ValueError, KeyError) as exc:
-                raise MarketDataUnavailable(f"准备掘金本机终端失败：{exc}") from exc
+            except (OSError, ValueError, KeyError):
+                # @trace 掘金本机终端未就绪
+                trace()
+                raise MarketDataUnavailable("准备掘金本机终端失败，请检查安装目录") from None
             config = replace(config, address=f"127.0.0.1:{port}")
         context = cast(SpawnContext, get_context("spawn"))
         parent, child = cast("tuple[Connection, Connection]", context.Pipe())

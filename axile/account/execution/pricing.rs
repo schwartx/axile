@@ -4,7 +4,7 @@ use super::price::{validation::Validation, PriceData};
 use crate::runtime::catalog::InstrumentRules;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
-use axile_accounting::sizing::{Sizing, Specification};
+use axile_accounting::sizing::{QuantityMinimum, Sizing, Specification};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
@@ -80,12 +80,24 @@ pub(in crate::runtime) fn check_volume(
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct SessionRule {
+    #[serde(flatten)]
+    instrument: InstrumentRules,
+    min_reduce_quantity: Option<f64>,
+    #[serde(default)]
+    reduce_only: bool,
+}
+
 pub struct Pricing<'a> {
+    account: &'a Account,
     assets: &'a Header,
     checks: Validation,
     kind: &'a str,
     signal: bool,
-    session: HashMap<String, InstrumentRules>,
+    securities: HashMap<String, axile_storage::instrument_catalog::securities::Security>,
+    star_board: Option<u32>,
+    session: HashMap<String, SessionRule>,
 }
 
 enum Stock {
@@ -125,7 +137,7 @@ impl Stock {
             1.,
             Some(step),
             None,
-            None,
+            QuantityMinimum::default(),
             None,
             None,
         ))
@@ -171,7 +183,7 @@ impl Instrument {
             self.multiplier,
             Some(step),
             precision,
-            None,
+            QuantityMinimum::default(),
             None,
             None,
         ))
@@ -249,7 +261,25 @@ impl<'a> Pricing<'a> {
         let signal = account.plugin.manifest["signal"] == true;
         let kind = account.instrument_kind();
         let mut session = HashMap::new();
-        if kind == "linear" || kind == "spot" || (signal && kind == "futures") {
+        let mut securities = HashMap::new();
+        let mut star_board = None;
+        if kind == "stock" && signal {
+            let mut names: Vec<_> = symbols.map(|(symbol, _)| symbol.to_owned()).collect();
+            // 掘金不同版本的板块编号未固定，使用同一资料源里的代表证券校对。
+            names.extend(["688001.SH".to_owned(), "600000.SH".to_owned()]);
+            securities =
+                axile_storage::instrument_catalog::securities::lookup(&account.path, &names)
+                    .map_err(|e| crate::runtime::Error::invalid(e.to_string()))?;
+            star_board = securities
+                .get("688001.SH")
+                .filter(|star| {
+                    star.board != 0
+                        && securities
+                            .get("600000.SH")
+                            .is_some_and(|main| main.board != star.board)
+                })
+                .map(|s| s.board);
+        } else if kind == "linear" || kind == "spot" || (signal && kind == "futures") {
             // 缺行情的品种逐项拒绝，不让模拟合约再次查询或中断整批。
             let requested: Vec<_> = symbols
                 .filter_map(|(symbol, weight)| {
@@ -263,11 +293,31 @@ impl<'a> Pricing<'a> {
             }
         }
         Ok(Self {
+            account,
             assets,
             checks: Validation::new(account),
+            securities,
+            star_board,
             kind,
             signal,
             session,
+        })
+    }
+
+    pub(super) fn stock_lot(&self, symbol: &str) -> Option<(u32, u32)> {
+        let row = self.securities.get(symbol)?;
+        Some(match row.sec_type1 {
+            8 => (10, 10),
+            1 if symbol.ends_with(".BJ") => (100, 1),
+            1 if symbol.ends_with(".SH")
+                && self.star_board.map_or_else(
+                    || symbol.starts_with("688") || symbol.starts_with("689"),
+                    |board| row.board == board,
+                ) =>
+            {
+                (200, 1)
+            }
+            _ => (100, 100),
         })
     }
 
@@ -339,16 +389,22 @@ impl<'a> Pricing<'a> {
             } else {
                 (Stock::Gm, crate::gm::gm_tick_size(symbol))
             };
-            return Ok(Price::Ready(
-                stock.specification(symbol, rule, price)?,
-                None,
-                tick,
-            ));
+            let mut spec = stock.specification(symbol, rule, price)?;
+            if let Some((_, step)) = self.stock_lot(symbol) {
+                spec.4 = Some(f64::from(step));
+            } else if self.signal && matches!(spec.0.as_str(), "stock") {
+                return Err(crate::runtime::Error::invalid(format!(
+                    "{symbol} 缺少证券资料，请在高级设置中下载"
+                )));
+            }
+            let tick = self.securities.get(symbol).map(|r| r.price_tick).or(tick);
+            return Ok(Price::Ready(spec, None, tick));
         }
-        let row = self
+        let rule_set = self
             .session
             .get(symbol)
             .ok_or_else(|| crate::runtime::Error::invalid(format!("缺少合约资料: {symbol}")))?;
+        let row = &rule_set.instrument;
         let notional = if weight == 0. { None } else { row.min_notional };
         if self.kind == "linear" {
             let Some(step) = row.quantity_step.filter(|n| *n > 0.) else {
@@ -382,10 +438,22 @@ impl<'a> Pricing<'a> {
                 row.multiplier,
                 Some(step),
                 None,
-                row.min_quantity,
+                QuantityMinimum {
+                    standard: row.min_quantity,
+                    reduce: rule_set.min_reduce_quantity.filter(|v| *v >= step),
+                },
                 notional,
                 Some(price),
             );
+            if rule_set.reduce_only && weight != 0. {
+                let blocked = self.account.ledger.read(|book| {
+                    book.planning(std::iter::once(symbol))
+                        .blocked_opening(symbol, weight, &spec)
+                })?;
+                if let Some(size) = blocked {
+                    return Ok(Price::Rejected(size, Some("账户在该合约的开仓额度为零")));
+                }
+            }
             return Ok(Price::Ready(spec, Some(Box::new(evidence)), row.tick));
         }
         let (step, precision) = if self.signal {
@@ -403,7 +471,7 @@ impl<'a> Pricing<'a> {
             row.multiplier,
             step,
             precision,
-            None,
+            QuantityMinimum::default(),
             notional,
             None,
         );

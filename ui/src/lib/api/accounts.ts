@@ -1,8 +1,9 @@
+import type { Operation } from '@/lib/api/operation'
 import { RuntimeError, command } from '@/lib/api/runtime'
 import { packObject, unpack, unpackObject } from './fields'
 import type { GMSessions } from '@/features/setup/cron'
 /** 账户相关接口。 */
-import { apiGet, apiSend } from '@/lib/api/client'
+import { apiGet, apiSend, apiTrial } from '@/lib/api/client'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
 import type {
   Account,
@@ -28,7 +29,7 @@ export interface AccountFeishuTestResult {
   ok: boolean
   message: string
   error_line?: number | null
-  traceback?: string | null
+  operation?: Operation
   output?: PythonOutput | null
 }
 
@@ -37,14 +38,14 @@ export function testAccountFeishu(
   id: number,
   feishuKey: string,
 ): Promise<AccountFeishuTestResult> {
-  return apiSend<AccountFeishuTestResult>('POST', `/account/${id}/feishu/test`, {
+  return apiTrial<AccountFeishuTestResult>(`/account/${id}/feishu/test`, {
     feishu_key: feishuKey,
   })
 }
 
 /** 用当前页面草稿运行一次样例执行通知函数。 */
 export function testAccountNotificationFunction(id: number, code: string, feishuKey?: string | null, eventType: 'execution.finished' | 'supplement.cancelled' = 'execution.finished'): Promise<AccountFeishuTestResult> {
-  return apiSend<AccountFeishuTestResult>('POST', `/account/${id}/notification/test`, {
+  return apiTrial<AccountFeishuTestResult>(`/account/${id}/notification/test`, {
     code,
     event_type: eventType,
     ...(feishuKey !== undefined ? { feishu_key: feishuKey } : {}),
@@ -56,6 +57,8 @@ export async function getDefaultAccountNotification(id: number, signal?: AbortSi
   const result = await apiGet<{ code: string }>(`/account/${id}/notification/default`, signal)
   return result.code
 }
+
+type ScheduleSkipReason = 'CALENDAR.CLOSED' | 'CALENDAR.NO_NIGHT_SESSION' | 'CALENDAR.SESSION_CLOSED' | 'CALENDAR.UNAVAILABLE' | 'BUSY'
 
 export interface SchedulePreview {
   timezone: 'Asia/Shanghai'
@@ -84,7 +87,7 @@ export interface SchedulePreview {
     unavailable_reason: 'uncovered' | 'read_failed' | null
     calendar_id: string | null
     label: string | null
-    reason_code: 'CALENDAR.CLOSED' | 'CALENDAR.NO_NIGHT_SESSION' | 'CALENDAR.SESSION_CLOSED' | 'BUSY' | null
+    reason_code: ScheduleSkipReason | null
   }>
 }
 
@@ -93,7 +96,7 @@ export interface ScheduleSkipActivity {
   occurred_at: string
   id: number
   broker_type: string
-  reason_code: 'CALENDAR.CLOSED' | 'CALENDAR.NO_NIGHT_SESSION' | 'CALENDAR.SESSION_CLOSED' | 'BUSY'
+  reason_code: ScheduleSkipReason
   calendar_day: string
   calendar_id: string
   calendar_label: string

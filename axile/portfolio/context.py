@@ -6,7 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from axile.portfolio.target import PortfolioTarget
-from axile.shared._native import _core, _trading
+from axile.shared._native import _trading
+from axile.shared._native._core import StrategyAccount
 from axile.shared._native._trading import TargetSizingDecision
 from axile.shared.constants.trading import PositionDirection
 
@@ -25,7 +26,7 @@ class Context:
 
     def __init__(
         self,
-        runtime: _core.StrategyAccount | None = None,
+        runtime: StrategyAccount | None = None,
         *,
         read_assets: Callable[[], _trading.AccountAssets] | None = None,
         simulation: _trading.AccountAssets | None = None,
@@ -44,7 +45,7 @@ class Context:
         self._use_reference_quotes = use_reference_quotes
         self._quotes: dict[tuple[str, bool], _trading.PriceData] = {}
 
-    def _require_account(self, data: str) -> _core.StrategyAccount:
+    def _require_account(self, data: str) -> StrategyAccount:
         if self._runtime is None:
             if self._read_quotes is None:
                 raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
@@ -52,7 +53,10 @@ class Context:
         return self._runtime
 
     def get_account_assets(self) -> _trading.AccountAssets:
-        """预览只读已核对的账本，试跑和执行使用交易接口资产入口。"""
+        """读取账户资产。选定账户试跑和调仓预览时读取已核对的账本快照。
+
+        可通过返回值的 ``update_time`` 核对快照时间。正式调仓会在执行前独立核对资产。
+        """
         if self._runtime is None and self._account is not None:
             return self._account
         sdk = self._require_account("资产或持仓")

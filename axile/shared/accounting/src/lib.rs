@@ -1,5 +1,8 @@
 //! 线性合约记账。调用方提供已确认的成交、平今数量和结算事件。
 //! 执行决策消费已确认的账户事实，交易连接和外部时钟由宿主提供。
+#[macro_use]
+extern crate axile_trace_site;
+use decision::emit as trace_sink;
 pub mod calendar;
 pub mod china_futures;
 pub mod china_stock;

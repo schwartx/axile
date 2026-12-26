@@ -1,3 +1,5 @@
+import { matchesControl } from '@/lib/holdingComparison'
+import { journalLabels } from '@/features/account/useAccountNavigation'
 import { AccountChanges } from '@/features/account/AccountChanges'
 import { updateAccount } from '@/features/account/updateAccount'
 import { command, Fact } from '@/lib/api/runtime'
@@ -37,6 +39,7 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton'
+import { SavedSignalHoldings } from '@/features/account/PositionRecordsTable'
 import { AccountActions } from '@/features/account/AccountActions'
 import { CopyAccountDialog } from '@/features/account/CopyAccountDialog'
 import { useExecutionRunner } from '@/features/account/useExecutionRunner'
@@ -72,7 +75,7 @@ import {
 } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
-import { stateVerdict, gateOf, observedTotalAsset, rebalanceSummary, formatMoney, type StatusLevel } from '@/lib/derive'
+import { stateVerdict, gateOf, observedTotalAsset, savedSignalObservation, rebalanceSummary, formatMoney, type StatusLevel } from '@/lib/derive'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
@@ -122,6 +125,7 @@ export function AccountDetail({
   const [copyOpen, setCopyOpen] = useState(false)
   // 启停乐观态：确认后立刻翻转，驱动按钮/状态句日记式换字；与 item 对齐后清除。
   const [startedOverride, setStartedOverride] = useState<boolean | null>(null)
+  const labels = journalLabels(item.broker_type)
   const brokerDescriptor = useBrokerDescriptor(item.broker_type)
   const [holdingSelection, setHoldingSelection] = useState<{ accountId: number; symbol: string; keyboardOpened: boolean } | null>(null)
   const selectedSymbol = holdingSelection?.accountId === accountId ? holdingSelection.symbol : null
@@ -174,11 +178,12 @@ export function AccountDetail({
 
   const recordList = activity.data?.data.flatMap((item) => item.kind === 'execution' ? [item.record] : []) ?? []
   const latestAssets = ledger?.assets
+  const saved = latestAssets ? null : savedSignalObservation(item)
   const observedAt = latestAssets?.updateTime ?? null
   const positionsObserved = !!latestAssets?.positionsKnown
   const positions = positionsObserved ? latestAssets.positions : []
   const connection = useAccountConnection(accountId)
-  const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.totalAsset ?? null)
+  const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.totalAsset ?? saved?.totalAsset ?? null)
   const holdingsCount = positionsObserved ? positions.length : null
   const comparisonLoading = weights.loading
   const quantityComparison = comparison?.target_mode === 'quantity' ? comparison : null
@@ -400,14 +405,14 @@ export function AccountDetail({
 
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
-            availableCash={latestAssets?.availableCash ?? null}
-            observedAt={estimate?.observedAt ?? observedAt}
+            availableCash={latestAssets?.availableCash ?? saved?.availableCash ?? null}
+            observedAt={estimate?.observedAt ?? observedAt ?? saved?.observedAt}
             estimateBase={estimate?.base}
             estimateToggle={toggle}
             refreshing={refreshingAssets}
             refreshDisabledReason={!ledger?.ready ? '连接账户后可刷新资产' : undefined}
             onRefresh={onRefreshAssets}
-            feedback={<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={null} />}
+            feedback={<>{saved && <span>上次快照</span>}<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={null} /></>}
             summary={<span className="inline-flex items-baseline whitespace-nowrap text-[14.5px] text-ink-2">
               <TodayPnl pnl={pnl} />
               {item.performance?.status !== 'ready' && <PerformanceStatus status={item.performance?.status} />}
@@ -569,7 +574,7 @@ export function AccountDetail({
                 持仓明细 →
               </Link>
             </>}
-            summary={showComparisonPanel && <>
+            summary={!saved && showComparisonPanel && <>
               <div className={`text-[23px] font-[640] ${STATUS_TEXT_CLASS[driftLevel]}`}>
                 {driftHeadline}
               </div>
@@ -579,7 +584,7 @@ export function AccountDetail({
               </div>
               {estimate && <div className="mt-1"><Exposure estimate={estimate} /></div>}
               {closedComparison && <p className="mt-1 text-[13px] text-ink-2">{closedComparison}</p>}
-              {latestAssets && plan.off > 0 && (
+              {latestAssets && plan.buys + plan.sells > 0 && (
                 <>
                   <div className="mt-1 text-[14px] text-ink-2">
                     卖 {plan.sells} · 买 {plan.buys}{plan.flips > 0 ? ` · 翻向 ${plan.flips}` : ''}
@@ -596,7 +601,7 @@ export function AccountDetail({
                 </>
               )}
             </>}
-            table={comparisonLoading || showComparisonPanel ? {
+            table={!saved && (comparisonLoading || showComparisonPanel) ? {
               symbolControls: displayConfig,
               holdings: comparisonLoading ? null : currentHoldings,
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
@@ -611,10 +616,12 @@ export function AccountDetail({
               quantityLabel: brokerDescriptor?.units?.quantity_label,
             } : undefined}
           />
+          {saved && <SavedSignalHoldings observation={saved} units={brokerDescriptor?.units} preview />}
           <CurrentOrdersDialog state={currentOrders} units={brokerDescriptor?.units} broker_type={item.broker_type} />
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
             observedAt={observedAt}
+            forbidden={matchesControl(selectedSymbol ?? '', item, 'forbidden_symbols')}
             target={weights.data} orders={currentOrders} currency={item.currency} units={brokerDescriptor?.units}
             refreshing={refreshingAssets}
             dataStale={!latestAssets || !weights.data}
@@ -650,8 +657,8 @@ export function AccountDetail({
       <div className="mx-0.5 mt-6 mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <span className="text-xs font-semibold tracking-wide text-ink-3">近期活动</span>
         <div className="ml-auto flex items-center gap-3 text-[13.5px] font-semibold text-accent">
-          <Link to={`/accounts/${accountId}/executions`} className="hover:underline">全部执行记录 →</Link>
-          <Link to={`/accounts/${accountId}/history`} className="hover:underline">实盘绩效 →</Link>
+          <Link to={`/accounts/${accountId}/executions`} className="hover:underline">全部{labels.records} →</Link>
+          <Link to={`/accounts/${accountId}/history`} className="hover:underline">{labels.performance} →</Link>
         </div>
       </div>
       <Card className="overflow-hidden">
@@ -700,6 +707,7 @@ export function AccountDetail({
                     const executionId = 'executionId' in row && row.executionId
                     const warning = row.type === 'partial' || row.type === 'fail' || row.type === 'terminated'
                       || (row.type === 'blocked' && row.sessionScope !== 'all')
+                      || (row.type === 'skip' && row.warning)
                     const resultClass = warning ? 'text-warn'
                       : row.type === 'fill' ? 'font-medium text-ink-1'
                       : row.type === 'noop' ? 'text-ink-3' : 'text-ink-2'
@@ -733,7 +741,7 @@ export function AccountDetail({
                   to={`/accounts/${accountId}/history`}
                   className="block border-t border-line px-6 py-3 text-center text-[14px] text-ink-3 hover:text-ink-2"
                 >
-                  更多历史见「实盘绩效」→
+                  更多历史见「{labels.performance}」→
                 </Link>
               )}
             </>

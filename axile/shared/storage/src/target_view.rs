@@ -1,6 +1,7 @@
 //! Public target projection from one frozen bundle.
 
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 
 use crate::error::AnalysisError;
 
@@ -111,6 +112,38 @@ fn row(raw: &Value, kind: &str) -> Option<Value> {
     Some(result)
 }
 
+/// 试算、执行对账和目标快照共用冻结的定量口径。风控给出的零权重也是有效值。
+pub fn sizing_weights(
+    row: &mut Value,
+    strategy: Option<&Value>,
+    normalized: Option<&Value>,
+    precision: &Value,
+) {
+    if row["sizing_mode"] == "quantity" {
+        for field in [
+            "strategy_weight",
+            "account_weight",
+            "account_multiplier",
+            "weight_precision",
+        ] {
+            row[field] = Value::Null;
+        }
+        return;
+    }
+    let original = strategy.and_then(Value::as_f64);
+    let effective = row["account_weight"]
+        .as_f64()
+        .or_else(|| normalized.and_then(Value::as_f64));
+    let multiplier = effective
+        .zip(original.filter(|n| *n != 0.))
+        .map(|(account, raw)| account / raw)
+        .filter(|n| n.is_finite());
+    row["strategy_weight"] = json!(original);
+    row["account_weight"] = json!(effective);
+    row["account_multiplier"] = json!(multiplier);
+    row["weight_precision"] = json!(precision.as_f64().filter(|v| *v > 0.));
+}
+
 fn rows(
     evidence: &Value,
     kind: &str,
@@ -123,30 +156,13 @@ fn rows(
             continue;
         };
         row["symbol"] = json!(key);
-        if kind == "quantity" {
-            for field in [
-                "strategy_weight",
-                "account_weight",
-                "account_multiplier",
-                "weight_precision",
-            ] {
-                row[field] = Value::Null;
-            }
-        } else {
-            row["strategy_weight"] = strategy.get(key).cloned().unwrap_or(Value::Null);
-            row["account_weight"] = targets.get(key).unwrap_or(&raw["account_weight"]).clone();
-            row["account_multiplier"] = json!(targets
-                .get(key)
-                .and_then(Value::as_f64)
-                .zip(
-                    strategy
-                        .get(key)
-                        .and_then(Value::as_f64)
-                        .filter(|v| *v != 0.)
-                )
-                .map(|(target, raw)| target / raw));
-            row["weight_precision"] = evidence["target_context"]["weight_precision"].clone();
-        }
+        row["account_weight"] = raw["account_weight"].clone();
+        sizing_weights(
+            &mut row,
+            strategy.get(key),
+            targets.get(key),
+            &evidence["target_context"]["weight_precision"],
+        );
         rows.insert(key.to_owned(), row);
     }
     rows
@@ -216,18 +232,51 @@ fn sizing(
     result
 }
 
-fn equal_targets(previous: &Value, mode_name: &str, targets: &Map<String, Value>) -> bool {
-    let Some(prior) = weights(&previous["normalized_weights"]) else {
+/// 刷新和执行仅保存定量所需的控制项，不在读取旧快照时套用当前账户设置。
+pub fn sizing_config(config: &Value, long: f64, short: f64) -> Value {
+    let symbols = |field: &str| config[field].as_array().cloned().unwrap_or_default();
+    json!({
+        "broker_type":config["broker_type"],
+        "long_leverage":long, "short_leverage":short, "weight_precision":config["weight_precision"],
+        "forbidden_symbols":symbols("forbidden_symbols"), "risk_symbols":symbols("risk_symbols"),
+        "trade_rules":config["trade_rules"].as_object().cloned().unwrap_or_default()
+    })
+}
+
+// 缺少任一控制项的旧快照不能证明两次定量条件相同。
+#[derive(serde::Deserialize, PartialEq)]
+struct SizingConfig {
+    broker_type: Option<String>,
+    long_leverage: f64,
+    short_leverage: f64,
+    weight_precision: f64,
+    forbidden_symbols: BTreeSet<String>,
+    risk_symbols: BTreeSet<String>,
+    trade_rules: Map<String, Value>,
+}
+
+fn same_targets(left: &Value, right: &Value) -> bool {
+    let Some((left, right)) = weights(left).zip(weights(right)) else {
         return false;
     };
-    mode(previous) == mode_name
-        && targets.len() == prior.len()
-        && targets.iter().all(|(key, value)| {
-            value
-                .as_f64()
-                .zip(prior.get(key).and_then(Value::as_f64))
-                .is_some_and(|(a, b)| (a - b).abs() <= (1e-9 * a.abs().max(b.abs())).max(1e-12))
-        })
+    left.len() == right.len()
+        && left
+            .iter()
+            .all(|(key, value)| value.as_f64() == right.get(key).and_then(Value::as_f64))
+}
+
+fn compatible(previous: &Value, snapshot: &Value, config: &SizingConfig) -> bool {
+    previous["account_id"] == snapshot["account_id"]
+        && previous["portfolio_id"] == snapshot["portfolio_id"]
+        && mode(previous) == mode(snapshot)
+        && same_targets(&previous["raw_weights"], &snapshot["raw_weights"])
+        && same_targets(
+            &previous["normalized_weights"],
+            &snapshot["normalized_weights"],
+        )
+        && previous["portfolio_closed_symbols"] == snapshot["portfolio_closed_symbols"]
+        && serde_json::from_value::<SizingConfig>(previous["sizing_config"].clone())
+            .is_ok_and(|prior| prior == *config)
 }
 
 pub(crate) fn empty() -> Value {
@@ -336,9 +385,17 @@ pub(crate) fn project(
     let mut used_at = &snapshot["calculated_at"];
     let history;
     if projection.quantities.is_none() && !projection.inflight {
-        history = read_history()?;
+        let config = serde_json::from_value::<SizingConfig>(snapshot["sizing_config"].clone()).ok();
+        history = if config.is_some() {
+            read_history()?
+        } else {
+            Vec::new()
+        };
         for prior in &history {
-            if !equal_targets(prior, mode(snapshot), normalized) {
+            if !config
+                .as_ref()
+                .is_some_and(|c| compatible(prior, snapshot, c))
+            {
                 continue;
             }
             let evidence = prior["execution_id"]

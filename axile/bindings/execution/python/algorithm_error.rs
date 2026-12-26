@@ -11,7 +11,9 @@ fn rejected(exc: &Bound<'_, PyAny>) -> bool {
 }
 pub(super) fn failure(py: Python<'_>, err: &PyErr) -> PyResult<Failure> {
     let exc = err.value(py);
-    let message = exc.str()?.to_str()?.to_owned();
+    // Only known control-flow errors supply the external execution message.
+    // Never call an arbitrary algorithm exception's __str__ on the fallback.
+    let message = || -> PyResult<String> { Ok(exc.str()?.to_str()?.to_owned()) };
     if err.matches(
         py,
         py.import("axile.algorithms.core.context")?
@@ -19,13 +21,16 @@ pub(super) fn failure(py: Python<'_>, err: &PyErr) -> PyResult<Failure> {
     )? {
         return Ok(Failure {
             code: exc.getattr("code")?.extract()?,
-            message,
+            message: message()?,
             blocked: truth(exc, "blocked"),
             retry_after: exc.getattr("retry_after")?.extract()?,
         });
     }
     if err.is_instance_of::<crate::bindings::quota::risk::AccountControlBlockedError>(py) {
-        return Ok(Failure::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message));
+        return Ok(Failure::blocked(
+            "COMMON.ACCOUNT_CONTROL.BLOCKED",
+            message()?,
+        ));
     }
     if err.matches(
         py,
@@ -34,7 +39,7 @@ pub(super) fn failure(py: Python<'_>, err: &PyErr) -> PyResult<Failure> {
     )? {
         return Ok(Failure::blocked(
             exc.getattr("reason_code")?.extract::<&str>()?,
-            message,
+            message()?,
         ));
     }
     let (code, message): (&str, String) =

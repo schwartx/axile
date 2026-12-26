@@ -39,7 +39,7 @@ export function SidebarModalSearch<Key extends string>({ sections, onChoose }: {
     onChoose(result.section.id, result.item)
   }
 
-  return <div className="relative mb-3">
+  return <div className="relative mb-2 md:mb-3">
     <Search size={15} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
     <input type="text" role="combobox" aria-label="搜索设置" aria-autocomplete="list" aria-expanded={open}
       aria-controls={open ? listId : undefined} aria-activedescendant={open && results.length ? listId + index : undefined}
@@ -58,7 +58,7 @@ export function SidebarModalSearch<Key extends string>({ sections, onChoose }: {
         setIndex(next)
         list.current?.children[next]?.scrollIntoView({ block: 'nearest' })
       }} />
-    {open && <div className="absolute top-full left-0 z-10 mt-1 w-72 rounded-xl border border-line bg-popover p-1 shadow-popover">
+    {open && <div className="absolute top-full left-0 z-10 mt-1 w-72 max-w-[calc(100vw-3rem)] rounded-xl border border-line bg-popover p-1 shadow-popover">
       <ul id={listId} role="listbox" aria-label="搜索结果" ref={list} className="max-h-[min(20rem,45dvh)] overflow-y-auto overscroll-contain">
         {results.map(({ section, item }, i) => <li key={section.id + '/' + (item ?? '')} id={listId + i}
           role="option" aria-selected={index === i} onPointerMove={() => setIndex(i)}

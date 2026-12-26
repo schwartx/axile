@@ -1,5 +1,8 @@
+import { journalLabels, useJournalBroker } from '@/features/account/useAccountNavigation'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
+import { RebalanceJournal } from './SignalRecordsPage'
 import { displayCurrencyUnit } from '@/lib/format'
-import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useOptimistic, useRef, useState } from 'react'
 import { useLocation, useParams, useSearchParams } from 'react-router'
 import { ExternalLink, ChevronRight, CircleHelp } from 'lucide-react'
 import { createStore } from 'zustand'
@@ -88,11 +91,29 @@ function JournalDay({ day, showYear, open, toggle }: { day: string; showYear: bo
 
 export function AccountExecutionsPage() {
   const { id } = useParams()
+  const broker = useJournalBroker(Number(id))
+  const pending = useDomainStore(s => !s.accounts && !s.accountsError)
+  const { search } = useLocation()
+  if (pending && !broker) return null
+  if (broker === SIGNAL_BROKER) {
+    // 绩效区间和旧成交分析链接保留原来的筛选、分组及导出能力。
+    const params = new URLSearchParams(search)
+    const analysis = [...SNAPSHOT_PARAMS, 'view', 'range', 'sort', 'fold', 'from', 'to'].some(key => params.has(key))
+      || STATUSES.some(option => option.value === params.get('status'))
+    if (!analysis) return <RebalanceJournal key={id} accountId={Number(id)} />
+  }
   return <ExecutionJournal key={id} accountId={Number(id)} />
 }
 function ExecutionJournal({ accountId }: { accountId: number }) {
   const [params, setParams] = useSearchParams()
+  // 输入和选区在当前事件内更新，列表查询仍跟随已提交的路由。
+  const [inputParams, setInputParams] = useOptimistic(params)
+  const pendingWrite = useRef<(() => void) | null>(null)
+  const lastWrite = useRef(-Infinity)
+  useLayoutEffect(() => () => { pendingWrite.current = null }, [])
   const location = useLocation()
+  const broker = useJournalBroker(accountId)
+  const labels = journalLabels(broker)
   const item = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const descriptor = useBrokerDescriptor(item?.broker_type)
   const currency = item?.currency ?? ''
@@ -108,7 +129,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const scope = useMemo(() => JSON.parse(scopeKey) as typeof parsed.scope, [scopeKey])
   const window = journalWindow(range, from, to)
   const start = window?.start ?? 0, end = window?.end ?? 0
-  const liveWindow = !scope && window ? activityWindowQuery(window) : undefined
+  const liveWindow = useMemo(() => !scope && start < end ? activityWindowQuery({ start, end }) : undefined, [scope, start, end])
   const exportDates = scope ? evidenceDatesFromSnapshot(scope)
     : range === 'custom' ? { from, to } : evidenceDatesFromWindow(window)
   const poll = useRead(useCallback((signal: AbortSignal) => scope
@@ -149,16 +170,24 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const [expansions] = useState(() => createStore<Record<string, Expansion>>(() => initial.current?.expanded ?? (scope?.record_id ? { [`execution:${scope.record_id}`]: { ...closedExpansion, open: true } } : {})))
   const restoreScroll = useRef<number | null>(initial.current?.scroll ?? null)
   const located = useRef(initial.current != null)
-  const snapshot = useRef({ count, revealed, collapsed, scroll: initial.current?.scroll ?? 0 })
-  snapshot.current.collapsed = collapsed
-  snapshot.current.count = count
-  snapshot.current.revealed = revealed
+  const snapshot = useRef({ visitKey, count, revealed, collapsed, scroll: initial.current?.scroll ?? 0 })
+  useLayoutEffect(() => {
+    Object.assign(snapshot.current, { visitKey, count, revealed, collapsed })
+  }, [visitKey, count, revealed, collapsed])
   useEffect(() => {
     const main = document.querySelector('main.app-workspace')
-    const save = () => { snapshot.current.scroll = main?.scrollTop ?? 0 }
+    const current = snapshot.current
+    const save = () => { current.scroll = main?.scrollTop ?? 0 }
     main?.addEventListener('scroll', save, { passive: true })
-    return () => { main?.removeEventListener('scroll', save); visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState() }) }
-  }, [visitKey, expansions])
+    // 筛选使用 replace，中间输入不会成为历史页。只在离开列表时保留最近的访问。
+    return () => {
+      main?.removeEventListener('scroll', save)
+      const { visitKey: key, ...view } = current
+      visits.delete(key)
+      visits.set(key, { ...view, expanded: expansions.getState() })
+      if (visits.size > 100) visits.delete(visits.keys().next().value!)
+    }
+  }, [expansions])
   useLayoutEffect(() => {
     if (!poll.data) return
     const main = document.querySelector('main.app-workspace')
@@ -188,50 +217,71 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
       document.querySelector(`[data-journal-record="${scope.record_id}"]`)?.scrollIntoView({ block: 'start' })
     }
   }, [poll.data, scope])
-  const update = (key: string, value: string) => {
-    visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState() })
-    const next = new URLSearchParams(params)
+  const selected = {
+    view, status, sort, fold, range: scope || parsed.error ? 'snapshot' : range,
+    symbol: inputParams.get('symbol') ?? '', from: inputParams.get('from') ?? from, to: inputParams.get('to') ?? to,
+  }
+  const update = (key: keyof typeof selected, value: string) => {
+    if (value === selected[key]) return
+    const next = new URLSearchParams(inputParams)
     next.set(key, value)
     if (key === 'range' || key === 'from' || key === 'to') SNAPSHOT_PARAMS.forEach(k => next.delete(k))
-    setParams(next, { replace: true, preventScrollReset: true })
+    // 连续键入时合并地址栏写入，避免触发浏览器的历史更新限流。切走后不再回写。
+    const url = document.URL
+    const commit = () => {
+      if (pendingWrite.current !== commit) return
+      pendingWrite.current = null
+      if (document.URL !== url) return
+      lastWrite.current = performance.now()
+      setParams(next, { replace: true, preventScrollReset: true })
+    }
+    startTransition(async () => {
+      setInputParams(next)
+      pendingWrite.current = commit
+      const wait = lastWrite.current + 100 - performance.now()
+      if (wait > 0 && (key === 'symbol' || key === 'from' || key === 'to')) {
+        await new Promise(resolve => setTimeout(resolve, wait))
+      }
+      commit()
+    })
     setCount(50)
     setCollapsed(new Set())
     setRevealed(new Set())
     if (key === 'symbol' || key === 'range' || key === 'from' || key === 'to') expansions.setState(previous => Object.fromEntries(Object.entries(previous).map(([id, state]) => [id, { ...state, cursors: [undefined], count: 20 }])))
   }
-  const detailLink = (executionId: string | null) => executionId ? <Link to={`/accounts/${accountId}/executions/${executionId}`} state={{ journalReturn: `${location.pathname}${location.search}` }}
-    onClick={() => visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState(), scroll: document.querySelector('main.app-workspace')?.scrollTop ?? 0 })}
-    className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline">完整执行详情 <ExternalLink size={13} aria-hidden /></Link> : <span className="text-ink-3">无执行详情</span>
+  const detailLink = useCallback((executionId: string | null) => executionId ? <Link to={`/accounts/${accountId}/executions/${executionId}`} state={{ journalReturn: `${location.pathname}${location.search}` }}
+    className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline">完整执行详情 <ExternalLink size={13} aria-hidden /></Link> : <span className="text-ink-3">无执行详情</span>, [accountId, location.pathname, location.search])
   const expired = poll.error instanceof ApiError && poll.error.status === 409
-  const scopedQuery = scope ? { ...scope, symbol_search: keyword.trim() || undefined } : undefined
-  return <section className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9">
+  const scopedQuery = useMemo(() => scope ? { ...scope, symbol_search: keyword.trim() || undefined } : undefined, [scope, keyword])
+  return <section onBlurCapture={() => pendingWrite.current?.()} className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9">
     <header className="mb-2 flex flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:mb-0">
-      <AccountPageTitle accountId={accountId} page="执行记录" name={item?.name} broker_type={item?.broker_type} market={item?.market} />
+      <AccountPageTitle accountId={accountId} page={labels.records} name={item?.name} broker_type={item?.broker_type} market={item?.market} />
     </header>
     {(scope || parsed.error) && <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-3" data-testid="journal-source">
-      <Link to={`/accounts/${accountId}/history`} className="inline-flex min-h-9 items-center text-accent">返回实盘绩效</Link>
-      {scope && <><span>来自实盘绩效 · {scopeLabel(scope)}</span>{poll.data?.dataUntil && <span>分析数据截止 {shanghaiLabel(poll.data.dataUntil)}</span>}</>}
+      <Link to={`/accounts/${accountId}/history`} className="inline-flex min-h-9 items-center text-accent">返回{labels.performance}</Link>
+      {scope && <><span>来自{labels.performance} · {scopeLabel(scope)}</span>{poll.data?.dataUntil && <span>分析数据截止 {shanghaiLabel(poll.data.dataUntil)}</span>}</>}
       <button className="min-h-9 text-accent" onClick={() => update('range', '30')}>查看最新记录</button>
     </div>}
     <JournalFilters compact>
+      {broker === SIGNAL_BROKER && <Link to={`/accounts/${accountId}/executions`} className="inline-flex min-h-9 items-center text-xs text-accent">全部调仓记录</Link>}
       <Segmented size="sm" className="[&_button]:min-h-8!" value={view} options={VIEWS} onChange={value => update('view', value)} />
       <Select ariaLabel="时间范围" value={scope ? 'snapshot' : range} options={scope ? [{ value: 'snapshot', label: '绩效选定范围' }, ...RANGES] : RANGES} onChange={value => { if (value !== 'snapshot') update('range', value) }} />
-      <JournalSymbolSearch value={keyword} onChange={value => update('symbol', value)} />
+      <JournalSymbolSearch onCommit={() => pendingWrite.current?.()} value={selected.symbol} onChange={value => update('symbol', value)} />
       {view === 'executions' && <Select ariaLabel="执行状态" value={status} options={STATUSES} onChange={value => update('status', value)} />}
       <Select ariaLabel="排序" value={sort} options={SORTS} onChange={value => update('sort', value)} />
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <EvidenceExportButton target={{ kind: 'account', accountId }} accountName={item?.name} initialDates={exportDates} fromSnapshot={!!scope} />
-        <JournalRefresh label="刷新执行记录" disabled={poll.loading || poll.refreshing || !!parsed.error || expired}
+        <JournalRefresh label={'刷新' + labels.records} disabled={poll.loading || poll.refreshing || !!parsed.error || expired}
           refreshing={poll.refreshing} onRefresh={() => void poll.refresh()} />
       </div>
     </JournalFilters>
     <div inert={!!scope || range !== 'custom'} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${!scope && range === 'custom' ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><div className="flex flex-wrap items-center gap-3 py-3">
-      <div className="flex min-w-0 items-center gap-2 text-xs text-ink-3">开始<DatePicker ariaLabel="开始日期" value={from} max={to} onChange={value => update('from', value)} className="w-44" /></div>
-      <div className="flex min-w-0 items-center gap-2 text-xs text-ink-3">结束<DatePicker ariaLabel="结束日期" value={to} min={from} onChange={value => update('to', value)} className="w-44" /></div>
+      <div className="flex min-w-0 items-center gap-2 text-xs text-ink-3">开始<DatePicker ariaLabel="开始日期" value={selected.from} max={to} onChange={value => update('from', value)} className="w-44" /></div>
+      <div className="flex min-w-0 items-center gap-2 text-xs text-ink-3">结束<DatePicker ariaLabel="结束日期" value={selected.to} min={from} onChange={value => update('to', value)} className="w-44" /></div>
     </div></div></div>
     {parsed.error && <p role="alert" className="py-4 text-sm text-warn">{parsed.error.message}</p>}
     {!scope && !window && <p role="alert" className="py-4 text-sm text-warn">请选择有效的起止日期，结束日期不能早于开始日期。</p>}
-    {expired ? <p role="alert" className="py-4 text-sm text-warn">绩效版本已变化，请返回实盘绩效刷新后重新选择区间。</p> : <ErrorNotice hasData={poll.data != null} intent="read" title="执行记录加载失败" error={poll.error} variant={poll.data ? 'stale' : 'section'} updatedAt={poll.updatedAt} onRetry={poll.refresh} />}
+    {expired ? <p role="alert" className="py-4 text-sm text-warn">绩效版本已变化，请返回{labels.performance}刷新后重新选择区间。</p> : <ErrorNotice hasData={poll.data != null} intent="read" title={labels.records + '加载失败'} error={poll.error} variant={poll.data ? 'stale' : 'section'} updatedAt={poll.updatedAt} onRetry={poll.refresh} />}
     {poll.loading && <JournalSkeleton view={view} />}
     {poll.data && !expired && <div key={view} className={fade ? 'panel-fade-in' : ''}>
       <div data-testid="journal-summary" className="flex min-h-10 flex-wrap items-center gap-x-5 gap-y-2 py-1.5 text-xs text-ink-3">

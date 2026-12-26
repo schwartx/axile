@@ -27,6 +27,7 @@ export function ValueAxisZoom({ label, testId, top, height, width, getRange, onC
     onPointerCancel={() => { drag.current = null }} onLostPointerCapture={() => { drag.current = null }}
     onDoubleClick={() => onChange(null)}
     onKeyDown={event => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return
       if (event.key === '0') { event.preventDefault(); onChange(null); return }
       if (event.key !== '+' && event.key !== '=' && event.key !== '-') return
       event.preventDefault()

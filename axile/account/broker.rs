@@ -46,11 +46,29 @@ pub enum QuoteUse {
 pub(super) struct Host {
     // 断开连接取得写锁，等在途回报入账后再清除账本。
     account: RwLock<Weak<Account>>,
+    trace_linked: bool,
     clock: Arc<Clock>,
     callbacks: AxHost,
+    trade_maker: AxTradeMakerV1,
     pub(super) quotes: crate::runtime::quotes::Quotes,
     pub(super) streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
+    pub(super) read_only_orders: Mutex<ReadOnlyOrders>,
+}
+
+/// 只能在交易接口原端管理的委托。仅合并到在途视图，不进入策略清理或成交账本。
+#[derive(Default, serde::Deserialize)]
+pub(super) struct ReadOnlyOrders {
+    pub rows: Vec<crate::pb::LiveOrder>,
+    pub error: Option<String>,
+    #[serde(skip)]
+    pub revision: u64,
+}
+
+impl Host {
+    pub(super) fn trace_account(&self) -> Option<i64> {
+        Some(self.account.try_read().ok()?.upgrade()?.account_id)
+    }
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -82,7 +100,6 @@ impl Drop for Broker {
 
 struct Fill {
     row: TradeRow,
-    quote_asset: String,
     unit: Option<f64>,
 }
 
@@ -106,10 +123,11 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn new(host: &'a Host, session: Option<&'a Session>, authorize: Option<Authorize<'a>>) -> Self {
+    fn new(host: &'a Host, meter: Option<Meter<'a>>, authorize: Option<Authorize<'a>>) -> Self {
+        super::trace::Operation::check_broker(host.trace_linked);
         Self {
             host,
-            meter: session.map(Meter::new),
+            meter,
             authorize,
             extra: None,
             result: Response::default(),
@@ -155,6 +173,7 @@ unsafe fn accept(ctx: Ptr, f: impl FnOnce(&mut Call<'_>) -> Result<()>) -> i32 {
         -1
     }
 }
+
 unsafe extern "C" fn meter(ctx: Ptr, op: S, symbol: S) -> i32 {
     accept(ctx, |call| {
         if let Some(extra) = call.extra.take() {
@@ -165,12 +184,18 @@ unsafe extern "C" fn meter(ctx: Ptr, op: S, symbol: S) -> i32 {
             .as_ref()
             .ok_or_else(|| Error::invalid("交易接口缺少额度会话"))?;
         let symbol = text(&symbol)?;
-        call.extra = Some(meter.acquire(
+        let request = meter.acquire(
             text(&op)?,
             (!symbol.is_empty()).then_some(symbol),
             None,
             None,
-        )?);
+        );
+        call.extra = Some(request.map_err(|mut error| {
+            if let Some(block) = &mut error.quota_block {
+                block.nested = true;
+            }
+            error
+        })?);
         Ok(())
     })
 }
@@ -210,7 +235,7 @@ unsafe extern "C" fn trades(ctx: Ptr, items: *const AxTrade, n: usize) {
     accept(ctx, |call| {
         let fills = call.result.trades.get_or_insert_default();
         for r in slice(items, n)? {
-            fills.push(rows::trade(r)?);
+            fills.push(rows::trade(r, call.host.trade_maker)?);
         }
         Ok(())
     });
@@ -252,14 +277,17 @@ impl Broker {
         account: Weak<Account>,
         clock: Arc<Clock>,
     ) -> Result<Self> {
-        let api = entry.load()?;
+        let (api, trace_linked) = entry.load()?;
         let mut host = Box::new(Host {
+            trace_linked,
             account: RwLock::new(account),
             clock,
             callbacks: AxHost::default(),
+            trade_maker: entry.trade_maker(),
             quotes: Default::default(),
             streams: Default::default(),
             progress: Mutex::default(),
+            read_only_orders: Mutex::default(),
         });
         host.callbacks = events::callbacks(std::ptr::from_mut(&mut *host).cast());
         let mut call = Call::new(&host, None, None);
@@ -287,29 +315,53 @@ impl Broker {
     }
     pub fn request<'a>(
         &'a self,
-        name: &str,
+        name: &'static str,
         args: &Value,
         session: Option<&'a Session>,
         confirm: Option<Authorize<'a>>,
     ) -> Result<Response> {
-        let mut call = Call::new(&self.host, session, confirm);
-        let code = unsafe {
-            self.api.request.unwrap()(
-                self.handle,
-                S::borrow(name),
-                S::borrow(&args.to_string()),
-                &call.callbacks(),
-            )
+        use super::trace::Operation;
+        let mut call = Call::new(&self.host, session.map(Meter::new), confirm);
+        let invoke = || {
+            let code = unsafe {
+                self.api.request.unwrap()(
+                    self.handle,
+                    S::borrow(name),
+                    S::borrow(&args.to_string()),
+                    &call.callbacks(),
+                )
+            };
+            (code, call.finish(code))
         };
-        call.finish(code)
+        // Polling and unsolicited callbacks do not create business operations.
+        if name == "state" {
+            return invoke().1;
+        }
+        let Some(parent) = Operation::current() else {
+            return invoke().1;
+        };
+        // Each query has its own Context under the same external operation.
+        parent.request(|| {
+            // @trace $柜台操作
+            trace!(name);
+            let (code, result) = invoke();
+            let error = result.as_ref().err();
+            let broker = error.and_then(|e| e.details["error_id"].as_i64());
+            trace!(status = error.map(|e| e.code), code, broker);
+            result
+        })
     }
-    pub fn query(&self, name: &str, args: Value) -> Result<Response> {
+    pub fn query(&self, name: &'static str, args: Value) -> Result<Response> {
         let account = self.account()?;
         with_session(&account, name == "instruments", |s| {
             self.request(name, &args, Some(s), None)
         })
     }
-    pub fn query_json<T: serde::de::DeserializeOwned>(&self, name: &str, args: Value) -> Result<T> {
+    pub fn query_json<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &'static str,
+        args: Value,
+    ) -> Result<T> {
         Ok(serde_json::from_value(self.query(name, args)?.value)?)
     }
     pub(super) fn state(&self) -> Result<BrokerState> {
@@ -323,7 +375,7 @@ impl Broker {
         request: &AxOrderRequest,
         confirm: Authorize<'_>,
     ) -> Result<OrderRow> {
-        let mut call = Call::new(&self.host, Some(session), Some(confirm));
+        let mut call = Call::new(&self.host, Some(Meter::new(session)), Some(confirm));
         let code = unsafe { self.api.send_order.unwrap()(self.handle, request, &call.callbacks()) };
         let mut result = call.finish(code)?;
         result
@@ -338,7 +390,7 @@ impl Broker {
         request: &AxCancelRequest,
         confirm: Authorize<'_>,
     ) -> Result<Option<OrderRow>> {
-        let mut call = Call::new(&self.host, Some(session), Some(confirm));
+        let mut call = Call::new(&self.host, Some(Meter::new(session)), Some(confirm));
         let code =
             unsafe { self.api.send_cancel.unwrap()(self.handle, request, &call.callbacks()) };
         let mut response = call.finish(code)?;
@@ -366,7 +418,8 @@ impl Account {
     pub(super) fn open_broker(&self, login: bool) -> Result<Arc<Broker>> {
         let config = {
             let current = self.config.lock().unwrap();
-            json!({"broker_type":self.plugin.id(),"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"]})
+            json!({"broker_type":self.plugin.id(),"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"],
+                "supports_read_only_orders":true})
         };
         let session = Broker::open(
             self.plugin.installation,

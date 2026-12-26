@@ -192,6 +192,11 @@ fn request(
                 }
             }
         }
+        "securities" if market_only => {
+            let rows = b.call_method1("securities", (symbols(args["symbols"].take())?,))?;
+            unsafe { c.result.unwrap()(c.ctx, s(&encode(&rows)?)) };
+            return Ok(());
+        }
         "instruments" => {
             meter(py, c, "query_instruments")?;
             let keys = args.get_mut("keys").map(Value::take).unwrap_or_default();

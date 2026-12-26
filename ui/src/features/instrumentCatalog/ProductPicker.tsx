@@ -1,14 +1,23 @@
 import { Search, X } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
-import { matchingProducts, moveProductHighlight } from './productSuggestions'
-import type { Product } from './catalogApi'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { isCompositionKey } from '@/lib/keyboard'
+import { matchingProducts, moveProductHighlight } from '@/features/instrumentCatalog/productSuggestions'
+import type { Product } from '@/features/instrumentCatalog/catalogApi'
 
 export const inputStyle = 'min-h-9 min-w-0 rounded-[9px] border border-line bg-fill px-3 py-2 text-[13px] text-ink-1 outline-none focus:border-accent'
 
-export function ProductOptions({ id, matches, active, pick, compact = false }: {
-  id: string; matches: Product[]; active: number; pick: (code: string) => void; compact?: boolean
+export function ProductOptions({ id, query, matches, active, pick, compact = false }: {
+  id: string; query: string; matches: Product[]; active: number; pick: (code: string) => void; compact?: boolean
 }) {
-  return matches.length ? <ul id={`${id}-options`} role="listbox" aria-label="品种联想" className={compact ? 'max-h-42 overflow-auto' : 'max-h-28 overflow-auto'}>
+  const list = useRef<HTMLUListElement>(null)
+  const highlighted = matches[active]?.code
+  // 键盘高亮、重新聚焦和替换查询都要在新列表挂载后滚动。
+  useLayoutEffect(() => {
+    if (!list.current) return
+    if (active <= 0) list.current.scrollTop = 0
+    else list.current.children[active]?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+  }, [active, highlighted, query])
+  return matches.length ? <ul ref={list} tabIndex={-1} id={`${id}-options`} role="listbox" aria-label="品种联想" className={compact ? 'max-h-42 overflow-auto' : 'max-h-28 overflow-auto'}>
     {matches.map(({ code, name }, index) => <li key={code} id={`${id}-${code}`} role="option"
       aria-selected={active === index} onMouseDown={event => event.preventDefault()} onClick={() => pick(code)}
       className={`flex cursor-pointer items-center justify-between rounded px-2 text-[13px] hover:bg-fill aria-selected:bg-fill ${compact ? 'min-h-7 gap-2' : 'gap-3 py-1.5'}`}>
@@ -53,12 +62,21 @@ export function ProductPicker({ products, selected, onChange, disabled }: {
           aria-activedescendant={expanded ? `${id}-${matches[active]?.code}` : undefined}
           className="min-w-20 flex-1 bg-transparent outline-none" value={query} disabled={disabled || selected.length >= 8}
           placeholder={selected.length >= 8 ? '最多 8 个品种' : selected.length ? '添加品种' : '搜索要下载的品种，如 rb、白银'} autoComplete="off"
-          onFocus={() => setFocused(true)} onChange={event => { setQuery(event.target.value); setActive(0); setFocused(true) }}
+          onFocus={() => setFocused(true)} onClick={() => setFocused(true)}
+          onChange={event => { setQuery(event.target.value); setActive(0); setFocused(true) }}
           onKeyDown={event => {
-            if (event.nativeEvent.isComposing || !suggestionOpen) return
+            if (isCompositionKey(event.nativeEvent) || !term) return
+            if (!suggestionOpen) {
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault()
+                setActive(event.key === 'ArrowUp' && matches.length ? matches.length - 1 : 0)
+                setFocused(true)
+              }
+              return
+            }
             if (event.key === 'Escape') {
               event.preventDefault(); event.stopPropagation(); setFocused(false)
-            } else if (moveProductHighlight(event, id, matches, active, setActive)) return
+            } else if (moveProductHighlight(event, matches, active, setActive)) return
             else if (event.key === 'Enter') {
               event.preventDefault()
               if (matches[active]) pick(matches[active].code)
@@ -67,7 +85,7 @@ export function ProductPicker({ products, selected, onChange, disabled }: {
       </div>
       {suggestionOpen && <div
         className="absolute inset-x-0 top-full z-10 mt-1 rounded-lg border border-line bg-popover p-1 shadow-md">
-        <ProductOptions id={id} matches={matches} active={active} pick={pick} />
+        <ProductOptions id={id} query={query} matches={matches} active={active} pick={pick} />
       </div>}
     </div>
 }

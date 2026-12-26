@@ -173,6 +173,7 @@ macro_rules! trade_fields {
             realized_pnl: Option<f64> = (2,realized_pnl),
             commission: Option<f64> = (2,commission),
             commission_asset: str = (2,commission_asset),
+            is_maker: Option<bool> = (2,is_maker),
             hedge_flag: str = (2,hedge_flag),
             order_sys_id: str = (2,order_sys_id),
             offset_flag: str = (2,offset_flag),

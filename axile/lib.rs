@@ -1,4 +1,9 @@
 //! 实盘与仿真共用的交易绑定，以及内存撮合和跟随结算。
+#[cfg(feature = "python")]
+#[macro_use]
+extern crate axile_trace;
+#[cfg(feature = "python")]
+use runtime::trace::trace_sink;
 #[path = "shared/trading/account.rs"]
 mod account;
 #[path = "shared/trading/exchange.rs"]
@@ -29,7 +34,7 @@ use axile_core::runtime;
 #[cfg(feature = "python")]
 #[path = "main/supervisor/mod.rs"]
 mod supervisor;
-pub use account::{settle_follow, Request, Summary};
+pub use account::{settle_follow, settle_stock_fills, Request, Summary};
 #[cfg(all(feature = "runtime", not(feature = "python")))]
 pub use axile_accounting::engine::{Failure, Notice, PositionView, QuoteRequest};
 pub use exchange::{Exchange, Fill, Order};

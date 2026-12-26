@@ -1,3 +1,4 @@
+import type { Operation } from '@/lib/api/operation'
 import type { GMSessions, MarketSchedule } from '@/features/setup/cron'
 import type { AccountAssets as LiveAssets, Position as LivePosition } from '@/lib/api/runtime/account_pb'
 import type { ConnectionRun } from '@/lib/api/connectionProgress'
@@ -219,14 +220,6 @@ export interface AlgorithmInfo {
 
 /* ============================ 账户 ============================ */
 
-export interface AccountConnectionFailure {
-  observed_at: string
-  message?: string | null
-  label?: string | null
-  error?: Record<string, unknown> | null
-  presentation?: ConnectionPresentation | null
-}
-
 export type MarketDataStatus = 'uninitialized' | 'connecting' | 'ready' | 'unavailable' | 'disconnected'
 
 export interface AccountConnection {
@@ -243,18 +236,10 @@ export interface AccountConnection {
   retry_after_seconds?: number
 }
 
-export interface ConnectionPresentation {
-  title?: string | null
-  summary?: string | null
-  sections?: { title?: string | null; text?: string | null; fields?: { label: string; value: string }[]; steps?: string[] }[]
-  actions?: { label: string; intent: string }[]
-}
-
 export interface AccountConnectionDetail extends AccountConnection {
   instanceId?: string
-  last_failure?: AccountConnectionFailure | null
-  error: Record<string, unknown> | null
-  presentation?: ConnectionPresentation | null
+  last_failure_run_id?: string | null
+  can_connect_account?: boolean
 }
 
 export interface Account {
@@ -477,6 +462,7 @@ export interface AccountOverview {
   updated_at: string
   observation_id: number | null
   target: TargetWeightSnapshot
+  forbidden_symbols?: string[]
   comparison: AccountRebalancePlan | null
   ledger?: { instanceId: string; generation: bigint; assets?: LiveAssets }
   account_id: number
@@ -512,7 +498,7 @@ export interface AccountOverview {
   last_exec_at: string | null
   /** 最近一次执行器输出状态（SUCCEEDED/BLOCKED/FAILED 等）；无记录为 null。 */
   last_output_status?: string | null
-  /** 持仓相对目标待调整品种数；缺快照或目标为 null，不无证推定 0。 */
+  /** 持仓相对目标的偏离数，含禁投保留的仓位；缺快照或目标为 null，不无证推定 0。 */
   off_symbol_count?: number | null
   signal_reconciliation_pending?: 'positions' | 'target' | null
 }
@@ -535,7 +521,7 @@ export interface AccountRebalancePlanRow {
   current_quantity: number | null
   target_quantity: number | null
   reference_quote_time?: string
-  action: 'aligned' | 'increase' | 'reduce' | 'open' | 'close' | 'flip'
+  action: 'aligned' | 'increase' | 'reduce' | 'open' | 'close' | 'flip' | 'forbidden'
   side: 'buy' | 'sell' | 'none'
   aligned: boolean
 }
@@ -683,16 +669,13 @@ export interface ValidateCustomCalcResult {
   target: LatestWeights | null
   /** 失败时的错误摘要。 */
   error: string | null
-  /** 失败时的完整 traceback，供「展开」查看。 */
-  traceback: string | null
+  operation?: Operation
   /** 出错的用户代码行号（1 基）；无法定位到用户代码时为 null。 */
   error_line: number | null
   /** 语法错误时的列偏移（1 基）；其它为 null。 */
   error_offset: number | null
   /** 异常类型名，如 SyntaxError / RuntimeError。 */
   error_type: string | null
-  /** 简洁错误消息，供在出错行内联展示。 */
-  error_message: string | null
 }
 
 export type PythonOutput = Partial<Record<'stdout' | 'stderr', string>>
@@ -836,6 +819,7 @@ export interface ExecutionOrderFacts {
 }
 
 export interface ExecutionTradeFacts {
+  is_maker?: boolean | null
   realized_pnl?: number | null
   trade_id?: string | null
   order_id?: string | null
@@ -997,6 +981,8 @@ export interface ExecTrade {
 /** 单笔订单（挂上按 order_id 归组的成交）。 */
 export interface ExecOrder {
   order_id: string
+  /** 仅在后续对账与执行收尾成交量不同时保留。 */
+  snapshot_filled_volume?: number | null
   side: 'buy' | 'sell' | 'none'
   order_type: string
   price: number | null
@@ -1021,6 +1007,7 @@ export interface SymbolTca {
   slippage_bps: number | null
   /** 主/被动成交判读。 */
   liquidity: 'passive' | 'aggressive' | 'mixed' | null
+  liquidity_source?: 'exchange' | 'estimate' | null
   /** 成交率（Σfilled/Σordered）。 */
   fill_ratio: number | null
   /** 全部成交的手续费合计，缺少费用或币种不一致时为 null。 */

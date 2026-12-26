@@ -65,13 +65,25 @@ export function replayQuoteEnd(quote: ReplayQuote, nextTimeUs: number, cursorUs:
 }
 
 export function defaultReplayPriceView(quote: Pick<ReplayQuote, 'bids' | 'asks'> | undefined, orders: ReplayOrder[], tick?: number | null, marketTrades: ReplayTrade[] = []): ReplayPriceView | null {
-  const prices = quote ? [...quote.bids, ...quote.asks].map(level => level.price).filter(price => Number.isFinite(price) && price > 0) : []
-  if (!prices.length) prices.push(...orders.flatMap(order => order.price != null && order.price > 0 ? [order.price] : []))
-  if (!prices.length) prices.push(...marketTrades.flatMap(trade => trade.price != null && Number.isFinite(trade.price) && trade.price > 0 ? [trade.price] : []))
+  const prices: number[] = []
+  if (quote) {
+    for (const level of quote.bids) if (Number.isFinite(level.price) && level.price > 0) prices.push(level.price)
+    for (const level of quote.asks) if (Number.isFinite(level.price) && level.price > 0) prices.push(level.price)
+  }
+  if (!prices.length) for (const order of orders) if (order.price != null && order.price > 0) prices.push(order.price)
+  if (!prices.length) for (const trade of marketTrades) if (trade.price != null && Number.isFinite(trade.price) && trade.price > 0) prices.push(trade.price)
   if (!prices.length) return null
   prices.sort((a, b) => a - b)
-  const differences = prices.slice(1).map((price, index) => price - prices[index]).filter(value => value > 0)
-  const step = tick != null && Number.isFinite(tick) && tick > 0 ? tick : differences.length ? Math.min(...differences) : Math.max(Math.abs(prices[0]) * 0.0001, 0.000001)
+  let step = tick
+  if (step == null || !Number.isFinite(step) || step <= 0) {
+    // 录制可能含十几万个不同价位，不能把全部相邻价差作为 Math.min 的参数。
+    step = Infinity
+    for (let i = 1; i < prices.length; i++) {
+      const delta = prices[i] - prices[i - 1]
+      if (delta > 0 && delta < step) step = delta
+    }
+    if (step === Infinity) step = Math.max(Math.abs(prices[0]) * 0.0001, 0.000001)
+  }
   return { min: prices[0] - step * 2, max: prices[prices.length - 1] + step * 2, tick: step }
 }
 

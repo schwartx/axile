@@ -23,26 +23,46 @@ function Setting({ scope, label, hint }: { scope: Scope; label: string; hint?: s
   const [checked, setChecked] = useState(() => enabled(scope))
   const [message, setMessage] = useState('')
   useEffect(() => {
-    const sync = () => setChecked(enabled(scope))
+    const sync = (event: Event) => {
+      if (event instanceof StorageEvent) {
+        if (event.key !== null && event.key !== preferenceKey(scope)) return
+        setMessage('')
+      }
+      setChecked(enabled(scope))
+    }
     window.addEventListener('storage', sync)
     window.addEventListener('focus', sync)
     return () => { window.removeEventListener('storage', sync); window.removeEventListener('focus', sync) }
   }, [scope])
   const supported = typeof Notification !== 'undefined'
   async function change(on: boolean) {
-    if (on && await Notification.requestPermission() !== 'granted') {
-      setMessage('请在浏览器的网站设置中允许通知')
+    if (on && Notification.permission !== 'granted') {
+      try {
+        if (await Notification.requestPermission() !== 'granted') {
+          setMessage('请在浏览器的网站设置中允许通知')
+          return
+        }
+      } catch {
+        setMessage('无法请求通知权限，请检查浏览器的网站设置')
+        return
+      }
+    }
+    try {
+      if (on) localStorage.setItem(preferenceKey(scope), 'on')
+      else localStorage.removeItem(preferenceKey(scope))
+    } catch {
+      setChecked(enabled(scope))
+      setMessage('通知设置未保存，请检查站点存储权限和剩余空间后重试')
       return
     }
-    if (on) localStorage.setItem(preferenceKey(scope), 'on')
-    else localStorage.removeItem(preferenceKey(scope))
     setMessage('')
-    setChecked(on)
+    setChecked(enabled(scope))
     window.dispatchEvent(new Event('browser-notifications-change'))
   }
   return <section data-setting={label} className={`flex items-center justify-between gap-4 ${scope === 'system' ? 'mb-4 border-b border-line py-4' : 'py-3 last:pb-0'}`}>
     <div><h3 id={id} className="text-sm font-medium">{label}</h3>
-      <p id={id + '-hint'} className="mt-1 text-sm text-ink-3">{!supported ? '当前浏览器环境不支持通知' : message || hint}</p></div>
-    <AccessibilitySwitch checked={checked} disabled={!supported} labelledBy={id} describedBy={id + '-hint'} onChange={change} />
+      <p id={id + '-hint'} role="status" className="mt-1 text-sm text-ink-3">{!supported ? '当前浏览器环境不支持通知'
+        : message || (checked === null ? '无法读取通知设置，请允许本站使用浏览器存储后重试' : hint)}</p></div>
+    <AccessibilitySwitch checked={checked === true} disabled={!supported} labelledBy={id} describedBy={id + '-hint'} onChange={change} />
   </section>
 }

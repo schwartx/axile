@@ -1,10 +1,9 @@
-"""错误边界保留异常原文和实际 traceback，兼容 JSON 存储与响应。"""
+"""跨语言边界只传处置依据和面向调用者的结果。"""
 
 from __future__ import annotations
 
 import json
 import math
-import traceback
 from dataclasses import is_dataclass
 from typing import Any
 
@@ -24,11 +23,11 @@ def _finite_error_values(value: Any) -> Any:
 
 
 def json_error_value(value: Any) -> Any:
-    """保留全部字段，JSON 不支持的异常值使用其原始字符串。"""
+    """将已选定的校验结果转换成 JSON 标量。"""
     return json.loads(
         json.dumps(
             _finite_error_values(value),
-            default=lambda item: to_payload(item, mode="json") if is_dataclass(item) else str(item),
+            default=lambda item: to_payload(item, mode="json") if is_dataclass(item) else None,
             ensure_ascii=False,
             allow_nan=False,
         )
@@ -36,27 +35,24 @@ def json_error_value(value: Any) -> Any:
 
 
 def exception_details(exc: BaseException, message: str | None = None) -> dict[str, object]:
-    """在捕获处固定原文，优先保留跨进程传来的实际 traceback。"""
-    raw = getattr(exc, "technical_detail", None) or str(exc)
-    remote = getattr(exc, "formatted_traceback", None)
-    trace = remote or "".join(traceback.format_exception(exc))
-    result: dict[str, object] = {
-        "message": f"{message}：{raw}" if message else str(raw),
-        "technical_detail": str(raw),
-        "traceback": trace,
-        "exception_type": type(exc).__name__,
-    }
-    scope = connection_error_scope(exc)
-    if scope is not None:
+    """保留账户故障归属、重试和柜台分类，不展开异常对象。"""
+    if isinstance(exc, TimeoutError):
+        reason = "交易接口请求超时"
+    elif isinstance(exc, ImportError):
+        reason = "交易接口依赖不可用"
+    elif isinstance(exc, OSError):
+        reason = "交易接口连接失败"
+    elif isinstance(exc, (ValueError, TypeError)):
+        reason = "交易接口输入无效"
+    else:
+        reason = "交易接口操作失败"
+    result: dict[str, object] = {"message": message or reason}
+    if scope := connection_error_scope(exc):
         result["error_scope"] = scope
-    code = getattr(exc, "reason_code", None)
-    if code is not None:
+    if code := getattr(exc, "reason_code", None):
         result["code"] = code
-    for key in ("error_id", "retryable", "diagnostics"):
+    for key in ("error_id", "retryable"):
         value = getattr(exc, key, None)
-        if value is not None:
+        if isinstance(value, (bool, int, str)):
             result[key] = value
-    validation_errors = getattr(exc, "errors", None) or getattr(exc.__cause__, "errors", None)
-    if callable(validation_errors):
-        result["validation_errors"] = validation_errors()
-    return json_error_value(result)
+    return result

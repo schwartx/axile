@@ -6,6 +6,15 @@ import ast
 import inspect
 
 
+class FunctionInputError(ValueError):
+    """向表单返回校验器明确给出的提示。不得用 SDK 或用户函数的异常构造。"""
+
+    @property
+    def execution_error(self) -> str:
+        """复用账户接口的受控错误提示。"""
+        return self.args[0]
+
+
 def accepts_context(function: object, *, allow_async: bool = False) -> bool:
     """判断函数能否按一个位置参数调用。
 

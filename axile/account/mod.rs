@@ -200,7 +200,9 @@ impl Account {
             terminating: Gate::default(),
             orders: Gate::default(),
             schedule: Mutex::default(),
-            connection: Mutex::default(),
+            connection: Mutex::new(connection::Connection::new(
+                binding["previous_failure"].clone(),
+            )),
             generation: AtomicU64::new(0),
             execution: Mutex::default(),
             cancellations: Mutex::default(),
@@ -288,7 +290,11 @@ impl Account {
             .try_lock_owned()
             .ok()
             .filter(|_| self.idle())
-            .ok_or_else(|| Error::busy("账户正在执行或查询"))
+            .ok_or_else(|| {
+                // @trace 账户忙，本次操作未开始
+                trace!();
+                Error::busy("账户正在执行或查询")
+            })
     }
 
     pub fn wake(&self) {
@@ -305,7 +311,7 @@ impl Account {
         work: impl FnOnce(&Arc<Self>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let account = self.clone();
-        tokio::task::spawn_blocking(move || work(&account)).await?
+        tokio::task::spawn_blocking(trace::Operation::capture(move || work(&account))).await?
     }
 
     async fn run(
@@ -345,6 +351,7 @@ impl Account {
             signals.closed.notify_one();
         }
         self.clock.uninstall();
+        self.updates.drain().await;
         server.stop().await?;
         result
     }

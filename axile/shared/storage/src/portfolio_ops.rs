@@ -248,6 +248,53 @@ fn bound_context_on(connection: &Connection, request: &Value) -> Result<Value, A
     Ok(json!({"account": account, "portfolio_id": portfolio_id, "portfolio": portfolio}))
 }
 
+fn portfolio_target(connection: &Connection, id: i64) -> Result<Value, AnalysisError> {
+    let exists = connection
+        .prepare_cached("SELECT 1 FROM portfolio WHERE id=?1")
+        .map_err(sql)?
+        .exists([id])
+        .map_err(sql)?;
+    if !exists {
+        return Err(AnalysisError::new("NOT_FOUND", "组合不存在"));
+    }
+    crate::target_view::portfolio(target_ops::latest_portfolio_target_snapshot(
+        connection, id,
+    )?)
+}
+
+fn portfolio_targets(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
+    let ids = request["ids"]
+        .as_array()
+        .ok_or_else(|| invalid("缺少组合 ID 列表"))?
+        .iter()
+        .map(|value| {
+            value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| invalid("无效的组合 ID"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut batch = target_ops::latest_portfolio_targets(connection, &ids);
+    let mut targets = serde_json::Map::new();
+    for id in ids {
+        let snapshot = match &mut batch {
+            Ok(rows) => rows
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| AnalysisError::new("NOT_FOUND", "组合不存在"))
+                .and_then(crate::target_view::portfolio),
+            // 单条历史记录损坏时逐条读取，保留其余卡片以及各自的错误。
+            Err(_) => portfolio_target(connection, id),
+        };
+        let result = match snapshot {
+            Ok(snapshot) => json!({"snapshot":snapshot}),
+            Err(error) => json!({"error":error}),
+        };
+        targets.insert(id.to_string(), result);
+    }
+    Ok(Value::Object(targets))
+}
+
 /// 纯 HTTP 查询返回最终视图，由绑定层直接编码为 JSON 字节。
 pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
@@ -275,14 +322,8 @@ pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisErr
             &connection,
             require_portfolio(&connection, integer(request, "portfolio_id")?)?,
         ),
-        "target_snapshot" => {
-            let id = integer(request, "portfolio_id")?;
-            require_portfolio(&connection, id)?;
-            crate::target_view::portfolio(target_ops::latest_portfolio_target_snapshot(
-                &connection,
-                id,
-            )?)
-        }
+        "target_snapshot" => portfolio_target(&connection, integer(request, "portfolio_id")?),
+        "target_snapshots" => portfolio_targets(&connection, request),
         _ => Err(invalid("未知组合查询")),
     }
 }

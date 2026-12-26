@@ -25,7 +25,7 @@ export interface ContractReport {
 export async function checkPythonContract(code: string, kind: PythonEditorKind): Promise<ContractReport> {
   const report = await apiSend<ContractReport>('POST', '/editor/contract', { code, kind })
   if (!report || !Array.isArray(report.diagnostics) || !Array.isArray(report.fixes)) {
-    throw new ApiError(200, '入口契约检查响应格式无效', { body: report })
+    throw new ApiError(200, '入口契约检查响应格式无效')
   }
   return report
 }

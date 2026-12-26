@@ -88,7 +88,7 @@ fn markdown(text: &str) -> String {
 fn panel(title: &str, mut elements: Vec<Value>, expanded: bool, omitted: usize) -> Value {
     if omitted > 0 {
         elements.push(line(&format!(
-            "另有 {omitted} 项，请在 Axile 信号记录查看。"
+            "另有 {omitted} 项，请在 Axile 的「调仓记录」中查看。"
         )));
     }
     json!({"tag":"collapsible_panel","expanded":expanded,
@@ -205,8 +205,8 @@ impl<'a> Signal<'a> {
         let ledger = &self.data["follow_ledger"];
         if ledger.is_object() && ledger["status"] != "settled" {
             let label = match ledger["status"].as_str() {
-                Some("insufficient_cash") => "资金不足，本次未跟随",
-                Some("long_only") => "目标含空头，本次未跟随",
+                Some("insufficient_cash") => "资金不足，本次未模拟成交",
+                Some("long_only") => "目标含空头，本次未模拟成交",
                 Some("partial") => "模拟部分成交",
                 Some("rejected") => "模拟未成交",
                 Some("liquidating") => "模拟强平未完成",

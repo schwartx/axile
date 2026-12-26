@@ -4,18 +4,19 @@ import { CenteredModal } from '@/components/ui/CenteredModal'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { OverflowText } from '@/components/ui/OverflowText'
 import type { CancelReceipt, CurrentOrder } from '@/lib/api/orders'
-import { canCancelOrder, currentOrderKey, orderDirection, orderOffset, orderState, ordersSnapshotLabel } from '@/features/account/currentOrdersModel'
+import { ACCOUNT_ACTIVITY_TITLE, canCancelOrder, currentOrderKey, orderDirection, orderOffset, orderState, ordersSnapshotLabel } from '@/features/account/currentOrdersModel'
 import type { OrdersState } from '@/features/account/useCurrentOrders'
 import type { BrokerCapability } from '@/types/api'
 import { shanghaiTime } from '@/features/account/executionValues'
 import { OrderRecordsTable, OrderDetails } from '@/features/account/OrderRecordsTable'
+import { orderPriceText, orderQuantityText } from '@/features/account/orderColumns'
 import { ReadStatusDot } from '@/features/account/ReadStatusDot'
 import { useReadWarningDelay } from '@/features/account/useReadWarningDelay'
 import { AccountActivityContent } from '@/features/account/AccountActivity'
 
 export function CurrentOrdersButton({ state }: { state: OrdersState }) {
   const snapshot = state.query.data
-  const label = snapshot?.complete && snapshot.count != null ? `持仓、委托与成交 · 在途 ${snapshot.count}` : '持仓、委托与成交'
+  const label = snapshot?.complete && snapshot.count != null ? `${ACCOUNT_ACTIVITY_TITLE} · 在途 ${snapshot.count}` : ACCOUNT_ACTIVITY_TITLE
   return <button type="button" aria-haspopup="dialog" onClick={state.show}
     className="inline-flex min-h-8 flex-none cursor-pointer items-center rounded-md border border-line px-2.5 text-[13px] whitespace-nowrap text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
     <InkRewrite text={label} tone="label" />
@@ -31,7 +32,6 @@ function OrderRow({ order: snapshotOrder, receipt, state, quantityLabel, compact
   const [expanded, setExpanded] = useState(false)
   const instanceId = useId()
   const panel = `current-order-${encodeURIComponent(order.orderId)}${instanceId}`
-  const qty = (value: number) => `${value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })}${quantityLabel ? ` ${quantityLabel}` : ''}`
   const uncertain = order.uncertain || receipt?.state === 'unknown'
   return <div className="border-t border-line">
     <div className={`${orderColumns(compact)} items-center py-3 text-[13px]`}>
@@ -41,8 +41,8 @@ function OrderRow({ order: snapshotOrder, receipt, state, quantityLabel, compact
         <OverflowText text={order.symbol} className="min-w-0" />
       </button>
       <span>{orderDirection(order.direction)}<small className="block text-ink-3">{orderOffset(order.offset)}</small></span>
-      <span className="num">{order.orderType === 'MARKET' || order.orderType === '市价' ? '市价' : order.price.toLocaleString('zh-CN', { maximumFractionDigits: 8 })}</span>
-      <span className="num">{qty(order.volume)}<small className="block text-ink-3">已成 {qty(order.filledVolume)}</small></span>
+      <span className="num">{orderPriceText(order)}</span>
+      <span className="num">{orderQuantityText(order, 'volume', quantityLabel)}<small className="block text-ink-3">已成 {orderQuantityText(order, 'filledVolume', quantityLabel)}</small></span>
       <span className={uncertain || receipt?.state === 'failed' ? 'text-warn' : 'text-ink-2'}><InkRewrite text={orderState(order, receipt)} tone="label" /></span>
       <button type="button" aria-label={`撤单 ${order.symbol} ${order.orderId}`} disabled={!canCancelOrder(order, receipt, orderQueryUncertain(state))}
         onClick={() => void state.cancel(order)} className="min-h-8 cursor-pointer text-accent hover:underline disabled:cursor-default disabled:text-ink-3 disabled:no-underline">撤单</button>
@@ -50,7 +50,7 @@ function OrderRow({ order: snapshotOrder, receipt, state, quantityLabel, compact
     <div id={panel} inert={!expanded} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
       <div className="min-h-0 overflow-hidden"><dl className="grid grid-cols-[90px_minmax(0,1fr)] gap-x-3 gap-y-1.5 pb-4 pl-5 text-[12.5px] text-ink-2 [&_dd]:break-all [&_dt]:text-ink-3">
         <dt>订单编号</dt><dd>{order.orderId}</dd><dt>下单时间</dt><dd>{order.createTime?.replace('T', ' ') ?? '未知'}</dd>
-        <dt>剩余数量</dt><dd>{qty(order.remainingVolume)}{order.uncertain ? '（最后已知值）' : ''}</dd>
+        <dt>剩余数量</dt><dd>{orderQuantityText(order, 'remainingVolume', quantityLabel)}{order.uncertain ? '（最后已知值）' : ''}</dd>
         <dt>关联执行</dt><dd>{order.executionId ?? '未关联'}</dd>
         {Object.entries(order.nativeIdentity).map(([key, value]) => <div key={key} className="contents"><dt>{key}</dt><dd>{value}</dd></div>)}
         <OrderDetails order={order} />
@@ -61,7 +61,7 @@ function OrderRow({ order: snapshotOrder, receipt, state, quantityLabel, compact
 }
 
 export function CurrentOrdersDialog({ state, units, broker_type }: { state: OrdersState; units?: BrokerCapability['units']; broker_type?: string }) {
-  return <CenteredModal open={state.open} title="持仓、委托与成交" onClose={state.close} widthClassName="w-[1440px] h-[min(760px,86dvh)]" scrollBody={false}
+  return <CenteredModal open={state.open} title={ACCOUNT_ACTIVITY_TITLE} onClose={state.close} widthClassName="w-[1440px] h-[min(760px,86dvh)]" scrollBody={false}
     footer={<div className="flex justify-end border-t border-line px-[22px] py-3"><button type="button" onClick={state.close} className="min-h-9 cursor-pointer rounded-lg border border-line px-4 text-sm text-ink-2">关闭</button></div>}>
     <AccountActivityContent key={state.accountId} state={state} units={units} broker_type={broker_type} pendingContent={<CurrentOrdersContent state={state} units={units} broker_type={broker_type} />} />
   </CenteredModal>

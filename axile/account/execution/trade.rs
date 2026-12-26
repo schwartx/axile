@@ -56,13 +56,8 @@ impl<'a> Trade<'a> {
                     return account.finish_termination(&current, Some(feedback));
                 }
                 error.details["execution_kind"] = self.row["kind"].clone();
-                crate::runtime::trace::diagnostic(
-                    308,
-                    format_args!(
-                        "账户 {} 执行 {} 失败 {}",
-                        account.account_id, self.key, error.message
-                    ),
-                );
+                // @trace 调仓执行失败
+                trace!();
                 let facts = (!self.facts.is_null()).then_some(&self.facts);
                 account.finish(self.row, *error.details, Some(&error.message), facts)
             }
@@ -151,7 +146,11 @@ impl<'a> Trade<'a> {
         }
         let notification = if configured {
             db::asset_snapshot_latest(&account.path,&json!({"account_id":account.account_id,"include_unit_values":true,"follow_only":false}))
-                .unwrap_or_else(|e|{crate::runtime::trace::diagnostic(309, format_args!("通知备用快照读取失败 {e}"));Value::Null})
+                .unwrap_or_else(|_| {
+                    // @trace 读取通知备用快照失败
+                    trace!();
+                    Value::Null
+                })
         } else {
             Value::Null
         };
@@ -254,7 +253,8 @@ impl<'a> Trade<'a> {
             &json!({"op":"last_target","account_id":account.account_id,"target_mode":mode}),
         )?;
         let mut snapshot = json!({"op":"append","by_account":true,"portfolio_id":portfolio,"account_id":account.account_id,
-            "raw_weights":raw["targets"],"target_mode":mode,"normalized_weights":normalized,"source":"execution","execution_id":self.key});
+            "raw_weights":raw["targets"],"target_mode":mode,"normalized_weights":normalized,"source":"execution","execution_id":self.key,
+            "sizing_config":db::sizing_config(config,long,short)});
         self.facts = account.select_algorithm(config)?;
         self.facts["last_target"] = previous["target"]
             .as_object()

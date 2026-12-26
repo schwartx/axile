@@ -5,8 +5,5 @@ import { ApiError } from '@/lib/api/client'
 export const AccountConnectionContext = createContext<{ accountId: number; handled: boolean } | null>(null)
 
 export function isAccountConnectionError(error: unknown): boolean {
-  if (!(error instanceof ApiError) || !error.body || typeof error.body !== 'object') return false
-  const body = error.body as Record<string, unknown>
-  const detail = body.detail && typeof body.detail === 'object' ? body.detail as Record<string, unknown> : {}
-  return (body.error_scope ?? detail.error_scope) === 'account_connection'
+  return error instanceof ApiError && error.accountConnection
 }

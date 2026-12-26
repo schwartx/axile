@@ -101,7 +101,7 @@ pub(crate) fn confirmed_position<'a>(
     expected.is_finite().then_some(expected)
 }
 
-fn classify(current: f64, long: f64, short: f64, target: f64) -> Dispatch {
+pub(crate) fn classify(current: f64, long: f64, short: f64, target: f64) -> Dispatch {
     if same(current, target) {
         return (None, false, true);
     }
@@ -176,10 +176,14 @@ impl SymbolExecution {
         let delta = target - current;
         let available = if delta < 0. { free_long } else { free_short };
         if available <= 0. {
+            // @trace {symbol} 当前持仓 {current}，目标 {target}，可平 {available}，跳过减仓
+            trace!(symbol, current, target, available, long, short);
             return Ok("frozen");
         }
         let qty = delta.abs().min(available);
         if !same(qty, delta.abs()) {
+            // @trace {symbol} 可平数量不足，本次仅减仓 {qty}
+            trace!(symbol, current, target, available, qty);
             self.reduction_goal = Some(target);
             self.phase_target = Some(current + delta.signum() * qty);
         }
@@ -275,6 +279,7 @@ impl SymbolExecution {
                 _ => None,
             },
             state: SendState::Reserved,
+            early_traces: Vec::new(),
         };
         book.validate_reservation(symbol, &reservation)?;
         book.session
@@ -387,6 +392,13 @@ impl Resident {
                 order.release_replacement(symbol, &self.account);
             }
         }
+        // 没有预登记委托号时，同品种回报可能来自本次发送。早到和迟到回报都须停单核对。
+        if unknown && order.state == SendState::Sending {
+            self.session
+                .execution
+                .unknown_without_id
+                .insert(symbol.into());
+        }
         self.session.execution.finish_send(symbol);
         if unknown {
             self.unknown.insert(symbol.into());
@@ -486,6 +498,9 @@ pub(crate) struct Reservation {
     opening: bool,
     split: Option<bool>,
     pub(crate) state: SendState,
+    // Only until this send completes. Release all unmatched callback references
+    // with the reservation, including on synchronous failure.
+    pub(crate) early_traces: Vec<(String, std::num::NonZeroU128)>,
 }
 
 impl Reservation {

@@ -37,7 +37,7 @@ export function PythonSourcePreview({ source, client, kind, onCreateEditor, onCu
   const languageSlot = useMemo(() => new Compartment(), [])
   const extensions = useMemo(() => [
     pythonEditorTheme, pythonEditorZoomKeys, pythonStickyScroll, scrollPastEnd(), python(),
-    centeredFoldGutter, foldedLineHighlight, readingExtensions(), languageSlot.of([]),
+    centeredFoldGutter, foldedLineHighlight, readingExtensions, languageSlot.of([]),
     EditorView.updateListener.of((update) => {
       if (!update.selectionSet) return
       const position = update.state.selection.main.head

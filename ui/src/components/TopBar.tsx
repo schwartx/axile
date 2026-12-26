@@ -34,12 +34,13 @@ export function TopBar({
   const sidebarLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏'
 
   return (
-    <header className={`group/topbar flex flex-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 transition-[padding-left] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? 'md:pl-[76px]' : 'md:pl-5'}`}>
+    <header data-app-navigation="" className={`md:[&:has(nav)>.topbar-spacer]:hidden flex flex-none flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1 transition-[padding-left] duration-200 motion-reduce:transition-none ${sidebarCollapsed ? 'md:pl-[76px]' : 'md:pl-5'}`}>
       <div className={`flex shrink-0 items-center gap-2 transition-[gap] duration-200 motion-reduce:transition-none md:absolute md:top-1 md:left-3 md:z-20 ${sidebarCollapsed ? 'md:gap-6' : ''}`}>
         <button
           ref={navigationTriggerRef}
           type="button"
-          aria-label="打开主导航"
+          id="mobile-navigation-trigger"
+          aria-label="打开主导航" aria-haspopup="dialog" aria-controls="app-sidebar"
           className="grid size-8 place-items-center rounded-md text-ink-2 hover:bg-fill hover:text-ink-1 md:hidden"
           onClick={onOpenNavigation}
         >
@@ -70,7 +71,7 @@ export function TopBar({
           <TriangleAlert size={13} aria-hidden /> {offCount} 个偏离
         </Link>
       )}
-      <span className="flex-1 md:group-has-[nav]/topbar:hidden" />
+      <span className="topbar-spacer flex-1" />
       <ToolsButton />
       <TimeCheckButton />
       <ThemeToggle />

@@ -29,7 +29,10 @@ async fn dispatch(
     data: prost::bytes::Bytes,
 ) -> Result<Vec<u8>> {
     use pb::*;
-    account.require_active()?;
+    // 最后一笔配置保存可在切换进程时交付，具体的受理编号由 wait_config 校验。
+    if method != "WaitConfig" {
+        account.require_active()?;
+    }
     let input = data.as_ref();
     let reply = match method {
         "Identify" => {
@@ -66,9 +69,11 @@ async fn dispatch(
         }
         "Terminate" => {
             let request = read(input)?;
-            tokio::spawn(account.terminate(request, web))
-                .await??
-                .encode_to_vec()
+            tokio::spawn(super::trace::Operation::inherit(
+                account.terminate(request, web),
+            ))
+            .await??
+            .encode_to_vec()
         }
         "ScheduleIdle" => {
             read::<Empty>(input)?;
@@ -205,12 +210,7 @@ impl Account {
             }
             "GetQuota" => {
                 let request: QuotaRequest = read(input)?;
-                let snapshot = self.risk.snapshot(request.display)?;
-                Quota {
-                    sampled_at_ms: self.clock.ms(),
-                    snapshot,
-                }
-                .encode_to_vec()
+                self.risk.sample(self, request.display)?.encode_to_vec()
             }
             "StageCorrections" => {
                 let request: HistoryRequest = read(input)?;

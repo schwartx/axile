@@ -7,9 +7,32 @@ use tokio::{
     task::JoinHandle,
 };
 
+/// Keep the accepted request alive until the tracked task has really
+/// finished, including writes that outlive a disconnected browser.
+#[derive(Default, Clone)]
+pub(super) struct InFlight(tokio_util::task::TaskTracker);
+
+impl InFlight {
+    pub(super) fn spawn<F>(&self, work: F) -> JoinHandle<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.0
+            .spawn(crate::runtime::trace::Operation::inherit(work))
+    }
+    pub(super) fn spawn_blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> JoinHandle<T> {
+        self.0
+            .spawn_blocking(crate::runtime::trace::Operation::capture(work))
+    }
+}
+
 pub(super) struct Jobs {
     pub analysis: Notify,
-    pub in_flight: tokio_util::task::TaskTracker,
+    pub in_flight: InFlight,
     notifications: mpsc::UnboundedSender<i64>,
 }
 
@@ -36,18 +59,18 @@ async fn consume(app: App) {
     loop {
         let events = manager.events.read().await;
         let mut closed = false;
-        for (id, source, detail) in events {
+        for (id, source, _) in events {
             match source.as_str() {
                 "closed" => closed = true,
                 "trace" => trace::collect(&app, Some(id)).await,
-                "error" => crate::runtime::trace::diagnostic(
-                    319,
-                    format_args!("账户主管异常 account_id={id} {detail}"),
-                ),
-                "quota_disconnected" => crate::runtime::trace::diagnostic(
-                    320,
-                    format_args!("额度通知流中断 account_id={id}"),
-                ),
+                "error" => {
+                    // @trace 账户主管异常
+                    trace!()
+                }
+                "quota_disconnected" => {
+                    // @trace 额度通知流中断
+                    trace!()
+                }
                 event => {
                     app.events.changed(event);
                     if matches!(event, "account_analysis" | "ready") {
@@ -90,7 +113,18 @@ pub(super) async fn start(
     rx: mpsc::UnboundedReceiver<i64>,
 ) -> Result<Vec<JoinHandle<()>>> {
     let mut tasks = Vec::new();
-    let Some(manager) = app.supervisor.as_ref().filter(|m| !m.options.diagnostic) else {
+    if app
+        .supervisor
+        .as_ref()
+        .is_some_and(|m| m.options.diagnostic)
+    {
+        return Ok(tasks);
+    }
+    // The setup wizard can run probes before the first database is configured.
+    if app.config["trace_root"].is_string() {
+        tasks.push(tokio::spawn(trace::watch(app.clone())));
+    }
+    let Some(manager) = app.supervisor.as_ref() else {
         return Ok(tasks);
     };
     // No worker may replay a notification left in calling, or resume a trading request after a restart.
@@ -112,7 +146,6 @@ pub(super) async fn start(
         tasks.push(analysis::start(app).await?);
         tasks.push(transfer::start(app).await?);
         let owner = manager.clone();
-        tasks.push(tokio::spawn(trace::watch(app.clone())));
         tasks.push(tokio::spawn(consume(app.clone())));
         tasks.push(tokio::spawn(async move {
             if let Err(error) = owner.clone().restore().await {
@@ -136,8 +169,8 @@ pub(super) async fn shutdown(app: &App, tasks: Vec<JoinHandle<()>>) -> Result<()
     app.stop.cancel();
     app.validations.close().await;
     // 已脱离 HTTP 连接的操作仍需要账户与数据库。
-    app.jobs.in_flight.close();
-    app.jobs.in_flight.wait().await;
+    app.jobs.in_flight.0.close();
+    app.jobs.in_flight.0.wait().await;
     // Retiring a child emits one final trace event; consume through "closed" before closing SQLite.
     let mut result = Ok(());
     if let Some(manager) = &app.supervisor {

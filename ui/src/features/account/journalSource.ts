@@ -13,7 +13,7 @@ export const SNAPSHOT_PARAMS = ['version', 'performance_range', 'start', 'end', 
 
 export function parseJournalScope(params: URLSearchParams): { scope: SnapshotScope | null; error: Error | null } {
   if (!SNAPSHOT_PARAMS.some(key => params.has(key))) return { scope: null, error: null }
-  const invalid = () => ({ scope: null, error: new Error('绩效范围链接无效，请返回实盘绩效重新选择') })
+  const invalid = () => ({ scope: null, error: new Error('绩效范围链接无效，请返回绩效页重新选择') })
   const version = params.get('version')
   const range = params.get('performance_range')
   if (!version || !['30', '90', 'all'].includes(range ?? '')) return invalid()

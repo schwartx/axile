@@ -370,7 +370,7 @@ export class RawReader {
       const text = await response.text()
       let detail: unknown
       try { detail = JSON.parse(text) } catch { detail = null }
-      const cause = apiErrorFromBody(response.status, response.statusText, detail, text)
+      const cause = apiErrorFromBody(response.status, response.statusText, detail)
       if (cause.status !== 429 || !['REPLAY_READ_WAIT', 'REPLAY_READ_RATE', 'REPLAY_INDEX_RATE', 'REPLAY_READ_CONCURRENCY'].includes(cause.message) || performance.now() >= until) throw cause
       await delay(250, signal)
     }

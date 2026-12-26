@@ -170,14 +170,21 @@ impl Counters {
             .map_err(|e| Error::internal(e.to_string()))?;
         Ok(result["warning_error"].as_str().map(str::to_owned))
     }
-    pub(crate) fn blocked(&self, io: &Identity, index: usize) -> Result<Option<String>> {
+    pub(crate) fn blocked(&self, io: &Identity, index: usize) -> Result<Option<(String, String)>> {
         let session = self.flow.control(&io.instance_id)?;
         let (request, ms, _, blocked, _) = &session.events[&index].0;
         blocked
             .as_ref()
             .map(|hit| {
-                detail(io, session, &request.2, request.3.as_deref(), *ms, hit)
-                    .map(|hit| hit.message)
+                let hit = detail(
+                    io.account_id,
+                    session,
+                    &request.2,
+                    request.3.as_deref(),
+                    *ms,
+                    hit,
+                )?;
+                Ok((hit.message, session.control_timestamp(*ms)?.1))
             })
             .transpose()
     }

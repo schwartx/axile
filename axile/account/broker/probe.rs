@@ -52,16 +52,21 @@ impl Broker {
         progress: std::sync::mpsc::Sender<Value>,
     ) -> Result<Value> {
         *self.host.progress.lock().unwrap() = Some(progress);
-        let query = |name: &str, args: Value| self.request(name, &args, Some(&session), None);
+        let query =
+            |name: &'static str, args: Value| self.request(name, &args, Some(&session), None);
         query("connect", json!({"validation":true,"login":true}))?;
-        let probe = |step: &str, name: &str| -> Result<()> {
+        let probe = |step: &str, name: &'static str| -> Result<()> {
             self.host.step(step, "running", &Value::Null);
             let args = match name {
                 "assets" => json!({}),
                 "positions" => Value::Null,
                 _ => json!({"symbol":null,"order_id":null}),
             };
-            let response = query(name, args)?;
+            let response = query(name, args);
+            if name == "assets" {
+                crate::runtime::trace::assets(&response);
+            }
+            let response = response?;
             let rows = match name {
                 "recent_orders" | "open_orders" => response.orders.len(),
                 "recent_trades" => response.trades.as_ref().map_or(0, Vec::len),

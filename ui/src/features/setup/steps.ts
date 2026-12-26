@@ -16,10 +16,10 @@ export const ACCT_STEPS: Step[] = [
 
 export const SIGNAL_STEPS: Step[] = [
   ACCT_STEPS[0],
-  { path: '/setup/acct/signal', label: '账户与组合' },
-  { path: '/setup/acct/signal?step=3', label: '设置行情' },
-  { path: '/setup/acct/signal?step=4', label: '资金与持仓' },
-  { path: '/setup/acct/signal?step=5', label: '定时' },
+  { path: '/setup/acct/signal', label: '基本信息' },
+  { path: '/setup/acct/signal?step=3', label: '模拟资产' },
+  { path: '/setup/acct/signal?step=4', label: '行情设置' },
+  { path: '/setup/acct/signal?step=5', label: '执行设置' },
   { path: '/setup/acct/signal?step=6', label: '确认' },
 ]
 

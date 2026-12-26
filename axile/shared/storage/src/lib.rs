@@ -119,6 +119,7 @@ pub mod account {
     pub use crate::schedule::record_schedule_skip;
     pub use crate::supplements::{cancel_groups, create_group, fingerprint, recover_supplements};
     pub use crate::target_ops::{account_target_view, target_operation};
+    pub use crate::target_view::{sizing_config, sizing_weights};
 }
 #[cfg(feature = "python")]
 pub mod history;
@@ -133,13 +134,9 @@ pub mod server {
     pub fn evidence_reconciliation(
         result: &serde_json::Value,
         before: &serde_json::Value,
+        input: &serde_json::Value,
     ) -> serde_json::Value {
-        crate::execution_view::build(
-            result,
-            before,
-            crate::execution_view::OrderPrices::Confirmed,
-        )["reconciliation"]
-            .take()
+        crate::execution_view::from_facts(result, before, input)["reconciliation"].take()
     }
 
     pub fn evidence_json(value: &serde_json::Value) -> Result<String, String> {

@@ -4,6 +4,7 @@
  * 后端不下发「到位/背离」verdict，也无手续费汇总（见方案已知缺口）；这里用
  * 现有字段做诚实的粗粒度派生：能确定的说确定，不能确定的不编。
  */
+import { adjustmentText, forbiddenCount } from '@/lib/holdingComparison'
 import { formatPlannedAt } from '@/lib/scheduleTime'
 import type { Position as LivePosition } from '@/lib/api/runtime/account_pb'
 import type { AccountAssets, AccountOverview, AccountRebalancePlan, Position } from '@/types/api'
@@ -72,7 +73,7 @@ export function integrityOf(item: AccountOverview): IntegrityStatus {
     return { integrity: 'unknown', text: '等待目标与持仓对账' }
   }
   if (item.off_symbol_count === 0) return { integrity: 'aligned', text: '已按策略到位' }
-  return { integrity: 'off', text: `${item.off_symbol_count} 只待调整` }
+  return { integrity: 'off', text: adjustmentText(item.off_symbol_count, item.comparison) }
 }
 
 /**
@@ -122,11 +123,16 @@ export function stateVerdict(item: AccountOverview, showOffCount = true): StateV
   const { integrity, text } = integrityOf(item)
   if (integrity === 'unknown' && !item.is_started) return { integrity, text: '已暂停', loud: false }
   if (integrity !== 'off') return { integrity, text, loud: false }
-  const countText = showOffCount && item.off_symbol_count != null ? `${item.off_symbol_count} 只待调整 · ` : ''
   if (gateOf(item).gate === 'paused') {
     const pausedText = showOffCount ? `${item.off_symbol_count} 只偏离目标 · 账户已暂停` : '偏离目标 · 账户已暂停'
     return { integrity, text: pausedText, loud: false }
   }
+  if (forbiddenCount(item.comparison) === item.off_symbol_count) {
+    const message = showOffCount ? text : '禁投保留原仓'
+    const loud = grossExposure(item) > 1
+    return { integrity, text: loud ? `${message} · 敞口偏高` : message, loud }
+  }
+  const countText = showOffCount ? `${text} · ` : ''
   if (item.last_output_status === 'BLOCKED') {
     const next = item.next_run_time ? formatPlannedAt(item.next_run_time) : null
     return { integrity, text: next ? `${countText}等待下次 ${next}` : `${countText}等待下次自动执行`, loud: false }
@@ -156,6 +162,18 @@ export function positionsOfAssets(assets: AccountAssets | null | undefined): Pos
   return Array.isArray(assets?.positions) ? assets.positions : []
 }
 
+/** 离线时仅展示调仓信号已保存的同一次观测，不作为当前委托或调仓计算的依据。 */
+export function savedSignalObservation(item: AccountOverview | null) {
+  if (item?.broker_type !== 'rebalance_signal' || !item.asset_observed_at) return null
+  return {
+    observedAt: item.asset_observed_at,
+    totalAsset: item.total_asset,
+    availableCash: item.available_cash ?? null,
+    positions: item.positions,
+    currency: item.currency,
+  }
+}
+
 /**
  * 当前观测权益：与持仓同一帧的资产快照优先，缺字段时才退回仪表盘聚合。
  *
@@ -180,6 +198,7 @@ export type RebalanceAction =
   | 'open' // 建仓（从空到有）
   | 'close' // 清仓（到空）
   | 'flip' // 多空翻转
+  | 'forbidden' // 禁投保留原仓
 
 /** 单只调仓行：当前/目标均为「带符号、占权益」的百分数。 */
 export interface RebalanceRow {

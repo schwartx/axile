@@ -74,29 +74,25 @@ impl Entry {
         }
     }
 
-    fn trace(&self, now: i64, hit: Option<&Hit>, delay: Option<i64>, pending: bool) {
+    fn trace(&self, now: i64, hit: Option<&Hit>, gate: Option<State>) {
         let (ticket, _, op, symbol, queued) = &self.request;
         if let Some((scope, key, (rule, limit, used, block, wait))) = hit {
-            crate::decision::emit(crate::decision::Decision::Rule {
-                ticket: *ticket,
-                scope,
-                key,
-                rule,
-                used: *used,
-                limit: *limit,
-                block: *block,
-                wait: *wait,
-            });
+            // @trace $额度准入
+            trace!(ticket, scope, key, rule, used, limit, block, wait);
         }
-        crate::decision::emit(crate::decision::Decision::Admission {
-            ticket: *ticket,
+        let (delay, held_by) = match gate {
+            Some(State::Until(at)) => (Some(at - now), None),
+            Some(State::Held((_, holder))) => (None, Some(holder)),
+            _ => (None, None),
+        };
+        trace!(
+            ticket,
             op,
-            symbol: symbol.as_deref().unwrap_or_default(),
-            blocked: hit.is_some_and(|h| h.2 .3),
+            symbol,
             delay,
-            elapsed: now.saturating_sub(*queued).max(0),
-            pending,
-        });
+            elapsed = now.saturating_sub(*queued),
+            held_by
+        );
     }
 }
 
@@ -360,10 +356,17 @@ impl Quota {
         self.ready.insert(key);
         key
     }
-    pub fn waiting(&self) -> Vec<QueueRow> {
+    pub fn waiting_entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&str, &Request, Option<&(i64, Hit)>)> {
         self.queue
             .values()
-            .map(|e| (e.request.clone(), e.hits.last().cloned()))
+            .map(|e| (e.owner.as_str(), &e.request, e.hits.last()))
+    }
+
+    pub fn waiting(&self) -> Vec<QueueRow> {
+        self.waiting_entries()
+            .map(|(_, request, hit)| (request.clone(), hit.cloned()))
             .collect()
     }
 
@@ -411,12 +414,7 @@ impl Quota {
         if let Some(h) = hit {
             entry.remember(now, h);
         }
-        let delay = if let State::Until(at) = state {
-            Some(at - now)
-        } else {
-            None
-        };
-        entry.trace(now, hit, delay, matches!(state, State::Held(_)));
+        entry.trace(now, hit, Some(state));
         entry.parked = Some(name.clone());
         self.set_gate(name.clone(), state);
         let gate = self.gates.get_mut(&name).unwrap();
@@ -571,7 +569,7 @@ impl Quota {
     fn block(&mut self, key: Ticket, ms: i64, hit: Hit) -> Admission {
         self.detach(key);
         let e = self.queue.remove(&key).unwrap();
-        e.trace(ms, Some(&hit), None, false);
+        e.trace(ms, Some(&hit), None);
         Admission::Blocked((e.request, ms, e.hits, Some(hit), None))
     }
 
@@ -603,8 +601,10 @@ impl Quota {
                     if let Some(block) = scopes
                         .iter()
                         .filter(|s| {
-                            s.rules.iter().flatten().any(|r| r.1)
-                                || s.rules[1].is_some_and(|r| r.0 == 0)
+                            s.rules
+                                .iter()
+                                .enumerate()
+                                .any(|(i, rule)| rule.is_some_and(|r| hard_block(i, r)))
                         })
                         .filter_map(|s| self.hit(s, w))
                         .find(|h| h.2 .3)
@@ -679,7 +679,7 @@ impl Quota {
             .filter(|_| usage.operations.get(op).is_some_and(|o| o.2.is_some()));
         self.change(w, op, local, source, &mut usage.deltas);
         let warning = usage.warning(self, op, w);
-        e.trace(w.3, None, None, false);
+        e.trace(w.3, None, None);
         let receipt = (e.request, w.3, e.hits, None, warning);
         Ok(usage.record(receipt, source, order.map(str::to_owned), e.deadline))
     }

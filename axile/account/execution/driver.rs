@@ -159,11 +159,7 @@ pub struct Run {
 }
 impl Run {
     fn trace_owner(&self, id: u64) {
-        crate::runtime::trace::record(111, || {
-            axile_trace::bind_leg(id);
-            axile_trace::value(111, &self.inputs.account_id);
-            axile_trace::value(111, &self.key);
-        });
+        crate::runtime::trace::owner(id, self.inputs.account_id, &self.key);
     }
     pub fn complete(&self, cmd: Arc<Command>, reply: Response) {
         self.completed.lock().unwrap().push((cmd, reply));
@@ -230,7 +226,7 @@ impl Run {
         }
         Ok(())
     }
-    fn advance(&self) -> Result<axile_accounting::engine::Batch> {
+    fn advance(&self) -> Result<(axile_accounting::engine::Batch, bool)> {
         let _trace = crate::runtime::trace::observe(self.engine.owner);
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
@@ -245,7 +241,15 @@ impl Run {
         }
         let clock = &self.control.clock;
         let ms = clock.ms();
+        let waiting = risk.flow.quota.waiting_entries().len();
+        let activity_version = book.session.activity.version;
         let batch = driver.advance(&mut book, &mut risk.flow, &self.key, clock.monotonic(), ms)?;
+        // 执行器预检入队时尚未扣额，也需要唤醒监控。
+        if waiting != risk.flow.quota.waiting_entries().len() {
+            if let Some(account) = &self.session.account {
+                account.stream.queue_changed();
+            }
+        }
         if let Some(event) = risk
             .flow
             .quota
@@ -254,7 +258,7 @@ impl Run {
         {
             event.notify_one();
         }
-        Ok(batch)
+        Ok((batch, book.session.activity.version != activity_version))
     }
     fn discard(&self, ticket: u64) {
         let mut driver = self.engine.driver();
@@ -277,7 +281,10 @@ impl Run {
                 run.discard(cmd.ticket);
                 run.respond(&cmd, reply)?;
             }
-            let batch = run.advance()?;
+            let (batch, activity_changed) = run.advance()?;
+            if activity_changed {
+                account.activity_changed();
+            }
             if !batch.completed.is_empty() {
                 run.algorithms.deliver(batch.completed)?;
             }
@@ -296,7 +303,7 @@ impl Run {
                         account.progress(&run.key, "executing");
                     }
                     let run = run.clone();
-                    workers.spawn_blocking(move || {
+                    workers.spawn_blocking(crate::runtime::trace::Operation::capture(move || {
                         let reply = super::dispatch::with_command(
                             &run.session.identity.instance_id,
                             &run.engine,
@@ -304,7 +311,7 @@ impl Run {
                             || super::commands::perform(&run, &cmd),
                         );
                         (cmd, reply)
-                    });
+                    }));
                 }
             }
             if batch.finished {
@@ -375,8 +382,9 @@ pub(super) fn drive(
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
         let args = serde_json::json!({"symbols": [], "contracts": {}});
-        if let Err(error) = run.broker.request("subscribe", &args, None, None) {
-            crate::runtime::trace::diagnostic(307, format_args!("结束执行行情订阅失败 {error}"));
+        if run.broker.request("subscribe", &args, None, None).is_err() {
+            // @trace 结束执行行情订阅失败
+            trace!();
         }
     }
     let (summary, assets) = {

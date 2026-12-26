@@ -11,7 +11,9 @@ from axile.algorithms.api import (
 )
 from axile.algorithms.common.limits import execute_slice
 from axile.algorithms.common.params import wait_limit
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 ALGORITHM_NAME = "POV"
 

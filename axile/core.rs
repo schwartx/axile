@@ -1,4 +1,7 @@
 //! Native account engine and dynamic broker loader.
+#[macro_use]
+extern crate axile_trace;
+use runtime::trace::trace_sink;
 #[path = "shared/trading/futures_close.rs"]
 pub mod futures_close;
 #[path = "brokers/gm/tick.rs"]

@@ -3,8 +3,36 @@ use super::*;
 use crate::runtime::trace;
 use crate::runtime::{price::PriceData, Topic};
 use axile_accounting::resident::TradeTerms;
+use std::collections::HashSet;
 
 impl Host {
+    fn set_read_only_orders(&self, a: &Account, data: Value) -> Result<()> {
+        let mut next: ReadOnlyOrders = serde_json::from_value(data)?;
+        let mut keys = HashSet::new();
+        for order in &next.rows {
+            if order.symbol.is_empty()
+                || order.order_id.is_empty()
+                || !keys.insert((&order.symbol, &order.order_id))
+                || order.status.is_empty()
+                || axile_accounting::activity::active(&order.status)
+                || axile_accounting::activity::terminal(&order.status)
+                || order.execution_id.is_some()
+                || order.volume < 0.
+                || !(0.0..=order.volume).contains(&order.remaining_volume)
+            {
+                return Err(Error::invalid("只读委托快照无效"));
+            }
+        }
+        let mut view = self.read_only_orders.lock().unwrap();
+        if next.rows != view.rows || next.error != view.error {
+            next.revision = view.revision + 1;
+            *view = next;
+            drop(view);
+            a.notify(Topic::Orders);
+        }
+        Ok(())
+    }
+
     pub(super) fn accept_quote(
         &self,
         a: &Account,
@@ -77,7 +105,13 @@ pub(super) fn check_day(book: &axile_accounting::resident::Resident, day: &str) 
 pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -> Result<()> {
     let (mut book, before) = a.ledger.begin_report();
     check_day(&book, &row.2.trading_day)?;
-    trace::report(107, || book.order_leg(&row.0));
+    trace::report(
+        || book.report_leg(&row.0, trace::pending),
+        || {
+            // @trace 收到委托回报
+            trace!();
+        },
+    );
     let snapshot = a.ledger.replay().map(|r| (r, row.0.clone()));
     let accepted = book.accept_report(row, None, false, watermark, a.clock.now())?;
     if let Some((r, key)) = snapshot.filter(|_| accepted) {
@@ -91,11 +125,7 @@ pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -
 
 pub(super) fn accept_trade(
     a: &Account,
-    Fill {
-        row: fill,
-        quote_asset,
-        unit,
-    }: Fill,
+    Fill { row: fill, unit }: Fill,
     order: Option<OrderRow>,
 ) -> Result<()> {
     let (mut book, mut before) = a.ledger.begin_report();
@@ -103,12 +133,26 @@ pub(super) fn accept_trade(
     if let Some(o) = &order {
         check_day(&book, &o.2.trading_day)?;
     }
-    trace::report(108, || {
-        let id = book.trade_order(&fill)?;
-        book.order_leg(&(fill.0 .0.clone(), id))
-    });
+    trace::report(
+        || {
+            let id = book.trade_order(&fill)?;
+            let key = (fill.0 .0.clone(), id);
+            let current = book
+                .order_execution(&key)
+                .map(|owner| book.execution() == Some(owner));
+            let symbol = &key.0;
+            let maker = fill.2.is_maker;
+            // @trace $成交归属
+            trace!(symbol, current, maker);
+            book.report_leg(&key, trace::pending)
+        },
+        || {
+            // @trace 收到成交回报
+            trace!();
+        },
+    );
     let terms = if a.plugin.descriptor()["valuation"] == "wallet" {
-        TradeTerms::Wallet(quote_asset)
+        TradeTerms::Wallet(fill.2.quote_asset.clone())
     } else {
         if a.plugin.manifest["settlement_queries"] == true && fill.0 .2.is_empty() {
             return Err(Error::invalid("成交缺少交易所编号"));
@@ -129,6 +173,8 @@ pub(super) fn accept_trade(
         order.map(|o| (o, a.clock.now())),
         trace::pending,
     )?;
+    // @trace 账本本次采纳成交回报 {accepted}
+    trace!(accepted);
     if let Some((r, fill, order)) = snapshot {
         r.capture_fill(&book, &fill, order.as_ref(), None, accepted, &mut before.1);
     }
@@ -138,42 +184,17 @@ pub(super) fn accept_trade(
     Ok(())
 }
 
-fn trace_report(
-    index: u32,
-    symbol: &AxStr,
-    order: &AxStr,
-    detail: &AxStr,
-    volume: f64,
-    price: f64,
-) {
-    use axile_trace::Value::{Str, F64};
-    let base = trace::command_schema();
-    if base != 0 {
-        axile_trace::fixed(
-            base + 2 * index,
-            &[
-                Str(text(symbol).unwrap_or_default()),
-                Str(text(order).unwrap_or_default()),
-                Str(text(detail).unwrap_or_default()),
-                F64(volume),
-                F64(price),
-            ],
-        );
-    }
-}
-
 unsafe extern "C" fn on_order(ctx: Ptr, r: *const AxOrder) -> i32 {
     deliver(ctx, |host, a| {
         let row = r.as_ref().ok_or_else(|| Error::invalid("缺少委托回报"))?;
         trace::callback(
             || {
-                trace_report(
-                    2,
-                    &row.symbol,
-                    &row.order_id,
-                    &row.status,
+                trace!(
+                    symbol = text(&row.symbol).ok(),
+                    order = text(&row.order_id).ok(),
+                    status = text(&row.status).ok(),
                     row.volume,
-                    row.price,
+                    row.price
                 )
             },
             || accept_order(a, rows::order(row, &host.clock)?, None),
@@ -185,19 +206,18 @@ unsafe extern "C" fn on_trade(ctx: Ptr, r: *const AxTrade, o: *const AxOrder) ->
         let fill = r.as_ref().ok_or_else(|| Error::invalid("缺少成交回报"))?;
         trace::callback(
             || {
-                trace_report(
-                    3,
-                    &fill.symbol,
-                    &fill.order_id,
-                    &fill.trade_id,
+                trace!(
+                    symbol = text(&fill.symbol).ok(),
+                    order = text(&fill.order_id).ok(),
+                    trade_id = text(&fill.trade_id).ok(),
                     fill.volume,
-                    fill.price,
+                    fill.price
                 )
             },
             || {
                 accept_trade(
                     a,
-                    rows::trade(fill)?,
+                    rows::trade(fill, host.trade_maker)?,
                     o.as_ref()
                         .map(|v| rows::order(v, &host.clock))
                         .transpose()?,
@@ -319,6 +339,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
         };
         match text(&name)? {
             "observation" => a.observe(data),
+            "read_only_orders" => host.set_read_only_orders(a, data)?,
             "market_changed" => {
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);
@@ -343,7 +364,13 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                     .or_else(|| a.pending_cancel_id(symbol, order))
                     .unwrap_or_else(crate::runtime::id);
                 let mut book = a.ledger.lock();
-                trace::report(109, || book.order_leg(&(symbol.into(), order.into())));
+                trace::report(
+                    || book.order_leg(&(symbol.into(), order.into())),
+                    || {
+                        // @trace 收到撤单失败回报
+                        trace!();
+                    },
+                );
                 book.record_failure((
                     id,
                     "cancel_order".into(),

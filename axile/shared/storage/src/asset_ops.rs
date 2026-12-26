@@ -427,10 +427,18 @@ pub(crate) fn read_input_asset_observations(
 }
 
 pub fn asset_snapshot_latest(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    use crate::assets::{latest, restore_stock, Scope};
     let account_id = integer(request, "account_id")?;
     crate::with_read_snapshot(Path::new(path), |connection| {
-        let mut snapshot =
-            crate::assets::latest(connection, account_id, request["follow_only"] == true)?;
+        let follow = request["follow_only"] == true;
+        let mut snapshot = latest(
+            connection,
+            account_id,
+            if follow { Scope::Follow } else { Scope::All },
+        )?;
+        if follow && request["restore_stock"] == true {
+            restore_stock(connection, account_id, &mut snapshot)?;
+        }
         if !snapshot.is_null() && request["include_unit_values"] == true {
             // 同一标的最近一次有效市值除以当时数量，得到已含乘数的单位持仓价值。
             let query = format!(

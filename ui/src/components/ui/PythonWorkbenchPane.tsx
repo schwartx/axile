@@ -1,3 +1,4 @@
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { PythonCheckStatus } from '@/components/ui/PythonCheckStatus'
 import type { PythonChecks } from '@/components/ui/pythonChecks'
@@ -13,9 +14,10 @@ const DEFAULT_SPLIT = 0.35
 type OutputTab = 'problems' | 'result' | 'output'
 
 function storedSplit(storageKey: string): number | null {
-  if (typeof window === 'undefined') return null
-  const stored = Number(window.localStorage.getItem(storageKey))
-  return window.localStorage.getItem(storageKey) != null && Number.isFinite(stored) && stored >= 0 && stored <= 0.8 ? stored : null
+  const raw = readLayoutPreference(storageKey)
+  if (raw == null) return null
+  const stored = Number(raw)
+  return Number.isFinite(stored) && stored >= 0 && stored <= 0.8 ? stored : null
 }
 
 /** 工作台的代码区、静态问题与试跑结果；业务页提供代码、执行行为和状态栏槽位。 */
@@ -118,7 +120,7 @@ export function PythonWorkbenchPane({
     const available = bounds.height - 5 - 36
     if (available <= 0) return split
     const minShare = Math.min(0.45, 36 / available)
-    return Math.min(Math.max((bounds.bottom - clientY - 41) / available, minShare), 1 - minShare)
+    return Math.min(Math.max((bounds.bottom - clientY - 36 - 2.5) / available, minShare), 1 - minShare)
   }
   const currentSplit = () => {
     const available = (paneRef.current?.getBoundingClientRect().height ?? 0) - 41
@@ -128,7 +130,7 @@ export function PythonWorkbenchPane({
   const persistSplit = (value: number) => {
     setSplit(value)
     setCustomSplit(true)
-    window.localStorage.setItem(storageKey, String(value))
+    saveLayoutPreference(storageKey, value)
   }
   const fitProblems = activeTab === 'problems' && !customSplit && !resizing
   const rows = problemsOpen

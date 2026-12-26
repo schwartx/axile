@@ -55,6 +55,30 @@ impl Order {
         self.close.is_some() && self.status() == Status::Active
     }
 
+    // 已成交或已被后续委托占用的数量不能通过改量释放。
+    fn can_resize(&self, next: &Self) -> bool {
+        use crate::activity::{CANCELED, EXPIRED, FILLED, PARTIALLY_FILLED, PENDING};
+        let volume = next.fields.2;
+        let filled = next.fields.5;
+        if self.replaced != 0.
+            || !volume.is_finite()
+            || volume <= 0.
+            || !next.fields.3.is_finite()
+            || next.fields.3 <= 0.
+            || !(self.fields.5..=volume).contains(&filled)
+            || self.traded() > volume
+        {
+            return false;
+        }
+        match next.fields.4.as_str() {
+            PENDING => filled == 0.,
+            PARTIALLY_FILLED => filled > 0. && filled < volume,
+            FILLED => same(filled, volume),
+            CANCELED | EXPIRED => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn frozen(&self) -> f64 {
         if self.freezes() {
             self.remaining()
@@ -300,15 +324,18 @@ impl Account {
         next: Order,
         close: Option<i8>,
         queried: bool,
+        amended: bool,
     ) -> bool {
         let volume = next.fields.2;
         let filled = next.fields.5;
         let status = next.report_status();
         let entity = self.entity(key);
         let mut order = entity.write();
+        // 会话已核对改单归属和时序，这里再核对成交与替单占用。
+        let resize = amended && order.can_resize(&next);
         if order.reported
             && (order.fields.0 != next.fields.0
-                || !same(order.fields.2, volume)
+                || (!resize && !same(order.fields.2, volume))
                 || order.close.zip(close).is_some_and(|(old, new)| old != new))
         {
             self.invalidate();
@@ -343,7 +370,7 @@ impl Account {
             || !filled.is_finite()
             || filled < 0.
             || (filled + order.replaced > volume && !same(filled + order.replaced, volume))
-            || (order.submitted && volume != order.fields.2 && status != Status::Closed)
+            || (order.submitted && !resize && volume != order.fields.2 && status != Status::Closed)
         {
             self.invalid = true;
         }
@@ -635,13 +662,19 @@ impl Account {
         };
         let (qty, price) = (row.1 .2, row.1 .3);
         let Some((sign, offset)) = side else {
+            // @trace 成交的方向或开平信息不足，需核对持仓
+            trace!(qty, price);
             self.invalid = true;
             return true;
         };
         // 外部首次开仓先记数量供柜台核对，乘数不明时禁止继续交易和估值。
-        if !live.apply(&key.0, sign, qty, price, offset, unit)
-            || unit.is_none_or(|v| !v.is_finite() || v <= 0.)
-        {
+        if !live.apply(&key.0, sign, qty, price, offset, unit) {
+            // @trace 无法将成交计入当前持仓
+            trace!(qty, price, sign, unit);
+            self.invalid = true;
+        } else if unit.is_none_or(|v| !v.is_finite() || v <= 0.) {
+            // @trace 已记录成交数量，合约乘数缺失或无效，需核对持仓
+            trace!(qty, price, unit);
             self.invalid = true;
         } else if cash_stock && matches!(offset, Offset::Open { .. }) {
             live.freeze(&key.0, sign, qty);
@@ -665,7 +698,7 @@ impl Account {
             Ok(live) => live,
             Err(deliver) => return deliver,
         };
-        if time <= 0 || !live.wallet_fill((key.0, side), time, change, price, asset) {
+        if time <= 0 || !live.wallet_fill((key.0, side), &key.1, time, change, price, asset) {
             self.invalid = true;
         }
         true

@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-import sys
 import threading
-import traceback
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Literal
 
 from axile.algorithms.utils.clock import clock_now_iso
-from axile.brokers.python.connection_presentation import PresentationInput, presentation_snapshot
 from axile.shared.connection_state import CONNECTION_ERROR_SCOPE
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+from axile.trace import capture, invoke
+
+trace = bind_trace(__file__)
 
 type ConnectionStepUpdate = Literal["running", "passed", "skipped"]
 type ConnectionStatus = Literal["ok", "error", "connecting", "recovering", "cooldown", "disconnected"]
@@ -28,7 +28,7 @@ class ConnectionObservation:
     message: str | None = None
     error: dict[str, object] | None = None
     label: str | None = None
-    presentation: dict[str, object] | None = None
+    can_connect_account: bool = False
     kind: Literal["connection", "access", "session", "progress"] = "connection"
 
     progress: dict[str, object] | None = None
@@ -49,65 +49,20 @@ def _failure_observation(error: BaseException) -> ConnectionObservation | None:
 
 
 def preserve_connection_failure(error: BaseException, source: BaseException) -> None:
-    """包装同一故障时显式保留其观察和完整原始证据。"""
+    """包装同一故障时显式保留已确认的连接状态。"""
     observation = _failure_observation(source)
     if observation is not None:
         setattr(error, "_connection_observation", observation)
         setattr(error, "error_scope", CONNECTION_ERROR_SCOPE)
 
 
-def _with_propagation_traceback(observation: ConnectionObservation, error: BaseException) -> ConnectionObservation:
-    """首次 raise 前上报的错误在传播后补全调用栈，不丢弃原始 SDK 证据。"""
-    if error.__traceback__ is None:
-        return observation
-    trace = "".join(traceback.format_exception(error))
-    details = dict(observation.error or {})
-    if trace in (details.get("traceback"), details.get("propagation_traceback")):
-        return observation
-    return replace(observation, error={**details, "propagation_traceback": trace})
-
-
-def _has_exception_frames(error: BaseException) -> bool:
-    """检查实际参与格式化的异常链，避免把异常摘要当成调用栈。"""
-    seen: set[int] = set()
-    while id(error) not in seen:
-        seen.add(id(error))
-        if error.__traceback__ is not None:
-            return True
-        cause = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
-        if cause is None:
-            break
-        error = cause
-    return False
-
-
-def _failure_evidence(error: BaseException, message: str, raw: str) -> dict[str, object]:
-    """保存原始证据；未抛出的回调异常另存上报现场，不伪造异常栈。"""
-    formatted = getattr(error, "formatted_traceback", None)
-    details: dict[str, object] = {
-        "message": message,
-        "technical_detail": raw,
-        "traceback": formatted or "".join(traceback.format_exception(error)),
-        "exception_type": type(error).__name__,
-        "error_scope": CONNECTION_ERROR_SCOPE,
-    }
-    if not formatted and not _has_exception_frames(error):
-        details["traceback_unavailable_reason"] = "该异常在首次上报时尚未抛出，没有异常调用栈。"
-        # 去掉本函数和 failed 的内部帧，末帧定位到交易接口实际的上报处。
-        details["reporting_stack"] = "".join(traceback.format_stack()[:-2])
-    for key in (
-        "reason_code",
-        "error_id",
-        "status",
-        "status_code",
-        "return_code",
-        "broker_message",
-        "trader_disconnected",
-    ):
+def _failure_facts(error: BaseException) -> dict[str, object]:
+    facts: dict[str, object] = {"error_scope": CONNECTION_ERROR_SCOPE}
+    for key in ("error_id", "status", "status_code", "return_code", "trader_disconnected", "requires_session_recovery"):
         value = getattr(error, key, None)
-        if isinstance(value, (str, int)):
-            details[key] = value
-    return details
+        if isinstance(value, int):
+            facts[key] = value
+    return facts
 
 
 ConnectionObserver = Callable[[ConnectionObservation], None]
@@ -158,14 +113,12 @@ class ConnectionMonitor:
             self._observer = None
 
     @contextmanager
-    def connecting(
-        self, *, label: str | None = None, presentation: PresentationInput = None
-    ) -> Generator[None, None, None]:
+    def connecting(self, *, label: str | None = None) -> Generator[None, None, None]:
         """仅包围实际连接建立代码，业务查询和转换不进入此边界。"""
         try:
             yield
         except Exception as exc:
-            self.failed(exc, label=label, presentation=presentation)
+            self.failed(exc, label=label)
             raise
 
     def succeeded(self) -> None:
@@ -183,28 +136,33 @@ class ConnectionMonitor:
             if revision == self._failure_revision:
                 self._publish(ConnectionObservation("ok", clock_now_iso(), kind="access"))
 
-    def failed(self, error: BaseException, *, label: str | None = None, presentation: PresentationInput = None) -> None:
-        """连接故障发生处标记归属并固定完整异常链。"""
+    def failed(self, error: BaseException, *, label: str | None = None, can_connect_account: bool = False) -> None:
+        """保留控制流使用的故障范围与柜台数值。"""
         if not self._active:
             return
         setattr(error, "error_scope", CONNECTION_ERROR_SCOPE)
         previous = _failure_observation(error)
         if previous is not None:
             # 外层连接边界的通用文案不能覆盖内层已确认的故障。
-            previous = _with_propagation_traceback(previous, error)
             setattr(error, "_connection_observation", previous)
             self._publish(previous)
             return
-        raw = str(getattr(error, "technical_detail", None) or error)
-        message = str(getattr(error, "execution_error", None) or raw or type(error).__name__)
-        details = _failure_evidence(error, message, raw)
+        details = _failure_facts(error)
+        message = getattr(error, "execution_error", None) or "交易接口连接失败"
+        # @trace 交易接口报告连接故障
+        trace(
+            details.get("error_id"),
+            details.get("status"),
+            isinstance(error, TimeoutError),
+            details.get("trader_disconnected"),
+        )
         observation = ConnectionObservation(
             "error",
             clock_now_iso(),
             message,
             details,
             label=(label or "").strip() or None,
-            presentation=presentation_snapshot(presentation),
+            can_connect_account=can_connect_account,
         )
         setattr(error, "_connection_observation", observation)
         self._publish(observation)
@@ -217,6 +175,7 @@ class ConnectionMonitor:
                 self._failure_revision += 1
             if self._observer is not None:
                 try:
-                    self._observer(observation)
+                    invoke(capture(), self._observer, observation)
                 except Exception:
-                    trace(str(sys.exception()))
+                    # @trace 连接观察者未能接收状态
+                    trace()

@@ -1,5 +1,5 @@
 /** 组合相关接口。 */
-import { apiGet, apiSend } from '@/lib/api/client'
+import { apiGet, apiSend, apiTrial } from '@/lib/api/client'
 import type {
   Message,
   Portfolio,
@@ -31,6 +31,15 @@ export function getPortfolioTargetSnapshot(id: number, signal?: AbortSignal): Pr
   return apiGet<TargetWeightSnapshot>(`/portfolio/${id}/target_snapshot`, signal)
 }
 
+export type PortfolioSnapshotResult =
+  | { snapshot: TargetWeightSnapshot }
+  | { error: { code: string; error: string } }
+
+/** 组合列表按批读取；单卡刷新仍使用独立请求。 */
+export function getPortfolioTargetSnapshots(ids: number[], signal: AbortSignal) {
+  return apiGet<Record<number, PortfolioSnapshotResult>>(`/portfolio/target_snapshots?ids=${ids.join(',')}`, signal)
+}
+
 /** 主动执行组合函数并保存原始目标快照。 */
 export function refreshPortfolioTargetSnapshot(id: number): Promise<TargetWeightSnapshot> {
   return apiSend<TargetWeightSnapshot>('POST', `/portfolio/${id}/target_snapshot/refresh`)
@@ -55,7 +64,7 @@ export function validateCustomCalc(body: {
   simulation_account?: SimulationAccount | null
   leverage_overrides?: TrialLeverageOverrides | null
 }): Promise<ValidateCustomCalcResult> {
-  return apiSend<ValidateCustomCalcResult>('POST', '/portfolio/validate_custom_calc', body)
+  return apiTrial<ValidateCustomCalcResult>('/portfolio/validate_custom_calc', body)
 }
 
 /** 创建组合。 */

@@ -1,3 +1,4 @@
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 
@@ -8,7 +9,7 @@ export function ReplayStage({ children }: { children: ReactNode }) {
   const stage = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
   const [dockHeight, setDockHeight] = useState(() => {
-    const stored = typeof window === 'undefined' ? null : window.localStorage.getItem(HEIGHT_KEY)
+    const stored = readLayoutPreference(HEIGHT_KEY)
     const value = Number(stored)
     return stored != null && Number.isFinite(value) && value >= 96 ? value : DEFAULT_HEIGHT
   })
@@ -28,7 +29,7 @@ export function ReplayStage({ children }: { children: ReactNode }) {
   const persist = (value: number) => {
     const next = clamp(value)
     setDockHeight(next)
-    window.localStorage.setItem(HEIGHT_KEY, String(next))
+    saveLayoutPreference(HEIGHT_KEY, next)
   }
   return <div ref={stage} className={`replay-stage ${resizing ? 'select-none' : ''}`}
     style={{ gridTemplateRows: `minmax(0, 1fr) 5px ${clamp(dockHeight)}px` }}>
@@ -36,10 +37,8 @@ export function ReplayStage({ children }: { children: ReactNode }) {
     <ResizeHandle aria-label="调整图表与回放明细的高度" orientation="horizontal"
       value={clamp(dockHeight)} min={min} max={max} step={-24}
       title="上下拖动调整明细高度 · 双击恢复默认"
-      className="replay-dock-resize" valueAt={y => {
-        const bounds = stage.current?.getBoundingClientRect()
-        return bounds ? clamp(bounds.bottom - y - 2.5) : clamp(dockHeight)
-      }} onChange={setDockHeight} onCommit={persist} onReset={() => persist(DEFAULT_HEIGHT)} onResizeChange={setResizing}
+      className="replay-dock-resize" valueAt={(_, { initial, delta }) => initial - delta}
+      onChange={setDockHeight} onCommit={persist} onReset={() => persist(DEFAULT_HEIGHT)} onResizeChange={setResizing}
     />
   </div>
 }

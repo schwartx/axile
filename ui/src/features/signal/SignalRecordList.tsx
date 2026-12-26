@@ -1,22 +1,29 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLocation, useParams } from 'react-router'
+import { Link } from '@/components/ui/nav'
 import { ChevronDown, Maximize } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
-import { ErrorDetailsModal } from '@/components/ui/ErrorDetailsModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { JournalEvidenceHeader, JournalEvidenceTable, JournalField as Field, JournalHeader, JournalRecordRow } from '@/components/ui/JournalRecord'
 import { Segmented } from '@/components/ui/Segmented'
+import { buildExecutionDetail } from '@/features/account/executionDetail'
+import { terminationDescription, terminationWarning } from '@/features/account/executionOutcome'
+import { ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useScrollEdges } from '@/hooks/useScrollEdges'
-import { errorInfoFromEntries, errorValueText, shortErrorReason, type ErrorInfo } from '@/lib/errorInfo'
-import type { ReadState } from '@/lib/hooks/useRead'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
+import { getExecutionDetail } from '@/lib/api/executions'
+import { useRead, type ReadState } from '@/lib/hooks/useRead'
 import { formatObservedAt } from '@/lib/scheduleTime'
 import type { SignalRecord, SignalRecords } from './signalApi'
 import { SignalPnl } from './SignalPnl'
 
 const COLUMNS = 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[11rem_minmax(0,1fr)_7rem_6rem]'
 const NOTIFICATION_LABELS: Record<SignalRecord['notification_status'], string> = {
+  absent: '无记录',
   pending: '待处理',
   calling: '处理中',
   succeeded: '已处理',
@@ -24,51 +31,63 @@ const NOTIFICATION_LABELS: Record<SignalRecord['notification_status'], string> =
   unknown: '结果未知',
 }
 
-export function SignalRecordList({ poll, compact = false, filtered = false }: {
+type SignalSelection = { expandedId: string | null; onExpand: (id: string | null) => void }
+
+export function SignalRecordList({ poll, compact = false, filtered = false, expandedId, onExpand }: SignalSelection & {
   poll: ReadState<SignalRecords>
   compact?: boolean
   filtered?: boolean
 }) {
   const records = poll.data?.items ?? []
   return <div aria-busy={poll.loading}>
-    <ErrorNotice intent="read" title="信号记录加载失败" error={poll.error} hasData={poll.data != null}
+    <ErrorNotice intent="read" title="调仓记录加载失败" error={poll.error} hasData={poll.data != null}
       variant={poll.stale ? 'stale' : 'section'} updatedAt={poll.updatedAt} onRetry={poll.refresh} />
-    {poll.loading && <div aria-label="正在加载信号记录" className="space-y-4 border-y border-line px-3 py-4">
+    {poll.loading && <div aria-label="正在加载调仓记录" className="space-y-4 border-y border-line px-3 py-4">
       <Skeleton className="h-3 w-32" />
       <Skeleton className="h-3 w-52 max-w-full" />
     </div>}
     {poll.data && records.length === 0 && <p className="px-4 py-6 text-sm text-ink-3">
-      {filtered ? '没有符合筛选条件的信号记录' : '暂无信号记录'}
+      {filtered ? '没有符合筛选条件的调仓记录' : '暂无调仓记录'}
     </p>}
     {records.length > 0 && (compact ? <div className="divide-y divide-line">
       {records.map(record => <RecentSignalRow key={record.id} record={record} />)}
-    </div> : <SignalJournalRows records={records} />)}
+    </div> : <SignalJournalRows records={records} expandedId={expandedId} onExpand={onExpand} />)}
   </div>
 }
 
-function SignalJournalRows({ records }: { records: SignalRecord[] }) {
-  const currency = records.find(record => record.follow_ledger)?.follow_ledger?.currency ?? '¥'
-  const [expandedId, setExpandedId] = useState<string | null>(null)
-  return <div aria-label="信号记录列表">
+function SignalJournalRows({ records, expandedId, onExpand }: SignalSelection & { records: SignalRecord[] }) {
+  const currency = records.map(record => record.simulation?.currency ?? record.follow_ledger?.currency).find(Boolean) ?? ''
+  const list = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // 返回详情来源时等待该页数据挂载，日常展开和刷新不改变用户的滚动位置。
+    list.current?.querySelector('button[aria-expanded="true"]')?.scrollIntoView({ block: 'center' })
+  }, [])
+  return <div ref={list} aria-label="调仓记录列表">
     <JournalHeader>
-      <span>生成时间</span><span>信号摘要</span><span>状态</span>
+      <span>调仓时间</span><span>调仓摘要</span><span>状态</span>
       <span className="text-right">权益 {currency}</span><span className="text-right">可用资金 {currency}</span>
       <span className="text-right">手续费 {currency}</span><span className="text-right">通知处理</span>
     </JournalHeader>
     {records.map(record => <SignalJournalRow key={record.id} record={record} open={expandedId === record.id}
-      onToggle={() => setExpandedId(expandedId === record.id ? null : record.id)} />)}
+      onToggle={() => onExpand(expandedId === record.id ? null : record.id)} />)}
   </div>
 }
 
 function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; open: boolean; onToggle: () => void }) {
   const panelId = useId()
   const failed = record.status === 'FAILED'
-  const error = record.error_details ? shortErrorReason(record.error_details) : record.error
+  const error = record.error
   const ledger = record.follow_ledger
-  const currency = ledger?.currency ?? '¥'
+  const { id } = useParams()
+  const { pathname, search, state } = useLocation()
+  const balances = record.simulation ?? ledger
+  const currency = balances?.currency ?? ''
+  const value = (n: number | null | undefined) => n == null ? '—' : quantity(n)
   const notificationFailed = record.notification_status === 'failed'
-  const expandable = !failed || !!record.scheduled_at || !!record.notification_error || !!record.error_details
+  const expandable = !!record.simulation || !failed || !!record.scheduled_at || !!record.notification_error || !!record.execution_id
   const detail = expandable && <div className="space-y-2 text-xs">
+    {record.simulation && id && <Link viewTransition={false} className="inline-flex min-h-9 items-center text-accent hover:underline"
+      to={`/accounts/${id}/executions/${record.id}`} state={{ journalReturn: pathname + search, signalVisit: state?.signalVisit }}>查看模拟执行详情 →</Link>}
     <SignalRecordDiagnostics record={record} showError={!failed} />
     {ledger?.report && <div className="space-y-1 text-[13px]">
       <p className="num">钱包余额 {quantity(ledger.wallet!)} · 保证金 {quantity(ledger.margin!)} · 维持保证金 {quantity(ledger.maintenance!)} · 浮盈亏 {quantity(ledger.unrealized!, true)}</p>
@@ -88,7 +107,9 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
       </p>)}
     </div>}
     {ledger && <div className="text-[13px]"><SignalPnl currency={currency} pnl={record.daily_pnl} /></div>}
-    {!failed && <SignalTargets record={record} detailed />}
+    {record.simulation
+      ? open && id && <SimulationEvidence accountId={Number(id)} record={record} />
+      : !failed && <SignalTargets record={record} detailed />}
   </div>
   return <JournalRecordRow panelId={panelId} open={open} onToggle={expandable ? onToggle : undefined} details={detail}
     time={<time dateTime={record.created_at}>{shanghaiLabel(record.created_at)}</time>}>
@@ -96,50 +117,90 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
       {signalSummary(record)}<SignalOrderCount record={record} />
       {failed && error && <span className="mt-1 block text-xs text-warn">{error}</span>}
     </span>
-    <span className={failed || (ledger && ledger.status !== 'settled') ? 'text-warn' : 'text-ink-2'}>{signalResultLabel(record)}</span>
-    <Field label={`权益 ${currency}`}><span className="num">{ledger ? quantity(ledger.equity) : '—'}</span></Field>
-    <Field label={`可用资金 ${currency}`}><span className="num">{ledger ? quantity(ledger.cash) : '—'}</span></Field>
-    <Field label={`手续费 ${currency}`}><span className="num">{ledger ? quantity(ledger.fee) : '—'}</span></Field>
+    <span className={record.status !== 'SUCCEEDED' || (ledger && ledger.status !== 'settled') ? 'text-warn' : 'text-ink-2'}>{signalResultLabel(record)}</span>
+    <Field label={`权益 ${currency}`}><span className="num">{value(balances?.equity)}</span></Field>
+    <Field label={`可用资金 ${currency}`}><span className="num">{value(balances?.cash)}</span></Field>
+    <Field label={`手续费 ${currency}`}><span className="num">{value(balances?.fee)}</span></Field>
     <Field label="通知处理"><span className={notificationFailed ? 'text-warn' : 'text-ink-2'}>{NOTIFICATION_LABELS[record.notification_status]}</span></Field>
   </JournalRecordRow>
 }
 
+/** 只为展开的模拟记录取逐品种对账证据。零目标也可能有减仓成交或剩余持仓。 */
+function SimulationEvidence({ accountId, record }: { accountId: number; record: SignalRecord }) {
+  const raw = Object.entries(record.simulation?.strategy_target ?? {})
+  const weight = record.simulation?.target_mode === 'weight'
+  const showRaw = raw.length > 0 && (weight || raw.some(([symbol, value]) => record.targets[symbol] !== value))
+  const securityLabel = useSecurityNames(showRaw ? raw.map(([symbol]) => symbol) : [])
+  const executionId = record.id
+  const evidence = useRead(useCallback(async (signal: AbortSignal) => {
+    const result = await getExecutionDetail(executionId, accountId, signal)
+    return result ? buildExecutionDetail([], [], null, result) : null
+  }, [accountId, executionId]), { queryKey: `signal-execution:${accountId}:${executionId}` })
+  return <>
+    {showRaw && <div className="max-h-36 overflow-auto text-[13px] text-ink-2">
+      <h4 className="mb-1 font-medium">{weight ? '组合目标权重' : '组合原始目标数量'}</h4>
+      <ul className="flex flex-wrap gap-x-5 gap-y-1">
+        {raw.map(([symbol, value]) => <li className="num" key={symbol}>
+          {securityLabel(symbol)} {weight ? quantity(value * 100) + '%' : quantity(value) + ' ' + record.quantity_unit}
+        </li>)}
+      </ul>
+    </div>}
+    <ErrorNotice intent="read" title="模拟执行明细读取失败" error={evidence.error}
+      hasData={!!evidence.data} onRetry={evidence.refresh} />
+    {evidence.loading || evidence.data?.symbols.length
+      ? <div className="overflow-x-auto" aria-busy={evidence.loading}>
+        <ExecutionActionsTable model={evidence.data} signalUnit={record.quantity_unit} currency={record.simulation?.currency ?? ''} />
+      </div>
+      : Object.keys(record.targets).length > 0 && <SignalTargets record={record} detailed />}
+  </>
+}
+
 function signalSummary(record: SignalRecord) {
-  const source = record.trigger_source === 'manual' ? '手动生成' : '定时生成'
-  if (record.status === 'FAILED') return source
+  if (record.simulation?.kind === 'clear_positions') return '模拟清仓'
+  const source = record.trigger_source === 'manual' ? '手动调仓' : '定时调仓'
+  if (record.status !== 'SUCCEEDED' || record.simulation?.status === 'NOOP') return source
   const count = Object.values(record.targets).filter(quantity => quantity !== 0).length
   return `${source} · ${count} 个目标品种`
 }
 
 function SignalOrderCount({ record }: { record: SignalRecord }) {
   const { adjustment } = record
-  if (record.status === 'FAILED' || adjustment?.kind !== 'order') return null
+  if (record.status !== 'SUCCEEDED' || adjustment?.kind !== 'order') return null
   if (adjustment.status !== 'compared') return ' · 无下单指示'
   const count = Object.values(adjustment.changes).filter(change => change.delta !== 0).length
   return count ? ` · ${count} 单` : ' · 无需调仓'
 }
 
-export function signalResultLabel(record: SignalRecord) {
+function signalResultLabel(record: SignalRecord) {
+  if (record.status === 'TERMINATED') return '已终止'
+  if (record.simulation) {
+    if (record.simulation.status === 'PARTIAL') return '部分完成'
+    if (record.simulation.status === 'BLOCKED') return '执行受阻'
+    if (record.status === 'FAILED') return '执行失败'
+    if (record.simulation.status === 'NOOP') return record.simulation.reason || '无需调仓'
+    return record.simulation.status === 'SUCCEEDED' ? '执行完成' : record.simulation.reason || '查看执行详情'
+  }
   if (record.status === 'FAILED') return '生成失败'
-  if (record.followed_target) return '跟随已结转'
+  if (record.followed_target) return '模拟已结转'
   if (record.follow_ledger) return signalLedgerStatus(record.follow_ledger)
   return '信号已生成'
 }
 
 function RecentSignalRow({ record }: { record: SignalRecord }) {
-  const failed = record.status === 'FAILED'
   const date = shanghaiLabel(record.created_at)
   const notification = NOTIFICATION_LABELS[record.notification_status]
   const columns = `${COLUMNS} px-3 py-3 pl-8 text-sm`
   const cells = <>
     <time className="num text-ink-3" dateTime={record.created_at}>{date.slice(5, 16)}</time>
     <span className="row-start-2 text-ink-2 sm:row-start-auto">{signalSummary(record)}</span>
-    <span className={failed ? 'text-warn' : 'text-ink-1'}>{signalResultLabel(record)}</span>
+    <span className={record.status !== 'SUCCEEDED' ? 'text-warn' : 'text-ink-1'}>{signalResultLabel(record)}</span>
     <span className={`text-right ${record.notification_status === 'failed' ? 'text-warn' : 'text-ink-3'}`}>
       <span className="sm:sr-only">通知</span>{notification}
     </span>
   </>
-  if (!record.scheduled_at && !record.error && !record.error_details && !record.notification_error) return <div className={columns}>{cells}</div>
+  const stopped = record.status === 'TERMINATED' && (record.simulation?.reason || record.simulation?.cancel_unconfirmed
+    || terminationDescription(record.simulation?.termination_trigger, record.simulation?.termination_mode))
+  if (!stopped && !record.scheduled_at && !record.error && !record.execution_id && !record.notification_error) return <div className={columns}>{cells}</div>
   return <details className="group open:bg-surface">
     <summary className={`${columns} relative cursor-pointer list-none hover:bg-bg-subtle focus-visible:outline-offset-[-2px] group-open:bg-bg-subtle [&::-webkit-details-marker]:hidden`}>
       <ChevronDown aria-hidden size={14} className="absolute top-3.5 left-3 -rotate-90 text-ink-3 group-open:rotate-180" />
@@ -152,35 +213,25 @@ function RecentSignalRow({ record }: { record: SignalRecord }) {
 }
 
 function SignalRecordDiagnostics({ record, showError = true }: { record: SignalRecord; showError?: boolean }) {
-  const [selection, setSelection] = useState<ErrorInfo | null>(null)
-  const details = record.error_details
-  const openDetails = () => {
-    if (!details) return
-    setSelection(errorInfoFromEntries(details.message, [
-      { label: '信号记录', value: record.id },
-      { label: '生成时间', value: shanghaiLabel(record.created_at) },
-    ], Object.entries(details).map(([label, value]) => ({ label, value: errorValueText(value) }))))
-  }
+  const stopped = terminationDescription(record.simulation?.termination_trigger, record.simulation?.termination_mode)
   return <>
     {record.scheduled_at && <p className="mb-2 text-ink-3">
       计划时间 <time className="num" dateTime={record.scheduled_at}>{shanghaiLabel(record.scheduled_at)}</time>
     </p>}
-    {showError && (details || record.error) && <p className="mb-2 break-words text-warn">
-      {details ? shortErrorReason(details) : record.error}
-    </p>}
-    {details ? <button type="button" aria-haspopup="dialog" onClick={openDetails}
-      className="cursor-pointer rounded-sm text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-      查看错误详情
-    </button> : record.status === 'FAILED' && <p className="text-ink-3">该记录未保存错误详情</p>}
+    {record.status === 'TERMINATED' && <>
+      {record.simulation?.cancel_unconfirmed && <p className="mb-2 text-warn">{terminationWarning(record.simulation.cancel_unconfirmed)}</p>}
+      {stopped && <p className="mb-2 text-ink-2">{stopped}</p>}
+      {record.simulation?.reason && <p className="mb-2 whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">终止原因 · {record.simulation.reason}</p>}
+    </>}
+    {showError && record.error && <p className="mb-2 break-words text-warn">{record.error}</p>}
+    {record.execution_id && <DiagnosticButton target={{ accountId: record.account_id, runId: record.execution_id }} />}
     {record.notification_error && <p className="mb-2 break-words text-warn">通知：{record.notification_error}</p>}
-    {selection && <ErrorDetailsModal selection={{ title: '信号生成错误详情', info: selection }}
-      onClose={() => setSelection(null)} copyLabel="复制全部" />}
   </>
 }
 
 function signalLedgerStatus(ledger: NonNullable<SignalRecord['follow_ledger']>) {
   if (ledger.status === 'settled') return '已结转为信号持仓'
-  return { insufficient_cash: '资金不足，本次未跟随', long_only: '目标含空头，本次未跟随',
+  return { insufficient_cash: '资金不足，本次未模拟成交', long_only: '目标含空头，本次未模拟成交',
     partial: '模拟部分成交', rejected: '模拟未成交', liquidated: '模拟已强平', liquidating: '模拟强平未完成' }[ledger.status]
 }
 
@@ -242,6 +293,7 @@ function allocateSignalFees(
 export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRecord; orders: [string, { delta: number }][] }) {
   const { quantity_unit: unit, settlement_prices: prices, follow_ledger: ledger } = record
   const estimate = ledger?.status === 'insufficient_cash'
+  const securityLabel = useSecurityNames(orders.map(([symbol]) => symbol))
   const rows = orders.map(([symbol, { delta }]) => {
     const price = prices?.[symbol]
     return { symbol, delta, price, amount: record.order_amounts?.[symbol] }
@@ -265,7 +317,7 @@ export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRec
         </thead>
         <tbody className="divide-y divide-line">
           {rows.map(({ symbol, delta, price, amount }) => <tr key={symbol}>
-            <th scope="row" className="font-medium">{symbol}</th>
+            <th scope="row" className="font-medium">{securityLabel(symbol)}</th>
             <td><SignalOrderQuantity delta={delta} unit={unit} /></td>
             <td className="num text-right">{price == null ? '—' : quantity(price)}</td>
             <td className="num text-right">{signalAmountText(amount)}</td>
@@ -343,12 +395,13 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
   const changes = node?.status === 'compared' ? node.changes : null
   const adjustments = adjustment?.status === 'compared' ? adjustment.changes : null
   const symbols = [...new Set([...Object.keys(targets), ...Object.keys(changes ?? {}), ...Object.keys(adjustments ?? {})])]
-  const relevantSymbols = detailed ? symbols.filter(symbol =>
+  const relevantSymbols = record.simulation ? symbols : detailed ? symbols.filter(symbol =>
     (targets[symbol] ?? 0) !== 0 || (changes?.[symbol]?.delta ?? 0) !== 0 || (adjustments?.[symbol]?.delta ?? 0) !== 0
   ) : changes ? Object.keys(changes).filter(symbol => changes[symbol].delta !== 0) : symbols
   const unchanged = !detailed && changes != null && relevantSymbols.length === 0
   const followed = !detailed && !ledger && record.followed_target
   const visibleSymbols = view === 'all' ? symbols : relevantSymbols
+  const securityLabel = useSecurityNames(visibleSymbols)
   const hasHiddenSymbols = symbols.length > relevantSymbols.length
   const nodeNote = node?.status === 'first' ? '首次生成'
     : node?.status === 'missing' ? '上一节点无结果'
@@ -405,7 +458,7 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
                   : adjustments ? quantity(delta, true) : '—'}
               </>
               return <tr key={symbol}>
-                <th scope="row" className="py-1.5 pr-3 text-left font-medium [overflow-wrap:anywhere]">{symbol}</th>
+                <th scope="row" className="py-1.5 pr-3 text-left font-medium [overflow-wrap:anywhere]">{securityLabel(symbol)}</th>
                 {showOrders && <>
                   <td className="num">{adjustments && delta === 0
                     ? <span className="text-ink-3">无需调仓</span> : order}</td>

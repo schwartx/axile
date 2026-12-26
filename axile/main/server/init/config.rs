@@ -284,6 +284,8 @@ async fn update(app: App, mut values: Value, restart: bool) -> Result<()> {
             }
             let path = config_path(&app);
             let values = spawn_blocking(move || persist(&path, values, restart)).await??;
+            // @trace 系统配置已写入
+            trace!(restart);
             if restart {
                 // 向导先收到保存响应，再交由外部 supervisor 启动新进程。
                 let stop = app.stop.clone();

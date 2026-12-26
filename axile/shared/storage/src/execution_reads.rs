@@ -122,6 +122,17 @@ pub(crate) fn persisted_status(
         .filter(|s| !s.is_empty())
         .map(Value::from)
         .unwrap_or_else(|| record["created_at"].clone());
+    // 结果记录通常在收尾时写入。终态仍沿用受理回执的时间，旧库缺失时保留原值。
+    if let Some(value) = &receipt {
+        if value["account_id"] != record["account_id"] {
+            return Err(invalid("执行回执与结果记录不属于同一账户"));
+        }
+        for field in ["created_at", "started_at", "finished_at"] {
+            if let Some(time) = value[field].as_str().filter(|s| !s.is_empty()) {
+                payload[field] = Value::from(time);
+            }
+        }
+    }
     if payload["status"] == "TERMINATED" {
         payload["error"] = Value::Null;
     }
@@ -325,11 +336,22 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                     detail["before_account_assets"] = before["account_assets"].clone();
                 }
             }
-            detail["view"] = crate::execution_view::build(
+            detail["view"] = crate::execution_view::from_facts(
                 &detail["result"],
                 &detail["before_account_assets"],
-                crate::execution_view::OrderPrices::Confirmed,
+                &detail["input"],
             );
+            // 终止回执可以没有事件，也可能晚于执行器的品种结果。只在任务已终止时补充终态证据。
+            if detail["task_status"] == "TERMINATED" {
+                detail["view"]["task_status"] = json!("TERMINATED");
+                detail["view"]["termination"] = json!({
+                    "reason": detail["termination_reason"],
+                    "trigger": detail["termination_trigger"],
+                    "mode": detail["termination_mode"],
+                    "forced": detail["termination_forced"],
+                    "cancel_unconfirmed": detail["termination_cancel_unconfirmed"],
+                });
+            }
             Ok(detail)
         }
         "status" => persisted_status(connection, request),

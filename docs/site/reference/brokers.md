@@ -45,9 +45,15 @@ ABI v4 要求核心和插件一起重新编译。插件在 `AxBrokerApi` 中填�
 
 `AxOrder.identity` 和 `AxCancelRequest.identity` 共用 `AxIdentity`。字段名唯一，键值均为 UTF-8，保留空格。空指针表示缺省，非空指针配零行表示空映射。撤单仍须核对合约和委托号。CTP 的系统号仅在成交关联时去除首尾空格，撤单使用柜台原值。
 
+常驻账户在创建插件时可声明 `supports_read_only_orders=true`。此时插件可通过 `AxHost.event` 发送 `read_only_orders`，其中 `rows` 是全账户仍在途的只读 `LiveOrder` 列表。使用独立的委托编号和明确的只读状态，不能与普通委托重号。快照不完整时保留上次的行，提供 `error` 说明原因。单品种核对也要保留其他品种的记录。只读委托不会进入执行账本、自动撤单和成交关联。
+
 委托、成交、资金和持仓只传递业务字段。成交的已实现盈亏使用 `AxTrade.realized_pnl`，由 `has_realized_pnl` 区分零值和未知值。账户数据库升级到 0055 时回填历史盈亏，后续分析直接读取成交列。
 
-诊断字段由插件按白名单写入 Trace。原生插件通过 `axile_broker_schemas_v1` 提供静态布局，宿主返回的基址加上布局下标后，使用 `2 * (base + index + 1)` 作为编号。异步回报通过 `axile_broker_trace_v1` 把字段和宿主回调放入同一条记录。Python 插件可直接调用 `trace(a, b, c)`。只传基础类型，禁止写入密钥或签名。源码映射保存在构建机。
+插件可选导出 `int32_t axile_broker_trade_maker_v1(const AxTrade *)`。宿主仅在 `AxHost.trade` 或 `AxCall.trades` 同步回调内用原行指针查询，不保留指针。返回 1 表示本账户被动成交，0 表示主动成交，未知返回 -1。公开市场成交流的买方标记不能代替本账户标记。该扩展不改变 ABI v4 的结构体布局。执行详情仅在逐笔标记齐全且数量与对账一致时采用柜台结果，其他情况会标明盘口估算或省略判读。
+
+插件只记录已取得的标量事实。Rust 用 `trace!(price, tick, valid)`，C++ 用 `AX_TRACE(request_id, count)`，Python 在模块导入时调用 `bind(__file__)` 后使用 `trace(...)`。工具从调用位置和字段自动生成站点与布局。需要展示的站点在上一行写一句 `@trace`，批量翻译单独随该模块维护。禁止传入凭据、签名、完整请求响应、用户代码或原始异常。
+
+可选的 `axile_broker_trace_build_v1` 和 `axile_broker_trace_link_v1` 分别提供构建标识和宿主回调。异步查询保留原请求的 Context，委托和成交回报在独立作用域内绑定执行腿。诊断不可用时仍按交易 ABI 完成调用。已安装的原生插件缺少这些入口时，诊断信息标明接口内部记录缺失，仍可核对宿主收到的结果。正式发布附精简生产映射，开发者需要复查时才从对应版本生成源码映射。
 
 - `instrument_kind` 取 `stock`、`spot`、`linear`、`futures` 或 `integer_futures`。后两种使用国内期货合约目录，组合目标传本地代码（如 `rb2705`），下单的 `instrument` 携带交易所限定代码。`uppercase_symbols` 让完整交易对按大写匹配算法配置。
 - `max_parallel_symbols` 省略时串行执行，正整数限制同时执行的标的数，`null` 使用宿主的并发上限。`daily_limits` 要求按交易日核对合约和价格限制。
@@ -161,10 +167,10 @@ CTP 和天勤账户直接读写同一份 SQLite 合约资料。查不到时，�
 
 本地模拟柜台为独立 Rust 插件，安装在 `share/axile/brokers/rebalance_signal/`。Rust 核心通过同一份 C ABI 加载它。柜台使用当前账户的快照恢复持仓、成本和结算进度，发出成交回报前先保存资产。选择自定义 Python 行情、Python 策略或天勤、掘金等 Python 行情源时，才需要对应的 Python 入口。
 
-从「新建账户」选择「调仓信号」，绑定已有组合。账户继承组合的市场。可以填写权益、可用资金、币种及实际持仓，也可以配置账户函数。首次入金单独记入资金流水。
+从「新建账户」选择「调仓信号」，选择市场与组合，设置模拟资产、行情来源和执行时间。每次调仓都在本地模拟成交和结算，委托不会发送至真实柜台。定时执行可单独设置。
 
-- `fetch_account(context)` 返回包含 `total_asset`、`available_cash`、`currency` 和可选 `positions` 的字典。定时计算前和手动刷新权益时调用。省略 `positions` 表示未知持仓，返回空列表表示确认空仓。上下文提供市场、账户名称及账户 ID，开户试算时还没有账户 ID。
+- A 股模拟账户共享「高级设置 → 证券基础资料」中的静态资料。用掘金行情账户下载，或在使用掘金行情时按需补齐。证券代码、名称、类别、板块、最小价位和交易制度用于展示和模拟调仓，不保存每日行情。使用 Tushare 或自定义行情时需预先准备资料。
 - 行情来源可以选掘金、Tushare、CTP、天勤或自定义函数。掘金填写 Token，远程连接时另填服务地址。Tushare 填写 Token 与 API URL，使用 HTTP 协议查询 A 股和 ETF 实时报价。最新价和盘口以来源实际返回的字段为准。
-- 自定义 `fetch_quotes(symbols)` 返回 `dict[str, PriceData]`。`PriceData` 从 `axile` 导入。三种来源都在组合取价时按需查询。`context.get_price()` 读取最新成交价，`context.get_quote()` 取得统一行情快照。
-- 组合可以返回权重目标或数量目标 `{"mode": "quantity", "targets": {...}}`。CTP 独立行情的权重目标需要 SQLite 中已保存的合约乘数。启用定时执行前，可在组合编辑页选此账户试跑，检查能否换算手数。缺少乘数时，可通过已连接的期货账户按品种下载合约资料，或改用数量目标。定时任务保存目标并按账户通知配置推送。默认卡片按完整目标列出数量，账户由用户自行在券商端交易。
-- 自定义通知可判断 `event_type == "signal.calculated"`，并从 `targets.current` 读取完整目标数量。有实际持仓时，`positions` 提供当前持仓供自定义通知计算差额。
+- 自定义 `fetch_quotes(symbols)` 返回 `dict[str, PriceData]`。`PriceData` 从 `axile` 导入。行情在组合取价时按需查询。`context.get_price()` 读取最新成交价，`context.get_quote()` 取得统一行情快照。
+- 组合可以返回权重目标或数量目标 `{"mode": "quantity", "targets": {...}}`。CTP 独立行情的权重目标需要 SQLite 中已保存的合约乘数。启用定时执行前，可在组合编辑页选此账户试跑，检查能否换算手数。缺少乘数时，可通过已连接的期货账户按品种下载合约资料，或改用数量目标。
+- 在「调仓记录」查看目标、实际模拟成交、费用和失败原因。原有信号记录仍可查询。在「模拟绩效」查看绩效与成交分析。

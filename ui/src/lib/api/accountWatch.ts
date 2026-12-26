@@ -31,16 +31,16 @@ function detail(value: NonNullable<AccountUpdate['connection']>): AccountConnect
   const trading = value.trading
   const session = trading?.session
   const status = trading?.status === 'ok' && !value.ready ? 'recovering' : statuses[trading?.status ?? ''] ?? 'unknown'
-  const presentation = status === 'unavailable' ? session?.presentation ?? null : null
   return {
     status, worker_alive: true,
     observed_at: session?.observedAt ?? null, sampled_at: new Date(Number(value.sampledAtMs)).toISOString(),
     message: status === 'recovering' ? '账户尚未完成核对' : session?.message ?? null,
     label: status === 'unavailable' ? session?.label : null,
-    error: null, presentation,
+    can_connect_account: status === 'unavailable' && !!session?.canConnectAccount,
     progress: trading?.progress ? connectionRun(trading.progress) : null,
     market_status: value.market?.status as MarketDataStatus | undefined,
     last_success_at: value.lastSuccessAt ?? null, last_failure_at: value.lastFailureAt ?? null,
+    last_failure_run_id: value.lastFailureRunId,
   }
 }
 
@@ -178,11 +178,12 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
     const current = signal ? positions : assets?.positionsKnown === false ? null : assets?.positions ?? null
     const selected = displayTarget(target, current)
     const observedAt = assets?.updateTime ?? null
+    const controls = { broker_type: basic.brokerType, forbidden_symbols: basic.forbiddenSymbols }
     const comparison = compareHoldings(selected, current, signal ? observation?.totalAsset : assets?.totalAsset,
-      signal ? observation?.createdAt ?? null : observedAt, signal)
+      signal ? observation?.createdAt ?? null : observedAt, signal, controls)
     const sameReturns = returns.observation_id === observationId
     publish({
-      account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, broker_type: basic.brokerType,
+      account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, ...controls,
       currency: signal && observation?.currency || basic.currency, updated_at: basic.updatedAt,
       long_leverage: basic.longLeverage, short_leverage: basic.shortLeverage,
       portfolio_id: portfolioId,

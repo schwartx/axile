@@ -5,6 +5,23 @@ use crate::LiveLedger;
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use std::collections::HashSet;
 
+/// 仅明确声明独立平仓下限的接口使用它，其余沿用普通委托下限。
+#[derive(Clone, Copy, Default)]
+pub struct QuantityMinimum {
+    pub standard: Option<f64>,
+    pub reduce: Option<f64>,
+}
+
+impl QuantityMinimum {
+    pub(crate) fn for_order(self, closing: bool) -> Option<f64> {
+        if closing {
+            self.reduce.or(self.standard)
+        } else {
+            self.standard
+        }
+    }
+}
+
 // 交易接口只提供换算所需的行情、乘数、交易单位、精度和原币门槛。
 pub type Specification = (
     String,
@@ -13,7 +30,7 @@ pub type Specification = (
     f64,
     Option<f64>,
     Option<i32>,
-    Option<f64>,
+    QuantityMinimum,
     Option<f64>,
     Option<f64>,
 );
@@ -40,8 +57,8 @@ pub struct Sizing {
 }
 
 impl Sizing {
-    pub fn new(weight: f64, spec: &Specification, values: Size) -> Self {
-        let (kind, mode, price, multiple, _, _, minimum, ..) = spec;
+    fn new(weight: f64, spec: &Specification, minimum: Option<f64>, values: Size) -> Self {
+        let (kind, mode, price, multiple, ..) = spec;
         let (_, raw, _, _, step, unit, ..) = values;
         Self {
             mode: mode.clone(),
@@ -51,7 +68,7 @@ impl Sizing {
                 && unit.is_some()
                 && (kind != "integer_futures" || mode == "weight"))
                 .then_some(*multiple),
-            minimum: if kind == "linear" { *minimum } else { step },
+            minimum: if kind == "linear" { minimum } else { step },
             values,
         }
     }
@@ -63,6 +80,10 @@ const ROUNDED: &str = "COMMON.SIZING.QUANTIZED";
 
 fn decimal(n: f64) -> LedgerResult<Decimal> {
     n.to_string().parse().map_err(|_| invalid("价格或数量无效"))
+}
+
+pub(crate) fn below_quantity(quantity: f64, minimum: Option<f64>) -> bool {
+    minimum.is_some_and(|v| quantity < v && !crate::execution::same_fill(quantity, v))
 }
 
 pub(crate) fn below_notional(quantity: f64, price: f64, minimum: f64) -> LedgerResult<bool> {
@@ -178,15 +199,38 @@ impl Planning<'_> {
     }
 
     pub fn preview(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<Sizing> {
-        let size = self
-            .position(symbol, false)?
-            .size_target(symbol, weight, spec)?;
-        Ok(Sizing::new(weight, spec, size))
+        self.position(symbol, false)?
+            .size_target(symbol, weight, spec)
+    }
+
+    /// 只减仓限制按量化后的目标与实际两侧持仓判断，不能用净头寸替代多空两侧。
+    pub fn blocked_opening(
+        &self,
+        symbol: &str,
+        weight: f64,
+        spec: &Specification,
+    ) -> LedgerResult<Option<Sizing>> {
+        let position = self.position(symbol, false)?;
+        let mut size = position.size_target(symbol, weight, spec)?;
+        let Some(target) = size.values.2 else {
+            return Ok(None);
+        };
+        let held = if target < 0. {
+            position.short
+        } else {
+            position.long
+        };
+        if target.abs() <= held || crate::execution::same(target.abs(), held) {
+            return Ok(None);
+        }
+        size.values.2 = None;
+        size.values.8 = "COMMON.SIZING.ZERO_OPEN_LIMIT";
+        Ok(Some(size))
     }
 
     pub fn unchanged(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<bool> {
         let position = self.position(symbol, false)?;
-        let target = position.size_target(symbol, weight, spec)?.2;
+        let target = position.size_target(symbol, weight, spec)?.values.2;
         Ok(target == Some(position.net()) && (position.long == 0. || position.short == 0.))
     }
 }
@@ -197,24 +241,28 @@ impl PlanPosition {
         symbol: &str,
         weight: f64,
         spec: &Specification,
-    ) -> LedgerResult<Size> {
-        let (ref kind, ref mode, price, multiple, mut step, precision, minimum, notional, native) =
+    ) -> LedgerResult<Sizing> {
+        let (ref kind, ref mode, price, multiple, mut step, precision, limits, notional, native) =
             *spec;
+        let sized = |minimum, values| Ok(Sizing::new(weight, spec, minimum, values));
         let native_price = native.unwrap_or(price);
         let equity = self.equity;
         let current = self.net();
         if weight == 0. {
-            return Ok((
-                equity,
-                Some(0.),
-                Some(0.),
-                Some(current),
-                step,
-                None,
-                None,
-                None,
-                "COMMON.SIZING.ZERO_TARGET",
-            ));
+            return sized(
+                limits.for_order(true),
+                (
+                    equity,
+                    Some(0.),
+                    Some(0.),
+                    Some(current),
+                    step,
+                    None,
+                    None,
+                    None,
+                    "COMMON.SIZING.ZERO_TARGET",
+                ),
+            );
         }
         let fixed = mode != "weight";
         let futures = matches!(kind.as_str(), "futures" | "integer_futures");
@@ -226,17 +274,20 @@ impl PlanPosition {
                 return Err(invalid("负账户净权益不能换算非零目标权重"));
             }
             if matches!(kind.as_str(), "stock" | "board_lot") {
-                return Ok((
-                    equity,
+                return sized(
                     None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    "COMMON.SIZING.NEGATIVE_EQUITY",
-                ));
+                    (
+                        equity,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        "COMMON.SIZING.NEGATIVE_EQUITY",
+                    ),
+                );
             }
         }
         let unit = (price.is_finite() && price > 0. && multiple.is_finite() && multiple > 0.)
@@ -247,17 +298,20 @@ impl PlanPosition {
             } else {
                 "COMMON.SIZING.MISSING_UNIT_MULTIPLIER"
             };
-            return Ok((
-                equity,
+            return sized(
                 None,
-                None,
-                Some(current),
-                step,
-                None,
-                None,
-                None,
-                reason,
-            ));
+                (
+                    equity,
+                    None,
+                    None,
+                    Some(current),
+                    step,
+                    None,
+                    None,
+                    None,
+                    reason,
+                ),
+            );
         }
         let raw = if mode == "delta" {
             current + weight
@@ -303,22 +357,41 @@ impl PlanPosition {
             EXACT
         };
         let mut unavailable = false;
+        let mut minimum = limits.standard;
         if kind == "linear" {
-            let quantity = quantize((target - current).abs(), step.unwrap())?;
-            let changed = !crate::execution::same(target, current);
+            // 反手先减后开。平掉的数量不能用来凑足新开仓的最小金额。
+            let (reduced, opening, unchanged) =
+                crate::execution::classify(current, self.long, self.short, target);
+            let boundary = reduced.unwrap_or(current);
+            let lot = step.unwrap();
+            let close = quantize((boundary - current).abs(), lot)?;
+            let quantity = if opening {
+                quantize((target - boundary).abs(), lot)?
+            } else {
+                close
+            };
             unavailable = fixed && reason == SMALL;
-            if changed && below_notional(quantity, native_price, notional.unwrap_or_default())? {
-                if (-self.short..=self.long).contains(&target) {
-                    reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
-                } else {
+            // 平仓下限只作用于减仓腿，反手开仓仍按普通委托检查。
+            let close_minimum = limits.for_order(true);
+            let small_close = reduced.is_some() && below_quantity(close, close_minimum);
+            if small_close || (reduced.is_some() && !opening) {
+                minimum = close_minimum;
+            }
+            if small_close || (opening && below_quantity(quantity, limits.standard)) {
+                target = current;
+                unavailable = fixed;
+                reason = SMALL;
+            } else if !unchanged
+                && below_notional(quantity, native_price, notional.unwrap_or_default())?
+            {
+                if opening {
                     target = current;
                     unavailable = fixed;
                     reason = "BELOW_MIN_NOTIONAL";
+                } else if reason != SMALL {
+                    // 非零目标不足一步时，保留数量不可用或权重取整为零的原因。
+                    reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
                 }
-            }
-            if fixed && changed && minimum.is_some_and(|m| quantity < m) {
-                unavailable = true;
-                reason = SMALL;
             }
         }
         let value = if fixed {
@@ -331,16 +404,19 @@ impl PlanPosition {
         } else {
             notional
         };
-        Ok((
-            equity,
-            Some(raw),
-            (!unavailable).then_some(target),
-            Some(current),
-            step,
-            unit,
-            value,
-            minimum_value,
-            reason,
-        ))
+        sized(
+            minimum,
+            (
+                equity,
+                Some(raw),
+                (!unavailable).then_some(target),
+                Some(current),
+                step,
+                unit,
+                value,
+                minimum_value,
+                reason,
+            ),
+        )
     }
 }

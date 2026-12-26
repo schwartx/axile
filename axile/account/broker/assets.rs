@@ -68,6 +68,39 @@ impl Broker {
                 return Err(Error::unavailable("上轮委托或成交尚未核清，已阻断本次下单"));
             }
         }
+        if a.plugin.descriptor()["valuation"] != "wallet" {
+            return self.assets(Some(key), false);
+        }
+        let pending = a.ledger.read(|book| {
+            book.pending(None)
+                .into_iter()
+                .filter(|(id, ..)| book.order_execution(id).is_some_and(|owner| owner != key))
+                .map(|(id, fields, _)| (id, fields.5))
+                .collect::<Vec<_>>()
+        });
+        if let Some(snapshot) = self.try_assets(Some(key), false)? {
+            return Ok(snapshot);
+        }
+        // 旧挂单在首次查询中成交会使绝对快照过期。仅在原执行尚未绑定账本、
+        // 旧单已终态且逐笔和持仓核清时重读一次。第二次变化仍按原规则拒绝。
+        let settled = a.ledger.read(|book| {
+            book.execution().is_none()
+                && book.orders_idle(false)
+                && book.error().is_none()
+                && book.readable(None)
+                && pending.iter().any(|(id, filled)| {
+                    book.terminal_order(id)
+                        .is_some_and(|(_, fields, _)| fields.5 > *filled)
+                })
+        });
+        if !settled || !a.ready()? {
+            return Err(changed());
+        }
+        a.risk
+            .primary()
+            .filter(|session| session.identity.execution_id.as_deref() == Some(key))
+            .ok_or_else(changed)?
+            .checkpoint()?;
         self.assets(Some(key), false)
     }
 
@@ -105,11 +138,51 @@ impl Broker {
         Ok(())
     }
 
+    pub(in crate::runtime) fn confirm_missing_orders(&self, a: &Account) -> Result<()> {
+        for row in a.ledger.read(|book| book.session.active(None, true)) {
+            if !axile_accounting::activity::active(&row.1 .4) {
+                self.reconcile_order(&row.0, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    // 断线时成交的旧委托可能已从在途列表消失。近期成交只补活动明细，
+    // 需按原委托补齐账本逐笔，再用柜台绝对持仓校准，不能在快照后重复增减。
+    fn repair_wallet_gaps(&self, a: &Account) -> Result<()> {
+        self.confirm_missing_orders(a)?;
+        let missing = a.ledger.read(|book| {
+            book.missing_orders()
+                .into_iter()
+                .map(|(symbol, id)| (symbol.to_owned(), id.to_owned()))
+                .collect::<Vec<_>>()
+        });
+        for key in missing {
+            self.repair_order_trades(&key, None)?;
+        }
+        if !a.ledger.read(|book| book.settled() && !book.blocked()) {
+            return Err(Error::unavailable(
+                "委托累计与逐笔成交尚未核清，无法校准钱包",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn assets(&self, execution: Option<&str>, refresh: bool) -> Result<BasisRow> {
+        self.try_assets(execution, refresh)?.ok_or_else(changed)
+    }
+
+    fn try_assets(&self, execution: Option<&str>, refresh: bool) -> Result<Option<BasisRow>> {
         let a = self.account()?;
         let ledger = &a.ledger;
+        let _trace = crate::runtime::trace::observe(axile_accounting::decision::current());
         if !refresh && !ledger.lock().complete() {
+            // @trace 委托未核清，先刷新委托
+            trace!();
             self.refresh_orders(None, None)?;
+        }
+        if execution.is_none() && !refresh && a.plugin.descriptor()["valuation"] == "wallet" {
+            self.repair_wallet_gaps(&a)?;
         }
         let (revision, day) = {
             let mut book = ledger.lock();
@@ -126,7 +199,10 @@ impl Broker {
         )?;
         let assets = serde_json::from_value(response.value)?;
         let scope = execution.map(String::from);
-        let cash_only = refresh && !matches!(assets, Assets::Wallet(_));
+        // 股票模拟柜台已按每只证券的交易制度结算。只刷新资金会让账本把
+        // T+0 和 T+2 买入都当成 T+1，并把错误的可卖量写进执行快照。
+        let local_stock = a.plugin.manifest["signal"] == true && a.instrument_kind() == "stock";
+        let cash_only = refresh && !local_stock && !matches!(assets, Assets::Wallet(_));
         // 柜台请求完成后才加锁，安装与读取使用同一版本。
         let (mut book, before);
         let installed = match assets {
@@ -136,13 +212,17 @@ impl Broker {
                 book.wallet_snapshot(wallet, funds, details, revision, (scope, refresh))?
             }
             Assets::Snapshot(basis) => {
-                let (_, _, _, _, _, source, funds) = &basis.0;
-                if assets::DEGRADED_SOURCES.contains(&source.as_str()) || (!refresh && !funds.8) {
+                let (.., source, (.., confirmed)) = &basis.0;
+                if assets::DEGRADED_SOURCES.contains(&source.as_str()) || (!refresh && !confirmed) {
+                    // @trace 缺少已确认的资产快照，账本保持不变
+                    trace!(refresh, confirmed);
                     return Err(Error::unavailable("账户缺少已确认的资产快照"));
                 }
                 let basis = *basis;
                 (book, before) = ledger.begin_report();
-                if refresh {
+                if refresh && local_stock {
+                    book.refresh_simulated_stock(revision, execution, basis, &day)?
+                } else if refresh {
                     let (total, available, _, _, stamp, _, funds) = basis.0;
                     book.refresh_cash(
                         revision,
@@ -204,8 +284,10 @@ impl Broker {
                 }
             }
         };
+        // @trace $采用快照
+        trace!(revision, refresh, installed);
         if !installed {
-            return Err(changed());
+            return Ok(None);
         }
         let snapshot =
             crate::runtime::ledger::snapshot::own_assets(book.read_assets(None, execution)?);
@@ -218,7 +300,7 @@ impl Broker {
         }
         ledger.finish_report(book, before)?;
         a.balances_changed();
-        Ok(snapshot)
+        Ok(Some(snapshot))
     }
 
     // 同一合约的多空两侧共用一次估值。柜台快照失败时保留已有参考价。

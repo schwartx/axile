@@ -4,7 +4,7 @@ import { Info } from 'lucide-react'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { useConnectionAlerts } from '@/stores/connectionAlerts'
 import { useConnectionFeedback } from '@/features/account/useConnectionFeedback'
-import { connectionLabel, connectionPresentation } from '@/features/account/connectionProblem'
+import { connectionLabel } from '@/features/account/connectionProblem'
 import { useAccountConnectionSnapshot, useLiveConnection } from '@/stores/liveConnection'
 import { useConnectionOperation, useConnectionOperations } from '@/stores/connectionOperations'
 
@@ -51,7 +51,7 @@ export function AccountConnectionStatus({ accountId }: { accountId: number }) {
       data-tone={busy ? 'busy' : warning ? 'warning' : connected ? 'ready' : 'idle'}
       title={busy ? switchLabel : !synced ? '连接状态待同步' : action} disabled={!synced || busy || status === 'unknown'}
       onClick={() => {
-        if (status === 'unavailable' && connectionPresentation(connection.presentation).actions?.some(action => action.intent === 'connect_account')) useConnectionAlerts.getState().open(accountId)
+        if (status === 'unavailable' && connection.can_connect_account) useConnectionAlerts.getState().open(accountId)
         else void useConnectionOperations.getState().run(accountId, connected ? 'disconnect' : 'reconnect')
       }}
       className={`${buttonClass} connection-toggle max-w-full cursor-pointer border active:bg-ink-3/10 disabled:cursor-default`}>

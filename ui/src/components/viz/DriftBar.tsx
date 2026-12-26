@@ -8,6 +8,7 @@ const FULL_SCALE = 100
 /** 逐只动作标签：翻向属「注意」走琥珀，其余仓位调整均为中性过程步。 */
 const ACTION_TAG: Record<RebalanceRow['action'], { text: string; cls: string }> = {
   aligned: { text: '到位', cls: 'text-ink-3' },
+  forbidden: { text: '禁投', cls: 'text-ink-3' },
   open: { text: '建仓', cls: 'text-ink-3' },
   close: { text: '清仓', cls: 'text-ink-3' },
   increase: { text: '加仓', cls: 'text-ink-3' },
@@ -55,7 +56,7 @@ function SegDetail({ row, turnover }: { row: RebalanceRow; turnover: number }) {
  * 这一只（与明细同口径，均取服务端调仓计划）。段可 Tab 聚焦，键盘同样可唤出卡。
  */
 export function DriftBar({ rows }: { rows: RebalanceRow[] }) {
-  const segs = rows.filter((r) => r.action !== 'aligned')
+  const segs = rows.filter((r) => r.side !== 'none')
   if (segs.length === 0) return null
   const turnover = segs.reduce((s, r) => s + r.amount, 0)
   const fillPct = Math.min(FULL_SCALE, turnover)
@@ -63,16 +64,16 @@ export function DriftBar({ rows }: { rows: RebalanceRow[] }) {
   return (
     <div className="mt-2 pt-2.5">
       <div className="h-2 w-full rounded-full bg-line">
-        <div className="group/fill flex h-full w-full items-end" style={{ width: `${fillPct.toFixed(2)}%` }}>
+        <div className="flex h-full w-full items-end [&:has(:hover)>.drift-segment]:opacity-40 [&:has(:focus-visible)>.drift-segment]:opacity-40" style={{ width: `${fillPct.toFixed(2)}%` }}>
           {segs.map((r) => (
             <Tooltip key={r.symbol} content={<SegDetail row={r} turnover={turnover} />} arrow>
               <span
                 tabIndex={0}
                 aria-label={`${r.symbol} ${ACTION_TAG[r.action].text} ${pct(r.cur)} 到 ${pct(r.tgt)}`}
                 style={{ width: `${((r.amount / inner) * 100).toFixed(2)}%` }}
-                className={`block h-2 cursor-help outline-none transition-[height,background-color,opacity,box-shadow] duration-150 ease-out first:rounded-l-full last:rounded-r-full [&+&]:border-l [&+&]:border-surface ${
+                className={`drift-segment block h-2 cursor-help outline-none transition-[height,background-color,opacity,box-shadow] duration-150 ease-out first:rounded-l-full last:rounded-r-full [&+&]:border-l [&+&]:border-surface ${
                   r.action === 'flip' ? 'chart-hatch bg-warn' : 'bg-warn-mid'
-                } group-has-[:hover]/fill:opacity-40 group-has-[:focus-visible]/fill:opacity-40 hover:!opacity-100 hover:z-10 hover:h-[13px] hover:rounded-full hover:bg-warn hover:shadow-[0_4px_10px_rgba(0,0,0,0.28)] focus-visible:!opacity-100 focus-visible:z-10 focus-visible:h-[13px] focus-visible:rounded-full focus-visible:bg-warn focus-visible:shadow-[0_4px_10px_rgba(0,0,0,0.28)]`}
+                } hover:!opacity-100 hover:z-10 hover:h-[13px] hover:rounded-full hover:bg-warn hover:shadow-[0_4px_10px_rgba(0,0,0,0.28)] focus-visible:!opacity-100 focus-visible:z-10 focus-visible:h-[13px] focus-visible:rounded-full focus-visible:bg-warn focus-visible:shadow-[0_4px_10px_rgba(0,0,0,0.28)]`}
               />
             </Tooltip>
           ))}

@@ -48,7 +48,9 @@ impl Account {
     ) -> Result<Vec<String>> {
         let target = optional(symbol);
         let name = target.unwrap_or("账户");
-        let mut errors = Vec::new();
+        let mut order_errors = Vec::new();
+        let mut trade_errors = Vec::new();
+        let mut failures = Vec::new();
         let mut labels = Vec::new();
         let mut record = |label: &'static str, result: Result<usize>, errors: &mut Vec<String>| {
             labels.push(label);
@@ -57,7 +59,18 @@ impl Account {
                     errors.push(format!("{name}{label}记录较多，查询结果可能被交易接口截断"))
                 }
                 Ok(_) => {}
-                Err(_) => errors.push(format!("{name}{label}核对失败，保留最后观测记录")),
+                Err(error) => {
+                    if let Some(block) = error.quota_block {
+                        let status = if block.nested { "中断" } else { "未发送" };
+                        errors.push(format!(
+                            "{name}{label}核对{status}，{}，保留最后观测记录",
+                            error.message
+                        ));
+                        failures.push(block.failure);
+                    } else {
+                        errors.push(format!("{name}{label}核对失败，保留最后观测记录"));
+                    }
+                }
             }
         };
         if orders {
@@ -69,11 +82,11 @@ impl Account {
                 }
                 count
             });
-            record("委托", result, &mut errors);
+            record("委托", result, &mut order_errors);
         }
         if trades {
-            let result = broker.sync_trades(target, &mut errors);
-            record("成交", result, &mut errors);
+            let result = broker.sync_trades(target, &mut trade_errors);
+            record("成交", result, &mut trade_errors);
         }
         let scope = match self.market_schedule {
             MarketSchedule::CnStock => "股票账户当前可查询记录 + 本次连接观测",
@@ -81,14 +94,17 @@ impl Account {
             _ if target.is_some() => "指定品种近期记录 + 本次连接观测",
             _ => "交易接口返回的近期账户记录 + 本次连接观测",
         };
+        let errors = order_errors.iter().chain(&trade_errors).cloned().collect();
         self.ledger.write(|book| {
+            for failure in failures {
+                book.record_failure(failure);
+            }
             book.mark_query(
                 symbol.into(),
-                (
-                    format!("{}：{scope}", labels.join("、")),
-                    errors.clone(),
-                    self.clock.now(),
-                ),
+                format!("{}：{scope}", labels.join("、")),
+                self.clock.now(),
+                orders.then_some(order_errors),
+                trades.then_some(trade_errors),
             )
         });
         self.notify(Topic::Activity);
@@ -108,7 +124,11 @@ impl Account {
                 )
             });
         let (scope, mut errors, queried) = match query {
-            Some((scope, errors, time)) => (scope, errors, Some(time)),
+            Some(query) => {
+                let mut errors = query.order_errors;
+                errors.extend(query.trade_errors);
+                (query.scope, errors, Some(query.time))
+            }
             None => (
                 "本次连接观测记录，尚未核对交易接口记录".into(),
                 Vec::new(),

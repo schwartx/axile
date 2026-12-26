@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 import axile.trace as trace_context
 from axile.algorithms.exceptions import AlgorithmParamsError, OrderInputValidationError
 from axile.shared._native import _trading
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 Progress = _trading.Progress
 
@@ -129,7 +131,13 @@ class Quote:
 
 async def _wait(result):
     """已满足的等待直接返回结果，只有未就绪的条件才持有 Future。"""
-    return result if isinstance(result, tuple) else await result
+    if isinstance(result, tuple):
+        return result
+    try:
+        return await result
+    finally:
+        # Future 保存的异常会通过 traceback 回指这个栈帧。
+        del result
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,8 +245,9 @@ class OrderHandle:
             trace(self._handle, price, market)
             if price is None:
                 return self
-        request, quote = self._ctx._order_input(quantity, price, market, False)
-        trace(self._handle, quantity, request[1], market, deadline)
+        price, quote = self._ctx._order_price(quantity, price, market)
+        request = (quantity, price, market, False)
+        trace(self._handle, quantity, price, market, deadline)
         await self._ctx._receipt(self._ctx._replace(self._handle, request, quote, deadline))
         return self
 
@@ -338,7 +347,7 @@ class AlgorithmContext(_Leg):
                 return None
         return trade
 
-    def _order_input(self, quantity: float | None, price: float | None, market: bool, retain: bool):
+    def _order_price(self, quantity: float | None, price: float | None, market: bool):
         if isinstance(quantity, bool) or isinstance(price, bool):
             raise OrderInputValidationError("委托数量和价格不能是布尔值")
         evidence = self._evidence.get()
@@ -349,7 +358,7 @@ class AlgorithmContext(_Leg):
             self._evidence.set(None)
         if market:
             price = quote.last_price
-        return (quantity, 0.0 if price is None else price, market, retain), quote
+        return (0.0 if price is None else price), quote
 
     async def _receipt(self, pending) -> int:
         ident, future = pending
@@ -361,6 +370,8 @@ class AlgorithmContext(_Leg):
             trace(ident, exc.code, exc.retry_after)
             raise
         finally:
+            # 同时释放元组和 Future，避免异常栈通过执行腿延长柜台连接的寿命。
+            del pending, future
             self._forget(ident)
 
     async def limit(
@@ -383,8 +394,9 @@ class AlgorithmContext(_Leg):
         deadline: float | None = None,
     ) -> OrderHandle:
         """返回已获得发送回执的句柄。柜台受理、部分成交与核清由句柄分别呈现。"""
-        request, quote = self._order_input(quantity, price, market, retain)
-        trace(quantity, request[1], market, retain, deadline)
+        price, quote = self._order_price(quantity, price, market)
+        request = (quantity, price, market, retain)
+        trace(quantity, price, market, retain, deadline)
         return OrderHandle(self, await self._receipt(self._submit(request, quote, deadline)))
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:

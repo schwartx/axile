@@ -1,0 +1,132 @@
+{
+  "成交归属": {
+    "current=true": "{symbol} 成交回报属于当前执行",
+    "current=false": "{symbol} 成交回报对应已结束的执行",
+    "*": "{symbol} 收到成交回报时，委托归属尚待确认"
+  },
+  "资产核对失败": {
+    "code=4": "@summary 核对账户资产超时，请检查网络后重试",
+    "until?": "@summary 柜台限制请求频率，请稍后重试",
+    "*": "账户资产核对未完成"
+  },
+  "采用快照": {
+    "installed=true": "账本已采用本次资产快照",
+    "installed=false": "本次快照未被采用，请重新核对"
+  },
+  "柜台操作": {
+    "name=assets": "开始核对账户资产",
+    "name=connect": "建立交易连接",
+    "name=market_connect": "建立行情连接",
+    "name=instruments": "查询合约",
+    "name=positions": "查询持仓",
+    "name=quotes": "查询行情",
+    "name=subscribe": "订阅行情",
+    "name=open_orders": "开始核对挂单",
+    "name=recent_orders": "查询近期委托",
+    "name=recent_trades": "查询近期成交",
+    "name=metered_recent_trades": "按合约计量并核对近期成交",
+    "name=order": "查询委托",
+    "name=order_trades": "查询委托成交",
+    "name=history_trades": "查询历史成交",
+    "name=history_prices": "准备读取历史价格",
+    "name=income": "准备读取资金流水",
+    "name=cash_flows": "查询出入金",
+    "name=statement": "查询结算单",
+    "name=margin_rates": "查询保证金率",
+    "name=commission_rates": "准备读取手续费率",
+    "name=signal_rates": "查询信号费率",
+    "name=signal_parameters": "查询信号参数",
+    "name=signal_quotes": "查询信号行情",
+    "name=exercise": "请求处理期权指令",
+    "name=query_exercise": "查询期权指令结果"
+  },
+  "连接": {
+    "force=true": "开始连接账户",
+    "force=false": "检查账户连接"
+  },
+  "连接结果": {
+    "ready=true": "账户已就绪",
+    "ready=false": "账户尚未就绪"
+  },
+  "验证进程": {
+    "eof=true": "@summary 验证进程的应答中断，部分记录可能缺失",
+    "eof=false": "@summary 验证进程无法完成，请检查运行环境"
+  },
+  "验证结果": {
+    "status=succeeded": "连接验证通过",
+    "status=cancelled": "已取消验证",
+    "status=failed": "连接验证失败"
+  },
+  "账户操作": {
+    "method=CalculatePortfolio": "开始计算组合目标",
+    "method=PlanRebalance": "开始预览调仓",
+    "method=Sync": "开始同步账户数据",
+    "method=GetAssets": "开始刷新资产",
+    "method=GetSettlementInfo": "开始查询结算单",
+    "method=CancelOrder": "开始处理撤单"
+  },
+  "受理执行": {
+    "clear=false": "账户已受理调仓",
+    "clear=true": "账户已受理清仓"
+  },
+  "开仓检查": {
+    "unplanned=true": "有持仓未能确定减仓计划，已阻止开仓",
+    "failed=true": "减仓任务未完成，已阻止开仓",
+    "refresh_error?": "资金刷新未完成，已阻止开仓",
+    "*": "持仓或委托尚未核清，已阻止开仓"
+  },
+  "执行阶段": {
+    "phase=snapshot": "读取本次执行快照",
+    "phase=planning": "计算执行计划",
+    "phase=executing": "开始执行计划",
+    "phase=settling": "开始核对执行结果"
+  },
+  "服务操作": {
+    "kind=market": "开始测试行情",
+    "kind=trial": "开始试跑组合函数",
+    "kind=portfolio": "开始处理组合",
+    "kind=transfer": "开始传输数据",
+    "kind=notification": "开始处理通知",
+    "kind=analysis": "开始处理分析请求",
+    "kind=replay": "开始处理回放",
+    "kind=timecheck": "处理时间检查请求"
+  },
+  "服务响应": {
+    "status=409": "操作与当前状态冲突",
+    "status=422": "输入未通过校验",
+    "status=504": "等待服务响应超时"
+  },
+  "函数错误": {
+    "code=4": "用户函数执行超时",
+    "code=3": "用户函数输入无效",
+    "*": "Python 调用未完成"
+  },
+  "试跑结果": {
+    "passed=true": "组合试跑已完成",
+    "passed=false": "组合试跑未通过"
+  },
+  "检查系统时间": {
+    "reason=first": "启动时检查系统时间",
+    "reason=manual": "手动检查系统时间",
+    "reason=automatic": "定时检查系统时间"
+  },
+  "派发通知": {
+    "attempted=false": "未配置通知，已跳过",
+    "delivered=true": "通知发送完成",
+    "delivered=false": "通知发送失败"
+  },
+  "时间偏差": {
+    "exceeded=true": "系统时间偏差超过 {threshold_ms} 毫秒",
+    "exceeded=false": "系统时间偏差在允许范围内"
+  },
+  "额度准入": {
+    "block=true": "额度不足，已阻止本次请求"
+  },
+  "定价依据": {
+    "valid=false": "交易价格无法按最小变动价位对齐"
+  },
+  "通知函数": {
+    "ok=true": "通知函数已执行完成",
+    "ok=false": "通知函数未执行完成"
+  }
+}

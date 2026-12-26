@@ -65,12 +65,16 @@ pub fn quota_rules(
                 };
                 let diff = limit.zip(value).map(|(l, v)| (l - v).max(0));
                 result.push(crate::quota::Rule {
-                    id: format!("{}:{op}:{key}",label.unwrap_or(scope)),
-                    operation: op.into(), scope: scope.into(), symbol: label.map(str::to_owned),
-                    rule: key.into(), value, limit,
+                    id: format!("{}:{op}:{key}", label.unwrap_or(scope)),
+                    operation: op.into(),
+                    scope: scope.into(),
+                    symbol: label.map(str::to_owned),
+                    rule: key.into(),
+                    value,
+                    limit,
                     remaining: if i == 2 { None } else { diff },
                     estimated_wait_ms: if i == 2 { diff.unwrap_or(0) } else { 0 },
-                    on_trigger: rule.map(|(_,block)| if block { "block" } else { "wait" }.into()),
+                    on_trigger: rule.map(|(_, block)| if block { "block" } else { "wait" }.into()),
                 });
             }
         };
@@ -358,7 +362,12 @@ impl QuotaWarning {
     }
 
     fn event_id(&self) -> String {
-        warning_id(self.account_id, &self.timezone, &self.control_date, &self.operation)
+        warning_id(
+            self.account_id,
+            &self.timezone,
+            &self.control_date,
+            &self.operation,
+        )
     }
 }
 

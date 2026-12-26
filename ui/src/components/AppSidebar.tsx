@@ -1,9 +1,9 @@
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
-import { SIGNAL_BROKER } from '@/features/signal/signalData'
+import { journalLabels } from '@/features/account/useAccountNavigation'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { matchPath, useLocation } from 'react-router'
 import {
-  Activity,
   ChartLine,
   ClipboardList,
   FolderPlus,
@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
+import { topModal, trapTab } from '@/components/ui/modalContext'
+import { isCurrentTabClick } from '@/lib/navigationPreparation'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
@@ -60,6 +62,7 @@ const SETTINGS_NAV: RailItem[] = [
   { label: '高级设置', icon: Settings2, to: '/settings/advanced', active: pathname => pathname === '/settings/advanced' },
 ]
 function sidebarDestination(to: string, location: ReturnType<typeof useLocation>) {
+  if (to === '/' || to === '/portfolios' || to.startsWith('/accounts/')) return { to, workspaceSwitch: true }
   if (to !== '/settings' && to !== '/settings/advanced') return { to }
   const params = new URLSearchParams(location.search)
   params.set('settings', to === '/settings' ? 'alert' : 'advanced')
@@ -76,8 +79,7 @@ function clampSidebarWidth(width: number): number {
 }
 
 function initialSidebarWidth(): number {
-  if (typeof window === 'undefined') return DEFAULT_WIDTH
-  const width = Number.parseInt(window.localStorage.getItem(SIDEBAR_WIDTH_KEY) ?? '', 10)
+  const width = Number.parseInt(readLayoutPreference(SIDEBAR_WIDTH_KEY) ?? '', 10)
   return Number.isFinite(width) ? clampSidebarWidth(width) : DEFAULT_WIDTH
 }
 
@@ -176,8 +178,6 @@ function NavItem({ item }: { item: NavItemSpec }) {
   const location = useLocation()
   const settingsLink = useAccountSettingsLink()
   const active = item.active(sidebarPath(location), location.hash)
-  const editRoot = matchPath('/accounts/:id/edit/*', location.pathname)?.pathnameBase
-  const sameAccountSettings = !!editRoot && (item.to === editRoot || item.to?.startsWith(`${editRoot}/`))
   const Icon = item.icon
   const content = (
     <>
@@ -202,7 +202,6 @@ function NavItem({ item }: { item: NavItemSpec }) {
 
   return (
     <Link
-      viewTransition={!sameAccountSettings}
       {...(item.openSettingsFor != null ? settingsLink(item.openSettingsFor, 'basic') : sidebarDestination(item.to, location))}
       aria-current={active ? 'page' : undefined}
       className={`app-nav-link relative flex h-9 items-center gap-2 rounded-[9px] px-2.5 text-[14px] transition-colors motion-reduce:transition-none ${
@@ -237,7 +236,7 @@ export function AppSidebar({
   const [dragWidth, setDragWidth] = useState<number | null>(null)
   const saveWidth = (next: number) => {
     setWidth(next)
-    window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next))
+    saveLayoutPreference(SIDEBAR_WIDTH_KEY, next)
   }
 
   useEffect(() => {
@@ -279,17 +278,26 @@ export function AppSidebar({
 
   useEffect(() => {
     if (mobileOpen) closeButtonRef.current?.focus()
-    else if (wasMobileOpen.current) navigationTriggerRef?.current?.focus()
+    else if (wasMobileOpen.current && !topModal()) navigationTriggerRef?.current?.focus()
     wasMobileOpen.current = mobileOpen
   }, [mobileOpen, navigationTriggerRef])
 
   useEffect(() => {
     if (!mobileOpen) return
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose?.()
+    const desktop = window.matchMedia('(min-width: 48rem)')
+    const closeOnDesktop = () => { if (desktop.matches) onClose?.() }
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || topModal()) return
+      if (event.key === 'Escape') { event.preventDefault(); onClose?.() }
+      else trapTab(event, sidebarRef.current)
     }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
+    closeOnDesktop()
+    desktop.addEventListener('change', closeOnDesktop)
+    document.addEventListener('keydown', keydown)
+    return () => {
+      desktop.removeEventListener('change', closeOnDesktop)
+      document.removeEventListener('keydown', keydown)
+    }
   }, [mobileOpen, onClose])
 
   useLayoutEffect(() => {
@@ -342,19 +350,16 @@ export function AppSidebar({
     setSidebarCompact(false)
   }, [setSidebarCompact])
 
-  const signalAccount = activeAccount?.broker_type === SIGNAL_BROKER
+  const labels = journalLabels(activeAccount?.broker_type)
   const accountOverview: NavItemSpec[] = [
     { label: '账户概览', icon: LayoutDashboard, to: accountPath(), active: exact(accountPath()) },
-    ...(signalAccount ? [
-      { label: '信号记录', icon: Activity, to: accountPath('/signals'), active: exact(accountPath('/signals')) },
-    ] : []),
-      {
-        label: '执行记录',
-        icon: ClipboardList,
-        to: accountPath('/executions'),
-        active: (pathname: string) => pathname === accountPath('/executions') || pathname.startsWith(`${accountPath('/executions')}/`),
-      },
-      { label: '实盘绩效', icon: ChartLine, to: accountPath('/history'), active: exact(accountPath('/history')) },
+    {
+      label: labels.records,
+      icon: ClipboardList,
+      to: accountPath('/executions'),
+      active: pathname => pathname === accountPath('/executions') || pathname.startsWith(`${accountPath('/executions')}/`),
+    },
+    { label: labels.performance, icon: ChartLine, to: accountPath('/history'), active: exact(accountPath('/history')) },
   ]
   const accountSettings: NavItemSpec[] = [
     {
@@ -374,13 +379,14 @@ export function AppSidebar({
       <button
         type="button"
         aria-label="关闭主导航"
-        tabIndex={mobileOpen ? 0 : -1}
+        data-app-navigation=""
+        tabIndex={-1}
         onClick={onClose}
         className={`fixed inset-0 z-30 bg-ink-1/20 transition-opacity duration-200 motion-reduce:transition-none md:hidden ${
           mobileOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
       />
-      <aside
+      <aside data-app-navigation=""
         ref={sidebarRef}
         style={{
           '--sidebar-width': `${desktopCollapsed ? RAIL_WIDTH : (dragWidth ?? width)}px`,
@@ -391,7 +397,18 @@ export function AppSidebar({
         } ${desktopCollapsed ? 'md:px-1' : ''} ${
           mobileOpen ? 'visible translate-x-0' : 'invisible -translate-x-full md:visible'
         }`}
+        id="app-sidebar"
         aria-label="主导航"
+        data-return-focus={mobileOpen ? 'mobile-navigation-trigger' : undefined}
+        role={mobileOpen ? 'dialog' : undefined}
+        aria-modal={mobileOpen || undefined}
+        onClickCapture={event => {
+          // 当前高亮也可能指向详情的上级页；只有路径相同的普通点击才保留筛选。
+          const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[aria-current="page"]') : null
+          if (!link || link.pathname !== location.pathname || link.search || !isCurrentTabClick(event, link.target)) return
+          event.preventDefault()
+          onClose?.()
+        }}
       >
       <div className="mb-2 flex items-center justify-between px-2.5 md:hidden">
         <span className="text-[13px] font-medium text-ink-2">导航</span>

@@ -67,7 +67,7 @@ function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>)
 export function SignalParameterFields({ value, onChange, domestic }: Omit<Props, 'error'>) {
   const local = value.followAccountId == null
   return <>
-    <Row label="参数来源" hint={local && (domestic || value.independentParameters) ? '本地模拟' : '只读跟随'} top>
+    <Row label="合约参数来源" hint={local && (domestic || value.independentParameters) ? '本地模拟' : '只读查询'} top>
       <SignalAccountPicker label="合约参数来源" broker_type={value.quoteBroker}
         alternative={domestic || value.independentParameters ? '独立配置' : undefined}
         accountId={value.followAccountId} showConnection
@@ -80,8 +80,8 @@ export function SignalParameterFields({ value, onChange, domestic }: Omit<Props,
 
 export function SignalContractRules({ value, onChange, error, domestic }: Props) {
   const help = domestic
-    ? '独立配置时，同品种各月份合约共用本地参数。跟随时，按实际合约查询来源账户的保证金和手续费。'
-    : '独立配置使用手填档位。跟随时可沿用账户设置。合约杠杆决定模拟保证金，组合杠杆决定目标仓位。设置只影响模拟，持仓期间请保持保证金模式不变。'
+    ? '独立配置时，同品种各月份合约共用本地参数。选择来源账户时，按实际合约查询来源账户的保证金和手续费。'
+    : '独立配置使用手填档位。选择来源账户时可沿用账户设置。合约杠杆决定模拟保证金，组合杠杆决定目标仓位。设置只影响模拟，持仓期间请保持保证金模式不变。'
   return <section aria-label="合约模拟" className="min-w-0 border-t border-line pt-4">
     <div className="flex items-center gap-1.5">
       <h2 className="text-base font-semibold text-ink-1">合约模拟</h2>

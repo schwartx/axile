@@ -29,8 +29,8 @@ def run_server(
     reload: bool = False,
     reload_dirs: list[Path] | None = None,
     private_rules: dict | None = None,
-) -> None:
-    """验证启动选项，发行层可以注入双链数据库迁移。"""
+) -> bool:
+    """运行服务并返回向导保存配置后是否需要重新启动。"""
     from axile.shared.config import settings
 
     if workers not in (None, 1):
@@ -52,8 +52,8 @@ def run_server(
             watch_filter=PythonFilter(),
             sigint_timeout=15,
         )
-    else:
-        _launch(host, port, algorithms, private_rules)
+        return False
+    return _launch(host, port, algorithms, private_rules)
 
 
 def _launch(host, port, algorithms, private_rules):
@@ -61,7 +61,7 @@ def _launch(host, port, algorithms, private_rules):
 
     set_algorithm_directories(algorithms)
     os.environ[ALGORITHM_DIRECTORIES_ENV] = os.pathsep.join(map(str, algorithms))
-    asyncio.run(_run(host, port, private_rules))
+    return asyncio.run(_run(host, port, private_rules))
 
 
 async def _run(host, port, private_rules, *, headless=False):
@@ -69,8 +69,11 @@ async def _run(host, port, private_rules, *, headless=False):
 
     async with serve(host, port, private_rules=private_rules, headless=headless) as (server, running, address):
         loop = asyncio.get_running_loop()
+        interrupted = False
 
         def stop(signum, frame):
+            nonlocal interrupted
+            interrupted = True
             loop.call_soon_threadsafe(server.stop)
 
         signals = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
@@ -78,6 +81,7 @@ async def _run(host, port, private_rules, *, headless=False):
             if not headless:
                 print(address, flush=True)
             await asyncio.shield(running)
+            return not interrupted
         finally:
             for sig, handler in signals.items():
                 signal.signal(sig, handler)

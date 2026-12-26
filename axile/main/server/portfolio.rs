@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use axile_accounting::engine::Targets;
 use axile_storage::account::{
-    account_target_view, config_key, portfolio_operation, portfolio_query, target_operation,
+    account_target_view, config_key, portfolio_operation, portfolio_query, sizing_config,
+    target_operation,
 };
 use axum::{
     extract::{FromRequestParts, Path, State},
@@ -34,6 +35,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/portfolio/{portfolio_id}/archive", post(archive))
         .route("/portfolio/{portfolio_id}/restore", post(restore))
         .route("/portfolio/{portfolio_id}/target_snapshot", get(snapshot))
+        .route("/portfolio/target_snapshots", get(snapshots))
         .route(
             "/portfolio/{portfolio_id}/target_snapshot/refresh",
             post(refresh_portfolio),
@@ -74,6 +76,24 @@ async fn list(State(app): State<App>, q: Params) -> Result<Json<Value>> {
 
 async fn info(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
     app.operation(portfolio_query, json!({"op":"get","portfolio_id":id}))
+        .await
+        .map(Json)
+}
+
+// 列表首屏按组读取，限制每个读事务的大小，不触发计算或写入。
+async fn snapshots(State(app): State<App>, q: Params) -> Result<Json<Value>> {
+    q.only(&["ids"])?;
+    let mut ids = Vec::new();
+    for item in q.required("ids")?.split(',') {
+        let id = super::params::decimal_id(item)
+            .filter(|id| *id > 0)
+            .ok_or_else(|| Error::invalid("组合 ID 必须为正整数"))?;
+        if ids.len() >= 50 {
+            return Err(Error::invalid("一次最多读取 50 个组合目标"));
+        }
+        ids.push(id);
+    }
+    app.operation(portfolio_query, json!({"op":"target_snapshots","ids":ids}))
         .await
         .map(Json)
 }
@@ -317,6 +337,7 @@ async fn refresh(app: App, id: i64, by_account: bool) -> Result<Json<Value>> {
     let context = app.operation(portfolio_operation, request).await?;
     let account_id = account
         .ok_or_else(|| Error::invalid("保存或刷新生效目标需要真实账户，请先绑定或选择账户"))?;
+    super::select_request(account_id);
     let account = &context["account"];
     let snapshot = calculate(&app, account, portfolio, by_account).await?;
     if !by_account {
@@ -363,10 +384,11 @@ async fn calculate(
     }
     let raw =
         json!({"targets":result.targets,"mode":result.mode,"closed_symbols":result.closed_symbols});
+    let (long, short) = (leverage("long_leverage")?, leverage("short_leverage")?);
     let normalized = normalize(
         &raw,
-        leverage("long_leverage")?,
-        leverage("short_leverage")?,
+        long,
+        short,
         precision,
         plugins["futures"][broker] == true,
     )
@@ -376,6 +398,9 @@ async fn calculate(
         "by_account":by_account, "calculated_at":now(), "target_mode":result.mode,
         "raw_weights":raw["targets"], "normalized_weights":normalized
     });
+    if by_account {
+        fields["sizing_config"] = sizing_config(account, long, short);
+    }
     if !result.closed_symbols.is_empty() {
         fields["portfolio_closed_symbols"] = json!(result.closed_symbols);
     }
@@ -387,10 +412,8 @@ async fn calculate(
 
 fn calculation_error(error: &Value) -> Error {
     let message = error["message"].as_str().unwrap_or_default();
-    let mut detail = json!({"message":format!("自定义组合函数执行失败：{message}"),
-        "technical_detail":message, "traceback":error["formatted_traceback"],
-        "exception_type":"PortfolioFunctionError"});
-    for field in ["error_scope", "diagnostics"] {
+    let mut detail = json!({"message":format!("自定义组合函数执行失败：{message}")});
+    for field in ["error_scope", "error_line", "error_offset", "error_type"] {
         if !error[field].is_null() {
             detail[field] = error[field].clone();
         }
@@ -400,16 +423,13 @@ fn calculation_error(error: &Value) -> Error {
 
 fn rpc_error(status: tonic::Status) -> Value {
     let data = crate::pb::error_details(&status).unwrap_or_default();
-    let msg = data["technical_detail"]
-        .as_str()
-        .unwrap_or_else(|| status.message());
+    let msg = status.message();
     let kind = match status.code() {
         tonic::Code::DeadlineExceeded => "TimeoutError",
         tonic::Code::FailedPrecondition if data["code"].is_null() => "AccountConnectionUnavailable",
         _ => "AccountRPCError",
     };
-    json!({"message":msg,"error_type":kind, "error_message":msg, "error_scope":data["error_scope"],
-        "formatted_traceback":data["traceback"], "diagnostics":data["diagnostics"]})
+    json!({"message":msg,"error_type":kind, "error_scope":data["error_scope"]})
 }
 
 #[derive(Deserialize)]
@@ -486,6 +506,7 @@ async fn trial(State(app): State<App>, Input(body): Input<Value>) -> Result<Json
             .spawn(live_trial(app, id, input))
             .await?;
     }
+    super::select_request(0);
     let broker = input
         .simulation_broker
         .as_deref()
@@ -747,6 +768,7 @@ async fn live_trial(app: App, id: i64, input: Trial) -> Result<Json<Value>> {
             json!({"op":"validation_context","account_id":id}),
         )
         .await?;
+    super::select_request(id);
     let overrides = input.leverage_overrides.unwrap_or_default();
     if !overrides.is_null() {
         let broker = account["broker_type"]
@@ -801,12 +823,18 @@ async fn live_trial(app: App, id: i64, input: Trial) -> Result<Json<Value>> {
 
 fn trial_result(result: &Value, preview: Value, cache_enabled: bool) -> Json<Value> {
     let error = &result["error"];
+    // @trace $试跑结果
+    trace!(
+        passed = error.is_null(),
+        line = error["error_line"].as_u64(),
+        offset = error["error_offset"].as_u64()
+    );
     let mut data = json!({
         "valid":error.is_null(), "target":result["targets"],
         "target_mode":if error.is_null() { result["mode"].as_str().unwrap_or("weight") } else { "weight" },
-        "error":error["message"],"traceback":error["formatted_traceback"],
+        "error":error["message"],
         "error_line":error["error_line"],"error_offset":error["error_offset"],
-        "error_type":error["error_type"],"error_message":error["error_message"],
+        "error_type":error["error_type"],
         "output":result["output"],
     });
     if let Some(output) = data["output"].as_object_mut().filter(|_| cache_enabled) {

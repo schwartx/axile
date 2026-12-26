@@ -7,10 +7,14 @@ import traceback
 from collections.abc import Callable
 
 from axile.portfolio.context import Context
+from axile.portfolio.errors import editor_error
 from axile.portfolio.target import PortfolioTarget
 from axile.shared.connection_state import connection_error_scope
 from axile.shared.function_contract import accepts_context
 from axile.shared.termination import ExecutionTerminated
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 class PortfolioFunctionError(ValueError):
@@ -23,19 +27,23 @@ class PortfolioFunctionError(ValueError):
         error_line: int | None = None,
         error_offset: int | None = None,
         error_type: str | None = None,
-        error_message: str | None = None,
-        formatted_traceback: str | None = None,
         error_scope: str | None = None,
-        diagnostics: object = None,
     ) -> None:
         super().__init__(message)
         self.error_line: int | None = error_line
         self.error_offset: int | None = error_offset
         self.error_type: str | None = error_type
-        self.error_message: str | None = error_message
-        self.formatted_traceback: str | None = formatted_traceback
         self.error_scope = error_scope
-        self.diagnostics = diagnostics
+
+    def result(self) -> dict[str, object]:
+        """编辑器使用出错位置和类别，不读取额外异常属性。"""
+        return {
+            "message": str(self),
+            "error_line": self.error_line,
+            "error_offset": self.error_offset,
+            "error_type": self.error_type,
+            "error_scope": self.error_scope,
+        }
 
 
 def _error_from_exception(exc: BaseException) -> PortfolioFunctionError:
@@ -43,23 +51,21 @@ def _error_from_exception(exc: BaseException) -> PortfolioFunctionError:
     line = exc.lineno if isinstance(exc, SyntaxError) else None
     offset = exc.offset if isinstance(exc, SyntaxError) else None
     if line is None:
-        for frame in traceback.extract_tb(exc.__traceback__):
-            if frame.filename == "<portfolio>":
-                line = frame.lineno
-    message = (
-        getattr(exc, "technical_detail", None)
-        or (exc.msg if isinstance(exc, SyntaxError) else str(exc))
-        or type(exc).__name__
-    )
+        for frame, location in traceback.walk_tb(exc.__traceback__):
+            if frame.f_code.co_filename == "<portfolio>":
+                line = location
+    error_type, message = editor_error(exc)
+    scope = connection_error_scope(exc)
+    if scope:
+        message = "请先检查账户连接"
+    # @trace $用户函数中止
+    trace(line, offset, error_type, scope is not None)
     return PortfolioFunctionError(
         message,
         error_line=line,
         error_offset=offset,
-        error_type=type(exc).__name__,
-        error_message=message,
-        formatted_traceback=getattr(exc, "formatted_traceback", None) or "".join(traceback.format_exception(exc)),
-        error_scope=connection_error_scope(exc),
-        diagnostics=getattr(exc, "diagnostics", None),
+        error_type=error_type,
+        error_scope=scope,
     )
 
 
@@ -81,17 +87,17 @@ def calculate_portfolio_target(
         if checkpoint is None:
             return _evaluate(code, context, namespace)
 
-        def trace(frame, event, _arg):
+        def check_line(frame, event, _arg):
             if frame.f_code.co_filename != "<portfolio>":
                 return None
             if event == "line":
                 checkpoint()
-            return trace
+            return check_line
 
         checkpoint()
         previous = sys.gettrace()
         try:
-            sys.settrace(trace)
+            sys.settrace(check_line)
             return _evaluate(code, context, namespace)
         finally:
             sys.settrace(previous)
@@ -106,6 +112,8 @@ def calculate_portfolio_target(
 
 
 def _evaluate(code: str, context: Context, namespace: dict[str, object]) -> PortfolioTarget:
+    # @trace 开始计算组合目标
+    trace()
     exec(compile(code, "<portfolio>", "exec"), namespace)  # noqa: S102 - 用户明确提供 Python 函数
     function = namespace.get("calculate_portfolio")
     if not callable(function):
@@ -114,6 +122,8 @@ def _evaluate(code: str, context: Context, namespace: dict[str, object]) -> Port
         raise TypeError("calculate_portfolio 必须是同步函数，且只能接收一个位置参数 context")
     target = PortfolioTarget.from_result(function(context))
     target.reference_quotes = context.reference_quotes
+    # @trace 组合已返回目标
+    trace()
     return target
 
 
