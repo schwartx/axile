@@ -24,6 +24,7 @@ interface HoldingDetailProps {
   orders: OrdersState
   currency?: string
   units?: BrokerCapability['units']
+  forbidden?: boolean
   dataStale?: boolean
   refreshing?: boolean
   restoreFocus?: boolean
@@ -53,6 +54,7 @@ function actionText(actions: HoldingAction[] | null, unit: string, shares: boole
 }
 
 function goalText(goal: HoldingTarget, target: TargetWeightSnapshot | null, unit: string): string {
+  if (goal.forbidden) return '保留原仓'
   if (goal.quantity != null) return quantityText(goal.quantity, unit)
   if (!target?.calculated_at) return '未计算'
   return executableTargetFallbackText(target.sizing?.status, goal.evidence, unit)
@@ -91,7 +93,7 @@ function HoldingSummary({ props, book, goal, unit }: { props: HoldingDetailProps
   return <dl className="flex min-w-0 flex-wrap items-baseline gap-x-8 gap-y-2">
     <Fact label="当前持仓" value={bookText(book, unit)} compact />
     <Fact label="目标持仓" value={goalText(goal, props.target, unit)} tone="target" compact />
-    <Fact label="待调" value={props.dataStale ? '待确认' : actionText(actions, unit, props.units?.quantity_kind === 'share')} tone={actions?.length ? 'warn' : 'normal'} compact />
+    <Fact label="待调" value={goal.forbidden ? '禁投' : props.dataStale ? '待确认' : actionText(actions, unit, props.units?.quantity_kind === 'share')} tone={actions?.length ? 'warn' : 'normal'} compact />
   </dl>
 }
 
@@ -165,6 +167,7 @@ function CalculationParameters({ evidence, unit, currency, executionId }: { evid
 
 function CalculationStatus({ target, goal }: { target: TargetWeightSnapshot | null; goal: HoldingTarget }) {
   const sizing = target?.sizing
+  if (goal.forbidden) return <p className="mt-3 text-[13px] text-ink-2">当前禁投，常规调仓保留原仓。</p>
   if (!goal.sizingAvailable) {
     const unavailable = sizing?.status ? sizingAvailabilityText(sizing.status) : '该次目标未保存数量换算依据'
     return <p className="mt-3 text-[13px] text-ink-2">{unavailable}</p>
@@ -221,7 +224,7 @@ export function HoldingDetailDialog(props: HoldingDetailProps) {
   const code = symbol ?? ''
   const unit = props.units?.quantity_label ?? ''
   const book = holdingBook(props.positions, code, props.observed)
-  const goal = holdingTarget(props.target, code)
+  const goal = holdingTarget(props.target, code, props.forbidden)
   return <CenteredModal open={symbol != null} title={`${code} · 持仓与目标`} onClose={onClose} restoreFocus={props.restoreFocus} widthClassName="w-[1200px]"
     footer={<div className="border-t border-line"><CalculationMetadata target={props.target} observedAt={props.observedAt} /></div>}>
     <div className="mb-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-line pb-3">

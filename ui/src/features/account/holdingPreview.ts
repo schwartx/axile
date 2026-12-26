@@ -1,5 +1,6 @@
 import type { Position } from '@/lib/api/runtime/account_pb'
 import type { RebalancePlan } from '@/lib/derive'
+import { adjustmentText } from '@/lib/holdingComparison'
 import { formatObservedAt } from '@/lib/scheduleTime'
 import type { AccountRebalancePlan } from '@/types/api'
 
@@ -10,7 +11,7 @@ export function rebalanceHeadline(plan: AccountRebalancePlan | null, holdingsCou
   if (plan.off_symbol_count > 0) {
     return holdingsCount === 0 && plan.rows.length > 0 && plan.rows.every(row => row.action === 'open')
       ? `空仓 · ${plan.off_symbol_count} 只待建仓`
-      : `${plan.off_symbol_count} 只待调整`
+      : adjustmentText(plan.off_symbol_count, plan)
   }
   return holdingsCount === 0 && plan.rows.length === 0 ? '空仓 · 与目标一致' : '已调仓到位'
 }
@@ -107,6 +108,6 @@ export function currentHoldingPreview(
 /** 预计总换手为所有待调整品种绝对权重差之和。 */
 export function rebalanceTurnover(plan: RebalancePlan): number {
   return plan.rows
-    .filter((row) => row.action !== 'aligned')
+    .filter((row) => row.side !== 'none')
     .reduce((sum, row) => sum + row.amount, 0)
 }

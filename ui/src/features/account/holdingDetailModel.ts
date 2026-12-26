@@ -145,6 +145,7 @@ export interface HoldingTarget {
   quantity: number | null
   evidence: TargetSizingRow | null
   sizingAvailable: boolean
+  forbidden?: boolean
 }
 
 // 同批禁投品种没有换算行。只在本次执行的单品种明细里使用完整的冻结行。
@@ -158,9 +159,9 @@ function currentSizing(target: TargetWeightSnapshot, symbol: string, row: Target
 }
 
 /** 目标只认冻结的换算结果；对照接口按行情估算的数量不充当执行记录。 */
-export function holdingTarget(target: TargetWeightSnapshot | null, symbol: string): HoldingTarget {
+export function holdingTarget(target: TargetWeightSnapshot | null, symbol: string, forbidden = false): HoldingTarget {
   if (!target?.calculated_at || target.portfolio_closed_symbols?.some(closed => sameHoldingSymbol(closed, symbol))) {
-    return { weight: null, quantity: null, evidence: null, sizingAvailable: false }
+    return { weight: null, quantity: null, evidence: null, sizingAvailable: false, forbidden }
   }
   const evidence = symbolEntry(target.sizing?.rows, symbol) ?? null
   const sizingAvailable = target.sizing?.status === 'available' || currentSizing(target, symbol, evidence)
@@ -168,7 +169,7 @@ export function holdingTarget(target: TargetWeightSnapshot | null, symbol: strin
   const raw = finite(symbolEntry(direct ? target.raw_targets : target.account_weights ?? target.weights, symbol) ?? 0)
   const quantity = raw === 0 ? 0 : sizingAvailable
     ? finite(evidence?.target_quantity ?? symbolEntry(target.quantities, symbol)) : null
-  return { weight: direct ? null : raw, quantity, evidence, sizingAvailable }
+  return { weight: direct ? null : raw, quantity: forbidden ? null : quantity, evidence, sizingAvailable, forbidden }
 }
 
 export interface HoldingAction {

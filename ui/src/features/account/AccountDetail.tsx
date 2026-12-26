@@ -1,3 +1,4 @@
+import { matchesControl } from '@/lib/holdingComparison'
 import { AccountChanges } from '@/features/account/AccountChanges'
 import { updateAccount } from '@/features/account/updateAccount'
 import { command, Fact } from '@/lib/api/runtime'
@@ -579,7 +580,7 @@ export function AccountDetail({
               </div>
               {estimate && <div className="mt-1"><Exposure estimate={estimate} /></div>}
               {closedComparison && <p className="mt-1 text-[13px] text-ink-2">{closedComparison}</p>}
-              {latestAssets && plan.off > 0 && (
+              {latestAssets && plan.buys + plan.sells > 0 && (
                 <>
                   <div className="mt-1 text-[14px] text-ink-2">
                     卖 {plan.sells} · 买 {plan.buys}{plan.flips > 0 ? ` · 翻向 ${plan.flips}` : ''}
@@ -615,6 +616,7 @@ export function AccountDetail({
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
             observedAt={observedAt}
+            forbidden={matchesControl(selectedSymbol ?? '', item, 'forbidden_symbols')}
             target={weights.data} orders={currentOrders} currency={item.currency} units={brokerDescriptor?.units}
             refreshing={refreshingAssets}
             dataStale={!latestAssets || !weights.data}

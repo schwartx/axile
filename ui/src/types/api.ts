@@ -477,6 +477,7 @@ export interface AccountOverview {
   updated_at: string
   observation_id: number | null
   target: TargetWeightSnapshot
+  forbidden_symbols?: string[]
   comparison: AccountRebalancePlan | null
   ledger?: { instanceId: string; generation: bigint; assets?: LiveAssets }
   account_id: number
@@ -512,7 +513,7 @@ export interface AccountOverview {
   last_exec_at: string | null
   /** 最近一次执行器输出状态（SUCCEEDED/BLOCKED/FAILED 等）；无记录为 null。 */
   last_output_status?: string | null
-  /** 持仓相对目标待调整品种数；缺快照或目标为 null，不无证推定 0。 */
+  /** 持仓相对目标的偏离数，含禁投保留的仓位；缺快照或目标为 null，不无证推定 0。 */
   off_symbol_count?: number | null
   signal_reconciliation_pending?: 'positions' | 'target' | null
 }
@@ -535,7 +536,7 @@ export interface AccountRebalancePlanRow {
   current_quantity: number | null
   target_quantity: number | null
   reference_quote_time?: string
-  action: 'aligned' | 'increase' | 'reduce' | 'open' | 'close' | 'flip'
+  action: 'aligned' | 'increase' | 'reduce' | 'open' | 'close' | 'flip' | 'forbidden'
   side: 'buy' | 'sell' | 'none'
   aligned: boolean
 }
