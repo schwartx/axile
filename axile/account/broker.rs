@@ -176,7 +176,7 @@ impl Host {
         ticket: Option<u64>,
     ) -> Result<Charge> {
         meter.acquire(op, symbol, order, ticket).inspect_err(|e| {
-            if !meter.is_order_query() || e.reason() != Some("COMMON.ACCOUNT_CONTROL.BLOCKED") {
+            if !meter.is_manual_query(op) || e.reason() != Some("COMMON.ACCOUNT_CONTROL.BLOCKED") {
                 return;
             }
             let account = self.account.read().unwrap().upgrade();

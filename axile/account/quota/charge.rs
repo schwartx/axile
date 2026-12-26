@@ -127,8 +127,9 @@ impl<'a> Meter<'a> {
         result
     }
 
-    pub(in crate::runtime) fn is_order_query(&self) -> bool {
-        self.source == "order_query"
+    pub(in crate::runtime) fn is_manual_query(&self, op: &str) -> bool {
+        // 手动撤单也可能先查原单，查单被拦时还没有进入撤单发送路径。
+        self.source == "order_query" || (self.source == "manual_cancel" && op == "query_order")
     }
 
     pub fn acquire(

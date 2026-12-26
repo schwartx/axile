@@ -249,6 +249,12 @@ typedef struct {
    order, open_orders, recent_orders {symbol,order_id} -> orders
    order_trades, recent_trades {symbol,order_id} -> trades
      A null filter means all symbols or orders in the current session.
+   metered_recent_trades null -> trades for all symbols
+     Optional for brokers declaring metered_recent_trades: true. The host
+     makes no initial charge. Call meter before each discovery request and
+     before every trade lookup, including the first, with its actual symbol.
+     Stop when meter denies a request. Single-symbol and legacy callers use
+     recent_trades, for which the host already charges the first lookup.
    quotes, subscribe {symbols,contracts,timeout?,valuation?} -> quotes
      contracts maps symbols to {exchange,tick,multiplier}. timeout is in seconds.
      Public sessions must return quotes via AxCall.quotes. A trading session
