@@ -29,7 +29,7 @@ use axile_core::runtime;
 #[cfg(feature = "python")]
 #[path = "main/supervisor/mod.rs"]
 mod supervisor;
-pub use account::{settle_follow, Request, Summary};
+pub use account::{settle_follow, settle_stock_fills, Request, Summary};
 #[cfg(all(feature = "runtime", not(feature = "python")))]
 pub use axile_accounting::engine::{Failure, Notice, PositionView, QuoteRequest};
 pub use exchange::{Exchange, Fill, Order};

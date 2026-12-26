@@ -1,5 +1,5 @@
 use super::*;
-use axile_trading::{settle_follow, Request};
+use axile_trading::{settle_stock_fills, Request};
 use std::collections::BTreeMap;
 
 type Targets = BTreeMap<String, f64>;
@@ -18,6 +18,38 @@ impl Record {
 impl Book {
     pub(super) fn positions(&self) -> impl Iterator<Item = &Value> {
         self.assets["positions"].as_array().into_iter().flatten()
+    }
+
+    fn release_stock_purchases(&mut self, now: DateTime<chrono::Utc>) -> Result<()> {
+        // 只释放模拟买入造成的冻结，不能把用户手工指定的不可用股数也放开。
+        if !self
+            .positions()
+            .any(|p| p["today_volume"].as_f64().is_some_and(|v| v > 0.))
+        {
+            return Ok(());
+        }
+        let shanghai = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        let updated = self.assets["update_time"]
+            .as_str()
+            .context("缺少股票持仓时间")?;
+        let bought = DateTime::parse_from_rfc3339(updated)?
+            .with_timezone(&shanghai)
+            .date_naive();
+        let today = now.with_timezone(&shanghai).date_naive();
+        if axile_accounting::calendar::next_trading_day(bought).is_some_and(|day| day <= today) {
+            for p in self.assets["positions"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                let bought = p["today_volume"].as_f64().unwrap_or_default();
+                let free = p["available_volume"].as_f64().context("缺少股票可卖数量")?;
+                let volume = p["volume"].as_f64().context("缺少股票持仓数量")?;
+                p["available_volume"] = json!((free + bought).min(volume));
+                p["today_volume"] = json!(0.);
+            }
+        }
+        Ok(())
     }
 
     fn quantities(&self, hedge: bool) -> Result<Targets> {
@@ -57,6 +89,9 @@ impl Book {
 
 impl Local {
     pub(super) fn assets(&self, book: &mut Book, args: &Value, c: &AxCall) -> Result<()> {
+        if self.stock() {
+            book.release_stock_purchases(self.now()?)?;
+        }
         let assets = if args["refresh"] == true {
             book.assets.clone()
         } else {
@@ -64,7 +99,10 @@ impl Local {
             book.quotes = json!({});
             self.fetch(book, &symbols)?;
             if self.stock() {
-                self.stocks(book, None)?.0
+                // 拒单也会触发收尾资金刷新。保留本轮估值，不能退回上次成交的权益。
+                let (assets, _) = self.stocks(book, None)?;
+                book.assets = assets.clone();
+                assets
             } else {
                 let (assets, report, _) = self.contract_settlement(book, None)?;
                 if args["execution_id"]
@@ -126,10 +164,31 @@ impl Local {
 
     fn stocks(&self, book: &Book, trade: Option<(&Record, f64, f64)>) -> Result<(Value, Fill)> {
         let previous = book.quantities(false)?;
+        let mut availability = BTreeMap::new();
+        for p in book.positions() {
+            let symbol = p["symbol"].as_str().context("缺少持仓标的")?;
+            let free = p["available_volume"].as_f64().context("缺少股票可卖数量")?;
+            let today = p["today_volume"].as_f64().unwrap_or_default();
+            availability.insert(symbol, (free, today));
+        }
         let mut targets = previous.clone();
         let mut fill = Fill::default();
         if let Some((row, qty, price)) = trade {
             let buy = row.direction == "BUY";
+            let (free, today) = availability.entry(&row.symbol).or_default();
+            if buy {
+                *today += qty;
+            } else if qty > *free {
+                return Ok((
+                    book.assets.clone(),
+                    Fill {
+                        rejection: "卖出数量超过可卖数量".into(),
+                        ..Default::default()
+                    },
+                ));
+            } else {
+                *free -= qty;
+            }
             *targets.entry(row.symbol.clone()).or_default() += if buy { qty } else { -qty };
             fill = Fill {
                 volume: qty,
@@ -141,16 +200,22 @@ impl Local {
         }
         let mut rows = Vec::new();
         for (s, &target) in &targets {
+            let mark = book.quotes[s]["last_price"]
+                .as_f64()
+                .context("缺少股票行情")?;
             let price = match trade {
                 Some((order, _, p)) if &order.symbol == s => p,
-                _ => book.quotes[s]["last_price"]
-                    .as_f64()
-                    .context("缺少股票行情")?,
+                _ => mark,
             };
-            rows.push((previous.get(s).copied().unwrap_or_default(), target, price));
+            rows.push((
+                previous.get(s).copied().unwrap_or_default(),
+                target,
+                price,
+                mark,
+            ));
         }
         let mut assets = book.assets.clone();
-        let (status, equity, cash, fee, value, values) = settle_follow(
+        let (status, equity, cash, fee, value, values) = settle_stock_fills(
             assets["total_asset"].as_f64().context("缺少总资产")?,
             assets["available_cash"].as_f64().context("缺少可用资金")?,
             self.config["follow_fee_bps"].as_f64().unwrap_or(5.),
@@ -169,9 +234,19 @@ impl Local {
         assets["total_asset"] = json!(equity);
         assets["available_cash"] = json!(cash);
         assets["market_value"] = json!(value);
-        assets["positions"]=Value::Array(targets.keys().zip(rows).zip(values).filter(|((_,r),_)|r.1!=0.).map(|((s,(_,qty,price)),v)|{
-            json!({"symbol":s,"direction":"多头","volume":qty,"available_volume":qty,"market_value":v,"last_price":price})
-        }).collect());
+        assets["positions"] = Value::Array(
+            targets
+                .keys()
+                .zip(rows)
+                .zip(values)
+                .filter(|((_, row), _)| row.1 != 0.)
+                .map(|((symbol, (_, qty, _, mark)), value)| {
+                    let (free, today) = availability[symbol.as_str()];
+                    json!({"symbol":symbol,"direction":"多头","volume":qty,"available_volume":free,
+                    "today_volume":today,"market_value":value,"last_price":mark})
+                })
+                .collect(),
+        );
         fill.fee = fee;
         Ok((assets, fill))
     }
@@ -235,6 +310,7 @@ impl Local {
         price: f64,
     ) -> Result<Fill> {
         let (assets, fill) = if self.stock() {
+            book.release_stock_purchases(self.now()?)?;
             self.stocks(book, Some((row, qty, price)))?
         } else {
             let (assets, report, unit) = self.contract_settlement(book, Some((row, qty)))?;

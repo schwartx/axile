@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import UTC
+from functools import partial
 
 import pytest
 
@@ -12,11 +13,11 @@ from axile_protocol import account_pb2 as pb
 from axile_protocol.quota_pb2 import Field, Object
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
-from tests.support._execution_test_support import signal_account
+from tests.support._execution_test_support import create_account, signal_account
 from tests.workflows.test_account_rpc import account_rpc
 
 
-def quotes(code, symbols):
+def quotes(code, symbols, *, ask=10.0):
     return {
         s: PriceData(
             symbol=s,
@@ -25,7 +26,7 @@ def quotes(code, symbols):
             price_tick=0.01,
             volume_multiple=10,
             bids=[(9.99, 1000.0)],
-            asks=[(10.0, 1000.0)],
+            asks=[(ask, 1000.0)],
             volume=100.0,
             timestamp=clock_now_ms(),
             update_time=clock_now_iso(tz=UTC),
@@ -119,3 +120,57 @@ async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
         assert not stopped["is_started"]
         closed = await assets(stub)
         assert not closed.positions and closed.total_asset == pytest.approx(9997.001)
+
+
+@pytest.fixture
+def stock(native_database, monkeypatch):
+    sql(
+        native_database,
+        "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
+        ("stock", "cn_stock", "", 0, 0),
+    )
+    shares = dict(symbol="600000.SH", direction="多头", volume=200, available_volume=100, market_value=None)
+    opening = dict(total_asset=10000, available_cash=8000, currency="CNY", positions=[shares])
+    create_account(
+        native_database,
+        portfolio_id=1,
+        market="cn_stock",
+        broker_type="rebalance_signal",
+        account_config=dict(quote_source=dict(kind="custom", code="test"), manual_assets=opening),
+        algorithm={"method": "SINGLE-MAKER", "params": {}},
+    )
+    monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", partial(quotes, ask=10.01))
+    return native_database
+
+
+async def stock_target(path, target, hour):
+    code = f"def calculate_portfolio(context): return {{'mode':'quantity','targets':{{'600000.SH':{target}}}}}"
+    sql(path, "UPDATE portfolio SET custom_calc_py_code=? WHERE id=1", (code,))
+    async with account_rpc(path) as (stub, _, clock, _):
+        clock.advance_to(clock.time_us() + hour * 3_600_000_000)
+        order = pb.ExecuteRequest(command_id=f"stock-{hour}", kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
+        await finish(stub, clock, await stub.Execute(order))
+
+
+@pytest.mark.anyio
+async def test_stock_cash_uses_fill_but_equity_uses_last_price(stock):
+    """有买卖价差时，成交后的持仓不能整仓改用成交价估值。"""
+    await stock_target(stock, 300, 1)
+    request = dict(account_id=1, limit=1, include_simulation=True)
+    (record,) = native_store_call(stock, "signal_records", request)["items"]
+    assert record["targets"] == {"600000.SH": 300}
+    assert record["simulation"]["cash"] == 6998.50
+    assert record["simulation"]["equity"] == 9998.50
+    assert record["simulation"]["fee"] == 0.50
+
+
+@pytest.mark.anyio
+async def test_stock_sale_preserves_new_shares_and_prior_freeze_across_restart(stock):
+    """周五先买 100 股再卖完 100 股可卖旧仓，周一只解冻这次买入的 100 股。"""
+    await stock_target(stock, 300, 1)
+    await stock_target(stock, 200, 2)
+    async with account_rpc(stock) as (stub, _, clock, _):
+        clock.advance_to(clock.time_us() + 73 * 3_600_000_000)
+        assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
+        (position,) = (await assets(stub)).positions
+        assert (position.volume, position.available_volume) == (200, 100)

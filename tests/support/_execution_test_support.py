@@ -43,11 +43,13 @@ def account_reports(path):
         close()
 
 
-def signal_account(path, *, portfolio_id=None):
+def signal_account(path, *, portfolio_id=None, cron_expr="", market="cn_futures"):
     create_account(
         path,
         portfolio_id=portfolio_id,
         broker_type="rebalance_signal",
+        market=market,
+        cron_expr=cron_expr,
         account_config=dict(
             quote_source=dict(kind="custom", code="test"),
             manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
