@@ -1,4 +1,6 @@
-import { useId, useState, type ReactNode } from 'react'
+import { memo, useId, type ReactNode } from 'react'
+import { recordNumber as number } from '@/features/account/recordNumbers'
+import { useRecordDetails } from '@/features/account/useRecordDetails'
 import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { orderDirection, orderOffset } from '@/features/account/currentOrdersModel'
@@ -39,7 +41,6 @@ function OrderDetailPanel({ order, broker_type, units, formatTime, copy, showAve
   copy: (value?: string, label?: string) => Promise<void>
   showAverage: boolean
 }) {
-  const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
   const fields = orderDetails(order)
   const commonKeys = new Set(['time_in_force', 'cum_quote'])
   const columnKeys = new Set(orderColumns(broker_type).map(column => column.key))
@@ -91,13 +92,12 @@ interface Props {
   statusText?: (order: CurrentOrder) => string
 }
 
-function Row({ order, broker_type, units, formatTime, action, statusText, showAverage = true }: Omit<Props, 'orders'> & { order: CurrentOrder }) {
-  const [expanded, setExpanded] = useState(false)
+const Row = memo(function Row({ order, broker_type, units, formatTime, action, statusText, showAverage = true }: Omit<Props, 'orders'> & { order: CurrentOrder }) {
+  const { expanded, mounted, toggle } = useRecordDetails()
   const panel = useId()
   const toast = useToastStore(state => state.toast)
   const columns = orderColumns(broker_type)
   const status = statusText?.(order) ?? (order.uncertain ? '待确认' : order.status)
-  const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
   const copy = async (value = order.orderId, label = '订单编号') => {
     try { await navigator.clipboard.writeText(value); toast(`${label}已复制`) }
     catch { toast('复制失败，请选中编号手动复制') }
@@ -115,35 +115,34 @@ function Row({ order, broker_type, units, formatTime, action, statusText, showAv
       {columns.map(column => <td key={column.key} data-numeric={column.numeric || undefined} className={column.numeric ? 'num text-right' : ''}><OverflowText text={column.text(order)} /></td>)}
       {action && <td>{action(order)}</td>}
       <td className="sticky right-0 w-8 bg-dialog"><button type="button" aria-expanded={expanded} aria-controls={panel} aria-label={`${expanded ? '收起' : '展开'}委托 ${order.orderId}`}
-        onClick={() => setExpanded(value => !value)} className="flex min-h-8 w-full cursor-pointer items-center justify-end text-ink-3 hover:text-ink-1">
+        onClick={toggle} className="flex min-h-8 w-full cursor-pointer items-center justify-end text-ink-3 hover:text-ink-1">
         <ChevronDown size={15} aria-hidden className={`transition-transform duration-200 motion-reduce:transition-none ${expanded ? 'rotate-180' : ''}`} />
       </button></td>
     </tr>
     <tr><td colSpan={(showAverage ? 8 : 7) + columns.length + (action ? 1 : 0)} className="p-0">
       <div id={panel} aria-hidden={!expanded} inert={!expanded} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr] visible' : 'grid-rows-[0fr] invisible'}`}>
-        <div className="sticky left-0 min-h-0 min-w-0 max-w-[calc(92vw-44px)] overflow-hidden"><OrderDetailPanel order={order} broker_type={broker_type} units={units} formatTime={formatTime} copy={copy} showAverage={showAverage} /></div>
+        <div className="sticky left-0 min-h-0 min-w-0 max-w-[calc(92vw-44px)] overflow-hidden">{mounted && <OrderDetailPanel order={order} broker_type={broker_type} units={units} formatTime={formatTime} copy={copy} showAverage={showAverage} />}</div>
       </div>
     </td></tr>
   </tbody>
-}
+})
 
-export function OrderRecordsTable(props: Props) {
+export function OrderRecordsTable({ orders, ...props }: Props) {
   const columns = orderColumns(props.broker_type)
-  const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
   const quantity = (volume: number, filled: number) => `${number(volume)} / ${number(filled)}${props.units?.quantity_label ? ` ${props.units.quantity_label}` : ''}`
   const samples: Record<string, string> = { trading_day: '2026-12-28', hedge_flag: '投机/套保', conditions: '立即成交剩余撤销 / 全部数量', filled_amount: '999,999.99', order_business: '普通交易', native_order_type: '止损限价' }
   const layout: RecordColumn[] = [
     { key: 'time', label: '委托时间', grow: 1, sample: '2026-12-28 23:59:59' },
-    { key: 'symbol', label: '品种', grow: 1, sample: 'MA2703', values: props.orders.map(order => order.symbol), maxWidth: 160 },
+    { key: 'symbol', label: '品种', grow: 1, sample: 'MA2703', values: () => orders.map(order => order.symbol), maxWidth: 160 },
     { key: 'direction', label: props.units?.quantity_kind === 'share' ? '买卖' : '买卖 / 开平' },
-    { key: 'price', label: '委托价', grow: 1, sample: '9,999.99999999', values: props.orders.map(order => number(order.price)), numeric: true },
-    ...(props.showAverage === false ? [] : [{ key: 'average', label: '成交均价', grow: 1, sample: '9,999.99999999', values: props.orders.map(averageText), numeric: true }]),
-    { key: 'volume', label: '委托 / 已成', grow: 1, sample: quantity(99999, 99999), values: props.orders.map(order => quantity(order.volume, order.filledVolume)), numeric: true },
-    { key: 'status', label: '状态', sample: '部分成交', values: props.orders.map(order => props.statusText?.(order) ?? order.status) },
-    ...columns.map(column => ({ key: column.key, label: column.label, numeric: column.numeric, grow: column.numeric || column.key === 'conditions' ? 1 : 0, sample: samples[column.key], values: props.orders.map(column.text), maxWidth: column.key === 'conditions' ? 280 : undefined })),
+    { key: 'price', label: '委托价', grow: 1, sample: '9,999.99999999', values: () => orders.map(order => number(order.price)), numeric: true },
+    ...(props.showAverage === false ? [] : [{ key: 'average', label: '成交均价', grow: 1, sample: '9,999.99999999', values: () => orders.map(averageText), numeric: true }]),
+    { key: 'volume', label: '委托 / 已成', grow: 1, sample: quantity(99999, 99999), values: () => orders.map(order => quantity(order.volume, order.filledVolume)), numeric: true },
+    { key: 'status', label: '状态', sample: '部分成交', values: () => orders.map(order => props.statusText?.(order) ?? order.status) },
+    ...columns.map(column => ({ key: column.key, label: column.label, numeric: column.numeric, grow: column.numeric || column.key === 'conditions' ? 1 : 0, sample: samples[column.key], values: () => orders.map(column.text), maxWidth: column.key === 'conditions' ? 280 : undefined })),
     ...(props.action ? [{ key: 'action', label: '操作', sample: '撤单' }] : []), { key: 'details', label: '详情' },
   ]
-  return <RecordTable columns={layout} kind="order" loading={props.loading} empty={!props.orders.length} emptyText={props.emptyText ?? '暂无委托记录'}>
-    {props.orders.map(order => <Row key={JSON.stringify([order.symbol, order.orderId])} {...props} order={order} />)}
+  return <RecordTable columns={layout} kind="order" loading={props.loading} empty={!orders.length} emptyText={props.emptyText ?? '暂无委托记录'}>
+    {orders.map(order => <Row key={JSON.stringify([order.symbol, order.orderId])} {...props} order={order} />)}
   </RecordTable>
 }

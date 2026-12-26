@@ -31,9 +31,22 @@ export function getPortfolioTargetSnapshot(id: number, signal?: AbortSignal): Pr
   return apiGet<TargetWeightSnapshot>(`/portfolio/${id}/target_snapshot`, signal)
 }
 
+export type PortfolioSnapshotResult =
+  | { snapshot: TargetWeightSnapshot }
+  | { error: { code: string; error: string } }
+
+/** 组合列表按批读取；单卡刷新仍使用独立请求。 */
+export function getPortfolioTargetSnapshots(ids: number[], signal: AbortSignal) {
+  return apiGet<Record<number, PortfolioSnapshotResult>>(`/portfolio/target_snapshots?ids=${ids.join(',')}`, signal)
+}
+
 /** 主动执行组合函数并保存原始目标快照。 */
 export function refreshPortfolioTargetSnapshot(id: number): Promise<TargetWeightSnapshot> {
   return apiSend<TargetWeightSnapshot>('POST', `/portfolio/${id}/target_snapshot/refresh`)
+}
+
+export function clearTrialCache(token: string) {
+  return apiSend<void>('POST', '/portfolio/trial_cache/clear', { token })
 }
 
 /**
@@ -44,6 +57,7 @@ export function refreshPortfolioTargetSnapshot(id: number): Promise<TargetWeight
  * 脚本错误以 `{ valid: false }` 结构化返回（HTTP 200）；仅账户不存在等调用错误会抛 `ApiError`。
  */
 export function validateCustomCalc(body: {
+  trial_cache?: string
   custom_calc_py_code: string
   account_id?: number | null
   simulation_broker?: string | null

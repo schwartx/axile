@@ -1,4 +1,5 @@
 import { Activity, useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
+import { keepCurrentVisible } from '@/hooks/useScrollEdges'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { SidebarModalSearch } from '@/components/ui/SidebarModalSearch'
 
@@ -62,17 +63,17 @@ export function SidebarModal<Key extends string>({ title, sections, active, onSe
   return (
     <CenteredModal compactHeader={large} open={active !== null} title={title} closeDisabled={saving} onClose={() => { setTarget(null); onClose() }} scrollBody={false} bodyPadding={false} fadeOnly
       widthClassName={large ? 'w-[1400px] h-[min(90dvh,960px)]' : 'w-[1024px] h-[min(78dvh,760px)]'}>
-      <div className="flex min-h-0 flex-1">
-        <nav aria-label={title} className="w-1/5 max-w-52 shrink-0 flex min-h-0 flex-col rounded-bl-2xl border-r border-line bg-bg p-3">
-          <fieldset disabled={saving} className="flex min-h-0 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <nav aria-label={title} className="flex min-h-0 min-w-0 flex-col border-b border-line bg-bg p-2 md:w-1/5 md:max-w-52 md:shrink-0 md:rounded-bl-2xl md:border-r md:border-b-0 md:p-3">
+          <fieldset disabled={saving} className="flex min-h-0 min-w-0 flex-col">
             {sections.some(s => s.searchItems) && <SidebarModalSearch sections={sections} onChoose={(section, item) => {
               setTarget({ section, item })
               onSelect(section, item)
             }} />}
-            <div className="space-y-1 overflow-y-auto">
+            <div className="flex gap-1 overflow-x-auto overscroll-contain md:block md:space-y-1 md:overflow-x-hidden md:overflow-y-auto">
               {sections.map(({ id, label, icon }) => (
-                <button key={id} type="button" aria-current={selected === id ? 'page' : undefined}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-ink-2 hover:bg-fill aria-[current=page]:bg-selection aria-[current=page]:text-ink-1"
+                <button key={id} ref={active === id ? keepCurrentVisible : undefined} type="button" aria-current={selected === id ? 'page' : undefined}
+                  className="flex shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm whitespace-nowrap text-ink-2 hover:bg-fill aria-[current=page]:bg-selection aria-[current=page]:text-ink-1 md:w-full md:whitespace-normal"
                   onClick={() => { setTarget(null); onSelect(id) }}>
                   {icon}{label}
                 </button>

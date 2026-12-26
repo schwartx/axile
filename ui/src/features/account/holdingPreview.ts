@@ -49,12 +49,14 @@ function quantity(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
+const holdingQuantityFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 })
+
 /** 紧凑显示跨交易接口持仓数量，保留最多六位有效小数。 */
 export function formatHoldingQuantity(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
   if (value === 0) return '0'
   if (value < 0.000001) return '<0.000001'
-  return value.toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+  return holdingQuantityFormat.format(value)
 }
 
 /** 按品种与方向聚合当前持仓，并按持仓市值绝对值降序排列。 */

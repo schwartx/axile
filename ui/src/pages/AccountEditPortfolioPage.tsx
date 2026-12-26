@@ -1,5 +1,5 @@
 import { updateAccount } from '@/features/account/updateAccount'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import type { Account } from '@/types/api'
 import { EditLoading, EditSaveBar, Row, Toggle } from '@/features/account/editUi'
 import { PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
@@ -21,6 +21,11 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
   const [writeEmpty, setWriteEmpty] = useState(Boolean(account.write_empty_record))
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<Error | null>(null)
+
+  const choosePortfolio = useCallback((value: number | null) => {
+    setPortfolioId(value)
+    setSaveError(null)
+  }, [])
 
   if (!broker_type && catalogLoading) return <EditLoading bare />
 
@@ -53,7 +58,6 @@ export function AccountPortfolioSettings({ account, onSaved, onSavingChange }: {
       onSavingChange?.(false)
     }
   }
-  const choosePortfolio = (value: number | null) => { setPortfolioId(value); setSaveError(null) }
 
   return <section className="mx-auto w-full max-w-[880px]">
     <fieldset disabled={saving} className="mb-5 grid w-full min-w-0 gap-6">

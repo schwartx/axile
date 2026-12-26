@@ -13,7 +13,12 @@ export type Scope = number | 'system' | `${number}.order` | `${number}.trade`
 export const preferenceKey = (scope: Scope) => prefix + scope
 // 旧账户键继续表示执行结果，升级不会自动打开逐笔提醒。
 export const accountScope = (id: number, kind: Kind): Scope => kind === 'execution' ? id : `${id}.${kind}`
-export const enabled = (scope: Scope) => typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem(preferenceKey(scope)) === 'on'
+/** 无法读取偏好时不发送通知，设置页用 null 提示用户检查站点存储。 */
+export function enabled(scope: Scope): boolean | null {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false
+  try { return localStorage.getItem(preferenceKey(scope)) === 'on' }
+  catch { return null }
+}
 
 export function subscriptions(keys: string[], read: (key: string) => string | null) {
   const params = new URLSearchParams()
@@ -25,16 +30,39 @@ export function subscriptions(keys: string[], read: (key: string) => string | nu
   return params.toString()
 }
 
+// 跨标签去重仍由 Web Lock 和站点存储负责。存储失败时只在当前页面保留最近的记录。
+const pendingTags = new Map<string, string[]>()
+
+function readTags(key: string): string[] | null {
+  let raw: string | null
+  try { raw = localStorage.getItem(key) }
+  catch { return null }
+  try {
+    const tags: unknown = JSON.parse(raw ?? '[]')
+    return Array.isArray(tags) ? tags.slice(-100).filter(tag => typeof tag === 'string') : []
+  } catch { return [] }
+}
+
 async function show(scope: Scope, tag: string, title: string, body: string, path: string) {
   if (!enabled(scope)) return
   const key = 'axile.shownNotifications.' + scope
   await navigator.locks.request(key, () => {
     if (!enabled(scope)) return
-    const recent: string[] = JSON.parse(localStorage.getItem(key) ?? '[]')
-    if (recent.includes(tag)) return
+    const stored = readTags(key)
+    const pending = pendingTags.get(key) ?? []
+    if (stored?.includes(tag) || pending.includes(tag)) return
     const notification = new Notification(title, { body, tag })
-    localStorage.setItem(key, JSON.stringify([...recent.slice(-99), tag]))
     notification.onclick = () => { window.focus(); window.location.assign(path); notification.close() }
+    const recent = [...pending, tag].slice(-100)
+    // 读取失败时不覆盖其他标签页已经保存的记录。
+    if (stored) {
+      try {
+        localStorage.setItem(key, JSON.stringify([...stored, ...recent].slice(-100)))
+        pendingTags.delete(key)
+        return
+      } catch { /* 存储恢复后随下一条通知一起写回。 */ }
+    }
+    pendingTags.set(key, recent)
   })
 }
 
@@ -97,8 +125,12 @@ export async function displayAccountNotification(event: FeedEvent) {
 
 export function startAccountNotifications(select: (query: string) => void) {
   function sync() {
-    select(typeof Notification !== 'undefined' && Notification.permission === 'granted'
-      ? subscriptions(Object.keys(localStorage), key => localStorage.getItem(key)) : '')
+    let query = ''
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try { query = subscriptions(Object.keys(localStorage), key => localStorage.getItem(key)) }
+      catch { /* 读不到订阅偏好时也要撤下原有订阅。 */ }
+    }
+    select(query)
   }
   const changes = ['browser-notifications-change', 'storage', 'focus']
   for (const name of changes) window.addEventListener(name, sync)

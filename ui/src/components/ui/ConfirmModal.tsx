@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useId, useRef } from 'react'
+import { topModal, trapTab, useModalLayer } from '@/components/ui/modalContext'
 import { createPortal } from 'react-dom'
+import { useScrollEdges } from '@/hooks/useScrollEdges'
 
 export interface ConfirmSpec {
   title: string
@@ -10,6 +12,18 @@ export interface ConfirmSpec {
   danger?: boolean
   primary?: boolean
   onConfirm: () => void
+}
+
+function ConfirmMessage({ spec, id }: { spec: ConfirmSpec; id: string }) {
+  const message = useRef<HTMLDivElement>(null)
+  const { overflowing } = useScrollEdges(message)
+  return <div ref={message} tabIndex={overflowing ? 0 : undefined}
+    className="min-h-0 overflow-y-auto overscroll-contain rounded-t-[18px] wrap-anywhere focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
+    <div>
+      <div className="px-[22px] pt-5 pb-1.5 text-[18px] font-[640]">{spec.title}</div>
+      <div id={id} className="px-[22px] pb-[18px] text-[14.5px] leading-relaxed text-ink-2">{spec.body}</div>
+    </div>
+  </div>
 }
 
 /** 居中确认弹窗。传入 spec 打开，null 关闭。 */
@@ -26,49 +40,41 @@ export function ConfirmModal({
   const open = spec != null
   // 危险操作的默认焦点落在「取消」上：回车走安全路，琥珀色确认必须手点，摩擦才留得住。
   const danger = spec?.danger ?? false
+  const messageId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
   const okRef = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   // 记住打开前的焦点，关闭时归还给触发它的那个按钮（否则焦点掉回 body）。
-  const triggerRef = useRef<HTMLElement | null>(null)
+  const { host, previousFocus } = useModalLayer(open)
 
-  // Escape 关闭 + Tab 焦点陷阱（只在「取消 / 确认」两颗按钮间循环，不逃逸到背景）。
+  // 只有说明超出可用高度时才把滚动区加入键盘顺序。
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || topModal() !== host) return
       if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
         cancel()
         return
       }
-      if (e.key !== 'Tab') return
-      const first = cancelRef.current
-      const last = okRef.current
-      if (!first || !last) return
-      const active = document.activeElement
-      const inside = dialogRef.current?.contains(active)
-      if (e.shiftKey && (active === first || !inside)) {
-        e.preventDefault()
-        last.focus()
-      } else if (!e.shiftKey && (active === last || !inside)) {
-        e.preventDefault()
-        first.focus()
-      }
+      trapTab(e, dialogRef.current)
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, cancel])
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open, cancel, host])
 
   // 打开时把焦点放到「默认按钮」上（危险→取消、良性→确认）：浏览器原生「回车=激活聚焦按钮」，
   // 于是回车自动接对；关闭时把焦点还给触发者。
   useEffect(() => {
     if (!open) return
-    triggerRef.current = document.activeElement as HTMLElement | null
+    const previous = previousFocus.current
     const def = danger ? cancelRef.current : okRef.current
     def?.focus({ preventScroll: true })
     return () => {
-      triggerRef.current?.focus?.({ preventScroll: true })
+      if (!topModal() || topModal()?.contains(previous)) previous?.focus({ preventScroll: true })
     }
-  }, [open, danger])
+  }, [open, danger, previousFocus])
 
   const content = (
     <>
@@ -81,18 +87,18 @@ export function ConfirmModal({
       <div
         ref={dialogRef}
         role="dialog"
+        aria-label={spec?.title}
+        aria-describedby={open ? messageId : undefined}
+        inert={!open}
         aria-modal="true"
-        className={`fixed left-1/2 top-1/2 z-[36] w-[420px] max-w-[92vw] -translate-x-1/2 rounded-[18px] bg-surface shadow-[0_24px_60px_rgba(0,0,0,0.24)] transition-all duration-150 ${
+        className={`fixed left-1/2 top-1/2 z-[36] flex max-h-[calc(100dvh-1rem)] w-[420px] max-w-[92vw] flex-col -translate-x-1/2 rounded-[18px] bg-surface shadow-[0_24px_60px_rgba(0,0,0,0.24)] transition-[translate,opacity] duration-150 ${
           open ? '-translate-y-1/2 opacity-100' : 'pointer-events-none -translate-y-[46%] opacity-0'
         }`}
       >
         {spec && (
           <>
-            <div className="px-[22px] pt-5 pb-1.5 text-[18px] font-[640]">{spec.title}</div>
-            <div className="px-[22px] pb-[18px] text-[14.5px] leading-relaxed text-ink-2">
-              {spec.body}
-            </div>
-            <div className="flex justify-end gap-2.5 border-t border-line px-5 py-3.5">
+            <ConfirmMessage spec={spec} id={messageId} />
+            <div className="flex shrink-0 justify-end gap-2.5 border-t border-line px-5 py-3.5">
               <button
                 ref={cancelRef}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-[9px] border border-line bg-surface px-4 py-2 text-sm text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ink-2/55 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
@@ -125,5 +131,5 @@ export function ConfirmModal({
     </>
   )
   // 避免父卡片的 transform 将固定定位限制在卡片内。
-  return typeof document === 'undefined' ? content : createPortal(content, document.body)
+  return createPortal(content, host)
 }

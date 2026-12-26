@@ -621,7 +621,13 @@ export function InitWizard({
                 <span className="flex-1" />
                 <button
                   className="shrink-0 cursor-pointer whitespace-nowrap rounded-[11px] border border-ink-1 bg-ink-1 px-[22px] py-2.5 text-[15px] font-[550] text-surface disabled:opacity-45"
-                  onClick={onNext}
+                  onKeyDown={event => {
+                    if (event.repeat && event.key === 'Enter') event.preventDefault()
+                  }}
+                  onClick={event => {
+                    // 双击翻页的第二次 click 仍落在原按钮上，不能当成确认。
+                    if (event.detail <= 1) onNext()
+                  }}
                   disabled={nextDisabled || saving}
                 >
                   {saving

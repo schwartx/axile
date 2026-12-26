@@ -74,15 +74,17 @@ function makeVisuals(plugin: LSPPlugin, doc: Text, tokens: SemanticTokens | null
   }
 }
 
+const visualTheme = EditorView.theme({
+  '.cm-python-inlay': { color: 'var(--color-ink-3)', fontSize: '0.9em', padding: '0 2px' },
+  ...Object.fromEntries([...new Set(Object.values(semanticColors))].map((color) => [`.cm-python-semantic-${color}`, { color: `var(--color-code-${color})` }])),
+})
+
 /** 语义着色、类型提示与服务端折叠共享一轮防抖，旧文档的响应不落到新文档。 */
 export function pythonVisualFeatures() {
   return [
     visuals,
     foldService.of((state, start, end) => state.field(visuals).folds.find((range) => range.from >= start && range.from <= end) ?? null),
-    EditorView.theme({
-      '.cm-python-inlay': { color: 'var(--color-ink-3)', fontSize: '0.9em', padding: '0 2px' },
-      ...Object.fromEntries([...new Set(Object.values(semanticColors))].map((color) => [`.cm-python-semantic-${color}`, { color: `var(--color-code-${color})` }])),
-    }),
+    visualTheme,
     ViewPlugin.fromClass(class {
       timer: ReturnType<typeof setTimeout> | undefined
       alive = true

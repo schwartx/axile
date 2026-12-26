@@ -1,6 +1,6 @@
 import { FuturesClosePolicyEditor } from '@/features/account/FuturesClosePolicyEditor'
 import { defaultClosePolicy } from '@/features/account/futuresClosePolicy'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Bitcoin, ChartCandlestick, CircleHelp, Landmark, Monitor, RadioTower, SquareTerminal, Target, type LucideIcon } from 'lucide-react'
 import { useNavigate } from '@/components/ui/nav'
 import { ConnectionValidationAside } from '@/features/account/connectionValidation/ConnectionValidationAside'
@@ -474,6 +474,7 @@ export function AcctConnect() {
 /* -------- 3 绑定组合 -------- */
 export function AcctPortfolio() {
   const { acct, setAcct } = useWizardStore()
+  const selectPortfolio = useCallback((portfolioId: number | null) => setAcct({ portfolioId }), [setAcct])
   const portfolios = useDomainStore((s) => s.portfolios)
   const marketId = useBrokerDescriptor(acct.broker_type)?.market?.id
   const list = portfolios?.filter((item) => item.market === marketId) ?? []
@@ -487,7 +488,7 @@ export function AcctPortfolio() {
             <NoPortfolioButton selected={acct.portfolioId == null} onSelect={() => setAcct({ portfolioId: null })} />
           </div>
           <div className="grid grid-cols-1 gap-3">
-            <PortfolioChoiceList market={marketId} selectedId={acct.portfolioId} onSelect={(portfolioId) => setAcct({ portfolioId })} />
+            <PortfolioChoiceList market={marketId} selectedId={acct.portfolioId} onSelect={selectPortfolio} />
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
@@ -673,14 +674,13 @@ export function AcctTimer() {
 }
 
 export function AcctConfirm() {
-  const { acct, resetAcct } = useWizardStore()
+  const { acct, resetAcct, creating, createError } = useWizardStore()
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.toast)
   const descriptor = useBrokerDescriptor(acct.broker_type)
   const market = descriptor?.market
   const schedule = market?.schedule
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
-  const [createError, setCreateError] = useState<Error | null>(null)
 
   const cronList = schedule ? resolveCronList(schedule, acct) : []
   const cronExpr = cronToExpr(cronList)
@@ -713,7 +713,9 @@ export function AcctConfirm() {
     : `${descriptor?.ui.long_leverage_label ?? '做多杠杆'} ${acct.longLeverage}`
 
   const submit = async () => {
-    setCreateError(null)
+    // 确认页重挂和失败提示的重试必须共享同一个请求状态。
+    if (useWizardStore.getState().creating) return
+    useWizardStore.setState({ creating: true, createError: null })
     try {
       if (!market || !descriptor) {
         toast('交易接口描述尚未加载，请稍后重试')
@@ -771,10 +773,18 @@ export function AcctConfirm() {
         clear_timeout: Number(acct.clearTimeout),
       })
       toast(`账户「${account.name}」已创建`)
+      // 等待期间可能已经离开向导或编辑了另一份草稿。
+      if (useWizardStore.getState().acct !== acct) return
       resetAcct()
-      navigate(account.id != null ? `/accounts/${account.id}` : '/')
+      if (window.location.pathname.startsWith('/setup/acct/')) {
+        navigate(account.id != null ? `/accounts/${account.id}` : '/')
+      }
     } catch (e) {
-      setCreateError(e instanceof Error ? e : new Error(String(e)))
+      if (useWizardStore.getState().acct === acct) {
+        useWizardStore.setState({ createError: e instanceof Error ? e : new Error(String(e)) })
+      } else toast('上一次账户创建失败，请核对账户列表')
+    } finally {
+      useWizardStore.setState({ creating: false })
     }
   }
 
@@ -798,7 +808,7 @@ export function AcctConfirm() {
           <ErrorNotice intent="mutation" title="创建账户失败" error={createError} variant="mutation" onRetry={submit} />
         </WizardPage>
       </div>
-      <WizardNav prevTo="/setup/acct/timer" nextLabel="创建账户" onNext={submit} nextDisabled={!acct.name.trim()} />
+      <WizardNav prevTo="/setup/acct/timer" nextLabel={creating ? '处理中…' : '创建账户'} onNext={submit} nextDisabled={creating || !acct.name.trim()} />
     </div>
   )
 }

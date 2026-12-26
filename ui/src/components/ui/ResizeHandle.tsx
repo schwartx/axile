@@ -1,4 +1,5 @@
-import { useRef, useState, type HTMLAttributes } from 'react'
+import { hasShortcutModifier } from '@/lib/keyboard'
+import { useRef, useState, type HTMLAttributes, type PointerEvent } from 'react'
 
 type Props = Omit<HTMLAttributes<HTMLDivElement>, 'onChange' | 'onReset'> & {
   orientation: 'horizontal' | 'vertical'
@@ -8,7 +9,8 @@ type Props = Omit<HTMLAttributes<HTMLDivElement>, 'onChange' | 'onReset'> & {
   step: number
   disabled?: boolean
   showGrip?: boolean
-  valueAt: (position: number) => number
+  /** 分隔线中心的目标坐标。按相对位移换算尺寸时改用第二个参数。 */
+  valueAt: (position: number, drag: { delta: number; initial: number }) => number
   keyboardValue?: () => number
   onChange: (value: number) => void
   onCommit: (value: number) => void
@@ -19,14 +21,25 @@ type Props = Omit<HTMLAttributes<HTMLDivElement>, 'onChange' | 'onReset'> & {
 /** 只共享分割线交互；坐标换算、布局和持久化由调用方负责。 */
 export function ResizeHandle({ orientation, value, min, max, step, disabled = false, showGrip = orientation === 'vertical', valueAt, keyboardValue,
   onChange, onCommit, onReset, onResizeChange, className = '', ...props }: Props) {
-  const pointer = useRef<number | null>(null)
+  const pointer = useRef<{ id: number; origin: number; center: number; initial: number; moved: boolean } | null>(null)
   const [dragging, setDragging] = useState(false)
   const horizontal = orientation === 'horizontal'
-  const stop = () => {
-    if (pointer.current == null) return
+  const clamp = (next: number) => Math.min(max, Math.max(min, next))
+  const position = (event: PointerEvent) => horizontal ? event.clientY : event.clientX
+  const finish = (event: PointerEvent, cancel = false) => {
+    const drag = pointer.current
+    if (!drag || event.pointerId !== drag.id) return
     pointer.current = null
-    setDragging(false)
-    onResizeChange?.(false)
+    const delta = position(event) - drag.origin
+    if (!cancel && !disabled && delta !== 0) {
+      onCommit(clamp(valueAt(drag.center + delta, { delta, initial: drag.initial })))
+    } else if (drag.moved) {
+      onChange(drag.initial)
+    }
+    if (drag.moved) {
+      setDragging(false)
+      onResizeChange?.(false)
+    }
   }
   return <div {...props} role="separator" aria-orientation={orientation} aria-valuemin={min} aria-valuemax={max}
     aria-valuenow={value} aria-disabled={disabled || undefined} tabIndex={disabled ? -1 : 0} inert={disabled}
@@ -36,31 +49,29 @@ export function ResizeHandle({ orientation, value, min, max, step, disabled = fa
     onPointerDown={event => {
       if (disabled || !event.isPrimary || event.button !== 0 || pointer.current != null) return
       event.preventDefault()
-      event.currentTarget.focus()
+      const rect = event.currentTarget.getBoundingClientRect()
+      const center = horizontal ? rect.top + rect.height / 2 : rect.left + rect.width / 2
+      event.currentTarget.focus({ preventScroll: true })
       event.currentTarget.setPointerCapture(event.pointerId)
-      pointer.current = event.pointerId
-      setDragging(true)
-      onResizeChange?.(true)
-      onChange(valueAt(horizontal ? event.clientY : event.clientX))
+      pointer.current = { id: event.pointerId, origin: position(event), center, initial: value, moved: false }
     }}
     onPointerMove={event => {
-      if (pointer.current === event.pointerId) onChange(valueAt(horizontal ? event.clientY : event.clientX))
+      const drag = pointer.current
+      if (!drag || drag.id !== event.pointerId || disabled) return
+      const delta = position(event) - drag.origin
+      if (!drag.moved) {
+        if (delta === 0) return
+        drag.moved = true
+        setDragging(true)
+        onResizeChange?.(true)
+      }
+      onChange(clamp(valueAt(drag.center + delta, { delta, initial: drag.initial })))
     }}
-    onPointerUp={event => {
-      if (pointer.current !== event.pointerId) return
-      const next = valueAt(horizontal ? event.clientY : event.clientX)
-      stop()
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
-      onCommit(next)
-    }}
-    onPointerCancel={event => {
-      if (pointer.current !== event.pointerId) return
-      stop()
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
-    }}
-    onLostPointerCapture={stop}
+    onPointerUp={event => finish(event)}
+    onPointerCancel={event => finish(event, true)}
+    onLostPointerCapture={event => finish(event, true)}
     onKeyDown={event => {
-      if (disabled) return
+      if (disabled || hasShortcutModifier(event)) return
       let next = keyboardValue?.() ?? value
       if (event.key === (horizontal ? 'ArrowUp' : 'ArrowLeft')) next -= step
       else if (event.key === (horizontal ? 'ArrowDown' : 'ArrowRight')) next += step
@@ -68,7 +79,7 @@ export function ResizeHandle({ orientation, value, min, max, step, disabled = fa
       else if (event.key === 'End') next = max
       else return
       event.preventDefault()
-      onCommit(Math.min(max, Math.max(min, next)))
+      onCommit(clamp(next))
     }}>
     <span aria-hidden className={`absolute ${horizontal ? 'inset-x-0 -inset-y-1' : 'inset-y-0 -inset-x-1'}`} />
     <span aria-hidden className={`pointer-events-none absolute transition-colors duration-130 motion-reduce:transition-none ${horizontal ? 'inset-x-0 top-1/2 h-px' : 'inset-y-0 left-1/2 w-px'} ${dragging ? 'bg-accent' : 'bg-line group-hover:bg-accent group-focus:bg-accent'}`} />

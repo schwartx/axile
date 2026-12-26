@@ -1,5 +1,6 @@
 import { GlobalErrorContext } from '@/lib/errorPresentation'
 import { ServiceConnectionStatus } from '@/components/ServiceConnectionStatus'
+import { keepCurrentVisible } from '@/hooks/useScrollEdges'
 import { Outlet, useLocation } from 'react-router'
 import { Link } from '@/components/ui/nav'
 import { Toast } from '@/components/Toast'
@@ -20,7 +21,7 @@ function Rail({ steps, index, title }: { steps: Step[]; index: number; title: st
           cur ? 'bg-accent-soft font-semibold text-ink-1' : 'text-ink-2'
         }`
         return (
-          <Link key={s.path} to={s.path} className={className} aria-current={cur ? 'step' : undefined}>
+          <Link ref={cur ? keepCurrentVisible : undefined} key={s.path} to={s.path} className={className} aria-current={cur ? 'step' : undefined}>
             <span
               className={`grid h-6 w-6 flex-none place-items-center rounded-full border text-xs ${
                 done

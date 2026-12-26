@@ -223,6 +223,7 @@ message PortfolioRequest {
   bool trial = 4;
   bool capture_output = 5;
   optional string draft_source = 6;
+  optional string trial_cache_prefix = 7;
 }
 message RebalancePlan {
   Portfolio portfolio = 1;

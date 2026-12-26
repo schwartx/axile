@@ -222,7 +222,7 @@ export function PythonFunctionEditor({
   const [languageClient, setLanguageClient] = useState<LSPClient | null>(null)
   const [position, setPosition] = useState({ line: 1, column: 1 })
   const [symbols, setSymbols] = useState<DocumentSymbols | null>(null)
-  const [menu, setMenu] = useState<{ kind: 'actions' | 'symbols'; x: number; y: number } | null>(null)
+  const [menu, setMenu] = useState<{ kind: 'actions' | 'symbols'; trigger?: HTMLElement; x: number; y: number } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const [formatting, setFormatting] = useState(false)
   const [editorMessage, setEditorMessage] = useState('')
@@ -448,8 +448,12 @@ export function PythonFunctionEditor({
     editor.focus()
   }
   const openMenu = (kind: 'actions' | 'symbols', target: HTMLElement) => {
+    if (menu?.trigger === target) {
+      setMenu(null)
+      return
+    }
     const rect = target.getBoundingClientRect()
-    setMenu({ kind, x: Math.min(rect.left, window.innerWidth - 288), y: Math.min(rect.bottom + 3, window.innerHeight - 350) })
+    setMenu({ kind, trigger: target, x: Math.min(rect.left, window.innerWidth - 288), y: Math.min(rect.bottom + 3, window.innerHeight - 350) })
   }
   const openContextMenu = (event: MouseEvent<HTMLDivElement>, target: EditorView) => {
     event.preventDefault()
@@ -477,10 +481,24 @@ export function PythonFunctionEditor({
   }
   useEffect(() => {
     if (!menu) return
-    const close = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) { setMenu(null); if (!(event.target instanceof HTMLElement && event.target.closest('button, a, input, .cm-editor'))) editor?.focus() } }
+    const close = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Element) || menuRef.current?.contains(target) || menu.trigger?.contains(target)) return
+      setMenu(null)
+      if (!target.closest('button, a, input, .cm-editor')) editor?.focus()
+    }
+    const resize = () => {
+      setMenu(null)
+      if (menu.trigger?.getClientRects().length) menu.trigger.focus({ preventScroll: true })
+      else editor?.focus()
+    }
     if (menu.kind === 'actions') menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
     document.addEventListener('pointerdown', close)
-    return () => document.removeEventListener('pointerdown', close)
+    window.addEventListener('resize', resize)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      window.removeEventListener('resize', resize)
+    }
   }, [menu, editor])
   const actions = ['查找 / 替换', '撤销', '重做', '定义', '引用', '重命名', '快速修复']
   const sourceActions = ['查找', '定义', '引用']

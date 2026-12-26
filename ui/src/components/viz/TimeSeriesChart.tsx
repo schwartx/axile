@@ -43,6 +43,7 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
   const base = useRef<HTMLCanvasElement>(null)
   const series = useRef<HTMLCanvasElement>(null)
   const drawSeries = seriesLayer?.draw
+  // 首次布局同步量宽，跳过占位尺寸的画布分配与绘制。
   const [size, setSize] = useState({ width: 900, revision: 0 })
   useLayoutEffect(() => {
     const element = surface.current
@@ -56,11 +57,11 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
   }, [surface, onResize])
 
   useLayoutEffect(() => {
-    if (!surface.current || !base.current || windowMotion) return
+    if (!size.revision || !surface.current || !base.current || windowMotion) return
     draw(base.current, { width: size.width, height, theme: readCanvasTheme(surface.current) })
   }, [draw, height, size, surface, windowMotion])
   useLayoutEffect(() => {
-    if (!windowMotion || !surface.current || !base.current) return
+    if (!size.revision || !windowMotion || !surface.current || !base.current) return
     const canvas = base.current, element = surface.current
     const frame = { width: size.width, height, theme: readCanvasTheme(element) }
     windowMotion.draw(canvas, frame, 0)
@@ -76,11 +77,11 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
     return () => cancelAnimationFrame(request)
   }, [windowMotion, height, size, surface])
   useLayoutEffect(() => {
-    if (!surface.current || !series.current) return
+    if (!size.revision || !surface.current || !series.current) return
     drawSeries?.(series.current, { width: size.width, height, theme: readCanvasTheme(surface.current) })
   }, [drawSeries, height, size, surface])
   useLayoutEffect(() => {
-    if (!surface.current || !overlay.current) return
+    if (!size.revision || !surface.current || !overlay.current) return
     if (windowMotion) prepareCanvas(overlay.current, size.width, height)
     else drawOverlay(overlay.current, { width: size.width, height, theme: readCanvasTheme(surface.current) })
   }, [draw, drawOverlay, height, size, surface, overlay, windowMotion])

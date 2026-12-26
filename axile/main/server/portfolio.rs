@@ -34,11 +34,13 @@ pub(super) fn routes() -> Router<App> {
         .route("/portfolio/{portfolio_id}/archive", post(archive))
         .route("/portfolio/{portfolio_id}/restore", post(restore))
         .route("/portfolio/{portfolio_id}/target_snapshot", get(snapshot))
+        .route("/portfolio/target_snapshots", get(snapshots))
         .route(
             "/portfolio/{portfolio_id}/target_snapshot/refresh",
             post(refresh_portfolio),
         )
         .route("/portfolio/preview_symbol_controls", post(controls))
+        .route("/portfolio/trial_cache/clear", post(clear_trial_cache))
         .route("/portfolio/validate_custom_calc", post(trial))
         .route("/account/{account_id}/rebalance_preview", post(preview))
         .route(
@@ -73,6 +75,24 @@ async fn list(State(app): State<App>, q: Params) -> Result<Json<Value>> {
 
 async fn info(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
     app.operation(portfolio_query, json!({"op":"get","portfolio_id":id}))
+        .await
+        .map(Json)
+}
+
+// 列表首屏按组读取，限制每个读事务的大小，不触发计算或写入。
+async fn snapshots(State(app): State<App>, q: Params) -> Result<Json<Value>> {
+    q.only(&["ids"])?;
+    let mut ids = Vec::new();
+    for item in q.required("ids")?.split(',') {
+        let id = super::params::decimal_id(item)
+            .filter(|id| *id > 0)
+            .ok_or_else(|| Error::invalid("组合 ID 必须为正整数"))?;
+        if ids.len() >= 50 {
+            return Err(Error::invalid("一次最多读取 50 个组合目标"));
+        }
+        ids.push(id);
+    }
+    app.operation(portfolio_query, json!({"op":"target_snapshots","ids":ids}))
         .await
         .map(Json)
 }
@@ -408,9 +428,63 @@ fn rpc_error(status: tonic::Status) -> Value {
 }
 
 #[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct CacheToken(String);
+
+impl TryFrom<String> for CacheToken {
+    type Error = &'static str;
+
+    fn try_from(token: String) -> std::result::Result<Self, Self::Error> {
+        if token.len() != 32
+            || !token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err("试跑缓存标识无效");
+        }
+        Ok(Self(token))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearCache {
+    token: CacheToken,
+}
+
+async fn clear_trial_cache(
+    State(app): State<App>,
+    Input(body): Input<ClearCache>,
+) -> Result<StatusCode> {
+    app.python
+        .call("clear_trial_cache", json!({"token":body.token.0}))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// 浏览器只传随机标识。临时目录由主进程持有，模拟账户与各真实账户隔离。
+async fn trial_cache_prefix(
+    app: &App,
+    token: Option<&CacheToken>,
+    account: Option<i64>,
+) -> Result<Option<String>> {
+    let Some(token) = token else { return Ok(None) };
+    let account = account.map_or_else(|| "sample".to_owned(), |id| id.to_string());
+    let prefix = app
+        .python
+        .call(
+            "trial_cache_prefix",
+            json!({"token":token.0,"account":account}),
+        )
+        .await?;
+    Ok(Some(serde_json::from_value(prefix)?))
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Trial {
     account_id: Option<i64>,
+    trial_cache: Option<CacheToken>,
     custom_calc_py_code: String,
     leverage_overrides: Option<Value>,
     simulation_broker: Option<String>,
@@ -459,16 +533,17 @@ async fn trial(State(app): State<App>, Input(body): Input<Value>) -> Result<Json
         Ok::<_, Error>(sample)
     })
     .await??;
+    let prefix = trial_cache_prefix(&app, input.trial_cache.as_ref(), None).await?;
     let result = app
         .python
         .call(
             "portfolio_sample",
             json!({
-                "code":input.custom_calc_py_code, "simulation_account":sample
+                "code":input.custom_calc_py_code, "simulation_account":sample, "cache_prefix":prefix
             }),
         )
         .await?;
-    Ok(trial_result(&result, Value::Null))
+    Ok(trial_result(&result, Value::Null, prefix.is_some()))
 }
 
 fn sample_symbol(row: &Value) -> Result<&str> {
@@ -708,6 +783,7 @@ async fn live_trial(app: App, id: i64, input: Trial) -> Result<Json<Value>> {
     let request = PortfolioRequest {
         trial: true,
         capture_output: true,
+        trial_cache_prefix: trial_cache_prefix(&app, input.trial_cache.as_ref(), Some(id)).await?,
         draft_source: Some(input.custom_calc_py_code),
         long_leverage: overrides["long_leverage"].as_f64(),
         short_leverage: overrides["short_leverage"].as_f64(),
@@ -727,6 +803,7 @@ async fn live_trial(app: App, id: i64, input: Trial) -> Result<Json<Value>> {
             return Ok(trial_result(
                 &json!({"error":rpc_error(error),"output":{}}),
                 Value::Null,
+                input.trial_cache.is_some(),
             ))
         }
     };
@@ -736,10 +813,10 @@ async fn live_trial(app: App, id: i64, input: Trial) -> Result<Json<Value>> {
         .ok_or_else(|| Error::internal("账户未返回试跑结果"))?;
     let result = json!({"targets":portfolio.targets,"mode":portfolio.mode,"output":portfolio.output,
         "error":script_error(&portfolio)?});
-    Ok(trial_result(&result, rows))
+    Ok(trial_result(&result, rows, input.trial_cache.is_some()))
 }
 
-fn trial_result(result: &Value, preview: Value) -> Json<Value> {
+fn trial_result(result: &Value, preview: Value, cache_enabled: bool) -> Json<Value> {
     let error = &result["error"];
     // @trace $试跑结果
     trace!(
@@ -755,6 +832,11 @@ fn trial_result(result: &Value, preview: Value) -> Json<Value> {
         "error_type":error["error_type"],
         "output":result["output"],
     });
+    if let Some(output) = data["output"].as_object_mut().filter(|_| cache_enabled) {
+        let hit = output.remove("cache_hit");
+        let saved = output.remove("cache_saved");
+        data["http_cache"] = json!({"hit":hit, "saved":saved});
+    }
     if error.is_null() {
         data["preview"] = preview;
     } else {
