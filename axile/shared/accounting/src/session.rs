@@ -6,6 +6,7 @@ use super::{
 };
 
 use crate::activity::{OrderInfo, Shared};
+use chrono::{DateTime, FixedOffset};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -15,7 +16,11 @@ pub type FillKey = (String, String, String, String);
 pub type Fill = (String, String, f64, f64, f64);
 
 // 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
-fn limit_update_ordering(old: &Order, fields: &Fields, info: &OrderInfo) -> Option<Ordering> {
+fn limit_update(
+    old: &Order,
+    fields: &Fields,
+    info: &OrderInfo,
+) -> Option<(Ordering, DateTime<FixedOffset>)> {
     let prior = &old.info;
     if !old.reported
         || old.fields.1 != crate::activity::LIMIT_ORDER
@@ -36,9 +41,9 @@ fn limit_update_ordering(old: &Order, fields: &Fields, info: &OrderInfo) -> Opti
     {
         return None;
     }
-    let before = chrono::DateTime::parse_from_rfc3339(&old.fields.8).ok()?;
-    let after = chrono::DateTime::parse_from_rfc3339(&fields.8).ok()?;
-    (before.timestamp() > 0 && after.timestamp() > 0).then(|| after.cmp(&before))
+    let before = DateTime::parse_from_rfc3339(&old.fields.8).ok()?;
+    let after = DateTime::parse_from_rfc3339(&fields.8).ok()?;
+    (before.timestamp() > 0 && after.timestamp() > 0).then(|| (after.cmp(&before), after))
 }
 
 struct Report {
@@ -82,8 +87,15 @@ impl Interruption {
     }
 }
 
+// 仅在本次执行中保存未入账的改量证据。发生冲突后，迟到的旧回报不能解除冲突。
+pub(crate) enum BlockedResize {
+    Pending(f64, f64, DateTime<FixedOffset>),
+    Conflict,
+}
+
 #[derive(Default)]
 pub struct Execution {
+    pub(crate) blocked_resizes: HashMap<Key, BlockedResize>,
     pub id: Option<String>,
     pub(crate) command_owner: Option<u64>,
     pub interruption: Option<Interruption>,
@@ -449,16 +461,65 @@ impl Resident {
         if !old.submitted {
             return self.order_execution(key).is_none() && self.order_leg(key).is_none();
         }
-        run.id.is_none()
-            && !run.cancelling.contains_key(key)
-            && !self.session.identity_conflict
-            && self.session.metadata.get(key).is_some_and(|m| {
-                m.parent_order_id.is_none()
-                    && m.execution_id
-                        .as_ref()
-                        .is_some_and(|id| !id.trim().is_empty())
-                    && m.intent_id.as_ref().is_some_and(|id| !id.trim().is_empty())
-            })
+        run.id.is_none() && self.original_metadata(key).is_some()
+    }
+
+    fn original_metadata(&self, key: &Key) -> Option<&OrderMetadata> {
+        self.session.metadata.get(key).filter(|m| {
+            !self.session.execution.cancelling.contains_key(key)
+                && !self.session.identity_conflict
+                && m.parent_order_id.is_none()
+                && m.execution_id
+                    .as_ref()
+                    .is_some_and(|id| !id.trim().is_empty())
+                && m.intent_id.as_ref().is_some_and(|id| !id.trim().is_empty())
+        })
+    }
+
+    fn owns_unfilled(&self, key: &Key, old: &Order) -> bool {
+        let run = &self.session.execution;
+        let (Some(owner), Some(meta)) = (run.owned.get(key), self.original_metadata(key)) else {
+            return false;
+        };
+        old.submitted
+            && old.fields.4 == crate::activity::PENDING
+            && old.fields.5 == 0.
+            && old.fields.6 == 0.
+            && old.fills.is_empty()
+            && old.replaced == 0.
+            && !self.blocked()
+            && !run.reservations.contains_key(&key.0)
+            && owner.parent.is_none()
+            && meta.leg.is_some_and(|leg| leg.get() == owner.leg)
+            && meta.execution_id == run.id
+    }
+
+    // 活动改量必须先阻断新单。只凭同价同量、时间更晚的零成交终态核销，不恢复账户可用性。
+    fn verify_withdrawal(
+        &self,
+        key: &Key,
+        old: &Order,
+        fields: &Fields,
+        info: &OrderInfo,
+    ) -> Result<(), BlockedResize> {
+        use crate::activity::{CANCELED, EXPIRED, PENDING};
+        use BlockedResize::{Conflict, Pending};
+        if fields.5 != 0. || fields.6 != 0. || !self.owns_unfilled(key, old) {
+            return Err(Conflict);
+        }
+        let Some((Ordering::Greater, updated)) = limit_update(old, fields, info) else {
+            return Err(Conflict);
+        };
+        let (volume, price) = (fields.2, fields.3);
+        match self.session.execution.blocked_resizes.get(key) {
+            None if fields.4 == PENDING => Err(Pending(volume, price, updated)),
+            Some(Pending(v, p, at)) if *v == volume && *p == price => match fields.4.as_str() {
+                PENDING => Err(Pending(volume, price, updated.max(*at))),
+                CANCELED | EXPIRED if self.account.invalid && updated > *at => Ok(()),
+                _ => Err(Conflict),
+            },
+            _ => Err(Conflict),
+        }
     }
 
     pub fn accept_report(
@@ -497,14 +558,19 @@ impl Resident {
             old.reported && !crate::execution::same_fill(old.fields.2, fields.2)
         });
         let mut amended = false;
-        if let Some(old) = previous
-            .as_deref()
-            .filter(|old| !submitted && self.can_amend_order(&key, old))
-        {
-            match limit_update_ordering(old, &fields, &info) {
-                Some(Ordering::Less) if !increased => return Ok(false),
-                Some(Ordering::Greater) => amended = resized && !old.terminal(),
-                _ => {}
+        let mut blocked_resize = None;
+        if let Some(old) = previous.as_deref().filter(|_| !submitted) {
+            if self.can_amend_order(&key, old) {
+                match limit_update(old, &fields, &info) {
+                    Some((Ordering::Less, _)) if !increased => return Ok(false),
+                    Some((Ordering::Greater, _)) => amended = resized && !old.terminal(),
+                    _ => {}
+                }
+            } else if resized && self.session.execution.owned.contains_key(&key) {
+                match self.verify_withdrawal(&key, old, &fields, &info) {
+                    Ok(()) => amended = true,
+                    Err(state) => blocked_resize = Some(state),
+                }
             }
         }
         let order = Order::merge(previous.as_deref(), fields, info);
@@ -524,6 +590,12 @@ impl Resident {
         let terminal = order.terminal();
         let revision = self.account.revision;
         let binding = self.session.order_binding(&key, &order.info)?;
+        if let Some(state) = blocked_resize {
+            self.session
+                .execution
+                .blocked_resizes
+                .insert(key.clone(), state);
+        }
         if (submitted && order.fields.4 == crate::activity::SUBMITTED)
             || order.fields.4 == crate::activity::UNKNOWN
         {
