@@ -345,7 +345,17 @@ impl PlanPosition {
                 close
             };
             unavailable = fixed && reason == SMALL;
-            if !unchanged && below_notional(quantity, native_price, notional.unwrap_or_default())? {
+            // 纯减仓只豁免金额门槛，委托数量仍需满足单笔下限。
+            if !unchanged
+                && (below_quantity(quantity, minimum)
+                    || (opening && reduced.is_some() && below_quantity(close, minimum)))
+            {
+                target = current;
+                unavailable = fixed;
+                reason = SMALL;
+            } else if !unchanged
+                && below_notional(quantity, native_price, notional.unwrap_or_default())?
+            {
                 if opening {
                     target = current;
                     unavailable = fixed;
@@ -353,14 +363,6 @@ impl PlanPosition {
                 } else {
                     reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
                 }
-            }
-            if fixed
-                && !unchanged
-                && (below_quantity(quantity, minimum)
-                    || (opening && reduced.is_some() && below_quantity(close, minimum)))
-            {
-                unavailable = true;
-                reason = SMALL;
             }
         }
         let value = if fixed {
