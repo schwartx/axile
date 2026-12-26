@@ -165,7 +165,7 @@ function CalculationParameters({ evidence, unit, currency, executionId }: { evid
 
 function CalculationStatus({ target, goal }: { target: TargetWeightSnapshot | null; goal: HoldingTarget }) {
   const sizing = target?.sizing
-  if (sizing?.status !== 'available') {
+  if (!goal.sizingAvailable) {
     const unavailable = sizing?.status ? sizingAvailabilityText(sizing.status) : '该次目标未保存数量换算依据'
     return <p className="mt-3 text-[13px] text-ink-2">{unavailable}</p>
   }
@@ -187,7 +187,7 @@ function TargetCalculationSection({ target, symbol, goal, unit, currency }: { ta
   const evidence = goal.evidence
   return <section className="min-w-0" aria-label="目标如何计算">
     <h3 className="mb-3 text-[14px] font-semibold text-ink-1">目标如何计算</h3>
-    {sizing?.status === 'available' && evidence ? <CalculationFlow evidence={evidence} unit={unit} currency={currency} />
+    {goal.sizingAvailable && evidence ? <CalculationFlow evidence={evidence} unit={unit} currency={currency} />
       : <TargetInputFields target={target} symbol={symbol} goal={goal} unit={unit} />}
     <CalculationStatus target={target} goal={goal} />
     {evidence?.status === 'UNAVAILABLE' && <p className="mt-2 text-[13px] text-warn">{sizingReasonText(evidence, unit)}</p>}
