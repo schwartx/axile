@@ -21,6 +21,7 @@ import { ExecutionErrorEvidence } from '@/features/history/ExecutionErrorEvidenc
 import { readEvidencePages, terminationReason, type EvidencePage } from '@/features/history/executionErrorAdapter'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
+import { PENDING_ORDER_CHECK } from '@/features/account/currentOrdersModel'
 import { Topic, useAccountTopic } from '@/lib/api/accountWatch'
 import { useRead } from '@/lib/hooks/useRead'
 import { getExecutionDetail, getExecutionArtifacts, getExecutionEvents, getExecutionStatus } from '@/lib/api/executions'
@@ -195,7 +196,7 @@ function OrderTree({ orders, currency, units, finished, children }: {
       <div className="mt-1 border-l border-line pl-3">
         {children}
         {orders.some(needsCheck) && (
-          <p className="text-[12.5px] text-ink-3">执行已结束。请到“当日委托与成交”核对委托的当前状态。</p>
+          <p className="text-[12.5px] text-ink-3">执行已结束。{PENDING_ORDER_CHECK}已结束的委托可在“最近委托”中查询。</p>
         )}
         {orders.map((o) => (
           <div key={o.order_id} className="num py-1 text-[12.5px]">

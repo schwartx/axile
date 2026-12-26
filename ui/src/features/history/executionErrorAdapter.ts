@@ -1,5 +1,6 @@
 import { historicalDiagnostic } from './historicalDiagnostic'
 import { formatDuration } from '@/components/ui/duration'
+import { PENDING_ORDER_CHECK } from '@/features/account/currentOrdersModel'
 import { errorValueText, shortErrorReason, type ErrorEvidence, type ErrorInfo } from '@/lib/errorInfo'
 import type { ExecuteRecord, ExecutionEvent, ExecutionArtifact, ExecutionStatus } from '@/types/api'
 
@@ -89,9 +90,8 @@ export function terminationRisk(state: unknown, saved: unknown, events: Executio
   const stop = typeof facts.cancel_unconfirmed === 'boolean'
     ? facts : dict(events.find(event => event.event_type === 'execution_terminated')?.details?.termination)
   if (stop.cancel_unconfirmed !== true) return null
-  return stop.forced === true
-    ? 'worker 已强制停止，挂单状态未确认'
-    : '终止时挂单状态未确认，原委托可能仍有效，请核对当日委托与成交'
+  const warning = stop.forced === true ? '执行进程已强制停止，挂单状态未确认' : '终止时挂单状态未确认'
+  return `${warning}，原委托可能仍有效。${PENDING_ORDER_CHECK}`
 }
 
 /** 技术载荷只在专用适配器解析；既有原文逐字保留。 */

@@ -4,7 +4,7 @@ import { CenteredModal } from '@/components/ui/CenteredModal'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { OverflowText } from '@/components/ui/OverflowText'
 import type { CancelReceipt, CurrentOrder } from '@/lib/api/orders'
-import { canCancelOrder, currentOrderKey, orderDirection, orderOffset, orderState, ordersSnapshotLabel } from '@/features/account/currentOrdersModel'
+import { ACCOUNT_ACTIVITY_TITLE, canCancelOrder, currentOrderKey, orderDirection, orderOffset, orderState, ordersSnapshotLabel } from '@/features/account/currentOrdersModel'
 import type { OrdersState } from '@/features/account/useCurrentOrders'
 import type { BrokerCapability } from '@/types/api'
 import { shanghaiTime } from '@/features/account/executionValues'
@@ -15,7 +15,7 @@ import { AccountActivityContent } from '@/features/account/AccountActivity'
 
 export function CurrentOrdersButton({ state }: { state: OrdersState }) {
   const snapshot = state.query.data
-  const label = snapshot?.complete && snapshot.count != null ? `持仓、委托与成交 · 在途 ${snapshot.count}` : '持仓、委托与成交'
+  const label = snapshot?.complete && snapshot.count != null ? `${ACCOUNT_ACTIVITY_TITLE} · 在途 ${snapshot.count}` : ACCOUNT_ACTIVITY_TITLE
   return <button type="button" aria-haspopup="dialog" onClick={state.show}
     className="inline-flex min-h-8 flex-none cursor-pointer items-center rounded-md border border-line px-2.5 text-[13px] whitespace-nowrap text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
     <InkRewrite text={label} tone="label" />
@@ -61,7 +61,7 @@ function OrderRow({ order: snapshotOrder, receipt, state, quantityLabel, compact
 }
 
 export function CurrentOrdersDialog({ state, units, broker_type }: { state: OrdersState; units?: BrokerCapability['units']; broker_type?: string }) {
-  return <CenteredModal open={state.open} title="持仓、委托与成交" onClose={state.close} widthClassName="w-[1440px] h-[min(760px,86dvh)]" scrollBody={false}
+  return <CenteredModal open={state.open} title={ACCOUNT_ACTIVITY_TITLE} onClose={state.close} widthClassName="w-[1440px] h-[min(760px,86dvh)]" scrollBody={false}
     footer={<div className="flex justify-end border-t border-line px-[22px] py-3"><button type="button" onClick={state.close} className="min-h-9 cursor-pointer rounded-lg border border-line px-4 text-sm text-ink-2">关闭</button></div>}>
     <AccountActivityContent key={state.accountId} state={state} units={units} broker_type={broker_type} pendingContent={<CurrentOrdersContent state={state} units={units} broker_type={broker_type} />} />
   </CenteredModal>
