@@ -1,4 +1,9 @@
 {
+  "成交归属": {
+    "current=true": "{symbol} 成交回报属于当前执行",
+    "current=false": "{symbol} 成交回报对应已结束的执行",
+    "*": "{symbol} 收到成交回报时，委托归属尚待确认"
+  },
   "资产核对失败": {
     "code=4": "@summary 核对账户资产超时，请检查网络后重试",
     "until?": "@summary 柜台限制请求频率，请稍后重试",
@@ -19,6 +24,7 @@
     "name=open_orders": "开始核对挂单",
     "name=recent_orders": "查询近期委托",
     "name=recent_trades": "查询近期成交",
+    "name=metered_recent_trades": "按合约计量并核对近期成交",
     "name=order": "查询委托",
     "name=order_trades": "查询委托成交",
     "name=history_trades": "查询历史成交",

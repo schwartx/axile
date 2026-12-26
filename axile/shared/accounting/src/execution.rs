@@ -176,10 +176,14 @@ impl SymbolExecution {
         let delta = target - current;
         let available = if delta < 0. { free_long } else { free_short };
         if available <= 0. {
+            // @trace {symbol} 当前持仓 {current}，目标 {target}，可平 {available}，跳过减仓
+            trace!(symbol, current, target, available, long, short);
             return Ok("frozen");
         }
         let qty = delta.abs().min(available);
         if !same(qty, delta.abs()) {
+            // @trace {symbol} 可平数量不足，本次仅减仓 {qty}
+            trace!(symbol, current, target, available, qty);
             self.reduction_goal = Some(target);
             self.phase_target = Some(current + delta.signum() * qty);
         }

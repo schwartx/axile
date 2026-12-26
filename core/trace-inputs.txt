@@ -65,6 +65,7 @@ shared/accounting/src/engine/flow.rs
 shared/accounting/src/engine/mod.rs
 shared/accounting/src/engine/orders.rs
 shared/accounting/src/engine/progress.rs
+shared/accounting/src/execution.rs
 shared/accounting/src/reports.rs
 shared/accounting/src/wallet.rs
 shared/trace/site/src/lib.rs

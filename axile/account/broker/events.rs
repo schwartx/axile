@@ -136,7 +136,15 @@ pub(super) fn accept_trade(
     trace::report(
         || {
             let id = book.trade_order(&fill)?;
-            book.report_leg(&(fill.0 .0.clone(), id), trace::pending)
+            let key = (fill.0 .0.clone(), id);
+            let current = book
+                .order_execution(&key)
+                .map(|owner| book.execution() == Some(owner));
+            let symbol = &key.0;
+            let maker = fill.2.is_maker;
+            // @trace $成交归属
+            trace!(symbol, current, maker);
+            book.report_leg(&key, trace::pending)
         },
         || {
             // @trace 收到成交回报
@@ -165,6 +173,8 @@ pub(super) fn accept_trade(
         order.map(|o| (o, a.clock.now())),
         trace::pending,
     )?;
+    // @trace 账本本次采纳成交回报 {accepted}
+    trace!(accepted);
     if let Some((r, fill, order)) = snapshot {
         r.capture_fill(&book, &fill, order.as_ref(), None, accepted, &mut before.1);
     }
