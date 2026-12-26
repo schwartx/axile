@@ -997,6 +997,8 @@ export interface ExecTrade {
 /** 单笔订单（挂上按 order_id 归组的成交）。 */
 export interface ExecOrder {
   order_id: string
+  /** 仅在后续对账与执行收尾成交量不同时保留。 */
+  snapshot_filled_volume?: number | null
   side: 'buy' | 'sell' | 'none'
   order_type: string
   price: number | null
@@ -1021,6 +1023,7 @@ export interface SymbolTca {
   slippage_bps: number | null
   /** 主/被动成交判读。 */
   liquidity: 'passive' | 'aggressive' | 'mixed' | null
+  liquidity_source?: 'account_trade' | 'arrival_quote' | null
   /** 成交率（Σfilled/Σordered）。 */
   fill_ratio: number | null
   /** 全部成交的手续费合计，缺少费用或币种不一致时为 null。 */

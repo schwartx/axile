@@ -103,12 +103,11 @@ export function StepperNumberInput({
 
   const applyStep = (next: string) => {
     if (next === value) return
-    setFocused(false)
     onChange(next)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (disabled) return
+    if (disabled || event.altKey || event.ctrlKey || event.metaKey) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       applyStep(event.key === 'ArrowUp' ? increaseValue : decreaseValue)

@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react'
 import { Link } from '@/components/ui/nav'
+import { topModal, trapTab } from '@/components/ui/modalContext'
+import { isCurrentTabClick } from '@/lib/navigationPreparation'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
@@ -60,7 +62,7 @@ const SETTINGS_NAV: RailItem[] = [
   { label: '高级设置', icon: Settings2, to: '/settings/advanced', active: pathname => pathname === '/settings/advanced' },
 ]
 function sidebarDestination(to: string, location: ReturnType<typeof useLocation>) {
-  if (to !== '/settings' && to !== '/settings/advanced') return { to }
+  if (to !== '/settings' && to !== '/settings/advanced') return { to, viewTransition: false }
   const params = new URLSearchParams(location.search)
   params.set('settings', to === '/settings' ? 'alert' : 'advanced')
   return { to: { pathname: location.pathname, search: params.toString(), hash: location.hash },
@@ -176,8 +178,6 @@ function NavItem({ item }: { item: NavItemSpec }) {
   const location = useLocation()
   const settingsLink = useAccountSettingsLink()
   const active = item.active(sidebarPath(location), location.hash)
-  const editRoot = matchPath('/accounts/:id/edit/*', location.pathname)?.pathnameBase
-  const sameAccountSettings = !!editRoot && (item.to === editRoot || item.to?.startsWith(`${editRoot}/`))
   const Icon = item.icon
   const content = (
     <>
@@ -202,7 +202,6 @@ function NavItem({ item }: { item: NavItemSpec }) {
 
   return (
     <Link
-      viewTransition={!sameAccountSettings}
       {...(item.openSettingsFor != null ? settingsLink(item.openSettingsFor, 'basic') : sidebarDestination(item.to, location))}
       aria-current={active ? 'page' : undefined}
       className={`app-nav-link relative flex h-9 items-center gap-2 rounded-[9px] px-2.5 text-[14px] transition-colors motion-reduce:transition-none ${
@@ -277,19 +276,30 @@ export function AppSidebar({
   const movingSettings = useRef(false)
   const settingsMoveTimers = useRef<number[]>([])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (mobileOpen) closeButtonRef.current?.focus()
-    else if (wasMobileOpen.current) navigationTriggerRef?.current?.focus()
+    else if (wasMobileOpen.current && !topModal()) navigationTriggerRef?.current?.focus()
     wasMobileOpen.current = mobileOpen
   }, [mobileOpen, navigationTriggerRef])
 
   useEffect(() => {
     if (!mobileOpen) return
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose?.()
+    const desktop = window.matchMedia('(min-width: 48rem)')
+    const closeOnDesktop = () => { if (desktop.matches) onClose?.() }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || topModal()) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose?.()
+      } else trapTab(event, sidebarRef.current)
     }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
+    closeOnDesktop()
+    desktop.addEventListener('change', closeOnDesktop)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      desktop.removeEventListener('change', closeOnDesktop)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [mobileOpen, onClose])
 
   useLayoutEffect(() => {
@@ -373,8 +383,8 @@ export function AppSidebar({
     <>
       <button
         type="button"
-        aria-label="关闭主导航"
-        tabIndex={mobileOpen ? 0 : -1}
+        aria-hidden
+        tabIndex={-1}
         onClick={onClose}
         className={`fixed inset-0 z-30 bg-ink-1/20 transition-opacity duration-200 motion-reduce:transition-none md:hidden ${
           mobileOpen ? 'opacity-100' : 'pointer-events-none opacity-0'
@@ -382,6 +392,14 @@ export function AppSidebar({
       />
       <aside
         ref={sidebarRef}
+        role={mobileOpen ? 'dialog' : undefined}
+        aria-modal={mobileOpen || undefined}
+        onClickCapture={event => {
+          const current = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[aria-current="page"]')
+          if (!current || current.getAttribute('href') !== location.pathname || !isCurrentTabClick(event, current.target)) return
+          event.preventDefault()
+          onClose?.()
+        }}
         style={{
           '--sidebar-width': `${desktopCollapsed ? RAIL_WIDTH : (dragWidth ?? width)}px`,
           '--sidebar-expanded-width': `${dragWidth ?? width}px`,
@@ -450,7 +468,7 @@ export function AppSidebar({
 
       <div className="mt-3 border-t border-line pt-3">
         <div className="grid grid-cols-2 gap-1.5">
-          {CREATE_NAV.map(item => <Link key={item.label} to={item.to}
+          {CREATE_NAV.map(item => <Link key={item.label} to={item.to} viewTransition={false}
             className="flex items-center justify-center whitespace-nowrap rounded-chip border border-line px-1.5 py-1.5 text-[13px] text-ink-2 hover:border-border-strong hover:text-ink-1">
             {item.label}
           </Link>)}

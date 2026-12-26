@@ -19,6 +19,17 @@ interface Props {
 }
 const ICON_BUTTON = 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-3 outline-none hover:bg-fill hover:text-ink-1 focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default disabled:opacity-30'
 
+/** 只滚动日历，外层表单留在原位。为按钮的焦点环留出空隙。 */
+function revealCalendarFocus(panel: HTMLElement | null) {
+  const focus = document.activeElement
+  if (!panel || !focus || !panel.contains(focus) || panel.scrollHeight <= panel.clientHeight) return
+  const bounds = panel.getBoundingClientRect()
+  const item = focus.getBoundingClientRect()
+  const inset = panel.clientTop + 4
+  if (item.top < bounds.top + inset) panel.scrollTop += Math.floor(item.top - bounds.top - inset)
+  else if (item.bottom > bounds.bottom - inset) panel.scrollTop += Math.ceil(item.bottom - bounds.bottom + inset)
+}
+
 /** 主题日历：popover 顶层避免裁剪，DOM 留在原表单中，沿用弹窗的焦点管理。 */
 export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, shortcut, disabled, required, className = '', availableDays, markedDays }: Props) {
   const id = useId()
@@ -76,13 +87,18 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
       focusWanted.current = false
       panel.current?.querySelector<HTMLButtonElement>('[data-day="' + active + '"]')?.focus({ preventScroll: true })
     }
+    revealCalendarFocus(panel.current)
   }, [open, active, month, place])
   useEffect(() => {
     if (!open) return
-    window.addEventListener('resize', place)
+    const onResize = () => {
+      place()
+      revealCalendarFocus(panel.current)
+    }
+    window.addEventListener('resize', onResize)
     window.addEventListener('scroll', place, true)
     return () => {
-      window.removeEventListener('resize', place)
+      window.removeEventListener('resize', onResize)
       window.removeEventListener('scroll', place, true)
     }
   }, [open, place])

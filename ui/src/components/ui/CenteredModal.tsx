@@ -1,16 +1,10 @@
 import { X } from 'lucide-react'
-import { ModalContentContext } from '@/components/ui/modalContext'
+import { ModalContentContext, topModal, trapTab, useModalHost } from '@/components/ui/modalContext'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
-const openModals: HTMLDivElement[] = []
-
-function updateModalInteraction() {
-  for (const modal of openModals) modal.inert = modal !== openModals.at(-1)
-}
-
 /** 居中弹窗共用外壳：遮罩、开关过渡、标题、关闭图标与焦点管理。 */
-export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitle, headerActions, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, initialFocusRef, widthClassName = 'w-[480px]', scrollBody = true, bodyPadding = true, compactHeader = false, fadeOnly = false, footer, children }: {
+export function CenteredModal({ open, title, titleSuffix, subtitle, headerActions, ariaLabel, onClose, closeDisabled = false, restoreFocus = true, initialFocusRef, widthClassName = 'w-[480px]', scrollBody = true, bodyPadding = true, compactHeader = false, fadeOnly = false, footer, children }: {
   open: boolean
   title?: string
   titleSuffix?: ReactNode
@@ -32,30 +26,11 @@ export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitl
   children: ReactNode
 }) {
   const titleId = useId()
-  const [exiting, setExiting] = useState(false)
-  if (!requestedOpen && exiting) setExiting(false)
-  const open = requestedOpen && !exiting
   const handlers = useRef({ onClose, closeDisabled })
   useLayoutEffect(() => { handlers.current = { onClose, closeDisabled } }, [onClose, closeDisabled])
-  const [host] = useState(() => document.createElement('div'))
+  const { host, previousFocus } = useModalHost(open)
   const [present, setPresent] = useState(open)
   const layerRef = useRef<HTMLDivElement>(null)
-  const previousFocus = useRef<HTMLElement | null>(null)
-  useLayoutEffect(() => () => host.remove(), [host])
-  useLayoutEffect(() => {
-    if (!open) return
-    previousFocus.current = document.activeElement as HTMLElement | null
-    // 遮罩和面板组成同一个堆叠层，按打开顺序放到最前面。
-    host.className = 'relative z-[36]'
-    document.body.append(host)
-    openModals.push(host)
-    updateModalInteraction()
-    return () => {
-      openModals.splice(openModals.indexOf(host), 1)
-      host.inert = true
-      updateModalInteraction()
-    }
-  }, [host, open])
   useLayoutEffect(() => {
     if (open) { setPresent(true); return }
     if (fadeOnly) {
@@ -65,26 +40,24 @@ export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitl
         void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
           if (!closing) return
           setPresent(false)
-          if (exiting) handlers.current.onClose()
         })
       })
       return () => { closing = false; cancelAnimationFrame(frame) }
     }
     const timer = window.setTimeout(() => setPresent(false), 150)
     return () => window.clearTimeout(timer)
-  }, [open, fadeOnly, exiting])
+  }, [open, fadeOnly])
   const panelRef = useRef<HTMLDivElement>(null)
   const close = useCallback(() => {
-    if (handlers.current.closeDisabled) return
-    if (fadeOnly) setExiting(true)
-    else handlers.current.onClose()
-  }, [fadeOnly])
+    // 关闭立即同步路由，退场动画结束时只卸载内容。
+    if (!handlers.current.closeDisabled) handlers.current.onClose()
+  }, [])
   useEffect(() => {
     if (!open) return
     const previous = previousFocus.current
     const panel = panelRef.current
     const focusInside = () => {
-      if (openModals.at(-1) !== host || !panel) return
+      if (topModal() !== host || !panel) return
       const target = initialFocusRef?.current ?? panel
       if (!panel.contains(document.activeElement) || (document.activeElement === panel && target !== panel)) {
         target.focus({ preventScroll: true })
@@ -98,34 +71,26 @@ export function CenteredModal({ open: requestedOpen, title, titleSuffix, subtitl
     }
     panel?.addEventListener('transitionend', afterTransition)
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || openModals.at(-1) !== host) return
+      if (event.defaultPrevented || topModal() !== host) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
         close()
         return
       }
-      if (event.key !== 'Tab') return
-      const panel = panelRef.current
-      const items = [...(panel?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? [])]
-        .filter((item) => item.tabIndex >= 0 && !item.closest('[inert]') && item.getClientRects().length > 0)
-      const first = items[0], last = items.at(-1)
-      if (!first) { event.preventDefault(); panel?.focus(); return }
-      const outside = !panel?.contains(document.activeElement) || document.activeElement === panel
-      if (event.shiftKey && (outside || document.activeElement === first)) { event.preventDefault(); last?.focus() }
-      else if (!event.shiftKey && (outside || document.activeElement === last)) { event.preventDefault(); first.focus() }
+      trapTab(event, panelRef.current)
     }
     document.addEventListener('keydown', keydown)
     return () => {
       window.cancelAnimationFrame(focusFrame)
       panel?.removeEventListener('transitionend', afterTransition)
       document.removeEventListener('keydown', keydown)
-      const top = openModals.at(-1)
+      const top = topModal()
       if (restoreFocus && (!top || top === host || top.contains(previous))) previous?.focus({ preventScroll: true })
       else if (!restoreFocus) previous?.blur()
     }
-  }, [host, open, restoreFocus, initialFocusRef, close])
-  if (fadeOnly && !open && !present) return null
+  }, [host, open, restoreFocus, initialFocusRef, close, previousFocus])
+  if (!host || (fadeOnly && !open && !present)) return null
   return createPortal(<ModalContentContext.Provider value={true}><div ref={layerRef} className={fadeOnly ? 'modal-fade-layer' : undefined} data-open={open} onClick={(event) => event.stopPropagation()}>
     <div
       aria-hidden="true"

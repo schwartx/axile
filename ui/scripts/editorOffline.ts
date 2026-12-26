@@ -52,7 +52,9 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
-  if (request.mode === 'navigate' && (url.pathname === '/editor' || /^(\\/portfolios\\/[^/]+\\/edit|\\/accounts\\/[^/]+\\/edit\\/notification|\\/settings\\/notification)$/.test(url.pathname))) {
+  // 首页与在线编辑页都先请求当前版本。断网回退到同一次安装的入口和静态资源。
+  const home = url.pathname === '/' || url.pathname === '/index.html';
+  if (request.mode === 'navigate' && (home || url.pathname === '/editor' || /^(\\/portfolios\\/[^/]+\\/edit|\\/accounts\\/[^/]+\\/edit\\/notification|\\/settings\\/notification)$/.test(url.pathname))) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
       if (url.pathname === '/editor') return (await cache.match('/')) || fetch(request);

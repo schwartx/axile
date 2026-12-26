@@ -1,7 +1,8 @@
 import { useContext, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { matchPath, UNSAFE_ViewTransitionContext, useLocation, useNavigationType } from 'react-router'
+import { cardPosition, restoreCardPosition, type CardPosition } from '@/components/cardPosition'
 
-interface Position { top: number; left: number }
+interface Position { top: number; left: number; card?: CardPosition }
 const positions = new Map<string, Position>()
 
 /** 每个页面拥有独立滚动容器；新页面自然从顶部开始，历史返回恢复原位置。 */
@@ -27,14 +28,22 @@ export function RouteWorkspace({ fullBleed, children }: { fullBleed: boolean; ch
     previousPath.current = location.pathname
     const previous = navigation === 'POP' ? positions.get(location.key) : undefined
     if (previous || changedPage) main.scrollTo({ ...(previous ?? { top: 0, left: 0 }), behavior: 'instant' })
-    const save = () => {
+    const save = (card?: CardPosition) => {
       positions.delete(location.key)
-      positions.set(location.key, { top: main.scrollTop, left: main.scrollLeft })
+      positions.set(location.key, { top: main.scrollTop, left: main.scrollLeft, card })
       while (positions.size > 100) positions.delete(positions.keys().next().value!)
     }
+    const scroll = () => save()
+    const remember = (event: MouseEvent) => save(cardPosition(main, event))
+    const stop = previous?.card && restoreCardPosition(main, previous.card)
     save()
-    main.addEventListener('scroll', save, { passive: true })
-    return () => main.removeEventListener('scroll', save)
+    main.addEventListener('scroll', scroll, { passive: true })
+    main.addEventListener('click', remember, true)
+    return () => {
+      stop?.()
+      main.removeEventListener('scroll', scroll)
+      main.removeEventListener('click', remember, true)
+    }
   }, [location.key, location.pathname, navigation])
 
   return <main ref={ref} data-settings-transition={settingsTransition || undefined}

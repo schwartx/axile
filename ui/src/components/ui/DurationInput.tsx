@@ -63,6 +63,7 @@ export function DurationInput({ value, onChange, step, min, max, exclusiveMin, e
     onChange(source)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault()
       apply(event.key === 'ArrowUp' ? increase : decrease)

@@ -1,7 +1,8 @@
 import { ChevronLeft } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactElement, RefObject } from 'react'
 import { AccessibilitySettings } from '@/components/AccessibilitySettings'
+import { trackPanel } from '@/components/ui/panelPosition'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useAccessibilityStore } from '@/stores/accessibility'
 import { useThemeStore, type ThemeMode } from '@/stores/theme'
@@ -42,6 +43,18 @@ const OPTIONS: { mode: ThemeMode; label: string; Icon: () => ReactElement }[] = 
 ]
 
 const menuItem = 'flex min-h-7 w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm text-ink-1 hover:bg-option-hover focus-visible:bg-option-hover focus-visible:outline-2 focus-visible:outline-accent'
+const menuPanel = 'fixed overflow-y-auto overscroll-contain rounded-xl border border-line bg-popover p-1 shadow-popover'
+
+function useThemeMenu(open: boolean, trigger: RefObject<HTMLButtonElement | null>, submenu = false) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const anchor = trigger.current
+    const menu = ref.current
+    if (!open || !anchor || !menu) return
+    return trackPanel(anchor, menu, submenu ? 'left' : 'below')
+  }, [open, submenu, trigger])
+  return ref
+}
 
 function PaletteMenu({ onSelect }: { onSelect: () => void }) {
   const palette = useAccessibilityStore((s) => s.themePalette)
@@ -49,16 +62,45 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
   const storageAvailable = useAccessibilityStore((s) => s.storageAvailable)
   const [expanded, setExpanded] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
-  const menu = useRef<HTMLDivElement>(null)
+  const menu = useThemeMenu(expanded, trigger, true)
+  const closeTimer = useRef<number | undefined>(undefined)
+  const cancelClose = useCallback(() => {
+    window.clearTimeout(closeTimer.current)
+    closeTimer.current = undefined
+  }, [])
+  const deferClose = useCallback(() => {
+    cancelClose()
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = undefined
+      if (!menu.current?.contains(document.activeElement)) setExpanded(false)
+    }, 250)
+  }, [cancelClose, menu])
+  useEffect(() => {
+    if (!expanded) return
+    // 斜向经过相邻行时，只在指针仍向左侧子菜单靠近时延续等待。
+    const follow = (event: PointerEvent) => {
+      if (closeTimer.current === undefined || event.movementX >= 0 || event.pointerType !== 'mouse') return
+      const box = menu.current?.getBoundingClientRect()
+      if (box && event.clientX >= box.right && event.clientY >= box.top && event.clientY <= box.bottom) deferClose()
+    }
+    document.addEventListener('pointermove', follow)
+    return () => {
+      document.removeEventListener('pointermove', follow)
+      cancelClose()
+    }
+  }, [expanded, menu, deferClose, cancelClose])
   const openFromKeyboard = () => {
+    cancelClose()
     setExpanded(true)
     requestAnimationFrame(() => menu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus())
   }
 
   return <div className="relative" onPointerEnter={(event) => {
-    if (event.pointerType === 'mouse') setExpanded(true)
+    if (event.pointerType !== 'mouse') return
+    cancelClose()
+    setExpanded(true)
   }} onPointerLeave={(event) => {
-    if (event.pointerType === 'mouse' && !menu.current?.contains(document.activeElement)) setExpanded(false)
+    if (event.pointerType === 'mouse') deferClose()
   }} onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setExpanded(false)
   }} onKeyDown={(event) => {
@@ -78,7 +120,7 @@ function PaletteMenu({ onSelect }: { onSelect: () => void }) {
       <span className="flex-1">主题色</span>
     </button>
     {expanded && <div ref={menu} role="menu" aria-label="主题色"
-      className="absolute right-full top-0 z-10 w-32 rounded-xl border border-line bg-popover p-1 shadow-popover"
+      className={`${menuPanel} z-10 w-32`}
       onKeyDown={(event) => {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
         event.preventDefault()
@@ -115,6 +157,7 @@ export function ThemeToggle() {
   const [open, setOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const menu = useThemeMenu(open, triggerRef)
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -157,8 +200,9 @@ export function ThemeToggle() {
 
       {open && (
         <div
+          ref={menu}
           role="menu"
-          className="absolute right-0 z-[37] mt-1.5 min-w-[150px] rounded-xl border border-line bg-popover p-1 shadow-popover"
+          className={`${menuPanel} z-[37] w-[150px]`}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
             if ((event.target as HTMLElement).closest('[role="menu"]') !== event.currentTarget) return

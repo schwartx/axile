@@ -20,13 +20,22 @@ interface OverflowTextProps {
   className?: string
 }
 
+/** 密集表格只在指针所在的单元格测量和监听，平时保留可选中的完整文本。 */
+export function RecordText({ text, className = '' }: OverflowTextProps) {
+  const [hovered, setHovered] = useState(false)
+  return <span className={`block min-w-0 truncate ${className}`.trim()}
+    onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+    {hovered ? <OverflowText text={text} hovered /> : text}
+  </span>
+}
+
 /**
  * 单行溢出文本：静态时显示省略号，悬停后在原槽内播放完整内容。
  *
  * 静态层维持原有行高与省略号；播放层绝对定位，不参与布局。只有实测溢出时才挂动效，
  * 系统偏好减少动态效果时保留静态省略，在提示层中显示完整文本。
  */
-export function OverflowText({ text, className = '' }: OverflowTextProps) {
+export function OverflowText({ text, className = '', hovered }: OverflowTextProps & { hovered?: boolean }) {
   const viewportRef = useRef<HTMLSpanElement>(null)
   const contentRef = useRef<HTMLSpanElement>(null)
   const [distance, setDistance] = useState(0)
@@ -92,5 +101,5 @@ export function OverflowText({ text, className = '' }: OverflowTextProps) {
       </span>
     </span>
   )
-  return needsTooltip ? <Tooltip content={text}>{label}</Tooltip> : label
+  return needsTooltip ? <Tooltip content={text} open={hovered}>{label}</Tooltip> : label
 }

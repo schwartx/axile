@@ -16,14 +16,14 @@ const SIDEBAR_COLLAPSED_KEY = 'axon.sidebarCollapsed'
 const settingsSections = [
   {
     id: 'alert', label: '告警通知', searchLabel: '系统告警', icon: <BellRing size={16} aria-hidden />,
-    searchItems: ['通知配置', '飞书 Webhook', '自定义执行通知函数', '最近一次告警'],
+    searchItems: ['浏览器通知', '通知配置', '飞书 Webhook', '自定义执行通知函数', '最近一次告警'],
     content: <SystemConfigPage section="alert" />,
   },
   {
     id: 'advanced', label: '高级设置', icon: <Settings2 size={16} aria-hidden />,
     searchItems: [
       '界面', '浏览器标签标题', '存储', '数据库地址', '数据传送', '期货合约资料',
-      '运行与日志', '运行环境', '日志滚动', '日志目录', '自定义算法', '添加算法目录', '按模块名添加',
+      '运行', '运行环境', '自定义算法', '添加算法目录', '按模块名添加',
     ],
     content: <SystemConfigPage section="advanced" />,
   },
@@ -61,14 +61,14 @@ export function AppShell() {
   )
 
   return (
-    <GlobalErrorContext.Provider value={true}><div data-app-shell="" className="relative flex h-full overflow-hidden bg-shell">
+    <GlobalErrorContext.Provider value={true}><div data-app-shell="" className="relative isolate flex h-full overflow-hidden bg-shell">
       <AppSidebar
         desktopCollapsed={sidebarCollapsed}
         mobileOpen={navigationOpen}
         navigationTriggerRef={navigationTriggerRef}
         onClose={closeNavigation}
       />
-      <div className="flex min-w-0 flex-1 flex-col bg-bg md:rounded-tl-xl">
+      <div data-workspace-popups="" inert={navigationOpen} className="flex min-w-0 flex-1 flex-col bg-bg md:rounded-tl-xl [&[inert]]:isolate">
         <TopBar pageHeaderRef={setPageHeader} navigationTriggerRef={navigationTriggerRef} onOpenNavigation={() => setNavigationOpen(true)}
           sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
         {/* 内容列在导航栏右侧的余量里居中；不设全局最小宽，窄视口（高 zoom）下

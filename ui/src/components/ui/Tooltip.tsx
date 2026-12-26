@@ -1,5 +1,5 @@
 import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { ReactElement, ReactNode, Ref } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { popupHost } from '@/components/ui/modalContext'
 
@@ -21,11 +21,18 @@ interface AnchorProps {
   onMouseLeave?: (e: unknown) => void
   onFocus?: (e: unknown) => void
   onBlur?: (e: unknown) => void
+  onKeyDown?: (e: ReactKeyboardEvent<HTMLElement>) => void
   'aria-describedby'?: string
 }
 
 const GAP = 8
 const EDGE = 8
+
+function cardActions(card: HTMLElement | null) {
+  if (!card) return []
+  return [...card.querySelectorAll<HTMLElement>('button, a[href], input, select, textarea, [tabindex]')]
+    .filter(item => item.tabIndex >= 0 && !item.matches(':disabled') && !item.closest('[inert]') && item.getClientRects().length)
+}
 
 /**
  * 通用悬浮卡（hover / focus 触发的富文本浮层）。
@@ -75,9 +82,10 @@ export function Tooltip({
   const anchorRef = useRef<HTMLElement | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const timer = useRef<number | undefined>(undefined)
-  const [hoverOpen, setOpen] = useState(false)
+  const [phase, setPhase] = useState<'closed' | 'pending' | 'open'>('closed')
   const [leaving, setLeaving] = useState(false)
-  const open = controlledOpen ?? hoverOpen
+  const open = controlledOpen ?? phase === 'open'
+  const watching = controlledOpen === undefined && phase !== 'closed'
   const [pos, setPos] = useState<TipPos | null>(null)
   const [dx, setDx] = useState(0)
   /** 箭头相对卡片左缘的水平位置（px），始终对准锚点中心并留边不脱卡。 */
@@ -95,37 +103,54 @@ export function Tooltip({
   const show = useCallback((immediate = false) => {
     setLeaving(false)
     window.clearTimeout(timer.current)
+    if (controlledOpen !== undefined || open) return
     const reveal = () => {
       place()
       setDx(0)
-      setOpen(true)
+      setPhase('open')
     }
     if (immediate) reveal()
-    else timer.current = window.setTimeout(reveal, delay)
-  }, [delay, place])
+    else {
+      setPhase('pending')
+      timer.current = window.setTimeout(reveal, delay)
+    }
+  }, [controlledOpen, delay, open, place])
 
   const hide = useCallback(() => {
     window.clearTimeout(timer.current)
-    if (interactive) timer.current = window.setTimeout(() => setOpen(false), 150)
+    if (interactive) timer.current = window.setTimeout(() => {
+      if (!cardRef.current?.contains(document.activeElement)) setPhase('closed')
+    }, 150)
     else if (track && cardRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       setLeaving(true)
-      timer.current = window.setTimeout(() => setOpen(false), 90)
-    } else setOpen(false)
+      timer.current = window.setTimeout(() => setPhase('closed'), 90)
+    } else setPhase('closed')
   }, [interactive, track])
 
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
-  useEffect(() => {
-    if (!open) return
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        window.clearTimeout(timer.current)
-        setOpen(false)
-      }
+  // 等待显示时也要能取消。交叉区域同时考虑视口与锚点的所有滚动祖先。
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current
+    if (!watching || !anchor) return
+    const dismiss = () => {
+      if (cardRef.current?.contains(document.activeElement)) anchor.focus({ preventScroll: true })
+      window.clearTimeout(timer.current)
+      setPhase('closed')
     }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismiss()
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) dismiss()
+    })
+    observer.observe(anchor)
     document.addEventListener('keydown', escape)
-    return () => document.removeEventListener('keydown', escape)
-  }, [open])
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('keydown', escape)
+    }
+  }, [watching])
 
   // 打开时：定位随滚动/缩放实时重算（capture 捕获任意祖先滚动）。
   useLayoutEffect(() => {
@@ -188,7 +213,15 @@ export function Tooltip({
       props.onBlur?.(e)
       hide()
     },
-    'aria-describedby': [props['aria-describedby'], open ? id : undefined].filter(Boolean).join(' ') || undefined,
+    onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
+      props.onKeyDown?.(event)
+      if (!interactive || event.defaultPrevented || event.key !== 'Tab' || event.shiftKey) return
+      const first = cardActions(cardRef.current)[0]
+      if (!first) return
+      event.preventDefault()
+      first.focus()
+    },
+    'aria-describedby': [props['aria-describedby'], open && pos ? id : undefined].filter(Boolean).join(' ') || undefined,
   } as Partial<AnchorProps>)
 
   return (
@@ -205,6 +238,14 @@ export function Tooltip({
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget)) hide()
             }}
+            onKeyDown={interactive ? event => {
+              if (event.defaultPrevented || event.key !== 'Tab') return
+              const actions = cardActions(cardRef.current)
+              if (event.target !== (event.shiftKey ? actions[0] : actions.at(-1))) return
+              // 返回时停在锚点，向前离开时让浏览器从锚点继续原生 Tab 顺序。
+              if (event.shiftKey) event.preventDefault()
+              anchorRef.current?.focus({ preventScroll: true })
+            } : undefined}
             onClick={interactive ? (event) => event.stopPropagation() : undefined}
             style={{
               left: pos.centerX,

@@ -27,8 +27,8 @@ export function SidebarModalSearch<Key extends string>({ sections, onChoose }: {
   const open = focused && Boolean(query)
   const results = open ? sections.flatMap(section =>
     [undefined, ...(section.searchItems ?? [])]
-      .filter(item => (item ?? section.searchLabel ?? section.label).toLowerCase().includes(query))
-      .map(item => ({ section, item })),
+      .map(item => ({ section, item, label: section.label.toLowerCase().includes(query) ? section.label : section.searchLabel ?? section.label }))
+      .filter(({ item, label }) => (item ?? label).toLowerCase().includes(query)),
   ) : []
 
   function choose(i: number) {
@@ -39,7 +39,7 @@ export function SidebarModalSearch<Key extends string>({ sections, onChoose }: {
     onChoose(result.section.id, result.item)
   }
 
-  return <div className="relative mb-3">
+  return <div className="relative mb-2 md:mb-3">
     <Search size={15} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
     <input type="text" role="combobox" aria-label="搜索设置" aria-autocomplete="list" aria-expanded={open}
       aria-controls={open ? listId : undefined} aria-activedescendant={open && results.length ? listId + index : undefined}
@@ -58,14 +58,14 @@ export function SidebarModalSearch<Key extends string>({ sections, onChoose }: {
         setIndex(next)
         list.current?.children[next]?.scrollIntoView({ block: 'nearest' })
       }} />
-    {open && <div className="absolute top-full left-0 z-10 mt-1 w-72 rounded-xl border border-line bg-popover p-1 shadow-popover">
+    {open && <div className="absolute top-full left-0 z-10 mt-1 w-72 max-md:max-w-full rounded-xl border border-line bg-popover p-1 shadow-popover">
       <ul id={listId} role="listbox" aria-label="搜索结果" ref={list} className="max-h-[min(20rem,45dvh)] overflow-y-auto overscroll-contain">
-        {results.map(({ section, item }, i) => <li key={section.id + '/' + (item ?? '')} id={listId + i}
+        {results.map(({ section, item, label }, i) => <li key={section.id + '/' + (item ?? '')} id={listId + i}
           role="option" aria-selected={index === i} onPointerMove={() => setIndex(i)}
           onMouseDown={e => e.preventDefault()} onClick={() => choose(i)}
           className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-1.5 text-sm text-ink-1 aria-selected:bg-option-hover">
           <span className="mt-0.5 shrink-0">{section.icon}</span>
-          <span>{highlight(section.searchLabel ?? section.label, query)}{item && <span className="block text-[13px] text-ink-3">{highlight(item, query)}</span>}</span>
+          <span>{highlight(label, query)}{item && <span className="block text-[13px] text-ink-3">{highlight(item, query)}</span>}</span>
         </li>)}
       </ul>
       {!results.length && <p role="status" className="px-2 py-2 text-sm text-ink-3">没有找到相关设置</p>}

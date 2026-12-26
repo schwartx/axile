@@ -31,7 +31,7 @@ export function OptionStepper({ value, options, onChange, ariaLabel, unit, zeroL
     if (!disabled && target !== undefined && target !== value) onChange(target)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (disabled) return
+    if (disabled || event.altKey || event.ctrlKey || event.metaKey) return
     switch (event.key) {
       case 'ArrowLeft':
       case 'ArrowDown':

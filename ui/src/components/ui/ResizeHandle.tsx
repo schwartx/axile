@@ -60,7 +60,7 @@ export function ResizeHandle({ orientation, value, min, max, step, disabled = fa
     }}
     onLostPointerCapture={stop}
     onKeyDown={event => {
-      if (disabled) return
+      if (disabled || event.altKey || event.ctrlKey || event.metaKey) return
       let next = keyboardValue?.() ?? value
       if (event.key === (horizontal ? 'ArrowUp' : 'ArrowLeft')) next -= step
       else if (event.key === (horizontal ? 'ArrowDown' : 'ArrowRight')) next += step

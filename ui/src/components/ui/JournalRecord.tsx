@@ -26,15 +26,17 @@ export function JournalFilters({ children, compact = false }: { children: ReactN
   return <div className={`flex flex-wrap items-center border-b border-line ${compact ? 'gap-2 pb-3 [&>label]:basis-32' : 'gap-3 pb-4'}`}>{children}</div>
 }
 
-export function JournalSymbolSearch({ value, onChange, maxLength }: {
+export function JournalSymbolSearch({ value, onChange, onCommit, maxLength }: {
   value: string
   onChange: (value: string) => void
+  onCommit: () => void
   maxLength?: number
 }) {
   return <label className="relative min-w-0 flex-1 basis-40 sm:max-w-64">
     <Search size={14} aria-hidden className="pointer-events-none absolute left-2.5 top-2.5 text-ink-3" />
     <input type="search" aria-label="搜索品种" placeholder="搜索品种" maxLength={maxLength}
-      value={value} onChange={event => onChange(event.target.value)}
+      value={value} onChange={event => onChange(event.target.value)} onBlur={onCommit}
+      onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) onCommit() }}
       className="w-full min-w-0 rounded-lg border border-line bg-surface py-1.5 pr-3 pl-8 text-[13px] text-ink-1 outline-none focus:border-accent" />
   </label>
 }

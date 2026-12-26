@@ -17,6 +17,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { popupHost } from '@/components/ui/modalContext'
+import { trackPanel } from '@/components/ui/panelPosition'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 
 function pad2(n: number): string {
@@ -36,22 +37,21 @@ type Part = 'h' | 'm'
 
 const ITEM_H = 36
 const VISIBLE = 5
-const GAP = 8
 const PART_FORMAT = { minimumIntegerDigits: 2, maximumFractionDigits: 0, useGrouping: false } as const
 
 /** 大幅滚动只走一格，触控板细小位移累计后步进；不排队，避免停手后继续跳。 */
-function useWheelStep(ref: RefObject<HTMLDivElement | null>, onStep: (direction: number) => void, enabled = true) {
+function useWheelStep(ref: RefObject<HTMLDivElement | null>, onStep: (direction: number) => void) {
   const latest = useRef(onStep)
   useLayoutEffect(() => { latest.current = onStep }, [onStep])
   useEffect(() => {
     const element = ref.current
-    if (!element || !enabled) return
+    if (!element) return
     let accumulated = 0
     let direction = 0
     let lastEvent = -Infinity
     let lastStep = -Infinity
     const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || event.metaKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+      if (event.altKey || event.ctrlKey || event.metaKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
       event.preventDefault()
       const now = performance.now()
       const nextDirection = Math.sign(event.deltaY)
@@ -69,13 +69,7 @@ function useWheelStep(ref: RefObject<HTMLDivElement | null>, onStep: (direction:
     }
     element.addEventListener('wheel', wheel, { passive: false })
     return () => element.removeEventListener('wheel', wheel)
-  }, [ref, enabled])
-}
-
-interface MenuPos {
-  top: number
-  left: number
-  placement: 'down' | 'up'
+  }, [ref])
 }
 
 /**
@@ -88,6 +82,8 @@ function WheelColumn({
   value,
   onChange,
   labelledBy,
+  columnRef,
+  onFocus,
 }: {
   compact?: boolean
   min?: number
@@ -95,6 +91,8 @@ function WheelColumn({
   value: number
   onChange: (n: number) => void
   labelledBy: string
+  columnRef: RefObject<HTMLDivElement | null>
+  onFocus: () => void
 }) {
   const itemHeight = compact ? 32 : ITEM_H
   const scrollerRef = useRef<HTMLDivElement>(null)
@@ -105,7 +103,8 @@ function WheelColumn({
   const dragged = useRef(false)
 
   useWheelStep(scrollerRef, direction => {
-    onChange(Math.max(min, Math.min(max, value + direction)))
+    const next = Math.max(min, Math.min(max, value + direction))
+    if (next !== value) onChange(next)
   })
 
   useEffect(() => {
@@ -132,7 +131,7 @@ function WheelColumn({
   }
 
   const visible = compact ? 3 : VISIBLE
-  const pad = Math.floor(visible / 2)
+  const pad = <div aria-hidden style={{ height: `calc(50% - ${itemHeight / 2}px)` }} />
   const finishDrag = () => {
     if (!drag.current) return
     drag.current = null
@@ -140,7 +139,28 @@ function WheelColumn({
   }
 
   return (
-    <div className={`relative ${compact ? 'w-12' : 'w-[64px]'}`}>
+    // 键盘焦点留在外层，浏览器的组合键默认滚动不会改变内部滚轮选值。
+    <div
+      ref={columnRef}
+      role="listbox"
+      aria-labelledby={labelledBy}
+      aria-activedescendant={`${labelledBy}-${value}`}
+      tabIndex={min === max ? -1 : 0}
+      aria-disabled={min === max || undefined}
+      onFocus={onFocus}
+      onKeyDown={(e) => {
+        if (e.altKey || e.ctrlKey || e.metaKey || min === max) return
+        let next: number
+        if (e.key === 'ArrowUp') next = Math.max(min, value - 1)
+        else if (e.key === 'ArrowDown') next = Math.min(max, value + 1)
+        else if (e.key === 'Home') next = min
+        else if (e.key === 'End') next = max
+        else return
+        e.preventDefault()
+        if (next !== value) onChange(next)
+      }}
+      className={`relative rounded-md focus-visible:outline-2 focus-visible:outline-accent ${compact ? 'w-12' : 'w-[64px]'}`}
+    >
       <div
         aria-hidden
         style={{ height: itemHeight }}
@@ -148,20 +168,18 @@ function WheelColumn({
       />
       <div
         ref={scrollerRef}
-        role="listbox"
-        aria-labelledby={labelledBy}
-        aria-activedescendant={`${labelledBy}-${value}`}
-        tabIndex={0}
-        style={{ height: itemHeight * visible }}
-        className="relative cursor-grab select-none overflow-y-auto overscroll-contain active:cursor-grabbing [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        tabIndex={-1}
+        style={{ height: `clamp(${itemHeight}px, calc(var(--wheel-space, 100dvh) - ${compact ? 38 : 42}px), ${itemHeight * visible}px)` }}
+        className="relative [overflow-anchor:none] cursor-grab select-none overflow-y-auto overscroll-contain active:cursor-grabbing [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         onPointerDown={(event) => {
+          if (min === max) return
           dragged.current = false
           scrollTarget.current = null
           event.currentTarget.scrollTo({ top: event.currentTarget.scrollTop, behavior: 'instant' })
           if (event.pointerType !== 'mouse' || event.button !== 0) return
           const target = event.target as HTMLElement
           event.preventDefault()
-          event.currentTarget.focus({ preventScroll: true })
+          columnRef.current?.focus({ preventScroll: true })
           drag.current = { y: event.clientY, top: event.currentTarget.scrollTop }
           target.setPointerCapture(event.pointerId)
         }}
@@ -190,38 +208,29 @@ function WheelColumn({
             onChange(idx)
           }
         }}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault()
-            onChange(e.key === 'ArrowUp' ? Math.max(min, value - 1) : Math.min(max, value + 1))
-          }
-        }}
         onPointerUp={() => { drag.current = null; settle() }}
         onPointerCancel={finishDrag}
         onLostPointerCapture={finishDrag}
       >
-        {Array.from({ length: pad }, (_, i) => (
-          <div key={`t-${i}`} style={{ height: itemHeight }} className="shrink-0" aria-hidden />
-        ))}
+        {pad}
         {Array.from({ length: max - min + 1 }, (_, i) => i + min).map(n => (
           <button
             key={n}
             type="button"
             id={`${labelledBy}-${n}`}
             role="option"
+            tabIndex={-1}
             aria-selected={n === value}
             style={{ height: itemHeight }}
             className={`flex w-full shrink-0 cursor-grab items-center justify-center font-mono ${compact ? 'text-[16px]' : 'text-[21px]'} font-[640] tabular-nums active:cursor-grabbing ${
               n === value ? 'text-surface' : 'text-ink-3'
             }`}
-            onClick={() => onChange(n)}
+            onClick={() => { if (n !== value) onChange(n) }}
           >
             {pad2(n)}
           </button>
         ))}
-        {Array.from({ length: pad }, (_, i) => (
-          <div key={`b-${i}`} style={{ height: itemHeight }} className="shrink-0" aria-hidden />
-        ))}
+        {pad}
       </div>
       <div aria-hidden className={`pointer-events-none absolute inset-x-0 top-0 ${compact ? 'h-6' : 'h-12'} bg-gradient-to-b from-surface to-transparent`} />
       <div aria-hidden className={`pointer-events-none absolute inset-x-0 bottom-0 ${compact ? 'h-6' : 'h-12'} bg-gradient-to-t from-surface to-transparent`} />
@@ -265,7 +274,8 @@ export function MacTimePicker({
 
   const [part, setPart] = useState<Part>(minHour === maxHour ? 'm' : 'h')
   const [open, setOpen] = useState(false)
-  const [pos, setPos] = useState<MenuPos | null>(null)
+  const hourRef = useRef<HTMLDivElement>(null)
+  const minuteRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const baseId = useId()
@@ -293,63 +303,38 @@ export function MacTimePicker({
     }
   }
 
-  useWheelStep(triggerRef, direction => {
-    commit(
-      part === 'h' ? Math.max(minHour, Math.min(maxHour, h + direction)) : h,
-      part === 'm' ? Math.max(minMinute, Math.min(maxMinute, m + direction)) : m,
-    )
-  }, !open)
-
-  const place = useCallback(() => {
-    const el = triggerRef.current
-    if (!el) return
-    const r = el.getBoundingClientRect()
-    const menuH = compact ? 136 : 220
-    const menuW = compact ? 128 : 160
-    const spaceBelow = window.innerHeight - r.bottom
-    const placement: 'down' | 'up' = spaceBelow < menuH + GAP && r.top > spaceBelow ? 'up' : 'down'
-    let left = r.right - menuW
-    left = Math.max(8, Math.min(left, window.innerWidth - menuW - 8))
-    const top = placement === 'down' ? r.bottom + GAP : r.top - GAP - menuH
-    setPos({ top, left, placement })
-  }, [compact])
-
   const openMenu = (which: Part) => {
     setPart(which)
     ensureValue()
-    place()
     setOpen(true)
   }
 
   useLayoutEffect(() => {
-    if (!open) return
-    place()
-    const onScroll = () => place()
-    window.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', onScroll)
+    const anchor = triggerRef.current, menu = menuRef.current
+    if (!open || !anchor || !menu) return
+    const stop = trackPanel(anchor, menu, 'wheel')
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) setOpen(false)
+    })
+    observer.observe(anchor)
+    const outside = (e: Event) => {
+      if (e.target instanceof Node && !anchor.contains(e.target) && !menu.contains(e.target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
     return () => {
-      window.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', onScroll)
-    }
-  }, [open, place])
-
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node
-      if (triggerRef.current?.contains(t) || menuRef.current?.contains(t)) return
-      setOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
+      stop()
+      observer.disconnect()
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
     }
   }, [open])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    const column = part === 'h' && minHour !== maxHour ? hourRef : minuteRef
+    column.current?.focus({ preventScroll: true })
+  }, [open, part, minHour, maxHour])
 
   /** 一体胶囊：当前段反色突出，空值两段弱化。 */
   const segClass = (which: Part) => {
@@ -360,21 +345,24 @@ export function MacTimePicker({
 
   const menu =
     open &&
-    pos &&
     createPortal(
       <div
         ref={menuRef}
         role="dialog"
         aria-label="选择时刻"
         onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
-          event.preventDefault()
-          event.stopPropagation()
+          if (event.altKey || event.ctrlKey || event.metaKey) return
+          if (event.key === 'Tab') {
+            // 弹层位于表单末尾，跨列保留原生 Tab，离开时先把焦点还给原入口。
+            if (minHour !== maxHour && (event.shiftKey ? part === 'm' : part === 'h')) return
+          } else if (event.key === 'Escape' || event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            event.stopPropagation()
+          } else return
           setOpen(false)
-          triggerRef.current?.focus()
+          triggerRef.current?.focus({ preventScroll: true })
         }}
         className={`select-pop-in fixed z-50 flex ${compact ? 'gap-1.5 p-2' : 'gap-2 p-2.5'} rounded-xl border border-line bg-popover shadow-popover`}
-        style={{ top: pos.top, left: pos.left }}
       >
         <div className="flex flex-col items-center">
           <span id={`${baseId}-h`} className="mb-0.5 text-[12px] font-semibold tracking-wide text-ink-3">
@@ -386,6 +374,8 @@ export function MacTimePicker({
             max={maxHour}
             value={h}
             labelledBy={`${baseId}-h`}
+            columnRef={hourRef}
+            onFocus={() => setPart('h')}
             onChange={(nh) => {
               setPart('h')
               commit(nh, m)
@@ -403,6 +393,8 @@ export function MacTimePicker({
             max={maxMinute}
             value={m}
             labelledBy={`${baseId}-m`}
+            columnRef={minuteRef}
+            onFocus={() => setPart('m')}
             onChange={(nm) => {
               setPart('m')
               commit(h, nm)
@@ -423,6 +415,7 @@ export function MacTimePicker({
         tabIndex={0}
         className={`inline-flex overflow-hidden ${compact ? 'h-9 rounded-[9px]' : 'h-16 rounded-[12px]'} bg-fill outline-none focus-visible:shadow-[0_0_0_2px_var(--color-accent)]`}
         onKeyDown={(e) => {
+          if (e.altKey || e.ctrlKey || e.metaKey) return
           if (e.key === 'ArrowUp') {
             e.preventDefault()
             bump(1)
@@ -449,6 +442,7 @@ export function MacTimePicker({
         <button
           type="button"
           aria-label="时"
+          tabIndex={-1}
           disabled={minHour === maxHour}
           aria-pressed={part === 'h'}
           onClick={() => openMenu('h')}
@@ -459,6 +453,7 @@ export function MacTimePicker({
         <button
           type="button"
           aria-label="分"
+          tabIndex={-1}
           aria-pressed={part === 'm'}
           onClick={() => openMenu('m')}
           className={`flex items-center justify-center ${compact ? 'min-w-9 px-2.5 text-[14px]' : 'min-w-[3.4rem] px-3.5 text-[29px]'} font-mono font-[640] leading-none tabular-nums tracking-tight transition-colors ${segClass('m')}`}

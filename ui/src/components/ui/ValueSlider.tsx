@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type PointerEvent } from 'react'
 import { sliderValueAt } from '@/components/ui/sliderValue'
 
 /** 自绘单值滑条：44px 操作区、指针捕获、刻度和完整键盘语义。 */
@@ -38,6 +38,9 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
     setDragging(false)
     commit()
   }
+  const endCapture = (event: PointerEvent<HTMLDivElement>) => {
+    if (pointer.current === event.pointerId) finishPointer()
+  }
   const changeAt = (clientX: number) => {
     const rect = track.current?.getBoundingClientRect()
     if (!rect || rect.width === 0) return
@@ -50,6 +53,7 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
       aria-disabled={disabled || undefined} aria-invalid={invalid || undefined} tabIndex={disabled ? -1 : 0}
       className={`group relative flex h-11 ${variant === 'axis' ? 'touch-none rounded' : 'touch-pan-y rounded-lg focus-visible:ring-2 focus-visible:ring-accent/40'} select-none items-center px-3 outline-none ${disabled ? 'cursor-default' : dragging ? 'cursor-grabbing' : 'cursor-pointer'}`}
       onPointerDown={(event) => {
+        if (pointer.current != null) { event.preventDefault(); return }
         if (disabled || !event.isPrimary || event.button !== 0) return
         event.currentTarget.focus()
         event.currentTarget.setPointerCapture(event.pointerId)
@@ -64,13 +68,13 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
         if (pointer.current !== event.pointerId) return
         if (!disabled) changeAt(event.clientX)
         finishPointer()
-        event.currentTarget.releasePointerCapture(event.pointerId)
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
       }}
-      onLostPointerCapture={finishPointer}
-      onPointerCancel={finishPointer}
+      onLostPointerCapture={endCapture}
+      onPointerCancel={endCapture}
       onBlur={finishPointer}
       onKeyDown={(event) => {
-        if (disabled) return
+        if (disabled || pointer.current != null || event.altKey || event.ctrlKey || event.metaKey) return
         let next: number
         if (event.key === 'Home') next = min
         else if (event.key === 'End') next = max
@@ -83,6 +87,7 @@ export function ValueSlider({ value, min, max, step, onChange, onChangeEnd, form
         change(next)
       }}
       onKeyUp={(event) => {
+        if (disabled || pointer.current != null || event.altKey || event.ctrlKey || event.metaKey) return
         if (['Home', 'End', 'ArrowLeft', 'ArrowDown', 'ArrowRight', 'ArrowUp', 'PageUp', 'PageDown'].includes(event.key)) commit()
       }}>
       <div ref={track} className={`relative w-full ${variant === 'axis' ? 'h-0 bg-transparent' : 'h-1.5 rounded-full bg-ink-3/15'}`}>
