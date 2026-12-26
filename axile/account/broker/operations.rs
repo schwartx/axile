@@ -11,6 +11,24 @@ use std::collections::{HashMap, HashSet};
 type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
 
 impl Broker {
+    /// 组合查询只支持标准委托，不能把未建模的委托解释为空。
+    pub fn check_portfolio_orders(&self, symbol: Option<&str>) -> Result<()> {
+        let view = self.host.read_only_orders.lock().unwrap();
+        if let Some(message) = &view.error {
+            return Err(Error::unavailable(message.clone()));
+        }
+        if view
+            .rows
+            .iter()
+            .any(|row| symbol.is_none_or(|s| s == row.symbol))
+        {
+            return Err(Error::unavailable(
+                "查询范围包含只读委托，请在账户在途委托中核对",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn specs(&self, keys: &[String]) -> Result<crate::instrument::Rows> {
         let a = self.account()?;
         if !a.uses_catalog() || keys.is_empty() {

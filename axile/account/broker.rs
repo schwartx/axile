@@ -51,6 +51,16 @@ pub(super) struct Host {
     pub(super) quotes: crate::runtime::quotes::Quotes,
     pub(super) streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
+    pub(super) read_only_orders: Mutex<ReadOnlyOrders>,
+}
+
+/// 只能在交易接口原端管理的委托。仅合并到在途视图，不进入策略清理或成交账本。
+#[derive(Default, serde::Deserialize)]
+pub(super) struct ReadOnlyOrders {
+    pub rows: Vec<crate::pb::LiveOrder>,
+    pub error: Option<String>,
+    #[serde(skip)]
+    pub revision: u64,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -260,6 +270,7 @@ impl Broker {
             quotes: Default::default(),
             streams: Default::default(),
             progress: Mutex::default(),
+            read_only_orders: Mutex::default(),
         });
         host.callbacks = events::callbacks(std::ptr::from_mut(&mut *host).cast());
         let mut call = Call::new(&host, None, None);
@@ -366,7 +377,8 @@ impl Account {
     pub(super) fn open_broker(&self, login: bool) -> Result<Arc<Broker>> {
         let config = {
             let current = self.config.lock().unwrap();
-            json!({"broker_type":self.plugin.id(),"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"]})
+            json!({"broker_type":self.plugin.id(),"account_config":current["account_config"],"account_id":self.account_id,"market":current["market"],
+                "supports_read_only_orders":true})
         };
         let session = Broker::open(
             self.plugin.installation,

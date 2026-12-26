@@ -26,7 +26,7 @@ def calculate_portfolio(context):
 | `get_quote(symbol, *, allow_stale=False)` | `PriceData` | 获取并缓存统一行情。CTP 手动重算直接使用参考价，试跑时可传 `allow_stale=True` 读取参考价。 |
 | `size_weights(weights)` | `dict[str, TargetSizingDecision]` | 在已连接账户上按传入的带符号权重批量换算数量，沿用执行引擎的持仓、交易单位和最低金额规则。输入已含杠杆，不再按账户精度舍入权重。 |
 | `get_price(symbol)` | `float` | 统一行情的最新成交价 |
-| `get_pending_orders(symbol=None)` | `list[Order]` | 查询未完成订单 |
+| `get_pending_orders(symbol=None)` | `list[Order]` | 查询未完成的普通委托。范围内有只读委托或查询不完整时会报错，请在账户的在途委托中核对。 |
 | `query_trades(symbol, order_id)` | `list[Trade]` | 查询指定订单的成交明细 |
 | `get_market_data(symbols)` | 字典 | 按品种批量查询行情 |
 

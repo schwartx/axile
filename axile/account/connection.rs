@@ -460,6 +460,10 @@ impl Account {
             self.ledger.invalidate_orders("委托尚未完成核对");
             return Err(Error::unavailable("订单回报通道或跨会话委托尚未核清"));
         }
+        let (count, complete) = {
+            let view = broker.host.read_only_orders.lock().unwrap();
+            (count + view.rows.len(), complete && view.error.is_none())
+        };
         self.progress_step(
             "pending_orders",
             "passed",

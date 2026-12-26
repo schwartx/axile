@@ -335,6 +335,7 @@ impl StrategyAccount {
         let b = a.broker().map_err(to_py)?;
         py.detach(|| b.refresh_orders(symbol, None))
             .map_err(to_py)?;
+        b.check_portfolio_orders(symbol).map_err(to_py)?;
         let rows = a.ledger.lock().pending(symbol);
         rows.into_iter()
             .map(|o| Py::new(py, facts::PyOrder::from(o)))
