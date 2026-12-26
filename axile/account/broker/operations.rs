@@ -427,13 +427,16 @@ impl Broker {
                 Price::Ready(spec, conversion, _) => {
                     inputs.push((symbol.to_owned(), weight, spec, conversion))
                 }
-                Price::Rejected(row, _) => {
-                    let result = crate::runtime::execution::output::sizing_row(
+                Price::Rejected(row, error) => {
+                    let mut result = crate::runtime::execution::output::sizing_row(
                         symbol,
                         &row,
                         None,
                         account.plugin.id(),
                     );
+                    if row.values.8 == "COMMON.SIZING.ZERO_OPEN_LIMIT" {
+                        result["error"] = json!(error);
+                    }
                     rejected.insert(symbol.to_owned(), result);
                 }
             }

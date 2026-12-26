@@ -184,6 +184,31 @@ impl Planning<'_> {
         Ok(Sizing::new(weight, spec, size))
     }
 
+    /// 只减仓限制按量化后的目标与实际两侧持仓判断，不能用净头寸替代多空两侧。
+    pub fn blocked_opening(
+        &self,
+        symbol: &str,
+        weight: f64,
+        spec: &Specification,
+    ) -> LedgerResult<Option<Sizing>> {
+        let position = self.position(symbol, false)?;
+        let mut size = position.size_target(symbol, weight, spec)?;
+        let Some(target) = size.2 else {
+            return Ok(None);
+        };
+        let held = if target < 0. {
+            position.short
+        } else {
+            position.long
+        };
+        if target.abs() <= held || crate::execution::same(target.abs(), held) {
+            return Ok(None);
+        }
+        size.2 = None;
+        size.8 = "COMMON.SIZING.ZERO_OPEN_LIMIT";
+        Ok(Some(Sizing::new(weight, spec, size)))
+    }
+
     pub fn unchanged(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<bool> {
         let position = self.position(symbol, false)?;
         let target = position.size_target(symbol, weight, spec)?.2;

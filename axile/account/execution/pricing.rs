@@ -80,12 +80,21 @@ pub(in crate::runtime) fn check_volume(
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct SessionRule {
+    #[serde(flatten)]
+    instrument: InstrumentRules,
+    #[serde(default)]
+    reduce_only: bool,
+}
+
 pub struct Pricing<'a> {
+    account: &'a Account,
     assets: &'a Header,
     checks: Validation,
     kind: &'a str,
     signal: bool,
-    session: HashMap<String, InstrumentRules>,
+    session: HashMap<String, SessionRule>,
 }
 
 enum Stock {
@@ -263,6 +272,7 @@ impl<'a> Pricing<'a> {
             }
         }
         Ok(Self {
+            account,
             assets,
             checks: Validation::new(account),
             kind,
@@ -345,10 +355,11 @@ impl<'a> Pricing<'a> {
                 tick,
             ));
         }
-        let row = self
+        let rule_set = self
             .session
             .get(symbol)
             .ok_or_else(|| crate::runtime::Error::invalid(format!("缺少合约资料: {symbol}")))?;
+        let row = &rule_set.instrument;
         let notional = if weight == 0. { None } else { row.min_notional };
         if self.kind == "linear" {
             let Some(step) = row.quantity_step.filter(|n| *n > 0.) else {
@@ -386,6 +397,15 @@ impl<'a> Pricing<'a> {
                 notional,
                 Some(price),
             );
+            if rule_set.reduce_only && weight != 0. {
+                let blocked = self.account.ledger.read(|book| {
+                    book.planning(std::iter::once(symbol))
+                        .blocked_opening(symbol, weight, &spec)
+                })?;
+                if let Some(size) = blocked {
+                    return Ok(Price::Rejected(size, Some("账户在该合约的开仓额度为零")));
+                }
+            }
             return Ok(Price::Ready(spec, Some(Box::new(evidence)), row.tick));
         }
         let (step, precision) = if self.signal {
