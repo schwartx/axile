@@ -5,14 +5,42 @@ use super::{
     resident::{Key, LedgerResult, Resident},
 };
 
-use crate::activity::Shared;
+use crate::activity::{OrderInfo, Shared};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 // 方向、类型、数量、价格、状态、累计成交、均价、创建及更新时间。
 pub type Fields = (String, String, f64, f64, String, f64, f64, String, String);
-
 pub type FillKey = (String, String, String, String);
 pub type Fill = (String, String, f64, f64, f64);
+
+// 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
+fn limit_update_ordering(old: &Order, fields: &Fields, info: &OrderInfo) -> Option<Ordering> {
+    let prior = &old.info;
+    if old.submitted
+        || !old.reported
+        || old.fields.1 != crate::activity::LIMIT_ORDER
+        || fields.1 != old.fields.1
+        || fields.0 != old.fields.0
+        || info.client_order_id.trim().is_empty()
+        || info.client_order_id != prior.client_order_id
+        || info.exchange_order_id != prior.exchange_order_id
+        || info.account_id != prior.account_id
+        || info.exchange_id != prior.exchange_id
+        || info.trading_day != prior.trading_day
+        || info.offset != prior.offset
+        || info.position_side != prior.position_side
+        || info.native_symbol != prior.native_symbol
+        || info.native_identity != prior.native_identity
+        || info.exchange_time.as_ref() != Some(&fields.8)
+        || prior.exchange_time.as_ref() != Some(&old.fields.8)
+    {
+        return None;
+    }
+    let before = chrono::DateTime::parse_from_rfc3339(&old.fields.8).ok()?;
+    let after = chrono::DateTime::parse_from_rfc3339(&fields.8).ok()?;
+    (before.timestamp() > 0 && after.timestamp() > 0).then(|| after.cmp(&before))
+}
 
 struct Report {
     order: Shared<Order>,
@@ -407,6 +435,23 @@ impl Resident {
         }
         let previous = self.session.get(&key);
         let increased = fields.5 > previous.as_ref().map_or(0., |r| r.fields.5);
+        let resized = previous.as_ref().is_some_and(|old| {
+            old.reported && !crate::execution::same_fill(old.fields.2, fields.2)
+        });
+        let mut amended = false;
+        if let Some(old) = previous.as_deref().filter(|_| {
+            !submitted
+                && !self.session.execution.owned.contains_key(&key)
+                && !self.session.execution.reservations.contains_key(&key.0)
+                && self.order_execution(&key).is_none()
+                && self.order_leg(&key).is_none()
+        }) {
+            match limit_update_ordering(old, &fields, &info) {
+                Some(Ordering::Less) if !increased => return Ok(false),
+                Some(Ordering::Greater) => amended = resized && !old.terminal(),
+                _ => {}
+            }
+        }
         let order = Order::merge(previous.as_deref(), fields, info);
         let closing = closing.or_else(|| {
             matches!(
@@ -446,7 +491,11 @@ impl Resident {
             order,
             closing.map(crate::resident::sign),
             queried,
+            amended,
         ) {
+            if resized {
+                self.session.invalidate("委托数量变化尚未核清".into());
+            }
             return Ok(false);
         }
         self.session.bind(binding, &key.1);

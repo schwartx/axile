@@ -55,6 +55,31 @@ impl Order {
         self.close.is_some() && self.status() == Status::Active
     }
 
+    // 已成交或已被后续委托占用的数量不能通过改量释放。
+    fn can_resize(&self, next: &Self) -> bool {
+        use crate::activity::{CANCELED, EXPIRED, FILLED, PARTIALLY_FILLED, PENDING};
+        let volume = next.fields.2;
+        let filled = next.fields.5;
+        if self.submitted
+            || self.replaced != 0.
+            || !volume.is_finite()
+            || volume <= 0.
+            || !next.fields.3.is_finite()
+            || next.fields.3 <= 0.
+            || !(self.fields.5..=volume).contains(&filled)
+            || self.traded() > volume
+        {
+            return false;
+        }
+        match next.fields.4.as_str() {
+            PENDING => filled == 0.,
+            PARTIALLY_FILLED => filled > 0. && filled < volume,
+            FILLED => same(filled, volume),
+            CANCELED | EXPIRED => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn frozen(&self) -> f64 {
         if self.freezes() {
             self.remaining()
@@ -300,15 +325,18 @@ impl Account {
         next: Order,
         close: Option<i8>,
         queried: bool,
+        amended: bool,
     ) -> bool {
         let volume = next.fields.2;
         let filled = next.fields.5;
         let status = next.report_status();
         let entity = self.entity(key);
         let mut order = entity.write();
+        // 经确认的外部改单沿用下方的冻结量差额计算。
+        let resize = amended && order.can_resize(&next);
         if order.reported
             && (order.fields.0 != next.fields.0
-                || !same(order.fields.2, volume)
+                || (!resize && !same(order.fields.2, volume))
                 || order.close.zip(close).is_some_and(|(old, new)| old != new))
         {
             self.invalidate();
