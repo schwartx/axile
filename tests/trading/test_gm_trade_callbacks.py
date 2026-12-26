@@ -6,11 +6,12 @@ from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("gm.api")
-from gm.api import ExecType_Trade
+from gm.api import ExecType_Trade, OrderSide_Buy
 
 from axile.brokers.gm.common import convert_gm_trade_to_trade_record
 from axile.brokers.gm.core import gm_strategy
 from axile.shared._native._trading import Order, StandaloneReports
+from tests.support.account_snapshot import account_snapshot
 
 
 @pytest.fixture
@@ -52,6 +53,22 @@ def test_early_native_trade_callback_replays_after_canonical_order_is_added(monk
     assert trades[0].symbol == query_trade.symbol == "600000.SH"
     assert trades[0].trade_time == query_trade.trade_time
     assert trades[0].trade_volume == 40 and trades[0].trade_price == 12.3
+
+
+def test_first_gm_buy_confirms_position_without_making_it_sellable(native_trade):
+    """空仓首次买入的成交未带乘数，仍须按股入账并冻结当日买入量。"""
+    book = StandaloneReports()
+    assert book.on_assets(account_snapshot(total_asset=2000), None, cash_stock=True)
+    order = Order.create("gm-client-1", "600000.SH", "BUY", "LIMIT", 100, 12.3, filled_volume=100, status="已成交")
+    trade = convert_gm_trade_to_trade_record(dict(native_trade, exec_id="fill-1", side=OrderSide_Buy, volume=100))
+
+    assert book.on_trade(trade, order=order, cash_stock=True)
+
+    positions = book.positions()
+    assert positions is not None
+    (position,) = positions
+    assert (position.symbol, position.volume, position.volume_multiple) == ("600000.SH", 100, 1)
+    assert (position.today_volume, position.available_volume) == (100, 0)
 
 
 def test_gm_auction_keeps_last_trade_and_validates_reference_at_use():
