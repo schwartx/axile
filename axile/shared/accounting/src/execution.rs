@@ -387,6 +387,13 @@ impl Resident {
                 order.release_replacement(symbol, &self.account);
             }
         }
+        // 没有预登记委托号时，同品种回报可能来自本次发送。早到和迟到回报都须停单核对。
+        if unknown && order.state == SendState::Sending {
+            self.session
+                .execution
+                .unknown_without_id
+                .insert(symbol.into());
+        }
         self.session.execution.finish_send(symbol);
         if unknown {
             self.unknown.insert(symbol.into());

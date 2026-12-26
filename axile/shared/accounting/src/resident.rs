@@ -256,7 +256,7 @@ impl Resident {
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
         self.account.invalidate();
         if self.execution().is_some() {
-            self.session.execution.interruption = Some("账户连接中断".into());
+            self.session.execution.interruption = Some(session::Interruption::Disconnected);
         }
         self.session.invalidate(message.unwrap_or_default());
         self.session.basis = None;
@@ -294,8 +294,8 @@ impl Resident {
         self.trim_terminal();
     }
 
-    pub fn interruption(&self) -> Option<&str> {
-        self.session.execution.interruption.as_deref()
+    pub fn interruption(&self) -> Option<&session::Interruption> {
+        self.session.execution.interruption.as_ref()
     }
 
     pub(crate) fn register_submission(&mut self, key: Key) {

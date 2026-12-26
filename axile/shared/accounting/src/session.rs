@@ -55,16 +55,45 @@ pub struct Ownership {
     pub parent: Option<String>,
 }
 
+pub enum Interruption {
+    Disconnected,
+    ExternalOrder(Key),
+    SendUnknown(Key),
+}
+
+impl Interruption {
+    pub fn trigger(&self) -> &'static str {
+        match self {
+            Self::Disconnected => "disconnect",
+            Self::ExternalOrder(_) => "external_order",
+            Self::SendUnknown(_) => "send_unknown",
+        }
+    }
+
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Disconnected => "账户连接中断".into(),
+            Self::ExternalOrder((symbol, id)) => {
+                format!("检测到本轮之外的委托或成交 {symbol} {id}，停止调仓")
+            }
+            Self::SendUnknown((symbol, id)) => {
+                format!("发送结果未知，{symbol} 委托 {id} 归属待确认，已停止发单，请核对委托和成交")
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Execution {
     pub id: Option<String>,
     pub(crate) command_owner: Option<u64>,
-    pub interruption: Option<String>,
+    pub interruption: Option<Interruption>,
     // 迟到回报沿用原执行腿及逻辑委托身份。
     pub owned: HashMap<Key, Ownership>,
     pub(crate) reservations: HashMap<String, crate::execution::Reservation>,
     pub cancelling: HashMap<Key, f64>,
     pub unclaimed: HashSet<Key>,
+    pub(crate) unknown_without_id: HashSet<String>,
 }
 
 impl Execution {
@@ -92,10 +121,11 @@ impl Execution {
             self.unclaimed.insert(key);
             return false;
         }
-        self.interruption = Some(format!(
-            "检测到本轮之外的委托或成交 {} {}，停止调仓",
-            key.0, key.1
-        ));
+        self.interruption = Some(if self.unknown_without_id.contains(&key.0) {
+            Interruption::SendUnknown(key)
+        } else {
+            Interruption::ExternalOrder(key)
+        });
         true
     }
 }
