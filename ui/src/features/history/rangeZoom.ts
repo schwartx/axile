@@ -1,4 +1,4 @@
-import { pointTime, type Viewport } from './chartModel'
+import { copyObservation, pointTime, type Viewport } from './chartModel'
 import { createTimeScale, type TimeScaleMode } from './timeScale'
 import type { AnalysisChart } from '@/lib/api/performance'
 import type { ContributionGroup } from './contributions'
@@ -26,7 +26,7 @@ export function rangeReturnPoints(before: AnalysisChart['result']['points'], aft
   if (!shared || !previous) return before
   const keys = ['account_return', 'portfolio_return', 'target_portfolio_return'] as const
   const added = after.filter(point => !old.has(pointTime(point))).map(point => {
-    const result = { ...point }
+    const result = copyObservation(point)
     for (const key of keys) {
       const value = point[key], base = shared[key], oldValue = previous[key]
       if (value == null || base == null || oldValue == null) result[key] = null

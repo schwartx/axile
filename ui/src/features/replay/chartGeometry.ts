@@ -64,15 +64,38 @@ export function replayQuoteEnd(quote: ReplayQuote, nextTimeUs: number, cursorUs:
   return Math.max(quote.time_us, end)
 }
 
+/** 输入为已筛选的有效正价位。已知最小变动价位时无需排序。 */
+export function replayPriceBounds(prices: Set<number>, tick?: number | null): ReplayPriceView | null {
+  if (!prices.size) return null
+  let min = Infinity, max = -Infinity
+  for (const price of prices) {
+    min = Math.min(min, price)
+    max = Math.max(max, price)
+  }
+  let step = tick
+  if (step == null || !Number.isFinite(step) || step <= 0) {
+    step = Math.max(min * 0.0001, 0.000001)
+    if (prices.size > 1) {
+      const sorted = Array.from(prices).sort((a, b) => a - b)
+      step = Infinity
+      for (let i = 1; i < sorted.length; i++) step = Math.min(step, sorted[i] - sorted[i - 1])
+    }
+  }
+  return { min: min - step * 2, max: max + step * 2, tick: step }
+}
+
 export function defaultReplayPriceView(quote: Pick<ReplayQuote, 'bids' | 'asks'> | undefined, orders: ReplayOrder[], tick?: number | null, marketTrades: ReplayTrade[] = []): ReplayPriceView | null {
-  const prices = quote ? [...quote.bids, ...quote.asks].map(level => level.price).filter(price => Number.isFinite(price) && price > 0) : []
-  if (!prices.length) prices.push(...orders.flatMap(order => order.price != null && order.price > 0 ? [order.price] : []))
-  if (!prices.length) prices.push(...marketTrades.flatMap(trade => trade.price != null && Number.isFinite(trade.price) && trade.price > 0 ? [trade.price] : []))
-  if (!prices.length) return null
-  prices.sort((a, b) => a - b)
-  const differences = prices.slice(1).map((price, index) => price - prices[index]).filter(value => value > 0)
-  const step = tick != null && Number.isFinite(tick) && tick > 0 ? tick : differences.length ? Math.min(...differences) : Math.max(Math.abs(prices[0]) * 0.0001, 0.000001)
-  return { min: prices[0] - step * 2, max: prices[prices.length - 1] + step * 2, tick: step }
+  const prices = new Set<number>()
+  const add = (price: number | null) => {
+    if (price != null && Number.isFinite(price) && price > 0) prices.add(price)
+  }
+  if (quote) {
+    for (const level of quote.bids) add(level.price)
+    for (const level of quote.asks) add(level.price)
+  }
+  if (!prices.size) for (const order of orders) add(order.price)
+  if (!prices.size) for (const trade of marketTrades) add(trade.price)
+  return replayPriceBounds(prices, tick)
 }
 
 export function zoomReplayPrice(view: ReplayPriceView, factor: number): ReplayPriceView {

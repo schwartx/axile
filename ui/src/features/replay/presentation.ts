@@ -11,8 +11,21 @@ export function replayTime(timeUs: number, date = false, micros = true): string 
   return `${date ? `${values.year}-${values.month}-${values.day} ` : ''}${clock}${fraction}`
 }
 
+// 同一精度在坐标轴和逐笔列表内反复使用，最多缓存两组各 13 种格式。
+const replayNumbers = new Map<number, Intl.NumberFormat>()
+function numberFormat(decimals: number, fixed = false) {
+  const digits = Number.isNaN(decimals) ? 6 : Math.trunc(Math.max(0, Math.min(12, decimals)))
+  const key = fixed ? 13 + digits : digits
+  let format = replayNumbers.get(key)
+  if (!format) {
+    format = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: fixed ? digits : 0, maximumFractionDigits: digits })
+    replayNumbers.set(key, format)
+  }
+  return format
+}
+
 export function replayNumber(value: number | null | undefined, decimals: number | null | undefined = 6): string {
-  return value == null || !Number.isFinite(value) ? '未知' : value.toLocaleString('zh-CN', { maximumFractionDigits: Math.max(0, Math.min(12, decimals ?? 6)) })
+  return value == null || !Number.isFinite(value) ? '未知' : numberFormat(decimals ?? 6).format(value)
 }
 
 /** 价格尺按品种精度补齐尾零，元数据未知时不伪造精度。 */
@@ -22,8 +35,7 @@ export function replayAxisPrice(value: number | null, instrument: ReplayInstrume
   const decimals = instrument.price_decimals ?? (tick != null && Number.isFinite(tick) && tick > 0
     ? (tick.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 12 }).split('.')[1]?.length ?? 0) : null)
   if (decimals == null) return replayNumber(value)
-  const digits = Math.max(0, Math.min(12, decimals))
-  return value.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  return numberFormat(decimals, true).format(value)
 }
 
 export function replayFieldText(value: unknown, field: ReplayDisplayField): string | null {

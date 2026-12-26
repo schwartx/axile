@@ -4,12 +4,12 @@ import { ArrowLeft, ArrowRight, Check, Circle, Crosshair, Info, Minus, RotateCcw
 import { ValueSlider } from '@/components/ui/ValueSlider'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { canvasLine, prepareCanvas, readCanvasTheme, type CanvasTheme } from '@/components/viz/chartCanvas'
-import { centerReplayPrice, currentReplayQuote, replayChartLayout, replayDepthMinWidth, replayMarketPriceSegments, replayOnBookOrder, replayPriceTicks, replayPriceY, replayQuoteEnd, replayRemainingQuantity, replayTimeX, replayXTime, replayYPrice, zoomReplayPrice, type ReplayChartLayout, type ReplayPriceView } from '@/features/replay/chartGeometry'
+import { centerReplayPrice, currentReplayQuote, replayChartLayout, replayDepthMinWidth, replayMarketPriceSegments, replayOnBookOrder, replayPriceTicks, replayPriceY, replayRemainingQuantity, replayTimeX, replayXTime, replayYPrice, zoomReplayPrice, type ReplayChartLayout, type ReplayPriceView } from '@/features/replay/chartGeometry'
 import { clampReplayView, replayOrderFocus, replayOrderTimeline, replayTradeKey, replayVisibleOrderMarks, replayVisibleOrders, zoomReplayPriceAt, zoomReplayTime } from '@/features/replay/chartInteraction'
 import { replayBubbleRadius, replayMarketBubbleGroups, replayMarketBubblesAt, type ReplayMarketBubble } from '@/features/replay/marketBubbles'
 import { useReplayHeat } from '@/features/replay/useReplayHeat'
 import { replaySeekScheduler, replayTimeUpperBound } from '@/features/replay/chartLookup'
-import { recordedDepth, replayBestLevel, replayDepthOrderGroups, replayObservedPriceView } from '@/features/replay/depthGeometry'
+import { recordedDepth, replayBestHistory, replayBestPaths, replayDepthOrderGroups, replayObservedDecimals, replayObservedPriceView } from '@/features/replay/depthGeometry'
 import { inspectReplayOrder, inspectReplayTrade, nearestReplayInspection, replayFutureRecord, type InspectionRecord } from '@/features/replay/inspection'
 import { ReplayInspector } from '@/features/replay/ReplayInspector'
 import { ReplayDepthLadder } from '@/features/replay/ReplayDepthLadder'
@@ -95,8 +95,9 @@ function drawMarketBubble(ctx: CanvasRenderingContext2D, bubble: ReplayMarketBub
 /** 同一画布中的历史深度、COB 与 ORD 只共享一份价位映射。 */
 export function ReplayChart({ window: replayWindow, range, projection, symbol, executionId, selectedOrder, onSelectOrder, onSeek, selectedTrade, onSelectTrade, onInspect, playControls, fullscreenControl, firstQuoteControl, symbolControl, children, scene = projection, slices, initialTimeUs = range.start_us }: Props) {
   const holder = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), hoverCanvas = useRef<HTMLCanvasElement>(null)
+  const fullHistory = useRef<{ ratio: number; layers: HTMLCanvasElement[] } | null>(null)
   const historyLayers = useRef<HTMLCanvasElement[]>([]), bubbleLayers = useRef<HTMLCanvasElement[]>([]), orderLayers = useRef<HTMLCanvasElement[]>([])
-  const seekCallback = useRef(onSeek), sliderDragging = useRef(false)
+  const seekCallback = useRef(onSeek), sliderPointer = useRef<number | null>(null)
   useLayoutEffect(() => { seekCallback.current = onSeek }, [onSeek])
   const seekScheduler = useMemo(() => replaySeekScheduler(time => seekCallback.current(time), callback => window.requestAnimationFrame(callback), frame => window.cancelAnimationFrame(frame)), [])
   const [size, setSize] = useState({ width: 900, height: 300, revision: 0 })
@@ -122,22 +123,24 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
   const recorded = scene
   const drawThrough = recorded.time_us
   const cursorInside = projection.time_us >= visibleRange.start_us && projection.time_us < visibleRange.end_us
-  const [hover, setHover] = useState<(InspectionRecord & { cursor: string; x: number; y: number; records: InspectionRecord[];  }) | null>(null)
+  const [hover, setHover] = useState<(InspectionRecord & { cursor: string }) | null>(null)
   const [inspection, setInspection] = useState<{ record: InspectionRecord; records: InspectionRecord[]; x: number; y: number } | null>(null)
   const gesture = useRef<{ id: number; x: number; y: number; view: ReplayPriceView; range: ReplayRange; mode: 'chart' | 'price' | 'time' | 'seek'; moved: boolean } | null>(null)
-  useLayoutEffect(() => () => { seekScheduler.cancel(); sliderDragging.current = false; gesture.current = null }, [seekScheduler, replayWindow.recording_id, replayWindow.window_id, symbol, range.start_us, range.end_us])
+  useLayoutEffect(() => () => { seekScheduler.cancel(); sliderPointer.current = null; gesture.current = null }, [seekScheduler, replayWindow.recording_id, replayWindow.window_id, symbol, range.start_us, range.end_us])
   const instrument = replayInstrument(replayWindow.context, symbol)
   const orders = useMemo(() => Object.values(projection.orders).filter(order => order.symbol === symbol), [projection.orders, symbol])
   const selected = Object.values(scene.orders).find(order => order.key === selectedOrder)
   const currentQuote = useMemo(() => currentReplayQuote(projection.quotes[symbol], projection.time_us, replayWindow.gaps), [projection.quotes, symbol, projection.time_us, replayWindow.gaps])
   const historyQuotes = useMemo(() => recorded.quoteHistory.filter(quote => quote.symbol === symbol && quote.time_us <= drawThrough), [recorded.quoteHistory, symbol, drawThrough])
+  const bestHistory = useMemo(() => replayBestHistory(historyQuotes, drawThrough, replayWindow.gaps), [historyQuotes, drawThrough, replayWindow.gaps])
   const historyOrders = useMemo(() => recorded.orderHistory.filter(order => order.symbol === symbol && order.time_us <= drawThrough), [recorded.orderHistory, symbol, drawThrough])
   const firstQuote = useMemo(() => historyQuotes.find(quote => currentReplayQuote(quote, quote.time_us, replayWindow.gaps)), [historyQuotes, replayWindow.gaps])
   const futureDepth = Boolean(firstQuote && replayFutureRecord(firstQuote.time_us, firstQuote.capture_seq, projection))
   const displayQuote = currentQuote ?? (futureDepth ? firstQuote! : null)
   const visibleOrders = useMemo(() => replayVisibleOrders(historyOrders, layers), [historyOrders, layers])
 
-  const initialView = useMemo(() => replayObservedPriceView(historyQuotes, historyOrders, recorded.marketTrades.filter(trade => trade.symbol === symbol), instrument?.price_tick), [historyQuotes, historyOrders, recorded.marketTrades, symbol, instrument?.price_tick])
+  const historyTrades = useMemo(() => recorded.marketTrades.filter(trade => trade.symbol === symbol), [recorded.marketTrades, symbol])
+  const initialView = useMemo(() => replayObservedPriceView(historyQuotes, historyOrders, historyTrades, instrument.price_tick), [historyQuotes, historyOrders, historyTrades, instrument.price_tick])
   const view = manualView ?? initialView
   const hoverCursor = `${replayWindow.window_id}:${symbol}:${projection.time_us}:${projection.capture_seq}:${visibleRange.start_us}:${visibleRange.end_us}:${view?.min}:${view?.max}`
   const activeHover = hover?.cursor === hoverCursor ? hover : null
@@ -184,10 +187,8 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
   const priceText = useCallback((price: number | null) => replayNumber(price, decimals), [decimals])
   const axisDecimals = useMemo(() => {
     if (instrument.price_decimals != null || (instrument.price_tick != null && instrument.price_tick > 0)) return instrument.price_decimals
-    // 旧录制缺精度元数据时，整段共用已录价格的最大小数位，不逐刻度裁掉尾零。
-    const prices = [...historyQuotes.flatMap(quote => [...quote.bids, ...quote.asks].map(level => level.price)), ...historyOrders.map(order => order.price), ...recorded.marketTrades.filter(trade => trade.symbol === symbol).map(trade => trade.price)]
-    return prices.reduce<number | undefined>((digits, price) => price == null || !Number.isFinite(price) ? digits : Math.max(digits ?? 0, price.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 12 }).split('.')[1]?.length ?? 0), undefined)
-  }, [instrument.price_decimals, instrument.price_tick, historyQuotes, historyOrders, recorded.marketTrades, symbol])
+    return replayObservedDecimals(historyQuotes, historyOrders, historyTrades)
+  }, [instrument.price_decimals, instrument.price_tick, historyQuotes, historyOrders, historyTrades])
   const axisPriceText = useCallback((price: number | null) => replayAxisPrice(price, { price_decimals: axisDecimals, price_tick: instrument.price_tick }), [axisDecimals, instrument.price_tick])
   const quantityText = useCallback((quantity: number | null) => replayNumber(quantity, instrument?.quantity_decimals ?? 6), [instrument?.quantity_decimals])
   const selectDepthOrder = useCallback((key: string) => { onInspect(); onSelectOrder(key) }, [onInspect, onSelectOrder])
@@ -260,9 +261,18 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
     return () => { resize.disconnect(); theme.disconnect(); document.fonts.removeEventListener('loadingdone', repaint) }
   }, [])
 
+  // 只保留复位目标的两张底图。数据、几何或主题变化时一并丢弃。
+  useLayoutEffect(() => { fullHistory.current = null }, [heatSources, recorded.marketTrades, replayWindow, initialView, contentRange, layout, size])
   useLayoutEffect(() => {
     if (!holder.current || !heatView || !heat) { historyLayers.current = []; return }
+    const ratio = window.devicePixelRatio || 1
+    const full = heatRange === contentRange && heatView === initialView && heatFrame?.query.layout === layout
+    if (full && fullHistory.current?.ratio === ratio) {
+      historyLayers.current = fullHistory.current.layers
+      return
+    }
     const theme = readCanvasTheme(holder.current), css = getComputedStyle(holder.current)
+    const bestPaths = replayBestPaths(bestHistory, heatRange, heatView, layout)
     historyLayers.current = [false, true].map(future => {
       const layer = document.createElement('canvas'), ctx = prepareCanvas(layer, size.width, height)
       if (!ctx) return layer
@@ -284,21 +294,11 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
         const x = replayTimeX(Math.max(heatRange.start_us, gap.start_us), heatRange, layout), end = replayTimeX(Math.min(drawThrough, gap.end_us), heatRange, layout)
         ctx.fillStyle = theme.fill; ctx.fillRect(x, layout.top, Math.max(1, end - x), layout.bottom - layout.top)
       }
-      for (const side of ['买', '卖'] as const) {
-        ctx.strokeStyle = side === '买' ? up : down; ctx.lineWidth = 1.3
-        historyQuotes.forEach((quote, index) => {
-          const best = replayBestLevel(quote, side), next = historyQuotes[index + 1]
-          if (!best || !currentReplayQuote(quote, quote.time_us, replayWindow.gaps)) return
-          const end = replayQuoteEnd(quote, next?.time_us ?? drawThrough, drawThrough, replayWindow.gaps)
-          if (end < heatRange.start_us || quote.time_us >= heatRange.end_us || (!quote.book_valid || !quote.available)) return
-          const x = replayTimeX(Math.max(heatRange.start_us, quote.time_us), heatRange, layout), right = replayTimeX(Math.min(heatRange.end_us, end), heatRange, layout)
-          const y = replayPriceY(best.price, heatView, layout)
-          ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(Math.max(x + 1, right), y)
-          const nextBest = next && currentReplayQuote(next, next.time_us, replayWindow.gaps) && replayBestLevel(next, side)
-          if (nextBest && end === next.time_us && quote.recording_id === next?.recording_id) ctx.lineTo(right, replayPriceY(nextBest.price, heatView, layout))
-          ctx.stroke()
-        })
-      }
+      ctx.lineWidth = 1.3
+      ctx.strokeStyle = up
+      for (const path of bestPaths.bid) ctx.stroke(path)
+      ctx.strokeStyle = down
+      for (const path of bestPaths.ask) ctx.stroke(path)
       ctx.strokeStyle = future ? theme.ink : css.getPropertyValue('--color-ink-1').trim(); ctx.lineWidth = 1.5
       for (const segment of marketSegments) {
         ctx.beginPath()
@@ -312,7 +312,10 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
       ctx.restore()
       return layer
     })
-  }, [size, height, heatView, heat, maxHeat, layout, drawThrough, heatRange, replayWindow.gaps, symbol, historyQuotes, marketSegments])
+    if (full && size.width * height * ratio * ratio <= 4_000_000) {
+      fullHistory.current = { ratio, layers: historyLayers.current }
+    }
+  }, [size, height, heatView, heat, maxHeat, layout, drawThrough, heatRange, replayWindow.gaps, symbol, bestHistory, marketSegments, initialView, contentRange, heatFrame])
 
   useLayoutEffect(() => {
     if (!holder.current || !historyView || !cachedBubbles.length) { bubbleLayers.current = []; return }
@@ -469,12 +472,21 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
         .map(mark => inspectReplayOrder(mark.order, format, replayTimeX(mark.time, visibleRange, layout), replayPriceY(mark.price, view, layout)))
       if (!candidates.length) candidates = timeline.segments.filter(segment => time >= segment.start && time <= segment.end && segment.order.price != null && Math.abs(replayPriceY(segment.order.price, view, layout) - y) <= 6)
         .map(segment => inspectReplayOrder(segment.order, format, x, replayPriceY(segment.order.price!, view, layout)))
-      const hitKeys = new Set(candidates.map(record => record.order))
-      records = historyOrders.filter(order => hitKeys.has(order.key)).map(order => inspectReplayOrder(order, format, replayTimeX(order.time_us, visibleRange, layout), replayPriceY(order.price ?? price, view, layout)))
-      if (layers.execution && replayWindow.context.streams?.[symbol]?.own_trade?.availability !== 'unavailable') {
-        for (const trade of recorded.ownTrades.filter(trade => trade.symbol === symbol)) {
-          const owner = historyOrders.find(order => order.order_id === trade.order_id && hitKeys.has(order.key))
-          if (owner) records.push(inspectReplayTrade(trade, false, `order:${owner.key}`, format, replayTimeX(trade.time_us, visibleRange, layout), replayPriceY(trade.price ?? price, view, layout)))
+      // 悬停只需吸附和高亮。点选命中的委托后再关联其历史和逐笔。
+      if (select && candidates.length) {
+        const hitKeys = new Set(candidates.map(record => record.order))
+        const owners = new Map<string, string>()
+        for (const order of historyOrders) {
+          if (!hitKeys.has(order.key)) continue
+          if (!owners.has(order.order_id)) owners.set(order.order_id, order.key)
+          records.push(inspectReplayOrder(order, format, replayTimeX(order.time_us, visibleRange, layout), replayPriceY(order.price ?? price, view, layout)))
+        }
+        if (layers.execution && replayWindow.context.streams?.[symbol]?.own_trade?.availability !== 'unavailable') {
+          for (const trade of recorded.ownTrades) {
+            if (trade.symbol !== symbol || trade.order_id == null) continue
+            const owner = owners.get(trade.order_id)
+            if (owner != null) records.push(inspectReplayTrade(trade, false, `order:${owner}`, format, replayTimeX(trade.time_us, visibleRange, layout), replayPriceY(trade.price ?? price, view, layout)))
+          }
         }
       }
       for (const bubble of bubbles.filter(item => Math.hypot(replayTimeX(item.time_us, visibleRange, layout) - x, replayPriceY(item.price, view, layout) - y) <= Math.max(18, replayBubbleRadius(item.quantity, maxBubble)))) {
@@ -485,7 +497,13 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
           headline: `${quantityText(bubble.quantity)} ${format.unit} @ ${priceText(bubble.price)}`, status: `${bubble.trades.length} 条市场记录 · ${direction}`,
           label: `${bubble.trades.length} 条市场记录 · ${direction}`, raw: `${replayTime(bubble.time_us)}–${replayTime(bubble.end_us)}；按时间像素、真实价格和方向聚合，源聚合记录不拆逐笔。`,
           time: bubble.time_us, seq: bubble.trades[0].capture_seq, future: replayFutureRecord(bubble.time_us, bubble.trades[0].capture_seq, projection), x: bx, y: by, radius: replayBubbleRadius(bubble.quantity, maxBubble) }
-        candidates.push(summary); records.push(summary, ...bubble.trades.map(trade => inspectReplayTrade(trade, true, object, format, replayTimeX(trade.time_us, visibleRange, layout), replayPriceY(trade.price!, view, layout))))
+        candidates.push(summary)
+        if (select) {
+          records.push(summary)
+          for (const trade of bubble.trades) {
+            records.push(inspectReplayTrade(trade, true, object, format, replayTimeX(trade.time_us, visibleRange, layout), replayPriceY(trade.price!, view, layout)))
+          }
+        }
       }
     } else if (layout.columns) {
       records = ownOrders.filter(order => order.price != null && Math.abs(replayPriceY(order.price, view, layout) - y) <= 10).map(order => inspectReplayOrder(order, format, x, replayPriceY(order.price!, view, layout)))
@@ -497,18 +515,49 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
       headline: priceText(level?.price ?? Math.round(price / (instrument.price_tick ?? 10 ** -decimals)) * (instrument.price_tick ?? 10 ** -decimals)), status: level ? `挂量 ${quantityText(level.quantity)} ${format.unit}` : '挂量未知／未覆盖', label: '盘口观察', raw: '仅表示该时刻已录到的档位；档位不代表排队顺序。',
       time, future: replayFutureRecord(time, 0, projection), x, y: level ? replayPriceY(level.price, view, layout) : y }
     const hit = nearestReplayInspection(candidates, x, y, activeHover?.id) ?? fallback
-    const next = { cursor: hoverCursor, ...hit, records: [hit, ...records.filter(record => record.id !== hit.id)] }
-    setHover(next)
+    setHover({ cursor: hoverCursor, ...hit })
     if (select) {
-      if (next.kind === 'depth') setInspection(null)
-      else { onInspect(); setInspection({ record: next, records: next.records, x, y }) }
+      if (hit.kind === 'depth') setInspection(null)
+      else {
+        onInspect()
+        setInspection({ record: hit, records: [hit, ...records.filter(record => record.id !== hit.id)], x, y })
+      }
     }
-    return next
   }
   const pointerPosition = (event: PointerEvent<HTMLCanvasElement>) => { const bounds = event.currentTarget.getBoundingClientRect(); return { x: event.clientX - bounds.left, y: event.clientY - bounds.top } }
   const endGesture = () => { viewScheduler.flush(); seekScheduler.flush(); gesture.current = null; if (wheelTimer.current == null) { setAxisInteracting(false); setPricePreview(null); setTimePreview(null) } }
+  const pointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (gesture.current || sliderPointer.current != null) { event.preventDefault(); return }
+    if (!view || !event.isPrimary || event.button !== 0) return
+    const { x, y } = pointerPosition(event)
+    if (y < layout.top || x < layout.left || x > layout.priceX + 8) return
+    event.currentTarget.focus()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setAxisInteracting(true); setPricePreview(view); setTimePreview(visibleRange)
+    const mode = x > layout.right ? 'price' : cursorInside && Math.abs(x - cursorX) <= 8 ? 'seek' : y > layout.bottom ? 'time' : 'chart'
+    gesture.current = { id: event.pointerId, x, y, view, range: visibleRange, mode, moved: false }
+  }
+  const pointerUp = (event: PointerEvent<HTMLCanvasElement>) => {
+    const drag = gesture.current
+    if (!drag || drag.id !== event.pointerId) return
+    const { x, y } = pointerPosition(event)
+    if (drag.mode === 'seek' && drag.moved) seekScheduler.schedule(replayXTime(x, drag.range, layout))
+    endGesture()
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    if (!drag.moved && x >= layout.left && x <= layout.right) inspectAt(x, y, true)
+  }
+  const cancelGesture = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (event.pointerId !== gesture.current?.id) return
+    endGesture(); setHover(null)
+  }
+  const endSlider = (event: PointerEvent<HTMLDivElement>) => {
+    if (sliderPointer.current !== event.pointerId) return
+    seekScheduler.flush(); sliderPointer.current = null
+  }
   const pointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
-    const { x, y } = pointerPosition(event), drag = gesture.current
+    const drag = gesture.current
+    if (sliderPointer.current != null || (drag ? event.pointerId !== drag.id : !event.isPrimary)) return
+    const { x, y } = pointerPosition(event)
     event.currentTarget.style.cursor = view && y >= layout.top && x > layout.right && x <= layout.priceX + 8 ? 'ns-resize' : 'crosshair'
     if (!drag) { if (!heatPending) inspectAt(x, y); return }
     const dx = x - drag.x, dy = y - drag.y
@@ -581,11 +630,11 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
       <canvas ref={canvas} style={{ height }} className="block w-full touch-none cursor-crosshair focus-visible:outline-2 focus-visible:outline-accent" tabIndex={0}
         aria-describedby="replay-scene-summary"
         aria-label="历史盘口热力图与共享价格轴；拖动浏览，滚轮缩放，方向键平移，正负键缩放，Home 复位" role="group"
-        onPointerDown={event => { if (!view || event.button !== 0) return; const { x, y } = pointerPosition(event); if (y < layout.top) return; if (x < layout.left || x > layout.priceX + 8) return; event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); setAxisInteracting(true); setPricePreview(view); setTimePreview(visibleRange); gesture.current = { id: event.pointerId, x, y, view, range: visibleRange, mode: x > layout.right ? 'price' : cursorInside && Math.abs(x - replayTimeX(projection.time_us, visibleRange, layout)) <= 8 ? 'seek' : y > layout.bottom ? 'time' : 'chart', moved: false } }}
-        onPointerMove={pointerMove} onPointerLeave={() => { if (!gesture.current) setHover(null) }}
-        onPointerUp={event => { const drag = gesture.current; if (drag?.mode === 'seek' && drag.moved) seekScheduler.schedule(replayXTime(pointerPosition(event).x, drag.range, layout)); endGesture(); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); if (drag && !drag.moved) { const { x, y } = pointerPosition(event); if (x >= layout.left && x <= layout.right) inspectAt(x, y, true) } }}
-        onPointerCancel={() => { endGesture(); setHover(null) }} onLostPointerCapture={endGesture}
+        onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
+        onPointerLeave={event => { if (!gesture.current && event.isPrimary) setHover(null) }}
+        onPointerCancel={cancelGesture} onLostPointerCapture={cancelGesture}
         onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey) return
           if (event.key.startsWith('Arrow')) { event.preventDefault(); pan(event.key === 'ArrowLeft' ? -0.15 : event.key === 'ArrowRight' ? 0.15 : 0, event.key === 'ArrowUp' ? 0.15 : event.key === 'ArrowDown' ? -0.15 : 0) }
           else if (event.key === '+' || event.key === '=') { event.preventDefault(); zoom(0.7) }
           else if (event.key === '-') { event.preventDefault(); zoom(1.4) }
@@ -612,13 +661,15 @@ export function ReplayChart({ window: replayWindow, range, projection, symbol, e
       {cursorInside && <div className="replay-cursor-line" aria-hidden="true" style={{ left: cursorX, top: layout.top, height: axisY - layout.top }} />}
       <time className="replay-cursor-time num" data-outside={!cursorInside || undefined} aria-label={`当前回放时间 ${replayTime(projection.time_us)}${cursorInside ? '' : '，游标在当前视野之外'}`} style={{ left: cursorLeft, width: cursorWidth, top: axisY + 1 }}>{!cursorInside && projection.time_us < visibleRange.start_us ? '← ' : ''}{replayTime(projection.time_us)}{!cursorInside && projection.time_us >= visibleRange.end_us ? ' →' : ''}</time>
       <div className="replay-chart-axis" data-outside={!cursorInside || undefined}
-        onPointerDownCapture={event => { if (event.isPrimary && event.button === 0) sliderDragging.current = true }}
-        onPointerUp={() => { seekScheduler.flush(); sliderDragging.current = false }}
-        onPointerCancel={() => { seekScheduler.flush(); sliderDragging.current = false }}
-        onLostPointerCapture={() => { seekScheduler.flush(); sliderDragging.current = false }} style={{ left: layout.left - 12, width: (layout.right - layout.left) * Math.max(0, visibleRange.end_us - visibleRange.start_us - 1) / (visibleRange.end_us - visibleRange.start_us) + 24, top: axisY - 22 }}>
+        onPointerDownCapture={event => {
+          if (gesture.current || sliderPointer.current != null) { event.preventDefault(); event.stopPropagation(); return }
+          if (event.isPrimary && event.button === 0 && visibleRange.end_us - visibleRange.start_us > 1) sliderPointer.current = event.pointerId
+        }}
+        onPointerUp={endSlider} onPointerCancel={endSlider} onLostPointerCapture={endSlider}
+        style={{ left: layout.left - 12, width: (layout.right - layout.left) * Math.max(0, visibleRange.end_us - visibleRange.start_us - 1) / (visibleRange.end_us - visibleRange.start_us) + 24, top: axisY - 22 }}>
         <ValueSlider variant="axis" label="录制定位" min={0} max={visibleRange.end_us - visibleRange.start_us - 1} step={1} value={projection.time_us - visibleRange.start_us} disabled={visibleRange.end_us - visibleRange.start_us <= 1}
-          formatValue={offset => cursorInside ? replayTime(visibleRange.start_us + offset) : `游标在当前视野之外，${replayTime(projection.time_us)}`} onChange={offset => { setHover(null); setInspection(null); const time = Math.min(visibleRange.end_us - 1, visibleRange.start_us + offset); if (sliderDragging.current) seekScheduler.schedule(time); else onSeek(time) }}
-          onChangeEnd={() => { seekScheduler.flush(); sliderDragging.current = false }} />
+          formatValue={offset => cursorInside ? replayTime(visibleRange.start_us + offset) : `游标在当前视野之外，${replayTime(projection.time_us)}`} onChange={offset => { setHover(null); setInspection(null); const time = Math.min(visibleRange.end_us - 1, visibleRange.start_us + offset); if (sliderPointer.current != null) seekScheduler.schedule(time); else onSeek(time) }}
+          onChangeEnd={() => { seekScheduler.flush(); sliderPointer.current = null }} />
       </div>
       {layout.columns && <ResizeHandle orientation="vertical" aria-label="调整图表与盘口的宽度"
         title="左右拖动调整盘口宽度 · 双击恢复默认" className="replay-depth-resize"

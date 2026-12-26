@@ -17,21 +17,29 @@ export function prepareCanvas(canvas: HTMLCanvasElement, width: number, height: 
 }
 
 /** Both layers need repainting on a theme, size, font, or device-pixel-ratio change. */
-export function observeCanvasSurface(surface: HTMLElement, measure: () => void) {
-  let disposed = false
+export function observeCanvasSurface(surface: HTMLElement, onResize: (width: number) => void) {
+  let width = 0, ratio = 0
+  const update = (force: boolean) => {
+    const next = Math.max(240, surface.clientWidth), nextRatio = window.devicePixelRatio || 1
+    if (!force && next === width && nextRatio === ratio) return
+    width = next
+    ratio = nextRatio
+    onResize(width)
+  }
+  // 高度由组件传入。首次 ResizeObserver 通知和同尺寸的窗口事件无需重复绘制。
+  const measure = () => update(false)
+  const refresh = () => update(true)
   measure()
   const resize = new ResizeObserver(measure); resize.observe(surface)
-  const mutation = new MutationObserver(measure)
+  const mutation = new MutationObserver(refresh)
   mutation.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
   window.addEventListener('resize', measure)
-  document.fonts.addEventListener('loadingdone', measure)
-  void document.fonts.ready.then(() => { if (!disposed) measure() })
+  document.fonts.addEventListener('loadingdone', refresh)
   return () => {
-    disposed = true
     resize.disconnect()
     mutation.disconnect()
     window.removeEventListener('resize', measure)
-    document.fonts.removeEventListener('loadingdone', measure)
+    document.fonts.removeEventListener('loadingdone', refresh)
   }
 }
 

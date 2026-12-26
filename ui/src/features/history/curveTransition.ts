@@ -62,12 +62,13 @@ function conceal(endpoint: CurveEndpoint, active: Flight) {
   if (active.concealed.has(element)) return
   active.concealed.add(element)
   const opacity = element.style.opacity
-  const inert = element instanceof HTMLElement ? element.inert : false
+  // 展开动画只隐藏绘制结果。保留首个按下事件的真实目标，键盘进入时也立即显现。
+  const reveal = () => cancelCurveTransition('focus')
   element.style.opacity = '0'
-  if (element instanceof HTMLElement) element.inert = true
+  element.addEventListener('focusin', reveal)
   active.restore.push(() => {
     element.style.opacity = opacity
-    if (element instanceof HTMLElement) element.inert = inert
+    element.removeEventListener('focusin', reveal)
   })
 }
 
@@ -122,14 +123,14 @@ function capture(endpoint: CurveEndpoint, visit: Visit, direction: Flight['direc
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) interrupt()
   }
   window.addEventListener('keydown', interruptKey)
-  window.addEventListener('pointerdown', interrupt)
+  window.addEventListener('pointerdown', interrupt, true)
   window.addEventListener('resize', interrupt)
   window.addEventListener('wheel', interrupt, { passive: true })
   window.addEventListener('touchmove', interrupt, { passive: true })
   media.addEventListener('change', interrupt)
   active.restore.push(() => {
     window.removeEventListener('keydown', interruptKey)
-    window.removeEventListener('pointerdown', interrupt)
+    window.removeEventListener('pointerdown', interrupt, true)
     window.removeEventListener('resize', interrupt)
     window.removeEventListener('wheel', interrupt)
     window.removeEventListener('touchmove', interrupt)

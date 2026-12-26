@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useCallback, useLayoutEffect, useRef } from 'react'
 import { Link } from '@/components/ui/nav'
 import { Sparkline } from '@/components/viz/Sparkline'
 import { sparklineCoordinates } from '@/components/viz/sparklineGeometry'
@@ -15,6 +15,16 @@ export function PerformanceCurveLink({ accountId, summary, source, width, height
   height: number
 }) {
   const ref = useRef<HTMLAnchorElement>(null)
+  const hover = useRef<number | undefined>(undefined)
+  const cancelHover = useCallback(() => {
+    if (hover.current !== undefined) window.clearTimeout(hover.current)
+    hover.current = undefined
+  }, [])
+  useLayoutEffect(() => cancelHover, [accountId, cancelHover])
+  const prefetch = () => {
+    cancelHover()
+    void checkPerformance(accountId, 'all')
+  }
   const identity = `performance-source-${source}-${accountId}`
   useLayoutEffect(() => {
     const svg = ref.current?.querySelector('svg')
@@ -30,9 +40,18 @@ export function PerformanceCurveLink({ accountId, summary, source, width, height
     aria-label="查看全部区间累计绩效"
     title="全部区间累计收益"
     className={`group block cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-accent ${source === 'detail' ? '-m-0.5 w-full max-w-[264px] p-0.5 [&_svg]:h-auto [&_svg]:w-full' : '-m-2 p-2'}`}
-    onPointerEnter={() => void checkPerformance(accountId, 'all')}
-    onFocus={() => void checkPerformance(accountId, 'all')}
-    onClick={event => event.stopPropagation()}
+    onPointerEnter={event => {
+      cancelHover()
+      if (event.pointerType === 'touch' || event.currentTarget === document.activeElement) return
+      hover.current = window.setTimeout(prefetch, 160)
+    }}
+    onPointerLeave={cancelHover}
+    onPointerCancel={cancelHover}
+    onFocus={prefetch}
+    onClick={event => {
+      event.stopPropagation()
+      cancelHover()
+    }}
   >
     <span className={`${source === 'detail' ? 'block' : 'inline-block'} opacity-70 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none`}>
       <Sparkline data={summary?.points ?? []} width={width} height={height} />
