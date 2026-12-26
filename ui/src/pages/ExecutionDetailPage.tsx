@@ -203,7 +203,9 @@ function OrderTree({ orders, currency, units, finished, children }: {
             <div className="text-ink-2">
               {(o.side === 'buy' || o.side === 'sell') && <span className={directionChip(o.side === 'buy' ? 1 : -1)}>{o.side === 'buy' ? '买' : '卖'}</span>} {ORDER_TYPE_LABEL[o.order_type] ?? o.order_type}
               {o.order_type !== 'MARKET' && o.price != null && <span> @{fmtPrice(o.price, units, currency)}</span>}
-              {' · '}成交 {fmtQty(o.filled_volume, units, false)}/{fmtQty(o.volume, units)}
+              {finished && o.filled_volume != null && o.volume != null && o.filled_volume > o.volume
+                ? <> · 成交 {fmtQty(o.filled_volume, units)} · 收尾委托量 {fmtQty(o.volume, units)}</>
+                : <> · 成交 {fmtQty(o.filled_volume, units, false)}/{fmtQty(o.volume, units)}</>}
               {o.status && <span className="text-ink-3"> · {needsCheck(o) && '历史记录为'}{o.status}</span>}
               {o.client_order_id && <span className="text-ink-3"> · {o.client_order_id}</span>}
             </div>

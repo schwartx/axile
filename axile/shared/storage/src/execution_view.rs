@@ -162,9 +162,74 @@ fn identity(value: &Value) -> String {
     }
 }
 
+fn confirmed_value(trade: &Value, amount: f64, conversion: &Value) -> Option<f64> {
+    let value = number(&trade["trade_value"])?;
+    (amount.is_finite()
+        && amount > 0.0
+        && (value - amount).abs() <= amount * 1e-12
+        && conversion == &trade["value_conversion"])
+        .then_some(amount)
+}
+
+// 收尾后限价单可能被改量。超过收尾委托量时，要求柜台时序、逐笔价款和
+// 身份都能相互印证，且收尾时的累计成交与当时的逐笔记录一致。
+fn confirmed_increase(order: &Value, trades: &[&Value], previous: f64) -> Option<()> {
+    let time = |v: &Value| chrono::DateTime::parse_from_rfc3339(text(v)).ok();
+    let updated = time(&order["exchange_time"])?;
+    let created = time(&order["create_time"])?;
+    let client = order["client_order_id"].as_str()?;
+    let conversion = &order["value_conversion"];
+    if order["order_type"] != activity::LIMIT_ORDER
+        || client.trim().is_empty()
+        || !matches!(text(&order["direction"]), activity::BUY | activity::SELL)
+        || created.timestamp() <= 0
+        || created > updated
+        || updated != time(&order["update_time"])?
+        || number(&conversion["rate"])? <= 0.0
+    {
+        return None;
+    }
+    let mut at_update = 0.0;
+    for trade in trades {
+        let traded = time(&trade["trade_time"])?;
+        let reported = trade["client_order_id"].as_str()?;
+        // 补查的平仓成交可能没有开平标记。此时必须能与委托核对持仓方向，
+        // 任何明确冲突仍然拒绝，不能用空值覆盖原委托。
+        let missing_close = trade["offset"] == ""
+            && order["offset"] == "CLOSE"
+            && !text(&order["position_side"]).trim().is_empty();
+        if traded < created
+            || (trade["offset"] != order["offset"] && !missing_close)
+            || (!reported.is_empty() && reported != client)
+            || trade["timestamp"].as_i64()? != traded.timestamp_millis()
+            || [
+                "exchange_id",
+                "exchange_order_id",
+                "native_symbol",
+                "position_side",
+            ]
+            .iter()
+            .any(|key| trade[*key] != order[*key])
+        {
+            return None;
+        }
+        let qty = number(&trade["trade_volume"])?;
+        confirmed_value(trade, qty * number(&trade["trade_price"])?, conversion)?;
+        if traded <= updated {
+            at_update += qty;
+        }
+    }
+    ((at_update - previous).abs() <= previous * 1e-12).then_some(())
+}
+
 // 收尾时仍在排队的委托可能继续成交。只采用同品种、同方向、身份明确的逐笔成交，
 // 与原累计量取较新进度，不把两者相加。历史委托和收尾决策保持原样。
-fn later_fills(symbol: &str, order: &Value, trades: &[&Value]) -> Option<(f64, f64, &'static str)> {
+fn later_fills(
+    symbol: &str,
+    order: &Value,
+    trades: &[&Value],
+    all: &[Value],
+) -> Option<(f64, f64, &'static str)> {
     let volume = number(&order["volume"]).filter(|v| *v > 0.0)?;
     let previous = number(&order["filled_volume"]).filter(|v| *v >= 0.0)?;
     if order["symbol"] != symbol || side(&order["direction"]) == "none" {
@@ -187,11 +252,24 @@ fn later_fills(symbol: &str, order: &Value, trades: &[&Value]) -> Option<(f64, f
         amount += qty * price;
     }
     let tolerance = volume * 1e-12;
-    if quantity <= previous + tolerance || quantity > volume + tolerance || !amount.is_finite() {
+    if quantity <= previous + tolerance || !quantity.is_finite() || !amount.is_finite() {
         return None;
     }
     let average = amount / quantity;
-    if (quantity - volume).abs() <= tolerance {
+    if quantity > volume + tolerance {
+        if previous >= volume
+            || all
+                .iter()
+                .filter(|t| ids.contains(&identity(&t["trade_id"])))
+                .count()
+                != ids.len()
+        {
+            return None;
+        }
+        confirmed_increase(order, trades, previous)?;
+        // 逐笔能证明已成交的数量，不能证明改量后的最终委托量或终态。
+        Some((quantity, average, activity::UNKNOWN))
+    } else if (quantity - volume).abs() <= tolerance {
         Some((volume, average, activity::FILLED))
     } else {
         Some((quantity, average, activity::PARTIALLY_FILLED))
@@ -257,7 +335,9 @@ fn orders_tree(symbol: &str, result: &Value, prices: OrderPrices) -> Vec<Value> 
                 && !id.trim().is_empty()
                 && counts[&id] == 1
             {
-                if let Some((qty, avg, state)) = later_fills(symbol, order, raw) {
+                if let Some((qty, avg, state)) =
+                    later_fills(symbol, order, raw, array(&result["trades"]))
+                {
                     filled = Some(qty);
                     average = Some(avg);
                     status = state;
@@ -327,7 +407,9 @@ fn order_volumes<'a>(
         if source["symbol"] != symbol
             || id.trim().is_empty()
             || side == "none"
-            || filled > volume * (1.0 + 1e-12)
+            || (filled > volume * (1.0 + 1e-12)
+                && !(activity::active(text(&source["status"]))
+                    && order["status"] == activity::UNKNOWN))
             || volumes
                 .insert(
                     id,
@@ -371,15 +453,9 @@ fn verified_fills<'a>(
         order.reported += quantity;
         // 委托回报的均价可能已舍入。只在逐笔价款和冻结换算均匹配时，
         // 以同一计量口径累加成交额，保留委托原始均价。
-        let amount = price * quantity;
         order.amount = order.amount.and_then(|sum| {
-            let value = number(&trade["trade_value"])?;
-            (amount.is_finite()
-                && amount > 0.0
-                && (value - amount).abs() <= amount * 1e-12
-                && order.conversion == &trade["value_conversion"]
-                && (sum + amount).is_finite())
-            .then_some(sum + amount)
+            let total = sum + confirmed_value(trade, price * quantity, order.conversion)?;
+            total.is_finite().then_some(total)
         });
     }
     if volumes
@@ -430,9 +506,18 @@ fn tca(
         .filter(|(_, m)| *m > 0.0)
         .map(|(a, m)| (a - m) / m * 1e4 * if sell { 1.0 } else { -1.0 });
     let (mut ordered, mut filled) = (0.0, 0.0);
+    let mut volume_known = true;
     for order in orders.iter().filter(|o| o.is_object()) {
-        ordered += number(&order["volume"]).unwrap_or(0.0).abs();
-        filled += number(&order["filled_volume"]).unwrap_or(0.0).abs();
+        let volume = number(&order["volume"]).unwrap_or(0.0).abs();
+        let quantity = number(&order["filled_volume"]).unwrap_or(0.0).abs();
+        if matches!(prices, OrderPrices::Confirmed)
+            && order["status"] == activity::UNKNOWN
+            && quantity > volume * (1.0 + 1e-12)
+        {
+            volume_known = false;
+        }
+        ordered += volume;
+        filled += quantity;
     }
     let (mut fees, mut asset) = (Some(0.0), None);
     for (index, trade) in trades.iter().enumerate() {
@@ -447,7 +532,7 @@ fn tca(
     let role = reported.or_else(|| liquidity(average, bid, ask, sell));
     let mut view = json!({"n_orders":array(&result["orders"]).len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
         "arrival_mid":mid,"slippage_bps":slippage,"liquidity":role,
-        "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":fees.and(asset)});
+        "fill_ratio":(volume_known && ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":fees.and(asset)});
     if matches!(prices, OrderPrices::Confirmed) && role.is_some() {
         view["liquidity_source"] = json!(if reported.is_some() {
             "exchange"
