@@ -11,7 +11,17 @@ export type ChartSelection = { kind: 'day'; day: string; time: number }
   | { kind: 'execution'; recordId: number; time: number }
   | { kind: 'interval'; start: number; end: number } | null
 export type Viewport = { start: number; end: number }
-export const pointTime = (point: PerformancePoint) => point.observed_at ? shanghaiTime(point.observed_at) : chartTime(point.date)
+
+// 金额、时间轴和选区共用快照观测。随观测释放缓存，不跨快照按日期复用。
+const pointTimes = new WeakMap<PerformancePoint, { date: string; observed?: string; time: number }>()
+export function pointTime(point: PerformancePoint) {
+  const cached = pointTimes.get(point)
+  if (cached && cached.date === point.date && cached.observed === point.observed_at) return cached.time
+  const time = point.observed_at ? shanghaiTime(point.observed_at) : chartTime(point.date)
+  pointTimes.set(point, { date: point.date, observed: point.observed_at, time })
+  return time
+}
+
 export const precisePoints = (points: PerformancePoint[]) => points.length >= 2 && points.every(p => p.observed_at && Number.isFinite(pointTime(p)))
 export const timeLabel = (time: number) => new Date(time + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ')
 export const selectionLabel = (selection: ChartSelection) => !selection ? '' : selection.kind === 'execution' ? timeLabel(selection.time) : selection.kind === 'day' ? selection.day : `${timeLabel(selection.start)} → ${timeLabel(selection.end)}`
