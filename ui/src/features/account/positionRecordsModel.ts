@@ -63,6 +63,8 @@ export function positionCurrencyUnit(currency: unknown): string {
 }
 
 const columns: Record<string, PositionColumn[]> = {
+  // 调仓信号直接使用标准持仓字段，没有外部柜台的附加列。
+  rebalance_signal: [],
   ctp: [
     { key: 'today_yesterday', label: '今仓 / 昨仓' }, { key: 'position_price', label: '持仓均价' }, { key: 'position_profit', label: '持仓盈亏', pnl: true },
     { key: 'margin', label: '占用保证金' }, { key: 'open_cost', label: '开仓成本' }, { key: 'position_cost', label: '持仓成本' },
