@@ -894,12 +894,16 @@ class QuotaRequest(_message.Message):
     def __init__(self, display: bool = ...) -> None: ...
 
 class Quota(_message.Message):
-    __slots__ = ("sampled_at_ms", "snapshot")
+    __slots__ = ("sampled_at_ms", "snapshot", "account_waiting", "account_waiting_total")
     SAMPLED_AT_MS_FIELD_NUMBER: _ClassVar[int]
     SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
+    ACCOUNT_WAITING_FIELD_NUMBER: _ClassVar[int]
+    ACCOUNT_WAITING_TOTAL_FIELD_NUMBER: _ClassVar[int]
     sampled_at_ms: int
     snapshot: _quota_pb2.Snapshot
-    def __init__(self, sampled_at_ms: _Optional[int] = ..., snapshot: _Optional[_Union[_quota_pb2.Snapshot, _Mapping]] = ...) -> None: ...
+    account_waiting: _containers.RepeatedCompositeFieldContainer[_quota_pb2.Waiting]
+    account_waiting_total: int
+    def __init__(self, sampled_at_ms: _Optional[int] = ..., snapshot: _Optional[_Union[_quota_pb2.Snapshot, _Mapping]] = ..., account_waiting: _Optional[_Iterable[_Union[_quota_pb2.Waiting, _Mapping]]] = ..., account_waiting_total: _Optional[int] = ...) -> None: ...
 
 class PositionDelta(_message.Message):
     __slots__ = ("base_revision", "indices")

@@ -2,6 +2,42 @@
 use super::*;
 
 impl Counters {
+    // 同一账户的队列可以包含多个不同配置的会话。命中详情使用各自的时区和规则。
+    pub(crate) fn waiting_for(
+        &self,
+        account: Option<u128>,
+        ms: i64,
+    ) -> Result<(Vec<wire::Waiting>, u64)> {
+        let waiting = self.flow.quota.waiting_entries();
+        let total = waiting.len() as u64;
+        let mut queue = Vec::new();
+        for (owner, (ticket, priority, op, symbol, entered), hit) in waiting.take(100) {
+            let mut item = wire::Waiting {
+                id: *ticket,
+                priority: *priority,
+                operation: op.clone(),
+                symbol: symbol.clone(),
+                entered_at_ms: *entered,
+                waited_ms: (ms - entered).max(0),
+                kind: if hit.is_some() { "quota" } else { "queue" }.into(),
+                ..Default::default()
+            };
+            if let Some((at, h)) = hit {
+                item.estimated_wait_ms = Some((h.2 .4 - (ms - at)).max(0));
+                item.hits.push(detail(
+                    account,
+                    self.flow.control(owner)?,
+                    op,
+                    symbol.as_deref(),
+                    *at,
+                    h,
+                )?);
+            }
+            queue.push(item);
+        }
+        Ok((queue, total))
+    }
+
     pub(super) fn snapshot_for(
         &mut self,
         io: &Identity,
@@ -35,34 +71,17 @@ impl Counters {
                 records.push(event);
             }
         }
-        let waiting = if display {
-            self.flow.quota.waiting()
+        let (queue, waiting_total, rules) = if display {
+            let (queue, total) = self.waiting_for(io.account_id, ms)?;
+            let rules = axile_storage::quota_rules(
+                &self.flow.quota,
+                session,
+                &w,
+                &self.flow.quota.waiting(),
+            );
+            (queue, total, rules)
         } else {
-            Vec::new()
-        };
-        let mut queue = Vec::new();
-        for ((ticket, priority, op, symbol, entered), hit) in waiting.iter().take(100) {
-            let mut item = wire::Waiting {
-                id: *ticket,
-                priority: *priority,
-                operation: op.clone(),
-                symbol: symbol.clone(),
-                entered_at_ms: *entered,
-                waited_ms: (ms - entered).max(0),
-                kind: if hit.is_some() { "quota" } else { "queue" }.into(),
-                ..Default::default()
-            };
-            if let Some((at, h)) = hit {
-                item.estimated_wait_ms = Some((h.2 .4 - (ms - at)).max(0));
-                item.hits
-                    .push(detail(io, session, op, symbol.as_deref(), *at, h)?);
-            }
-            queue.push(item);
-        }
-        let rules = if display {
-            axile_storage::quota_rules(&self.flow.quota, session, &w, &waiting)
-        } else {
-            Vec::new()
+            Default::default()
         };
         let run = &io.execution_id;
         Ok(wire::Snapshot {
@@ -78,7 +97,7 @@ impl Counters {
             minute_start: w.2,
             rules,
             waiting: queue,
-            waiting_total: waiting.len() as u64,
+            waiting_total,
             records,
             quota_warnings: warnings,
             ..Default::default()
@@ -87,7 +106,7 @@ impl Counters {
 }
 
 pub(super) fn detail(
-    io: &Identity,
+    account: Option<u128>,
     session: &ControlSession,
     operation: &str,
     symbol: Option<&str>,
@@ -112,7 +131,6 @@ pub(super) fn detail(
             Some(session.control_timestamp(start + duration)?.1),
         )
     };
-    let account = io.account_id.clone();
     let action = if *blocked { "block" } else { "wait" };
     let label = axile_storage::operation_label(operation);
     let mut message = if *blocked {

@@ -360,10 +360,17 @@ impl Quota {
         self.ready.insert(key);
         key
     }
-    pub fn waiting(&self) -> Vec<QueueRow> {
+    pub fn waiting_entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&str, &Request, Option<&(i64, Hit)>)> {
         self.queue
             .values()
-            .map(|e| (e.request.clone(), e.hits.last().cloned()))
+            .map(|e| (e.owner.as_str(), &e.request, e.hits.last()))
+    }
+
+    pub fn waiting(&self) -> Vec<QueueRow> {
+        self.waiting_entries()
+            .map(|(_, request, hit)| (request.clone(), hit.cloned()))
             .collect()
     }
 

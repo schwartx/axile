@@ -176,8 +176,15 @@ impl Counters {
         blocked
             .as_ref()
             .map(|hit| {
-                detail(io, session, &request.2, request.3.as_deref(), *ms, hit)
-                    .map(|hit| hit.message)
+                detail(
+                    io.account_id,
+                    session,
+                    &request.2,
+                    request.3.as_deref(),
+                    *ms,
+                    hit,
+                )
+                .map(|hit| hit.message)
             })
             .transpose()
     }

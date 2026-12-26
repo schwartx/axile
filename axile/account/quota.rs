@@ -34,6 +34,11 @@ impl QuotaStream {
         });
     }
 
+    // 入队与出队本身不修改计数，仍要通知监控重新采样。
+    fn queue_changed(&self) {
+        self.0.send_if_modified(|state| state.is_some());
+    }
+
     pub(super) fn close(&self) {
         self.0.send_replace(None);
     }

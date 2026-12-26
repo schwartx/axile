@@ -205,12 +205,7 @@ impl Account {
             }
             "GetQuota" => {
                 let request: QuotaRequest = read(input)?;
-                let snapshot = self.risk.snapshot(request.display)?;
-                Quota {
-                    sampled_at_ms: self.clock.ms(),
-                    snapshot,
-                }
-                .encode_to_vec()
+                self.risk.sample(self, request.display)?.encode_to_vec()
             }
             "StageCorrections" => {
                 let request: HistoryRequest = read(input)?;

@@ -38,6 +38,8 @@ fn latest(sessions: &Value) -> Option<&Value> {
 
 pub struct QuotaSample {
     pub snapshot: Option<Snapshot>,
+    pub account_waiting: Vec<crate::quota::Waiting>,
+    pub account_waiting_total: u64,
     pub sampled_at_ms: i64,
     pub stale: bool,
 }
@@ -240,6 +242,16 @@ impl Cache {
                 frame["status"] = json!("incomplete");
                 frame["waiting"] = json!([]);
                 frame["waiting_total"] = json!(0);
+            }
+        }
+        // 独立操作也使用账户队列。只补充新鲜的等待信息，执行身份和历史用量仍沿用原来源。
+        if !active && !incomplete && frame["status"] == "idle" {
+            if let Some(s) = sample.filter(|s| {
+                !s.stale && now - s.sampled_at_ms <= 5000 && s.account_waiting_total > 0
+            }) {
+                frame["waiting"] = json!(s.account_waiting);
+                frame["waiting_total"] = json!(s.account_waiting_total);
+                frame["sampled_at_ms"] = json!(s.sampled_at_ms);
             }
         }
         let stale = active && sampled.is_none_or(|ms| now - ms > 5000);

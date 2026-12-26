@@ -70,10 +70,17 @@ impl Counters {
         }
         data.account_control_wait_hits = waits
             .iter()
-            .map(|(at, h)| detail(io, session, op, symbol.as_deref(), *at, h))
+            .map(|(at, h)| detail(io.account_id, session, op, symbol.as_deref(), *at, h))
             .collect::<Result<_>>()?;
         if let Some(h) = blocked {
-            data.account_control_hit = Some(detail(io, session, op, symbol.as_deref(), *ms, h)?);
+            data.account_control_hit = Some(detail(
+                io.account_id,
+                session,
+                op,
+                symbol.as_deref(),
+                *ms,
+                h,
+            )?);
         }
         let (date, created) = session.control_timestamp(*ms)?;
         let id = &io.instance_id;

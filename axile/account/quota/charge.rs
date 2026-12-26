@@ -85,6 +85,11 @@ impl<'a> Meter<'a> {
             .unwrap()
             .flow
             .enqueue_operation(id, op, symbol, ms, deadline)?;
+        let queue_changed = || {
+            if let Some(account) = &session.account {
+                account.stream.queue_changed();
+            }
+        };
         let mut waiter = None;
         let result = (|| loop {
             if !cleanup {
@@ -105,6 +110,7 @@ impl<'a> Meter<'a> {
                 }
                 Progress::Complete(index) => return Ok(index),
                 Progress::Wait(delay) => {
+                    let entering = waiter.is_none();
                     let event = waiter.get_or_insert_with(|| {
                         let event = Arc::new(Notify::new());
                         state.waiters.insert(key.1, event.clone());
@@ -112,6 +118,9 @@ impl<'a> Meter<'a> {
                     });
                     state.signal_next(ms);
                     drop(state);
+                    if entering {
+                        queue_changed();
+                    }
                     session.runtime.block_on(Counters::wait(
                         event,
                         &session.clock,
@@ -124,6 +133,10 @@ impl<'a> Meter<'a> {
         let next = state.flow.quota.release(key, ms);
         state.waiters.remove(&key.1);
         state.signal(next);
+        drop(state);
+        if waiter.is_some() {
+            queue_changed();
+        }
         result
     }
 
