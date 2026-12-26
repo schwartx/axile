@@ -1,4 +1,4 @@
-//! 离线日志检查和基准脚本使用与 HTTP 导出相同的采集与脱敏规则。
+//! 仅供离线检查历史日志和运行基准。HTTP 证据导出不再读取日志文件。
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
 use std::path::PathBuf;
 

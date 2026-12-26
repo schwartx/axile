@@ -1,3 +1,4 @@
+import type { Operation } from './operation'
 import { create, fromBinary, toBinary, type MessageInitShape, type MessageShape } from '@bufbuild/protobuf'
 import { AccountService, AccountUpdateSchema, WatchRequestSchema, WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
 
@@ -5,8 +6,8 @@ export type { AccountUpdate }
 export { Fact } from './runtime/account_pb'
 
 export type RuntimeRequest = { type: 'runtime'; id: number; accountId: number; method: string; payload?: Uint8Array }
-export type RuntimeReply = { type: 'runtime'; id: number; payload?: Uint8Array; status: number }
-type Listener = { request: RuntimeRequest; receive: (payload?: Uint8Array, status?: number) => void }
+export type RuntimeReply = { type: 'runtime'; id: number; payload?: Uint8Array; status: number; runId?: string }
+type Listener = { request: RuntimeRequest; receive: (payload?: Uint8Array, status?: number, runId?: string) => void }
 const listeners = new Map<number, Listener>()
 let nextId = 0
 let send: ((request: RuntimeRequest) => void) | undefined
@@ -21,8 +22,8 @@ export function invalidateRuntime() {
   for (const { receive } of listeners.values()) receive(undefined, 14)
 }
 
-export function receiveRuntime({ id, payload, status }: RuntimeReply) {
-  listeners.get(id)?.receive(payload, status)
+export function receiveRuntime({ id, payload, status, runId }: RuntimeReply) {
+  listeners.get(id)?.receive(payload, status, runId)
 }
 
 type Subscription =
@@ -79,8 +80,14 @@ export function subscribeAccount(accountId: number, options: Subscription, recei
 }
 
 export class RuntimeError extends Error {
-  constructor(readonly status: number) {
-    super(status === 14 ? '账户连接中断，操作结果未确认' : `账户请求失败（${status}）`)
+  constructor(readonly status: number, readonly operation?: Operation) {
+    super(({
+      4: '等待账户响应超时，请核对操作结果',
+      5: '找不到对应记录',
+      9: '账户暂未就绪，请核对连接状态',
+      10: '账户正在处理其他操作',
+      14: '账户连接中断，操作结果未确认',
+    } as Record<number, string>)[status] ?? '账户请求未完成')
   }
   get busy() { return this.status === 10 }
 }
@@ -112,10 +119,10 @@ export async function command<K extends Unary>(
     }
     const timer = timeoutMs === undefined ? undefined : setTimeout(cancel, timeoutMs)
     signal?.addEventListener('abort', cancel)
-    listeners.set(id, { request, receive: (data, status) => {
+    listeners.set(id, { request, receive: (data, status, runId) => {
       finish()
       if (data && !status) resolve(data)
-      else reject(new RuntimeError(status || 14))
+      else reject(new RuntimeError(status || 14, runId ? { accountId, runId } : undefined))
     } })
     post(request)
   })

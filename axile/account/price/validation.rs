@@ -10,13 +10,21 @@ type Issue = Option<&'static str>;
 
 fn quote_time_error(timestamp_ms: i64, now: f64, max_age: f64, future_tolerance: f64) -> Issue {
     if !now.is_finite() || timestamp_ms <= 0 {
+        // @trace 行情时间无效
+        trace!(timestamp_ms, now);
         return Some("行情时间无效");
     }
     let age = now - timestamp_ms as f64 / 1000.;
     if age < -future_tolerance {
+        // @trace 行情时间超出允许的提前量
+        trace!(timestamp_ms, now, age, future_tolerance);
         return Some("行情时间超前");
     }
-    (age > max_age).then_some("行情已过期")
+    (age > max_age).then(|| {
+        // @trace 行情已过期
+        trace!(timestamp_ms, now, age, max_age);
+        "行情已过期"
+    })
 }
 
 pub fn market_data_error(
@@ -28,8 +36,11 @@ pub fn market_data_error(
     future_tolerance: f64,
 ) -> Issue {
     let Some(q) = quote else {
+        // @trace 暂时没有可用行情
+        trace!(now);
         return Some("行情未就绪");
     };
+    let (symbol, last, bids, asks, ..) = q.row.as_ref();
     if let Some(e) = quote_time_error(q.timestamp, now, max_age, future_tolerance) {
         return Some(e);
     }
@@ -37,12 +48,16 @@ pub fn market_data_error(
         let current = (now / 60.).floor() as i64 + 480;
         let quoted = q.timestamp.div_euclid(60_000) + 480;
         if current.div_euclid(1440) != quoted.div_euclid(1440) {
+            // @trace 行情不属于当前交易日
+            trace!(symbol, current, quoted);
             return Some("行情不属于当前交易日");
         }
         let phase = china_stock::phase(current.rem_euclid(1440) as u16);
         if china_stock::is_auction(phase)
             && china_stock::phase(quoted.rem_euclid(1440) as u16) != phase
         {
+            // @trace 行情不属于当前竞价阶段
+            trace!(symbol, current, quoted);
             return Some("行情不属于当前竞价阶段");
         }
     }
@@ -50,35 +65,66 @@ pub fn market_data_error(
         let price = if stock {
             q.stock_reference_price()
         } else {
-            q.row.1
+            *last
         };
-        return (!price.is_finite() || price <= 0.).then_some("参考价格无效");
+        return reference_error(symbol, price);
     }
-    (!q.book_valid()).then_some("缺少真实盘口")
+    (!q.book_valid()).then(|| {
+        // @trace 缺少真实盘口
+        trace!(symbol, bids = bids.len(), asks = asks.len());
+        "缺少真实盘口"
+    })
+}
+
+fn reference_error(symbol: &str, price: f64) -> Issue {
+    (!price.is_finite() || price <= 0.).then(|| {
+        // @trace 参考价格无效
+        trace!(symbol, price);
+        "参考价格无效"
+    })
 }
 
 pub fn price_in_bounds(price: f64, tick: f64, lower: f64, upper: f64) -> bool {
-    if ![price, tick, lower, upper].into_iter().all(f64::is_finite)
-        || tick <= 0.
-        || lower <= 0.
-        || !(lower..=upper).contains(&price)
-    {
+    if ![price, tick, lower, upper].into_iter().all(f64::is_finite) {
+        // @trace 价格或校验参数不是有限数值
+        trace!(price, tick, lower, upper);
+        return false;
+    }
+    if tick <= 0. || lower <= 0. || lower > upper {
+        // @trace 最小变动价位或涨跌停区间无效
+        trace!(price, tick, lower, upper);
+        return false;
+    }
+    if !(lower..=upper).contains(&price) {
+        // @trace 价格超出涨跌停范围
+        trace!(price, tick, lower, upper);
         return false;
     }
     let units = price / tick;
-    (units - units.round()).abs() <= 1e-7
+    let valid = (units - units.round()).abs() <= 1e-7;
+    // @trace $定价依据
+    trace!(price, tick, lower, upper, valid);
+    valid
 }
 
 impl PriceData {
     pub fn freshness_error(&self, now: f64) -> Issue {
+        let (symbol, ..) = self.row.as_ref();
         if !self.received_at.is_finite() {
+            // @trace 行情接收时间无效
+            trace!(symbol, self.received_at);
             return Some("行情接收时间无效");
         }
         if quote_time_error(self.timestamp, now, MAX_AGE, FUTURE).is_some() {
             return Some("交易所行情时间过期或超前");
         }
-        (self.received_at <= 0. || !(0. ..=MAX_AGE).contains(&(now - self.received_at)))
-            .then_some("行情接收时间过期或超前")
+        (self.received_at <= 0. || !(0. ..=MAX_AGE).contains(&(now - self.received_at))).then(
+            || {
+                // @trace 行情接收时间过期或超前
+                trace!(symbol, self.received_at, now, MAX_AGE);
+                "行情接收时间过期或超前"
+            },
+        )
     }
 }
 
@@ -89,29 +135,40 @@ pub fn ctp_market_data_error(
     purpose: &str,
 ) -> Issue {
     let Some(q) = quote else {
+        // @trace 暂时没有可用行情
+        trace!(now);
         return Some("行情未就绪");
     };
+    let (symbol, last, bids, asks, ..) = q.row.as_ref();
     if q.trading_day != trading_day {
+        // @trace 行情交易日不匹配
+        trace!(symbol, day = q.trading_day, trading_day);
         return Some("行情交易日不匹配");
     }
     if let Some(error) = q.freshness_error(now) {
         return Some(error);
     }
     if purpose == "sizing" {
-        return (!q.row.1.is_finite() || q.row.1 <= 0.).then_some("参考价格无效");
+        return reference_error(symbol, *last);
     }
     if !q.book_valid() {
+        // @trace 缺少有效双边盘口
+        trace!(symbol, bids = bids.len(), asks = asks.len());
         return Some("缺少有效双边盘口");
     }
     let (lower, upper) = (q.lower_limit_price, q.upper_limit_price);
     let tick = q.price_tick.unwrap_or(0.);
     if ![lower, upper, tick].into_iter().all(f64::is_finite) {
+        // @trace 价格限制中有非有限值
+        trace!(symbol, lower, upper, q.price_tick);
         return Some("涨跌停或最小变价单位无效");
     }
     if lower <= 0. || lower > upper || tick <= 0. {
+        // @trace 缺少有效的价格限制
+        trace!(symbol, lower, upper, q.price_tick);
         return Some("缺少涨跌停或最小变价单位");
     }
-    [q.row.1, q.row.2[0].0, q.row.3[0].0]
+    [*last, bids[0].0, asks[0].0]
         .into_iter()
         .any(|p| !price_in_bounds(p, tick, lower, upper))
         .then_some("盘口价格无效")
@@ -142,13 +199,18 @@ impl Validation {
         }
     }
     pub fn error(&self, symbol: &str, quote: Option<&PriceData>, purpose: &str) -> Issue {
-        if quote.is_some_and(|q| q.row.0 != symbol) {
+        let received = quote.map(|q| q.row.0.as_str());
+        if received.is_some_and(|value| value != symbol) {
+            // @trace 行情品种不匹配
+            trace!(symbol, received);
             return Some("行情品种不匹配");
         }
         if let Some(day) = &self.trading_day {
             return ctp_market_data_error(quote, self.now, day, purpose);
         }
         if self.disconnected {
+            // @trace 行情通道已断开
+            trace!(symbol);
             return Some("掘金行情通道已断开");
         }
         market_data_error(quote, self.now, MAX_AGE, purpose, self.stock, FUTURE)

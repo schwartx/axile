@@ -74,9 +74,45 @@ impl Endpoint {
                 let account = account.clone();
                 let method = method.clone();
                 async move {
-                    service::unary(account, method, web, request.into_inner())
-                        .await
-                        .map(tonic::Response::new)
+                    use super::trace::Operation;
+                    let op = Operation::method(&method).map(|kind| {
+                        let run = request
+                            .metadata()
+                            .get("x-axile-run")
+                            .and_then(|s| s.to_str().ok())
+                            .filter(|run| uuid::Uuid::parse_str(run).is_ok())
+                            .map(str::to_owned)
+                            .unwrap_or_else(super::id);
+                        Operation::new(account.account_id, run, kind)
+                    });
+                    let call = async move {
+                        if Operation::method(&method).is_some() {
+                            // @trace $账户操作
+                            trace!(method);
+                        }
+                        let result =
+                            service::unary(account, method, web, request.into_inner()).await;
+                        if Operation::current().is_some() {
+                            trace!(code = result.as_ref().err().map(tonic::Status::code));
+                        }
+                        result.map(tonic::Response::new)
+                    };
+                    if let Some(op) = op {
+                        let mut result = op.scope(call).await;
+                        if op.incomplete() {
+                            let metadata = match &mut result {
+                                Ok(reply) => reply.metadata_mut(),
+                                Err(status) => status.metadata_mut(),
+                            };
+                            metadata.insert(
+                                Operation::GAP_HEADER,
+                                tonic::metadata::MetadataValue::from_static("true"),
+                            );
+                        }
+                        result
+                    } else {
+                        call.await
+                    }
                 }
             });
             let mut response = grpc.unary(service, req).await;

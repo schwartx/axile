@@ -302,7 +302,17 @@ impl Resident {
         let run = &mut self.session.execution;
         if run.id.is_some() {
             run.unclaimed.remove(&key);
-            let reserved = run.reservations.get(&key.0);
+            let mut reserved = run.reservations.get_mut(&key.0);
+            if let Some(r) = reserved.as_deref_mut() {
+                if r.leg != 0 && !self.session.identity_conflict {
+                    for (id, reference) in r.early_traces.drain(..) {
+                        if id == key.1 {
+                            self.session.resolved_traces.push((reference, r.leg));
+                        }
+                    }
+                }
+            }
+            let reserved = reserved.as_deref();
             let seq = reserved.map_or(run.owned.len() as u64, |r| r.token);
             let (leg, handle, parent) = reserved
                 .map(|r| (r.leg, r.handle, r.parent.as_ref().map(|p| p.0.clone())))

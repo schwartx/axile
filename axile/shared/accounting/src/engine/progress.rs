@@ -264,18 +264,18 @@ impl Driver {
                     rules.clear = self.clearing || *risk;
                     let position = planning.position(&plan.symbol, !opening && rules.managed())?;
                     let evidence = position.size_target(&plan.symbol, *weight, &plan.pricing)?;
-                    let quantity = evidence.2;
-                    let step = evidence.4;
-                    let reason = evidence.8;
-                    crate::decision::emit(crate::decision::Decision::Target {
-                        symbol: &plan.symbol,
-                        weight: *weight,
-                        price: plan.pricing.2,
-                        unrounded: evidence.1,
-                        target: quantity,
+                    let (_, unrounded, quantity, _, step, _, _, _, reason) = evidence;
+                    let (_, _, price, ..) = &plan.pricing;
+                    // @trace 已计算本次目标数量
+                    trace!(
+                        plan.symbol,
+                        weight,
+                        price,
+                        unrounded,
+                        quantity,
                         step,
                         reason,
-                    });
+                    );
                     // 重定价替换本轮数量依据，已准备过的策略仍用于解释减仓结果。
                     let record = self.evidence.entry(plan.symbol.clone()).or_default();
                     record.strategy = true;
@@ -433,6 +433,12 @@ impl Driver {
         });
         let failed = self.jobs.iter().any(|j| j.error.is_some() || j.resting);
         if unplanned || failed || self.refresh_error.is_some() || !self.ready_for_opening(book) {
+            // @trace $开仓检查
+            trace!(
+                unplanned,
+                failed,
+                refresh_error = self.refresh_error.as_ref().map(|e| &e.code)
+            );
             self.block(Failure::blocked(
                 "COMMON.POSITION.UNCONFIRMED",
                 "减仓未完成或持仓尚未核清，已阻断后续开仓",
@@ -574,6 +580,8 @@ impl Driver {
                 }
                 Stage::Refresh => {
                     if let Some(issue) = book.settlement_issue() {
+                        // @trace 结算尚未确认，未发起资金刷新
+                        trace!(issue.code);
                         self.refresh_error = Some(issue);
                         self.stage = Stage::Settle;
                     } else {

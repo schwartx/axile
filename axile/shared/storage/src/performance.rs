@@ -669,7 +669,12 @@ pub(crate) fn calculate(
             }
             range.header["cash_flow_adjustment"] = adjustment;
             if let Some(markets) = &request.metadata_markets {
-                crate::calendar::enrich(connection, request.account_id, markets, &mut range.header)?;
+                crate::calendar::enrich(
+                    connection,
+                    request.account_id,
+                    markets,
+                    &mut range.header,
+                )?;
             }
             Ok(range)
         })

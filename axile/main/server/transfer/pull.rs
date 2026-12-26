@@ -368,7 +368,8 @@ pub(super) async fn scheduled(app: &App) {
                 }
             };
             if storage::write_json(&last_run, &summary).is_err() {
-                crate::runtime::trace::diagnostic(330, format_args!("无法保存数据传送结果"));
+                // @trace 保存数据传送结果失败
+                trace!();
             }
         }
     }

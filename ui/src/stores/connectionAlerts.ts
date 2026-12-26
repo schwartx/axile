@@ -4,7 +4,7 @@ import type { AccountConnectionDetail } from '@/types/api'
 /** 后端故障标识跨轮询稳定。 */
 export function connectionAlertId(accountId: number, detail: AccountConnectionDetail): string | null {
   if (detail.status !== 'unavailable') return null
-  const id = detail.error?.connection_event_id
+  const id = detail.progress?.status === 'failed' ? detail.progress.run_id : null
   return typeof id === 'string' ? `${accountId}:${id}` : null
 }
 

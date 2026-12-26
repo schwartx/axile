@@ -54,28 +54,34 @@ fn run_once(path: &str) -> std::result::Result<Option<Duration>, AnalysisError> 
         "account_id": id, "expected_source_version": version, "claim_token": token,
         "computed_at": now(),
     });
-    match analysis_update(path, &request) {
-        Ok(result) if result["updated"] == true => (),
-        Ok(_) => queue::release(path, id, version, &token)?,
-        Err(error) => {
-            // 可能在提交后丢失回执，不能把已发布的结果重新标为失败。
-            let confirmed = commit_confirmed(
-                path,
-                &json!({
-                    "account_id":id, "source_version":version,
-                    "logic_version":LOGIC_VERSION, "engine_version":ENGINE_VERSION,
-                }),
-            )?;
-            if confirmed != true {
-                crate::runtime::trace::diagnostic(
-                    317,
-                    format_args!("绩效分析失败 account_id={id}: {error}"),
-                );
-                queue::fail(path, id, version, &token, seconds())?;
+    crate::runtime::trace::Operation::start(id, "analysis").run(|| {
+        // The queue claim token authorizes a commit. It must not be recorded.
+        // @trace 开始更新绩效分析，数据版本 {version}
+        trace!(version);
+        match analysis_update(path, &request) {
+            Ok(result) if result["updated"] == true => {
+                // @trace 已更新绩效分析
+                trace!();
+            }
+            Ok(_) => queue::release(path, id, version, &token)?,
+            Err(_) => {
+                // 可能在提交后丢失回执，不能把已发布的结果重新标为失败。
+                let confirmed = commit_confirmed(
+                    path,
+                    &json!({
+                        "account_id":id, "source_version":version,
+                        "logic_version":LOGIC_VERSION, "engine_version":ENGINE_VERSION,
+                    }),
+                )?;
+                if confirmed != true {
+                    // @trace 绩效分析失败
+                    trace!();
+                    queue::fail(path, id, version, &token, seconds())?;
+                }
             }
         }
-    }
-    Ok(Some(Duration::ZERO))
+        Ok(Some(Duration::ZERO))
+    })
 }
 
 pub(super) async fn start(app: &App) -> Result<JoinHandle<()>> {
@@ -88,11 +94,9 @@ pub(super) async fn start(app: &App) -> Result<JoinHandle<()>> {
             let delay = match app.db(run_once).await {
                 Ok(Some(Duration::ZERO)) => continue,
                 Ok(delay) => delay,
-                Err(error) => {
-                    crate::runtime::trace::diagnostic(
-                        318,
-                        format_args!("绩效队列读取失败: {}", error.1),
-                    );
+                Err(_) => {
+                    // @trace 读取绩效队列失败
+                    trace!();
                     Some(Duration::from_secs(5))
                 }
             };

@@ -1,4 +1,9 @@
 //! 实盘与仿真共用的交易绑定，以及内存撮合和跟随结算。
+#[cfg(feature = "python")]
+#[macro_use]
+extern crate axile_trace;
+#[cfg(feature = "python")]
+use runtime::trace::trace_sink;
 #[path = "shared/trading/account.rs"]
 mod account;
 #[path = "shared/trading/exchange.rs"]

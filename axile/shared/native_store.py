@@ -6,7 +6,9 @@ from collections.abc import Callable
 from typing import Any
 
 from axile.shared._native import _core
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 def database_path() -> str:

@@ -1,0 +1,8 @@
+{
+  "账户登录": {
+    "state=4": "@summary GM 账户正在断开，请检查登录状态",
+    "state=5": "@summary GM 账户未登录，请连接交易账户",
+    "state=6": "@summary GM 账户状态异常，请检查交易服务",
+    "*": "@summary 暂未确认 GM 账户的登录状态"
+  }
+}

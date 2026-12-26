@@ -11,7 +11,7 @@ import queue
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING
 
 from axile.brokers.gm.equity import GMEquity
 from axile.brokers.python.connection_state import ConnectionMonitor
@@ -19,9 +19,6 @@ from axile.brokers.python.connection_state import ConnectionMonitor
 if TYPE_CHECKING:
     from axile.brokers.gm.broker import GMBroker
     from axile.brokers.gm.core.strategy_bridge import GMBridgeRequest
-
-GMStartupHistoryEntry: TypeAlias = dict[str, object]
-GMStartupStateValue: TypeAlias = str | int | float | bool | None | GMStartupHistoryEntry | list[GMStartupHistoryEntry]
 
 
 @dataclass(slots=True)
@@ -43,8 +40,6 @@ class GMStrategyRuntimeContext:
         当前 bridge 已订阅的行情标的列表。
     request_queue : queue.Queue[GMBridgeRequest]
         主线程提交给 GM runtime 执行的请求队列。
-    startup_state : dict[str, GMStartupStateValue]
-        启动阶段诊断状态。
     runtime_stop_requested : threading.Event
         标记是否已请求 GM runtime 软停止。
     runtime_stop_lock : threading.Lock
@@ -59,7 +54,6 @@ class GMStrategyRuntimeContext:
     stats: dict[str, int]
     subscribe_symbols: list[str]
     request_queue: queue.Queue[GMBridgeRequest]
-    startup_state: dict[str, GMStartupStateValue]
     runtime_stop_requested: threading.Event
     runtime_stop_lock: threading.Lock
     equity: GMEquity = field(default_factory=GMEquity)

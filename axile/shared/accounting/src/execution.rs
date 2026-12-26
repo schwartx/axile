@@ -275,6 +275,7 @@ impl SymbolExecution {
                 _ => None,
             },
             state: SendState::Reserved,
+            early_traces: Vec::new(),
         };
         book.validate_reservation(symbol, &reservation)?;
         book.session
@@ -486,6 +487,9 @@ pub(crate) struct Reservation {
     opening: bool,
     split: Option<bool>,
     pub(crate) state: SendState,
+    // Only until this send completes. Release all unmatched callback references
+    // with the reservation, including on synchronous failure.
+    pub(crate) early_traces: Vec<(String, std::num::NonZeroU128)>,
 }
 
 impl Reservation {

@@ -535,10 +535,8 @@ async fn cleanup(app: &App) {
             })
             .await;
             if result.is_err() {
-                crate::runtime::trace::diagnostic(
-                    331,
-                    format_args!("数据传送清理未完成，保留待清理批次"),
-                );
+                // @trace 数据传送清理未完成
+                trace!();
             }
         }
     }

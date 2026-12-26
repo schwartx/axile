@@ -1,3 +1,4 @@
+import { type Operation, operationFrom } from './operation'
 /**
  * 薄 API 客户端 —— 统一 baseURL 与错误归一。
  *
@@ -7,24 +8,17 @@
 
 const BASE = '/api/v1'
 
-/** API 错误保留完整响应；摘要由展示层单独生成。 */
+/** 只保留重试、表单和账户连接提示所需的状态，以及本次操作的引用。 */
 export class ApiError extends Error {
-  status: number
-  code: string | null
-  requestId: string | null
-  rawText: string | null
-  body: unknown
-  validationIssues: unknown[]
+  operation?: Operation
+  readonly code: string | null
+  readonly accountConnection: boolean
 
-  constructor(status: number, message: string, options: { code?: string | null; requestId?: string | null; rawText?: string | null; body?: unknown; validationIssues?: unknown[] } = {}) {
+  constructor(readonly status: number, message: string, options: { code?: string | null; accountConnection?: boolean } = {}) {
     super(message)
     this.name = 'ApiError'
-    this.status = status
     this.code = options.code ?? null
-    this.requestId = options.requestId ?? null
-    this.rawText = options.rawText ?? null
-    this.body = options.body ?? null
-    this.validationIssues = options.validationIssues ?? []
+    this.accountConnection = options.accountConnection === true
   }
 }
 
@@ -32,10 +26,10 @@ type ErrorBody = {
   detail?: unknown
   message?: unknown
   code?: unknown
-  request_id?: unknown
+  error_scope?: unknown
 }
 
-/** 全部字段消息进入正文，原始校验项另行完整保留。 */
+/** 仅区分表单字段和校验说明。 */
 function validationMessage(detail: unknown): string | null {
   if (!Array.isArray(detail)) return null
   const messages = detail.flatMap((issue) => {
@@ -48,10 +42,10 @@ function validationMessage(detail: unknown): string | null {
   return messages.length ? messages.join('\n') : null
 }
 
-export function apiErrorFromBody(status: number, statusText: string, body: unknown, rawText: string | null = null, requestId: string | null = null): ApiError {
+export function apiErrorFromBody(status: number, statusText: string, body: unknown): ApiError {
   const payload = body && typeof body === 'object' ? body as ErrorBody : {}
   const detail = payload.detail && typeof payload.detail === 'object' ? payload.detail as ErrorBody : {}
-  const textMessage = (typeof body === 'string' ? body : rawText) || statusText
+  const textMessage = typeof body === 'string' ? body : statusText
   const message = typeof payload.message === 'string'
     ? payload.message
     : typeof payload.detail === 'string'
@@ -60,9 +54,7 @@ export function apiErrorFromBody(status: number, statusText: string, body: unkno
         : (validationMessage(payload.detail) ?? textMessage) || `HTTP ${status}`
   return new ApiError(status, message, {
     code: typeof payload.code === 'string' ? payload.code : typeof detail.code === 'string' ? detail.code : null,
-    requestId: typeof payload.request_id === 'string' ? payload.request_id : typeof detail.request_id === 'string' ? detail.request_id : requestId,
-    body, rawText,
-    validationIssues: Array.isArray(payload.detail) ? payload.detail : [],
+    accountConnection: (payload.error_scope ?? detail.error_scope) === 'account_connection',
   })
 }
 
@@ -72,14 +64,10 @@ function headers(extra?: HeadersInit): HeadersInit {
 
 async function checkResponse(res: Response): Promise<void> {
   if (!res.ok) {
-    const rawText = await res.text()
-    let body: unknown = null
-    try {
-      body = JSON.parse(rawText)
-    } catch {
-      // 非 JSON 正文也属于错误原文。
-    }
-    throw apiErrorFromBody(res.status, res.statusText, body, rawText, res.headers.get('x-request-id'))
+    const body: unknown = await res.json().catch(() => null)
+    const error = apiErrorFromBody(res.status, res.statusText, body)
+    error.operation = operationFrom(res)
+    throw error
   }
 }
 
@@ -139,4 +127,11 @@ export async function apiUpload<T>(path: string, file: File): Promise<T> {
   const body = new FormData()
   body.append('file', file)
   return write<T>(path, { method: 'POST', body })
+}
+
+/** HTTP 200 may still carry an unsuccessful test result. Preserve the server-issued scope. */
+export async function apiTrial<T extends object>(path: string, body: unknown, signal?: AbortSignal): Promise<T & { operation?: Operation }> {
+  let operation: Operation | undefined
+  const result = await apiSend<T>('POST', path, body, signal, response => { operation = operationFrom(response) })
+  return { ...result, operation }
 }

@@ -10,7 +10,7 @@ import re
 import sys
 import tempfile
 import tomllib
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path, PurePath
 
 
@@ -152,7 +152,27 @@ def main() -> None:
     assert callable(_trading.ReplayCapture) and callable(reports.bind_replay)
     static = package / "main" / "_static"
     assert (static / "index.html").is_file()
-    assert list(static.rglob("*.wasm")), "wheel 缺少回放 WASM"
+    assert list(static.rglob("axile_replay_heat_bg-*.wasm")), "wheel 缺少回放 WASM"
+    (decoder,) = static.rglob("axile_trace_decoder_bg-*.wasm")
+    assert decoder.read_bytes()[:4] == b"\0asm", "wheel 缺少独立的 Trace WASM"
+    build, debug = _core.trace_build()
+    assert not debug, "正式发行必须使用非 Debug 核心"
+    maps = Path(sys.prefix) / "share" / "axile" / "trace"
+    assets = [p for p in distribution("axile").files or () if p.parts[-4:-1] == ("share", "axile", "trace")]
+    builds = sorted(p.stem for p in assets)
+    assert build in builds and len(builds) == len(set(builds))
+    for asset in assets:
+        assert re.fullmatch(r"[a-f0-9]{32}\.json", asset.name)
+        manifest = json.loads((maps / asset.name).read_bytes())
+        assert manifest["version"] == 1 and manifest["build"] == asset.stem and manifest["sites"]
+        assert all(set(site) <= {"types", "rules"} for site in manifest["sites"].values())
+    from axile.trace import _module
+
+    for script in package.rglob("*.py"):
+        if re.search(rb"^\s*# @trace \$", script.read_bytes(), re.M):
+            assert f"{_module(str(script)):032x}" in builds, f"生产映射与 {script.name} 不匹配"
+    print(json.dumps({"axile": expected, "revision": os.getenv("GITHUB_SHA"), "trace_builds": builds}))
+    assert not list(package.rglob("*.trace.json")) and not list(package.rglob("trace-business.json"))
     assert (static / "editor-sw.js").is_file(), "wheel 缺少离线编辑器入口"
 
     with tempfile.TemporaryDirectory(prefix="axile-release-verify-") as directory:
@@ -169,7 +189,7 @@ def main() -> None:
 
         _core.close_database(database)
         asyncio.run(verify_server(runtime, static))
-    print(f"Verified axile=={expected}: {package}; native schemas, migrations, UI and WASM")
+    print(f"Verified axile=={expected} at {package}, native schemas, migrations, UI, WASM and Trace {build}")
 
 
 if __name__ == "__main__":

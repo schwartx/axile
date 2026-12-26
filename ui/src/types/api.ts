@@ -1,3 +1,4 @@
+import type { Operation } from '@/lib/api/operation'
 import type { GMSessions, MarketSchedule } from '@/features/setup/cron'
 import type { AccountAssets as LiveAssets, Position as LivePosition } from '@/lib/api/runtime/account_pb'
 import type { ConnectionRun } from '@/lib/api/connectionProgress'
@@ -219,14 +220,6 @@ export interface AlgorithmInfo {
 
 /* ============================ 账户 ============================ */
 
-export interface AccountConnectionFailure {
-  observed_at: string
-  message?: string | null
-  label?: string | null
-  error?: Record<string, unknown> | null
-  presentation?: ConnectionPresentation | null
-}
-
 export type MarketDataStatus = 'uninitialized' | 'connecting' | 'ready' | 'unavailable' | 'disconnected'
 
 export interface AccountConnection {
@@ -243,18 +236,10 @@ export interface AccountConnection {
   retry_after_seconds?: number
 }
 
-export interface ConnectionPresentation {
-  title?: string | null
-  summary?: string | null
-  sections?: { title?: string | null; text?: string | null; fields?: { label: string; value: string }[]; steps?: string[] }[]
-  actions?: { label: string; intent: string }[]
-}
-
 export interface AccountConnectionDetail extends AccountConnection {
   instanceId?: string
-  last_failure?: AccountConnectionFailure | null
-  error: Record<string, unknown> | null
-  presentation?: ConnectionPresentation | null
+  last_failure_run_id?: string | null
+  can_connect_account?: boolean
 }
 
 export interface Account {
@@ -683,16 +668,13 @@ export interface ValidateCustomCalcResult {
   target: LatestWeights | null
   /** 失败时的错误摘要。 */
   error: string | null
-  /** 失败时的完整 traceback，供「展开」查看。 */
-  traceback: string | null
+  operation?: Operation
   /** 出错的用户代码行号（1 基）；无法定位到用户代码时为 null。 */
   error_line: number | null
   /** 语法错误时的列偏移（1 基）；其它为 null。 */
   error_offset: number | null
   /** 异常类型名，如 SyntaxError / RuntimeError。 */
   error_type: string | null
-  /** 简洁错误消息，供在出错行内联展示。 */
-  error_message: string | null
 }
 
 export type PythonOutput = Partial<Record<'stdout' | 'stderr', string>>

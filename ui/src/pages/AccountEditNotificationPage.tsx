@@ -1,3 +1,4 @@
+import { trialFailure } from '@/lib/api/operation'
 /** 账户自定义执行通知工作台：左侧试跑，右侧编辑代码。 */
 
 import { updateAccount } from '@/features/account/updateAccount'
@@ -59,8 +60,8 @@ function AccountNotificationEditor({ accountId }: { accountId: number }) {
   const trial = usePythonRun<AccountFeishuTestResult>({
     code: code ?? '', contextKey: JSON.stringify([eventType, robot ?? '', robot === null]), enabled: !saveState.saving,
     execute: (draft) => testAccountNotificationFunction(accountId, draft, robot, eventType),
-    failed: (cause) => ({ ok: false, message: cause instanceof Error ? cause.message : String(cause) }),
-    toEditorResult: (test) => ({ valid: test.ok, errorMessage: test.ok ? null : test.message, errorLine: test.error_line, traceback: test.traceback, output: test.output }),
+    failed: trialFailure,
+    toEditorResult: (test) => ({ valid: test.ok, errorMessage: test.ok ? null : test.message, errorLine: test.error_line, operation: test.operation, output: test.output }),
   })
   const { result: test, editorResult: result, stale } = trial
   const busy = trial.running ? 'test' : saveState.saving ? 'save' : null

@@ -28,8 +28,7 @@ def notify(context: SystemNotificationContext) -> None:
                 f"**时间：** {context['occurred_at']}\\n"
                 f"**账户：** {name}\\n"
                 f"**执行：** {context['execution_id'] or '无'}\\n"
-                f"**错误：** {error['type']}: {error['message']}\\n"
-                f"```\\n{error['traceback']}\\n```"
+                f"**错误：** {error['type']}: {error['message']}"
             )}],
         }
     request = Request(

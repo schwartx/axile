@@ -4,7 +4,7 @@ import { assetRefreshFeedback } from '@/features/account/assetRefreshModel'
 import { errorInfo } from '@/lib/errorInfo'
 import { useErrorPresentation } from '@/lib/errorPresentation'
 
-/** 自动与手动刷新共用资产入口，保留原始错误而不另起警告区块。 */
+/** 自动与手动刷新共用资产入口，展示本次操作的已确认状态。 */
 export function AssetRefreshFeedback({ accountId, manualError, automaticError }: {
   accountId: number; manualError: unknown; automaticError: unknown
 }) {

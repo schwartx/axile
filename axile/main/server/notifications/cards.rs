@@ -145,12 +145,7 @@ pub(super) fn system(context: &Value, ip: &str, time: &str) -> Value {
         };
         ("账户连接告警", "orange", text.to_owned())
     } else {
-        let trace = details["traceback"].as_str().unwrap_or_default();
-        (
-            "🚨 系统错误通知",
-            "red",
-            format!("{message}\n\n堆栈跟踪:\n{trace}"),
-        )
+        ("🚨 系统错误通知", "red", message.to_owned())
     };
     let error = error.trim();
     let preview = error.split('\n').next().unwrap_or_default();

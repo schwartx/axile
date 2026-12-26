@@ -1,3 +1,4 @@
+import { errorOperation } from '@/lib/api/operation'
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import { usePythonRun } from '@/components/ui/pythonWorkbenchState'
 import type { PythonValidationState } from '@/components/ui/PythonFunctionEditor'
@@ -32,7 +33,7 @@ export interface CustomCalcValidation {
   validating: boolean
   /** 原始校验结果（含 target 权重），供结果区渲染。 */
   result: TrialResult | null
-  /** 编辑器直接消费的状态视图（错误行定位 / traceback）。 */
+  /** 编辑器直接消费的状态视图（定位错误行和本次操作）。 */
   editorResult: PythonValidationState | null
   /** 代码在最后一次试跑后又改过：结果保留展示但整体降级，不冒充新结论。 */
   stale: boolean
@@ -125,11 +126,11 @@ export function useCustomCalcValidation(
     execute,
     failed: (error) => {
       const message = error instanceof Error ? error.message : String(error)
-      return { valid: false, target: null, error: message, traceback: null, error_line: null,
-        error_offset: null, error_type: null, error_message: message }
+      return { valid: false, target: null, error: message, operation: errorOperation(error), error_line: null,
+        error_offset: null, error_type: null }
     },
     toEditorResult: (result) => ({ valid: result.valid, errorLine: result.error_line,
-      errorType: result.error_type, errorMessage: result.error_message, traceback: result.traceback, output: result.output }),
+      errorType: result.error_type, errorMessage: result.error, operation: result.operation, output: result.output }),
   })
   const { running: validating, result, editorResult, stale, run } = trial
 

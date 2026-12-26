@@ -596,13 +596,7 @@ impl Job {
         if let Some(tick) = self.rules.tick.filter(|_| !market) {
             let aligned = crate::sizing::quantize(price, tick)?;
             let invalid = aligned <= 0. || (price - aligned).abs() > tick * 1e-8;
-            crate::decision::emit(crate::decision::Decision::Tick {
-                intent: op.ticket,
-                price,
-                tick,
-                aligned,
-                valid: !invalid,
-            });
+            trace!(op.ticket, price, tick, aligned, invalid);
             if invalid {
                 return Err(Failure::blocked(
                     "COMMON.ORDER.PRICE_TICK",
@@ -619,13 +613,7 @@ impl Job {
             )?,
             _ => available,
         };
-        crate::decision::emit(crate::decision::Decision::Size {
-            intent: op.ticket,
-            requested,
-            available,
-            step: self.rules.step,
-            left,
-        });
+        trace!(op.ticket, requested, available, self.rules.step, left,);
         if left <= 0. && available > 0. {
             return Err(Failure::blocked(
                 "COMMON.SIZING.BELOW_MIN_QUANTITY",
@@ -648,7 +636,7 @@ impl Job {
         } else {
             limits.push((None, left));
         }
-        let bounds = if market {
+        let bounds @ (minimum, maximum) = if market {
             self.rules.market
         } else {
             self.rules.limit
@@ -680,24 +668,17 @@ impl Job {
                 if volume <= 0. {
                     continue;
                 }
-                crate::decision::emit(crate::decision::Decision::Chunks {
-                    intent: op.ticket,
-                    amount,
-                    capacity: *capacity,
-                    volume,
-                    minimum: bounds.0,
-                    maximum: bounds.1,
-                });
+                trace!(op.ticket, amount, capacity, volume, minimum, maximum,);
                 for quantity in chunks(volume, bounds)? {
-                    crate::decision::emit(crate::decision::Decision::Piece {
-                        intent: op.ticket,
+                    trace!(
+                        op.ticket,
                         quantity,
                         price,
                         offset,
-                        min: self.rules.min_quantity,
-                        notional: self.rules.min_notional,
+                        self.rules.min_quantity,
+                        self.rules.min_notional,
                         closing,
-                    });
+                    );
                     if self
                         .rules
                         .min_quantity
@@ -846,11 +827,11 @@ impl Job {
         if op.pieces.is_none() {
             let _leg = crate::decision::leg(self.leg.id);
             let split = self.split(book, request, op);
-            crate::decision::emit(crate::decision::Decision::Split {
-                intent: op.ticket,
-                count: split.as_ref().map_or(0, VecDeque::len),
-                error: split.as_ref().err().map_or("", |e| e.code.as_str()),
-            });
+            trace!(
+                op.ticket,
+                count = split.as_ref().ok().map(VecDeque::len),
+                error = split.as_ref().err().map(|e| e.code.as_str()),
+            );
             let pieces = split?;
             if pieces.is_empty() {
                 if matches!(op.intent, Intent::Replace(..)) {
@@ -893,14 +874,15 @@ impl Job {
                     if reply.failure.is_none() && book.session.get(key).is_some_and(|o| o.gap() == Some(Gap::Trades)));
                 let next = if missing { now } else { now + 2. };
                 let _leg = crate::decision::leg(self.leg.id);
-                crate::decision::emit(crate::decision::Decision::Repair {
-                    order: &key.1,
-                    trades: matches!(action, Action::Trades(_)),
+                let (_, order) = key;
+                trace!(
+                    order,
+                    trades = matches!(action, Action::Trades(_)),
                     missing,
                     now,
                     next,
-                    error: reply.failure.as_ref().map_or("", |e| e.code.as_str()),
-                });
+                    error = reply.failure.as_ref().map(|e| e.code.as_str()),
+                );
                 self.leg.next_check = Some(next);
                 if let Some(op) = self.leg.operations.front_mut() {
                     op.next_check = self.leg.next_check.unwrap();

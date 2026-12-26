@@ -315,15 +315,23 @@ fn is_receiver(c: &Connection) -> Result<bool, AnalysisError> {
 }
 
 pub(crate) fn ownership_hashes(c: &Connection, before: bool) -> Result<(), AnalysisError> {
-    migration_hashes(c, before, &[
-        ("account_trade", "account_id,trade_key"),
-        ("account_income_adjustment", "account_id,external_id"),
-        ("execution_extension", "record_id"),
-    ])
+    migration_hashes(
+        c,
+        before,
+        &[
+            ("account_trade", "account_id,trade_key"),
+            ("account_income_adjustment", "account_id,external_id"),
+            ("execution_extension", "record_id"),
+        ],
+    )
 }
 
 // 只更新与上次接收内容一致的校验记录，独立修改仍会触发冲突。
-pub(crate) fn migration_hashes(c: &Connection, before: bool, tables: &[(&str, &str)]) -> Result<(), AnalysisError> {
+pub(crate) fn migration_hashes(
+    c: &Connection,
+    before: bool,
+    tables: &[(&str, &str)],
+) -> Result<(), AnalysisError> {
     if !is_receiver(c)? {
         return Ok(());
     }
@@ -350,7 +358,8 @@ pub(crate) fn migration_hashes(c: &Connection, before: bool, tables: &[(&str, &s
         c.execute(&query, [table]).map_err(err)?;
     }
     if !before {
-        c.execute_batch("DROP TABLE migration_receipts").map_err(err)?;
+        c.execute_batch("DROP TABLE migration_receipts")
+            .map_err(err)?;
     }
     Ok(())
 }

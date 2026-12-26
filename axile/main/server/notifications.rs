@@ -46,11 +46,9 @@ pub(super) async fn start(app: &App, mut rx: UnboundedReceiver<i64>) -> Result<J
     let recovered = app
         .operation(notification_recover, json!({"finished_at":now()}))
         .await?;
-    for error in recovered["summary_errors"].as_array().unwrap() {
-        crate::runtime::trace::diagnostic(
-            323,
-            format_args!("通知已保留为未知，恢复摘要失败: {error}"),
-        );
+    for _ in recovered["summary_errors"].as_array().unwrap() {
+        // @trace 恢复通知摘要失败
+        trace!();
     }
     for id in recovered["account_ids"].as_array().unwrap() {
         app.jobs.notify(id.as_i64().unwrap());
@@ -61,18 +59,16 @@ pub(super) async fn start(app: &App, mut rx: UnboundedReceiver<i64>) -> Result<J
         match app.db(notification_scripts).await {
             Ok(scripts) => {
                 for code in scripts {
-                    if let Err(error) = requirements(&app, &code, false).await {
-                        crate::runtime::trace::diagnostic(
-                            324,
-                            format_args!("准备通知声明失败: {}", error.1),
-                        );
+                    if requirements(&app, &code, false).await.is_err() {
+                        // @trace 准备通知声明失败
+                        trace!();
                     }
                 }
             }
-            Err(error) => crate::runtime::trace::diagnostic(
-                325,
-                format_args!("读取通知声明失败: {}", error.1),
-            ),
+            Err(_) => {
+                // @trace 读取通知声明失败
+                trace!()
+            }
         }
         let mut running = HashMap::new();
         let mut tasks = FuturesUnordered::new();
@@ -103,14 +99,15 @@ pub(super) async fn start(app: &App, mut rx: UnboundedReceiver<i64>) -> Result<J
 
 async fn dispatch(app: &App, id: i64) -> i64 {
     while !app.stop.is_cancelled() {
-        match send_next(app, id).await {
+        let op = crate::runtime::trace::Operation::start(id, "notification");
+        match op.scope(send_next(app, id)).await {
             Ok(true) => (),
             Ok(false) => break,
-            Err(error) => {
-                crate::runtime::trace::diagnostic(
-                    326,
-                    format_args!("通知派发中断 account_id={id}: {}", error.1),
-                );
+            Err(_) => {
+                op.run(|| {
+                    // @trace 通知派发中断
+                    trace!()
+                });
                 break;
             }
         }
@@ -125,28 +122,30 @@ async fn send_next(app: &App, id: i64) -> Result<bool> {
     if event.is_null() {
         return Ok(false);
     }
+    // @trace 已领取通知
+    trace!(sequence = event["sequence"].as_i64());
     let result = match event["event_type"].as_str() {
         Some("account_control.warning" | "account_connection_failure" | "execution_timeout") => {
             Some(system(app, &event["context"]).await)
         }
         _ => account(app, &mut event).await,
     };
-    let summary = result.is_some();
+    let attempted = result.is_some();
+    // @trace $派发通知
+    trace!(attempted, delivered = result.as_ref().map(|r| r.is_ok()));
     let error = result.and_then(|r| r.err());
     let receipt = app
         .operation(
             notification_finish,
             json!({
                 "sequence":event["sequence"],"finished_at":now(),"ok":error.is_none(),
-                "error":error,"record_summary":summary
+                "error":error,"record_summary":attempted
             }),
         )
         .await?;
     if !receipt["summary_error"].is_null() {
-        crate::runtime::trace::diagnostic(
-            327,
-            format_args!("通知结果已保存，更新摘要失败: {}", receipt["summary_error"]),
-        );
+        // @trace 通知结果已保存，更新摘要失败
+        trace!();
     }
     Ok(true)
 }
@@ -166,8 +165,13 @@ async fn system(app: &App, context: &Value) -> Delivery {
         "execution_id":context["execution_id"], "account_id":context["account"]["id"],
         "ok":result.is_ok(), "error":result.as_ref().err()
     });
-    if let Err(error) = app.operation(notification_record_system, summary).await {
-        crate::runtime::trace::diagnostic(328, format_args!("保存系统告警结果失败: {}", error.1));
+    if app
+        .operation(notification_record_system, summary)
+        .await
+        .is_err()
+    {
+        // @trace 保存系统告警失败
+        trace!();
     }
     result
 }
@@ -273,9 +277,11 @@ pub(super) async fn run_script(
                     .await
                 {
                     Ok(value) => value,
-                    Err(error) => {
-                        let message = format!("加载通知附加数据失败：{}", error.1);
-                        return Ok(json!({"ok":false,"error":message,"traceback":message}));
+                    Err(_) => {
+                        // @trace 加载通知附加数据失败
+                        trace!(daily, history);
+                        let message = "加载通知附加数据失败";
+                        return Ok(json!({"ok":false,"error":message}));
                     }
                 };
             }
@@ -303,10 +309,16 @@ pub(super) async fn run_script(
     };
     match timeout(Duration::from_secs(seconds as u64), run).await {
         Ok(Ok(Value::Null)) | Err(_) => {
+            // @trace 等待通知函数超时，未自动重发
+            trace!(seconds);
             let message = format!("通知函数执行超时（{seconds} 秒），未自动重发");
-            Ok(json!({"ok":false,"error":message,"traceback":message}))
+            Ok(json!({"ok":false,"error":message}))
         }
-        Ok(result) => result,
+        Ok(result) => {
+            // @trace $通知函数
+            trace!(ok = result.as_ref().ok().and_then(|v| v["ok"].as_bool()));
+            result
+        }
     }
 }
 
@@ -404,7 +416,11 @@ pub(super) async fn post_card(key: &str, card: Value, seconds: u64) -> Delivery 
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(seconds))
         .build()
-        .map_err(|_| NETWORK_ERROR)?;
+        .map_err(|_| {
+            // @trace 通知客户端初始化失败
+            trace!();
+            NETWORK_ERROR
+        })?;
     let response = client
         .post(format!(
             "https://open.feishu.cn/open-apis/bot/v2/hook/{key}"
@@ -412,27 +428,31 @@ pub(super) async fn post_card(key: &str, card: Value, seconds: u64) -> Delivery 
         .json(&json!({"msg_type":"interactive","card":card}))
         .send()
         .await
-        .map_err(|_| NETWORK_ERROR)?;
+        .map_err(|e| {
+            // @trace 未取得通知服务的响应
+            trace!(timeout = e.is_timeout(), seconds);
+            NETWORK_ERROR
+        })?;
+    let status = response.status().as_u16();
     if !response.status().is_success() {
-        return Err(format!(
-            "飞书请求失败（HTTP {}）",
-            response.status().as_u16()
-        ));
+        // @trace 飞书请求失败，HTTP {status}
+        trace!(status);
+        return Err(format!("飞书请求失败（HTTP {}）", status));
     }
-    let reply: Value = response
-        .json()
-        .await
-        .map_err(|_| "飞书返回了无法解析的响应")?;
+    let reply: Value = response.json().await.map_err(|_| {
+        // @trace 通知服务的响应无法解析
+        trace!(status);
+        "飞书返回了无法解析的响应"
+    })?;
     if reply["code"] == 0 || reply["StatusMessage"] == "success" {
+        // @trace 飞书已接受通知
+        trace!(code = reply["code"].as_i64());
         return Ok(());
     }
-    let detail = reply["msg"]
-        .as_str()
-        .or_else(|| reply["StatusMessage"].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| reply.to_string());
-    let message: String = detail.replace(key, "[已隐藏]").chars().take(200).collect();
-    Err(format!("飞书返回失败: {message}"))
+    let code = reply["code"].as_i64();
+    // @trace 飞书拒绝通知
+    trace!(code);
+    Err("飞书拒绝通知，请检查机器人设置和卡片内容".to_owned())
 }
 
 async fn webhook(State(app): State<App>, Path(id): Path<i64>) -> Result<Response> {
@@ -448,8 +468,8 @@ async fn default_code(State(app): State<App>, Path(_): Path<i64>) -> Json<Value>
     Json(json!({"code":app.config["default_account_notification_code"]}))
 }
 
-fn failure(message: &str, detail: Option<&str>) -> Json<Value> {
-    Json(json!({"ok":false,"message":message,"error_line":null,"traceback":detail}))
+fn failure(message: &str) -> Json<Value> {
+    Json(json!({"ok":false,"message":message,"error_line":null}))
 }
 
 #[derive(Deserialize)]
@@ -469,7 +489,9 @@ async fn test_card(
         key = account["feishu_key"].as_str().unwrap_or_default();
     }
     if key.is_empty() {
-        return Ok(failure("请先配置飞书 Webhook", None));
+        // @trace 尚未设置通知地址
+        trace!();
+        return Ok(failure("请先配置飞书 Webhook"));
     }
     // 与账户页共用已连接进程的账本，不发起柜台查询，也不触发调仓。
     let session = axile_storage::account::config_key(
@@ -498,10 +520,10 @@ async fn test_card(
         Err(error) => Err(error),
     };
     Ok(match result {
-        Ok(()) => Json(
-            json!({"ok":true,"message":"样例卡片已发送，请在群内确认。","error_line":null,"traceback":null}),
-        ),
-        Err(error) => failure(&format!("推送失败：{error}"), Some(&error)),
+        Ok(()) => {
+            Json(json!({"ok":true,"message":"样例卡片已发送，请在群内确认。","error_line":null}))
+        }
+        Err(error) => failure(&error),
     })
 }
 
@@ -542,7 +564,9 @@ async fn test_script(
     };
     let default = builtin(&app, &body.code);
     if default && key.is_none_or(str::is_empty) {
-        return Ok(failure("请返回基本信息页配置飞书 Webhook", None));
+        // @trace 尚未设置通知地址
+        trace!();
+        return Ok(failure("请返回基本信息页配置飞书 Webhook"));
     }
     let path = app.database()?;
     let mut preview = match tokio::task::spawn_blocking(move || {
@@ -551,10 +575,16 @@ async fn test_script(
     .await?
     {
         Ok(Value::Null) => {
+            // @trace 暂无执行记录，未试跑通知
+            trace!();
             let message = "当前账户暂无执行记录，无法试跑通知";
-            return Ok(failure(message, Some(message)));
+            return Ok(failure(message));
         }
-        Err(error) => return Ok(failure(&error.error, Some(&error.error))),
+        Err(_) => {
+            // @trace 无法读取试跑所需的执行快照
+            trace!();
+            return Ok(failure("无法读取最近一次执行快照"));
+        }
         Ok(v) => v,
     };
     let mut context = preview["context"].take();
@@ -585,7 +615,7 @@ async fn test_script(
         let error = default_card(&app, key.unwrap(), &context).await.err();
         return Ok(Json(json!({
             "ok":error.is_none(),"message":error.as_deref().unwrap_or(SUCCESS),
-            "error_line":null,"traceback":error,"output":{"stdout":"","stderr":""}
+            "error_line":null,"output":{"stdout":"","stderr":""}
         })));
     }
     let result = run_script(&app, Some(id), &body.code, key, context).await?;
@@ -596,6 +626,6 @@ async fn test_script(
     };
     Ok(Json(
         json!({"ok":result["ok"],"message":message,"error_line":result["error_line"],
-        "traceback":result["traceback"],"output":result["output"]}),
+        "output":result["output"]}),
     ))
 }

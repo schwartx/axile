@@ -66,9 +66,11 @@ async fn dispatch(
         }
         "Terminate" => {
             let request = read(input)?;
-            tokio::spawn(account.terminate(request, web))
-                .await??
-                .encode_to_vec()
+            tokio::spawn(super::trace::Operation::inherit(
+                account.terminate(request, web),
+            ))
+            .await??
+            .encode_to_vec()
         }
         "ScheduleIdle" => {
             read::<Empty>(input)?;

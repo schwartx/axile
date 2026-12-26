@@ -2,14 +2,13 @@ import { useId, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, Maximize } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
-import { ErrorDetailsModal } from '@/components/ui/ErrorDetailsModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { JournalEvidenceHeader, JournalEvidenceTable, JournalField as Field, JournalHeader, JournalRecordRow } from '@/components/ui/JournalRecord'
 import { Segmented } from '@/components/ui/Segmented'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useScrollEdges } from '@/hooks/useScrollEdges'
-import { errorInfoFromEntries, errorValueText, shortErrorReason, type ErrorInfo } from '@/lib/errorInfo'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
 import type { ReadState } from '@/lib/hooks/useRead'
 import { formatObservedAt } from '@/lib/scheduleTime'
 import type { SignalRecord, SignalRecords } from './signalApi'
@@ -63,11 +62,11 @@ function SignalJournalRows({ records }: { records: SignalRecord[] }) {
 function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; open: boolean; onToggle: () => void }) {
   const panelId = useId()
   const failed = record.status === 'FAILED'
-  const error = record.error_details ? shortErrorReason(record.error_details) : record.error
+  const error = record.error
   const ledger = record.follow_ledger
   const currency = ledger?.currency ?? '¥'
   const notificationFailed = record.notification_status === 'failed'
-  const expandable = !failed || !!record.scheduled_at || !!record.notification_error || !!record.error_details
+  const expandable = !failed || !!record.scheduled_at || !!record.notification_error || !!record.execution_id
   const detail = expandable && <div className="space-y-2 text-xs">
     <SignalRecordDiagnostics record={record} showError={!failed} />
     {ledger?.report && <div className="space-y-1 text-[13px]">
@@ -139,7 +138,7 @@ function RecentSignalRow({ record }: { record: SignalRecord }) {
       <span className="sm:sr-only">通知</span>{notification}
     </span>
   </>
-  if (!record.scheduled_at && !record.error && !record.error_details && !record.notification_error) return <div className={columns}>{cells}</div>
+  if (!record.scheduled_at && !record.error && !record.execution_id && !record.notification_error) return <div className={columns}>{cells}</div>
   return <details className="group open:bg-surface">
     <summary className={`${columns} relative cursor-pointer list-none hover:bg-bg-subtle focus-visible:outline-offset-[-2px] group-open:bg-bg-subtle [&::-webkit-details-marker]:hidden`}>
       <ChevronDown aria-hidden size={14} className="absolute top-3.5 left-3 -rotate-90 text-ink-3 group-open:rotate-180" />
@@ -152,29 +151,13 @@ function RecentSignalRow({ record }: { record: SignalRecord }) {
 }
 
 function SignalRecordDiagnostics({ record, showError = true }: { record: SignalRecord; showError?: boolean }) {
-  const [selection, setSelection] = useState<ErrorInfo | null>(null)
-  const details = record.error_details
-  const openDetails = () => {
-    if (!details) return
-    setSelection(errorInfoFromEntries(details.message, [
-      { label: '信号记录', value: record.id },
-      { label: '生成时间', value: shanghaiLabel(record.created_at) },
-    ], Object.entries(details).map(([label, value]) => ({ label, value: errorValueText(value) }))))
-  }
   return <>
     {record.scheduled_at && <p className="mb-2 text-ink-3">
       计划时间 <time className="num" dateTime={record.scheduled_at}>{shanghaiLabel(record.scheduled_at)}</time>
     </p>}
-    {showError && (details || record.error) && <p className="mb-2 break-words text-warn">
-      {details ? shortErrorReason(details) : record.error}
-    </p>}
-    {details ? <button type="button" aria-haspopup="dialog" onClick={openDetails}
-      className="cursor-pointer rounded-sm text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-      查看错误详情
-    </button> : record.status === 'FAILED' && <p className="text-ink-3">该记录未保存错误详情</p>}
+    {showError && record.error && <p className="mb-2 break-words text-warn">{record.error}</p>}
+    {record.execution_id && <DiagnosticButton target={{ accountId: record.account_id, runId: record.execution_id }} />}
     {record.notification_error && <p className="mb-2 break-words text-warn">通知：{record.notification_error}</p>}
-    {selection && <ErrorDetailsModal selection={{ title: '信号生成错误详情', info: selection }}
-      onClose={() => setSelection(null)} copyLabel="复制全部" />}
   </>
 }
 

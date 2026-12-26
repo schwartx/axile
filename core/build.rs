@@ -1,32 +1,7 @@
+#[path = "../axile/shared/trace/build_id.rs"]
+mod build_id;
 fn main() {
-    use sha2::{Digest, Sha256};
-    let mut module = Sha256::new();
-    for relative in [
-        "account/execution/commands.rs",
-        "account/broker/events.rs",
-        "account/trace.rs",
-        "account/trace_pool.rs",
-        "account/execution/planning.rs",
-        "account/execution/driver.rs",
-        "account/quota/charge.rs",
-        "account/execution/executor.rs",
-        "shared/accounting/src/engine/mod.rs",
-        "shared/accounting/src/decision.rs",
-        "shared/accounting/src/control.rs",
-        "shared/accounting/src/control/flow.rs",
-        "shared/accounting/src/engine/flow.rs",
-        "shared/accounting/src/engine/orders.rs",
-        "shared/accounting/src/engine/progress.rs",
-    ] {
-        let source = format!("../axile/{relative}");
-        println!("cargo:rerun-if-changed={source}");
-        module.update(std::fs::read(source).unwrap());
-    }
-    let digest = module.finalize();
-    println!(
-        "cargo:rustc-env=TRACE_COMMANDS_BUILD={:032x}",
-        u128::from_be_bytes(digest[..16].try_into().unwrap())
-    );
+    build_id::emit("../axile", include_str!("trace-inputs.txt"));
     {
         build_presets();
         let proto = "../axile_protocol/account.proto";
@@ -94,7 +69,6 @@ fn main() {
             "ConnectionFact",
             "StepDetails",
             "ConnectionRun",
-            "ConnectionIssue",
             "ConnectionStage",
             "Presentation",
             "Section",

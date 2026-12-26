@@ -214,11 +214,9 @@ impl Risk {
             &account.clock.now(),
             close,
         )?;
-        if let Some(warning) = warning {
-            crate::runtime::trace::diagnostic(
-                314,
-                format_args!("额度已保存，预警等待重试 {warning}"),
-            );
+        if warning.is_some() {
+            // @trace 额度已保存，预警等待重试
+            trace!();
         } else if close {
             account.quota.publish(axile_storage::QuotaMessage::Commit(
                 guard.identity.instance_id.clone(),

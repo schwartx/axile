@@ -1,9 +1,7 @@
-import { ModalContentContext } from '@/components/ui/modalContext'
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
+import { useEffect, useMemo, useState } from 'react'
 import { RefreshCw, TriangleAlert } from 'lucide-react'
 
-import { ErrorDetailsModal } from '@/components/ui/ErrorDetailsModal'
-import { ErrorCopyButton, ErrorDetailsContent } from '@/components/ui/ErrorDetailsContent'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { errorInfo, type ErrorEvidence, type ErrorInfo } from '@/lib/errorInfo'
@@ -42,17 +40,13 @@ export function ErrorNotice({
   embedded = false,
   contextKey,
 }: ErrorNoticeProps) {
-  const inModal = useContext(ModalContentContext)
-  const inlineDetails = embedded || inModal
   const { disposition } = useErrorPresentation(error, { intent, hasData, accountId, networkFeedback })
   const hasError = disposition === 'local'
   const neutral = disposition !== 'none' && !hasError
   const current = useMemo(() => hasError ? errorInfo(error) : null, [error, hasError])
   const [retained, setRetained] = useState<ErrorInfo | null>(current)
-  const [selection, setSelection] = useState<{ title: string; info: ErrorInfo } | null>(null)
-  const open = hasError || neutral || (disposition !== 'none' && inlineDetails && selection !== null)
-  useEffect(() => setSelection(null), [contextKey])
-  useEffect(() => { if (neutral || disposition === 'none') setSelection(null) }, [neutral, disposition])
+  const open = hasError || neutral
+  useEffect(() => { setRetained(null) }, [contextKey])
 
   useEffect(() => {
     if (current) setRetained(current)
@@ -95,16 +89,10 @@ export function ErrorNotice({
               </Tooltip>
             )}
           </div>
-          {hasError && <button type="button" className="mt-1 cursor-pointer text-[12.5px] text-ink-3 hover:text-ink-2"
-            onClick={() => setSelection({ title, info: errorInfo(error, [{ label: '操作', value: title }, ...evidence]) })}>
-            查看错误详情
-          </button>}
-          {inlineDetails && selection && <div className="mt-3">
-            <div className="max-h-[40vh] overflow-y-auto"><ErrorDetailsContent info={selection.info} /></div>
-            <ErrorCopyButton text={selection.info.text} />
-            <button type="button" onClick={() => setSelection(null)} className="ml-3 cursor-pointer text-[13px] text-ink-3">收起详情</button>
+          {hasError && current && <div className={embedded ? 'mt-1' : undefined}>
+            {evidence.length > 0 && <div className="mt-1 text-xs text-ink-3">{evidence.map(item => item.label + ' · ' + item.value).join('　')}</div>}
+            <DiagnosticButton target={current.operation} />
           </div>}
-          {!inlineDetails && selection && <ErrorDetailsModal selection={selection} onClose={() => setSelection(null)} />}
 
         </div>
       </div>

@@ -633,13 +633,19 @@ impl Account {
         };
         let (qty, price) = (row.1 .2, row.1 .3);
         let Some((sign, offset)) = side else {
+            // @trace 成交的方向或开平信息不足，需核对持仓
+            trace!(qty, price);
             self.invalid = true;
             return true;
         };
         // 外部首次开仓先记数量供柜台核对，乘数不明时禁止继续交易和估值。
-        if !live.apply(&key.0, sign, qty, price, offset, unit)
-            || unit.is_none_or(|v| !v.is_finite() || v <= 0.)
-        {
+        if !live.apply(&key.0, sign, qty, price, offset, unit) {
+            // @trace 无法将成交计入当前持仓
+            trace!(qty, price, sign, unit);
+            self.invalid = true;
+        } else if unit.is_none_or(|v| !v.is_finite() || v <= 0.) {
+            // @trace 已记录成交数量，合约乘数缺失或无效，需核对持仓
+            trace!(qty, price, unit);
             self.invalid = true;
         } else if freeze_open && matches!(offset, Offset::Open { .. }) {
             live.freeze(&key.0, sign, qty);

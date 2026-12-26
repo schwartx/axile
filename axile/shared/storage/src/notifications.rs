@@ -758,7 +758,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 "id": event["id"], "created_at": event["created_at"],
                 "trigger_source": context["execution"]["trigger_source"],
                 "status": context["execution"]["status"], "error": context["execution"]["error"],
-                "error_details": context["error_details"],
+                "account_id": account_id, "execution_id": context["execution"]["id"],
                 "scheduled_at": context["scheduled_at"], "quantity_unit": context["quantity_unit"],
                 "targets": context["targets"]["target_volume"],
                 "node_change": context["node_change"],
