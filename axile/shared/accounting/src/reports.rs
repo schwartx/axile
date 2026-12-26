@@ -663,7 +663,7 @@ impl Account {
             Ok(live) => live,
             Err(deliver) => return deliver,
         };
-        if time <= 0 || !live.wallet_fill((key.0, side), time, change, price, asset) {
+        if time <= 0 || !live.wallet_fill((key.0, side), &key.1, time, change, price, asset) {
             self.invalid = true;
         }
         true

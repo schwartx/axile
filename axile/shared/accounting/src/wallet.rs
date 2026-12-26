@@ -53,6 +53,15 @@ pub(crate) struct Wallet {
     pub(crate) unsettled: HashMap<(String, i64), Option<f64>>,
     projected_at: HashMap<WalletKey, i64>,
     ahead: HashMap<WalletKey, Vec<Change>>,
+    // 同笔委托的一组撮合可能交替收到多次相同时间的绝对仓位与逐笔。
+    last_delayed: HashMap<WalletKey, DelayedFill>,
+}
+
+struct DelayedFill {
+    order: String,
+    time: i64,
+    through: i64,
+    buy: bool,
 }
 
 // 钱包入账时间可以晚于撮合。只核销此持仓侧两次观测间有数量证据的变化。
@@ -105,17 +114,40 @@ impl Wallet {
         }
     }
 
-    fn covered(&mut self, key: &WalletKey, time: i64, change: f64) -> bool {
+    fn covered(&mut self, key: &WalletKey, order: &str, time: i64, change: f64) -> bool {
         let Some(changes) = self.ahead.get_mut(key) else {
             return false;
         };
         let Some(i) = changes.iter().position(|c| {
-            (time == c.through || (time > c.after && time < c.through))
+            // 下一次推送和上一次同毫秒时，时间窗口为空。仅沿用已经核实的
+            // 同单、同方向、同撮合时间和同钱包时间，数量仍须由新变化覆盖。
+            let same_batch = c.after == c.through
+                && self.last_delayed.get(key).is_some_and(|fill| {
+                    fill.through == c.through
+                        && fill.time == time
+                        && fill.order == order
+                        && fill.buy == (change > 0.)
+                });
+            (time == c.through || (time > c.after && time < c.through) || same_batch)
                 && c.remaining * change > 0.
                 && change.abs() <= c.remaining.abs() + 1e-12
         }) else {
             return false;
         };
+        let through = changes[i].through;
+        if time < through && !order.is_empty() {
+            self.last_delayed.insert(
+                key.clone(),
+                DelayedFill {
+                    order: order.to_owned(),
+                    time,
+                    through,
+                    buy: change > 0.,
+                },
+            );
+        } else {
+            self.last_delayed.remove(key);
+        }
         changes[i].remaining -= change;
         if changes[i].remaining.abs() <= 1e-12 {
             changes.remove(i);
@@ -268,6 +300,8 @@ impl LiveLedger {
                 let delta = amount - self.wallet_amount(index);
                 if order {
                     self.wallet.observe(&key, time, delta);
+                } else {
+                    self.wallet.last_delayed.remove(&key);
                 }
                 self.wallet.projected_at.remove(&key);
                 self.wallet.latest.insert(key.clone(), time);
@@ -294,6 +328,7 @@ impl LiveLedger {
                 self.wallet.observe(&key, *time, delta);
             }
         }
+        self.wallet.last_delayed.clear();
         self.wallet.unsettled.clear();
         self.wallet.projected_at.clear();
         true
@@ -302,6 +337,7 @@ impl LiveLedger {
     pub(crate) fn wallet_fill(
         &mut self,
         key: WalletKey,
+        order: &str,
         time: i64,
         change: f64,
         price: f64,
@@ -311,7 +347,7 @@ impl LiveLedger {
             return false;
         }
         let rate = self.wallet.rates.contribution(&asset);
-        if self.wallet.covered(&key, time, change) {
+        if self.wallet.covered(&key, order, time, change) {
             return true;
         }
         // 较早的成交缺少同笔绝对变化证据，不能仅凭时间猜测它已被基准覆盖。
@@ -592,9 +628,12 @@ fn wallet_covers_only_unmatched_fills_since_the_previous_observation() {
     let key = ("A".to_owned(), Some(true));
     wallet.latest.insert(key.clone(), 10);
     wallet.observe(&key, 20, -3.);
-    assert!(!wallet.covered(&key, 10, -3.));
-    assert!(wallet.covered(&key, 19, -1.));
-    assert!(!wallet.covered(&key, 19, -3.));
-    assert!(wallet.covered(&key, 19, -2.));
-    assert!(!wallet.covered(&key, 19, -1.));
+    assert!(!wallet.covered(&key, "order", 10, -3.));
+    assert!(wallet.covered(&key, "order", 19, -1.));
+    assert!(!wallet.covered(&key, "order", 19, -3.));
+    assert!(wallet.covered(&key, "order", 19, -2.));
+    wallet.latest.insert(key.clone(), 20);
+    wallet.observe(&key, 20, -1.);
+    assert!(wallet.covered(&key, "order", 19, -1.));
+    assert!(!wallet.covered(&key, "order", 19, -1.));
 }
