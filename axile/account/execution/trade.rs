@@ -3,7 +3,6 @@ use super::{db, Account, Control, Error, Result};
 use super::{driver, planning};
 use axile_accounting::conclusion;
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
-use rust_decimal::{Decimal, RoundingStrategy};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -382,12 +381,6 @@ impl<'a> Trade<'a> {
     }
 }
 
-// 以 API 的十进制数值为准。保留二进制尾差会把恰好半步的权重推到错误一侧。
-fn decimal_weight(value: f64) -> Result<Decimal> {
-    Decimal::from_str_exact(&value.to_string())
-        .map_err(|_| Error::invalid("权重、杠杆或精度超出可计算范围"))
-}
-
 pub fn normalize(
     raw: &Value,
     long: f64,
@@ -396,12 +389,9 @@ pub fn normalize(
     local_symbols: bool,
 ) -> Result<Value> {
     let mut targets = raw["targets"].clone();
-    let items = targets
-        .as_object_mut()
-        .ok_or_else(|| Error::invalid("组合目标必须是品种到数值的映射"))?;
     // 交易目标与持仓必须共用本地键，否则同一合约会同时生成建仓和清仓两条指令。
     if local_symbols {
-        let names = items.keys().map(String::as_str);
+        let names = targets.as_object().unwrap().keys().map(String::as_str);
         let closed = raw["closed_symbols"]
             .as_array()
             .into_iter()
@@ -420,31 +410,11 @@ pub fn normalize(
         }
     }
     if raw["mode"] == "weight" {
-        let (long, short, precision) = (
-            decimal_weight(long)?,
-            decimal_weight(short)?,
-            decimal_weight(precision)?,
-        );
-        if precision <= Decimal::ZERO || long < Decimal::ZERO || short < Decimal::ZERO {
-            return Err(Error::invalid("权重精度必须为正，杠杆不能为负"));
-        }
-        for value in items.values_mut() {
-            let weight = decimal_weight(
-                value
-                    .as_f64()
-                    .ok_or_else(|| Error::invalid("组合权重必须是有限数值"))?,
-            )?;
-            let leverage = if weight > Decimal::ZERO { long } else { short };
-            let amount = weight
-                .checked_mul(leverage)
-                .and_then(|scaled| scaled.checked_div(precision))
-                .map(|steps| steps.round_dp_with_strategy(0, RoundingStrategy::MidpointNearestEven))
-                .and_then(|steps| steps.checked_mul(precision))
-                .ok_or_else(|| Error::invalid("账户目标权重超出可计算范围"))?;
-            *value = json!(amount
-                .to_string()
-                .parse::<f64>()
-                .map_err(|_| Error::invalid("账户目标权重无效"))?);
+        for value in targets.as_object_mut().unwrap().values_mut() {
+            let weight = value.as_f64().unwrap();
+            let scaled = weight * if weight > 0. { long } else { short };
+            let amount = (scaled / precision).round_ties_even() * precision;
+            *value = json!(format!("{amount:.6}").parse::<f64>().unwrap());
         }
     }
     Ok(targets)
