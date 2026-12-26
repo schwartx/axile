@@ -93,7 +93,6 @@ impl Drop for Broker {
 
 struct Fill {
     row: TradeRow,
-    quote_asset: String,
     unit: Option<f64>,
 }
 

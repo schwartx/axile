@@ -8,13 +8,13 @@ import { snapshotPositions, quantityUnit } from '@/features/history/executionEvi
 import { plannedPositionAction, type SymbolChain, type ExecutionDetailModel } from '@/features/account/executionDetail'
 import type { BrokerCapability } from '@/types/api'
 
-const actions = { open: '建仓', close: '平仓', increase: '加仓', reduce: '减仓', flip: '翻向', aligned: '持仓不变', skipped: '跳过', failed: '未完成' }
+const actions = { open: '建仓', close: '平仓', increase: '加仓', reduce: '减仓', flip: '翻向', aligned: '持仓不变', unknown: '持仓变化未知', skipped: '跳过', failed: '未完成' }
 
 const chip = 'inline-block rounded-chip px-2 py-0.5 text-xs'
 const increase = 'bg-position-increase/10 text-position-increase'
 const reduce = 'bg-position-reduce/10 text-position-reduce'
 const neutral = 'bg-fill text-ink-2'
-const actionTone = { open: increase, increase, close: reduce, reduce, aligned: neutral, flip: neutral, skipped: neutral }
+const actionTone = { open: increase, increase, close: reduce, reduce, aligned: neutral, unknown: neutral, flip: neutral, skipped: neutral }
 
 export function ActionChip({ action, quantity }: { action: SymbolChain['action']; quantity?: string }) {
   return <span className={`${chip} ${action === 'failed' ? 'bg-warn-soft text-warn' : actionTone[action]}`}>{[actions[action], quantity].filter(Boolean).join(' ')}</span>
@@ -67,7 +67,7 @@ function ActionRow({ row, unit }: { row: SymbolChain; unit: string }) {
 type ActionsTableProps = { model: ExecutionDetailModel | null; units?: BrokerCapability['units']; currency: string; hideNoop?: boolean }
 
 export function ExecutionActionsTable({ model, units, currency, hideNoop }: ActionsTableProps) {
-  const involved = model?.symbols.filter(s => s.action !== 'aligned' || s.filled !== 0 || s.broken || s.positionPending || s.reached === false || s.orders.some(o => (o.filled_volume ?? 0) > 0))
+  const involved = model?.symbols.filter(s => s.action !== 'aligned' || s.filled !== 0 || s.broken || s.positionPending || s.reached === false || s.orders.length > 0)
   if (model && !involved?.length) {
     if (hideNoop && model.hasReconciliation) return null
     const emptyPositions = snapshotPositions(model.artifacts, 'account_snapshot')?.length === 0 && snapshotPositions(model.artifacts, 'account_snapshot_before')?.length === 0

@@ -31,7 +31,7 @@ import type {
 } from '@/types/api'
 
 /** 逐只动作分类（描述这次执行对该品种做了什么）。 */
-export type ChainAction = 'reduce' | 'increase' | 'open' | 'close' | 'flip' | 'aligned' | 'skipped' | 'failed'
+export type ChainAction = 'reduce' | 'increase' | 'open' | 'close' | 'flip' | 'aligned' | 'unknown' | 'skipped' | 'failed'
 
 /** 单只执行子链：意图→决策→下单→成交→到位，附带浮盈与断点。 */
 export interface SymbolChain {
@@ -40,7 +40,7 @@ export interface SymbolChain {
   status?: string | null
   action: ChainAction
   /** 执行前带号持仓。 */
-  before: number
+  before: number | null
   /** 执行后带号持仓，待核对时不把查询值或缺失值当成确认空仓。 */
   after: number | null
   observedBefore: number | null
@@ -384,10 +384,10 @@ function buildSymbolChain(
   pnlAfter: Map<string, number>,
 ): SymbolChain {
   const symbol = asStr(recon.symbol)
-  const before = asNum(recon.before) ?? 0
+  const before = asNum(recon.before)
   // 与存储层的对账口径一致。开仓被阻断时可能只有原因码，没有显式 false。
   const positionPending = recon.position_confirmed === false || recon.reason_code === 'COMMON.POSITION.UNCONFIRMED'
-  const after = positionPending ? null : asNum(recon.after) ?? 0
+  const after = positionPending ? null : asNum(recon.after)
   const target = asNum(recon.target)
   // PARTIAL 也可能是持仓已到位但订单收尾失败；执行状态不能覆盖持仓对账事实。
   const reached = !positionPending && typeof recon.reached === 'boolean' ? recon.reached : null
@@ -396,8 +396,9 @@ function buildSymbolChain(
   const skipReason = skips.get(symbol)
   const sizing = asDict(recon.sizing) as TargetSizingRow | null
 
-  let action: ChainAction = target != null ? plannedPositionAction(before, target)
-    : after == null ? 'skipped' : Math.abs(after - before) < 1e-9 ? 'aligned' : 'reduce'
+  // 缺少计划时只能比较已知的前后持仓，不能把未采集的仓位当成零。
+  const destination = target ?? after
+  let action: ChainAction = before == null || destination == null ? 'unknown' : plannedPositionAction(before, destination)
   let reason = ''
   if (skipReason) {
     reason = skipReason
@@ -428,8 +429,8 @@ function buildSymbolChain(
     action,
     before,
     after,
-    observedBefore: asNum(recon.before),
-    observedAfter: positionPending ? null : asNum(recon.after),
+    observedBefore: before,
+    observedAfter: after,
     positionPending,
     queriedAfter: asNum(recon.position_observed),
     expectedAfter: asNum(recon.expected_volume),
@@ -573,9 +574,10 @@ function symbolPhase(s: SymbolChain): 'reduce' | 'increase' | 'both' | 'none' {
     case 'flip':
       return 'both'
     case 'aligned':
+    case 'unknown':
       return 'none'
     default:
-      if (s.target == null) return 'none'
+      if (s.before == null || s.target == null) return 'none'
       return Math.abs(s.target) < Math.abs(s.before) ? 'reduce' : 'increase'
   }
 }
@@ -683,7 +685,9 @@ function buildSpine(
     // 全部到位无动作（aligned）时也给一个标记，别让脊柱在此断档。
     if (phase1.length === 0 && phase2.length === 0) {
       const skipped = results.filter(s => s.action === 'skipped' && !s.broken).length
-      nodes.push({ key: 'phase', label: '逐只执行', detail: skipped ? `${skipped} 只休市跳过` : `${results.length} 只无变动`, time: '', status: 'INFO', broken: false })
+      const unknown = results.filter(s => s.action === 'unknown').length
+      const detail = unknown ? `${unknown} 只持仓变化未知` : skipped ? `${skipped} 只休市跳过` : `${results.length} 只无变动`
+      nodes.push({ key: 'phase', label: '逐只执行', detail, time: '', status: 'INFO', broken: false })
     }
   }
   if (afterContent && !(sessionClosed && snapshotSource(afterContent, afterAssets) === 'unavailable')) {

@@ -175,6 +175,7 @@ pub(super) fn trade(r: &AxTrade, maker: AxTradeMakerV1) -> Result<Fill> {
             Some(0) => Some(false),
             _ => None,
         },
+        quote_asset: text(&r.quote_asset)?.into(),
         realized_pnl: (r.has_realized_pnl != 0).then_some(r.realized_pnl),
         commission: (r.has_commission != 0).then_some(r.commission),
         commission_asset: text(&r.commission_asset)?.into(),
@@ -197,7 +198,6 @@ pub(super) fn trade(r: &AxTrade, maker: AxTradeMakerV1) -> Result<Fill> {
     );
     Ok(Fill {
         row,
-        quote_asset: text(&r.quote_asset)?.into(),
         unit: (r.unit > 0.).then_some(r.unit),
     })
 }

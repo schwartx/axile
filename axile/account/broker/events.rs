@@ -119,11 +119,7 @@ pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -
 
 pub(super) fn accept_trade(
     a: &Account,
-    Fill {
-        row: fill,
-        quote_asset,
-        unit,
-    }: Fill,
+    Fill { row: fill, unit }: Fill,
     order: Option<OrderRow>,
 ) -> Result<()> {
     let (mut book, mut before) = a.ledger.begin_report();
@@ -136,7 +132,7 @@ pub(super) fn accept_trade(
         book.order_leg(&(fill.0 .0.clone(), id))
     });
     let terms = if a.plugin.descriptor()["valuation"] == "wallet" {
-        TradeTerms::Wallet(quote_asset)
+        TradeTerms::Wallet(fill.2.quote_asset.clone())
     } else {
         if a.plugin.manifest["settlement_queries"] == true && fill.0 .2.is_empty() {
             return Err(Error::invalid("成交缺少交易所编号"));

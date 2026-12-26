@@ -229,7 +229,13 @@ fn trade_status(item: &mut Value, matches: &[&Value], duplicate: bool) -> Option
         return Some("成交无法唯一匹配");
     }
     if item["entry_type"] == "realized" {
-        if item["currency"] != fill["price_currency"] {
+        let currency = [text(fill, "price_currency"), text(fill, "quote_asset")]
+            .into_iter()
+            .find(|s| !s.trim().is_empty());
+        let Some(currency) = currency else {
+            return Some("缺少盈亏币种");
+        };
+        if item["currency"] != currency {
             return Some("盈亏币种不符");
         }
         item["previous"] = fill["realized"].clone();

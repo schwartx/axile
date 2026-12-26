@@ -782,6 +782,7 @@ impl Resident {
         let (key, fields, info) = row;
         // 历史查询不允许覆盖柜台实时回报。
         if let Some(entity) = self.session.reference(&key) {
+            entity.write().confirm_creation(&fields, &info);
             self.session.activity.observe(key, entity);
             return;
         }
@@ -818,6 +819,12 @@ impl Resident {
             }
             known.info.is_maker = known.info.is_maker.or(row.2.is_maker);
             row.2.is_maker = known.info.is_maker;
+            if known.info.quote_asset.is_empty()
+                && known.fields == row.1
+                && known.info.realized_pnl == row.2.realized_pnl
+            {
+                known.info.quote_asset.clone_from(&row.2.quote_asset);
+            }
             known.info.realized_pnl = known.info.realized_pnl.or(row.2.realized_pnl);
             if known.info.commission.is_none() && row.2.commission.is_some() {
                 known.info.commission = row.2.commission;
@@ -900,7 +907,7 @@ impl Resident {
             .orders
             .iter()
             .filter(|(k, _)| symbol.is_none_or(|s| s == k.0))
-            .map(|(k, o)| o.read().row(k))
+            .map(|(k, o)| o.read().activity_row(k))
             .collect();
         let failures = a
             .failures
