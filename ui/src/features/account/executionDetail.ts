@@ -842,8 +842,11 @@ export function buildExecutionDetail(
   const recordedRows = recordedSymbols ? Object.entries(recordedSymbols).map(([symbol, value]) => {
     const result = asDict(value) ?? {}
     const evidence = recon?.symbols.find(row => row.symbol === symbol)
-    return { ...evidence, ...result, symbol, target: result.target_volume ?? evidence?.target,
+    const row = { ...evidence, ...result, symbol, target: result.target_volume ?? evidence?.target,
       orders: detailOrders(result, evidence?.orders) }
+    // 核对行已从冻结输入补齐权重和乘数。旧记录缺少核对依据时仍取原始结果。
+    if (evidence?.sizing) row.sizing = evidence.sizing
+    return row
   }) : recon?.symbols ?? []
   const checkpoints = checkpointOrders(events)
   const bySymbol = new Map<string, Dict>(
