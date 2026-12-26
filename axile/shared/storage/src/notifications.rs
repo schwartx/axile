@@ -698,16 +698,21 @@ fn simulation_records(
                  r.facts_complete, r.display_error, r.display_outcome_reason,
                  CASE WHEN r.task_status='TERMINATED' THEN r.task_status ELSE r.display_status END AS conclusion,
                  r.termination_reason, r.termination_cancel_unconfirmed,
-                 r.termination_trigger, r.termination_mode, e.trigger_source,
+                 r.termination_trigger, r.termination_mode, e.trigger_source, e.kind,
+                 t.id AS target_id, t.target_mode,
                  CASE WHEN r.task_status IN ('SUCCEEDED','TERMINATED') THEN r.task_status ELSE 'FAILED' END AS receipt_status
           FROM executerecord r JOIN execution_receipt e
             ON e.account_id=r.account_id AND e.execution_id=r.execution_id
+          LEFT JOIN target_weight_snapshot t ON t.execution_id=r.execution_id
+            AND t.account_id=r.account_id AND t.source='execution' AND t.raw_weights_kind='mapping'
           WHERE r.account_id=?1 AND r.id<?2 AND r.result_staged=0
             -- 行情、组合等准备阶段失败时，明细尚未写入柜台类型。
-            AND e.broker_type='rebalance_signal' AND e.kind='rebalance'
+            AND e.broker_type='rebalance_signal' AND e.kind IN ('rebalance','clear_positions')
             AND (?3 IS NULL OR r.created_at_us>=?3) AND (?4 IS NULL OR receipt_status=?4)
             AND (?5 IS NULL OR EXISTS (SELECT 1 FROM execution_symbol_result s
-                WHERE s.record_id=r.id AND instr(lower(s.map_key),lower(?5))>0))
+                WHERE s.record_id=r.id AND instr(lower(s.map_key),lower(?5))>0
+                UNION ALL SELECT 1 FROM target_weight_snapshot_weight w
+                WHERE w.snapshot_id=t.id AND w.role='raw_weights' AND instr(lower(w.map_key),lower(?5))>0))
             AND (?6 IS NULL OR e.trigger_source=?6)
             -- status 保留任务回执口径，result 按列表展示的业务结论过滤，先筛选再分页。
             AND (?8 IS NULL OR coalesce(conclusion, receipt_status)=?8)
@@ -728,7 +733,13 @@ fn simulation_records(
             CASE WHEN a.observation_valid AND {owner} THEN a.available_cash END,
             a.currency, CASE WHEN f.execution_id IS NULL AND r.facts_complete THEN 0.0
                 WHEN f.currency IS NULL OR f.currency=a.currency THEN f.fee END,
-            n.status,n.error,r.termination_cancel_unconfirmed,r.termination_trigger,r.termination_mode
+            n.status,n.error,r.termination_cancel_unconfirmed,r.termination_trigger,r.termination_mode,
+            r.kind,r.target_mode,
+            -- 换算或行情查询失败时仍可核对本次组合目标，不用后来的配置重算。
+            CASE WHEN r.target_id IS NOT NULL THEN
+              (SELECT json_group_object(w.map_key,w.value) FROM target_weight_snapshot_weight w
+               WHERE w.snapshot_id=r.target_id AND w.role='raw_weights' AND w.value IS NOT NULL)
+            END
         FROM page r JOIN account c ON c.id=r.account_id
         LEFT JOIN business_asset_binding b ON b.record_id=r.id AND b.path='/account_assets'
         LEFT JOIN business_asset_snapshot a ON a.asset_id=b.asset_id
@@ -762,6 +773,11 @@ fn simulation_records(
         };
         let targets: String = row.get(9).map_err(database)?;
         let targets: Value = crate::json_codec::parse(&targets).map_err(invalid)?;
+        let strategy_target = row
+            .get::<_, Option<String>>(21)
+            .map_err(database)?
+            .map(|raw| crate::json_codec::parse(&raw).map_err(invalid))
+            .transpose()?;
         cursor = json!(EXECUTION_CURSOR + row.get::<_, i64>(1).map_err(database)?);
         records.push(json!({
             "id":row.get::<_,String>(0).map_err(database)?,
@@ -771,6 +787,9 @@ fn simulation_records(
             "error":row.get::<_,Option<String>>(5).map_err(database)?,
             "quantity_unit":unit,"targets":targets,
             "simulation":{
+                "kind":row.get::<_,String>(19).map_err(database)?,
+                "target_mode":row.get::<_,Option<String>>(20).map_err(database)?,
+                "strategy_target":strategy_target,
                 "reason":row.get::<_,Option<String>>(6).map_err(database)?,
                 "status":row.get::<_,Option<String>>(7).map_err(database)?,
                 "cancel_unconfirmed":row.get::<_,Option<bool>>(16).map_err(database)?,
@@ -819,6 +838,14 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 AND (?2 IS NULL OR sequence<?2) AND (?3 IS NULL OR created_at_us>=?3)
                 AND (?4 IS NULL OR json_extract(context,'$.execution.status')=?4)
                 AND (?11 IS NULL OR json_extract(context,'$.execution.status')=?11)
+                -- 同一次调仓若同时存在旧通知与模拟回执，始终以可追溯的执行记录为准。
+                AND (NOT ?12 OR NOT EXISTS (
+                    SELECT 1 FROM execution_receipt e JOIN executerecord r
+                      ON r.execution_id=e.execution_id AND r.account_id=e.account_id
+                    WHERE e.account_id=?1 AND e.execution_id=json_extract(notification_event.context,'$.execution.id')
+                      AND e.broker_type='rebalance_signal' AND e.kind IN ('rebalance','clear_positions')
+                      AND r.result_staged=0
+                ))
                 AND (?5 IS NULL OR EXISTS (
                     SELECT 1 FROM json_each(context,'$.targets.target_volume')
                     WHERE instr(lower(key),lower(?5))>0
@@ -848,6 +875,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 followed,
                 ledger,
                 optional_text(request, "result")?,
+                request["include_simulation"] == true,
             ])
             .map_err(database)?;
         let mut daily_pnl = None;

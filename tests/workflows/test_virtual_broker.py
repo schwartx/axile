@@ -13,8 +13,8 @@ from axile_protocol import account_pb2 as pb
 from axile_protocol.quota_pb2 import Field, Object
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
-from tests.support._execution_test_support import create_account, signal_account
-from tests.workflows.test_account_rpc import account_rpc
+from tests.support._execution_test_support import create_account, create_portfolio, signal_account
+from tests.workflows.test_account_rpc import account_rpc, when_idle
 
 
 def quotes(code, symbols, *, ask=10.0):
@@ -38,11 +38,7 @@ def quotes(code, symbols, *, ask=10.0):
 @pytest.fixture
 def portfolio(native_database, monkeypatch):
     code = "def calculate_portfolio(context): return {'rb2705': 1000 / context.account.total_asset}"
-    sql(
-        native_database,
-        "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        ("test", "cn_futures", code, 0, 0),
-    )
+    create_portfolio(native_database, "cn_futures", code)
     signal_account(native_database, portfolio_id=1)
     monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", quotes)
     rules = native_database.parent / f"{native_database.name}.product-rules"
@@ -99,7 +95,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
     async with account_rpc(portfolio) as (stub, _, clock, _):
         connect = pb.ConnectRequest(force=True)
         assert (await stub.Connect(connect, timeout=5)).ready
-        plan = await stub.PlanRebalance(pb.PortfolioRequest(portfolio_id=1), timeout=5)
+        plan = await when_idle(stub.PlanRebalance, pb.PortfolioRequest(portfolio_id=1))
         assert plan.rows[0].delta == 10, plan
         assert not rows(portfolio, "execution_order")
         await stub.Disconnect(pb.Empty())
@@ -121,14 +117,17 @@ async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
         closed = await assets(stub)
         assert not closed.positions and closed.total_asset == pytest.approx(9997.001)
 
+        journal = await asyncio.to_thread(
+            native_store_call, portfolio, "signal_records", {"account_id": 1, "include_simulation": True, "limit": 10}
+        )
+        clear_record, buy_record = journal["items"]
+        assert clear_record["simulation"]["kind"] == "clear_positions"
+        assert buy_record["simulation"]["strategy_target"] == {"rb2705": 0.1}
+
 
 @pytest.fixture
 def stock(native_database, monkeypatch):
-    sql(
-        native_database,
-        "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        ("stock", "cn_stock", "", 0, 0),
-    )
+    create_portfolio(native_database, "cn_stock", "")
     shares = dict(symbol="600000.SH", direction="多头", volume=200, available_volume=100, market_value=None)
     opening = dict(total_asset=10000, available_cash=8000, currency="CNY", positions=[shares])
     create_account(

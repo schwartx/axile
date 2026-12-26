@@ -1,3 +1,4 @@
+import { journalLabels, useJournalBroker } from '@/features/account/useAccountNavigation'
 import { Check, Copy, Hash } from 'lucide-react'
 import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
 import { algoLabel } from '@/features/setup/algorithms'
@@ -570,7 +571,8 @@ export function ExecutionDetailPage() {
   const signalPath = `/accounts/${Number(id)}/signals`
   const fromSignals = requestedReturn === signalPath || requestedReturn.startsWith(`${signalPath}?`)
   const journalReturn = fromSignals || requestedReturn === journalPath || requestedReturn.startsWith(`${journalPath}?`) ? requestedReturn : journalPath
-  const signalState = fromSignals && !fromPerformance ? { signalVisit: location.state?.signalVisit } : undefined
+  const labels = journalLabels(useJournalBroker(Number(id)))
+  const signalState = location.state?.signalVisit && !fromPerformance ? { signalVisit: location.state?.signalVisit } : undefined
   const accountId = Number(id)
   const accounts = useDomainStore((s) => s.accounts)
   const item = accounts?.find((a) => a.account_id === accountId) ?? null
@@ -668,7 +670,7 @@ export function ExecutionDetailPage() {
             broker_type={item?.broker_type}
             market={item?.market}
             flip={false}
-            back={{ to: fromPerformance ? performancePath : journalReturn, label: fromPerformance ? '返回实盘绩效' : fromSignals ? '返回信号记录' : '返回执行记录', state: signalState, viewTransition: fromPerformance }}
+            back={{ to: fromPerformance ? performancePath : journalReturn, label: '返回' + (fromPerformance ? labels.performance : labels.records), state: signalState, viewTransition: fromPerformance }}
           />
         </div>
         {executionId && <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">

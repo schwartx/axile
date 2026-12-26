@@ -7,8 +7,23 @@ const notification = { value: 'edit/notification', label: '通知函数' }
 export const signalFunctions = {
   quotes: { value: 'edit/quotes/function', label: '行情函数', section: 'quotes', docs: '/docs/signal-quotes' },
 } as const
-const tradingPages = [overview, { value: 'executions', label: '执行记录' }, { value: 'history', label: '实盘绩效' }]
-const signalPages = [...tradingPages, { value: 'signals', label: '信号记录' }]
+export function journalLabels(broker?: string) {
+  return broker === SIGNAL_BROKER
+    ? { records: '调仓记录', performance: '模拟绩效' }
+    : { records: '执行记录', performance: '实盘绩效' }
+}
+
+export function useJournalBroker(accountId: number) {
+  return useDomainStore(s => s.accounts?.find(a => a.account_id === accountId)?.broker_type
+    ?? s.archived?.find(a => a.account_id === accountId)?.broker_type)
+}
+
+function pagesFor(broker: string) {
+  const { records, performance } = journalLabels(broker)
+  return [overview, { value: 'executions', label: records }, { value: 'history', label: performance }]
+}
+const tradingPages = pagesFor('')
+const signalPages = pagesFor(SIGNAL_BROKER)
 
 function accountPages(broker_type: string) {
   return broker_type === SIGNAL_BROKER ? signalPages : tradingPages

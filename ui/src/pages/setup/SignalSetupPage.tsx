@@ -86,7 +86,7 @@ export function SignalSetupPage() {
   const quoteErrors = signalQuoteErrors(data)
   const accountErrors = signalAccountErrors(data, market)
   const missing = [
-    false, accountBlocked, Object.values(quoteErrors).some(Boolean), Object.keys(accountErrors).length > 0, timerBlocked,
+    false, accountBlocked, Object.keys(accountErrors).length > 0, Object.values(quoteErrors).some(Boolean), timerBlocked,
   ].findIndex(Boolean)
   if (missing >= 0 && missing < step) {
     return <Navigate replace to={steps[missing].path} state={{ validateStep: missing }} />
@@ -106,8 +106,8 @@ export function SignalSetupPage() {
   const advance = async () => {
     setError(null)
     try {
-      if (step === 2 && !validateQuotes()) return
-      if (step === 3) {
+      if (step === 3 && !validateQuotes()) return
+      if (step === 2) {
         setShowAccountErrors(true)
         if (Object.keys(accountErrors).length) return
       }
@@ -156,8 +156,8 @@ export function SignalSetupPage() {
   const blocked = [
     false,
     accountBlocked,
-    !descriptor,
     false,
+    !descriptor,
     timerBlocked,
     accountBlocked || timerBlocked,
   ][step]
@@ -225,11 +225,11 @@ export function SignalSetupPage() {
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-ink-3">
             <dt>组合杠杆</dt>
             <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
-            <dt>本地模拟成交</dt>
-              <dd>{market === 'cn_stock' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
+            <dt>{market === 'cn_stock' ? '模拟手续费率' : '模拟持仓模式'}</dt>
+              <dd>{market === 'cn_stock' ? `${data.followFeeBps} bp` : data.followHedge ? '双向持仓' : '单向持仓'}</dd>
             {market !== 'cn_stock' && <>
-              <dt>参数来源</dt>
-              <dd>{data.followAccountId == null ? '独立配置' : `跟随 ${parameterName ?? data.followAccountId}`}</dd>
+              <dt>合约参数来源</dt>
+              <dd>{data.followAccountId == null ? '独立配置' : `只读 · ${parameterName ?? data.followAccountId}`}</dd>
               {market === 'cn_futures' ? <>
                 <dt>平仓顺序</dt>
                 <dd>{data.followTodayFirst ? '先平今' : '先平昨'}</dd>
@@ -271,18 +271,18 @@ export function SignalSetupPage() {
         onChange={(next) => setTimerDraft((current) => typeof next === 'function' ? next(current ?? timer) : next)}
       /> : <>
         {heading}
-        <p className="mt-[18px] text-[15px] text-ink-2">请先在「账户与组合」选择市场。</p>
+        <p className="mt-[18px] text-[15px] text-ink-2">请先在「基本信息」选择市场。</p>
       </>}
     </WizardTimerPage>
   }
 
-  const quoteStep = step === 2
-  const assetStep = step === 3
+  const quoteStep = step === 3
+  const assetStep = step === 2
   const workspaceStep = (quoteStep && Boolean(descriptor)) || assetStep
-  const lead = quoteStep ? '选择组合计算使用的行情来源，可在右侧用指定标的测试。'
+  const lead = quoteStep ? '选择组合计算和模拟成交使用的行情来源，可在右侧用指定标的测试。'
     : assetStep ? market === 'cn_stock'
       ? '填写期初可用资金、手续费率和计价币种。起始持仓可选填。'
-      : '填写期初权益，选择合约参数来源和持仓模式。'
+      : '填写期初权益，设置持仓模式和合约参数。起始持仓可选填。'
     : null
   const heading = <div className="min-w-0">
     <h1 id="signal-step-title" className="text-[23px] font-[680] tracking-tight">{steps[step].label}</h1>
@@ -296,20 +296,20 @@ export function SignalSetupPage() {
   return <section aria-labelledby="signal-step-title" className={`grid min-w-0 gap-4 px-8 ${workspaceStep ? 'h-full grid-rows-[minmax(0,1fr)] py-4' : 'py-8'}`}>
     {!workspaceStep && heading}
     <div className={`min-w-0 gap-4 ${workspaceStep ? 'flex min-h-0 flex-col' : 'grid'}`}>
-      {quoteStep && !descriptor && <p className="text-[15px] text-ink-2">请先在「账户与组合」选择市场。</p>}
+      {quoteStep && !descriptor && <p className="text-[15px] text-ink-2">请先在「基本信息」选择市场。</p>}
       {quoteStep && descriptor && <SignalSources
         market={market}
         exampleSymbols={descriptor.portfolio?.example_symbols}
         quoteHeading={heading}
         quoteFooter={footer}
-        quoteErrors={showQuoteErrors || state?.validateStep === 2 ? quoteErrors : undefined}
+        quoteErrors={showQuoteErrors || state?.validateStep === 3 ? quoteErrors : undefined}
         onValidateQuotes={validateQuotes}
         value={data}
         savedQuoteCode={initialSignalDraft.quoteCode}
         onChange={updateDraft}
         identity="signal:setup"
       />}
-      {assetStep && <SignalAssetsSetup value={data} errors={accountErrors} showErrors={showAccountErrors || state?.validateStep === 3}
+      {assetStep && <SignalAssetsSetup value={data} errors={accountErrors} showErrors={showAccountErrors || state?.validateStep === 2}
         market={market} heading={heading} footer={footer}
         onChange={(patch) => updateDraft({ ...data, ...patch })} />}
       {!workspaceStep && footer}

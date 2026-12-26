@@ -40,14 +40,14 @@ export function SignalRecordList({ poll, compact = false, filtered = false, expa
 }) {
   const records = poll.data?.items ?? []
   return <div aria-busy={poll.loading}>
-    <ErrorNotice intent="read" title="信号记录加载失败" error={poll.error} hasData={poll.data != null}
+    <ErrorNotice intent="read" title="调仓记录加载失败" error={poll.error} hasData={poll.data != null}
       variant={poll.stale ? 'stale' : 'section'} updatedAt={poll.updatedAt} onRetry={poll.refresh} />
-    {poll.loading && <div aria-label="正在加载信号记录" className="space-y-4 border-y border-line px-3 py-4">
+    {poll.loading && <div aria-label="正在加载调仓记录" className="space-y-4 border-y border-line px-3 py-4">
       <Skeleton className="h-3 w-32" />
       <Skeleton className="h-3 w-52 max-w-full" />
     </div>}
     {poll.data && records.length === 0 && <p className="px-4 py-6 text-sm text-ink-3">
-      {filtered ? '没有符合筛选条件的信号记录' : '暂无信号记录'}
+      {filtered ? '没有符合筛选条件的调仓记录' : '暂无调仓记录'}
     </p>}
     {records.length > 0 && (compact ? <div className="divide-y divide-line">
       {records.map(record => <RecentSignalRow key={record.id} record={record} />)}
@@ -62,9 +62,9 @@ function SignalJournalRows({ records, expandedId, onExpand }: SignalSelection & 
     // 返回详情来源时等待该页数据挂载，日常展开和刷新不改变用户的滚动位置。
     list.current?.querySelector('button[aria-expanded="true"]')?.scrollIntoView({ block: 'center' })
   }, [])
-  return <div ref={list} aria-label="信号记录列表">
+  return <div ref={list} aria-label="调仓记录列表">
     <JournalHeader>
-      <span>生成时间</span><span>信号摘要</span><span>状态</span>
+      <span>调仓时间</span><span>调仓摘要</span><span>状态</span>
       <span className="text-right">权益 {currency}</span><span className="text-right">可用资金 {currency}</span>
       <span className="text-right">手续费 {currency}</span><span className="text-right">通知处理</span>
     </JournalHeader>
@@ -79,7 +79,7 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
   const error = record.error_details ? shortErrorReason(record.error_details) : record.error
   const ledger = record.follow_ledger
   const { id } = useParams()
-  const { search, state } = useLocation()
+  const { pathname, search, state } = useLocation()
   const balances = record.simulation ?? ledger
   const currency = balances?.currency ?? ''
   const value = (n: number | null | undefined) => n == null ? '—' : quantity(n)
@@ -87,7 +87,7 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
   const expandable = !!record.simulation || !failed || !!record.scheduled_at || !!record.notification_error || !!record.error_details
   const detail = expandable && <div className="space-y-2 text-xs">
     {record.simulation && id && <Link viewTransition={false} className="inline-flex min-h-9 items-center text-accent hover:underline"
-      to={`/accounts/${id}/executions/${record.id}`} state={{ journalReturn: `/accounts/${id}/signals${search}`, signalVisit: state?.signalVisit }}>查看模拟执行详情 →</Link>}
+      to={`/accounts/${id}/executions/${record.id}`} state={{ journalReturn: pathname + search, signalVisit: state?.signalVisit }}>查看模拟执行详情 →</Link>}
     <SignalRecordDiagnostics record={record} showError={!failed} />
     {ledger?.report && <div className="space-y-1 text-[13px]">
       <p className="num">钱包余额 {quantity(ledger.wallet!)} · 保证金 {quantity(ledger.margin!)} · 维持保证金 {quantity(ledger.maintenance!)} · 浮盈亏 {quantity(ledger.unrealized!, true)}</p>
@@ -108,7 +108,7 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
     </div>}
     {ledger && <div className="text-[13px]"><SignalPnl currency={currency} pnl={record.daily_pnl} /></div>}
     {record.simulation
-      ? open && id && Object.keys(record.targets).length > 0 && <SimulationEvidence accountId={Number(id)} record={record} />
+      ? open && id && <SimulationEvidence accountId={Number(id)} record={record} />
       : !failed && <SignalTargets record={record} detailed />}
   </div>
   return <JournalRecordRow panelId={panelId} open={open} onToggle={expandable ? onToggle : undefined} details={detail}
@@ -127,24 +127,36 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
 
 /** 只为展开的模拟记录取逐品种对账证据。零目标也可能有减仓成交或剩余持仓。 */
 function SimulationEvidence({ accountId, record }: { accountId: number; record: SignalRecord }) {
+  const raw = Object.entries(record.simulation?.strategy_target ?? {})
+  const weight = record.simulation?.target_mode === 'weight'
+  const showRaw = raw.length > 0 && (weight || raw.some(([symbol, value]) => record.targets[symbol] !== value))
   const executionId = record.id
   const evidence = useRead(useCallback(async (signal: AbortSignal) => {
     const result = await getExecutionDetail(executionId, accountId, signal)
     return result ? buildExecutionDetail([], [], null, result) : null
   }, [accountId, executionId]), { queryKey: `signal-execution:${accountId}:${executionId}` })
   return <>
+    {showRaw && <div className="max-h-36 overflow-auto text-[13px] text-ink-2">
+      <h4 className="mb-1 font-medium">{weight ? '组合目标权重' : '组合原始目标数量'}</h4>
+      <ul className="flex flex-wrap gap-x-5 gap-y-1">
+        {raw.map(([symbol, value]) => <li className="num" key={symbol}>
+          {symbol} {weight ? quantity(value * 100) + '%' : quantity(value) + ' ' + record.quantity_unit}
+        </li>)}
+      </ul>
+    </div>}
     <ErrorNotice intent="read" title="模拟执行明细读取失败" error={evidence.error}
       hasData={!!evidence.data} onRetry={evidence.refresh} />
     {evidence.loading || evidence.data?.symbols.length
       ? <div className="overflow-x-auto" aria-busy={evidence.loading}>
         <ExecutionActionsTable model={evidence.data} signalUnit={record.quantity_unit} currency={record.simulation?.currency ?? ''} />
       </div>
-      : <SignalTargets record={record} detailed />}
+      : Object.keys(record.targets).length > 0 && <SignalTargets record={record} detailed />}
   </>
 }
 
 function signalSummary(record: SignalRecord) {
-  const source = record.trigger_source === 'manual' ? '手动生成' : '定时生成'
+  if (record.simulation?.kind === 'clear_positions') return '模拟清仓'
+  const source = record.trigger_source === 'manual' ? '手动调仓' : '定时调仓'
   if (record.status !== 'SUCCEEDED' || record.simulation?.status === 'NOOP') return source
   const count = Object.values(record.targets).filter(quantity => quantity !== 0).length
   return `${source} · ${count} 个目标品种`
@@ -168,7 +180,7 @@ function signalResultLabel(record: SignalRecord) {
     return record.simulation.status === 'SUCCEEDED' ? '执行完成' : record.simulation.reason || '查看执行详情'
   }
   if (record.status === 'FAILED') return '生成失败'
-  if (record.followed_target) return '跟随已结转'
+  if (record.followed_target) return '模拟已结转'
   if (record.follow_ledger) return signalLedgerStatus(record.follow_ledger)
   return '信号已生成'
 }
@@ -206,8 +218,8 @@ function SignalRecordDiagnostics({ record, showError = true }: { record: SignalR
   const openDetails = () => {
     if (!details) return
     setSelection(errorInfoFromEntries(details.message, [
-      { label: '信号记录', value: record.id },
-      { label: '生成时间', value: shanghaiLabel(record.created_at) },
+      { label: '调仓记录', value: record.id },
+      { label: '调仓时间', value: shanghaiLabel(record.created_at) },
     ], Object.entries(details).map(([label, value]) => ({ label, value: errorValueText(value) }))))
   }
   return <>
@@ -234,7 +246,7 @@ function SignalRecordDiagnostics({ record, showError = true }: { record: SignalR
 
 function signalLedgerStatus(ledger: NonNullable<SignalRecord['follow_ledger']>) {
   if (ledger.status === 'settled') return '已结转为信号持仓'
-  return { insufficient_cash: '资金不足，本次未跟随', long_only: '目标含空头，本次未跟随',
+  return { insufficient_cash: '资金不足，本次未模拟成交', long_only: '目标含空头，本次未模拟成交',
     partial: '模拟部分成交', rejected: '模拟未成交', liquidated: '模拟已强平', liquidating: '模拟强平未完成' }[ledger.status]
 }
 

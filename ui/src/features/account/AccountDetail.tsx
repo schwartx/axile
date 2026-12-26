@@ -1,3 +1,4 @@
+import { journalLabels } from '@/features/account/useAccountNavigation'
 import { AccountChanges } from '@/features/account/AccountChanges'
 import { updateAccount } from '@/features/account/updateAccount'
 import { command, Fact } from '@/lib/api/runtime'
@@ -123,6 +124,7 @@ export function AccountDetail({
   const [copyOpen, setCopyOpen] = useState(false)
   // 启停乐观态：确认后立刻翻转，驱动按钮/状态句日记式换字；与 item 对齐后清除。
   const [startedOverride, setStartedOverride] = useState<boolean | null>(null)
+  const labels = journalLabels(item.broker_type)
   const brokerDescriptor = useBrokerDescriptor(item.broker_type)
   const [holdingSelection, setHoldingSelection] = useState<{ accountId: number; symbol: string; keyboardOpened: boolean } | null>(null)
   const selectedSymbol = holdingSelection?.accountId === accountId ? holdingSelection.symbol : null
@@ -653,8 +655,8 @@ export function AccountDetail({
       <div className="mx-0.5 mt-6 mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <span className="text-xs font-semibold tracking-wide text-ink-3">近期活动</span>
         <div className="ml-auto flex items-center gap-3 text-[13.5px] font-semibold text-accent">
-          <Link to={`/accounts/${accountId}/executions`} className="hover:underline">全部执行记录 →</Link>
-          <Link to={`/accounts/${accountId}/history`} className="hover:underline">实盘绩效 →</Link>
+          <Link to={`/accounts/${accountId}/executions`} className="hover:underline">全部{labels.records} →</Link>
+          <Link to={`/accounts/${accountId}/history`} className="hover:underline">{labels.performance} →</Link>
         </div>
       </div>
       <Card className="overflow-hidden">
@@ -737,7 +739,7 @@ export function AccountDetail({
                   to={`/accounts/${accountId}/history`}
                   className="block border-t border-line px-6 py-3 text-center text-[14px] text-ink-3 hover:text-ink-2"
                 >
-                  更多历史见「实盘绩效」→
+                  更多历史见「{labels.performance}」→
                 </Link>
               )}
             </>

@@ -1,3 +1,6 @@
+import { journalLabels, useJournalBroker } from '@/features/account/useAccountNavigation'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
+import { RebalanceJournal } from './SignalRecordsPage'
 import { displayCurrencyUnit } from '@/lib/format'
 import { Fragment, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useParams } from 'react-router'
@@ -94,11 +97,24 @@ function JournalDay({ day, showYear, open, toggle }: { day: string; showYear: bo
 
 export function AccountExecutionsPage() {
   const { id } = useParams()
+  const broker = useJournalBroker(Number(id))
+  const pending = useDomainStore(s => !s.accounts && !s.accountsError)
+  const { search } = useLocation()
+  if (pending && !broker) return null
+  if (broker === SIGNAL_BROKER) {
+    // 绩效区间和旧成交分析链接保留原来的筛选、分组及导出能力。
+    const params = new URLSearchParams(search)
+    const analysis = [...SNAPSHOT_PARAMS, 'view', 'range', 'sort', 'fold', 'from', 'to'].some(key => params.has(key))
+      || STATUSES.some(option => option.value === params.get('status'))
+    if (!analysis) return <RebalanceJournal key={id} accountId={Number(id)} />
+  }
   return <ExecutionJournal key={id} accountId={Number(id)} />
 }
 function ExecutionJournal({ accountId }: { accountId: number }) {
   const { params, input, change, flush } = useJournalFilters()
   const location = useLocation()
+  const broker = useJournalBroker(accountId)
+  const labels = journalLabels(broker)
   const item = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const descriptor = useBrokerDescriptor(item?.broker_type)
   const currency = item?.currency ?? ''
@@ -216,14 +232,15 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const scopedQuery = useMemo(() => scope ? { ...scope, symbol_search: keyword.trim() || undefined } : undefined, [scope, keyword])
   return <section className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9">
     <header className="mb-2 flex flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:mb-0">
-      <AccountPageTitle accountId={accountId} page="执行记录" name={item?.name} broker_type={item?.broker_type} market={item?.market} />
+      <AccountPageTitle accountId={accountId} page={labels.records} name={item?.name} broker_type={item?.broker_type} market={item?.market} />
     </header>
     {(scope || parsed.error) && <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-ink-3" data-testid="journal-source">
-      <Link to={`/accounts/${accountId}/history`} className="inline-flex min-h-9 items-center text-accent">返回实盘绩效</Link>
-      {scope && <><span>来自实盘绩效 · {scopeLabel(scope)}</span>{poll.data?.dataUntil && <span>分析数据截止 {shanghaiLabel(poll.data.dataUntil)}</span>}</>}
+      <Link to={`/accounts/${accountId}/history`} className="inline-flex min-h-9 items-center text-accent">返回{labels.performance}</Link>
+      {scope && <><span>来自{labels.performance} · {scopeLabel(scope)}</span>{poll.data?.dataUntil && <span>分析数据截止 {shanghaiLabel(poll.data.dataUntil)}</span>}</>}
       <button className="min-h-9 text-accent" onClick={() => update('range', '30')}>查看最新记录</button>
     </div>}
     <JournalFilters compact>
+      {broker === SIGNAL_BROKER && <Link to={`/accounts/${accountId}/executions`} className="inline-flex min-h-9 items-center text-xs text-accent">全部调仓记录</Link>}
       <Segmented size="sm" className="[&_button]:min-h-8!" value={view} options={VIEWS} onChange={value => update('view', value)} />
       <Select ariaLabel="时间范围" value={scope ? 'snapshot' : range} options={scope ? [{ value: 'snapshot', label: '绩效选定范围' }, ...RANGES] : RANGES} onChange={value => { if (value !== 'snapshot') update('range', value) }} />
       <JournalSymbolSearch value={input.get('symbol') ?? ''} onChange={value => update('symbol', value)} onCommit={flush} />
@@ -231,7 +248,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
       <Select ariaLabel="排序" value={sort} options={SORTS} onChange={value => update('sort', value)} />
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <EvidenceExportButton target={{ kind: 'account', accountId }} accountName={item?.name} initialDates={exportDates} fromSnapshot={!!scope} />
-        <JournalRefresh label="刷新执行记录" disabled={poll.loading || poll.refreshing || !!parsed.error || expired}
+        <JournalRefresh label={'刷新' + labels.records} disabled={poll.loading || poll.refreshing || !!parsed.error || expired}
           refreshing={poll.refreshing} onRefresh={() => void poll.refresh()} />
       </div>
     </JournalFilters>
@@ -241,7 +258,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
     </div></div></div>
     {parsed.error && <p role="alert" className="py-4 text-sm text-warn">{parsed.error.message}</p>}
     {!scope && !window && <p role="alert" className="py-4 text-sm text-warn">请选择有效的起止日期，结束日期不能早于开始日期。</p>}
-    {expired ? <p role="alert" className="py-4 text-sm text-warn">绩效版本已变化，请返回实盘绩效刷新后重新选择区间。</p> : <ErrorNotice hasData={poll.data != null} intent="read" title="执行记录加载失败" error={poll.error} variant={poll.data ? 'stale' : 'section'} updatedAt={poll.updatedAt} onRetry={poll.refresh} />}
+    {expired ? <p role="alert" className="py-4 text-sm text-warn">绩效版本已变化，请返回{labels.performance}刷新后重新选择区间。</p> : <ErrorNotice hasData={poll.data != null} intent="read" title={labels.records + '加载失败'} error={poll.error} variant={poll.data ? 'stale' : 'section'} updatedAt={poll.updatedAt} onRetry={poll.refresh} />}
     {poll.loading && <JournalSkeleton view={view} />}
     {poll.data && !expired && <div key={view} className={fade ? 'panel-fade-in' : ''}>
       <div data-testid="journal-summary" className="flex min-h-10 flex-wrap items-center gap-x-5 gap-y-2 py-1.5 text-xs text-ink-3">

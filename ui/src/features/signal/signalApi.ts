@@ -71,6 +71,9 @@ export interface SignalRecord {
     fee: number
   } | null
   simulation?: {
+    kind?: 'rebalance' | 'clear_positions'
+    target_mode?: 'weight' | 'quantity' | null
+    strategy_target?: Record<string, number> | null
     reason: string | null
     status: string | null
     cancel_unconfirmed?: boolean | null

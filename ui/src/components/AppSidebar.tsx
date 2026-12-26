@@ -1,9 +1,8 @@
+import { journalLabels } from '@/features/account/useAccountNavigation'
 import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
-import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { matchPath, useLocation } from 'react-router'
 import {
-  Activity,
   ChartLine,
   ClipboardList,
   FolderPlus,
@@ -352,19 +351,16 @@ export function AppSidebar({
     setSidebarCompact(false)
   }, [setSidebarCompact])
 
-  const signalAccount = activeAccount?.broker_type === SIGNAL_BROKER
+  const labels = journalLabels(activeAccount?.broker_type)
   const accountOverview: NavItemSpec[] = [
     { label: '账户概览', icon: LayoutDashboard, to: accountPath(), active: exact(accountPath()) },
-    ...(signalAccount ? [
-      { label: '信号记录', icon: Activity, to: accountPath('/signals'), active: exact(accountPath('/signals')) },
-    ] : []),
-      {
-        label: '执行记录',
-        icon: ClipboardList,
-        to: accountPath('/executions'),
-        active: (pathname: string) => pathname === accountPath('/executions') || pathname.startsWith(`${accountPath('/executions')}/`),
-      },
-      { label: '实盘绩效', icon: ChartLine, to: accountPath('/history'), active: exact(accountPath('/history')) },
+    {
+      label: labels.records,
+      icon: ClipboardList,
+      to: accountPath('/executions'),
+      active: pathname => pathname === accountPath('/executions') || pathname.startsWith(`${accountPath('/executions')}/`),
+    },
+    { label: labels.performance, icon: ChartLine, to: accountPath('/history'), active: exact(accountPath('/history')) },
   ]
   const accountSettings: NavItemSpec[] = [
     {

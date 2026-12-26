@@ -58,14 +58,18 @@ def signal_account(path, *, portfolio_id=None, cron_expr="", market="cn_futures"
     )
 
 
-def scheduled_account(path):
+def create_portfolio(path, market, code):
     from tests.support._business_facts_test_support import sql
 
     sql(
         path,
         "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
-        ("test", "cn_futures", "def calculate_portfolio(context): return {}", 0, 0),
+        ("test", market, code, 0, 0),
     )
+
+
+def scheduled_account(path):
+    create_portfolio(path, "cn_futures", "def calculate_portfolio(context): return {}")
     create_account(path, portfolio_id=1, cron_expr="*/15 * * * *", supplement={"count": 1, "interval_minutes": 1})
 
 

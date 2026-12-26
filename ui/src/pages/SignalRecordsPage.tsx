@@ -1,7 +1,8 @@
 import { useCallback } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { useJournalFilters } from '@/features/account/useJournalFilters'
 import { JournalFilters, JournalPageHeader, JournalRefresh, JournalSymbolSearch } from '@/components/ui/JournalRecord'
+import { Link } from '@/components/ui/nav'
 import { Select } from '@/components/ui/Select'
 import { AccountPageTitle } from '@/features/account/pageHead'
 import { getSignalRecords, type SignalRecordResult } from '@/features/signal/signalApi'
@@ -26,12 +27,7 @@ const STATUSES: { value: SignalRecordResult | null; label: string }[] = [
 ]
 const PAGE_BUTTON = 'min-h-9 rounded-md px-3 text-sm text-accent enabled:cursor-pointer enabled:hover:bg-fill disabled:text-ink-3 disabled:opacity-50'
 
-export function SignalRecordsPage() {
-  const { id } = useParams()
-  return <SignalJournal key={id} accountId={Number(id)} />
-}
-
-function SignalJournal({ accountId }: { accountId: number }) {
+export function RebalanceJournal({ accountId }: { accountId: number }) {
   const account = useDomainStore(s => s.accounts?.find(item => item.account_id === accountId))
   const { params, input, change, flush } = useJournalFilters()
   const days = RANGES.find(option => option.value === Number(params.get('days')))?.value ?? null
@@ -70,20 +66,21 @@ function SignalJournal({ accountId }: { accountId: number }) {
 
   return <section className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9">
     <JournalPageHeader
-      title={<AccountPageTitle accountId={accountId} page="信号记录" name={account?.name} broker_type={account?.broker_type} market={account?.market} />}
-      actions={<JournalRefresh label="刷新信号记录" disabled={poll.loading || poll.refreshing}
+      title={<AccountPageTitle accountId={accountId} page="调仓记录" name={account?.name} broker_type={account?.broker_type} market={account?.market} />}
+      actions={<JournalRefresh label="刷新调仓记录" disabled={poll.loading || poll.refreshing}
         refreshing={poll.refreshing} onRefresh={() => void poll.refresh()} />} />
     <JournalFilters>
       <Select ariaLabel="时间范围" value={days} options={RANGES} onChange={value => update('days', value)} />
       <JournalSymbolSearch value={input.get('symbol')?.slice(0, 80) ?? ''} maxLength={80} onCommit={flush} onChange={value => update('symbol', value)} />
       <Select ariaLabel="执行状态" value={status} options={STATUSES} onChange={value => update('status', value)} />
+      <Link to="?view=executions" className="inline-flex min-h-9 items-center text-xs text-accent hover:underline">成交分析</Link>
     </JournalFilters>
     {!!poll.data?.items.length && <div className="flex min-h-14 items-center py-3 text-xs text-ink-3">
       本页 {poll.data.items.length} 条记录
     </div>}
     <SignalRecordList key={queryKey} poll={poll} filtered={days != null || status != null || !!symbol}
       expandedId={expandedId} onExpand={id => showPage(cursors, id)} />
-    {(cursors.length > 0 || next != null) && <nav aria-label="信号记录分页" className="flex items-center justify-end gap-3 py-3">
+    {(cursors.length > 0 || next != null) && <nav aria-label="调仓记录分页" className="flex items-center justify-end gap-3 py-3">
       <button type="button" className={PAGE_BUTTON} disabled={!cursors.length}
         onClick={() => showPage(cursors.slice(0, -1))}>上一页</button>
       <span className="num text-xs text-ink-3">第 {cursors.length + 1} 页</span>

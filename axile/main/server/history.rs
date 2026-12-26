@@ -252,7 +252,6 @@ async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Js
         }),
         &["manual_assets", "quote_source"],
     )?;
-    config["follow_target"] = Value::Bool(true);
     let source = &mut config["quote_source"];
     signal_fields(
         source,

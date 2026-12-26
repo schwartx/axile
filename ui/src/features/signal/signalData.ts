@@ -58,7 +58,6 @@ export interface SignalConfig {
   contract_rules?: ContractRules | null
   manual_assets: SignalAssetSnapshot | null
   account_code: string | null
-  follow_target?: boolean
   follow_fee_bps?: number
   follow_hedge?: boolean
   follow_account_id?: number | null
@@ -331,17 +330,17 @@ export function parameterConfig(draft: SignalDraft, domestic: boolean) {
 
 export function signalAccountErrors(draft: SignalDraft, market?: string): SignalAccountErrors {
   const errors: SignalAccountErrors = {}
-  const followLedger = market === 'cn_stock'
-  if (!followLedger && !(amount(draft.equity) > 0)) errors.equity = '请填写有效的账户权益'
-  if (!followLedger) {
+  const isStock = market === 'cn_stock'
+  if (!isStock && !(amount(draft.equity) > 0)) errors.equity = '请填写有效的账户权益'
+  if (!isStock) {
     const issue = parameterError(draft, market === 'cn_futures')
     if (issue) errors.contractSettings = issue
     if (market === 'cn_futures' && executionTimeoutError(draft.executionTimeout)) errors.contractSettings = '执行超时须为正整数秒'
   }
-  if (followLedger && !(amount(draft.cash) > 0)) errors.cash = '请填写有效的可用资金'
+  if (isStock && !(amount(draft.cash) > 0)) errors.cash = '请填写有效的可用资金'
   if (!draft.currency.trim()) errors.currency = '请填写计价币种'
   const fee = amount(draft.followFeeBps)
-  if (followLedger && !(fee >= 0 && fee <= 10_000)) errors.followFeeBps = '请输入 0 到 10000 之间的基点数'
+  if (isStock && !(fee >= 0 && fee <= 10_000)) errors.followFeeBps = '请输入 0 到 10000 之间的基点数'
   if (!draft.positionsKnown) return errors
 
   const positions: Record<string, SignalPositionErrors> = {}

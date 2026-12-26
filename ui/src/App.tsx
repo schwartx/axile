@@ -1,5 +1,4 @@
 import { SignalSetupPage } from '@/pages/setup/SignalSetupPage'
-import { SignalRecordsPage } from '@/pages/SignalRecordsPage'
 import { accountSettingsSections, accountSettingsUrl, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
 import { AccountEditGuard } from '@/features/account/AccountEditGuard'
 import { LocalEditorPage } from '@/features/editor/LocalEditorPage'
@@ -42,6 +41,17 @@ import {
 } from '@/pages/setup/AccountSteps'
 
 const offlineEditorPath = /^(\/|\/portfolios\/[^/]+\/edit|\/accounts\/[^/]+\/edit\/notification|\/settings\/notification)$/
+
+// 旧收藏和已打开的详情页仍可带筛选、分页和展开位置返回。
+function LegacySignalJournal() {
+  const { id } = useParams()
+  const { pathname, search, hash, state } = useLocation()
+  const path = `/accounts/${id}/executions`
+  const visit = state?.signalVisit
+  const next = visit?.path === pathname + search
+    ? { ...state, signalVisit: { ...visit, path: path + search } } : state
+  return <Navigate replace to={{ pathname: path, search, hash }} state={next} />
+}
 
 /** 已完成初始化后的正常应用：单点驱动共享领域状态轮询 + 执行实时态 SSE + 滚动复位/恢复。跨两个布局分支。 */
 function ConfiguredApp() {
@@ -126,7 +136,7 @@ const router = createBrowserRouter([
           })),
           { path: 'accounts/:id/holdings', element: <LegacyAccountSettings section="holdings" /> },
           { path: 'accounts/:id/history', element: <AccountHistoryPage /> },
-          { path: 'accounts/:id/signals', element: <SignalRecordsPage /> },
+          { path: 'accounts/:id/signals', element: <LegacySignalJournal /> },
           { path: 'accounts/:id/executions', element: <AccountExecutionsPage /> },
           { path: 'accounts/:id/executions/:executionId', element: <ExecutionDetailPage /> },
           { path: 'accounts/:id/executions/:executionId/replay', element: <ExecutionReplayPage />, handle: { fullBleed: true } },

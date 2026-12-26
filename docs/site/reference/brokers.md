@@ -161,10 +161,9 @@ CTP 和天勤账户直接读写同一份 SQLite 合约资料。查不到时，�
 
 本地模拟柜台为独立 Rust 插件，安装在 `share/axile/brokers/rebalance_signal/`。Rust 核心通过同一份 C ABI 加载它。柜台使用当前账户的快照恢复持仓、成本和结算进度，发出成交回报前先保存资产。选择自定义 Python 行情、Python 策略或天勤、掘金等 Python 行情源时，才需要对应的 Python 入口。
 
-从「新建账户」选择「调仓信号」，绑定已有组合。账户继承组合的市场。可以填写权益、可用资金、币种及实际持仓，也可以配置账户函数。首次入金单独记入资金流水。
+从「新建账户」选择「调仓信号」，选择市场与组合，设置模拟资产、行情来源和执行时间。每次调仓都在本地模拟成交和结算，委托不会发送至真实柜台。定时执行可单独设置。
 
-- `fetch_account(context)` 返回包含 `total_asset`、`available_cash`、`currency` 和可选 `positions` 的字典。定时计算前和手动刷新权益时调用。省略 `positions` 表示未知持仓，返回空列表表示确认空仓。上下文提供市场、账户名称及账户 ID，开户试算时还没有账户 ID。
 - 行情来源可以选掘金、Tushare、CTP、天勤或自定义函数。掘金填写 Token，远程连接时另填服务地址。Tushare 填写 Token 与 API URL，使用 HTTP 协议查询 A 股和 ETF 实时报价。最新价和盘口以来源实际返回的字段为准。
-- 自定义 `fetch_quotes(symbols)` 返回 `dict[str, PriceData]`。`PriceData` 从 `axile` 导入。三种来源都在组合取价时按需查询。`context.get_price()` 读取最新成交价，`context.get_quote()` 取得统一行情快照。
-- 组合可以返回权重目标或数量目标 `{"mode": "quantity", "targets": {...}}`。CTP 独立行情的权重目标需要 SQLite 中已保存的合约乘数。启用定时执行前，可在组合编辑页选此账户试跑，检查能否换算手数。缺少乘数时，可通过已连接的期货账户按品种下载合约资料，或改用数量目标。定时任务保存目标并按账户通知配置推送。默认卡片按完整目标列出数量，账户由用户自行在券商端交易。
-- 自定义通知可判断 `event_type == "signal.calculated"`，并从 `targets.current` 读取完整目标数量。有实际持仓时，`positions` 提供当前持仓供自定义通知计算差额。
+- 自定义 `fetch_quotes(symbols)` 返回 `dict[str, PriceData]`。`PriceData` 从 `axile` 导入。行情在组合取价时按需查询。`context.get_price()` 读取最新成交价，`context.get_quote()` 取得统一行情快照。
+- 组合可以返回权重目标或数量目标 `{"mode": "quantity", "targets": {...}}`。CTP 独立行情的权重目标需要 SQLite 中已保存的合约乘数。启用定时执行前，可在组合编辑页选此账户试跑，检查能否换算手数。缺少乘数时，可通过已连接的期货账户按品种下载合约资料，或改用数量目标。
+- 在「调仓记录」查看目标、实际模拟成交、费用和失败原因。原有信号记录仍可查询。在「模拟绩效」查看绩效与成交分析。

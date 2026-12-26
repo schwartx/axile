@@ -86,11 +86,9 @@ impl Account {
                 frame.observation = from_value(snapshot)?;
             }
             Topic::Performance => {
-                let follow = self.plugin.manifest["signal"] == true
-                    && self.config.lock().unwrap()["account_config"]["follow_target"] == true;
                 frame.performance = from_value(db::account_returns(
                     &self.path,
-                    &json!({"account_id":self.account_id,"follow":follow}),
+                    &json!({"account_id":self.account_id,"follow":self.plugin.manifest["signal"] == true}),
                 )?)?;
             }
             Topic::Result => frame.result = from_value(db::last_execution(&self.path, &args())?)?,

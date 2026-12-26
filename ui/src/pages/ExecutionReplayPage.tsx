@@ -1,3 +1,4 @@
+import { journalLabels, useJournalBroker } from '@/features/account/useAccountNavigation'
 import type { BackLinkProps } from '@/components/ui/BackLink'
 import { ReplayRuntimeGate } from '@/features/replay/ReplayRuntimeGate'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -33,6 +34,7 @@ type LoadedExecution = { key: string; value: LoadedPart[] | null; error: Error |
 export function ExecutionReplayPage() {
   const { id, executionId = '' } = useParams(), accountId = Number(id)
   const location = useLocation()
+  const labels = journalLabels(useJournalBroker(accountId))
   const journalPath = `/accounts/${accountId}/executions`
   const detailPath = `${journalPath}/${executionId}`
   const requestedReturn = (location.state as { replayReturn?: { to?: string; state?: { journalReturn?: string; performanceReturn?: string; signalVisit?: unknown } } } | null)?.replayReturn
@@ -42,7 +44,7 @@ export function ExecutionReplayPage() {
   const journalReturn = typeof returnPath === 'string' && [journalPath, `/accounts/${accountId}/signals`]
     .some(path => returnPath === path || returnPath.startsWith(`${path}?`)) ? returnPath : undefined
   const performanceReturn = detailState?.performanceReturn === `/accounts/${accountId}/history` ? detailState.performanceReturn : undefined
-  const back: BackLinkProps = fromJournal ? { to: requestedReturn!.to!, label: '返回执行记录', viewTransition: false }
+  const back: BackLinkProps = fromJournal ? { to: requestedReturn!.to!, label: '返回' + labels.records, viewTransition: false }
     : { to: detailPath, label: '返回执行详情', viewTransition: false, state: detailState ? { journalReturn, performanceReturn, signalVisit: detailState.signalVisit } : undefined }
   return <ReplayRuntimeGate back={back}><OriginalExecutionReplayPage back={back} /></ReplayRuntimeGate>
 }
