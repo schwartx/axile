@@ -8,6 +8,7 @@ import type { CurrentOrder } from '@/lib/api/orders'
 import { isActiveExecution } from '@/features/dashboard/execProgress'
 import { positionAttributes } from '@/features/account/positionRecordsModel'
 import { holdingBook } from '@/features/account/holdingDetailModel'
+import { isQuantizedZero } from '@/features/account/sizingEvidenceModel'
 /**
  * 把执行事件流 + 附件组合成「执行详情」视图模型（纯函数，与组件解耦、便于测试）。
  *
@@ -904,21 +905,17 @@ export function buildExecutionDetail(
     return buildSymbolChain(row, startedAt, orders, decisions, skips, pnlBefore, pnlAfter)
   })
 
-  const reachedCount = symbols.filter((s) => s.reached === true).length
-  const quantizedZeroCount = symbols.filter((s) => {
-    const sizing = s.sizing
-    return Boolean(
-      s.reached === true
-        && sizing
-        && sizing.reason_code === 'COMMON.SIZING.BELOW_MIN_QUANTITY'
-        && sizing.raw_quantity != null
-        && Math.abs(sizing.raw_quantity) > 1e-9
-        && sizing.target_quantity != null
-        && Math.abs(sizing.target_quantity) <= 1e-9,
-    )
-  }).length
-  const tradedReachedCount = symbols.filter((s) => s.reached === true && Math.abs(s.filled) > 1e-9).length
-  const alreadyReachedCount = reachedCount - tradedReachedCount - quantizedZeroCount
+  // 取整到零也可能实际平仓。已成交的品种只计入成交到位。
+  let tradedReachedCount = 0
+  let quantizedZeroCount = 0
+  let alreadyReachedCount = 0
+  for (const s of symbols) {
+    if (s.reached !== true) continue
+    if (Math.abs(s.filled) > 1e-9) tradedReachedCount++
+    else if (isQuantizedZero(s.sizing)) quantizedZeroCount++
+    else alreadyReachedCount++
+  }
+  const reachedCount = tradedReachedCount + quantizedZeroCount + alreadyReachedCount
   // 「项失败」是逐只成交结果口径：真正判失败的品种数，而非 ERROR 事件数。对账失败等
   // 生命周期 ERROR 只是逐只失败的回声，重复计入会虚增（交给脊柱表达即可）。
   const failedCount = symbols.filter((s) => s.action === 'failed').length
