@@ -25,6 +25,7 @@ function operationName(operation: string): string {
     case 'cancel_order': return '撤单'
     case 'query_order': return '查询委托'
     case 'query_account': return '查询资金'
+    case 'query_positions': return '查询持仓'
     case 'query_trades': return '查询成交'
     default: return '其他操作'
   }

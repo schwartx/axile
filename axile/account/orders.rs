@@ -359,7 +359,11 @@ impl Account {
             return Err(Error::unsupported("该交易接口暂不支持流水同步，请手工录入"));
         }
         if assets {
-            let data = self.with_query(|broker| broker.assets(None, false))?;
+            let data = self.with_query(|broker| {
+                broker
+                    .assets(None, false)
+                    .inspect_err(|error| self.record_query_block(error))
+            })?;
             db::asset_snapshot_write(
                 &self.path,
                 &json!({"account_id":self.account_id,"created_at":self.clock.now(),"account_assets":super::ledger::snapshot::basis_json(&data)}),
