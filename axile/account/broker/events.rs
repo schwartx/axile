@@ -3,8 +3,36 @@ use super::*;
 use crate::runtime::trace;
 use crate::runtime::{price::PriceData, Topic};
 use axile_accounting::resident::TradeTerms;
+use std::collections::HashSet;
 
 impl Host {
+    fn set_read_only_orders(&self, a: &Account, data: Value) -> Result<()> {
+        let mut next: ReadOnlyOrders = serde_json::from_value(data)?;
+        let mut keys = HashSet::new();
+        for order in &next.rows {
+            if order.symbol.is_empty()
+                || order.order_id.is_empty()
+                || !keys.insert((&order.symbol, &order.order_id))
+                || order.status.is_empty()
+                || axile_accounting::activity::active(&order.status)
+                || axile_accounting::activity::terminal(&order.status)
+                || order.execution_id.is_some()
+                || order.volume < 0.
+                || !(0.0..=order.volume).contains(&order.remaining_volume)
+            {
+                return Err(Error::invalid("只读委托快照无效"));
+            }
+        }
+        let mut view = self.read_only_orders.lock().unwrap();
+        if next.rows != view.rows || next.error != view.error {
+            next.revision = view.revision + 1;
+            *view = next;
+            drop(view);
+            a.notify(Topic::Orders);
+        }
+        Ok(())
+    }
+
     pub(super) fn accept_quote(
         &self,
         a: &Account,
@@ -315,6 +343,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
         };
         match text(&name)? {
             "observation" => a.observe(data),
+            "read_only_orders" => host.set_read_only_orders(a, data)?,
             "market_changed" => {
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);

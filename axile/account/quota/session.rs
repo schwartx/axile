@@ -1,8 +1,7 @@
 //! 主会话、人工操作与后台查询共用账户计数器。
 use super::counters::{Counters, Identity, Shared};
 use crate::runtime::ledger::Ledger;
-use crate::runtime::pb::Quota;
-use crate::runtime::{clock::Clock, id, quota::QuotaStream, Account, Control, Error, Result};
+use crate::runtime::{clock::Clock, id, pb, quota::QuotaStream, Account, Control, Error, Result};
 use axile_storage::account::{parse_override, resolve, EffectiveAccountControlPolicy};
 use axile_storage::quota::Snapshot;
 use std::{
@@ -188,9 +187,7 @@ impl Risk {
         let guard = self.create(account, run, operation, control)?;
         let mut state = self.state.lock().unwrap();
         state.primary = Some(guard);
-        if operation.is_none() {
-            state.last = None;
-        }
+        state.last = None;
         Ok(())
     }
 
@@ -239,25 +236,31 @@ impl Risk {
             committed,
         )
     }
-    pub fn snapshot(&self, account: &Account, display: bool) -> Result<Quota> {
+    pub(crate) fn sample(&self, account: &Account, display: bool) -> Result<pb::Quota> {
         let (primary, last) = {
             let state = self.state.lock().unwrap();
             (state.primary.clone(), state.last.clone())
         };
-        let mut sample = Quota {
+        let mut sample = pb::Quota {
             sampled_at_ms: account.clock.ms(),
             snapshot: last,
             ..Default::default()
         };
         if let Some(guard) = primary {
-            sample.snapshot = Some(self.frame(&guard, display, None)?);
+            let frame = self.frame(&guard, display, None)?;
+            // 资产核对和连接准备也会占用主会话，但它们不是调仓执行。
+            if guard.identity.context_kind == "account_operation" {
+                sample.account_waiting.clone_from(&frame.waiting);
+                sample.account_waiting_total = frame.waiting_total;
+            }
+            sample.snapshot = Some(frame);
         } else if display {
-            // 手动操作没有主执行，队列属于账户，不能写入已结束的执行。
+            // 手动撤单和查委托可能只开独立会话，不能把它们写进上次执行的快照。
             (sample.account_waiting, sample.account_waiting_total) = self
                 .native
                 .lock()
                 .unwrap()
-                .account_waiting(account.account_id, sample.sampled_at_ms)?;
+                .waiting_for(Some(account.account_id as u128), sample.sampled_at_ms)?;
         }
         Ok(sample)
     }
@@ -265,18 +268,10 @@ impl Risk {
     fn release(&self, account: &Account, guard: Session, primary: bool) -> Result<()> {
         let result = self.flush(account, &guard, true);
         if primary {
-            // 连接准备和账户查询也会占用主会话，正常结束不覆盖调仓终态。
-            let retain = guard.identity.context_kind == "execution" || result.is_err();
-            let final_frame = if retain {
-                self.frame(&guard, true, Some(result.is_ok())).ok()
-            } else {
-                None
-            };
+            let final_frame = self.frame(&guard, true, Some(result.is_ok())).ok();
             let mut state = self.state.lock().unwrap();
             state.primary = None;
-            if retain {
-                state.last = final_frame;
-            }
+            state.last = final_frame;
         }
         self.native
             .lock()

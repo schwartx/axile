@@ -263,7 +263,8 @@ impl Driver {
                     let rules = &mut plan.rules;
                     rules.clear = self.clearing || *risk;
                     let position = planning.position(&plan.symbol, !opening && rules.managed())?;
-                    let evidence = position.size_target(&plan.symbol, *weight, &plan.pricing)?;
+                    let sizing = position.size_target(&plan.symbol, *weight, &plan.pricing)?;
+                    let evidence = sizing.values;
                     let quantity = evidence.2;
                     let step = evidence.4;
                     let reason = evidence.8;
@@ -279,8 +280,7 @@ impl Driver {
                     // 重定价替换本轮数量依据，已准备过的策略仍用于解释减仓结果。
                     let record = self.evidence.entry(plan.symbol.clone()).or_default();
                     record.strategy = true;
-                    record.sizing =
-                        Some(crate::sizing::Sizing::new(*weight, &plan.pricing, evidence));
+                    record.sizing = Some(sizing);
                     let Some(target) = quantity else {
                         rejected.push((
                             plan.symbol,
@@ -307,7 +307,11 @@ impl Driver {
                     } else {
                         step
                     };
-                    rules.min_quantity = if rules.offset { None } else { plan.pricing.6 };
+                    rules.min_quantity = if rules.offset {
+                        Default::default()
+                    } else {
+                        plan.pricing.6
+                    };
                     // 审计证据会折算计价币，发送校验必须与委托价格使用同一原币。
                     rules.min_notional = plan.pricing.7.unwrap_or(0.);
                     sized.push((plan, target, position));

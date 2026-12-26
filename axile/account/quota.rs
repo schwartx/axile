@@ -34,8 +34,8 @@ impl QuotaStream {
         });
     }
 
-    // 排队和离队本身不改变计数，仍需唤醒订阅者重新采样。
-    pub fn waiting_changed(&self) {
+    // 入队与出队本身不修改计数，仍要通知监控重新采样。
+    pub(super) fn queue_changed(&self) {
         self.0.send_if_modified(|state| state.is_some());
     }
 

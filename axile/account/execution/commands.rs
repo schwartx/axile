@@ -488,12 +488,12 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         Ok(key.1)
     });
     let failure = if let Err(e) = &result {
-        let rejected = !authorized || e.details["order_rejected"] == true;
-        let failure = book.fail_send(symbol, cmd.ticket, rejected);
-        // 释放发送占用只说明结果已确定。已授权后收到明确拒单，和未下发的拦截分开记录。
-        let outcome = match (&failure, authorized, rejected) {
-            (Ok(false), false, _) => "blocked",
-            (Ok(false), true, true) => "rejected",
+        let rejected = e.details["order_rejected"] == true;
+        let failure = book.fail_send(symbol, cmd.ticket, !authorized || rejected);
+        // 即使同步拒单，账本已有相冲突的回报时仍需核对。
+        let outcome = match &failure {
+            Ok(false) if !authorized => "blocked",
+            Ok(false) if rejected => "rejected",
             _ => "unknown",
         };
         book.record_failure((

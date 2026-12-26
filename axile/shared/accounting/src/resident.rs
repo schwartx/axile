@@ -256,7 +256,7 @@ impl Resident {
     pub fn disconnect(&mut self, message: Option<String>, started: Option<String>) {
         self.account.invalidate();
         if self.execution().is_some() {
-            self.session.execution.interruption = Some("账户连接中断".into());
+            self.session.execution.interruption = Some(session::Interruption::Disconnected);
         }
         self.session.invalidate(message.unwrap_or_default());
         self.session.basis = None;
@@ -294,8 +294,8 @@ impl Resident {
         self.trim_terminal();
     }
 
-    pub fn interruption(&self) -> Option<&str> {
-        self.session.execution.interruption.as_deref()
+    pub fn interruption(&self) -> Option<&session::Interruption> {
+        self.session.execution.interruption.as_ref()
     }
 
     pub(crate) fn register_submission(&mut self, key: Key) {
@@ -812,7 +812,7 @@ impl Resident {
         let (key, fields, info) = row;
         // 历史查询不允许覆盖柜台实时回报。
         if let Some(entity) = self.session.reference(&key) {
-            entity.write().observe_creation(&fields, &info);
+            entity.write().confirm_creation(&fields, &info);
             self.session.activity.observe(key, entity);
             return;
         }
@@ -820,7 +820,6 @@ impl Resident {
         let entity = activity.orders.get(&key).cloned().unwrap_or_default();
         {
             let mut old = entity.write();
-            old.observe_creation(&fields, &info);
             if (old.terminal() && !crate::activity::terminal(&fields.4)) || old.fields.5 > fields.5
             {
                 return;
@@ -848,11 +847,15 @@ impl Resident {
             if !known.agrees(&row.1, &row.2) {
                 return Err(invalid("补查成交与已有回报冲突"));
             }
-            known.info.realized_pnl = known.info.realized_pnl.or(row.2.realized_pnl);
             known.info.is_maker = known.info.is_maker.or(row.2.is_maker);
-            if known.info.quote_asset.is_empty() {
+            row.2.is_maker = known.info.is_maker;
+            if known.info.quote_asset.is_empty()
+                && known.fields == row.1
+                && known.info.realized_pnl == row.2.realized_pnl
+            {
                 known.info.quote_asset.clone_from(&row.2.quote_asset);
             }
+            known.info.realized_pnl = known.info.realized_pnl.or(row.2.realized_pnl);
             if known.info.commission.is_none() && row.2.commission.is_some() {
                 known.info.commission = row.2.commission;
                 known
@@ -935,7 +938,7 @@ impl Resident {
         let query = self.session.activity.queries.entry(symbol).or_default();
         query.scope = scope;
         query.time = time;
-        // 未核对的类别保留上次状态。只有本次成功核对才用空列表清除告警。
+        // 本次未核对的类别保留上次告警。核对成功时用空列表清除对应告警。
         if let Some(errors) = orders {
             query.order_errors = errors;
         }

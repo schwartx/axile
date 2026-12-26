@@ -75,6 +75,7 @@ impl Shutdown {
             }
             Cleanup::Cancel(key) => {
                 let (state, reason) = match reply.failure {
+                    // 交易时段或流控在发送前拒绝撤单，原委托的终态仍由后续查询确定。
                     Some(f)
                         if matches!(
                             f.code.as_str(),

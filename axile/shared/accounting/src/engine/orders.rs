@@ -677,6 +677,7 @@ impl Job {
         } else {
             vec![(total, if closing { "close" } else { "open" })]
         };
+        let minimum = self.rules.min_quantity.for_order(closing);
         for (parent, mut amount) in limits {
             for (capacity, offset) in &mut legs {
                 let mut volume = amount.min(*capacity);
@@ -701,15 +702,11 @@ impl Job {
                         quantity,
                         price,
                         offset,
-                        min: self.rules.min_quantity,
+                        min: minimum,
                         notional: self.rules.min_notional,
                         closing,
                     });
-                    if self
-                        .rules
-                        .min_quantity
-                        .is_some_and(|v| quantity < v && !crate::execution::same_fill(quantity, v))
-                    {
+                    if crate::sizing::below_quantity(quantity, minimum) {
                         return Err(Failure::blocked(
                             "COMMON.SIZING.BELOW_MIN_QUANTITY",
                             "委托量小于交易所最小数量",
@@ -943,8 +940,10 @@ impl Job {
                     && !book.session.get(key).is_some_and(|order| order.terminal())
                 {
                     // 流控在发出前拒绝了撤单。保留原单的占用，禁止重报，后续成交仍按回报入账。
-                    f.message
-                        .push_str("，撤单未发送，原委托可能仍有效，请核对最近委托");
+                    f.message = format!(
+                        "{}，撤单请求未发送，原委托 {} {} 可能仍有效，请核对最近委托",
+                        f.message, key.0, key.1
+                    );
                     op.result = Some(Err(f));
                 } else if f.code == "COMMON.CANCEL.RESTRICTED" {
                     op.result = Some(Err(f));

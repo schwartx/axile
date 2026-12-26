@@ -45,7 +45,11 @@ ABI v4 要求核心和插件一起重新编译。插件在 `AxBrokerApi` 中填�
 
 `AxOrder.identity` 和 `AxCancelRequest.identity` 共用 `AxIdentity`。字段名唯一，键值均为 UTF-8，保留空格。空指针表示缺省，非空指针配零行表示空映射。撤单仍须核对合约和委托号。CTP 的系统号仅在成交关联时去除首尾空格，撤单使用柜台原值。
 
+常驻账户在创建插件时可声明 `supports_read_only_orders=true`。此时插件可通过 `AxHost.event` 发送 `read_only_orders`，其中 `rows` 是全账户仍在途的只读 `LiveOrder` 列表。使用独立的委托编号和明确的只读状态，不能与普通委托重号。快照不完整时保留上次的行，提供 `error` 说明原因。单品种核对也要保留其他品种的记录。只读委托不会进入执行账本、自动撤单和成交关联。
+
 委托、成交、资金和持仓只传递业务字段。成交的已实现盈亏使用 `AxTrade.realized_pnl`，由 `has_realized_pnl` 区分零值和未知值。账户数据库升级到 0055 时回填历史盈亏，后续分析直接读取成交列。
+
+插件可选导出 `int32_t axile_broker_trade_maker_v1(const AxTrade *)`。宿主仅在 `AxHost.trade` 或 `AxCall.trades` 同步回调内用原行指针查询，不保留指针。返回 1 表示本账户被动成交，0 表示主动成交，未知返回 -1。公开市场成交流的买方标记不能代替本账户标记。该扩展不改变 ABI v4 的结构体布局。执行详情仅在逐笔标记齐全且数量与对账一致时采用柜台结果，其他情况会标明盘口估算或省略判读。
 
 诊断字段由插件按白名单写入 Trace。原生插件通过 `axile_broker_schemas_v1` 提供静态布局，宿主返回的基址加上布局下标后，使用 `2 * (base + index + 1)` 作为编号。异步回报通过 `axile_broker_trace_v1` 把字段和宿主回调放入同一条记录。Python 插件可直接调用 `trace(a, b, c)`。只传基础类型，禁止写入密钥或签名。源码映射保存在构建机。
 

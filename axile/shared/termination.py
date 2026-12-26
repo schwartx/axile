@@ -26,12 +26,12 @@ class ExecutionTerminated(RuntimeError):
     acked_at : str | None
         执行线程首次确认终止的时间。
     trigger : str
-        终止来源包括人工、总超时、交易断线和外部委托。
+        终止来源包括人工、总超时、交易断线、外部委托及发送结果未知且回报归属待确认。
 
     Notes
     -----
     ``trigger`` 记录终止来源，``mode`` 决定是否请求撤单。人工终止时由调用方指定模式。
-    断线、外部委托和总超时使用 ``graceful``，本轮停止发新单，未决委托仍由账本跟踪。
+    非人工终止使用 ``graceful``，本轮停止发新单，未决委托仍由账本跟踪。
     """
 
     def __init__(

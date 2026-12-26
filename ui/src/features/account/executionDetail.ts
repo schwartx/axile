@@ -3,11 +3,12 @@ import { algorithmTimeLabel } from '@/features/account/algorithmSchedule'
 import { catalogEvidence } from '@/features/history/executionErrorAdapter'
 import { executionOutcome, executionTermination, isSessionClosedSkip, outcomeOf, type OutcomeView } from '@/features/account/executionOutcome'
 import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
-import { recordOrders } from './recordOrders'
+import { isTerminalOrderStatus, recordOrders } from '@/features/account/recordOrders'
 import type { CurrentOrder } from '@/lib/api/orders'
 import { isActiveExecution } from '@/features/dashboard/execProgress'
 import { positionAttributes } from '@/features/account/positionRecordsModel'
 import { holdingBook } from '@/features/account/holdingDetailModel'
+import { isQuantizedZero } from '@/features/account/sizingEvidenceModel'
 /**
  * 把执行事件流 + 附件组合成「执行详情」视图模型（纯函数，与组件解耦、便于测试）。
  *
@@ -41,7 +42,7 @@ export interface SymbolChain {
   action: ChainAction
   /** 执行前带号持仓。 */
   before: number | null
-  /** 执行后带号持仓。 */
+  /** 执行后带号持仓，待核对时不把查询值或缺失值当成确认空仓。 */
   after: number | null
   observedBefore: number | null
   observedAfter: number | null
@@ -288,10 +289,6 @@ function orderKey(symbol: unknown, orderId: unknown): string {
   return JSON.stringify([symbol, orderId])
 }
 
-function isTerminalOrderStatus(status: unknown): boolean {
-  return ['已成交', '已撤销', '已拒绝', '已过期'].includes(asStr(status))
-}
-
 function checkpointOrders(events: ExecutionEvent[]): Map<string, Dict> {
   const orders = new Map<string, Dict>()
   for (const event of events) {
@@ -387,10 +384,12 @@ function buildSymbolChain(
 ): SymbolChain {
   const symbol = asStr(recon.symbol)
   const before = asNum(recon.before)
-  const after = asNum(recon.after)
+  // 与存储层的对账口径一致。开仓被阻断时可能只有原因码，没有显式 false。
+  const positionPending = recon.position_confirmed === false || recon.reason_code === 'COMMON.POSITION.UNCONFIRMED'
+  const after = positionPending ? null : asNum(recon.after)
   const target = asNum(recon.target)
   // PARTIAL 也可能是持仓已到位但订单收尾失败；执行状态不能覆盖持仓对账事实。
-  const reached = typeof recon.reached === 'boolean' ? recon.reached : null
+  const reached = !positionPending && typeof recon.reached === 'boolean' ? recon.reached : null
   const order = orders.get(symbol)
   const decision = decisions.get(symbol)
   const skipReason = skips.get(symbol)
@@ -431,7 +430,7 @@ function buildSymbolChain(
     after,
     observedBefore: before,
     observedAfter: after,
-    positionPending: recon.position_confirmed === false,
+    positionPending,
     queriedAfter: asNum(recon.position_observed),
     expectedAfter: asNum(recon.expected_volume),
     target,
@@ -447,9 +446,9 @@ function buildSymbolChain(
     terminalStatus,
     clientOrderId: order?.clientOrderId ?? null,
     legSeconds: diffSeconds(startedAt, order?.ts ?? null),
-    attainedRatio: asNum(recon.attained_ratio),
+    attainedRatio: positionPending ? null : asNum(recon.attained_ratio),
     reached,
-    drift: asNum(recon.drift) ?? 0,
+    drift: positionPending ? 0 : asNum(recon.drift) ?? 0,
     pnlBefore: pnlBefore.get(symbol) ?? null,
     pnlAfter: pnlAfter.get(symbol) ?? null,
     tca: (asDict(recon.tca) as SymbolTca | null) ?? null,
@@ -574,6 +573,7 @@ function symbolPhase(s: SymbolChain): 'reduce' | 'increase' | 'both' | 'none' {
     case 'flip':
       return 'both'
     case 'aligned':
+    case 'unknown':
       return 'none'
     default:
       if (s.before == null || s.target == null) return 'none'
@@ -684,7 +684,9 @@ function buildSpine(
     // 全部到位无动作（aligned）时也给一个标记，别让脊柱在此断档。
     if (phase1.length === 0 && phase2.length === 0) {
       const skipped = results.filter(s => s.action === 'skipped' && !s.broken).length
-      nodes.push({ key: 'phase', label: '逐只执行', detail: skipped ? `${skipped} 只休市跳过` : `${results.length} 只无变动`, time: '', status: 'INFO', broken: false })
+      const unknown = results.filter(s => s.action === 'unknown').length
+      const detail = unknown ? `${unknown} 只持仓变化未知` : skipped ? `${skipped} 只休市跳过` : `${results.length} 只无变动`
+      nodes.push({ key: 'phase', label: '逐只执行', detail, time: '', status: 'INFO', broken: false })
     }
   }
   if (afterContent && !(sessionClosed && snapshotSource(afterContent, afterAssets) === 'unavailable')) {
@@ -821,8 +823,11 @@ export function buildExecutionDetail(
   const recordedRows = recordedSymbols ? Object.entries(recordedSymbols).map(([symbol, value]) => {
     const result = asDict(value) ?? {}
     const evidence = recon?.symbols.find(row => row.symbol === symbol)
-    return { ...evidence, ...result, symbol, target: result.target_volume ?? evidence?.target,
-      orders: recordOrders({ ...result, symbol }, evidence?.orders ?? []) }
+    const row = { ...evidence, ...result, symbol, target: result.target_volume ?? evidence?.target,
+      orders: recordOrders({ ...result, symbol }, evidence?.orders) }
+    // 核对行已从冻结输入补齐权重和乘数。旧记录缺少核对依据时仍取原始结果。
+    if (evidence?.sizing) row.sizing = evidence.sizing
+    return row
   }) : recon?.symbols ?? []
   const checkpoints = checkpointOrders(events)
   const bySymbol = new Map<string, Dict>(
@@ -889,21 +894,17 @@ export function buildExecutionDetail(
     return buildSymbolChain(row, startedAt, orders, decisions, skips, pnlBefore, pnlAfter)
   })
 
-  const reachedCount = symbols.filter((s) => s.reached === true).length
-  const quantizedZeroCount = symbols.filter((s) => {
-    const sizing = s.sizing
-    return Boolean(
-      s.reached === true
-        && sizing
-        && sizing.reason_code === 'COMMON.SIZING.BELOW_MIN_QUANTITY'
-        && sizing.raw_quantity != null
-        && Math.abs(sizing.raw_quantity) > 1e-9
-        && sizing.target_quantity != null
-        && Math.abs(sizing.target_quantity) <= 1e-9,
-    )
-  }).length
-  const tradedReachedCount = symbols.filter((s) => s.reached === true && Math.abs(s.filled) > 1e-9).length
-  const alreadyReachedCount = reachedCount - tradedReachedCount - quantizedZeroCount
+  // 取整到零也可能实际平仓。已成交的品种只计入成交到位。
+  let tradedReachedCount = 0
+  let quantizedZeroCount = 0
+  let alreadyReachedCount = 0
+  for (const s of symbols) {
+    if (s.reached !== true) continue
+    if (Math.abs(s.filled) > 1e-9) tradedReachedCount++
+    else if (isQuantizedZero(s.sizing)) quantizedZeroCount++
+    else alreadyReachedCount++
+  }
+  const reachedCount = tradedReachedCount + quantizedZeroCount + alreadyReachedCount
   // 「项失败」是逐只成交结果口径：真正判失败的品种数，而非 ERROR 事件数。对账失败等
   // 生命周期 ERROR 只是逐只失败的回声，重复计入会虚增（交给脊柱表达即可）。
   const failedCount = symbols.filter((s) => s.action === 'failed').length

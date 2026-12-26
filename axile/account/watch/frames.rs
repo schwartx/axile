@@ -136,6 +136,13 @@ impl Account {
             short_leverage: data["short_leverage"].as_f64(),
             portfolio_id: data["portfolio_id"].as_i64(),
             updated_at: data["updated_at"].as_str().unwrap_or_default().into(),
+            forbidden_symbols: data["forbidden_symbols"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
         }
     }
 

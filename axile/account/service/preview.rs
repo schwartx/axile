@@ -128,26 +128,15 @@ impl Account {
                 return Ok(reply);
             }
         };
-        let facts = json!({"curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
+        let facts = json!({"strategy_target":raw["targets"],"weight_precision":config["weight_precision"],
+            "curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],
             "product_algorithms":{},"trade_rules":config["trade_rules"]});
         match self.with_query(|broker| self.preview_rows(broker, &facts)) {
             Ok(_) if self.clock.monotonic() >= deadline => {
                 reply.planning_error = "组合计算超时".into()
             }
-            Ok(mut rows) => {
-                for row in rows.as_array_mut().into_iter().flatten() {
-                    let Some(symbol) = row["symbol"].as_str() else {
-                        continue;
-                    };
-                    if row["sizing_mode"].is_string() {
-                        let strategy = raw["targets"].get(symbol);
-                        let normalized = weights.get(symbol);
-                        db::sizing_weights(row, strategy, normalized, &config["weight_precision"]);
-                    }
-                }
-                reply.rows = serde_json::from_value(rows)?;
-            }
+            Ok(rows) => reply.rows = serde_json::from_value(rows)?,
             Err(error) => reply.planning_error = error.message,
         }
         Ok(reply)
@@ -196,6 +185,14 @@ impl Account {
                     .remove(&symbol)
                     .ok_or_else(|| Error::invalid("定量结果缺失"))?
             };
+            if row["sizing_mode"].is_string() {
+                db::sizing_weights(
+                    &mut row,
+                    facts["strategy_target"].get(&symbol),
+                    facts["curr_target"].get(&symbol),
+                    &facts["weight_precision"],
+                );
+            }
             delta(&mut row, self.market_schedule == MarketSchedule::CnStock);
             rows.push(row);
         }

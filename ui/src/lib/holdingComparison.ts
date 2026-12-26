@@ -1,12 +1,40 @@
 import type { Position } from '@/lib/api/runtime/account_pb'
-import type { AccountRebalancePlan, AccountRebalancePlanRow, TargetWeightSnapshot } from '@/types/api'
+import type { Account, AccountRebalancePlan, AccountRebalancePlanRow, TargetWeightSnapshot } from '@/types/api'
 
 const EPS = 1e-9
+
+export type SymbolControls = Pick<Account, 'broker_type'> & Partial<Pick<Account, 'forbidden_symbols' | 'risk_symbols'>>
+
+export function matchesControl(symbol: string, controls: SymbolControls | null | undefined, key: 'forbidden_symbols' | 'risk_symbols') {
+  const codes = controls?.[key]
+  if (!controls || !codes?.length) return false
+  if (codes.includes(symbol)) return true
+  if (controls.broker_type !== 'ctp' && controls.broker_type !== 'tq') return false
+  const match = /^(?:([a-z]+)\.)?([a-z]+)\d{3,4}$/i.exec(symbol)
+  if (!match) return false
+  const [, exchange, product] = match
+  return codes.some(code => {
+    const [market, name] = code.split('.')
+    return (!exchange || market === exchange.toUpperCase()) && name?.toLowerCase() === product.toLowerCase()
+  })
+}
 
 export function displayTarget(target: TargetWeightSnapshot, positions?: Position[] | null) {
   const closed = new Set(target.portfolio_closed_symbols)
   if (!target.previous || !positions?.every(p => p.symbol && closed.has(p.symbol))) return target
   return { ...target.previous, closed_calculation: { calculated_at: target.calculated_at!, symbols: target.portfolio_closed_symbols! } }
+}
+
+export function forbiddenCount(plan: AccountRebalancePlan | null): number {
+  return plan?.rows.filter(row => row.action === 'forbidden').length ?? 0
+}
+
+// 持仓偏离仍计入风险提示，禁投部分不产生调仓动作。
+export function adjustmentText(off: number, plan: AccountRebalancePlan | null): string {
+  const held = forbiddenCount(plan)
+  if (!held) return `${off} 只待调整`
+  if (held === off) return `${held} 只禁投，保留原仓`
+  return `${off - held} 只待调整 · ${held} 只禁投`
 }
 
 function action(current: number, target: number): AccountRebalancePlanRow['action'] {
@@ -18,7 +46,7 @@ function action(current: number, target: number): AccountRebalancePlanRow['actio
 }
 
 export function compareHoldings(target: TargetWeightSnapshot | null, positions: Position[] | null, equity: number | undefined,
-  observedAt: string | null, signal = false): AccountRebalancePlan | null {
+  observedAt: string | null, signal = false, controls?: SymbolControls): AccountRebalancePlan | null {
   if (!target?.calculated_at || !positions || !target.quantities) return null
   const quantity = target.target_mode === 'quantity'
   if (!quantity && !signal && !Number.isFinite(equity)) return null
@@ -45,11 +73,13 @@ export function compareHoldings(target: TargetWeightSnapshot | null, positions: 
     const { lots, value } = current.get(symbol) ?? { lots: 0, value: 0 }
     const goal = quantities[symbol] ?? 0
     const move = action(lots, goal)
+    const aligned = move === 'aligned'
+    const forbidden = !signal && !aligned && matchesControl(symbol, controls, 'forbidden_symbols')
     rows.push({
       symbol, current_quantity: lots, target_quantity: goal,
       current_weight: quantity || value == null ? null : equity && equity > 0 ? value / equity : 0,
       target_weight: quantity ? null : weights[symbol] ?? 0,
-      action: move, aligned: move === 'aligned', side: move === 'aligned' ? 'none' : lots < goal ? 'buy' : 'sell',
+      action: forbidden ? 'forbidden' : move, aligned, side: aligned || forbidden ? 'none' : lots < goal ? 'buy' : 'sell',
       reference_quote_time: target.reference_quote_times?.[symbol],
     })
   }

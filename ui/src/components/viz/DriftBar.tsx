@@ -8,6 +8,7 @@ const FULL_SCALE = 100
 /** 逐只动作标签：翻向属「注意」走琥珀，其余仓位调整均为中性过程步。 */
 const ACTION_TAG: Record<RebalanceRow['action'], { text: string; cls: string }> = {
   aligned: { text: '到位', cls: 'text-ink-3' },
+  forbidden: { text: '禁投', cls: 'text-ink-3' },
   open: { text: '建仓', cls: 'text-ink-3' },
   close: { text: '清仓', cls: 'text-ink-3' },
   increase: { text: '加仓', cls: 'text-ink-3' },
@@ -55,7 +56,7 @@ function SegDetail({ row, turnover }: { row: RebalanceRow; turnover: number }) {
  * 这一只（与明细同口径，均取服务端调仓计划）。段可 Tab 聚焦，键盘同样可唤出卡。
  */
 export function DriftBar({ rows }: { rows: RebalanceRow[] }) {
-  const segs = rows.filter((r) => r.action !== 'aligned')
+  const segs = rows.filter((r) => r.side !== 'none')
   if (segs.length === 0) return null
   const turnover = segs.reduce((s, r) => s + r.amount, 0)
   const fillPct = Math.min(FULL_SCALE, turnover)

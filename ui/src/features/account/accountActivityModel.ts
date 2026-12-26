@@ -1,4 +1,5 @@
 import type { AccountActivity, CurrentOrder, OperationFailure } from '@/lib/api/orders'
+import { operationName as controlOperationName } from '@/features/account/controlPreferences'
 import { shanghaiTime } from '@/features/account/executionValues'
 
 export type ActivityTab = 'positions' | 'trades' | 'orders' | 'pending' | 'failures' | 'operations'
@@ -27,7 +28,7 @@ function operationName(operation: string): string {
     case 'query_account': return '查询资金'
     case 'query_positions': return '查询持仓'
     case 'query_trades': return '查询成交'
-    default: return '其他操作'
+    default: return controlOperationName(operation) || '其他操作'
   }
 }
 

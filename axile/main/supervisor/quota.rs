@@ -1,4 +1,4 @@
-//! 额度变化触发合并采样。仅有订阅者且确实排队时更新等待时长。
+//! 额度变化触发合并采样。有订阅者查看等待队列时，额外刷新已等待和预计剩余时间。
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -39,13 +39,25 @@ impl Monitor {
             if let Err(error) = self.refresh(owner, None).await {
                 owner.events.failed(0, format!("额度监控采样失败: {error}"));
             }
-            let ticking = self.latest.receiver_count() > 0
-                && self.latest.borrow().as_ref().is_some_and(|p| p.waiting);
-            tokio::select! {
-                _ = self.changed.notified() => {}
-                _ = tokio::time::sleep(Duration::from_millis(500)), if ticking => {}
+            if self.tracking_queue() {
+                // 所有订阅者共用一次采样。放行、终止等事件仍立即唤醒监控。
+                tokio::select! {
+                    _ = self.changed.notified() => continue,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                    _ = self.latest.closed() => {}
+                }
             }
+            self.changed.notified().await;
         }
+    }
+
+    fn tracking_queue(&self) -> bool {
+        self.latest.receiver_count() > 0
+            && self
+                .latest
+                .borrow()
+                .as_ref()
+                .is_some_and(|frame| frame.waiting)
     }
 
     pub async fn refresh(&self, owner: &Manager, account: Option<i64>) -> Result<Option<Vec<u8>>> {
@@ -84,7 +96,14 @@ impl Monitor {
                 );
             }
         }
-        let waiting = display && sources.values().any(|s| s.current_waiting().1 > 0);
+        // 已结束会话会保留最后一帧，不能用其历史队列启动定时采样。
+        let waiting = sources.values().any(|s| {
+            !s.stale
+                && (s.account_waiting_total > 0
+                    || s.snapshot
+                        .as_ref()
+                        .is_some_and(|f| f.committed.is_none() && f.waiting_total > 0))
+        });
         let path = owner.options.database.clone();
         let state = self.state.clone();
         let frames = tokio::task::spawn_blocking(move || {
@@ -122,8 +141,8 @@ impl Monitor {
     pub async fn subscribe(&self, owner: &Manager) -> Result<Feed> {
         let rx = self.latest.subscribe();
         self.refresh(owner, None).await?;
-        // 观察者可能在请求入队后才订阅，不能等到下一次扣额才开始计时。
-        if rx.borrow().as_ref().is_some_and(|p| p.waiting) {
+        // 首位订阅者可能在请求排队后才接入，此前监控只等待额度变化。
+        if self.tracking_queue() {
             self.changed.notify_one();
         }
         Ok(Feed { rx, last: None })

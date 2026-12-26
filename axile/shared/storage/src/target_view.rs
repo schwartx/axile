@@ -236,6 +236,7 @@ fn sizing(
 pub fn sizing_config(config: &Value, long: f64, short: f64) -> Value {
     let symbols = |field: &str| config[field].as_array().cloned().unwrap_or_default();
     json!({
+        "broker_type":config["broker_type"],
         "long_leverage":long, "short_leverage":short, "weight_precision":config["weight_precision"],
         "forbidden_symbols":symbols("forbidden_symbols"), "risk_symbols":symbols("risk_symbols"),
         "trade_rules":config["trade_rules"].as_object().cloned().unwrap_or_default()
@@ -245,6 +246,7 @@ pub fn sizing_config(config: &Value, long: f64, short: f64) -> Value {
 // 缺少任一控制项的旧快照不能证明两次定量条件相同。
 #[derive(serde::Deserialize, PartialEq)]
 struct SizingConfig {
+    broker_type: Option<String>,
     long_leverage: f64,
     short_leverage: f64,
     weight_precision: f64,

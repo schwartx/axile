@@ -1,7 +1,7 @@
 //! 同一监控实例持有去重水位和历史缓存，避免 Python 逐条重建业务数据。
 use super::*;
 use crate::control_policy::{parse_override, resolve, EffectiveAccountControlPolicy};
-use crate::quota::{Snapshot, Waiting};
+use crate::quota::Snapshot;
 use crate::quota_mirror::QuotaMirror;
 use sha2::{Digest, Sha256};
 
@@ -38,23 +38,10 @@ fn latest(sessions: &Value) -> Option<&Value> {
 
 pub struct QuotaSample {
     pub snapshot: Option<Snapshot>,
-    pub account_waiting: Vec<Waiting>,
+    pub account_waiting: Vec<crate::quota::Waiting>,
     pub account_waiting_total: u64,
     pub sampled_at_ms: i64,
     pub stale: bool,
-}
-
-impl QuotaSample {
-    /// 连接准备也会临时占用主会话。只取当前队列，不沿用终态中的等待项。
-    pub fn current_waiting(&self) -> (&[Waiting], u64) {
-        if self.stale {
-            return (&[], 0);
-        }
-        if let Some(frame) = self.snapshot.as_ref().filter(|s| s.committed.is_none()) {
-            return (&frame.waiting, frame.waiting_total);
-        }
-        (&self.account_waiting, self.account_waiting_total)
-    }
 }
 
 fn live<'a>(sample: Option<&'a QuotaSample>, session: Option<&Value>) -> Option<&'a Snapshot> {
@@ -257,10 +244,15 @@ impl Cache {
                 frame["waiting_total"] = json!(0);
             }
         }
-        if !active {
-            let (waiting, total) = sample.map(QuotaSample::current_waiting).unwrap_or_default();
-            frame["waiting"] = json!(waiting);
-            frame["waiting_total"] = json!(total);
+        // 独立操作也使用账户队列。只补充新鲜的等待信息，执行身份和历史用量仍沿用原来源。
+        if !active && !incomplete && frame["status"] == "idle" {
+            if let Some(s) = sample.filter(|s| {
+                !s.stale && now - s.sampled_at_ms <= 5000 && s.account_waiting_total > 0
+            }) {
+                frame["waiting"] = json!(s.account_waiting);
+                frame["waiting_total"] = json!(s.account_waiting_total);
+                frame["sampled_at_ms"] = json!(s.sampled_at_ms);
+            }
         }
         let stale = active && sampled.is_none_or(|ms| now - ms > 5000);
         let unknown = state["incomplete"] == true || current.is_some_and(|s| s.incomplete);

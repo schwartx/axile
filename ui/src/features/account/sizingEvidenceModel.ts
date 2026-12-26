@@ -1,19 +1,21 @@
 import type { TargetSizingAvailability, TargetSizingRow } from '@/types/api'
-import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
+import { displayCurrencyUnit } from '@/lib/format'
 
 const EPS = 1e-9
 type SizingEvidenceRow = Partial<TargetSizingRow>
 const finiteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
-export function sizingNumber(value: unknown, maximumFractionDigits = 4): string {
+// 公式保留有效数字，避免把小额合约的单位货值或非零权重显示成零。
+export function sizingNumber(value: unknown, maximumFractionDigits?: number): string {
   if (!finiteNumber(value)) return '—'
-  return Math.abs(value).toLocaleString('zh-CN', { maximumFractionDigits })
+  const options = maximumFractionDigits == null ? { maximumSignificantDigits: 12 } : { maximumFractionDigits }
+  return Math.abs(value).toLocaleString('zh-CN', options)
 }
 
 export function weightText(value: number | null | undefined): string {
   if (!finiteNumber(value)) return '—'
-  if (Math.abs(value) <= EPS) return '空仓'
-  return `${value > 0 ? '多' : '空'}${sizingNumber(value * 100, 2)}%`
+  if (value === 0) return '空仓'
+  return `${value > 0 ? '多' : '空'}${sizingNumber(value * 100)}%`
 }
 
 export function quantityText(
@@ -88,26 +90,26 @@ function currencySuffix(currency: unknown): string {
 function accountWeightFormula(row: SizingEvidenceRow): string | null {
   if (!finiteNumber(row.strategy_weight) || !finiteNumber(row.account_weight)) return null
   if (!finiteNumber(row.account_multiplier)) return `策略 ${weightText(row.strategy_weight)} → 账户 ${weightText(row.account_weight)}`
-  return `策略 ${weightText(row.strategy_weight)} × 账户乘数 ${sizingNumber(row.account_multiplier, 4)} = 账户 ${weightText(row.account_weight)}`
+  return `策略 ${weightText(row.strategy_weight)} × 账户乘数 ${sizingNumber(row.account_multiplier)} = 账户 ${weightText(row.account_weight)}`
 }
 
 function targetNotionalFormula(row: SizingEvidenceRow, currency: string): string | null {
   if (!finiteNumber(row.equity) || !finiteNumber(row.account_weight) || !finiteNumber(row.target_notional)) return null
-  return `权益 ${fmtMoney(row.equity)} × ${sizingNumber(Math.abs(row.account_weight) * 100, 2)}% = 目标名义 ${fmtMoney(row.target_notional)}${currencySuffix(currency)}`
+  return `权益 ${sizingNumber(row.equity)} × ${sizingNumber(row.account_weight * 100)}% = 目标名义 ${sizingNumber(row.target_notional)}${currencySuffix(currency)}`
 }
 
 function unitNotionalFormula(row: SizingEvidenceRow, unit: string, currency: string): string | null {
   if (!finiteNumber(row.reference_price) || !finiteNumber(row.unit_notional)) return null
   const conversion = row.value_conversion
-  const parts = [`价格 ${sizingNumber(row.reference_price, 6)}${currencySuffix(conversion?.price_currency ?? currency)}`]
+  const parts = [`价格 ${sizingNumber(row.reference_price)}${currencySuffix(conversion?.price_currency ?? currency)}`]
   if (finiteNumber(row.unit_multiplier) && Math.abs(row.unit_multiplier - 1) > EPS) parts.push(`合约乘数 ${sizingNumber(row.unit_multiplier)}`)
-  if (conversion && (conversion.price_currency !== conversion.value_currency || conversion.rate !== 1)) parts.push(`汇率 ${sizingNumber(conversion.rate, 8)}`)
-  return `${parts.join(' × ')} = 每${unit || '单位'}名义 ${fmtMoney(row.unit_notional)}${currencySuffix(currency)}`
+  if (conversion && (conversion.price_currency !== conversion.value_currency || conversion.rate !== 1)) parts.push(`汇率 ${sizingNumber(conversion.rate)}`)
+  return `${parts.join(' × ')} = 每${unit || '单位'}名义 ${sizingNumber(row.unit_notional)}${currencySuffix(currency)}`
 }
 
 function rawQuantityFormula(row: SizingEvidenceRow, unit: string): string | null {
   if (!finiteNumber(row.raw_quantity) || !finiteNumber(row.target_notional) || !finiteNumber(row.unit_notional) || row.unit_notional <= 0) return null
-  return `目标名义 ${fmtMoney(row.target_notional)} ÷ 每${unit || '单位'}名义 ${fmtMoney(row.unit_notional)} = ${sizingNumber(row.raw_quantity, 6)}${unit}`
+  return `目标名义 ${sizingNumber(row.target_notional)} ÷ 每${unit || '单位'}名义 ${sizingNumber(row.unit_notional)} = ${sizingNumber(row.raw_quantity)}${unit}`
 }
 
 /** 只解释记录中的每一步结果；数量目标不套用权重公式，跨币种单位价值保留汇率。 */

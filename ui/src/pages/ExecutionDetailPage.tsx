@@ -1,3 +1,4 @@
+import { isTerminalOrderStatus } from '@/features/account/recordOrders'
 import { journalLabels, useJournalBroker } from '@/features/account/useAccountNavigation'
 import { Check, Copy, Hash } from 'lucide-react'
 import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
@@ -175,11 +176,12 @@ function SnapshotNote({ m, assetLabel }: { m: ExecutionDetailModel; assetLabel: 
 }
 
 function openOrder(order: ExecOrder) {
-  return ['待成交', '已报', '部分成交'].includes(order.status)
+  return !isTerminalOrderStatus(order.status)
 }
 
 function orderStatus(order: ExecOrder, historical: boolean) {
   if (!historical || !openOrder(order)) return order.status
+  if (order.status === '状态未知') return '最终状态待核对'
   return order.snapshot_filled_volume != null ? '已确认部分成交' : `执行结束时${order.status}`
 }
 
@@ -205,7 +207,9 @@ function OrderTree({ orders, currency, units, historical, children }: {
             <div className="text-ink-2">
               {(o.side === 'buy' || o.side === 'sell') && <span className={directionChip(o.side === 'buy' ? 1 : -1)}>{o.side === 'buy' ? '买' : '卖'}</span>} {ORDER_TYPE_LABEL[o.order_type] ?? o.order_type}
               {o.order_type !== 'MARKET' && o.price != null && <span> @{fmtTradePrice(o.price, o.value_conversion?.price_currency || units.price_label || currency)}</span>}
-              {' · '}成交 {fmtQty(o.filled_volume, units, false)}/{fmtQty(o.volume, units)}
+              {historical && o.filled_volume != null && o.volume != null && o.filled_volume > o.volume
+                ? <> · 成交 {fmtQty(o.filled_volume, units)} · 收尾委托量 {fmtQty(o.volume, units)}</>
+                : <> · 成交 {fmtQty(o.filled_volume, units, false)}/{fmtQty(o.volume, units)}</>}
               {o.status && <span className="text-ink-3"> · {orderStatus(o, historical)}</span>}
               {o.snapshot_filled_volume != null && <span className="text-ink-3"> · 执行结束时成交 {fmtQty(o.snapshot_filled_volume, units)}</span>}
               {o.client_order_id && <span className="text-ink-3"> · {o.client_order_id}</span>}
@@ -313,7 +317,7 @@ function SymbolChainRow({
           {tca.liquidity && (
             <span className="text-ink-2">
               {LIQUIDITY_LABEL[tca.liquidity] ?? tca.liquidity}成交
-              {tca.liquidity_source !== 'account_trade' && '（按到达盘口估算）'}
+              {tca.liquidity_source !== 'exchange' && '（按到达盘口估算）'}
             </span>
           )}
           {tca.slippage_bps != null && (

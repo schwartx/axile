@@ -60,13 +60,12 @@ pub(crate) struct Installation {
 }
 
 impl Installation {
-    pub(crate) fn trade_maker(&self) -> axile_broker_abi::AxTradeMaker {
+    pub(crate) fn trade_maker(&self) -> axile_broker_abi::AxTradeMakerV1 {
         let loaded = self.loaded.lock().unwrap();
-        let (library, _) = loaded.as_ref()?;
-        // 与交易接口共用安装记录，动态库在进程退出前不会卸载。
+        let (lib, _) = loaded.as_ref()?;
+        // 已验证版本和布局的插件在进程内常驻。旧插件没有这个可选入口。
         unsafe {
-            *library
-                .get::<axile_broker_abi::AxTradeMaker>(b"axile_broker_trade_maker_v1\0")
+            *lib.get::<axile_broker_abi::AxTradeMakerV1>(b"axile_broker_trade_maker_v1\0")
                 .ok()?
         }
     }

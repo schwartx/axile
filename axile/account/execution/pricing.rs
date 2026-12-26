@@ -4,7 +4,7 @@ use super::price::{validation::Validation, PriceData};
 use crate::runtime::catalog::InstrumentRules;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
-use axile_accounting::sizing::{Sizing, Specification};
+use axile_accounting::sizing::{QuantityMinimum, Sizing, Specification};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
@@ -80,14 +80,24 @@ pub(in crate::runtime) fn check_volume(
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct SessionRule {
+    #[serde(flatten)]
+    instrument: InstrumentRules,
+    min_reduce_quantity: Option<f64>,
+    #[serde(default)]
+    reduce_only: bool,
+}
+
 pub struct Pricing<'a> {
+    account: &'a Account,
     assets: &'a Header,
     checks: Validation,
     kind: &'a str,
     signal: bool,
     securities: HashMap<String, axile_storage::instrument_catalog::securities::Security>,
     star_board: Option<u32>,
-    session: HashMap<String, InstrumentRules>,
+    session: HashMap<String, SessionRule>,
 }
 
 enum Stock {
@@ -127,7 +137,7 @@ impl Stock {
             1.,
             Some(step),
             None,
-            None,
+            QuantityMinimum::default(),
             None,
             None,
         ))
@@ -173,7 +183,7 @@ impl Instrument {
             self.multiplier,
             Some(step),
             precision,
-            None,
+            QuantityMinimum::default(),
             None,
             None,
         ))
@@ -283,6 +293,7 @@ impl<'a> Pricing<'a> {
             }
         }
         Ok(Self {
+            account,
             assets,
             checks: Validation::new(account),
             securities,
@@ -389,10 +400,11 @@ impl<'a> Pricing<'a> {
             let tick = self.securities.get(symbol).map(|r| r.price_tick).or(tick);
             return Ok(Price::Ready(spec, None, tick));
         }
-        let row = self
+        let rule_set = self
             .session
             .get(symbol)
             .ok_or_else(|| crate::runtime::Error::invalid(format!("缺少合约资料: {symbol}")))?;
+        let row = &rule_set.instrument;
         let notional = if weight == 0. { None } else { row.min_notional };
         if self.kind == "linear" {
             let Some(step) = row.quantity_step.filter(|n| *n > 0.) else {
@@ -426,10 +438,22 @@ impl<'a> Pricing<'a> {
                 row.multiplier,
                 Some(step),
                 None,
-                row.min_quantity,
+                QuantityMinimum {
+                    standard: row.min_quantity,
+                    reduce: rule_set.min_reduce_quantity.filter(|v| *v >= step),
+                },
                 notional,
                 Some(price),
             );
+            if rule_set.reduce_only && weight != 0. {
+                let blocked = self.account.ledger.read(|book| {
+                    book.planning(std::iter::once(symbol))
+                        .blocked_opening(symbol, weight, &spec)
+                })?;
+                if let Some(size) = blocked {
+                    return Ok(Price::Rejected(size, Some("账户在该合约的开仓额度为零")));
+                }
+            }
             return Ok(Price::Ready(spec, Some(Box::new(evidence)), row.tick));
         }
         let (step, precision) = if self.signal {
@@ -447,7 +471,7 @@ impl<'a> Pricing<'a> {
             row.multiplier,
             step,
             precision,
-            None,
+            QuantityMinimum::default(),
             notional,
             None,
         );

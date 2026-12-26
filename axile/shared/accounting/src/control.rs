@@ -14,6 +14,11 @@ pub type Hit = (&'static str, String, (&'static str, i64, i64, bool, i64));
 pub type Window = (String, String, String, i64, i64);
 type Deltas = BTreeMap<(Bucket, String), (i64, i64)>;
 
+// 次数上限为零时，切换日或分钟窗口也没有可用额度。
+fn hard_block(index: usize, (limit, blocked): (i64, bool)) -> bool {
+    blocked || (index < 2 && limit == 0)
+}
+
 fn in_window((date, _, kind, start, _): &Bucket, w: &Window) -> bool {
     date == &w.0 && (kind == "day" || start == &w.2)
 }
@@ -172,8 +177,7 @@ impl Quota {
             } else {
                 value >= limit
             };
-            // A zero count cap never gains capacity at a window boundary.
-            let block = blocked || (index < 2 && limit == 0);
+            let block = hard_block(index, (limit, blocked));
             if !exceeded {
                 continue;
             }
@@ -182,13 +186,13 @@ impl Quota {
                 scope.key.to_owned(),
                 (name, limit, value, block, wait),
             );
-            // Even a day-long wait must not mask a later hard block in this scope.
+            // 日额度等待仍优先于其他等待，但不能覆盖后面的硬阻断。
             if block {
                 return Some(hit);
             }
             if best
                 .as_ref()
-                .is_none_or(|(_, _, (_, _, _, _, w))| wait > *w)
+                .is_none_or(|(_, _, (kind, _, _, _, w))| *kind != "per_day" && wait > *w)
             {
                 best = Some(hit);
             }

@@ -230,7 +230,7 @@ impl Run {
         }
         Ok(())
     }
-    fn advance(&self) -> Result<axile_accounting::engine::Batch> {
+    fn advance(&self) -> Result<(axile_accounting::engine::Batch, bool)> {
         let _trace = crate::runtime::trace::observe(self.engine.owner);
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
@@ -245,12 +245,13 @@ impl Run {
         }
         let clock = &self.control.clock;
         let ms = clock.ms();
-        let waiting = risk.flow.quota.waiting_len();
+        let waiting = risk.flow.quota.waiting_entries().len();
+        let activity_version = book.session.activity.version;
         let batch = driver.advance(&mut book, &mut risk.flow, &self.key, clock.monotonic(), ms)?;
-        // 报单可能在进入柜台前排队，此时还没有计数变化可以唤醒监控。
-        if waiting != risk.flow.quota.waiting_len() {
+        // 执行器预检入队时尚未扣额，也需要唤醒监控。
+        if waiting != risk.flow.quota.waiting_entries().len() {
             if let Some(account) = &self.session.account {
-                account.stream.waiting_changed();
+                account.stream.queue_changed();
             }
         }
         if let Some(event) = risk
@@ -261,7 +262,7 @@ impl Run {
         {
             event.notify_one();
         }
-        Ok(batch)
+        Ok((batch, book.session.activity.version != activity_version))
     }
     fn discard(&self, ticket: u64) {
         let mut driver = self.engine.driver();
@@ -284,8 +285,8 @@ impl Run {
                 run.discard(cmd.ticket);
                 run.respond(&cmd, reply)?;
             }
-            let batch = run.advance()?;
-            if batch.activity_changed {
+            let (batch, activity_changed) = run.advance()?;
+            if activity_changed {
                 account.activity_changed();
             }
             if !batch.completed.is_empty() {

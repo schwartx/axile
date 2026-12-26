@@ -79,7 +79,7 @@ type ActionsTableProps = { model: ExecutionDetailModel | null; units?: BrokerCap
 
 export function ExecutionActionsTable({ model, units, currency, hideNoop, signalUnit }: ActionsTableProps) {
   const involved = signalUnit != null ? model?.symbols : model?.symbols.filter(s =>
-    s.action !== 'aligned' || s.filled !== 0 || s.broken || s.reached === false || s.orders.length > 0)
+    s.action !== 'aligned' || s.filled !== 0 || s.broken || s.positionPending || s.reached === false || s.orders.length > 0)
   const securityLabel = useSecurityNames(involved?.map(row => row.symbol) ?? [])
   if (model && !involved?.length) {
     if (hideNoop && model.hasReconciliation) return null

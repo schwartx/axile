@@ -122,12 +122,14 @@ pub(crate) fn persisted_status(
         .filter(|s| !s.is_empty())
         .map(Value::from)
         .unwrap_or_else(|| record["created_at"].clone());
-    // 结果账创建于收尾阶段，受理和启动时间以同账户回执为准。
-    let receipt = receipt.filter(|value| value["account_id"] == record["account_id"]);
-    if let Some(receipt) = &receipt {
-        for key in ["created_at", "started_at", "finished_at"] {
-            if let Some(time) = receipt[key].as_str().filter(|s| !s.is_empty()) {
-                payload[key] = Value::from(time);
+    // 结果记录通常在收尾时写入。终态仍沿用受理回执的时间，旧库缺失时保留原值。
+    if let Some(value) = &receipt {
+        if value["account_id"] != record["account_id"] {
+            return Err(invalid("执行回执与结果记录不属于同一账户"));
+        }
+        for field in ["created_at", "started_at", "finished_at"] {
+            if let Some(time) = value[field].as_str().filter(|s| !s.is_empty()) {
+                payload[field] = Value::from(time);
             }
         }
     }

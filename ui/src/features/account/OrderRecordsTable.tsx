@@ -1,10 +1,9 @@
 import { memo, useId, type ReactNode } from 'react'
-import { recordNumber as number } from '@/features/account/recordNumbers'
 import { useRecordDetails } from '@/features/account/useRecordDetails'
 import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { orderDirection, orderOffset } from '@/features/account/currentOrdersModel'
-import { averageText, orderColumns, orderDetails } from '@/features/account/orderColumns'
+import { averageText, orderColumns, orderDetails, orderPriceText, orderQuantityText } from '@/features/account/orderColumns'
 import type { CurrentOrder } from '@/lib/api/orders'
 import type { BrokerCapability } from '@/types/api'
 import { useToastStore } from '@/stores/ui'
@@ -51,7 +50,7 @@ function OrderDetailPanel({ order, broker_type, units, formatTime, copy, showAve
     <dl className={detailGrid}>
       <DetailField label="订单编号"><span className="inline-flex max-w-full items-start gap-3"><span className="min-w-0 select-text break-all">{order.orderId}</span><button type="button" onClick={() => void copy()} className="shrink-0 cursor-pointer text-accent" aria-label="复制订单编号">复制</button></span></DetailField>
       <DetailField label="更新时间">{formatTime(order.updateTime ?? order.createTime ?? null)}</DetailField>
-      <DetailField label="未成数量">{number(order.remainingVolume)}{units?.quantity_label ? ` ${units.quantity_label}` : ''}</DetailField>
+      <DetailField label="未成数量">{orderQuantityText(order, 'remainingVolume', units?.quantity_label)}</DetailField>
       <DetailField label="关联执行" wide={Boolean(order.executionId)}>{order.executionId ?? '未关联'}</DetailField>
       {common.map(field => <DetailField key={field.key} label={field.label}>{field.text}</DetailField>)}
       {order.reason && <DetailField label="状态说明" wide>{order.reason}</DetailField>}
@@ -102,15 +101,14 @@ const Row = memo(function Row({ order, broker_type, units, formatTime, action, s
     try { await navigator.clipboard.writeText(value); toast(`${label}已复制`) }
     catch { toast('复制失败，请选中编号手动复制') }
   }
-  const price = ['MARKET', '市价'].includes(order.orderType) ? '市价' : number(order.price)
   return <tbody className="border-b border-line" data-activity-record>
     <tr className={RECORD_ROW} data-activity-row>
       <td><time dateTime={order.createTime ?? undefined} className="num text-xs text-ink-3">{formatTime(order.createTime ?? null)}</time></td>
       <td className="font-medium"><OverflowText text={order.symbol} className="w-full" /></td>
       <td>{orderDirection(order.direction)}{units?.quantity_kind !== 'share' && <small className="block text-ink-3">{orderOffset(order.offset)}</small>}</td>
-      <td className="num text-right" data-numeric><OverflowText text={price} /></td>
+      <td className="num text-right" data-numeric><OverflowText text={orderPriceText(order)} /></td>
       {showAverage && <td className="num text-right" data-numeric><OverflowText text={averageText(order)} /></td>}
-      <td className="num text-right" data-numeric><OverflowText text={`${number(order.volume)} / ${number(order.filledVolume)}${units?.quantity_label ? ` ${units.quantity_label}` : ''}`} /></td>
+      <td className="num text-right" data-numeric><OverflowText text={quantityText(order, units?.quantity_label)} /></td>
       <td className={order.uncertain || status.includes('拒绝') || status.includes('确认') || status.includes('失败') ? 'text-warn' : 'text-ink-2'}><OverflowText text={status} /></td>
       {columns.map(column => <td key={column.key} data-numeric={column.numeric || undefined} className={column.numeric ? 'num text-right' : ''}><OverflowText text={column.text(order)} /></td>)}
       {action && <td>{action(order)}</td>}
@@ -127,17 +125,21 @@ const Row = memo(function Row({ order, broker_type, units, formatTime, action, s
   </tbody>
 })
 
+function quantityText(order: CurrentOrder, unit?: string): string {
+  return `${orderQuantityText(order, 'volume')} / ${orderQuantityText(order, 'filledVolume', unit)}`
+}
+
 export function OrderRecordsTable({ orders, ...props }: Props) {
   const columns = orderColumns(props.broker_type)
-  const quantity = (volume: number, filled: number) => `${number(volume)} / ${number(filled)}${props.units?.quantity_label ? ` ${props.units.quantity_label}` : ''}`
+  const unit = props.units?.quantity_label
   const samples: Record<string, string> = { trading_day: '2026-12-28', hedge_flag: '投机/套保', conditions: '立即成交剩余撤销 / 全部数量', filled_amount: '999,999.99', order_business: '普通交易', native_order_type: '止损限价' }
   const layout: RecordColumn[] = [
     { key: 'time', label: '委托时间', grow: 1, sample: '2026-12-28 23:59:59' },
     { key: 'symbol', label: '品种', grow: 1, sample: 'MA2703', values: () => orders.map(order => order.symbol), maxWidth: 160 },
     { key: 'direction', label: props.units?.quantity_kind === 'share' ? '买卖' : '买卖 / 开平' },
-    { key: 'price', label: '委托价', grow: 1, sample: '9,999.99999999', values: () => orders.map(order => number(order.price)), numeric: true },
+    { key: 'price', label: '委托价', grow: 1, sample: '9,999.99999999', values: () => orders.map(orderPriceText), numeric: true },
     ...(props.showAverage === false ? [] : [{ key: 'average', label: '成交均价', grow: 1, sample: '9,999.99999999', values: () => orders.map(averageText), numeric: true }]),
-    { key: 'volume', label: '委托 / 已成', grow: 1, sample: quantity(99999, 99999), values: () => orders.map(order => quantity(order.volume, order.filledVolume)), numeric: true },
+    { key: 'volume', label: '委托 / 已成', grow: 1, sample: `99,999 / 99,999${unit ? ` ${unit}` : ''}`, values: () => orders.map(order => quantityText(order, unit)), numeric: true },
     { key: 'status', label: '状态', sample: '部分成交', values: () => orders.map(order => props.statusText?.(order) ?? order.status) },
     ...columns.map(column => ({ key: column.key, label: column.label, numeric: column.numeric, grow: column.numeric || column.key === 'conditions' ? 1 : 0, sample: samples[column.key], values: () => orders.map(column.text), maxWidth: column.key === 'conditions' ? 280 : undefined })),
     ...(props.action ? [{ key: 'action', label: '操作', sample: '撤单' }] : []), { key: 'details', label: '详情' },

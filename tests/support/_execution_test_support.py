@@ -43,18 +43,15 @@ def account_reports(path):
         close()
 
 
-def signal_account(path, *, portfolio_id=None, cron_expr="", market="cn_futures"):
+def signal_account(path, *, opening=None, **overrides):
+    if opening is None:
+        opening = dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[])
     create_account(
         path,
-        portfolio_id=portfolio_id,
         broker_type="rebalance_signal",
-        market=market,
-        cron_expr=cron_expr,
-        account_config=dict(
-            quote_source=dict(kind="custom", code="test"),
-            manual_assets=dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[]),
-        ),
+        account_config=dict(quote_source=dict(kind="custom", code="test"), manual_assets=opening),
         algorithm={"method": "SINGLE-MAKER", "params": {}},
+        **overrides,
     )
 
 
@@ -70,14 +67,7 @@ def stock_account(path):
     )
     shares = dict(symbol="600000.SH", direction="多头", volume=200, available_volume=100, market_value=None)
     opening = dict(total_asset=10000, available_cash=8000, currency="CNY", positions=[shares])
-    create_account(
-        path,
-        portfolio_id=1,
-        market="cn_stock",
-        broker_type="rebalance_signal",
-        account_config=dict(quote_source=dict(kind="custom", code="test"), manual_assets=opening),
-        algorithm={"method": "SINGLE-MAKER", "params": {}},
-    )
+    signal_account(path, portfolio_id=1, market="cn_stock", opening=opening)
 
 
 def create_portfolio(path, market, code):

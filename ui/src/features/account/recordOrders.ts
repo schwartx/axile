@@ -4,6 +4,10 @@ const dict = (v: unknown): Record<string, unknown> => v && typeof v === 'object'
 const num = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null
 const identifier = (v: unknown) => typeof v === 'string' && v.trim() ? v : typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : ''
 
+export function isTerminalOrderStatus(status: unknown): boolean {
+  return typeof status === 'string' && ['已成交', '已撤销', '已拒绝', '已过期'].includes(status)
+}
+
 function rawTrade(trade: Record<string, unknown>): ExecTrade {
   const legacy = dict(trade.extra)
   const asset = trade.commission_asset ?? legacy.commission_asset
@@ -57,7 +61,9 @@ export function recordOrders(result: Record<string, unknown>, evidence: ExecOrde
     const row = !ambiguous.has(id) && confirmed.get(id)
     const originalFill = num(order.filled_volume)
     if (row && (!clientId || !row.client_order_id || row.client_order_id === clientId)
-      && (side === 'none' || row.side === 'none' || row.side === side)
+      && row.side === side && row.volume === num(order.volume)
+      && (!isTerminalOrderStatus(order.status) || row.status === order.status)
+      && (row.trades?.length ?? 0) >= (trades.get(id)?.length ?? 0)
       && (originalFill == null || row.filled_volume != null && row.filled_volume >= originalFill)) {
       return { ...row, client_order_id: clientId ?? row.client_order_id,
         trades: Array.isArray(row.trades) ? row.trades : trades.get(id) ?? [],

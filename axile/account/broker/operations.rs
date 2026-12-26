@@ -11,6 +11,24 @@ use std::collections::{HashMap, HashSet};
 type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
 
 impl Broker {
+    /// 组合查询只支持标准委托，不能把未建模的委托解释为空。
+    pub fn check_portfolio_orders(&self, symbol: Option<&str>) -> Result<()> {
+        let view = self.host.read_only_orders.lock().unwrap();
+        if let Some(message) = &view.error {
+            return Err(Error::unavailable(message.clone()));
+        }
+        if view
+            .rows
+            .iter()
+            .any(|row| symbol.is_none_or(|s| s == row.symbol))
+        {
+            return Err(Error::unavailable(
+                "查询范围包含只读委托，请在账户在途委托中核对",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn specs(&self, keys: &[String]) -> Result<crate::instrument::Rows> {
         let a = self.account()?;
         if !a.uses_catalog() || keys.is_empty() {
@@ -106,33 +124,16 @@ impl Broker {
         } else {
             "query_order"
         };
-        // 新入口自行逐笔申请额度，发现品种前没有成交查询可预扣。
-        // 旧插件、指定品种和已有预留凭据的请求继续使用原入口。
-        let metered = name == "recent_trades"
-            && symbol.is_none()
-            && order.is_none()
-            && ticket.is_none()
-            && a.plugin.manifest["metered_recent_trades"] == true;
         with_session(&a, false, |s| {
-            let charge = if metered {
-                None
-            } else {
-                Some(Meter::new(s).acquire(op, symbol, order, ticket)?)
-            };
+            let charge = Meter::new(s).acquire(op, symbol, order, ticket)?;
             let watermark = a.ledger.lock().order_version();
             let r = self.request(
-                if metered {
-                    "metered_recent_trades"
-                } else {
-                    name
-                },
+                name,
                 &json!({"symbol":symbol,"order_id":order}),
                 Some(s),
                 None,
             );
-            if let Some(charge) = charge {
-                charge.finish(r.as_ref().err(), None)?;
-            }
+            charge.finish(r.as_ref().err(), None)?;
             Ok((r?, watermark))
         })
     }
@@ -243,11 +244,7 @@ impl Broker {
 
     pub fn repair_trades(&self) -> Result<Vec<Value>> {
         let a = self.account()?;
-        let fills = self
-            .read("recent_trades", None, None, None)?
-            .0
-            .trades
-            .unwrap_or_default();
+        let fills = self.recent_trade_rows(None)?;
         let keys = fills
             .iter()
             .map(|r| r.row.0 .0.clone())
@@ -371,12 +368,22 @@ impl Broker {
     pub(in crate::runtime) fn recent_orders(&self, symbol: Option<&str>) -> Result<Vec<OrderRow>> {
         Ok(self.read("recent_orders", symbol, None, None)?.0.orders)
     }
+
+    fn recent_trade_rows(&self, symbol: Option<&str>) -> Result<Vec<Fill>> {
+        let a = self.account()?;
+        // 分品种查询要在接口确认品种后逐次申请。独立操作名让声明与旧插件不匹配时明确失败。
+        let response = if symbol.is_none() && a.plugin.manifest["metered_recent_trades"] == true {
+            with_session(&a, false, |s| {
+                self.request("metered_recent_trades", &Value::Null, Some(s), None)
+            })?
+        } else {
+            self.read("recent_trades", symbol, None, None)?.0
+        };
+        Ok(response.trades.unwrap_or_default())
+    }
+
     pub(super) fn recent_fills(&self, symbol: Option<&str>) -> Result<Vec<Fill>> {
-        let mut fills = self
-            .read("recent_trades", symbol, None, None)?
-            .0
-            .trades
-            .unwrap_or_default();
+        let mut fills = self.recent_trade_rows(symbol)?;
         self.identify(&mut fills, symbol)?;
         Ok(fills)
     }
@@ -444,13 +451,16 @@ impl Broker {
                 Price::Ready(spec, conversion, _) => {
                     inputs.push((symbol.to_owned(), weight, spec, conversion))
                 }
-                Price::Rejected(row, _) => {
-                    let result = crate::runtime::execution::output::sizing_row(
+                Price::Rejected(row, error) => {
+                    let mut result = crate::runtime::execution::output::sizing_row(
                         symbol,
                         &row,
                         None,
                         account.plugin.id(),
                     );
+                    if row.values.8 == "COMMON.SIZING.ZERO_OPEN_LIMIT" {
+                        result["error"] = json!(error);
+                    }
                     rejected.insert(symbol.to_owned(), result);
                 }
             }

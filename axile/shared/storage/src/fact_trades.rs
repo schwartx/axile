@@ -41,7 +41,9 @@ impl<'a> TradeReader<'a> {
     pub(crate) fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
         Ok(Self { connection,statement: connection.prepare(
             "SELECT s.map_key,t.trade_time_us,t.trade_price,t.trade_volume,
-                z.unit_multiplier * CASE
+                COALESCE(z.unit_multiplier,
+                    CASE WHEN json_type(t.extra,'$.multiplier') IN ('integer','real')
+                    THEN json_extract(t.extra,'$.multiplier') END) * CASE
                     WHEN t.rate IS NULL AND t.price_currency IS NULL AND t.value_currency IS NULL THEN 1
                     WHEN t.rate>0 THEN t.rate END,
                 COALESCE((SELECT lower(o.direction) FROM execution_order o

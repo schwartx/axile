@@ -116,15 +116,6 @@ impl Counters {
         let session = self.flow.control(&io.instance_id)?;
         Ok(QuotaMessage::Open(session_metadata(io, session)))
     }
-    pub(crate) fn account_waiting(
-        &self,
-        account: i64,
-        ms: i64,
-    ) -> Result<(Vec<wire::Waiting>, u64)> {
-        let waiting = self.flow.quota.waiting();
-        let rows = self.waiting_rows(Some(account as u128), ms, &waiting)?;
-        Ok((rows, waiting.len() as u64))
-    }
     pub(crate) fn close_control(&mut self, id: &str) {
         self.snapshots.remove(id);
         self.flow.controls.remove(id);

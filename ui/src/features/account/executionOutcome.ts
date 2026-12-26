@@ -1,3 +1,4 @@
+import { PENDING_ORDER_CHECK } from '@/features/account/currentOrdersModel'
 import type { ExecutionEvent, ExecutionStatus } from '@/types/api'
 
 /** 只读取执行记录已有字段，不从错误文本推断机器态。BLOCKED 标题认 reason_code，不解析 error。 */
@@ -107,12 +108,12 @@ export const executionOutcome = executionRecordView
 
 export function terminationDescription(trigger: unknown, mode: unknown) {
   const source = trigger === 'operator' ? '操作员请求' : trigger === 'external_order' ? '其他委托触发'
-    : trigger === 'timeout' ? '执行超时' : trigger === 'disconnect' ? '连接中断' : ''
+    : trigger === 'timeout' ? '执行超时' : trigger === 'disconnect' ? '连接中断' : trigger === 'send_unknown' ? '发送结果未知' : ''
   const action = mode === 'cancel_pending' ? '停止并请求撤单' : mode === 'graceful' ? '停止，保留挂单' : ''
   return [source, action].filter(Boolean).join(' · ')
 }
 
-export const orderReconciliationGuide = '请在账户概览打开「持仓、委托与成交」，选择「在途委托」，点击「核对委托」。'
+export const orderReconciliationGuide = PENDING_ORDER_CHECK
 
 export function terminationWarning(unconfirmed: unknown, forced?: unknown) {
   if (unconfirmed !== true) return null

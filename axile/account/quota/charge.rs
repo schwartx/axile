@@ -1,7 +1,10 @@
 //! 每次柜台请求扣额一次。下单和撤单还须在实际发送前消费许可。
 use super::{counters::Counters, dispatch::current_command, session::Session};
 use crate::runtime::{execution::executor::Executor, Account, Error, Result};
-use axile_accounting::{control::Progress, engine::Command};
+use axile_accounting::{
+    control::Progress,
+    engine::{Action, Command},
+};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -41,7 +44,13 @@ impl<'a> Meter<'a> {
         let id = &session.identity.instance_id;
         let validate = || match &self.command {
             Some((engine, cmd)) => {
-                Ok(engine.authorize_request(cmd, id, op, symbol, ticket, order)?)
+                let permit = engine.authorize_request(cmd, id, op, symbol, ticket, order);
+                // 驱动器可能已先进入停止态。保留控制器确认的终止原因，让在途命令
+                // 走正常收尾。清理权限和没有终止证据的拒绝仍按原授权结果处理。
+                if permit.is_err() && !matches!(cmd.action, Action::Cleanup(_)) {
+                    session.checkpoint()?;
+                }
+                Ok(permit?)
             }
             None if ticket.is_some() => Err(Error::invalid("缺少预留额度凭据")),
             None => Ok((None, false, None)),
@@ -76,6 +85,11 @@ impl<'a> Meter<'a> {
             .unwrap()
             .flow
             .enqueue_operation(id, op, symbol, ms, deadline)?;
+        let queue_changed = || {
+            if let Some(account) = &session.account {
+                account.stream.queue_changed();
+            }
+        };
         let mut waiter = None;
         let result = (|| loop {
             if !cleanup {
@@ -96,16 +110,17 @@ impl<'a> Meter<'a> {
                 }
                 Progress::Complete(index) => return Ok(index),
                 Progress::Wait(delay) => {
+                    let entering = waiter.is_none();
                     let event = waiter.get_or_insert_with(|| {
                         let event = Arc::new(Notify::new());
                         state.waiters.insert(key.1, event.clone());
-                        if let Some(account) = &session.account {
-                            account.stream.waiting_changed();
-                        }
                         event
                     });
                     state.signal_next(ms);
                     drop(state);
+                    if entering {
+                        queue_changed();
+                    }
                     session.runtime.block_on(Counters::wait(
                         event,
                         &session.clock,
@@ -120,9 +135,7 @@ impl<'a> Meter<'a> {
         state.signal(next);
         drop(state);
         if waiter.is_some() {
-            if let Some(account) = &session.account {
-                account.stream.waiting_changed();
-            }
+            queue_changed();
         }
         result
     }
