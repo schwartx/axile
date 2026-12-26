@@ -13,11 +13,13 @@
       document.title = 'axile(' + titleHost + ')'
       // 首屏定主题，避免深浅闪烁（FOUC）。与 stores/theme.ts 的 key 一致。
       ;(function () {
+        var mode = 'system'
         try {
-          var m = localStorage.getItem('axile-theme') || 'system'
-          var dark = m === 'dark' || (m === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
-          document.documentElement.classList.toggle('dark', dark)
+          var stored = localStorage.getItem('axile-theme')
+          if (stored === 'dark' || stored === 'light') mode = stored
         } catch (e) {}
+        var dark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.classList.toggle('dark', dark)
       })()
       // 独立恢复无障碍偏好；校验与 stores/accessibility.ts 保持一致。
       ;(function () {

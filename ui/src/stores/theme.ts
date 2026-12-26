@@ -49,3 +49,13 @@ export const useThemeStore = create<ThemeState>((set) => {
     },
   }
 })
+
+// 同源标签页切换或清空明暗偏好，只应用最新值，避免回写产生额外通知。
+window.addEventListener('storage', (event) => {
+  if (event.key !== STORAGE_KEY && event.key !== null) return
+  try { if (event.storageArea !== window.localStorage) return }
+  catch { return }
+  const mode = readStored()
+  apply(mode)
+  useThemeStore.setState({ mode })
+})

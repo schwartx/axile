@@ -13,7 +13,11 @@ export type Scope = number | 'system' | `${number}.order` | `${number}.trade`
 export const preferenceKey = (scope: Scope) => prefix + scope
 // 旧账户键继续表示执行结果，升级不会自动打开逐笔提醒。
 export const accountScope = (id: number, kind: Kind): Scope => kind === 'execution' ? id : `${id}.${kind}`
-export const enabled = (scope: Scope) => typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem(preferenceKey(scope)) === 'on'
+export function enabled(scope: Scope) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false
+  try { return localStorage.getItem(preferenceKey(scope)) === 'on' }
+  catch { return false }
+}
 
 export function subscriptions(keys: string[], read: (key: string) => string | null) {
   const params = new URLSearchParams()
@@ -25,16 +29,33 @@ export function subscriptions(keys: string[], read: (key: string) => string | nu
   return params.toString()
 }
 
+// 只有去重记录写入失败时才在当前页暂存，下一次写入成功后恢复跨标签页去重。
+const unsavedTags = new Map<Scope, string[]>()
+
+function recentTags(key: string): string[] {
+  try {
+    const tags: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+    if (Array.isArray(tags)) return tags.slice(-100).filter(tag => typeof tag === 'string')
+  } catch { /* 记录损坏不应拦截已订阅的提醒。 */ }
+  return []
+}
+
 async function show(scope: Scope, tag: string, title: string, body: string, path: string) {
   if (!enabled(scope)) return
   const key = 'axile.shownNotifications.' + scope
   await navigator.locks.request(key, () => {
     if (!enabled(scope)) return
-    const recent: string[] = JSON.parse(localStorage.getItem(key) ?? '[]')
-    if (recent.includes(tag)) return
+    const recent = recentTags(key)
+    const pending = unsavedTags.get(scope) ?? []
+    if (recent.includes(tag) || pending.includes(tag)) return
     const notification = new Notification(title, { body, tag })
-    localStorage.setItem(key, JSON.stringify([...recent.slice(-99), tag]))
     notification.onclick = () => { window.focus(); window.location.assign(path); notification.close() }
+    try {
+      localStorage.setItem(key, JSON.stringify([...recent, ...pending, tag].slice(-100)))
+      unsavedTags.delete(scope)
+    } catch {
+      unsavedTags.set(scope, [...pending.slice(-99), tag])
+    }
   })
 }
 
@@ -97,8 +118,12 @@ export async function displayAccountNotification(event: FeedEvent) {
 
 export function startAccountNotifications(select: (query: string) => void) {
   function sync() {
-    select(typeof Notification !== 'undefined' && Notification.permission === 'granted'
-      ? subscriptions(Object.keys(localStorage), key => localStorage.getItem(key)) : '')
+    let query = ''
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try { query = subscriptions(Object.keys(localStorage), key => localStorage.getItem(key)) }
+      catch { /* 无法确认订阅时不订阅，不影响主业务流。 */ }
+    }
+    select(query)
   }
   const changes = ['browser-notifications-change', 'storage', 'focus']
   for (const name of changes) window.addEventListener(name, sync)
