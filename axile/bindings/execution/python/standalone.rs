@@ -125,7 +125,7 @@ impl StandaloneExecution {
                                     1.,
                                     Some(self.step),
                                     None,
-                                    None,
+                                    Default::default(),
                                     None,
                                     None,
                                 ),

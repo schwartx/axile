@@ -670,6 +670,7 @@ impl Job {
         } else {
             vec![(total, if closing { "close" } else { "open" })]
         };
+        let minimum = self.rules.min_quantity.for_order(closing);
         for (parent, mut amount) in limits {
             for (capacity, offset) in &mut legs {
                 let mut volume = amount.min(*capacity);
@@ -694,11 +695,11 @@ impl Job {
                         quantity,
                         price,
                         offset,
-                        min: self.rules.min_quantity,
+                        min: minimum,
                         notional: self.rules.min_notional,
                         closing,
                     });
-                    if crate::sizing::below_quantity(quantity, self.rules.min_quantity) {
+                    if crate::sizing::below_quantity(quantity, minimum) {
                         return Err(Failure::blocked(
                             "COMMON.SIZING.BELOW_MIN_QUANTITY",
                             "委托量小于交易所最小数量",

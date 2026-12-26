@@ -59,7 +59,7 @@ pub struct Rules {
     pub clear: bool,
     pub step: Option<f64>,
     pub min_notional: f64,
-    pub min_quantity: Option<f64>,
+    pub min_quantity: crate::sizing::QuantityMinimum,
     pub tick: Option<f64>,
     pub limit: (Option<u64>, Option<u64>),
     pub market: (Option<u64>, Option<u64>),

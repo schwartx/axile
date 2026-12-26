@@ -275,7 +275,10 @@ typedef struct {
      of the respective stream to invalidate incomplete increments.
    instruments {keys,by_product} -> Instrument[] (account.proto)
    instrument_rules [symbols] -> {symbol:{multiplier,tick?,quantity_step?,
-     min_quantity?,min_notional?,quote_asset?}}
+     min_quantity?,min_reduce_quantity?,min_notional?,quote_asset?}}
+     A linear contract may provide a separate minimum for closing orders.
+     When omitted, min_quantity applies to both legs. Quantity steps and
+     opening constraints still apply.
    Optional operations depend on the installed descriptor. Settlement venues
    can supply statement(day), cash_flows(null), margin_rates, commission_rates,
    signal_rates({symbol,exchange}), exercise({symbol,exchange,action,volume})

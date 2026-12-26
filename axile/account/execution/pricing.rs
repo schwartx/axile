@@ -4,7 +4,7 @@ use super::price::{validation::Validation, PriceData};
 use crate::runtime::catalog::InstrumentRules;
 use crate::{pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
-use axile_accounting::sizing::{Sizing, Specification};
+use axile_accounting::sizing::{QuantityMinimum, Sizing, Specification};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
@@ -84,6 +84,7 @@ pub(in crate::runtime) fn check_volume(
 struct SessionRule {
     #[serde(flatten)]
     instrument: InstrumentRules,
+    min_reduce_quantity: Option<f64>,
     #[serde(default)]
     reduce_only: bool,
 }
@@ -134,7 +135,7 @@ impl Stock {
             1.,
             Some(step),
             None,
-            None,
+            QuantityMinimum::default(),
             None,
             None,
         ))
@@ -180,7 +181,7 @@ impl Instrument {
             self.multiplier,
             Some(step),
             precision,
-            None,
+            QuantityMinimum::default(),
             None,
             None,
         ))
@@ -393,7 +394,10 @@ impl<'a> Pricing<'a> {
                 row.multiplier,
                 Some(step),
                 None,
-                row.min_quantity,
+                QuantityMinimum {
+                    standard: row.min_quantity,
+                    reduce: rule_set.min_reduce_quantity.filter(|v| *v >= step),
+                },
                 notional,
                 Some(price),
             );
@@ -423,7 +427,7 @@ impl<'a> Pricing<'a> {
             row.multiplier,
             step,
             precision,
-            None,
+            QuantityMinimum::default(),
             notional,
             None,
         );
