@@ -520,7 +520,13 @@ impl Activity {
             .orders
             .iter()
             .map(|(k, _)| &k.0)
-            .chain(self.trades.iter().map(|(k, _)| &k.0));
+            .chain(self.trades.iter().map(|(k, _)| &k.0))
+            .chain(
+                self.failures
+                    .iter()
+                    .map(|(_, f)| &f.3)
+                    .filter(|s| !s.is_empty()),
+            );
         let mut symbols: Vec<_> = keys.cloned().collect::<HashSet<_>>().into_iter().collect();
         symbols.sort();
         symbols

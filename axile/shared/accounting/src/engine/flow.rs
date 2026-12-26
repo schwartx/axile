@@ -342,6 +342,20 @@ impl Driver {
                             _ => None,
                         };
                         let message = blocked_message(&receipt.0, receipt.3.as_ref().unwrap());
+                        // 预检阻断不再分派给柜台，按本次额度请求记录一次操作异常。
+                        let (ticket, _, operation, symbol, _) = &receipt.0;
+                        let time = chrono::DateTime::from_timestamp_millis(receipt.1)
+                            .ok_or_else(|| invalid("额度时间无效"))?
+                            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+                        book.record_failure((
+                            format!("quota:{run}:{ticket}"),
+                            operation.clone(),
+                            "blocked".into(),
+                            symbol.clone().unwrap_or_default(),
+                            order.clone(),
+                            message.clone(),
+                            time,
+                        ));
                         usage.record(receipt, &source, order, None);
                         Some(Failure::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message))
                     }

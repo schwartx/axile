@@ -488,12 +488,13 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         Ok(key.1)
     });
     let failure = if let Err(e) = &result {
-        let rejected = !authorized || e.details["order_rejected"] == true;
-        let failure = book.fail_send(symbol, cmd.ticket, rejected);
-        let outcome = if matches!(failure, Ok(false)) {
-            "blocked"
-        } else {
-            "unknown"
+        let rejected = e.details["order_rejected"] == true;
+        let failure = book.fail_send(symbol, cmd.ticket, !authorized || rejected);
+        // 即使同步拒单，账本已有相冲突的回报时仍需核对。
+        let outcome = match &failure {
+            Ok(false) if !authorized => "blocked",
+            Ok(false) if rejected => "rejected",
+            _ => "unknown",
         };
         book.record_failure((
             crate::runtime::id(),
