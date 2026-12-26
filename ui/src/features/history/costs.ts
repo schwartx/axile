@@ -6,6 +6,13 @@ export { shanghaiTime } from '@/features/account/executionValues'
 const amountFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
 const preciseAmountFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 })
 
+const priceFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 12 })
+
+export function priceText(value: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  return value !== 0 && Math.abs(value) < 1e-12 ? String(value) : priceFormatter.format(value)
+}
+
 export const amount = (value: number | null) => value == null ? '—' : (Math.abs(value) < 0.01 ? preciseAmountFormatter : amountFormatter).format(value)
 export const quantityText = (value: number | null) => value == null ? '—' : value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
 export function feeText(summary: { fees: Record<string, number>; feeCovered: number | null; count: number | null }) {

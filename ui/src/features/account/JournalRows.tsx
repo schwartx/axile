@@ -17,7 +17,7 @@ import { readEvidencePages } from '@/features/history/executionErrorAdapter'
 import { ExecutionEvidence } from '@/features/history/ExecutionEvidence'
 import { quantityUnit } from '@/features/history/executionEvidenceModel'
 import { buildExecutionDetail, type ExecutionDetailModel } from '@/features/account/executionDetail'
-import { amount, quantityText, shanghaiLabel, lossClass, coverageText, durationText, type CostSummary, type CostTrade } from '@/features/history/costs'
+import { amount, priceText, quantityText, shanghaiLabel, lossClass, coverageText, durationText, type CostSummary, type CostTrade } from '@/features/history/costs'
 import type { JournalExecution, JournalSymbol } from '@/features/account/executionJournal'
 import { tradesFromResult, type LiveWindow } from '@/features/account/journalActivity'
 import type { SnapshotScope } from '@/features/account/journalSource'
@@ -88,10 +88,18 @@ function readEvidence(row: JournalExecution, accountId: number, signal: AbortSig
   return flight
 }
 
+// 成本接口的逐笔序号仅在本次执行内唯一，品种页会同时展示多次执行。
+function tradeKey(trade: CostTrade, index: number): string {
+  const record = trade.record_id ?? trade.execution_id
+  return record != null && trade.trade_id != null
+    ? JSON.stringify([record, trade.symbol, trade.trade_id])
+    : JSON.stringify([record, trade.symbol, null, index])
+}
+
 export function TradeTable({ trades, currency, units, detailLink, pending }: { pending?: boolean; trades: CostTrade[]; currency: string; units?: Units; detailLink?: DetailLink }) {
   return <div className="relative overflow-x-auto"><JournalEvidenceTable className={tableClass}><thead className="text-ink-3"><tr><th>成交时间</th><th>品种</th><th>方向 / 数量</th><th>参考价</th><th>成交价</th><th>成交额 {displayCurrencyUnit(currency)}</th><th>滑点损耗 BP</th><th>滑点成本 {displayCurrencyUnit(currency)}</th>{detailLink && <th>详情</th>}</tr></thead><tbody key={pending ? 'pending' : 'data'} className={pending === false ? 'motion-safe:animate-[panel-fade-in_150ms_ease-out]' : undefined}>
     {pending && <JournalLoadingRow columns={detailLink ? 9 : 8} />}
-    {trades.map((trade, i) => <tr key={trade.trade_id ?? `${trade.record_id}:${trade.symbol}:${i}`} className="border-t border-line"><td>{shanghaiLabel(new Date(trade.time).toISOString())}{trade.timeEstimated && <small className="block text-warn">使用执行时间</small>}</td><td>{trade.symbol}</td><td><span className={`inline-block rounded-chip px-2 py-0.5 text-xs ${trade.side === 'buy' ? 'bg-up/15 text-up' : trade.side === 'sell' ? 'bg-down/15 text-down' : 'bg-fill text-ink-2'}`}>{trade.side === 'buy' ? '买' : trade.side === 'sell' ? '卖' : '方向未知'} / {quantityText(trade.quantity)} {quantityUnit(units, trade.symbol, currency)}</span></td><td>{amount(trade.reference)}{trade.referenceSource === 'last' && <small className="block text-ink-3">到达最新价</small>}</td><td>{amount(trade.price)}</td><td>{amount(trade.value)}</td><td className={lossClass(trade.lossBp)}>{amount(trade.lossBp)}</td><td className={lossClass(trade.cost)}>{amount(trade.cost)}</td>{detailLink && <td>{detailLink(trade.execution_id ?? null)}</td>}</tr>)}
+    {trades.map((trade, i) => <tr key={tradeKey(trade, i)} className="border-t border-line"><td>{shanghaiLabel(new Date(trade.time).toISOString())}{trade.timeEstimated && <small className="block text-warn">使用执行时间</small>}</td><td>{trade.symbol}</td><td><span className={`inline-block rounded-chip px-2 py-0.5 text-xs ${trade.side === 'buy' ? 'bg-up/15 text-up' : trade.side === 'sell' ? 'bg-down/15 text-down' : 'bg-fill text-ink-2'}`}>{trade.side === 'buy' ? '买' : trade.side === 'sell' ? '卖' : '方向未知'} / {quantityText(trade.quantity)} {quantityUnit(units, trade.symbol, currency)}</span></td><td>{priceText(trade.reference)}{trade.referenceSource === 'last' && <small className="block text-ink-3">到达最新价</small>}</td><td>{priceText(trade.price)}</td><td>{amount(trade.value)}</td><td className={lossClass(trade.lossBp)}>{amount(trade.lossBp)}</td><td className={lossClass(trade.cost)}>{amount(trade.cost)}</td>{detailLink && <td>{detailLink(trade.execution_id ?? null)}</td>}</tr>)}
   </tbody></JournalEvidenceTable></div>
 }
 
