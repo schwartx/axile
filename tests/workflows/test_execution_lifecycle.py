@@ -65,7 +65,7 @@ async def test_offline_account_does_not_publish_trusted_orders(native_database):
 async def test_cancel_is_bound_to_one_order_and_session(native_database):
     import grpc
 
-    create_account(native_database, portfolio_id=None)
+    signal_account(native_database)
     async with account_rpc(native_database) as (stub, _, _, instance):
         request = pb.CancelRequest(
             instance_id=f"{instance}:0",
@@ -113,7 +113,7 @@ async def test_overdue_rebalances_collapse_without_moving_the_next_tick(native_d
         "INSERT INTO portfolio (id,name,market,custom_calc_py_code,created_at_us,updated_at_us) VALUES (1,?,?,?,?,?)",
         ("test", "cn_futures", "def calculate_portfolio(context): return {}", 0, 0),
     )
-    create_account(native_database, portfolio_id=1, cron_expr="16,18,20,31 9 * * *")
+    signal_account(native_database, portfolio_id=1, cron_expr="16,18,20,31 9 * * *")
     async with account_rpc(native_database, scheduled=True) as (stub, _, clock, _):
         clock.advance_to(clock.time_us() + 270_000_000)
         async with asyncio.timeout(3):

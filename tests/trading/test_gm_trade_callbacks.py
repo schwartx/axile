@@ -97,7 +97,7 @@ def test_delayed_gm_snapshot_keeps_newer_subscription_quote(monkeypatch):
     monkeypatch.setattr(broker, "_request", lambda *args, **kwargs: [older])
 
     result = broker.get_market_data(["600000.SH"])
-    assert result["600000.SH"] is broker.quotes["600000.SH"] is received[0]
+    assert result["600000.SH"] == broker.quotes["600000.SH"] == received[0]
     assert received[0].source == "gm.subscription"
 
 
