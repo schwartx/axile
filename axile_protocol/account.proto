@@ -429,6 +429,7 @@ message AccountBasic {
   optional double short_leverage = 7;
   optional int64 portfolio_id = 8;
   string updated_at = 9;
+  repeated string forbidden_symbols = 10;
 }
 message AccountSchedule {
   bool is_started = 1;
@@ -442,6 +443,9 @@ message Quota {
   reserved "control_json";
   int64 sampled_at_ms = 1;
   axile.quota.v1.Snapshot snapshot = 3;
+  // 无调仓执行时独立采样账户排队，保留已结束的执行快照。
+  repeated axile.quota.v1.Waiting account_waiting = 4;
+  uint64 account_waiting_total = 5;
 }
 // 有此字段时 positions 仅含替换行，按 indices 写回基准数组，其余业务字段仍为全量。
 message PositionDelta {

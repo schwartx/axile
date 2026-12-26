@@ -5,14 +5,41 @@ use super::{
     resident::{Key, LedgerResult, Resident},
 };
 
-use crate::activity::Shared;
+use crate::activity::{OrderInfo, Shared};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 // 方向、类型、数量、价格、状态、累计成交、均价、创建及更新时间。
 pub type Fields = (String, String, f64, f64, String, f64, f64, String, String);
-
 pub type FillKey = (String, String, String, String);
 pub type Fill = (String, String, f64, f64, f64);
+
+// 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
+fn limit_update_ordering(old: &Order, fields: &Fields, info: &OrderInfo) -> Option<Ordering> {
+    let prior = &old.info;
+    if !old.reported
+        || old.fields.1 != crate::activity::LIMIT_ORDER
+        || fields.1 != old.fields.1
+        || fields.0 != old.fields.0
+        || info.client_order_id.trim().is_empty()
+        || info.client_order_id != prior.client_order_id
+        || info.exchange_order_id != prior.exchange_order_id
+        || info.account_id != prior.account_id
+        || info.exchange_id != prior.exchange_id
+        || info.trading_day != prior.trading_day
+        || info.offset != prior.offset
+        || info.position_side != prior.position_side
+        || info.native_symbol != prior.native_symbol
+        || info.native_identity != prior.native_identity
+        || info.exchange_time.as_ref() != Some(&fields.8)
+        || prior.exchange_time.as_ref() != Some(&old.fields.8)
+    {
+        return None;
+    }
+    let before = chrono::DateTime::parse_from_rfc3339(&old.fields.8).ok()?;
+    let after = chrono::DateTime::parse_from_rfc3339(&fields.8).ok()?;
+    (before.timestamp() > 0 && after.timestamp() > 0).then(|| after.cmp(&before))
+}
 
 struct Report {
     order: Shared<Order>,
@@ -27,16 +54,45 @@ pub struct Ownership {
     pub parent: Option<String>,
 }
 
+pub enum Interruption {
+    Disconnected,
+    ExternalOrder(Key),
+    SendUnknown(Key),
+}
+
+impl Interruption {
+    pub fn trigger(&self) -> &'static str {
+        match self {
+            Self::Disconnected => "disconnect",
+            Self::ExternalOrder(_) => "external_order",
+            Self::SendUnknown(_) => "send_unknown",
+        }
+    }
+
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Disconnected => "账户连接中断".into(),
+            Self::ExternalOrder((symbol, id)) => {
+                format!("检测到本轮之外的委托或成交 {symbol} {id}，停止调仓")
+            }
+            Self::SendUnknown((symbol, id)) => {
+                format!("发送结果未知，{symbol} 委托 {id} 归属待确认，已停止发单，请核对委托和成交")
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Execution {
     pub id: Option<String>,
     pub(crate) command_owner: Option<u64>,
-    pub interruption: Option<String>,
+    pub interruption: Option<Interruption>,
     // 迟到回报沿用原执行腿及逻辑委托身份。
     pub owned: HashMap<Key, Ownership>,
     pub(crate) reservations: HashMap<String, crate::execution::Reservation>,
     pub cancelling: HashMap<Key, f64>,
     pub unclaimed: HashSet<Key>,
+    pub(crate) unknown_without_id: HashSet<String>,
 }
 
 impl Execution {
@@ -64,10 +120,11 @@ impl Execution {
             self.unclaimed.insert(key);
             return false;
         }
-        self.interruption = Some(format!(
-            "检测到本轮之外的委托或成交 {} {}，停止调仓",
-            key.0, key.1
-        ));
+        self.interruption = Some(if self.unknown_without_id.contains(&key.0) {
+            Interruption::SendUnknown(key)
+        } else {
+            Interruption::ExternalOrder(key)
+        });
         true
     }
 }
@@ -382,6 +439,28 @@ impl Resident {
 }
 
 impl Resident {
+    // 收尾后的独立挂单仍可在柜台改量。只认本合约、本委托保存的原始归属，
+    // 不用旧记录的编号推断，也不允许本轮占用或替单链据此改变可报数量。
+    fn can_amend_order(&self, key: &Key, old: &Order) -> bool {
+        let run = &self.session.execution;
+        if run.owned.contains_key(key) || run.reservations.contains_key(&key.0) {
+            return false;
+        }
+        if !old.submitted {
+            return self.order_execution(key).is_none() && self.order_leg(key).is_none();
+        }
+        run.id.is_none()
+            && !run.cancelling.contains_key(key)
+            && !self.session.identity_conflict
+            && self.session.metadata.get(key).is_some_and(|m| {
+                m.parent_order_id.is_none()
+                    && m.execution_id
+                        .as_ref()
+                        .is_some_and(|id| !id.trim().is_empty())
+                    && m.intent_id.as_ref().is_some_and(|id| !id.trim().is_empty())
+            })
+    }
+
     pub fn accept_report(
         &mut self,
         row: OrderRow,
@@ -414,6 +493,20 @@ impl Resident {
         }
         let previous = self.session.get(&key);
         let increased = fields.5 > previous.as_ref().map_or(0., |r| r.fields.5);
+        let resized = previous.as_ref().is_some_and(|old| {
+            old.reported && !crate::execution::same_fill(old.fields.2, fields.2)
+        });
+        let mut amended = false;
+        if let Some(old) = previous
+            .as_deref()
+            .filter(|old| !submitted && self.can_amend_order(&key, old))
+        {
+            match limit_update_ordering(old, &fields, &info) {
+                Some(Ordering::Less) if !increased => return Ok(false),
+                Some(Ordering::Greater) => amended = resized && !old.terminal(),
+                _ => {}
+            }
+        }
         let order = Order::merge(previous.as_deref(), fields, info);
         let closing = closing.or_else(|| {
             matches!(
@@ -453,7 +546,11 @@ impl Resident {
             order,
             closing.map(crate::resident::sign),
             queried,
+            amended,
         ) {
+            if resized {
+                self.session.invalidate("委托数量变化尚未核清".into());
+            }
             return Ok(false);
         }
         self.session.bind(binding, &key.1);

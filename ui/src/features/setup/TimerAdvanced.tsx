@@ -9,6 +9,7 @@
  * - 无生命体征 loop；Mac 滚轮菜单自带 select-pop-in
  */
 
+import { useId } from 'react'
 import { MacTimePicker } from '@/components/ui/MacTimePicker'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { Segmented } from '@/components/ui/Segmented'
@@ -372,6 +373,7 @@ export function TimerAdvanced({ schedule, rules, selectedId, onChangeRules }: Ti
  * 自定义执行节奏编辑区。
  */
 export function TimerCustom({ rawCron, rawErr, onRawCron }: TimerCustomProps) {
+  const errorId = useId()
   return (
     <div className="flex flex-col rounded-[14px] bg-card px-5 py-5">
       {/* 不重复「自定义执行节奏」标题：tab 名与页首 synopsis 已表达，只留格式提示。 */}
@@ -380,12 +382,15 @@ export function TimerCustom({ rawCron, rawErr, onRawCron }: TimerCustomProps) {
         <CronSetting value={rawCron} onConfirm={onRawCron} />
       </div>
       <textarea
+        aria-label="自定义执行节奏"
+        aria-invalid={!!rawErr}
+        aria-describedby={rawErr ? errorId : undefined}
         value={rawCron}
         onChange={(e) => onRawCron(e.target.value)}
         placeholder="0 8 * * * | 0 20 * * 0,2,4"
         className="mt-4 min-h-[144px] w-full resize-y rounded-[9px] border border-ink-3/30 bg-surface p-3 font-mono text-xs text-ink-1 outline-none placeholder:text-ink-3 focus:border-accent"
       />
-      {rawErr && <div className="mt-1.5 text-xs text-warn">{rawErr}</div>}
+      {rawErr && <div id={errorId} className="mt-1.5 text-xs text-warn">{rawErr}</div>}
     </div>
   )
 }

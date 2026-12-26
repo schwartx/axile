@@ -76,6 +76,7 @@ fn main() {
             "PresentationAction",
             "LastExecution",
             "Observation",
+            "LiveOrder",
             "Position",
             "PositionFee",
             "AssetIndex",

@@ -15,6 +15,7 @@ import { RecentOperations } from '@/features/diagnostics/RecentOperations'
 import { AdvancedSettingRow, AdvancedSettingSection, advancedButton, advancedInput } from '@/features/init/AdvancedSettingRow'
 import { BrowserTitleSetting } from '@/features/init/BrowserTitleSetting'
 import { DataTransferSetting } from '@/features/transfer/DataTransferSetting'
+import { SecurityCatalogSetting } from '@/features/instrumentCatalog/SecurityCatalogSetting'
 import { InstrumentCatalogSetting } from '@/features/instrumentCatalog/InstrumentCatalogSetting'
 import {
   normalizeStringList,
@@ -445,6 +446,7 @@ export function InitWizard({
           </AdvancedSettingRow>
           <DataTransferSetting />
           <InstrumentCatalogSetting />
+          <SecurityCatalogSetting />
         </AdvancedSettingSection>
 
         <AdvancedSettingSection title="运行">

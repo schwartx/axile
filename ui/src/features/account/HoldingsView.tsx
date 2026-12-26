@@ -1,3 +1,4 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
 import {
@@ -40,7 +41,7 @@ function PositionRuler({ row, scale, quantityLabel }: {
   const current = axisX(row.cur ?? 0, scale)
   const target = axisX(row.tgt ?? 0, scale)
   const flip = row.action === 'flip'
-  const aligned = row.action === 'aligned'
+  const forbidden = row.action === 'forbidden'
   const deepColor = flip ? 'bg-warn' : 'bg-accent'
   const lightColor = flip ? 'bg-warn-mid' : 'bg-accent-mid'
 
@@ -48,7 +49,9 @@ function PositionRuler({ row, scale, quantityLabel }: {
   let light = { lo: zero, hi: zero }
   // 缺少任一数量时不画对照段，避免把未知持仓表现为空仓。
   if (row.cur != null && row.tgt != null) {
-    if (flip) {
+    if (forbidden) {
+      deep = { lo: Math.min(zero, current), hi: Math.max(zero, current) }
+    } else if (flip) {
       deep = { lo: Math.min(zero, target), hi: Math.max(zero, target) }
       light = { lo: Math.min(zero, current), hi: Math.max(zero, current) }
     } else {
@@ -64,7 +67,7 @@ function PositionRuler({ row, scale, quantityLabel }: {
       <div className={`num mb-1.5 text-center text-[12px] ${quantityMode ? 'leading-5' : 'whitespace-nowrap leading-none'}`}>
         <span className="inline-block whitespace-nowrap"><span className="text-ink-3">当前 </span>
           <span className={`font-semibold ${dirCls(row.cur, quantityMode)}`}>{label(row.cur)}</span></span>
-        {!aligned && (
+        {!forbidden && row.action !== 'aligned' && (
           <span className="inline-block whitespace-nowrap">
             <span className="text-ink-3"> → 目标 </span>
             <span className={`font-medium ${dirCls(row.tgt, quantityMode)}`}>{label(row.tgt)}</span>
@@ -123,6 +126,7 @@ export function HoldingsView({
     action: row.aligned ? 'aligned' as const : row.action,
     referenceQuoteTime: row.reference_quote_time,
   })) : plan.rows
+  const securityLabel = useSecurityNames(rows.map(row => row.symbol))
   const scale = plan.rows.reduce((max, row) => Math.max(max, Math.abs(row.cur), Math.abs(row.tgt)), 0)
   const actual = new Map(executablePlan?.rows.map(row => [row.symbol, row.current_quantity]))
   const available = !strategyQuantity && sizing?.status === 'available'
@@ -174,7 +178,8 @@ export function HoldingsView({
         const aligned = row.action === 'aligned'
         const quantized = isQuantizedZero(evidence)
         const actualText = quantityText(current, quantityLabel)
-        const state = showQuantity && (row.cur == null || row.tgt == null) ? '待确认'
+        const state = row.action === 'forbidden' ? '禁投，保留原仓'
+          : showQuantity && (row.cur == null || row.tgt == null) ? '待确认'
           : aligned ? (quantized ? '无需下单' : '到位') : '待调整'
         const difference = strategyQuantity && row.cur != null && row.tgt != null ? row.tgt - row.cur : null
         const referenceQuoteTime = 'referenceQuoteTime' in row ? row.referenceQuoteTime : undefined
@@ -188,15 +193,17 @@ export function HoldingsView({
               {onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${row.symbol} 持仓与目标`}
                 onClick={event => onSelect(row.symbol, event.detail === 0)}
                 className="flex min-h-8 w-full cursor-pointer items-center text-left hover:text-accent focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
-                <OverflowText className="text-[14px] font-medium" text={row.symbol} />
-              </button> : <OverflowText className="text-[14px] font-medium" text={row.symbol} />}
+                <OverflowText className="text-[14px] font-medium" text={securityLabel(row.symbol)} />
+              </button> : <OverflowText className="text-[14px] font-medium" text={securityLabel(row.symbol)} />}
             </div>
             <div className="min-w-0 self-center">
               <PositionRuler row={row} scale={showQuantity ? Math.max(Math.abs(row.cur ?? 0), Math.abs(row.tgt ?? 0)) : scale}
                 quantityLabel={showQuantity ? quantityLabel : undefined} />
             </div>
             <div className="col-start-2 min-w-0 @min-[736px]:col-start-auto">
-              {strategyQuantity ? (
+              {row.action === 'forbidden' ? (
+                <span className="text-[13.5px] text-ink-2">调仓时不交易</span>
+              ) : strategyQuantity ? (
                 <div className="num min-h-8 py-1.5 text-[13.5px] text-ink-2">
                   {quantityText(row.tgt, quantityLabel)}
                   {difference != null && <span> · 差 {difference < 0 ? '−' : difference > 0 ? '+' : ''}{targetQuantityText(difference, quantityLabel)}</span>}

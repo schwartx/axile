@@ -163,10 +163,10 @@ fn execution_result_view(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAn
         .detach(|| {
             let request = crate::json_codec::parse(request_json)
                 .map_err(|error| AnalysisError::new("INVALID_REQUEST", error))?;
-            Ok(crate::execution_view::build(
+            Ok(crate::execution_view::from_facts(
                 &request["result"],
                 &request["before_account_assets"],
-                crate::execution_view::OrderPrices::Confirmed,
+                &request["input"],
             ))
         })
         .map_err(raise)?;

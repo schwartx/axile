@@ -7,6 +7,8 @@ Axile 统一 CLI 入口.
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -33,7 +35,7 @@ def create_app(private_rules: dict | None = None) -> typer.Typer:
         if ctx.invoked_subcommand is None:
             from axile.main.main import run_server
 
-            run_server(
+            restart = run_server(
                 host=host,
                 port=port,
                 algorithm_dir=algorithm_dir,
@@ -42,6 +44,9 @@ def create_app(private_rules: dict | None = None) -> typer.Typer:
                 reload_dirs=reload_dir or [],
                 private_rules=private_rules,
             )
+            # 配置由原生扩展在导入时读取。开发脚本会自行重启并切换热重载。
+            if restart and os.environ.get("AXILE_EXTERNAL_RESTART") != "1":
+                os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
 
     @app.command("logs")
     def logs(

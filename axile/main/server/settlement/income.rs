@@ -229,14 +229,27 @@ fn trade_status(item: &mut Value, matches: &[&Value], duplicate: bool) -> Option
         return Some("成交无法唯一匹配");
     }
     if item["entry_type"] == "realized" {
-        if item["currency"] != fill["price_currency"] {
+        // 逐笔计价币种只能用来核对盈亏，不能据此补造冻结汇率。
+        let price = text(fill, "price_currency").trim();
+        let quote = text(fill, "quote_asset").trim();
+        let currency = match (price, quote) {
+            ("", "") => return Some("缺少成交计价币种"),
+            ("", quote) => quote,
+            (price, "") => price,
+            _ if price == quote => price,
+            _ => return Some("成交计价币种冲突"),
+        };
+        if text(item, "currency").trim().is_empty() {
+            return Some("缺少流水币种");
+        }
+        if item["currency"] != currency {
             return Some("盈亏币种不符");
         }
         item["previous"] = fill["realized"].clone();
-        return Some(if item["amount"].as_f64() == item["previous"].as_f64() {
-            "一致"
-        } else {
-            "盈亏待核对"
+        return Some(match (item["amount"].as_f64(), fill["realized"].as_f64()) {
+            (Some(a), Some(b)) if a == b => "一致",
+            (Some(_), Some(_)) => "盈亏待核对",
+            _ => "缺少盈亏金额",
         });
     }
     if !text(fill, "adjustment").is_empty() {

@@ -287,6 +287,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             run.algorithms
                 .prepare(symbol, config, &run.session.identity.broker_type, &model)?;
         let mut rules = Rules {
+            stock_lot: pricing.stock_lot(symbol),
             offset,
             dual,
             tick,

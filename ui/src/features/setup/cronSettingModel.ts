@@ -61,13 +61,14 @@ function numericExpression(field: CronFieldDefinition, expression: string): stri
 
 /** 校验数值、名称、范围、步长及混合列表，保留 CronTrigger 的 last 日期语法。 */
 function validFieldExpression(field: CronFieldDefinition, expression: string): boolean {
-  return numericExpression(field, expression).split(',').every((part) => {
+  return expression.split(',').every((part) => {
     if (field.id === 'day' && part.toLowerCase() === 'last') return true
-    const match = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/.exec(part)
+    // 名称仅能作为范围端点或独立值，不能拼接数字或代替步长。
+    const match = /^(\*|\+?\d+|[a-z]+)(?:-(\+?\d+|[a-z]+))?(?:\/(\+?\d+))?$/i.exec(part)
     if (!match || (match[1] === '*' && match[2])) return false
-    const start = match[1] === '*' ? field.min : Number(match[1])
-    const end = match[2] !== undefined ? Number(match[2]) : match[1] === '*' || match[3] !== undefined ? field.max : start
-    if (start < field.min || end > field.max || start > end) return false
+    const start = match[1] === '*' ? field.min : Number(numericExpression(field, match[1]!))
+    const end = match[2] !== undefined ? Number(numericExpression(field, match[2])) : match[1] === '*' || match[3] !== undefined ? field.max : start
+    if (!(start >= field.min && start <= end && end <= field.max)) return false
     return match[3] === undefined || (Number(match[3]) >= 1 && Number(match[3]) <= end - start)
   })
 }

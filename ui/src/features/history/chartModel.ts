@@ -98,3 +98,10 @@ export function inSelection(selection: ChartSelection, time: number, recordId?: 
   if (selection.kind === 'day') return timeLabel(time).startsWith(selection.day)
   return time > selection.start && time <= selection.end
 }
+
+export function copyObservation(point: PerformancePoint) {
+  const copy = { ...point }
+  const cached = pointTimes.get(point)
+  if (cached) pointTimes.set(copy, cached)
+  return copy
+}

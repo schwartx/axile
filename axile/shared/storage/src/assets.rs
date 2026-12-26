@@ -40,6 +40,7 @@ pub(crate) const FUND_FACTS: &[&str] = &[
 pub(crate) const POSITION_FACTS: &[&str] = &[
     "raw",
     "today_volume",
+    "stock_unlocks",
     "isolated",
     "position_cost",
     "position_profit",
@@ -297,13 +298,19 @@ fn position_value(read: impl Fn(&str) -> Result<Value, String>) -> Result<Value,
     Ok(Value::Object(view))
 }
 
+pub(crate) enum Scope {
+    All,
+    Follow,
+    StockSettlement,
+}
+
 pub fn page(
     connection: &Connection,
     account_id: i64,
     skip: i64,
     limit: i64,
 ) -> Result<Value, String> {
-    let data = read_page(connection, account_id, skip, limit, false)?;
+    let data = read_page(connection, account_id, skip, limit, Scope::All)?;
     let count: i64 = connection
         .query_row(
             &format!("SELECT count(*) FROM account_asset_snapshot s WHERE {FILTER}"),
@@ -317,12 +324,87 @@ pub fn page(
 pub(crate) fn latest(
     connection: &Connection,
     account_id: i64,
-    follow_only: bool,
+    scope: Scope,
 ) -> Result<Value, String> {
-    Ok(read_page(connection, account_id, 0, 1, follow_only)?
+    Ok(read_page(connection, account_id, 0, 1, scope)?
         .into_iter()
         .next()
         .unwrap_or(Value::Null))
+}
+
+// 旧版执行快照在混仓卖出时会丢失今仓，再次执行还会将其写成 0。
+// 每笔模拟成交都先持久化柜台账本。仅在资金和全部持仓仍能核对时恢复该账本，
+// 连同原成交时间交给柜台处理跨日，不能把全部冻结量当作今日买入。
+pub(crate) fn restore_stock(
+    connection: &Connection,
+    account_id: i64,
+    snapshot: &mut Value,
+) -> Result<(), String> {
+    if snapshot["source"] != "execution" {
+        return Ok(());
+    }
+    let current = &snapshot["assets"];
+    let Some(rows) = stock_positions(current) else {
+        return Ok(());
+    };
+    if !rows.values().any(|&(qty, free, _)| free < qty) {
+        return Ok(());
+    }
+    let book = latest(connection, account_id, Scope::StockSettlement)?;
+    let saved = &book["assets"];
+    let Some(positions) = stock_positions(saved) else {
+        return Ok(());
+    };
+    let matches = positions.iter().all(|(symbol, &(qty, free, today))| {
+        rows.get(symbol)
+            .is_some_and(|&(q, f, t)| qty == q && free == f && (today == t || t == 0.))
+    });
+    if saved["currency"] == current["currency"]
+        && saved["available_cash"].as_f64() == current["available_cash"].as_f64()
+        && rows.len() == positions.len()
+        && matches
+    {
+        if positions != rows {
+            *snapshot = book;
+        } else {
+            // 执行观测只携带可卖数量。恢复本地账本的待解锁批次，保留最新估值。
+            let unlocks: HashMap<_, _> = saved["positions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((p["symbol"].as_str()?, p.get("stock_unlocks")?)))
+                .collect();
+            for p in snapshot["assets"]["positions"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(batch) = p["symbol"].as_str().and_then(|s| unlocks.get(s)) {
+                    p["stock_unlocks"] = (*batch).clone();
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stock_positions(assets: &Value) -> Option<HashMap<&str, (f64, f64, f64)>> {
+    let mut quantities = HashMap::new();
+    for p in assets["positions"].as_array()? {
+        let qty = p["volume"].as_f64()?;
+        let free = p["available_volume"].as_f64()?;
+        let today = p["today_volume"].as_f64().unwrap_or_default();
+        if p["direction"] != "多头" || free < 0. || today < 0. || free + today > qty {
+            return None;
+        }
+        if quantities
+            .insert(p["symbol"].as_str()?, (qty, free, today))
+            .is_some()
+        {
+            return None;
+        }
+    }
+    Some(quantities)
 }
 
 fn read_page(
@@ -330,7 +412,7 @@ fn read_page(
     account_id: i64,
     skip: i64,
     limit: i64,
-    follow_only: bool,
+    scope: Scope,
 ) -> Result<Vec<Value>, String> {
     if skip < 0 || !(1..=500).contains(&limit) {
         return Err(
@@ -348,13 +430,16 @@ fn read_page(
         return Err("ACCOUNT_NOT_FOUND: account does not exist".into());
     }
     // 暂停跟随期间的手工观测不能覆盖上次模拟的持仓成本和事件游标。
-    let source = if follow_only {
-        "AND EXISTS (SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id AND a.source='signal_follow')"
-    } else {
-        ""
+    let source = match scope {
+        Scope::All => "",
+        Scope::Follow | Scope::StockSettlement => "AND EXISTS (SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id AND a.source='signal_follow')",
+    };
+    let settlement = match scope {
+        Scope::StockSettlement => "AND s.source='manual'",
+        _ => "",
     };
     let page_sql = format!(
-        "SELECT s.* FROM account_asset_snapshot s WHERE {FILTER} {source}
+        "SELECT s.* FROM account_asset_snapshot s WHERE {FILTER} {source} {settlement}
         ORDER BY s.id DESC LIMIT ?3 OFFSET ?2"
     );
     // Every matching record must validate, not just one favorable owner.

@@ -3,8 +3,36 @@ use super::*;
 use crate::runtime::trace;
 use crate::runtime::{price::PriceData, Topic};
 use axile_accounting::resident::TradeTerms;
+use std::collections::HashSet;
 
 impl Host {
+    fn set_read_only_orders(&self, a: &Account, data: Value) -> Result<()> {
+        let mut next: ReadOnlyOrders = serde_json::from_value(data)?;
+        let mut keys = HashSet::new();
+        for order in &next.rows {
+            if order.symbol.is_empty()
+                || order.order_id.is_empty()
+                || !keys.insert((&order.symbol, &order.order_id))
+                || order.status.is_empty()
+                || axile_accounting::activity::active(&order.status)
+                || axile_accounting::activity::terminal(&order.status)
+                || order.execution_id.is_some()
+                || order.volume < 0.
+                || !(0.0..=order.volume).contains(&order.remaining_volume)
+            {
+                return Err(Error::invalid("只读委托快照无效"));
+            }
+        }
+        let mut view = self.read_only_orders.lock().unwrap();
+        if next.rows != view.rows || next.error != view.error {
+            next.revision = view.revision + 1;
+            *view = next;
+            drop(view);
+            a.notify(Topic::Orders);
+        }
+        Ok(())
+    }
+
     pub(super) fn accept_quote(
         &self,
         a: &Account,
@@ -97,11 +125,7 @@ pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -
 
 pub(super) fn accept_trade(
     a: &Account,
-    Fill {
-        row: fill,
-        quote_asset,
-        unit,
-    }: Fill,
+    Fill { row: fill, unit }: Fill,
     order: Option<OrderRow>,
 ) -> Result<()> {
     let (mut book, mut before) = a.ledger.begin_report();
@@ -120,7 +144,7 @@ pub(super) fn accept_trade(
         },
     );
     let terms = if a.plugin.descriptor()["valuation"] == "wallet" {
-        TradeTerms::Wallet(quote_asset)
+        TradeTerms::Wallet(fill.2.quote_asset.clone())
     } else {
         if a.plugin.manifest["settlement_queries"] == true && fill.0 .2.is_empty() {
             return Err(Error::invalid("成交缺少交易所编号"));
@@ -183,7 +207,7 @@ unsafe extern "C" fn on_trade(ctx: Ptr, r: *const AxTrade, o: *const AxOrder) ->
             || {
                 accept_trade(
                     a,
-                    rows::trade(fill)?,
+                    rows::trade(fill, host.trade_maker)?,
                     o.as_ref()
                         .map(|v| rows::order(v, &host.clock))
                         .transpose()?,
@@ -305,6 +329,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
         };
         match text(&name)? {
             "observation" => a.observe(data),
+            "read_only_orders" => host.set_read_only_orders(a, data)?,
             "market_changed" => {
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);

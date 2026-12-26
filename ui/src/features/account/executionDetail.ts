@@ -1,13 +1,14 @@
 import { shanghaiLabel } from '@/features/history/costs'
 import { algorithmTimeLabel } from '@/features/account/algorithmSchedule'
 import { catalogEvidence } from '@/features/history/executionErrorAdapter'
-import { executionOutcome, isSessionClosedSkip, outcomeOf, type OutcomeView } from '@/features/account/executionOutcome'
+import { executionOutcome, executionTermination, isSessionClosedSkip, outcomeOf, type OutcomeView } from '@/features/account/executionOutcome'
 import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
-import { recordOrders } from './recordOrders'
+import { isTerminalOrderStatus, recordOrders } from '@/features/account/recordOrders'
 import type { CurrentOrder } from '@/lib/api/orders'
 import { isActiveExecution } from '@/features/dashboard/execProgress'
 import { positionAttributes } from '@/features/account/positionRecordsModel'
 import { holdingBook } from '@/features/account/holdingDetailModel'
+import { isQuantizedZero } from '@/features/account/sizingEvidenceModel'
 /**
  * 把执行事件流 + 附件组合成「执行详情」视图模型（纯函数，与组件解耦、便于测试）。
  *
@@ -31,7 +32,7 @@ import type {
 } from '@/types/api'
 
 /** 逐只动作分类（描述这次执行对该品种做了什么）。 */
-export type ChainAction = 'reduce' | 'increase' | 'open' | 'close' | 'flip' | 'aligned' | 'skipped' | 'failed'
+export type ChainAction = 'reduce' | 'increase' | 'open' | 'close' | 'flip' | 'aligned' | 'skipped' | 'failed' | 'unknown'
 
 /** 单只执行子链：意图→决策→下单→成交→到位，附带浮盈与断点。 */
 export interface SymbolChain {
@@ -40,9 +41,9 @@ export interface SymbolChain {
   status?: string | null
   action: ChainAction
   /** 执行前带号持仓。 */
-  before: number
-  /** 执行后带号持仓。 */
-  after: number
+  before: number | null
+  /** 执行后带号持仓，待核对时不把查询值或缺失值当成确认空仓。 */
+  after: number | null
   observedBefore: number | null
   observedAfter: number | null
   positionPending: boolean
@@ -163,7 +164,9 @@ export interface ExecutionDetailModel {
   conclusion: OutcomeView
   /** 执行任务状态真源；旧记录或接口不可用时为 null。 */
   task: ExecutionStatus | null
-  /** worker 被强制停止且无法确认挂单状态时的风险提示。 */
+  terminationReason: string | null
+  terminationDescription: string
+  /** 终止后仍无法确认挂单状态时的风险提示。 */
   terminationWarning: string | null
 }
 
@@ -286,10 +289,6 @@ function orderKey(symbol: unknown, orderId: unknown): string {
   return JSON.stringify([symbol, orderId])
 }
 
-function isTerminalOrderStatus(status: unknown): boolean {
-  return ['已成交', '已撤销', '已拒绝', '已过期'].includes(asStr(status))
-}
-
 function checkpointOrders(events: ExecutionEvent[]): Map<string, Dict> {
   const orders = new Map<string, Dict>()
   for (const event of events) {
@@ -384,17 +383,21 @@ function buildSymbolChain(
   pnlAfter: Map<string, number>,
 ): SymbolChain {
   const symbol = asStr(recon.symbol)
-  const before = asNum(recon.before) ?? 0
-  const after = asNum(recon.after) ?? 0
+  const before = asNum(recon.before)
+  // 与存储层的对账口径一致。开仓被阻断时可能只有原因码，没有显式 false。
+  const positionPending = recon.position_confirmed === false || recon.reason_code === 'COMMON.POSITION.UNCONFIRMED'
+  const after = positionPending ? null : asNum(recon.after)
   const target = asNum(recon.target)
   // PARTIAL 也可能是持仓已到位但订单收尾失败；执行状态不能覆盖持仓对账事实。
-  const reached = typeof recon.reached === 'boolean' ? recon.reached : null
+  const reached = !positionPending && typeof recon.reached === 'boolean' ? recon.reached : null
   const order = orders.get(symbol)
   const decision = decisions.get(symbol)
   const skipReason = skips.get(symbol)
   const sizing = asDict(recon.sizing) as TargetSizingRow | null
 
-  let action: ChainAction = target != null ? plannedPositionAction(before, target) : Math.abs(after - before) < 1e-9 ? 'aligned' : 'reduce'
+  // 终止时可能只有委托或成交。缺失的仓位不能当作零，也不能用成交反推。
+  const reference = target ?? after
+  let action: ChainAction = before == null || reference == null ? 'unknown' : plannedPositionAction(before, reference)
   let reason = ''
   if (skipReason) {
     reason = skipReason
@@ -425,9 +428,9 @@ function buildSymbolChain(
     action,
     before,
     after,
-    observedBefore: asNum(recon.before),
-    observedAfter: asNum(recon.after),
-    positionPending: recon.position_confirmed === false,
+    observedBefore: before,
+    observedAfter: after,
+    positionPending,
     queriedAfter: asNum(recon.position_observed),
     expectedAfter: asNum(recon.expected_volume),
     target,
@@ -443,9 +446,9 @@ function buildSymbolChain(
     terminalStatus,
     clientOrderId: order?.clientOrderId ?? null,
     legSeconds: diffSeconds(startedAt, order?.ts ?? null),
-    attainedRatio: asNum(recon.attained_ratio),
+    attainedRatio: positionPending ? null : asNum(recon.attained_ratio),
     reached,
-    drift: asNum(recon.drift) ?? 0,
+    drift: positionPending ? 0 : asNum(recon.drift) ?? 0,
     pnlBefore: pnlBefore.get(symbol) ?? null,
     pnlAfter: pnlAfter.get(symbol) ?? null,
     tca: (asDict(recon.tca) as SymbolTca | null) ?? null,
@@ -570,9 +573,10 @@ function symbolPhase(s: SymbolChain): 'reduce' | 'increase' | 'both' | 'none' {
     case 'flip':
       return 'both'
     case 'aligned':
+    case 'unknown':
       return 'none'
     default:
-      if (s.target == null) return 'none'
+      if (s.before == null || s.target == null) return 'none'
       return Math.abs(s.target) < Math.abs(s.before) ? 'reduce' : 'increase'
   }
 }
@@ -680,7 +684,9 @@ function buildSpine(
     // 全部到位无动作（aligned）时也给一个标记，别让脊柱在此断档。
     if (phase1.length === 0 && phase2.length === 0) {
       const skipped = results.filter(s => s.action === 'skipped' && !s.broken).length
-      nodes.push({ key: 'phase', label: '逐只执行', detail: skipped ? `${skipped} 只休市跳过` : `${results.length} 只无变动`, time: '', status: 'INFO', broken: false })
+      const unknown = results.filter(s => s.action === 'unknown').length
+      const detail = unknown ? `${unknown} 只持仓变化未知` : skipped ? `${skipped} 只休市跳过` : `${results.length} 只无变动`
+      nodes.push({ key: 'phase', label: '逐只执行', detail, time: '', status: 'INFO', broken: false })
     }
   }
   if (afterContent && !(sessionClosed && snapshotSource(afterContent, afterAssets) === 'unavailable')) {
@@ -817,8 +823,11 @@ export function buildExecutionDetail(
   const recordedRows = recordedSymbols ? Object.entries(recordedSymbols).map(([symbol, value]) => {
     const result = asDict(value) ?? {}
     const evidence = recon?.symbols.find(row => row.symbol === symbol)
-    return { ...evidence, ...result, symbol, target: result.target_volume ?? evidence?.target,
-      orders: Array.isArray(result.orders) ? recordOrders(result) : evidence?.orders ?? [] }
+    const row = { ...evidence, ...result, symbol, target: result.target_volume ?? evidence?.target,
+      orders: recordOrders({ ...result, symbol }, evidence?.orders) }
+    // 核对行已从冻结输入补齐权重和乘数。旧记录缺少核对依据时仍取原始结果。
+    if (evidence?.sizing) row.sizing = evidence.sizing
+    return row
   }) : recon?.symbols ?? []
   const checkpoints = checkpointOrders(events)
   const bySymbol = new Map<string, Dict>(
@@ -836,7 +845,14 @@ export function buildExecutionDetail(
   const symbols: SymbolChain[] = [...bySymbol.values()].map((s) => {
     const row = { ...s, inProgress: s.inProgress === true && isActiveExecution(task?.status) } as Record<string, unknown>
     if (isDegradedSnapshotSource(srcBefore)) row.before = null
-    if (isDegradedSnapshotSource(srcAfter)) {
+    // 减仓未完成时，后续开仓可能只有未核清原因码。查询值不能作为确认仓位。
+    if (row.position_confirmed === false || row.reason_code === 'COMMON.POSITION.UNCONFIRMED') {
+      row.position_confirmed = false
+      row.after = null
+      row.reached = null
+      row.attained_ratio = null
+      if (isDegradedSnapshotSource(srcAfter)) row.position_observed = null
+    } else if (isDegradedSnapshotSource(srcAfter)) {
       const final = asNum(row.final_volume)
       // 旧摘要可能把不可用快照当成空仓；不能沿用该占位值算出的到位度。
       if (final == null || final !== asNum(row.after)) {
@@ -861,11 +877,13 @@ export function buildExecutionDetail(
       }
       if (!evidence) return order
       const reported = asNum(evidence.filled_volume)
-      if (isTerminalOrderStatus(order.status) && recordedFill > (reported ?? 0) && recordedFill >= checkpointFill) return order
+      if (recordedFill > (reported ?? 0) && recordedFill >= checkpointFill
+        && (isTerminalOrderStatus(order.status) || order.snapshot_filled_volume != null)) return order
       const filled = reported == null ? order.filled_volume : Math.max(reported, recordedFill, checkpointFill)
       if (filled !== order.filled_volume) quantityChanged = true
-      return { ...order, status: asStr(evidence?.terminal_status ?? evidence?.status) || order.status,
-        filled_volume: filled, avg_price: asNum(evidence?.avg_price) ?? order.avg_price }
+      const average = reported === filled ? asNum(evidence.avg_price) : null
+      return { ...order, status: asStr(evidence.terminal_status ?? evidence.status) || order.status,
+        filled_volume: filled, avg_price: average ?? (filled === order.filled_volume ? order.avg_price : null) }
     })
     row.orders = reconciled
     if (quantityChanged) {
@@ -876,21 +894,17 @@ export function buildExecutionDetail(
     return buildSymbolChain(row, startedAt, orders, decisions, skips, pnlBefore, pnlAfter)
   })
 
-  const reachedCount = symbols.filter((s) => s.reached === true).length
-  const quantizedZeroCount = symbols.filter((s) => {
-    const sizing = s.sizing
-    return Boolean(
-      s.reached === true
-        && sizing
-        && sizing.reason_code === 'COMMON.SIZING.BELOW_MIN_QUANTITY'
-        && sizing.raw_quantity != null
-        && Math.abs(sizing.raw_quantity) > 1e-9
-        && sizing.target_quantity != null
-        && Math.abs(sizing.target_quantity) <= 1e-9,
-    )
-  }).length
-  const tradedReachedCount = symbols.filter((s) => s.reached === true && Math.abs(s.filled) > 1e-9).length
-  const alreadyReachedCount = reachedCount - tradedReachedCount - quantizedZeroCount
+  // 取整到零也可能实际平仓。已成交的品种只计入成交到位。
+  let tradedReachedCount = 0
+  let quantizedZeroCount = 0
+  let alreadyReachedCount = 0
+  for (const s of symbols) {
+    if (s.reached !== true) continue
+    if (Math.abs(s.filled) > 1e-9) tradedReachedCount++
+    else if (isQuantizedZero(s.sizing)) quantizedZeroCount++
+    else alreadyReachedCount++
+  }
+  const reachedCount = tradedReachedCount + quantizedZeroCount + alreadyReachedCount
   // 「项失败」是逐只成交结果口径：真正判失败的品种数，而非 ERROR 事件数。对账失败等
   // 生命周期 ERROR 只是逐只失败的回声，重复计入会虚增（交给脊柱表达即可）。
   const failedCount = symbols.filter((s) => s.action === 'failed').length
@@ -936,6 +950,7 @@ export function buildExecutionDetail(
   }
 
   const targetChange = buildTargetChange(artifacts)
+  const termination = executionTermination(task, summary, events)
   // 摘要落库后仍可能发生生命周期错误或终止，任务的明确结论必须优先。
   const taskOverridesSummary = task?.status === 'FAILED' || task?.status === 'TERMINATED'
   const conclusionSource = taskOverridesSummary ? {
@@ -943,15 +958,10 @@ export function buildExecutionDetail(
     status: task?.output_status ?? (task?.status === 'FAILED' ? 'FAILED' : summary?.status),
     task_status: task?.status,
     error: task?.error ?? summary?.error,
-  } : { ...summary, status: summary?.status ?? task?.output_status, task_status: task?.status, error: summary?.error ?? task?.error }
+  } : { ...summary, status: summary?.status ?? task?.output_status, task_status: termination ? 'TERMINATED' : task?.status, error: summary?.error ?? task?.error }
   const conclusion = executionOutcome(conclusionSource, task?.execution_kind === 'clear_positions')
   const failure = conclusion.sessionScope !== 'all' && ['FAILED', 'BLOCKED', 'PARTIAL'].includes(conclusion.state) && !!conclusion.reason
     ? describeFailureText(conclusion.reason || task?.error || '执行过程发生错误')
-    : null
-  const terminatedDetails = asDict(eventAt(events, 'execution_terminated')?.details)
-  const termination = asDict(terminatedDetails?.termination)
-  const terminationWarning = termination?.forced === true && termination.cancel_unconfirmed === true
-    ? 'worker 已强制停止，挂单状态未确认'
     : null
 
   return {
@@ -968,6 +978,8 @@ export function buildExecutionDetail(
     failure,
     conclusion,
     task,
-    terminationWarning,
+    terminationReason: termination?.reason ?? null,
+    terminationDescription: termination?.description ?? '',
+    terminationWarning: termination?.warning ?? null,
   }
 }

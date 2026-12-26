@@ -8,7 +8,7 @@ use crate::{
 };
 use axile_storage::{
     account,
-    instrument_catalog::{self, rules},
+    instrument_catalog::{self, rules, securities},
 };
 use axum::{
     extract::{Path, State},
@@ -24,6 +24,10 @@ use tonic::{Code, Status};
 
 pub(super) fn routes() -> Router<App> {
     let catalog = Router::new()
+        .route("/securities", get(security_list))
+        .route("/securities/download", post(download_securities))
+        .route("/securities/lookup", post(security_lookup))
+        .route("/securities/{symbol}", delete(delete_security))
         .route("/products", get(|| async { Json(instrument::products()) }))
         .route("/entries", get(entries))
         .route("/entries/{exchange}/{symbol}", delete(delete_entry))
@@ -35,6 +39,86 @@ pub(super) fn routes() -> Router<App> {
     Router::new()
         .nest("/instrument-catalog", catalog)
         .route("/market-data/accounts/{account_id}/quotes", post(quotes))
+}
+
+async fn security_list(State(app): State<App>, q: Params) -> Result<Json<Value>> {
+    let search = q.get("search").unwrap_or_default().trim().to_owned();
+    if search.chars().count() > 96 {
+        return Err(Error::invalid("搜索内容最多 96 个字符"));
+    }
+    let page = q.int("page", 1, 1, i64::MAX)?;
+    app.db(move |path| securities::list(path, &search, page))
+        .await
+        .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecurityLookup {
+    symbols: Vec<String>,
+}
+
+async fn security_lookup(
+    State(app): State<App>,
+    Input(SecurityLookup { symbols }): Input<SecurityLookup>,
+) -> Result<Json<Value>> {
+    if symbols.len() > 1000 || symbols.iter().any(|s| s.len() > 96) {
+        return Err(Error::invalid("证券查询范围过大"));
+    }
+    let result = app
+        .db(move |path| securities::lookup(path, &symbols))
+        .await?;
+    Ok(Json(json!(result)))
+}
+
+async fn delete_security(
+    State(app): State<App>,
+    Path(symbol): Path<String>,
+) -> Result<Json<Value>> {
+    let removed = app
+        .db(move |path| securities::delete(path, &symbol))
+        .await?;
+    Ok(Json(json!({"deleted":removed})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecuritySource {
+    account_id: i64,
+}
+
+async fn download_securities(
+    State(app): State<App>,
+    Input(body): Input<SecuritySource>,
+) -> Result<Json<Value>> {
+    let account = app.account(body.account_id).await?;
+    let config = &account["account_config"];
+    let source = match account["broker_type"].as_str() {
+        Some("gm") => config,
+        Some("rebalance_signal") if config["quote_source"]["kind"] == "gm" => {
+            &config["quote_source"]
+        }
+        _ => return Err(Error::invalid("请选择使用掘金行情的账户")),
+    };
+    let mut market = json!({});
+    for key in ["token", "connection_mode", "serv_addr", "terminal_path"] {
+        if let Some(v) = source.get(key) {
+            market[key] = v.clone();
+        }
+    }
+    let data = app
+        .query_plugin(
+            None,
+            json!({"broker_type":"gm","op":"securities","config":market}),
+        )
+        .await?;
+    let rows: Vec<securities::Security> =
+        serde_json::from_value(data).map_err(|_| Error::invalid("掘金返回的证券资料不完整"))?;
+    if rows.is_empty() {
+        return Err(Error::invalid("掘金未返回证券资料，已保留原有数据"));
+    }
+    let count = app.db(move |path| securities::save(path, &rows)).await?;
+    Ok(Json(json!({"count":count})))
 }
 
 async fn entries(State(app): State<App>, q: Params) -> Result<Json<Value>> {

@@ -15,7 +15,7 @@ export function SignalAssetsSetup({ value, errors, showErrors, market, heading, 
     <div className="quiet-scrollbar -mr-8 min-h-0 flex-1 overflow-y-auto">
       <div className="grid w-[100cqw] gap-3">
         {heading}
-        <SignalManualAssets value={value} stockFollow={market === 'cn_stock'} domestic={market === 'cn_futures'} errors={showErrors ? errors : undefined} onChange={onChange} />
+        <SignalManualAssets value={value} isStock={market === 'cn_stock'} domestic={market === 'cn_futures'} errors={showErrors ? errors : undefined} onChange={onChange} />
       </div>
     </div>
     {footer}

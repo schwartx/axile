@@ -1,7 +1,7 @@
 //! 主会话、人工操作与后台查询共用账户计数器。
 use super::counters::{Counters, Identity, Shared};
 use crate::runtime::ledger::Ledger;
-use crate::runtime::{clock::Clock, id, quota::QuotaStream, Account, Control, Error, Result};
+use crate::runtime::{clock::Clock, id, pb, quota::QuotaStream, Account, Control, Error, Result};
 use axile_storage::account::{parse_override, resolve, EffectiveAccountControlPolicy};
 use axile_storage::quota::Snapshot;
 use std::{
@@ -234,15 +234,33 @@ impl Risk {
             committed,
         )
     }
-    pub fn snapshot(&self, display: bool) -> Result<Option<Snapshot>> {
-        let guard = {
+    pub(crate) fn sample(&self, account: &Account, display: bool) -> Result<pb::Quota> {
+        let (primary, last) = {
             let state = self.state.lock().unwrap();
-            let Some(guard) = &state.primary else {
-                return Ok(state.last.clone());
-            };
-            guard.clone()
+            (state.primary.clone(), state.last.clone())
         };
-        Ok(Some(self.frame(&guard, display, None)?))
+        let mut sample = pb::Quota {
+            sampled_at_ms: account.clock.ms(),
+            snapshot: last,
+            ..Default::default()
+        };
+        if let Some(guard) = primary {
+            let frame = self.frame(&guard, display, None)?;
+            // 资产核对和连接准备也会占用主会话，但它们不是调仓执行。
+            if guard.identity.context_kind == "account_operation" {
+                sample.account_waiting.clone_from(&frame.waiting);
+                sample.account_waiting_total = frame.waiting_total;
+            }
+            sample.snapshot = Some(frame);
+        } else if display {
+            // 手动撤单和查委托可能只开独立会话，不能把它们写进上次执行的快照。
+            (sample.account_waiting, sample.account_waiting_total) = self
+                .native
+                .lock()
+                .unwrap()
+                .waiting_for(Some(account.account_id as u128), sample.sampled_at_ms)?;
+        }
+        Ok(sample)
     }
 
     fn release(&self, account: &Account, guard: Session, primary: bool) -> Result<()> {

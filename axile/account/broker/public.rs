@@ -35,7 +35,9 @@ pub fn read(
 ) -> Result<Response> {
     let config = match operation {
         "income_start" | "signal_contract" | "signal_parameters" => json!({}),
-        "subscribe" | "signal_quotes" | "history_prices" => market_config(plugin, source)?,
+        "securities" | "subscribe" | "signal_quotes" | "history_prices" => {
+            market_config(plugin, source)?
+        }
         _ => return Err(Error::invalid("未知的公开行情查询")),
     };
     let key = (plugin.id().to_owned(), config);
@@ -74,6 +76,9 @@ pub(in crate::runtime) fn query(plugin: &Plugin, req: &Value) -> Value {
     let op = req["op"].as_str().unwrap_or_default();
     let result = (|| -> Result<Value> {
         match op {
+            "securities" if plugin.id() == "gm" => {
+                Ok(read(plugin, &req["config"], "securities", &json!({"symbols":[]}))?.value)
+            }
             "income" => Ok(read(plugin, &Value::Null, "income_start", &Value::Null)?.value),
             "signal_quotes" | "quotes" => {
                 let (operation, args) = if op == "signal_quotes" {

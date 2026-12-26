@@ -23,7 +23,7 @@ use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-pub const LOGIC_VERSION: &str = "41";
+pub const LOGIC_VERSION: &str = "42";
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",

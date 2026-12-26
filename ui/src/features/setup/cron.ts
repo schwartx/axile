@@ -1,4 +1,5 @@
 /** 账户快捷时点由原生调度器提供。这里仅编辑和回显已保存的五字段 Cron。 */
+import { cronRuleError, parseCronRule } from '@/features/setup/cronSettingModel'
 
 export type GMSessions = Record<'opening_cancelable' | 'opening_locked' | 'closing_auction' | 'after_hours', { enabled: boolean; time: string }>
 
@@ -259,7 +260,7 @@ export function resolveCronList(schedule: MarketSchedule, t: TimerIntent): strin
 }
 
 /**
- * 校验裸 crontab：每条规则须为 5 段（分 时 日 月 周）。
+ * 自定义输入和可视化编辑器共用五字段及范围校验。
 
  * Parameters
  * ----------
@@ -276,8 +277,12 @@ export function cronError(raw: string): string | null {
     .split('|')
     .map((s) => s.trim())
     .filter(Boolean)
-  const bad = rules.some((s) => s.split(/\s+/).length !== 5)
-  return bad ? '自定义节奏格式有误：每条规则须包含 5 项（分、时、日、月、星期）。' : null
+  if (!rules.length && raw.trim()) return '自定义节奏不能为空。'
+  for (const rule of rules) {
+    const error = cronRuleError(parseCronRule(rule, 'validation'))
+    if (error) return `自定义节奏格式有误：${error}`
+  }
+  return null
 }
 
 /** 拼成后端要的单字符串（`|` 分隔）。 */

@@ -253,7 +253,8 @@ impl<'a> Trade<'a> {
             &json!({"op":"last_target","account_id":account.account_id,"target_mode":mode}),
         )?;
         let mut snapshot = json!({"op":"append","by_account":true,"portfolio_id":portfolio,"account_id":account.account_id,
-            "raw_weights":raw["targets"],"target_mode":mode,"normalized_weights":normalized,"source":"execution","execution_id":self.key});
+            "raw_weights":raw["targets"],"target_mode":mode,"normalized_weights":normalized,"source":"execution","execution_id":self.key,
+            "sizing_config":db::sizing_config(config,long,short)});
         self.facts = account.select_algorithm(config)?;
         self.facts["last_target"] = previous["target"]
             .as_object()

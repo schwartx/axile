@@ -34,15 +34,19 @@ export function TargetSnapshotControl({
   evidence?: ErrorEvidence[]
   onRecalculate: () => void
 }) {
-  const tooltip = disabledReason ?? (recalculating ? '正在重新计算目标权重' : '重新计算当前目标权重')
-  const meta = loading && !snapshot
-    ? '正在读取目标权重…'
-    : readError && !snapshot ? '目标暂不可用' : targetSnapshotText(snapshot, contextName)
-  const compactMeta = loading && !snapshot
-    ? '目标读取中'
-    : snapshot?.calculated_at
-      ? `目标计算于 ${shanghaiLabel(snapshot.calculated_at).slice(11, 16)}`
-      : readError ? '目标暂不可用' : '目标未计算'
+  const blockedReason = recalculating ? '正在重新计算目标权重'
+    : loading ? '正在读取目标权重…'
+      : disabled ? disabledReason || '暂时无法计算目标权重' : undefined
+  const tooltip = blockedReason ?? '重新计算当前目标权重'
+  const meta = snapshot?.calculated_at
+    ? targetSnapshotText(snapshot, contextName)
+    : loading || recalculating ? tooltip
+      : readError ? '目标暂不可用'
+        : targetSnapshotText(snapshot, contextName, blockedReason)
+  const compactMeta = snapshot?.calculated_at
+    ? `目标计算于 ${shanghaiLabel(snapshot.calculated_at).slice(11, 16)}`
+    : recalculating ? '目标计算中' : loading ? '目标读取中' : readError ? '目标暂不可用' : '目标未计算'
+  const retry = blockedReason ? undefined : onRecalculate
 
   const refreshButton = (
     <Tooltip content={tooltip}>
@@ -50,7 +54,7 @@ export function TargetSnapshotControl({
         <button
           type="button"
           onClick={onRecalculate}
-          disabled={disabled || loading || recalculating}
+          disabled={!!blockedReason}
           aria-label={recalculating ? '正在重新计算目标权重' : '重新计算当前目标权重'}
           className="grid h-6 w-6 cursor-pointer place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
         >
@@ -69,7 +73,7 @@ export function TargetSnapshotControl({
           </span>
         </Tooltip>
         {refreshButton}
-      </div><ErrorNotice intent="mutation" evidence={evidence} contextKey={contextKey} title="目标计算失败" error={error} variant="compact" onRetry={onRecalculate} /></div>
+      </div><ErrorNotice intent="mutation" evidence={evidence} contextKey={contextKey} title="目标计算失败" error={error} variant="compact" onRetry={retry} /></div>
     )
   }
 
@@ -82,7 +86,7 @@ export function TargetSnapshotControl({
         {refreshButton}
       </div>
       <ErrorNotice intent="mutation" evidence={evidence} contextKey={contextKey} title="目标计算失败" error={error} variant={snapshot?.calculated_at ? 'stale' : 'section'}
-        updatedAt={snapshot?.calculated_at ? Date.parse(snapshot.calculated_at) : null} onRetry={onRecalculate} />
+        updatedAt={snapshot?.calculated_at ? Date.parse(snapshot.calculated_at) : null} onRetry={retry} />
     </div>
   )
 }

@@ -459,6 +459,13 @@ impl Job {
             if !self.leg.buy && qty == position.1 && qty == position.3 {
                 return Ok(qty);
             }
+            if let Some((minimum, step)) = self.rules.stock_lot {
+                return Ok(if qty >= f64::from(minimum) {
+                    qty - qty % f64::from(step)
+                } else {
+                    0.
+                });
+            }
             if self.symbol.ends_with(".SH")
                 && (self.symbol.starts_with("688") || self.symbol.starts_with("689"))
             {
@@ -636,7 +643,7 @@ impl Job {
         } else {
             limits.push((None, left));
         }
-        let bounds @ (minimum, maximum) = if market {
+        let bounds @ (min, maximum) = if market {
             self.rules.market
         } else {
             self.rules.limit
@@ -658,6 +665,7 @@ impl Job {
         } else {
             vec![(total, if closing { "close" } else { "open" })]
         };
+        let minimum = self.rules.min_quantity.for_order(closing);
         for (parent, mut amount) in limits {
             for (capacity, offset) in &mut legs {
                 let mut volume = amount.min(*capacity);
@@ -668,22 +676,18 @@ impl Job {
                 if volume <= 0. {
                     continue;
                 }
-                trace!(op.ticket, amount, capacity, volume, minimum, maximum,);
+                trace!(op.ticket, amount, capacity, volume, min, maximum,);
                 for quantity in chunks(volume, bounds)? {
                     trace!(
                         op.ticket,
                         quantity,
                         price,
                         offset,
-                        self.rules.min_quantity,
+                        minimum,
                         self.rules.min_notional,
                         closing,
                     );
-                    if self
-                        .rules
-                        .min_quantity
-                        .is_some_and(|v| quantity < v && !crate::execution::same_fill(quantity, v))
-                    {
+                    if crate::sizing::below_quantity(quantity, minimum) {
                         return Err(Failure::blocked(
                             "COMMON.SIZING.BELOW_MIN_QUANTITY",
                             "委托量小于交易所最小数量",
@@ -913,6 +917,15 @@ impl Job {
             if let Action::Cancel(key, _) = action {
                 if f.code == "COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED" {
                     op.cancels.remove(&key.1);
+                    op.result = Some(Err(f));
+                } else if f.code == "COMMON.ACCOUNT_CONTROL.BLOCKED"
+                    && !book.session.get(key).is_some_and(|order| order.terminal())
+                {
+                    // 流控在发出前拒绝了撤单。保留原单的占用，禁止重报，后续成交仍按回报入账。
+                    f.message = format!(
+                        "{}，撤单请求未发送，原委托 {} {} 可能仍有效，请核对最近委托",
+                        f.message, key.0, key.1
+                    );
                     op.result = Some(Err(f));
                 } else if f.code == "COMMON.CANCEL.RESTRICTED" {
                     op.result = Some(Err(f));

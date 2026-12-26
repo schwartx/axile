@@ -251,7 +251,6 @@ async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Js
         }),
         &["manual_assets", "quote_source"],
     )?;
-    config["follow_target"] = Value::Bool(true);
     let source = &mut config["quote_source"];
     signal_fields(
         source,
@@ -346,7 +345,14 @@ fn order_amounts(record: &mut Value) -> Result<()> {
 async fn signals(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Result<Json<Value>> {
     let symbol = q.get("symbol");
     if symbol.is_some_and(|s| s.chars().count() > 80)
-        || !matches!(q.get("status"), None | Some("SUCCEEDED" | "FAILED"))
+        || !matches!(
+            q.get("status"),
+            None | Some("SUCCEEDED" | "FAILED" | "TERMINATED")
+        )
+        || !matches!(
+            q.get("result"),
+            None | Some("SUCCEEDED" | "NOOP" | "PARTIAL" | "BLOCKED" | "FAILED" | "TERMINATED")
+        )
         || !matches!(q.get("trigger_source"), None | Some("manual" | "scheduler"))
     {
         return Err(Error::invalid("无效的调仓信号筛选条件"));
@@ -357,8 +363,8 @@ async fn signals(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
         .transpose()
         .map_err(Error::internal)?;
     let request = json!({
-        "account_id":id, "limit":q.int("limit",30,1,100)?, "before":q.optional_int("before",1,i64::MAX)?,
-        "since":since, "status":q.get("status"), "trigger_source":q.get("trigger_source"),
+        "include_simulation":true, "account_id":id, "limit":q.int("limit",30,1,100)?, "before":q.optional_int("before",1,i64::MAX)?,
+        "since":since, "status":q.get("status"), "result":q.get("result"), "trigger_source":q.get("trigger_source"),
         "symbol":symbol.map(str::trim).filter(|s| !s.is_empty()), "include_daily_pnl":q.boolean("include_daily_pnl",true)?,
     });
     signal_account(&app, id).await?;

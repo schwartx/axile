@@ -53,7 +53,10 @@ class Context:
         return self._runtime
 
     def get_account_assets(self) -> _trading.AccountAssets:
-        """预览只读已核对的账本，试跑和执行使用交易接口资产入口。"""
+        """读取账户资产。选定账户试跑和调仓预览时读取已核对的账本快照。
+
+        可通过返回值的 ``update_time`` 核对快照时间。正式调仓会在执行前独立核对资产。
+        """
         if self._runtime is None and self._account is not None:
             return self._account
         sdk = self._require_account("资产或持仓")

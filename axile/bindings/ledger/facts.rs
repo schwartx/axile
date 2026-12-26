@@ -241,7 +241,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
     #[pyo3(signature = (trade_id, symbol="", order_id="", trade_time=None, trade_volume=0., trade_price=0.,
         direction="", offset="", trading_day="", exchange_id="", position_side="", timestamp=None, hedge_flag="",
         offset_flag="", order_sys_id="", account_id=None, native_symbol="", exchange_order_id="", client_order_id="",
-        commission=None, commission_asset="", *, trade_value=None, realized_pnl=None, value_conversion=None, weak_identity=false))]
+        commission=None, commission_asset="", *, trade_value=None, realized_pnl=None, value_conversion=None, weak_identity=false, is_maker=None))]
     fn new(
         py: Python<'_>,
         trade_id: String,
@@ -269,6 +269,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
         realized_pnl: Option<f64>,
         value_conversion: Option<&Bound<'_, PyAny>>,
         weak_identity: bool,
+        is_maker: Option<bool>,
     ) -> PyResult<Self> {
         if realized_pnl.is_some_and(|value| !value.is_finite()) {
             return Err(pyo3::exceptions::PyValueError::new_err("realized_pnl must be finite"));
@@ -287,6 +288,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
             trade_value.unwrap_or(trade_volume * trade_price),
         );
         let info = activity::TradeInfo {
+            is_maker,
             weak_identity,
             native_trade_id: None,
             account_id,
@@ -299,6 +301,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
             timestamp,
             client_order_id: client_order_id.into(),
             realized_pnl,
+            quote_asset: String::new(),
             commission,
             commission_asset: commission_asset.into(),
             hedge_flag: hedge_flag.into(),

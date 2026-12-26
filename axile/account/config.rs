@@ -8,21 +8,33 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<(String, Value, Value)>,
     receipts: HashMap<String, watch::Sender<Option<Value>>>,
+    retiring: Option<String>,
     running: bool,
 }
 
 #[derive(Default)]
-pub(super) struct Updates(Mutex<Queue>);
+pub(super) struct Updates {
+    queue: Mutex<Queue>,
+    delivered: Notify,
+}
 
 impl Updates {
     pub fn pending(&self) -> bool {
-        self.0.lock().unwrap().running
+        self.queue.lock().unwrap().running
+    }
+
+    // 更换连接配置时，原进程先停用交易资源，只为已经提交的那次修改留出取回回执的时间。
+    pub async fn drain(&self) {
+        if self.queue.lock().unwrap().retiring.is_some() {
+            // 客户端可能已经离开，不能让它阻止新进程接管。
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.delivered.notified()).await;
+        }
     }
 }
 
@@ -54,7 +66,7 @@ impl Account {
         }
         let patch = serde_json::to_value(patch)?;
         let version = self.config.lock().unwrap()["updated_at"].clone();
-        let mut queue = self.updates.0.lock().unwrap();
+        let mut queue = self.updates.queue.lock().unwrap();
         let deferred = queue.running
             || self.slot.try_lock().is_err()
             || self.orders.try_lock().is_err()
@@ -81,7 +93,7 @@ impl Account {
     async fn apply_updates(self: Arc<Self>) {
         loop {
             let (key, data, version) = {
-                let mut queue = self.updates.0.lock().unwrap();
+                let mut queue = self.updates.queue.lock().unwrap();
                 let Some(job) = queue.waiting.pop_front() else {
                     queue.running = false;
                     self.wake();
@@ -122,12 +134,18 @@ impl Account {
                     (json!({"error":"保存结果未确认，请刷新账户核对"}), false)
                 }
             };
-            self.updates.0.lock().unwrap().receipts[&key].send_replace(Some(result));
+            {
+                let mut queue = self.updates.queue.lock().unwrap();
+                if retire {
+                    queue.retiring = Some(key.clone());
+                }
+                queue.receipts[&key].send_replace(Some(result));
+            }
             let account = Arc::downgrade(&self);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 if let Some(account) = account.upgrade() {
-                    account.updates.0.lock().unwrap().receipts.remove(&key);
+                    account.updates.queue.lock().unwrap().receipts.remove(&key);
                 }
             });
             if retire {
@@ -138,27 +156,29 @@ impl Account {
 
     pub(super) async fn wait_config(&self, request: pb::ConfigReceipt) -> Result<Value> {
         let expired = || Error::missing("账户配置回执已失效");
-        let mut receipt = self
-            .updates
-            .0
-            .lock()
-            .unwrap()
-            .receipts
-            .get(&request.request_id)
-            .ok_or_else(expired)?
-            .subscribe();
+        let mut receipt = {
+            let queue = self.updates.queue.lock().unwrap();
+            if queue.retiring.as_ref() != Some(&request.request_id) {
+                self.require_active()?;
+            }
+            queue
+                .receipts
+                .get(&request.request_id)
+                .ok_or_else(expired)?
+                .subscribe()
+        };
         let result = receipt
             .wait_for(Option::is_some)
             .await
             .map_err(|_| expired())?
             .clone()
             .unwrap();
-        self.updates
-            .0
-            .lock()
-            .unwrap()
-            .receipts
-            .remove(&request.request_id);
+        let mut queue = self.updates.queue.lock().unwrap();
+        queue.receipts.remove(&request.request_id);
+        if queue.retiring.as_ref() == Some(&request.request_id) {
+            queue.retiring = None;
+            self.updates.delivered.notify_one();
+        }
         Ok(result)
     }
 

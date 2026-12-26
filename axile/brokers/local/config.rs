@@ -10,8 +10,6 @@ struct Settings {
     broker_type: Option<String>,
     manual_assets: Assets,
     account_code: Option<String>,
-    #[serde(default = "enabled")]
-    follow_target: bool,
     #[serde(default = "fee")]
     follow_fee_bps: f64,
     #[serde(default)]
@@ -79,9 +77,6 @@ impl ContractRules {
     }
 }
 
-fn enabled() -> bool {
-    true
-}
 fn fee() -> f64 {
     5.
 }
@@ -241,7 +236,12 @@ pub fn quote_source(data: Value) -> Result<Value> {
 }
 
 pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
-    let mut data: Settings = serde_json::from_value(config.clone())?;
+    // 旧账户可能存有模拟开关。只在读取时兼容，规范化后的配置不再包含它。
+    let mut config = config.clone();
+    if let Some(fields) = config.as_object_mut() {
+        fields.remove("follow_target");
+    }
+    let mut data: Settings = serde_json::from_value(config)?;
     if data
         .broker_type
         .as_deref()
@@ -253,7 +253,7 @@ pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
         return Err(Error::invalid("请将旧账户函数改为期初资产配置"));
     }
     if !(0.0..=10000.).contains(&data.follow_fee_bps) {
-        return Err(Error::invalid("跟随手续费率必须在 0 到 10000 bp 之间"));
+        return Err(Error::invalid("模拟手续费率必须在 0 到 10000 bp 之间"));
     }
     if data.follow_account_id.is_some_and(|id| id <= 0)
         || data.follow_leverage == Some(0)
@@ -266,7 +266,9 @@ pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
     }
     if let Some(rules) = &data.contract_rules {
         if data.follow_account_id.is_some() || data.follow_margin_mode == "account" {
-            return Err(Error::invalid("独立配置需指定保证金模式，不能同时跟随账户"));
+            return Err(Error::invalid(
+                "独立配置需指定保证金模式，不能同时指定参数来源账户",
+            ));
         }
         rules.validate(
             data.follow_leverage
@@ -275,7 +277,6 @@ pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
     }
     data.manual_assets.validate()?;
     data.quote_source.validate(market)?;
-    data.follow_target = true;
     let mut normalized = json!(data);
     normalized.as_object_mut().unwrap().remove("broker_type");
     Ok(normalized)

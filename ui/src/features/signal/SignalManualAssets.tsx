@@ -41,16 +41,14 @@ function CellInput({ label, value, error, numeric, inputRef, onChange, large = f
   </div>
 }
 
-export function SignalManualAssets({ value, errors, onChange, stockFollow, domestic }: {
+export function SignalManualAssets({ value, errors, onChange, isStock, domestic }: {
   domestic: boolean
-  stockFollow: boolean
+  isStock: boolean
   value: SignalDraft
   errors?: SignalAccountErrors
   onChange: (patch: Partial<SignalDraft>) => void
 }) {
 
-  const followLedger = stockFollow
-  const contracts = !stockFollow
   const addButton = useRef<HTMLButtonElement>(null)
   const focusPosition = useRef<string | null>(null)
   const [closingPosition, setClosingPosition] = useState<{ row: PositionDraft; errors?: SignalPositionErrors } | null>(null)
@@ -78,27 +76,26 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
   }
 
   return <div className="grid gap-6">
-    <p className="text-sm text-ink-2">使用独立行情在本地模拟成交和结算。委托不会发送至真实柜台。</p>
+    <p className="text-sm text-ink-2">每次调仓都在本地模拟成交和结算，不向真实柜台发送委托。</p>
     <section aria-label="账户资金" className="@container rounded-card bg-card px-4 py-4 sm:px-5">
       <div className="grid items-start gap-x-6 gap-y-4 @min-[52rem]:grid-cols-[max-content_minmax(0,1fr)]">
         <div className="flex items-center gap-1 @min-[52rem]:self-center">
           <h2 className="text-base font-semibold text-ink-1">账户资金</h2>
-          {<Tooltip content={stockFollow ? "按变动金额计费。权益由现金和持仓市值计算，未填写起始持仓时按空仓起步。" : "按合约参数计算保证金、盈亏和费用。起始持仓按首次估值价起算，默认视为昨仓。可用资金由账本计算。"} arrow>
+          {<Tooltip content={isStock ? "按变动金额计费。权益由现金和持仓市值计算，未填写起始持仓时按空仓起步。" : "按合约参数计算保证金、盈亏和费用。起始持仓按首次估值价起算，默认视为昨仓。可用资金由账本计算。"} arrow>
             <button type="button" aria-label="账户资金说明" onClick={(event) => event.currentTarget.focus()}
               className="inline-flex size-6 cursor-help items-center justify-center rounded text-ink-3 hover:text-ink-2 focus-visible:outline-accent">
               <CircleHelp size={14} aria-hidden />
             </button>
           </Tooltip>}
         </div>
-        <div className={`grid min-w-0 items-start gap-x-6 gap-y-4 ${followLedger
+        <div className={`grid min-w-0 items-start gap-x-6 gap-y-4 ${isStock
           ? '@min-[34rem]:grid-cols-[minmax(0,1fr)_8rem_8rem]'
-          : contracts ? '@min-[34rem]:grid-cols-[1fr_8rem]'
-          : '@min-[34rem]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_8rem]'}`}>
-          {!followLedger && <ConnectionField kind="money" appearance="flat" label={contracts ? "期初权益" : "账户权益"} placeholder="输入金额" required value={value.equity} error={errors?.equity}
+          : '@min-[34rem]:grid-cols-[1fr_8rem]'}`}>
+          {!isStock && <ConnectionField kind="money" appearance="flat" label="期初权益" placeholder="输入金额" required value={value.equity} error={errors?.equity}
             valueHint={magnitudeHint(value.equity)} onChange={(equity) => onChange(signalEquityPatch(value, equity))} />}
-          {!contracts && <ConnectionField kind="money" appearance="flat" label={'期初可用资金'} placeholder="输入金额" required value={value.cash} error={errors?.cash}
+          {isStock && <ConnectionField kind="money" appearance="flat" label={'期初可用资金'} placeholder="输入金额" required value={value.cash} error={errors?.cash}
             valueHint={magnitudeHint(value.cash)} onChange={(cash) => onChange({ cash, cashFromEquity: false })} />}
-          {followLedger && <div className="grid min-w-0 max-w-40 gap-1.5">
+          {isStock && <div className="grid min-w-0 max-w-40 gap-1.5">
             <span className="text-[13px] leading-4 text-ink-2">手续费率（bp）</span>
             <CellInput label="手续费率（bp）" value={value.followFeeBps} large numeric showMagnitude={false}
               error={errors?.followFeeBps} onChange={(followFeeBps) => onChange({ followFeeBps })} />
@@ -110,7 +107,7 @@ export function SignalManualAssets({ value, errors, onChange, stockFollow, domes
         </div>
       </div>
     </section>
-    {contracts && <SignalContractRules value={value} onChange={onChange} domestic={domestic} error={errors?.contractSettings} />}
+    {!isStock && <SignalContractRules value={value} onChange={onChange} domestic={domestic} error={errors?.contractSettings} />}
     <section aria-label="持仓设置" className="border-t border-line pt-5">
       <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-5 gap-y-3">
         <div className="space-y-1.5">

@@ -100,6 +100,12 @@ typedef struct {
     uint8_t weak_identity;
 } AxTrade;
 
+/* Optional axile_broker_trade_maker_v1 export. Only call it synchronously on
+   the original row during AxHost.trade or AxCall.trades. Return 1 for an
+   account maker fill, 0 for taker, -1 if unknown. Do not retain the row.
+   This is independent of the buyer's role on the public market stream. */
+typedef int32_t (*AxTradeMakerV1)(const AxTrade *);
+
 typedef struct { double price, volume; } AxLevel;
 typedef struct {
     AxStr symbol, exchange_id;
@@ -261,6 +267,12 @@ typedef struct {
    order, open_orders, recent_orders {symbol,order_id} -> orders
    order_trades, recent_trades {symbol,order_id} -> trades
      A null filter means all symbols or orders in the current session.
+   metered_recent_trades null -> trades for all symbols
+     Optional for brokers declaring metered_recent_trades: true. The host
+     makes no initial charge. Call meter before each discovery request and
+     before every trade lookup, including the first, with its actual symbol.
+     Stop when meter denies a request. Single-symbol and legacy callers use
+     recent_trades, for which the host already charges the first lookup.
    quotes, subscribe {symbols,contracts,timeout?,valuation?} -> quotes
      contracts maps symbols to {exchange,tick,multiplier}. timeout is in seconds.
      Public sessions must return quotes via AxCall.quotes. A trading session
@@ -281,7 +293,10 @@ typedef struct {
      of the respective stream to invalidate incomplete increments.
    instruments {keys,by_product} -> Instrument[] (account.proto)
    instrument_rules [symbols] -> {symbol:{multiplier,tick?,quantity_step?,
-     min_quantity?,min_notional?,quote_asset?}}
+     min_quantity?,min_reduce_quantity?,min_notional?,quote_asset?}}
+     A linear contract may provide a separate minimum for closing orders.
+     When omitted, min_quantity applies to both legs. Quantity steps and
+     opening constraints still apply.
    Optional operations depend on the installed descriptor. Settlement venues
    can supply statement(day), cash_flows(null), margin_rates, commission_rates,
    signal_rates({symbol,exchange}), exercise({symbol,exchange,action,volume})

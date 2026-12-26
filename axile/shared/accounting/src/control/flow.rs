@@ -356,10 +356,17 @@ impl Quota {
         self.ready.insert(key);
         key
     }
-    pub fn waiting(&self) -> Vec<QueueRow> {
+    pub fn waiting_entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&str, &Request, Option<&(i64, Hit)>)> {
         self.queue
             .values()
-            .map(|e| (e.request.clone(), e.hits.last().cloned()))
+            .map(|e| (e.owner.as_str(), &e.request, e.hits.last()))
+    }
+
+    pub fn waiting(&self) -> Vec<QueueRow> {
+        self.waiting_entries()
+            .map(|(_, request, hit)| (request.clone(), hit.cloned()))
             .collect()
     }
 
@@ -594,8 +601,10 @@ impl Quota {
                     if let Some(block) = scopes
                         .iter()
                         .filter(|s| {
-                            s.rules.iter().flatten().any(|r| r.1)
-                                || s.rules[1].is_some_and(|r| r.0 == 0)
+                            s.rules
+                                .iter()
+                                .enumerate()
+                                .any(|(i, rule)| rule.is_some_and(|r| hard_block(i, r)))
                         })
                         .filter_map(|s| self.hit(s, w))
                         .find(|h| h.2 .3)

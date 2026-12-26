@@ -265,12 +265,28 @@ fn portfolio_target(connection: &Connection, id: i64) -> Result<Value, AnalysisE
 fn portfolio_targets(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let ids = request["ids"]
         .as_array()
-        .ok_or_else(|| invalid("缺少组合 ID 列表"))?;
+        .ok_or_else(|| invalid("缺少组合 ID 列表"))?
+        .iter()
+        .map(|value| {
+            value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| invalid("无效的组合 ID"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut batch = target_ops::latest_portfolio_targets(connection, &ids);
     let mut targets = serde_json::Map::new();
-    for item in ids {
-        let id = item.as_i64().ok_or_else(|| invalid("无效的组合 ID"))?;
-        // 单条快照异常不影响其余卡片；保留错误供单独重试。
-        let result = match portfolio_target(connection, id) {
+    for id in ids {
+        let snapshot = match &mut batch {
+            Ok(rows) => rows
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| AnalysisError::new("NOT_FOUND", "组合不存在"))
+                .and_then(crate::target_view::portfolio),
+            // 单条历史记录损坏时逐条读取，保留其余卡片以及各自的错误。
+            Err(_) => portfolio_target(connection, id),
+        };
+        let result = match snapshot {
             Ok(snapshot) => json!({"snapshot":snapshot}),
             Err(error) => json!({"error":error}),
         };

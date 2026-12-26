@@ -18,6 +18,17 @@ export function fmtMoney(v: number): string {
   return a.toFixed(2)
 }
 
+const unitPrice = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 12 })
+
+/** 成交价和参考价保留有效小数，避免把极小的非零报价舍入为零。 */
+export function fmtTradePrice(value: number | null | undefined, currency?: string | null): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const price = Number.isInteger(value) ? value : Number(value.toPrecision(15))
+  const text = price !== 0 && Math.abs(price) < 1e-12 ? String(price) : unitPrice.format(price || 0)
+  const label = displayCurrencyUnit(currency)
+  return label ? `${text} ${label}` : text
+}
+
 /** 将后端币种代码转换为面向用户的简短金额单位。 */
 export function displayCurrencyUnit(currency: string | null | undefined): string {
   const normalized = currency?.trim() ?? ''

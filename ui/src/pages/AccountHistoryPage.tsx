@@ -1,3 +1,4 @@
+import { journalLabels } from '@/features/account/useAccountNavigation'
 import { MIN_PLOT_HEIGHT } from '@/components/viz/performanceCanvas'
 import { anchorPerformancePanel } from '@/features/history/anchorPerformancePanel'
 import { performanceUnits, type PerformanceUnit } from '@/features/history/performanceAmounts'
@@ -402,7 +403,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
       <div className="flex min-w-0 flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:absolute">
         <AccountPageTitle
           accountId={accountId}
-          page="实盘绩效"
+          page={journalLabels(account.data?.broker_type ?? item?.broker_type).performance}
           name={account.data?.name ?? item?.name}
           broker_type={account.data?.broker_type ?? item?.broker_type}
           market={account.data?.market ?? item?.market}

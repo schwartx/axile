@@ -1,3 +1,7 @@
+import { useLayoutEffect, useRef } from 'react'
+import { useLocation } from 'react-router'
+import { createAccount } from '@/lib/api/accounts'
+import { useToastStore } from '@/stores/ui'
 import { defaultClosePolicy } from '@/features/account/futuresClosePolicy'
 import type { FuturesClosePolicy } from '@/types/api'
 import { create } from 'zustand'
@@ -99,3 +103,27 @@ export const useWizardStore = create<WizardState>((set) => ({
   setAcct: (patch) => set((s) => ({ acct: { ...s.acct, ...patch }, createError: null })),
   resetAcct: () => set({ acct: { ...initialAcct }, createError: null }),
 }))
+
+export function useWizardCreation() {
+  const creating = useWizardStore(state => state.creating)
+  const { key } = useLocation()
+  const owner = useRef(false)
+  useLayoutEffect(() => () => { owner.current = false }, [key])
+
+  const submitAccount = async (payload: Parameters<typeof createAccount>[0]) => {
+    if (useWizardStore.getState().creating) return
+    useWizardStore.setState({ creating: true })
+    owner.current = true
+    try {
+      const account = await createAccount(payload)
+      if (owner.current) return account
+      useToastStore.getState().toast(`账户「${account.name}」已创建`)
+    } catch (error) {
+      if (owner.current) throw error
+      useToastStore.getState().toast('上次创建账户未确认成功，请检查账户列表')
+    } finally {
+      useWizardStore.setState({ creating: false })
+    }
+  }
+  return { creating, submitAccount }
+}

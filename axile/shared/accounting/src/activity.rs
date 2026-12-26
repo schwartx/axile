@@ -63,6 +63,8 @@ pub struct TradeInfo {
     pub position_side: String,
     pub timestamp: Option<i64>,
     pub client_order_id: String,
+    pub is_maker: Option<bool>,
+    pub quote_asset: String,
     pub realized_pnl: Option<f64>,
     pub commission: Option<f64>,
     pub commission_asset: String,
@@ -83,7 +85,14 @@ pub type Failure = (
     String,
     String,
 );
-pub type Query = (String, Vec<String>, String);
+
+#[derive(Clone, Default)]
+pub struct Query {
+    pub scope: String,
+    pub time: String,
+    pub order_errors: Vec<String>,
+    pub trade_errors: Vec<String>,
+}
 
 pub fn fill_id(key: &FillKey) -> &str {
     let id = key.3.trim();
@@ -189,6 +198,7 @@ pub struct Order {
     pub(crate) close_today: Option<bool>,
     pub(crate) submitted: bool,
     pub(crate) replaced: f64,
+    queried_creation: Option<String>,
     pub(crate) reported: bool,
     pub(crate) fills: Vec<(FillKey, Shared<Trade>)>,
     pub(crate) revision: u64,
@@ -331,6 +341,50 @@ impl Order {
     pub fn row(&self, key: &Key) -> OrderRow {
         (key.clone(), self.fields.clone(), self.info.clone())
     }
+
+    // 首次回报可能只含更新时间。仅对同一终态委托采用补查的更早创建时间，
+    // 并只供当日委托展示，不改变实时状态、执行计时或归档。
+    pub(crate) fn confirm_creation(&mut self, fields: &Fields, info: &OrderInfo) {
+        let old = &self.fields;
+        if self.queried_creation.is_some()
+            || !self.terminal()
+            || old.7 != old.8
+            || fields.7 == old.7
+            || fields.8 != old.8
+            || fields.0 != old.0
+            || fields.1 != old.1
+            || fields.2 != old.2
+            || fields.3 != old.3
+            || fields.4 != old.4
+            || fields.5 != old.5
+            || info.account_id != self.info.account_id
+            || info.trading_day != self.info.trading_day
+            || info.exchange_id != self.info.exchange_id
+            || info.client_order_id.trim().is_empty()
+            || info.client_order_id != self.info.client_order_id
+            || info.position_side != self.info.position_side
+            || info.exchange_time != self.info.exchange_time
+            || info.exchange_time.as_ref() != Some(&fields.8)
+        {
+            return;
+        }
+        if let (Ok(created), Ok(updated)) = (
+            chrono::DateTime::parse_from_rfc3339(&fields.7),
+            chrono::DateTime::parse_from_rfc3339(&fields.8),
+        ) {
+            if created.timestamp() > 0 && created < updated {
+                self.queried_creation = Some(fields.7.clone());
+            }
+        }
+    }
+
+    pub(crate) fn activity_row(&self, key: &Key) -> OrderRow {
+        let mut row = self.row(key);
+        if let Some(created) = &self.queried_creation {
+            row.1 .7.clone_from(created);
+        }
+        row
+    }
 }
 
 pub(crate) fn valid_fill(fields: &Fill) -> bool {
@@ -409,6 +463,10 @@ impl Activity {
                 info.conversion.clone_from(&old.info.conversion);
             }
             info.timestamp = info.timestamp.or(old.info.timestamp);
+            info.is_maker = old.info.is_maker.or(info.is_maker);
+            if !old.info.quote_asset.is_empty() {
+                info.quote_asset.clone_from(&old.info.quote_asset);
+            }
             info.realized_pnl = old.info.realized_pnl.or(info.realized_pnl);
             if info.commission.is_none() {
                 info.commission = old.info.commission;
@@ -469,7 +527,13 @@ impl Activity {
             .orders
             .iter()
             .map(|(k, _)| &k.0)
-            .chain(self.trades.iter().map(|(k, _)| &k.0));
+            .chain(self.trades.iter().map(|(k, _)| &k.0))
+            .chain(
+                self.failures
+                    .iter()
+                    .map(|(_, f)| &f.3)
+                    .filter(|s| !s.is_empty()),
+            );
         let mut symbols: Vec<_> = keys.cloned().collect::<HashSet<_>>().into_iter().collect();
         symbols.sort();
         symbols

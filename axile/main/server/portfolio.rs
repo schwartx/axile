@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use axile_accounting::engine::Targets;
 use axile_storage::account::{
-    account_target_view, config_key, portfolio_operation, portfolio_query, target_operation,
+    account_target_view, config_key, portfolio_operation, portfolio_query, sizing_config,
+    target_operation,
 };
 use axum::{
     extract::{FromRequestParts, Path, State},
@@ -383,10 +384,11 @@ async fn calculate(
     }
     let raw =
         json!({"targets":result.targets,"mode":result.mode,"closed_symbols":result.closed_symbols});
+    let (long, short) = (leverage("long_leverage")?, leverage("short_leverage")?);
     let normalized = normalize(
         &raw,
-        leverage("long_leverage")?,
-        leverage("short_leverage")?,
+        long,
+        short,
         precision,
         plugins["futures"][broker] == true,
     )
@@ -396,6 +398,9 @@ async fn calculate(
         "by_account":by_account, "calculated_at":now(), "target_mode":result.mode,
         "raw_weights":raw["targets"], "normalized_weights":normalized
     });
+    if by_account {
+        fields["sizing_config"] = sizing_config(account, long, short);
+    }
     if !result.closed_symbols.is_empty() {
         fields["portfolio_closed_symbols"] = json!(result.closed_symbols);
     }

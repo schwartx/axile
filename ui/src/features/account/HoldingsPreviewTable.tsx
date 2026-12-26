@@ -1,3 +1,4 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
 import { holdingPnl, type Estimate } from '@/features/account/equityStream'
 import { EstimatePnl } from '@/features/account/EstimatedHoldings'
 import { positionDecimalText } from '@/features/account/positionRecordsModel'
@@ -11,7 +12,7 @@ import { quantityText, targetQuantityText } from '@/features/account/sizingEvide
 import { targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { fmtMoney, withCurrency } from '@/lib/format'
 import { formatBeijingTimestamp } from '@/lib/scheduleTime'
-import type { Account } from '@/types/api'
+import { matchesControl, type SymbolControls } from '@/lib/holdingComparison'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 /**
@@ -30,22 +31,6 @@ function textWidth(range: Range, element: Element) {
 
 function horizontalPadding(style: CSSStyleDeclaration) {
   return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
-}
-
-type SymbolControls = Pick<Account, 'broker_type' | 'forbidden_symbols' | 'risk_symbols'>
-
-function matchesControl(symbol: string, controls: SymbolControls | null | undefined, key: 'forbidden_symbols' | 'risk_symbols') {
-  const codes = controls?.[key]
-  if (!controls || !codes?.length) return false
-  if (codes.includes(symbol)) return true
-  if (controls.broker_type !== 'ctp' && controls.broker_type !== 'tq') return false
-  const match = /^(?:([a-z]+)\.)?([a-z]+)\d{3,4}$/i.exec(symbol)
-  if (!match) return false
-  const [, exchange, product] = match
-  return codes.some(code => {
-    const [market, name] = code.split('.')
-    return (!exchange || market === exchange.toUpperCase()) && name?.toLowerCase() === product.toLowerCase()
-  })
 }
 
 export function HoldingsPreviewTable({
@@ -84,6 +69,7 @@ export function HoldingsPreviewTable({
   numericWidths?: number[] | null
   onNumericWidthsChange?: (widths: number[]) => void
 }) {
+  const securityLabel = useSecurityNames(holdings?.map(row => row.symbol) ?? [])
   const viewport = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLTableElement>(null)
   const headerRow = useRef<HTMLTableRowElement>(null)
@@ -160,7 +146,7 @@ export function HoldingsPreviewTable({
       const signedVolume = holding.direction === 'short' && holding.volume != null ? -holding.volume : holding.volume
       const volume = quantityMode ? quantityText(signedVolume) : formatHoldingQuantity(holding.volume)
       const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
-      const forbidden = matchesControl(holding.symbol, symbolControls, 'forbidden_symbols')
+      const forbidden = holding.quantityTarget?.action === 'forbidden' || matchesControl(holding.symbol, symbolControls, 'forbidden_symbols')
       const label = forbidden ? '禁投' : matchesControl(holding.symbol, symbolControls, 'risk_symbols') ? '风险' : null
       const needsAdjustment = !forbidden && quantityMode && !estimate?.projected && holding.quantityTarget?.aligned === false
       const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
@@ -175,20 +161,21 @@ export function HoldingsPreviewTable({
       const weightValue = holding.weight == null ? '—' : holding.weight.toFixed(2)
       const value = holding.value == null ? '—' : withCurrency(estimate ? positionDecimalText(Math.abs(holding.value)) : fmtMoney(holding.value), currency)
       const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
-      const targetValue = quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
+      const keep = forbidden && quantityMode && !strategyQuantity
+      const targetValue = keep ? '保留原仓' : quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
       const referenceTime = holding.quantityTarget?.reference_quote_time
       const referenceLabel = referenceTime ? `参考价 ${formatBeijingTimestamp(referenceTime)}` : undefined
       const directionValue = quantityMode ? targetQuantity : holding.weight
-      const targetTone = directionValue ? targetDirectionClass(directionValue) : undefined
+      const targetTone = !keep && directionValue ? targetDirectionClass(directionValue) : undefined
       return (
         <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
           className={`border-t border-line text-[13.5px] first:border-t-0 ${onSelect ? 'cursor-pointer hover:bg-fill has-[:focus-visible]:bg-fill' : ''}`}>
           <td className={`h-8 max-w-0 ${SYMBOL_CELL} text-[14px] font-[560] text-ink-1`}>{onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${holding.symbol}${label ? `（${label}）` : ''} 持仓与目标`}
             onClick={event => { event.stopPropagation(); onSelect(holding.symbol, event.detail === 0) }}
             className="flex min-h-8 w-full cursor-pointer items-center gap-1.5 text-left focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
-            <OverflowText text={holding.symbol} />
+            <OverflowText text={securityLabel(holding.symbol)} />
             {label && <span className={`shrink-0 rounded-sm px-1 text-[12px] ${forbidden ? 'bg-warn-tint text-warn' : 'bg-fill text-(--palette-wheat)'}`}>{label}</span>}
-          </button> : <OverflowText text={holding.symbol} className="block" />}</td>
+          </button> : <OverflowText text={securityLabel(holding.symbol)} className="block" />}</td>
           {quantityMode && quantitiesCell}
           <td className={`num h-8 ${PREVIEW_NUMBER} ${needsAdjustment ? 'font-semibold text-warn' : 'text-ink-2'}`}>
             <span className={targetTone ? `${numberTextClass ?? ''} ${targetTone}`.trim() : numberTextClass}
@@ -209,7 +196,7 @@ export function HoldingsPreviewTable({
         </tr>
       )
     })
-  }, [holdings, symbolControls, estimate, observed, quantityMode, quantityLabel, showAvailableVolume, currency, positionValueLabel,
+  }, [holdings, securityLabel, symbolControls, estimate, observed, quantityMode, strategyQuantity, quantityLabel, showAvailableVolume, currency, positionValueLabel,
     showWeight, estimateEnabled, numberTextClass, onSelect])
 
   return (

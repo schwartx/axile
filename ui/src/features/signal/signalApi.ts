@@ -20,7 +20,8 @@ export function getSignalConfig(accountId: number, signal?: AbortSignal) {
   return apiGet<{ account_config: SignalConfig }>(`/account/${accountId}/signal-config`, signal)
 }
 
-export type SignalRecordStatus = 'SUCCEEDED' | 'FAILED'
+export type SignalRecordStatus = 'SUCCEEDED' | 'FAILED' | 'TERMINATED'
+export type SignalRecordResult = SignalRecordStatus | 'NOOP' | 'PARTIAL' | 'BLOCKED'
 
 type SignalChanges = { status: 'compared'; changes: Record<string, { before: number; after: number; delta: number }> }
 type SignalNodeChange = (SignalChanges | { status: 'first' | 'missing' }) & { previous_scheduled_at?: string }
@@ -72,7 +73,21 @@ export interface SignalRecord {
     equity: number
     fee: number
   } | null
-  notification_status: 'pending' | 'calling' | 'succeeded' | 'failed' | 'unknown'
+  simulation?: {
+    kind?: 'rebalance' | 'clear_positions'
+    target_mode?: 'weight' | 'quantity' | null
+    strategy_target?: Record<string, number> | null
+    reason: string | null
+    status: string | null
+    cancel_unconfirmed?: boolean | null
+    termination_trigger?: string | null
+    termination_mode?: string | null
+    equity: number | null
+    cash: number | null
+    currency: string | null
+    fee: number | null
+  }
+  notification_status: 'absent' | 'pending' | 'calling' | 'succeeded' | 'failed' | 'unknown'
   notification_error: string | null
 }
 
@@ -86,6 +101,7 @@ export function getSignalRecords(accountId: number, options: {
   before?: number | null
   days?: number | null
   status?: SignalRecordStatus | null
+  result?: SignalRecordResult | null
   symbol?: string
   trigger_source?: SignalRecord['trigger_source']
   include_daily_pnl?: boolean

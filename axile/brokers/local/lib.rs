@@ -35,6 +35,7 @@ struct Local {
 struct Book {
     assets: Value,
     quotes: Value,
+    securities: Value,
     records: Vec<std::sync::Arc<Record>>,
 }
 
@@ -241,7 +242,7 @@ impl Local {
                         assets["currency"]
                             .as_str()
                             .is_some_and(|s| s.trim().eq_ignore_ascii_case("CNY")),
-                        "跟随账户需要以 CNY 计价"
+                        "A 股和国内期货模拟账户需要以 CNY 计价"
                     );
                 }
                 book.assets = assets;

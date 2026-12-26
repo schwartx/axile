@@ -188,8 +188,8 @@ impl Resident {
         if execution.is_some() && self.execution() != execution {
             return Err(runtime("账户执行已切换，禁止继续使用旧会话"));
         }
-        if let Some(reason) = self.interruption() {
-            return Err(runtime(reason.to_owned()));
+        if let Some(cause) = self.interruption() {
+            return Err(runtime(cause.reason()));
         }
         Ok(())
     }

@@ -178,11 +178,12 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
     const current = signal ? positions : assets?.positionsKnown === false ? null : assets?.positions ?? null
     const selected = displayTarget(target, current)
     const observedAt = assets?.updateTime ?? null
+    const controls = { broker_type: basic.brokerType, forbidden_symbols: basic.forbiddenSymbols }
     const comparison = compareHoldings(selected, current, signal ? observation?.totalAsset : assets?.totalAsset,
-      signal ? observation?.createdAt ?? null : observedAt, signal)
+      signal ? observation?.createdAt ?? null : observedAt, signal, controls)
     const sameReturns = returns.observation_id === observationId
     publish({
-      account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, broker_type: basic.brokerType,
+      account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, ...controls,
       currency: signal && observation?.currency || basic.currency, updated_at: basic.updatedAt,
       long_leverage: basic.longLeverage, short_leverage: basic.shortLeverage,
       portfolio_id: portfolioId,

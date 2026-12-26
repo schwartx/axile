@@ -165,16 +165,27 @@ fn save_account_trades(
                 value_currency=coalesce(account_trade.value_currency,excluded.value_currency),
                 rate=coalesce(account_trade.rate,excluded.rate),
                 reference=coalesce(account_trade.reference,excluded.reference),
-                extra=json_patch(coalesce(account_trade.extra,'{}'),json_patch(
+                extra=json_patch(coalesce(account_trade.extra,'{}'),json_patch(json_patch(
                     CASE WHEN account_trade.fee IS NULL AND excluded.fee IS NOT NULL
                         THEN json_object('commission',excluded.fee,'commission_asset',excluded.fee_currency) ELSE '{}' END,
                     CASE WHEN json_extract(account_trade.extra,'$.multiplier') IS NULL AND json_extract(excluded.extra,'$.multiplier') IS NOT NULL
-                        THEN json_object('multiplier',json_extract(excluded.extra,'$.multiplier')) ELSE '{}' END))
+                        THEN json_object('multiplier',json_extract(excluded.extra,'$.multiplier')) ELSE '{}' END),
+                    CASE WHEN json_type(account_trade.extra,'$.is_maker') IS NULL
+                              AND json_type(excluded.extra,'$.is_maker') IN ('true','false')
+                              AND account_trade.order_id=excluded.order_id
+                              AND account_trade.trade_time_us=excluded.trade_time_us
+                        THEN json_object('is_maker',json(json_type(excluded.extra,'$.is_maker'))) ELSE '{}' END))
             WHERE ((account_trade.execution_id IS NULL AND excluded.execution_id IS NOT NULL )
                    OR (account_trade.realized_pnl IS NULL AND excluded.realized_pnl IS NOT NULL)
                    OR (json_extract(account_trade.extra,'$.multiplier') IS NULL AND json_extract(excluded.extra,'$.multiplier') IS NOT NULL)
+                   OR (json_type(account_trade.extra,'$.is_maker') IS NULL
+                              AND json_type(excluded.extra,'$.is_maker') IN ('true','false')
+                              AND account_trade.order_id=excluded.order_id
+                              AND account_trade.trade_time_us=excluded.trade_time_us)
                    OR (account_trade.rate IS NULL AND excluded.rate IS NOT NULL)
                    OR (account_trade.fee IS NULL AND excluded.fee IS NOT NULL))
+              AND account_trade.symbol=excluded.symbol
+              AND (account_trade.execution_id IS NULL OR excluded.execution_id IS NULL OR account_trade.execution_id=excluded.execution_id)
               AND account_trade.trade_price=excluded.trade_price AND account_trade.trade_volume=excluded.trade_volume
               AND (account_trade.order_id IS NULL OR account_trade.order_id IN ('null','\"\"') OR account_trade.order_id=excluded.order_id)").map_err(super::sql)?;
         for ((identity, fill, info), owner, unit) in trades {
@@ -191,6 +202,7 @@ fn save_account_trades(
                 "exchange_order_id":info.exchange_order_id,"direction":direction,"offset":info.offset,
                 "position_side":info.position_side,"timestamp":info.timestamp,"client_order_id":info.client_order_id,
                 "commission":info.commission,"commission_asset":info.commission_asset,"hedge_flag":info.hedge_flag,
+                "is_maker":info.is_maker,"quote_asset":(!info.quote_asset.is_empty()).then_some(&info.quote_asset),
                 "order_sys_id":info.order_sys_id,"offset_flag":(!info.offset_flag.is_empty()).then_some(&info.offset_flag),
                 "account_id":info.account_id,"multiplier":unit
             });
@@ -198,13 +210,14 @@ fn save_account_trades(
             let id = trade_key(symbol, trade_id, exchange, day)
                 .ok_or_else(|| facts_error("柜台成交缺少身份"))?;
             let conversion = info.conversion.as_ref();
+            let execution = owner
+                .as_ref()
+                .or_else(|| links.get(&(symbol.clone(), order.clone())));
             count += statement
                 .execute(params![
                     account,
                     id,
-                    owner
-                        .as_ref()
-                        .or_else(|| links.get(&(symbol.clone(), order.clone()))),
+                    execution,
                     symbol,
                     at,
                     json!(info.native_trade_id.as_ref().unwrap_or(trade_id)).to_string(),
@@ -222,6 +235,52 @@ fn save_account_trades(
                     info.realized_pnl
                 ])
                 .map_err(super::sql)?;
+            // 重启后补查的成交没有内存委托。只从原执行的唯一同向委托找回整份换算，
+            // 重放时也允许修复旧行，已记录的证据及历史归属不变。
+            if let (None, Some(execution), "BUY" | "SELL") = (conversion, execution, direction) {
+                if !order.trim().is_empty() {
+                    count += c
+                        .prepare_cached(include_str!("restore_order_conversion.sql"))
+                        .and_then(|mut restore| {
+                            restore.execute(params![
+                                account, execution, symbol, order, id, volume, price, direction
+                            ])
+                        })
+                        .map_err(super::sql)?;
+                }
+            }
+            // 成交计价币种只供盈亏核对，不能单独填入整组换算字段。
+            // 先尝试恢复原委托换算，再按完整成交身份补充尚缺的证据。
+            if conversion.is_none()
+                && info.realized_pnl.is_some()
+                && !order.trim().is_empty()
+                && !info.quote_asset.trim().is_empty()
+            {
+                count += c
+                    .prepare_cached(
+                        "UPDATE account_trade SET extra=json_set(extra,'$.quote_asset',?1)
+                         WHERE account_id=?2 AND trade_key=?3 AND symbol=?4 AND order_id=?5
+                           AND trade_time_us=?6 AND trade_volume=?7 AND trade_price=?8
+                           AND realized_pnl=?9 AND json_extract(extra,'$.direction')=?10
+                           AND supplement IS NULL AND price_currency IS NULL
+                           AND json_type(extra,'$.quote_asset') IS NULL",
+                    )
+                    .and_then(|mut update| {
+                        update.execute(params![
+                            info.quote_asset,
+                            account,
+                            id,
+                            symbol,
+                            json!(order).to_string(),
+                            at,
+                            volume,
+                            price,
+                            info.realized_pnl,
+                            direction
+                        ])
+                    })
+                    .map_err(super::sql)?;
+            }
         }
         if count > 0 {
             c.execute("INSERT INTO account_analysis(account_id,source_version,dirty_record) VALUES(?1,1,0)

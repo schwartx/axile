@@ -141,7 +141,7 @@ fn trade_time(r: &AxTrade, symbol: &str, day: &str, exchange: &str) -> Result<St
     Ok(clock::iso(at + (date - at.date_naive())))
 }
 
-pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
+pub(super) fn trade(r: &AxTrade, maker: AxTradeMakerV1) -> Result<Fill> {
     let id = text(&r.trade_id)?.trim();
     if r.symbol.len == 0
         || id.is_empty()
@@ -169,6 +169,13 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
         position_side: text(&r.position_side)?.into(),
         timestamp: (r.timestamp_ms > 0).then_some(r.timestamp_ms),
         client_order_id: text(&r.client_order_id)?.into(),
+        // 此时仍在原插件的同步回调内，r 是插件借出的原始行。
+        is_maker: match maker.map(|read| unsafe { read(r) }) {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
+        quote_asset: text(&r.quote_asset)?.into(),
         realized_pnl: (r.has_realized_pnl != 0).then_some(r.realized_pnl),
         commission: (r.has_commission != 0).then_some(r.commission),
         commission_asset: text(&r.commission_asset)?.into(),
@@ -191,7 +198,6 @@ pub(super) fn trade(r: &AxTrade) -> Result<Fill> {
     );
     Ok(Fill {
         row,
-        quote_asset: text(&r.quote_asset)?.into(),
         unit: (r.unit > 0.).then_some(r.unit),
     })
 }

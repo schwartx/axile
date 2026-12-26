@@ -23,7 +23,7 @@ const settingsSections = [
   {
     id: 'advanced', label: '高级设置', icon: <Settings2 size={16} aria-hidden />,
     searchItems: [
-      '界面', '浏览器标签标题', '存储', '数据库地址', '数据传送', '期货合约资料',
+      '界面', '浏览器标签标题', '存储', '数据库地址', '数据传送', '期货合约资料', '证券基础资料',
       '运行', '运行环境', '自定义算法', '添加算法目录', '按模块名添加',
     ],
     content: <SystemConfigPage section="advanced" />,

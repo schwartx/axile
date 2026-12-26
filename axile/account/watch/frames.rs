@@ -78,7 +78,7 @@ impl Account {
                 )?;
                 if !snapshot.is_null() {
                     let mut assets = snapshot["assets"].take();
-                    Self::summary_positions(&mut assets);
+                    self.summary_positions(&mut assets);
                     assets["id"] = snapshot["id"].take();
                     assets["created_at"] = snapshot["created_at"].take();
                     snapshot = assets;
@@ -86,11 +86,9 @@ impl Account {
                 frame.observation = from_value(snapshot)?;
             }
             Topic::Performance => {
-                let follow = self.plugin.manifest["signal"] == true
-                    && self.config.lock().unwrap()["account_config"]["follow_target"] == true;
                 frame.performance = from_value(db::account_returns(
                     &self.path,
-                    &json!({"account_id":self.account_id,"follow":follow}),
+                    &json!({"account_id":self.account_id,"follow":self.plugin.manifest["signal"] == true}),
                 )?)?;
             }
             Topic::Result => frame.result = from_value(db::last_execution(&self.path, &args())?)?,
@@ -138,10 +136,19 @@ impl Account {
             short_leverage: data["short_leverage"].as_f64(),
             portfolio_id: data["portfolio_id"].as_i64(),
             updated_at: data["updated_at"].as_str().unwrap_or_default().into(),
+            forbidden_symbols: data["forbidden_symbols"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
         }
     }
 
-    fn summary_positions(assets: &mut Value) {
+    fn summary_positions(&self, assets: &mut Value) {
+        // 调仓信号的离线持仓来自这份观测。保留已知可用量，缺失值仍为未知。
+        let signal = self.plugin.manifest["signal"] == true;
         for position in assets
             .get_mut("positions")
             .and_then(Value::as_array_mut)
@@ -153,7 +160,7 @@ impl Account {
                 matches!(
                     k.as_str(),
                     "symbol" | "direction" | "volume" | "market_value"
-                )
+                ) || (signal && k == "available_volume")
             });
             if !net.is_null() {
                 position["net_position"] = net;

@@ -91,7 +91,7 @@ export function WizardNav({
         setBusy(false)
       }
     } else if (nextTo) {
-      navigate(nextTo)
+      navigate(nextTo, { viewTransition: false })
     }
   }
 
@@ -102,7 +102,7 @@ export function WizardNav({
       {prevTo || onPrev ? (
         <button
           className="cursor-pointer rounded-[11px] border border-line bg-surface px-[22px] py-2.5 text-[15px] text-ink-2"
-          onClick={onPrev ?? (() => { if (prevTo) navigate(prevTo) })}
+          onClick={onPrev ?? (() => { if (prevTo) navigate(prevTo, { viewTransition: false }) })}
         >
           上一步
         </button>

@@ -461,10 +461,9 @@ impl Account {
         if !self.ledger.read(|book| book.complete()) {
             broker.refresh_orders(None, None)?;
         }
-        for row in self.ledger.read(|book| book.session.active(None, true)) {
-            if !axile_accounting::activity::active(&row.1 .4) {
-                broker.reconcile_order(&row.0, None)?;
-            }
+        let wallet = self.plugin.descriptor()["valuation"] == "wallet";
+        if !wallet {
+            broker.confirm_missing_orders(self)?;
         }
         if self.plugin.manifest["history_trades"] == true {
             let issues = self.sync_activity(&broker, "", false, true)?;
@@ -476,7 +475,11 @@ impl Account {
         let current = broker.state()?;
         let (count, complete) = self.ledger.read(|book| {
             let (orders, complete) = book.open_orders();
-            (orders.len(), complete && book.error().is_none())
+            let reconciled = !wallet || (book.readable(None) && !book.blocked());
+            (
+                orders.len(),
+                complete && book.error().is_none() && reconciled,
+            )
         });
         if !complete
             || !current.connected
@@ -494,6 +497,10 @@ impl Account {
             self.ledger.invalidate_orders("委托尚未完成核对");
             return Err(Error::unavailable("订单回报通道或跨会话委托尚未核清"));
         }
+        let (count, complete) = {
+            let view = broker.host.read_only_orders.lock().unwrap();
+            (count + view.rows.len(), complete && view.error.is_none())
+        };
         self.progress_step(
             "pending_orders",
             "passed",

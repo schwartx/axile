@@ -159,7 +159,7 @@ export function AccountSymbolsDialog({ accountId, account, onDismiss, onSavingCh
         <div data-setting="禁投品种" className="grid min-w-0 gap-2">
           <div className={compact ? 'flex flex-wrap items-baseline gap-x-2' : 'space-y-1'}>
             <label htmlFor="account-forbidden-symbols" className="block text-[15px] font-medium leading-6 text-ink-1">禁投品种</label>
-            <span id="account-forbidden-symbols-description" className="block text-[13px] leading-5 text-ink-3">始终禁止建仓。</span>
+            <span id="account-forbidden-symbols-description" className="block text-[13px] leading-5 text-ink-3">常规调仓不交易，已有持仓保持不变。</span>
           </div>
           <SymbolTagInput compact={compact} fieldBackground={compact} key={inputRevision}
             id="account-forbidden-symbols"

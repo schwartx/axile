@@ -22,8 +22,20 @@ const enums: Record<string, Record<string, string>> = {
   order_business: { '0': '普通交易', '200': '融资买入', '201': '融券卖出', '202': '买券还券', '203': '卖券还款', '204': '直接还券', '205': '融资平仓', '206': '融券平仓', '207': '担保品买入', '208': '担保品卖出', '209': '担保品转入', '210': '担保品转出', '402': '可转债转股', '403': '可转债回售', '404': '回售撤销' },
 }
 
-export function attributeText(order: CurrentOrder, key: string): string {
+function orderAttribute(order: CurrentOrder, key: string) {
   const value = order.attributes?.[key]
+  if (value != null && value !== '') return value
+  if (key === 'native_order_type') return order.nativeIdentity.native_order_type || order.orderType
+  if (key === 'position_side') return order.positionSide
+  if (key === 'reduce_only') {
+    // 平仓方向不能证明委托受只减仓约束。
+    const flag = order.nativeIdentity.reduce_only
+    if (flag === 'true' || flag === 'false') return flag === 'true'
+  }
+}
+
+export function attributeText(order: CurrentOrder, key: string): string {
+  const value = orderAttribute(order, key)
   if (value == null || value === '') return '—'
   if (typeof value === 'boolean') return value ? '是' : ['is_online', 'is_dead', 'is_error'].includes(key) ? '尚未确认' : '否'
   if (key === 'trading_day') return String(value).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
@@ -38,6 +50,20 @@ const columns: Record<string, OrderColumn[]> = {
   gm: [column('filled_amount', '已成金额', true), column('order_business', '业务类型')],
   external: [column('native_order_type', '订单类型'), column('position_side', '持仓方向'), column('reduce_only', '只减仓')],
 }
+const orderNumber = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 8 })
+const marketTypes = new Set(['MARKET', '市价', 'STOP_MARKET', 'TAKE_PROFIT_MARKET', 'TRAILING_STOP_MARKET'])
+
+export function orderPriceText(order: CurrentOrder): string {
+  return marketTypes.has(order.orderType) ? '市价' : orderNumber(order.price)
+}
+
+export function orderQuantityText(order: CurrentOrder, field: 'volume' | 'filledVolume' | 'remainingVolume', unit?: string): string {
+  // 触发时全平没有固定委托量。保留真实成交量，不能拿当前仓位推算触发时的数量。
+  const value = order[field]
+  if (field !== 'filledVolume' && value === 0 && order.volume === 0 && order.nativeIdentity.close_position === 'true') return '全平'
+  return `${orderNumber(value)}${unit ? ` ${unit}` : ''}`
+}
+
 export const averageText = (order: CurrentOrder) => number(order.avgPrice)
 export function orderColumns(broker_type?: string): OrderColumn[] { return broker_type ? columns[broker_type] ?? columns.external : [] }
 

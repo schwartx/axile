@@ -21,12 +21,13 @@ def calculate_portfolio(context):
 | --- | --- | --- |
 | `settings` | `ContextSettings` | 只读执行配置：`long_leverage`、`short_leverage`、`weight_precision`；杠杆与执行层一致，已解析交易接口默认值 |
 | `account` | `AccountAssets` | 本次调用内缓存的账户资产快照 |
+| `get_account_assets()` | `AccountAssets` | 读取账户资产，选定账户试跑和调仓预览时读取已核对的账本快照 |
 | `positions` | `list[Position]` | `account.positions` 的便捷入口 |
 | `get_positions(symbol=None, direction=None)` | `list[Position]` | 按标的和方向筛选持仓 |
 | `get_quote(symbol, *, allow_stale=False)` | `PriceData` | 获取并缓存统一行情。CTP 手动重算直接使用参考价，试跑时可传 `allow_stale=True` 读取参考价。 |
 | `size_weights(weights)` | `dict[str, TargetSizingDecision]` | 在已连接账户上按传入的带符号权重批量换算数量，沿用执行引擎的持仓、交易单位和最低金额规则。输入已含杠杆，不再按账户精度舍入权重。 |
 | `get_price(symbol)` | `float` | 统一行情的最新成交价 |
-| `get_pending_orders(symbol=None)` | `list[Order]` | 查询未完成订单 |
+| `get_pending_orders(symbol=None)` | `list[Order]` | 查询未完成的普通委托。范围内有只读委托或查询不完整时会报错，请在账户的在途委托中核对。 |
 | `query_trades(symbol, order_id)` | `list[Trade]` | 查询指定订单的成交明细 |
 | `get_market_data(symbols)` | 字典 | 按品种批量查询行情 |
 
@@ -40,7 +41,7 @@ def calculate_portfolio(context):
 
 | 模型 | 常用字段 |
 | --- | --- |
-| 账户资产 | `total_asset`、`available_cash`、`market_value`、`positions`、`currency`、`source` |
+| 账户资产 | `total_asset`、`available_cash`、`market_value`、`positions`、`currency`、`source`、`update_time` |
 | 持仓 | `symbol`、`volume`、`available_volume`、`direction`、`market_value`、`avg_price` |
 | 行情 | `symbol`、`last_price`、`bid_price`、`ask_price`、`timestamp`、`extra` |
 | 订单 | `order_id`、`symbol`、`direction`、`volume`、`filled_volume`、`status` |
@@ -65,6 +66,8 @@ quote = context.get_quote("rb2705")
 
 组合脚本直接通过 `context` 查询资产、行情、挂单和成交。依赖常驻账户内部属性或交易方法的脚本需要调整。
 
-预览从已核对的账本读取资产。试跑不会自动执行返回的目标。Python 代码仍在受信任的环境运行，请勿调用外部交易接口或遗留后台任务。
+选定账户试跑和调仓预览时，`context.account`、`context.get_account_assets()` 和 `context.size_weights()` 使用已核对的账本。调用查询方法不会触发交易接口刷新，实时估值也不会更新账本。检查 `context.account.update_time` 可以确认资产快照时间。需要更新时，在「账户概览」连接账户并点击「刷新账户资产」，刷新成功后重新试跑。
+
+正式调仓有独立的执行前核对。即使目标权重相同，资产或行情变化也会影响目标数量。试跑不会自动执行返回的目标。Python 代码仍在受信任的环境运行，请勿调用外部交易接口或遗留后台任务。
 
 完整定义见 [Context 源码](https://github.com/schwartx/axile/blob/next/axile/portfolio/context.py) 和[统一模型目录](https://github.com/schwartx/axile/tree/next/axile/shared/models)。

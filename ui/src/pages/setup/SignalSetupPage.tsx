@@ -1,6 +1,6 @@
 import { CircleHelp } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useLocation } from 'react-router'
+import { Navigate, useLocation } from 'react-router'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useNavigate } from '@/components/ui/nav'
@@ -19,18 +19,19 @@ import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { initialSignalDraft, parameterSource, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
-import { createAccount } from '@/lib/api/accounts'
+import { useWizardCreation } from '@/stores/wizard'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 
 export function SignalSetupPage() {
   const navigate = useNavigate()
+  const { creating, submitAccount } = useWizardCreation()
   const portfolios = useDomainStore((state) => state.portfolios)
   const catalog = useBrokerCatalogStore((state) => state.brokers)
   const catalogError = useBrokerCatalogStore((state) => state.error)
   const refreshCatalog = useBrokerCatalogStore((state) => state.refresh)
-  const { pathname, search } = useLocation()
+  const { pathname, search, state } = useLocation()
   const { index: step, steps } = flowOf(pathname, search)
   const nextStep = steps[step + 1]
   const [name, setName] = useState('')
@@ -84,6 +85,13 @@ export function SignalSetupPage() {
 
   const quoteErrors = signalQuoteErrors(data)
   const accountErrors = signalAccountErrors(data, market)
+  const missing = [
+    false, accountBlocked, Object.keys(accountErrors).length > 0, Object.values(quoteErrors).some(Boolean), timerBlocked,
+  ].findIndex(Boolean)
+  if (missing >= 0 && missing < step) {
+    return <Navigate replace to={steps[missing].path} state={{ validateStep: missing }} />
+  }
+
   const validateQuotes = () => {
     setShowQuoteErrors(true)
     return !Object.values(quoteErrors).some(Boolean)
@@ -98,18 +106,18 @@ export function SignalSetupPage() {
   const advance = async () => {
     setError(null)
     try {
-      if (step === 2 && !validateQuotes()) return
-      if (step === 3) {
+      if (step === 3 && !validateQuotes()) return
+      if (step === 2) {
         setShowAccountErrors(true)
         if (Object.keys(accountErrors).length) return
       }
       if (nextStep) {
-        navigate(nextStep.path)
+        navigate(nextStep.path, { viewTransition: false })
         return
       }
       if (accountBlocked || !timer || timerBlocked) return
       const config = signalConfig(data, market)
-      const account = await createAccount({
+      const account = await submitAccount({
         name: name.trim(),
         market,
         broker_type: SIGNAL_BROKER,
@@ -135,7 +143,7 @@ export function SignalSetupPage() {
         feishu_key: null,
         write_empty_record: null,
       })
-      navigate(`/accounts/${account.id}`)
+      if (account) navigate(`/accounts/${account.id}`)
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     }
@@ -143,13 +151,13 @@ export function SignalSetupPage() {
 
   const previous = () => {
     setError(null)
-    navigate(steps[step - 1].path)
+    navigate(steps[step - 1].path, { viewTransition: false })
   }
   const blocked = [
     false,
     accountBlocked,
-    !descriptor,
     false,
+    !descriptor,
     timerBlocked,
     accountBlocked || timerBlocked,
   ][step]
@@ -217,11 +225,11 @@ export function SignalSetupPage() {
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-ink-3">
             <dt>组合杠杆</dt>
             <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
-            <dt>本地模拟成交</dt>
-              <dd>{market === 'cn_stock' ? `已开启 · 手续费率 ${data.followFeeBps} bp` : data.followHedge ? '已开启 · 双向持仓' : '已开启 · 单向持仓'}</dd>
+            <dt>{market === 'cn_stock' ? '模拟手续费率' : '模拟持仓模式'}</dt>
+              <dd>{market === 'cn_stock' ? `${data.followFeeBps} bp` : data.followHedge ? '双向持仓' : '单向持仓'}</dd>
             {market !== 'cn_stock' && <>
-              <dt>参数来源</dt>
-              <dd>{data.followAccountId == null ? '独立配置' : `跟随 ${parameterName ?? data.followAccountId}`}</dd>
+              <dt>合约参数来源</dt>
+              <dd>{data.followAccountId == null ? '独立配置' : `只读 · ${parameterName ?? data.followAccountId}`}</dd>
               {market === 'cn_futures' ? <>
                 <dt>平仓顺序</dt>
                 <dd>{data.followTodayFirst ? '先平今' : '先平昨'}</dd>
@@ -240,7 +248,7 @@ export function SignalSetupPage() {
           {errorNotice}
         </WizardPage>
       </div>
-      <WizardNav onPrev={previous} onNext={advance} nextDisabled={blocked} nextLabel="创建账户" />
+      <WizardNav onPrev={previous} onNext={advance} nextDisabled={blocked || creating} nextLabel={creating ? '处理中…' : '创建账户'} />
     </div>
   }
 
@@ -263,18 +271,18 @@ export function SignalSetupPage() {
         onChange={(next) => setTimerDraft((current) => typeof next === 'function' ? next(current ?? timer) : next)}
       /> : <>
         {heading}
-        <p className="mt-[18px] text-[15px] text-ink-2">请先在「账户与组合」选择市场。</p>
+        <p className="mt-[18px] text-[15px] text-ink-2">请先在「基本信息」选择市场。</p>
       </>}
     </WizardTimerPage>
   }
 
-  const quoteStep = step === 2
-  const assetStep = step === 3
+  const quoteStep = step === 3
+  const assetStep = step === 2
   const workspaceStep = (quoteStep && Boolean(descriptor)) || assetStep
-  const lead = quoteStep ? '选择组合计算使用的行情来源，可在右侧用指定标的测试。'
+  const lead = quoteStep ? '选择组合计算和模拟成交使用的行情来源，可在右侧用指定标的测试。'
     : assetStep ? market === 'cn_stock'
       ? '填写期初可用资金、手续费率和计价币种。起始持仓可选填。'
-      : '填写期初权益，选择合约参数来源和持仓模式。'
+      : '填写期初权益，设置持仓模式和合约参数。起始持仓可选填。'
     : null
   const heading = <div className="min-w-0">
     <h1 id="signal-step-title" className="text-[23px] font-[680] tracking-tight">{steps[step].label}</h1>
@@ -288,20 +296,20 @@ export function SignalSetupPage() {
   return <section aria-labelledby="signal-step-title" className={`grid min-w-0 gap-4 px-8 ${workspaceStep ? 'h-full grid-rows-[minmax(0,1fr)] py-4' : 'py-8'}`}>
     {!workspaceStep && heading}
     <div className={`min-w-0 gap-4 ${workspaceStep ? 'flex min-h-0 flex-col' : 'grid'}`}>
-      {quoteStep && !descriptor && <p className="text-[15px] text-ink-2">请先在「账户与组合」选择市场。</p>}
+      {quoteStep && !descriptor && <p className="text-[15px] text-ink-2">请先在「基本信息」选择市场。</p>}
       {quoteStep && descriptor && <SignalSources
         market={market}
         exampleSymbols={descriptor.portfolio?.example_symbols}
         quoteHeading={heading}
         quoteFooter={footer}
-        quoteErrors={showQuoteErrors ? quoteErrors : undefined}
+        quoteErrors={showQuoteErrors || state?.validateStep === 3 ? quoteErrors : undefined}
         onValidateQuotes={validateQuotes}
         value={data}
         savedQuoteCode={initialSignalDraft.quoteCode}
         onChange={updateDraft}
         identity="signal:setup"
       />}
-      {assetStep && <SignalAssetsSetup value={data} errors={accountErrors} showErrors={showAccountErrors}
+      {assetStep && <SignalAssetsSetup value={data} errors={accountErrors} showErrors={showAccountErrors || state?.validateStep === 2}
         market={market} heading={heading} footer={footer}
         onChange={(patch) => updateDraft({ ...data, ...patch })} />}
       {!workspaceStep && footer}

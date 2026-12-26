@@ -1,3 +1,5 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
+import { AssetObservationTime } from '@/features/account/AssetObservationTime'
 import { memo, useId } from 'react'
 import { useRecordDetails } from '@/features/account/useRecordDetails'
 import { ChevronDown } from 'lucide-react'
@@ -5,7 +7,7 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 import { positionAttributes, positionEvidence, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject } from '@/features/account/positionRecordsModel'
 import type { PositionColumn, Position } from '@/features/account/positionRecordsModel'
-import { isLivePosition } from '@/lib/derive'
+import { isLivePosition, type savedSignalObservation } from '@/lib/derive'
 import type { BrokerCapability } from '@/types/api'
 
 interface Props {
@@ -43,7 +45,7 @@ function PositionPanel({ position, broker_type }: { position: Position; broker_t
   </div>
 }
 
-const PositionRow = memo(function PositionRow({ position, broker_type, units, currency, columns }: Omit<Props, 'positions' | 'emptyText'> & { position: Position; columns: PositionColumn[] }) {
+const PositionRow = memo(function PositionRow({ position, label, broker_type, units, currency, columns }: Omit<Props, 'positions' | 'emptyText'> & { position: Position; label: string; columns: PositionColumn[] }) {
   const { expanded, mounted, toggle } = useRecordDetails()
   const panel = useId()
   const attrs = positionAttributes(position)
@@ -55,7 +57,7 @@ const PositionRow = memo(function PositionRow({ position, broker_type, units, cu
   const currencyUnit = positionCurrencyUnit(currency)
   return <tbody className="border-b border-line" data-activity-record>
     <tr className={RECORD_ROW} data-activity-row>
-      <td className="font-medium"><OverflowText text={position.symbol ?? '—'} className="w-full" /></td>
+      <td className="font-medium"><OverflowText text={label} className="w-full" /></td>
       <td>{positionDirection(position)}</td>
       <td className="num text-right" data-numeric><OverflowText text={quantity('volume')} /></td>
       <td className="num text-right" data-numeric><OverflowText text={quantity('available_volume')} /></td>
@@ -74,9 +76,10 @@ const PositionRow = memo(function PositionRow({ position, broker_type, units, cu
 })
 
 export function PositionRecordsTable(props: Props) {
+  const securityLabel = useSecurityNames(props.positions.map(position => position.symbol))
   const nativeColumns = positionColumns(props.broker_type, props.positions)
   const columns: RecordColumn[] = [
-    { key: 'symbol', label: '品种', grow: 1, sample: 'MA2703', values: () => props.positions.map(position => position.symbol ?? ''), maxWidth: 180 },
+    { key: 'symbol', label: '品种', grow: 1, sample: 'MA2703', values: () => props.positions.map(position => securityLabel(position.symbol)), maxWidth: 180 },
     { key: 'direction', label: '方向', sample: '多头' },
     { key: 'volume', label: '持仓', grow: 1, numeric: true, sample: '99,999.99999999 手' },
     { key: 'available', label: '可用', grow: 1, numeric: true, sample: '99,999.99999999 手' },
@@ -86,6 +89,26 @@ export function PositionRecordsTable(props: Props) {
     { key: 'details', label: '详情' },
   ]
   return <RecordTable columns={columns} kind="position" loading={props.loading} empty={!props.positions.length} emptyText={props.emptyText}>
-    {props.positions.map((position, index) => <PositionRow key={JSON.stringify([position.symbol, position.direction, index])} broker_type={props.broker_type} currency={props.currency} units={props.units} position={position} columns={nativeColumns} />)}
+    {props.positions.map((position, index) => <PositionRow key={JSON.stringify([position.symbol, position.direction, index])} broker_type={props.broker_type} currency={props.currency} units={props.units} position={position} label={securityLabel(position.symbol)} columns={nativeColumns} />)}
   </RecordTable>
+}
+
+export function SavedSignalHoldings({ observation, units, preview = false }: {
+  observation: NonNullable<ReturnType<typeof savedSignalObservation>>
+  units?: BrokerCapability['units']
+  preview?: boolean
+}) {
+  const { observedAt, positions, currency } = observation
+  const rows = positions ?? []
+  const visible = preview ? rows.slice(0, 8) : rows
+  return <section aria-label="上次保存的持仓" className="min-w-0">
+    <p className="mb-2 text-[13px] text-ink-2">
+      上次快照 · <AssetObservationTime observedAt={observedAt} /> · 当前持仓待核实
+    </p>
+    <PositionRecordsTable positions={visible} broker_type="rebalance_signal" units={units} currency={currency}
+      emptyText={positions == null ? '快照未记录持仓明细' : '快照记录为空仓'} />
+    {visible.length < rows.length && <p className="mt-2 text-xs text-ink-3">
+      显示前 {visible.length} 条，共 {rows.length} 条。可在持仓明细查看全部记录。
+    </p>}
+  </section>
 }

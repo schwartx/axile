@@ -101,7 +101,7 @@ pub(crate) fn confirmed_position<'a>(
     expected.is_finite().then_some(expected)
 }
 
-fn classify(current: f64, long: f64, short: f64, target: f64) -> Dispatch {
+pub(crate) fn classify(current: f64, long: f64, short: f64, target: f64) -> Dispatch {
     if same(current, target) {
         return (None, false, true);
     }
@@ -387,6 +387,13 @@ impl Resident {
             if !unknown {
                 order.release_replacement(symbol, &self.account);
             }
+        }
+        // 没有预登记委托号时，同品种回报可能来自本次发送。早到和迟到回报都须停单核对。
+        if unknown && order.state == SendState::Sending {
+            self.session
+                .execution
+                .unknown_without_id
+                .insert(symbol.into());
         }
         self.session.execution.finish_send(symbol);
         if unknown {

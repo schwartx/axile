@@ -22,6 +22,17 @@ impl Local {
         } else {
             self.lookup("signal_quotes", &json!({"symbols":symbols,"starts":starts}))?
         };
+        if self.stock() {
+            let data = self.lookup("signal_securities", &json!({"symbols":symbols}))?;
+            for symbol in symbols {
+                book.securities[symbol] = data[symbol].clone();
+                if let Some(tick) = data[symbol]["price_tick"].as_f64() {
+                    if rows[symbol].is_object() {
+                        rows[symbol]["price_tick"] = json!(tick);
+                    }
+                }
+            }
+        }
         if kind == "ctp" {
             let names: Vec<_> = symbols
                 .iter()

@@ -1,5 +1,8 @@
 import type { CancelReceipt, CurrentOrder, CurrentOrdersSnapshot } from '@/lib/api/orders'
 
+export const ACCOUNT_ACTIVITY_TITLE = '持仓、委托与成交'
+export const PENDING_ORDER_CHECK = `请在账户概览打开“${ACCOUNT_ACTIVITY_TITLE}”，选择“在途委托”，点击“核对委托”。`
+
 export function orderOffset(offset: string | null | undefined): string {
   return ({ '0': '开仓', '1': '平仓', '3': '平今', '4': '平昨', OPEN: '开仓', CLOSE: '平仓', CLOSETODAY: '平今', CLOSEYESTERDAY: '平昨' } as Record<string, string>)[offset ?? ''] ?? ''
 }

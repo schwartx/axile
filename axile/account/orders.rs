@@ -78,6 +78,9 @@ fn public_order(
     }
     native_identity.retain(|_, v| !v.is_empty());
     let priced = *filled > 0. && avg.is_finite() && *avg > 0.;
+    // 带原生身份的回报只显示柜台确认的更新时间，避免把本地补时当成柜台时间。
+    let show_update =
+        info.native_identity.is_none() || info.exchange_time.as_ref() == Some(updated);
     pb::LiveOrder {
         position_side: text(&info.position_side),
         avg_price: priced.then_some(*avg),
@@ -103,7 +106,7 @@ fn public_order(
         execution_id: execution,
         native_identity,
         uncertain: !activity::active(status) && !activity::terminal(status),
-        update_time: info.native_identity.is_none().then(|| updated.clone()),
+        update_time: show_update.then(|| updated.clone()),
         reason: text(&info.last_msg),
     }
 }
@@ -154,7 +157,7 @@ impl Account {
     pub(super) fn current_orders(&self) -> Result<pb::OrderSnapshot> {
         let mut commands = self.cancellations.lock().unwrap();
         let instance = self.session_id();
-        let (orders, _, mut complete, error, version, sampled) = self.ledger.read(|book| {
+        let (orders, _, mut complete, mut error, mut version, sampled) = self.ledger.read(|book| {
             commands.settle(&instance, book);
             book.order_snapshot(false)
         });
@@ -188,12 +191,23 @@ impl Account {
             }
         }
         let mut data: Vec<_> = active.into_values().collect();
+        self.link_orders(&mut data)?;
+        if let Ok(broker) = self.broker() {
+            let view = broker.host.read_only_orders.lock().unwrap();
+            if let Some(reason) = &view.error {
+                complete = false;
+                error.get_or_insert_with(|| reason.clone());
+            }
+            version += view.revision;
+            data.extend(view.rows.iter().cloned());
+        }
         data.sort_by(|a, b| {
             b.create_time
-                .cmp(&a.create_time)
+                .as_ref()
+                .or(b.update_time.as_ref())
+                .cmp(&a.create_time.as_ref().or(a.update_time.as_ref()))
                 .then_with(|| b.order_id.cmp(&a.order_id))
         });
-        self.link_orders(&mut data)?;
         items.drain(..items.len().saturating_sub(50));
         Ok(pb::OrderSnapshot {
             count: complete.then_some(data.len() as u32),
@@ -207,8 +221,17 @@ impl Account {
         })
     }
 
+    fn record_query_block(&self, error: &Error) {
+        if let Some(block) = &error.quota_block {
+            self.ledger.lock().record_failure(block.failure.clone());
+            self.notify(Topic::Activity);
+        }
+    }
+
     fn verify_orders(&self, broker: &Broker) -> Result<()> {
-        broker.refresh_orders(None, None)?;
+        broker
+            .refresh_orders(None, None)
+            .inspect_err(|error| self.record_query_block(error))?;
         let tracked: Vec<_> = {
             let mut commands = self.cancellations.lock().unwrap();
             let book = self.ledger.lock();
@@ -222,12 +245,16 @@ impl Account {
                 .collect()
         };
         for key in tracked {
-            if broker.reconcile_order(&key, None).is_err() {
+            if let Err(error) = broker.reconcile_order(&key, None) {
+                self.record_query_block(&error);
                 // @trace 撤单终态待核实
                 trace!();
             }
         }
         self.notify(Topic::Orders);
+        if let Some(message) = broker.host.read_only_orders.lock().unwrap().error.clone() {
+            return Err(Error::unavailable(message));
+        }
         Ok(())
     }
 
@@ -237,13 +264,32 @@ impl Account {
         event: &str,
     ) -> Result<(&'static str, &'static str, Option<pb::LiveOrder>)> {
         let broker = self.require_ready()?;
+        if broker
+            .host
+            .read_only_orders
+            .lock()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|row| {
+                (row.symbol.as_str(), row.order_id.as_str()) == (key.0.as_str(), key.1.as_str())
+            })
+        {
+            return Ok(("failed", "只读委托需在原交易接口处理，未提交撤单", None));
+        }
         self.risk.scoped(self, "manual_cancel", || {
+            // 撤单前的补查有独立额度。只报告被拦截的查询，实际撤单由发送路径记录。
+            let record_block = |error: &Error| self.record_query_block(error);
             if !self.ledger.read(|ledger| ledger.complete()) {
-                broker.refresh_orders(None, None)?;
+                broker
+                    .refresh_orders(None, None)
+                    .inspect_err(record_block)?;
             }
             let mut order = self.ledger.lock().order(key);
             if order.is_none() {
-                broker.reconcile_order(key, None)?;
+                broker
+                    .reconcile_order(key, None)
+                    .inspect_err(record_block)?;
                 order = self.ledger.lock().order(key);
             }
             let Some(order) = order else {
@@ -344,7 +390,11 @@ impl Account {
             return Err(Error::unsupported("该交易接口暂不支持流水同步，请手工录入"));
         }
         if assets {
-            let data = self.with_query(|broker| broker.assets(None, false))?;
+            let data = self.with_query(|broker| {
+                broker
+                    .assets(None, false)
+                    .inspect_err(|error| self.record_query_block(error))
+            })?;
             db::asset_snapshot_write(
                 &self.path,
                 &json!({"account_id":self.account_id,"created_at":self.clock.now(),"account_assets":super::ledger::snapshot::basis_json(&data)}),
