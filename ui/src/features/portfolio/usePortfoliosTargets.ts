@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { ApiError } from '@/lib/api/client'
 import { getPortfolioTargetSnapshot, getPortfolioTargetSnapshots, type PortfolioSnapshotResult } from '@/lib/api/portfolios'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 import type { TargetWeightSnapshot } from '@/types/api'
@@ -51,19 +52,22 @@ export function usePortfoliosTargets(portfolioIds: (number | null | undefined)[]
       }
       return next
     })
-    for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
-      const batch = ids.slice(offset, offset + BATCH_SIZE).filter(id => active.get(id) === controller)
-      if (!batch.length || controller.signal.aborted) continue
+    const loadBatch = async (batch: number[]): Promise<void> => {
       let results: Record<number, PortfolioSnapshotResult> = {}
       let failure: Error | null = null
       try {
         results = await readTargets(batch, controller.signal)
       } catch (cause) {
         if (controller.signal.aborted) return
+        // 旧服务没有批量路由。逐卡发布结果，单条 404 或其他故障仍由该卡展示。
+        if (batch.length > 1 && cause instanceof ApiError && cause.status === 404) {
+          await Promise.all(batch.filter(id => active.get(id) === controller).map(id => loadBatch([id])))
+          return
+        }
         failure = cause instanceof Error ? cause : new Error(String(cause))
       }
       const current = batch.filter(id => active.get(id) === controller)
-      if (!current.length) continue
+      if (!current.length) return
       for (const id of current) active.delete(id)
       const now = Date.now()
       setStates(previous => {
@@ -82,6 +86,12 @@ export function usePortfoliosTargets(portfolioIds: (number | null | undefined)[]
         return next
       })
     }
+    // 各批独立提交，慢请求不阻挡后面的卡片。
+    const batches = []
+    for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
+      batches.push(loadBatch(ids.slice(offset, offset + BATCH_SIZE)))
+    }
+    await Promise.all(batches)
   }, [])
   const reload = useCallback(() => {
     for (const controller of new Set(pending.current.values())) controller.abort()

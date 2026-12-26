@@ -1,7 +1,8 @@
 import { ChevronLeft, ChevronRight, Eye, FileCode2, Folder, FolderOpen, HardDrive, LoaderCircle, X } from 'lucide-react'
-import { flushSync } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type UIEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
+import { topModal, trapTab, useModalLayer } from '@/components/ui/modalContext'
 import { isCompositionKey } from '@/lib/keyboard'
 import { apiSend } from '@/lib/api/client'
 import type { AlgorithmInfo } from '@/types/api'
@@ -94,7 +95,7 @@ export function DirectoryPicker({
       addressRef.current?.focus({ preventScroll: true })
     }
   }, [open, algorithms, editingPath])
-  const triggerRef = useRef<HTMLElement | null>(null)
+  const { host, previousFocus } = useModalLayer(open)
   const [loadedFiles, setLoadedFiles] = useState<Record<string, AlgorithmInfo[]>>({})
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({})
   const [loadingFiles, setLoadingFiles] = useState<string[]>([])
@@ -122,7 +123,7 @@ export function DirectoryPicker({
 
   useEffect(() => {
     if (!open) return
-    triggerRef.current = document.activeElement as HTMLElement | null
+    const previous = previousFocus.current
     reset()
     focusAddress.current = true
     setEditingPath(!algorithms)
@@ -141,14 +142,14 @@ export function DirectoryPicker({
     return () => {
       active = false
       cancel()
-      triggerRef.current?.focus({ preventScroll: true })
+      if (!topModal() || topModal()?.contains(previous)) previous?.focus({ preventScroll: true })
     }
-  }, [open, initialPath, load, reset, cancel, algorithms])
+  }, [open, initialPath, load, reset, cancel, algorithms, previousFocus])
 
   useEffect(() => {
     if (!open) return
     const keydown = (event: KeyboardEvent) => {
-      if (isCompositionKey(event)) return
+      if (event.defaultPrevented || topModal() !== host || isCompositionKey(event)) return
       if (algorithms && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
         event.preventDefault()
         editPath()
@@ -172,22 +173,11 @@ export function DirectoryPicker({
         void load(listing.parent)
         return
       }
-      if (event.key !== 'Tab') return
-      const focusable = dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"])')
-      if (!focusable?.length) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
+      trapTab(event, dialogRef.current)
     }
     window.addEventListener('keydown', keydown)
     return () => window.removeEventListener('keydown', keydown)
-  }, [open, onClose, listing?.parent, listing?.path, load, algorithms, editingPath, locationRevision, setLocation, loading, error, editPath])
+  }, [open, host, onClose, listing?.parent, listing?.path, load, algorithms, editingPath, locationRevision, setLocation, loading, error, editPath])
 
   const typedPath = location.trim().replaceAll('\\', '/')
   const slash = typedPath.lastIndexOf('/')
@@ -316,7 +306,7 @@ export function DirectoryPicker({
     buttons[next]?.focus()
   }
 
-  return (
+  return createPortal(
     <>
       <div className="fixed inset-0 z-[45] bg-scrim" onClick={onClose} />
       <div
@@ -464,6 +454,6 @@ export function DirectoryPicker({
           <button type="button" disabled={!canSelect} className="h-10 cursor-pointer rounded-[8px] border border-ink-1 bg-ink-1 px-4 text-[14px] font-[550] text-surface disabled:cursor-default disabled:opacity-40" onClick={selectCurrent}>{algorithms ? '添加此目录' : '使用此目录'}</button>
         </div>
       </div>
-    </>
+    </>, host,
   )
 }
