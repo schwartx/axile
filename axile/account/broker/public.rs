@@ -27,7 +27,12 @@ pub(crate) fn market_config(plugin: &Plugin, source: &Value) -> Result<Value> {
     Ok(config)
 }
 
-pub fn read(plugin: &Plugin, source: &Value, operation: &str, args: &Value) -> Result<Response> {
+pub fn read(
+    plugin: &Plugin,
+    source: &Value,
+    operation: &'static str,
+    args: &Value,
+) -> Result<Response> {
     let config = match operation {
         "income_start" | "signal_contract" | "signal_parameters" => json!({}),
         "securities" | "subscribe" | "signal_quotes" | "history_prices" => {
@@ -72,7 +77,7 @@ pub(in crate::runtime) fn query(plugin: &Plugin, req: &Value) -> Value {
     let result = (|| -> Result<Value> {
         match op {
             "securities" if plugin.id() == "gm" => {
-                Ok(read(plugin, &req["config"], op, &json!({"symbols":[]}))?.value)
+                Ok(read(plugin, &req["config"], "securities", &json!({"symbols":[]}))?.value)
             }
             "income" => Ok(read(plugin, &Value::Null, "income_start", &Value::Null)?.value),
             "signal_quotes" | "quotes" => {

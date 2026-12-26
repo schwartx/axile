@@ -127,11 +127,9 @@ impl Account {
             }
         }
         let kept = instrument::save(&self.path, &fresh, self.plugin.id(), self.clock.time_us())
-            .unwrap_or_else(|e| {
-                crate::runtime::trace::diagnostic(
-                    301,
-                    format_args!("instrument_catalog_save: {e}"),
-                );
+            .unwrap_or_else(|_| {
+                // @trace 保存合约目录失败
+                trace!();
                 HashSet::new()
             });
         rows.extend(fresh.into_iter().map(|r| (r.key(), r)));

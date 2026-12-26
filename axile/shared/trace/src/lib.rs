@@ -1,10 +1,13 @@
 //! One writer per ring, one synchronous execution per record.
+pub use axile_trace_site::{trace, Layout};
 mod ring;
 mod schema;
-pub use schema::{compress, dynamic, fixed, register_module, unpack, Value, MAGIC4, MAX_FIELDS};
-mod wire;
+pub use axile_trace_decoder as decoder;
+use decoder::wire;
+pub use decoder::{envelopes, scalar, unpack, Bindings, Envelope};
 pub use ring::Reader;
 use ring::{Ring, MAX};
+pub use schema::{compress, dynamic, Value, MAGIC4, MAX_FIELDS};
 use std::num::NonZeroU128;
 use std::{
     cell::RefCell,
@@ -13,7 +16,6 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
-pub use wire::{decode, envelopes, scalar, visit, Bindings, Envelope, MAGIC};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
@@ -24,10 +26,14 @@ impl Context {
     pub fn id(self) -> u64 {
         self.id
     }
+    /// Restore a previously captured identity in this process, never a writer.
+    pub fn resume(id: std::num::NonZeroU64, leg: bool) -> Self {
+        Self { id: id.get(), leg }
+    }
     pub fn current() -> Option<Self> {
         active(|row| row.context).flatten()
     }
-    fn fresh() -> Self {
+    pub fn fresh() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Relaxed),
@@ -61,8 +67,6 @@ struct Row {
     conflict: bool,
     pending: Option<NonZeroU128>,
     truncated: bool,
-    panic_site: u32,
-    unwinding: bool,
 }
 thread_local! {
     static ACTIVE: RefCell<Option<Row>> = const { RefCell::new(None) };
@@ -73,7 +77,6 @@ fn active<T>(action: impl FnOnce(&mut Row) -> T) -> Option<T> {
         .try_with(|slot| {
             let mut slot = slot.try_borrow_mut().ok()?;
             let row = slot.as_mut()?;
-            row.resume();
             Some(action(row))
         })
         .ok()
@@ -81,7 +84,7 @@ fn active<T>(action: impl FnOnce(&mut Row) -> T) -> Option<T> {
 }
 impl Writer {
     pub fn create(path: impl AsRef<Path>, capacity: usize) -> io::Result<Self> {
-        Ok(Self(Rc::new(Ring::create(path.as_ref(), capacity)?)))
+        Self::with_schemas(path, capacity)
     }
     /// Append an independent record. The source can be on another thread or in an older chunk.
     pub fn bind(&mut self, reference: NonZeroU128, leg: u64) {
@@ -118,21 +121,17 @@ impl Writer {
             conflict: false,
             pending: None,
             truncated: false,
-            panic_site: 0,
-            unwinding: false,
         }
     }
     fn start<T>(&mut self, context: Option<Context>, deferred: bool, run: impl FnOnce() -> T) -> T {
         let _finish = ACTIVE
             .try_with(|slot| {
                 let mut active = slot.try_borrow_mut().ok()?;
-                if let Some(outer) = active.as_mut() {
-                    outer.resume();
+                if let Some(outer) = active.as_ref() {
                     if !deferred && (context.is_none() || context == outer.context) {
                         return None;
                     }
                 }
-                self.0.location().store(0, Relaxed);
                 let row = self.new_row(context.or_else(|| (!deferred).then(Context::fresh)));
                 // The outer Writer stays mutably borrowed, so this ring is distinct.
                 Some(Finish(active.replace(row)))
@@ -200,17 +199,12 @@ impl Drop for Finish {
     fn drop(&mut self) {
         ACTIVE.with(|slot| {
             if let Some(mut row) = slot.replace(self.0.take()) {
-                // Always leave room for truncation, unwind metadata, and the delimiter.
+                // Always leave room for truncation, panic metadata, and the delimiter.
                 if row.truncated {
                     row.byte(wire::TRUNCATED as u8)
                 }
-                if row.panic_site != 0 {
-                    row.byte(wire::UNWIND as u8);
-                    row.number(row.panic_site.into());
-                }
                 if std::thread::panicking() {
                     row.byte(wire::PANIC as u8);
-                    row.ring.location().store(row.panic_site.into(), Relaxed);
                 }
                 // The last byte locates the context without parsing the events.
                 match row.context {
@@ -237,18 +231,6 @@ impl Drop for Finish {
     }
 }
 impl Row {
-    // Normal execution has resumed after a caught panic. Keep its evidence
-    // in sequence and leave the final unwind slot free for a later panic.
-    fn resume(&mut self) {
-        if self.unwinding && !std::thread::panicking() {
-            self.unwinding = false;
-            if self.reserve(6) {
-                self.byte(wire::UNWIND as u8);
-                self.number(self.panic_site.into());
-                self.panic_site = 0;
-            }
-        }
-    }
     fn byte(&mut self, b: u8) {
         self.ring.store(self.start + self.len as u64, b);
         self.len += 1
@@ -260,71 +242,72 @@ impl Row {
         }
         self.byte(n as u8)
     }
+    fn remaining(&self) -> usize {
+        // Truncation + panic + encoded context/reference + footer + delimiter.
+        let trailer = 4 + if self.pending.is_some() { 19 } else { 10 };
+        MAX.saturating_sub(trailer + self.len)
+    }
     fn reserve(&mut self, n: usize) -> bool {
-        // Truncation + unwind + panic + u64 + footer + delimiter.
-        let extra = if self.pending.is_some() { 9 } else { 0 };
-        if n > MAX - 20 - extra - self.len {
+        if n > self.remaining() {
             self.truncated = true
         }
         !self.truncated
     }
-    fn site(&mut self, id: u32) {
-        if self.reserve(5) {
-            self.number(id.into())
+    fn marker(&mut self, tag: u8) {
+        if self.reserve(1) {
+            self.byte(tag)
         }
     }
-}
-#[doc(hidden)]
-pub struct Guard(Option<(u64, u32)>);
-impl Drop for Guard {
-    fn drop(&mut self) {
-        if let Some((previous, id)) = self.0 {
-            active(|row| {
-                if std::thread::panicking() && !row.unwinding {
-                    row.unwinding = true;
-                    row.panic_site = id;
-                }
-                row.ring.location().store(previous, Relaxed);
-            });
-        }
-    }
-}
-#[doc(hidden)]
-pub fn enter(id: u32) -> Guard {
-    Guard(active(|row| {
-        let loc = row.ring.location();
-        let previous = loc.load(Relaxed);
-        loc.store(id.into(), Relaxed);
-        row.site(id);
-        (previous, id)
-    }))
-}
-#[doc(hidden)]
-pub fn event(id: u32) {
-    active(|row| row.site(id));
-}
-
-#[doc(hidden)]
-pub fn value(id: u32, v: &(impl wire::Scalar + ?Sized)) {
-    active(|row| {
-        use std::fmt::Write;
-        let mut field = wire::Field::default();
-        if write!(&mut field, "{v}").is_err() {
-            row.truncated = true;
+    fn metadata(&mut self, tag: u8, text: &str) {
+        // V4 routing strings are bounded by the owner protocol. No arbitrary
+        // Display, free-form events or field ids are exposed to callers.
+        if text.len() > 255 || text.as_bytes().contains(&0) {
+            self.truncated = true;
             return;
         }
-        let text = field.bytes();
-        if row.reserve(8 + text.len()) {
-            row.byte(wire::FIELD as u8);
-            row.number(id.into());
-            row.number(text.len() as u64 + 1);
-            for &b in text {
-                row.byte(if b == 0 { 255 } else { b })
+        if self.reserve(4 + text.len()) {
+            self.byte(wire::FIELD as u8);
+            self.byte(tag);
+            self.number(text.len() as u64 + 1);
+            for b in text.bytes() {
+                self.byte(b)
             }
         }
-    });
+    }
+
+    fn owner(&mut self, tag: u8, account: i64, run: &str) {
+        self.marker(tag);
+        self.metadata(tag, itoa::Buffer::new().format(account));
+        self.metadata(tag, run);
+    }
 }
 
 pub fn full() -> bool {
     active(|row| row.truncated).unwrap_or(true)
+}
+
+/// Structural metadata is interpreted by the index, never by business rules.
+pub fn owner(account: i64, run: &str) {
+    active(|row| row.owner(wire::OWNER, account, run));
+}
+
+pub fn operation(account: i64, run: &str, kind: &str) {
+    active(|row| {
+        row.owner(wire::CONTEXT_OWNER, account, run);
+        row.metadata(wire::CONTEXT_OWNER, kind);
+    });
+}
+
+pub fn complete(missing: bool) {
+    active(|row| {
+        row.marker(if missing {
+            wire::INCOMPLETE
+        } else {
+            wire::COMPLETE
+        })
+    });
+}
+
+pub fn truncate() {
+    active(|row| row.truncated = true);
 }

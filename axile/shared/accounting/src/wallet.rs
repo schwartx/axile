@@ -430,7 +430,14 @@ impl Resident {
         revision: u64,
         (execution, refresh): (Option<String>, bool),
     ) -> LedgerResult<bool> {
-        if revision != self.account.revision || (!refresh && self.execution().is_some()) {
+        if revision != self.account.revision {
+            // @summary 查询期间账本版本由 {revision} 变为 {current}，未安装钱包快照，请重新核对
+            trace!(revision, current = self.account.revision);
+            return Ok(false);
+        }
+        if !refresh && self.execution().is_some() {
+            // @summary 正在调仓，未安装钱包快照，请在调仓结束后核对
+            trace!(revision);
             return Ok(false);
         }
         if refresh {

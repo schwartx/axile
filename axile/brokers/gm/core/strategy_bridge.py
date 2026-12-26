@@ -16,7 +16,6 @@ import os
 import queue
 import sys
 import threading
-import traceback
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -31,11 +30,13 @@ if TYPE_CHECKING:
     from axile.brokers.gm.broker import GMBroker
 
 from axile.algorithms.utils.clock import clock_monotonic, get_default_clock
-from axile.brokers.gm.common import AccConnectionState
 from axile.brokers.gm.connection import (
+    AUTHENTICATION_FAILED,
+    INVALID_TOKEN,
+    REFRESH_FAILURE,
+    TOKEN_REFRESH_FAILED,
     GMAccountNotFoundError,
     GMAccountStartupError,
-    report_gm_failure,
     report_runtime_failure,
 )
 from axile.brokers.gm.core.api_bridge import (
@@ -44,15 +45,16 @@ from axile.brokers.gm.core.api_bridge import (
     GMSdkOperation,
 )
 from axile.brokers.gm.core.bridge_context import (
-    GMStartupHistoryEntry,
-    GMStartupStateValue,
     GMStrategyRuntimeContext,
     clear_gm_strategy_runtime_context,
     install_gm_strategy_runtime_context,
 )
 from axile.brokers.python.connection_state import ConnectionMonitor, preserve_connection_failure
 from axile.shared.connection_state import CONNECTION_ERROR_SCOPE
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+from axile.trace import capture, starting
+
+trace = bind_trace(__file__)
 
 GMBridgeScalar: TypeAlias = str | int | float | bool | None
 GMBridgeResultMapping: TypeAlias = dict[str, GMBridgeScalar]
@@ -64,8 +66,11 @@ SignalHandler: TypeAlias = int | Callable[[int, FrameType | None], None] | None
 class GMBridgeStartupError(RuntimeError):
     """GM bridge 启动失败."""
 
-    execution_error: str
-    error_scope: str
+    error_scope = CONNECTION_ERROR_SCOPE
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.execution_error = message
 
 
 class GMAuthenticationError(GMBridgeStartupError):
@@ -75,20 +80,14 @@ class GMAuthenticationError(GMBridgeStartupError):
 def _normalize_startup_error(error: Exception) -> GMBridgeStartupError:
     """把 GM SDK 启动异常收敛为安全、稳定的错误类型."""
     status = getattr(error, "status", None)
-    message = str(error)
-    if status == 1000 or isinstance(error, GMAuthenticationError):
-        normalized = GMAuthenticationError("GM token 无效或已失效")
-        normalized.execution_error = "GM token 无效或已失效"
-    elif status == 1026:
-        normalized = GMBridgeStartupError("GM 令牌更新失败（错误码 1026）")
-        normalized.execution_error = "GM 令牌更新失败（错误码 1026）"
+    if status == AUTHENTICATION_FAILED or isinstance(error, GMAuthenticationError):
+        normalized = GMAuthenticationError(INVALID_TOKEN)
+    elif status == TOKEN_REFRESH_FAILED:
+        normalized = GMBridgeStartupError(REFRESH_FAILURE)
     elif isinstance(error, (GMAccountStartupError, GMAccountNotFoundError)):
         normalized = GMBridgeStartupError(error.execution_error)
-        normalized.execution_error = error.execution_error
     else:
-        normalized = GMBridgeStartupError(f"GM bridge 启动失败: {message or error.__class__.__name__}")
-        normalized.execution_error = "GM 启动失败，具体原因未确认"
-    normalized.error_scope = CONNECTION_ERROR_SCOPE
+        normalized = GMBridgeStartupError("GM 策略桥启动失败")
     preserve_connection_failure(normalized, error)
     return normalized
 
@@ -100,6 +99,7 @@ class GMBridgeRequest:
     operation: GMBridgeOperation
     kwargs: dict[str, Any]
     future: Future[GMBridgeResult]
+    owner: object | None = None
     deadline: float | None = None
     authorize: Callable[[], None] | None = None
 
@@ -173,10 +173,6 @@ class GMStrategyBridge:
             "tick_received": 0,
             "errors": 0,
         }
-        self._startup_state: dict[str, GMStartupStateValue] = {
-            "phase": "initialized",
-            "history": [{"phase": "initialized", "ts": get_default_clock().time()}],
-        }
 
         trace(self._strategy_id)
 
@@ -195,18 +191,23 @@ class GMStrategyBridge:
             启动成功时返回 ``True``，否则返回 ``False``。
         """
         if self._running:
-            trace()  # StrategyBridge 已经在运行中
+            # @trace StrategyBridge 已经在运行中
+            trace()
             return True
 
         self._stop_event.clear()
         self._ready_event.clear()
         self._runtime_stop_requested.clear()
         self._startup_error = None
-        self._update_startup_state("thread_starting")
+        # @trace 启动 GM 策略桥
+        trace()
 
-        # 在后台线程中运行策略框架
+        with starting(self._run_strategy_loop) as target:
+            return self._start(target, timeout)
+
+    def _start(self, target: Callable[[], None], timeout: float) -> bool:
         self._thread = threading.Thread(
-            target=self._run_strategy_loop,
+            target=target,
             name="GMStrategyBridge",
             daemon=True,
         )
@@ -217,7 +218,8 @@ class GMStrategyBridge:
 
         if self._ready_event.is_set() and self._startup_error is None:
             self._running = True
-            trace()  # StrategyBridge 启动成功
+            # @trace StrategyBridge 启动成功
+            trace()
             return True
 
         if self._startup_error is not None:
@@ -236,33 +238,16 @@ class GMStrategyBridge:
                 raise startup_error from self._startup_error
             if self._ready_event.is_set():
                 self._running = True
-                trace()  # StrategyBridge 在宽限窗口内启动成功
+                # @trace StrategyBridge 在宽限窗口内启动成功
+                trace()
                 return True
 
-        trace(timeout, self._build_startup_timeout_summary())
-        account_state = self._startup_state.get("account_state")
-        summary = "GM 策略桥在启动及宽限等待结束后仍未就绪。"
-        if isinstance(account_state, int) and account_state in {
-            AccConnectionState.DISCONNECTING,
-            AccConnectionState.DISCONNECTED,
-        }:
-            summary = f"交易账户登录等待超时，最后状态为{AccConnectionState(account_state)}；SDK 未提供明确失败原因。"
-        error = TimeoutError(summary)
-        error.execution_error = summary  # type: ignore[attr-defined]
-        error.technical_detail = self._build_startup_timeout_summary()  # type: ignore[attr-defined]
-        report_gm_failure(
-            self.connection_monitor,
-            error,
-            "连接超时",
-            summary,
-            facts={
-                "失败阶段": "策略桥启动等待",
-                "启动等待秒数": timeout,
-                "宽限等待秒数": grace_timeout,
-                "最近账户状态": account_state,
-            },
-            steps=("检查 GM 服务与目标账户登录情况。", "查看技术详情中的启动阶段记录。"),
-        )
+        # @summary 策略桥等待启动超时，请检查交易服务和登录状态
+        trace(timeout, grace_timeout, thread_alive)
+        message = "GM 交易服务启动超时"
+        error = TimeoutError(message)
+        error.execution_error = message  # type: ignore[attr-defined]
+        self.connection_monitor.failed(error)
         self._startup_error = error
         self.stop()
         return False
@@ -297,7 +282,8 @@ class GMStrategyBridge:
         if not self._running and self._thread is None:
             return
 
-        trace()  # 正在停止 StrategyBridge...
+        # @trace 正在停止 StrategyBridge
+        trace()
         self._stop_event.set()
         self._running = False
 
@@ -316,17 +302,18 @@ class GMStrategyBridge:
                 if grace_timeout > 0:
                     self._thread.join(timeout=grace_timeout)
                 if self._thread.is_alive():
-                    trace(join_timeout + grace_timeout, self._build_thread_debug_summary(self._thread))
+                    trace(join_timeout + grace_timeout)
 
         self._thread = None
-        trace()  # StrategyBridge 已停止
+        # @trace StrategyBridge 已停止
+        trace()
 
     def _request_gm_runtime_stop(self) -> None:
         """请求 GM SDK 软停止实时 run() 主循环，避免触发 sys.exit(2)."""
         try:
             from gm.api import basic as gm_basic  # type: ignore
-        except Exception as exc:
-            trace(str(exc))
+        except Exception:
+            trace()
             return
 
         try:
@@ -338,64 +325,10 @@ class GMStrategyBridge:
                 if first_request and callable(unsubscribe_all):
                     unsubscribe_all()
             setattr(gm_basic, "running", False)
-            trace()  # 已请求 GM runtime 软停止
-        except Exception as exc:
-            trace(str(exc))
-
-    def _update_startup_state(self, phase: str, **details: GMStartupStateValue) -> None:
-        """记录 bridge 启动阶段."""
-        entry: GMStartupHistoryEntry = {"phase": phase, "ts": get_default_clock().time()}
-        if details:
-            entry.update(details)
-        history = self._startup_state.setdefault("history", [])
-        if isinstance(history, list):
-            history.append(entry)
-        self._startup_state["phase"] = phase
-        self._startup_state["last"] = entry
-
-    def _build_startup_timeout_summary(self) -> str:
-        """构建启动超时时的诊断摘要."""
-        phase = self._startup_state.get("phase", "unknown")
-        history = self._startup_state.get("history", [])
-        history_tail = []
-        if isinstance(history, list):
-            history_tail = history[-5:]
-        history_summary = " -> ".join(str(item.get("phase", "?")) for item in history_tail if isinstance(item, dict))
-        thread_alive = self._thread is not None and self._thread.is_alive()
-        return f"phase={phase}, thread_alive={thread_alive}, history={history_summary}"
-
-    @staticmethod
-    def _read_gm_runtime_running_flag() -> bool | None:
-        """读取 GM SDK realtime run() 主循环的 running 标志."""
-        try:
-            from gm.api import basic as gm_basic  # type: ignore
+            # @trace 已请求 GM runtime 软停止
+            trace()
         except Exception:
-            return None
-        running = getattr(gm_basic, "running", None)
-        return running if isinstance(running, bool) else None
-
-    def _build_thread_debug_summary(self, thread: threading.Thread) -> str:
-        """构建 bridge 线程的调试摘要."""
-        gm_running = self._read_gm_runtime_running_flag()
-        stack_summary = self._format_thread_stack_summary(thread.ident)
-        return f"thread_name={thread.name}, thread_ident={thread.ident}, gm_running={gm_running}, stack={stack_summary}"
-
-    @staticmethod
-    def _format_thread_stack_summary(thread_ident: int | None) -> str:
-        """提取线程当前栈顶摘要，便于定位是否卡在 gmi_poll."""
-        if thread_ident is None:
-            return "unavailable(thread ident missing)"
-
-        frame = sys._current_frames().get(thread_ident)
-        if frame is None:
-            return "unavailable(frame missing)"
-
-        extracted = traceback.extract_stack(frame)
-        if not extracted:
-            return "unavailable(empty stack)"
-
-        tail = extracted[-3:]
-        return " <- ".join(f"{Path(item.filename).name}:{item.lineno}:{item.name}" for item in tail)
+            trace()
 
     def is_running(self) -> bool:
         """检查是否正在运行."""
@@ -446,6 +379,7 @@ class GMStrategyBridge:
             operation=operation,
             kwargs=kwargs,
             future=Future(),
+            owner=capture(),
             deadline=None if timeout is None else clock_monotonic() + timeout,
             authorize=partial(copy_context().run, authorize) if authorize is not None else None,
         )
@@ -455,7 +389,8 @@ class GMStrategyBridge:
             return bridge_request.future.result(timeout=timeout)
         except FutureTimeoutError as exc:
             # 未出队的请求直接取消，已出队的由 SDK 线程在发包前检查时限。
-            bridge_request.future.cancel()
+            if bridge_request.future.cancel():
+                bridge_request.owner = None
             raise TimeoutError(f"GM bridge 调用超时: operation={bridge_request.operation}, timeout={timeout}") from exc
 
     def _fail_pending_requests(self, error: Exception) -> None:
@@ -480,19 +415,18 @@ class GMStrategyBridge:
             except queue.Empty:
                 return
 
+            request.owner = None
             if request.future.set_running_or_notify_cancel():
                 request.future.set_exception(error)
 
     def _run_strategy_loop(self) -> None:
         """在后台线程中运行掘金策略框架."""
-        import sys
-
         try:
             # 使用固定的策略文件
             strategy_dir = Path(__file__).parent
             strategy_file = strategy_dir / "gm_strategy.py"
-            self._update_startup_state("thread_running", strategy_file=str(strategy_file))
-            trace(str(strategy_file))
+            # @trace 策略线程开始运行
+            trace()
 
             if not strategy_file.exists():
                 raise FileNotFoundError(f"策略文件不存在: {strategy_file}")
@@ -507,7 +441,8 @@ class GMStrategyBridge:
 
             try:
                 # 使用相对文件名
-                self._update_startup_state("executing_strategy")
+                # @trace 加载交易策略
+                trace()
                 self._execute_strategy("gm_strategy.py")
             finally:
                 os.chdir(original_cwd)
@@ -521,25 +456,19 @@ class GMStrategyBridge:
                     report_runtime_failure(
                         self.connection_monitor, e, authentication=isinstance(e, GMAuthenticationError)
                     )
-            self._update_startup_state("thread_error", error=str(e))
-            trace(str(e))
+            # @trace 策略线程异常退出
+            trace()
         finally:
-            self._update_startup_state("thread_exiting")
+            # @trace 策略线程退出
+            trace()
             self._running = False
             if not self._stop_event.is_set() and self._startup_error is None:
-                report_gm_failure(
-                    self.connection_monitor,
-                    RuntimeError("GM 策略运行时意外停止"),
-                    "交易运行时停止",
-                    "GM 策略线程在未主动停止时退出。",
-                    facts={"退出对象": "策略运行线程", "主动停止": "否"},
-                    steps=("检查 GM 交易服务运行情况。", "处理故障后重新启动账户运行时。"),
-                )
+                # @trace GM 交易线程意外退出
+                trace()
+                self.connection_monitor.failed(RuntimeError("GM 策略运行时意外停止"))
 
     def _execute_strategy(self, strategy_file: str) -> None:
         """执行策略文件."""
-        import sys
-
         from axile.brokers.gm.account_connection import can_connect_account
 
         context = GMStrategyRuntimeContext(
@@ -549,7 +478,6 @@ class GMStrategyBridge:
             stats=self._stats,
             subscribe_symbols=self._subscribe_symbols,
             request_queue=self._request_queue,
-            startup_state=self._startup_state,
             runtime_stop_requested=self._runtime_stop_requested,
             runtime_stop_lock=self._runtime_stop_lock,
             account_id=self._account_id,
@@ -569,17 +497,21 @@ class GMStrategyBridge:
 
             from gm.api import MODE_LIVE, basic, run, set_account_id, set_serv_addr, set_token  # type: ignore
 
-            self._update_startup_state("gm_api_imported")
+            # @trace 已加载 GM 接口
+            trace()
             set_token(self._token)
-            if self._serv_addr:
+            custom_server = bool(self._serv_addr)
+            if custom_server:
                 set_serv_addr(self._serv_addr)
             set_account_id(self._account_id)
-            self._update_startup_state("sdk_configured", serv_addr=bool(self._serv_addr))
+            # @trace 已完成 GM 接口设置
+            trace(custom_server)
 
             # 错误 ID 的状态查询也会返回“已断开”；先查存在性，避免误入登录等待。
             if self._account_id not in GMApiBridge.get_account_ids():
                 raise GMAccountNotFoundError(self._account_id)
-            self._update_startup_state("account_exists")
+            # @trace 已找到目标账户
+            trace()
             basic.running = True
 
             # 禁用 signal（因为 signal 只能在主线程中使用）
@@ -596,7 +528,8 @@ class GMStrategyBridge:
 
             try:
                 # 运行策略（阻塞）
-                self._update_startup_state("gm_run_invoked")
+                # @trace 调用交易服务
+                trace()
                 run_kwargs = {
                     "strategy_id": self._strategy_id,
                     "filename": strategy_file,
@@ -606,7 +539,8 @@ class GMStrategyBridge:
                 if self._serv_addr:
                     run_kwargs["serv_addr"] = self._serv_addr
                 run(**run_kwargs)
-                self._update_startup_state("gm_run_returned")
+                # @trace 交易服务已返回
+                trace()
             finally:
                 # 恢复原始的 signal 函数
                 signal.signal = original_signal

@@ -1,3 +1,5 @@
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
+import { trialFailure } from '@/lib/api/operation'
 import { useId, useRef, useState } from 'react'
 import { Check, ExternalLink } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -91,7 +93,7 @@ export function AccountBasicDialog({ accountId, name, remark, notification, onSa
       const result = await testAccountFeishu(accountId, key)
       if (revision === notificationRevision.current) setTest(result)
     } catch (error) {
-      if (revision === notificationRevision.current) setTest({ ok: false, message: error instanceof Error ? error.message : String(error) })
+      if (revision === notificationRevision.current) setTest(trialFailure(error))
     }
   }
 
@@ -145,7 +147,7 @@ export function AccountBasicDialog({ accountId, name, remark, notification, onSa
         </div>
         {clearWebhook && <p className="text-xs text-ink-3">保存后关闭通知</p>}
         {test && test !== 'busy' && <p role="status" className={`flex items-center gap-1.5 text-[13px] ${test.ok ? 'text-accent' : 'text-warn'}`}>
-          {test.ok && <Check size={14} aria-hidden />}{test.message}
+          {test.ok && <Check size={14} aria-hidden />}{test.message} <DiagnosticButton target={test.operation} />
         </p>}
       </div>}
     </section>}

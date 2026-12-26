@@ -7,7 +7,7 @@ export const SYSTEM_NOTIFICATION_FIELDS = [
   ['error', 'dict | None', '异常事件的错误信息；额度预警为 None。'],
   ['error.type', 'str', '异常类型。'],
   ['error.message', 'str', '异常消息。'],
-  ['error.traceback', 'str', '来自异常对象的堆栈。'],
+  ['error.traceback', 'str', '为兼容旧函数保留，固定为空字符串。'],
   ['quota', 'dict（仅额度预警）', '触发时的账户级每日额度快照；其他事件不提供此字段。'],
   ['quota.operation', 'str', 'place_order（报单）或 cancel_order（撤单），分别计数；不叠加原生撤单。'],
   ['quota.used / limit / remaining', 'int', '触发时的用量、限额和剩余次数。'],

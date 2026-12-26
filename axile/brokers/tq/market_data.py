@@ -11,6 +11,9 @@ from axile.brokers.python.config import validate_single_line
 from axile.brokers.tq.runtime import TQRuntime
 from axile.shared._native import Instrument, _trading
 from axile.shared.market_data import MarketDataUnavailable
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +61,14 @@ class TQMarketData:
             raise TimeoutError("等待天勤行情查询超时")
         try:
             runtime = self._get_runtime(deadline)
-            return self._read(runtime, symbols, deadline)
+            quotes = self._read(runtime, symbols, deadline)
+            # @trace 天勤行情查询完成
+            trace(len(symbols), len(quotes))
+            return quotes
+        except TimeoutError:
+            # @summary 天勤行情查询超时
+            trace(len(symbols), timeout)
+            raise
         finally:
             self._io.release()
 
@@ -70,6 +80,8 @@ class TQMarketData:
         try:
             self._runtime.wait_ready(self._remaining(deadline))
         except RuntimeError:
+            # @summary 快期行情登录失败，请检查网络和登录设置
+            trace()
             raise MarketDataUnavailable("快期行情登录失败") from None
         return self._runtime
 
@@ -80,14 +92,20 @@ class TQMarketData:
             native = Instrument.resolve_keys(requested, keys)
             rows = runtime.quote_snapshots(native, timeout=self._remaining(deadline))
         except RuntimeError:
+            # @summary 天勤行情查询失败
+            trace(len(requested))
             raise MarketDataUnavailable("天勤行情查询失败") from None
         result = {}
         for code in native:
             quote = rows.get(code)
             if quote is None:
                 self._remaining(deadline)
+                # @trace 天勤未返回所需行情
+                trace(code)
                 raise MarketDataUnavailable("天勤未收到所需行情")
             if quote.last_price <= 0 or quote.timestamp <= 0:
+                # @trace 天勤报价或行情时间无效
+                trace(quote.symbol, quote.last_price, quote.timestamp)
                 raise MarketDataUnavailable(f"天勤暂无 {quote.symbol} 的有效报价")
             result[quote.symbol] = quote
         return result

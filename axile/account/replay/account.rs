@@ -216,8 +216,18 @@ impl Replay {
                 let Some(account) = owner.upgrade() else {
                     return;
                 };
-                if let Err(issue) = write(&account, &id, capture, rx) {
-                    crate::runtime::trace::diagnostic(315, format_args!("录制失败 {issue}"));
+                let op =
+                    crate::runtime::trace::Operation::new(account.account_id, id.clone(), "replay");
+                let result = op.run(|| {
+                    // @trace 开始保存回放
+                    trace!();
+                    write(&account, &id, capture, rx)
+                });
+                if result.is_err() {
+                    op.run(|| {
+                        // @trace 录制中断
+                        trace!()
+                    });
                     let mut state = account.replay.lock().unwrap();
                     if state.status.recording_id.as_ref() == Some(&id) {
                         state.stop(&account, Some("replay_writer_error"));

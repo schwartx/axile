@@ -71,7 +71,9 @@ impl Account {
             || self.slot.try_lock().is_err()
             || self.orders.try_lock().is_err()
             || self.terminating.try_lock().is_err();
-        let request_id = id();
+        let request_id = super::trace::Operation::current()
+            .filter(|op| op.kind() == "config")
+            .map_or_else(id, |op| op.id().to_owned());
         queue
             .receipts
             .insert(request_id.clone(), watch::channel(None).0);
@@ -102,11 +104,12 @@ impl Account {
             let slot = self.slot.clone().lock_owned().await;
             let orders = self.orders.clone().lock_owned().await;
             let termination = self.terminating.clone().lock_owned().await;
-            let saved = self
-                .blocking(move |a| {
+            let operation = super::trace::Operation::new(self.account_id, key.clone(), "config");
+            let saved = operation
+                .scope(self.blocking(move |a| {
                     let _locks = (slot, orders, termination);
                     a.save_config(data, version)
-                })
+                }))
                 .await;
             let (result, retire) = match saved {
                 Ok(result) => result,
@@ -117,10 +120,17 @@ impl Account {
                             Some("ACCOUNT_CONFLICT" | "PORTFOLIO_NOT_FOUND")
                         ) =>
                 {
+                    operation.run(|| {
+                        // @trace 配置未通过校验或已有其他修改，未保存
+                        trace!(e.code, reason = e.reason());
+                    });
                     (json!({"error":e.message}), false)
                 }
-                Err(e) => {
-                    crate::runtime::trace::diagnostic(302, format_args!("账户配置保存异常 {e}"));
+                Err(_) => {
+                    operation.run(|| {
+                        // @trace 账户配置保存结果未确认
+                        trace!()
+                    });
                     (json!({"error":"保存结果未确认，请刷新账户核对"}), false)
                 }
             };
@@ -200,6 +210,11 @@ impl Account {
             if let Err(error) =
                 db::ensure_compatible(field("account_control_preset"), field("broker_type"))
             {
+                // @trace 账户控制预设未通过交易接口校验，未保存
+                trace!(
+                    preset = field("account_control_preset"),
+                    broker = field("broker_type")
+                );
                 return Ok((json!({"error":error}), false));
             }
         }
@@ -228,6 +243,8 @@ impl Account {
             self.reload(scheduling, recording, target)
                 .inspect_err(|_| self.stop(false))?;
         }
+        // @trace 账户配置已保存
+        trace!(retire);
         Ok((json!({"account":result["account"]}), retire))
     }
 

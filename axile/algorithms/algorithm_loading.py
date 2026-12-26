@@ -12,7 +12,9 @@ from axile.algorithms.core.base import list_algorithms_metadata
 from axile.algorithms.core.loader import load_algorithm_modules
 from axile.shared._native import _core
 from axile.shared.config import settings
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 ALGORITHM_DIRECTORIES_ENV = "AXILE_ALGORITHM_DIRECTORIES"
 
@@ -126,7 +128,7 @@ def load_configured_algorithm_directories() -> list[str]:
                     f"算法 {declaration['name'] or declaration['function']} 未由 {preview['path']} / {declaration['file']} 成功注册"
                 )
         loaded_directories.append(preview["path"])
-        trace(preview["path"], ", ".join(modules))
+        trace(len(modules))
     return loaded_directories
 
 
@@ -149,10 +151,10 @@ def load_configured_algorithm_modules() -> list[str]:
             if exc.name == module:
                 trace(module)
                 continue
-            trace(module, str(sys.exception()))
+            trace(module)
             raise
         except Exception:
-            trace(module, str(sys.exception()))
+            trace(module)
             raise
         else:
             loaded_modules.append(module)

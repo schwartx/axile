@@ -12,7 +12,7 @@ import { useRead } from '@/lib/hooks/useRead'
 import { getActivitySymbols } from '@/lib/api/accounts'
 import { getPerformanceCosts, type CostPage, type CostQuery } from '@/lib/api/performance'
 import { getExecutionDetail, getExecutionArtifacts, getExecutionEvents } from '@/lib/api/executions'
-import { ExecutionErrorEvidence } from '@/features/history/ExecutionErrorEvidence'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
 import { readEvidencePages } from '@/features/history/executionErrorAdapter'
 import { ExecutionEvidence } from '@/features/history/ExecutionEvidence'
 import { quantityUnit } from '@/features/history/executionEvidenceModel'
@@ -157,11 +157,10 @@ function ExecutionExpansion({ row, accountId, scope, expansion, update, currency
   })
   const scoped = !!scope && (scope.start != null || !!scope.day)
   const model = evidence.data?.model
-  const showError = row.warning || model?.failure || model?.symbols.some(symbol => symbol.broken)
   const links = <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       {row.executionId && <Link to={`/accounts/${accountId}/executions/${row.executionId}/replay`} state={{ replayReturn: { to: `${location.pathname}${location.search}` } }} className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">查看回放 <ExternalLink size={13} aria-hidden /></Link>}
       {detailLink(row.executionId)}
-      {showError && <ExecutionErrorEvidence accountId={accountId} executionId={row.executionId} recordId={row.recordId} record={row.record} enabled={expansion.open} className="inline-flex items-center [&>button]:text-xs" />}
+      {row.executionId && <DiagnosticButton target={{ accountId, runId: row.executionId }} />}
       {scope && <span className="text-ink-3">完整执行持仓变化</span>}
     </div>
   return <div data-testid="execution-expansion">

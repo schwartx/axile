@@ -6,10 +6,13 @@ from multiprocessing.connection import Connection
 from typing import cast
 
 from axile.portfolio.function import PortfolioFunctionError, _error_from_exception
-from axile.portfolio.runner import run_portfolio_child
+from axile.portfolio.runner import run_portfolio_child, send_result
 from axile.shared._native._trading import PriceData
 from axile.shared.function_contract import accepts_context
 from axile.shared.market_data import QUOTE_TIMEOUT
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 def source_function(code: str, name: str) -> Callable[[object], object]:
@@ -27,6 +30,8 @@ def _custom_quotes(
 ) -> dict[str, PriceData]:
     values = fetch(symbols)
     if not isinstance(values, dict):
+        # @trace 行情函数未返回字典
+        trace()
         raise ValueError("行情函数必须返回按标的索引的字典")
     quotes: dict[str, PriceData] = {}
     for symbol in symbols:
@@ -34,8 +39,12 @@ def _custom_quotes(
         if quote is None:
             if allow_partial:
                 continue
+            # @trace 行情函数未返回 {symbol} 的报价
+            trace(symbol)
             raise ValueError(f"缺少行情：{symbol}")
         if not isinstance(quote, PriceData):
+            # @trace {symbol} 的报价类型无效
+            trace(symbol)
             raise ValueError(f"行情函数必须返回 PriceData：{symbol}")
         quote.validate()
         quotes[symbol] = quote
@@ -48,9 +57,9 @@ def _read_quote_test(code: str, symbols: list[str]) -> dict[str, PriceData]:
 
 def _run_test_child(pipe: Connection, read: Callable[[], object]) -> None:
     try:
-        pipe.send(read())
+        send_result(pipe, read())
     except BaseException as error:  # noqa: BLE001 - 子进程负责回传用户函数错误
-        pipe.send(error if isinstance(error, PortfolioFunctionError) else _error_from_exception(error))
+        send_result(pipe, error if isinstance(error, PortfolioFunctionError) else _error_from_exception(error))
     finally:
         pipe.close()
 
@@ -59,11 +68,16 @@ def read_custom_quotes(code: str, symbols: list[str]) -> dict[str, PriceData]:
     """行情测试与实际取价共用进程隔离和超时回收。"""
     read = partial(_read_quote_test, code, symbols)
     try:
-        return cast(dict[str, PriceData], run_portfolio_child(_run_test_child, (read,), QUOTE_TIMEOUT))
+        quotes = cast(dict[str, PriceData], run_portfolio_child(_run_test_child, (read,), QUOTE_TIMEOUT))
+        # @trace 行情函数已返回
+        trace(len(symbols), len(quotes))
+        return quotes
     except TimeoutError as error:
+        # @trace 行情函数超时
+        trace(QUOTE_TIMEOUT)
         raise TimeoutError("自定义行情查询超时") from error
     except (EOFError, BrokenPipeError) as error:
-        raise ValueError("调仓信号计算进程异常退出") from error
+        raise ValueError("行情函数进程异常退出") from error
 
 
 def custom_quote_payload(code: str, symbols: list[str]) -> dict:

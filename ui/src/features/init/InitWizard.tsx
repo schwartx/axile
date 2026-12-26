@@ -11,6 +11,7 @@ import { PythonFunctionEditor } from '@/components/ui/PythonFunctionEditor'
 import { Select } from '@/components/ui/Select'
 import { SettingsSaveBar } from '@/components/ui/SettingsSaveBar'
 import { AlgorithmExtensions } from '@/features/init/AlgorithmExtensions'
+import { RecentOperations } from '@/features/diagnostics/RecentOperations'
 import { AdvancedSettingRow, AdvancedSettingSection, advancedButton, advancedInput } from '@/features/init/AdvancedSettingRow'
 import { BrowserTitleSetting } from '@/features/init/BrowserTitleSetting'
 import { DataTransferSetting } from '@/features/transfer/DataTransferSetting'
@@ -26,7 +27,8 @@ import { SystemAlertFields } from '@/features/system/SystemAlertFields'
 import { extractFeishuKey } from '@/features/account/feishuUpdate'
 import { advancedConfigChanges } from '@/features/init/advancedConfig'
 import { WizardPage } from '@/features/setup/WizardNav'
-import { ApiError } from '@/lib/api/client'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
+import { trialFailure } from '@/lib/api/operation'
 import {
   initStatus,
   initSavePayload,
@@ -37,6 +39,7 @@ import {
   testSystemNotificationFunction,
   type InitValues,
   type SystemNotificationTestResult,
+  type TestResult,
 } from '@/lib/api/init'
 import { useToastStore } from '@/stores/ui'
 
@@ -133,11 +136,7 @@ function advancedValues(draft: Draft, initial: InitValues): InitValues {
   }
 }
 
-type TestState = { ok: boolean; message: string } | 'busy' | null
-
-function errText(e: unknown): string {
-  return e instanceof ApiError ? e.message : String(e)
-}
+type TestState = TestResult | 'busy' | null
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -173,7 +172,7 @@ function TestRow({
           className={`text-[14px] ${state.ok ? 'text-accent' : 'text-warn'}`}
         >
           {state.ok ? '✓ ' : '✗ '}
-          {state.message}
+          {state.message} <DiagnosticButton target={state.operation} />
         </span>
       )}
     </div>
@@ -289,7 +288,7 @@ export function InitWizard({
     try {
       setDbTest(await testDb(draft.sqlalchemy_database_uri))
     } catch (e) {
-      setDbTest({ ok: false, message: errText(e) })
+      setDbTest(trialFailure(e))
     }
   }
 
@@ -298,7 +297,7 @@ export function InitWizard({
     try {
       setFeishuTest(await testFeishu(clearAlertKey ? '' : extractFeishuKey(draft.exe_err_feishu_key) || (isEdit ? null : '')))
     } catch (e) {
-      setFeishuTest({ ok: false, message: errText(e) })
+      setFeishuTest(trialFailure(e))
     }
   }
 
@@ -307,8 +306,8 @@ export function InitWizard({
     contextKey: JSON.stringify([draft.exe_err_feishu_key, clearAlertKey, draft.system_execution_notification_mode]),
     enabled: !saving && feishuTest !== 'busy',
     execute: (code) => testSystemNotificationFunction(code, clearAlertKey ? '' : extractFeishuKey(draft.exe_err_feishu_key) || (isEdit ? null : '')),
-    failed: (cause) => ({ ok: false, message: errText(cause) }),
-    toEditorResult: (result) => ({ valid: result.ok, errorMessage: result.ok ? null : result.message, errorLine: result.error_line }),
+    failed: trialFailure,
+    toEditorResult: (result) => ({ valid: result.ok, errorMessage: result.ok ? null : result.message, errorLine: result.error_line, operation: result.operation, output: result.output }),
   })
   const restoreAlert = () => { setClearAlertKey(false); set({
     exe_err_feishu_key: savedAlert.exe_err_feishu_key,
@@ -440,7 +439,7 @@ export function InitWizard({
               {dbTest && dbTest !== 'busy' && (
                 <p className={`mt-1.5 break-words text-[13px] ${dbTest.ok ? 'text-ink-2' : 'text-warn'}`}>
                   {dbTest.ok ? '✓ ' : '✗ '}
-                  {dbTest.message}
+                  {dbTest.message} <DiagnosticButton target={dbTest.operation} />
                 </p>
               )}
             </div>
@@ -467,6 +466,9 @@ export function InitWizard({
           </AdvancedSettingRow>
         </AdvancedSettingSection>
 
+        <AdvancedSettingSection title="服务诊断">
+          <RecentOperations accountId={0} />
+        </AdvancedSettingSection>
         <AdvancedSettingSection title="自定义算法">
           {algorithmExtensions}
         </AdvancedSettingSection>
@@ -524,7 +526,7 @@ export function InitWizard({
                       <PythonFunctionEditor kind="system_notification" code={draft.system_execution_notification_code} onChange={(code) => set({ system_execution_notification_code: code })} running={functionTrial.running} runDisabled={saving || feishuTest === 'busy'} result={functionTrial.editorResult} resultContent={functionTrial.result ? <p className="text-[14px] text-ink-2">{functionTrial.result.message}</p> : undefined} stale={functionTrial.stale} onRun={() => void functionTrial.run()} saveAction={isEdit ? { dirty: alertDirty, saving, error: saveError, disabled: functionTrial.running || feishuTest === 'busy', onSave, onRestore: restoreAlert } : undefined} workbenchTitle="系统告警函数" docHref="/docs/system-notification" height="320px" />
                     </div>}
                   />
-                  {feishuTest && feishuTest !== 'busy' && <p className={`mt-3 text-[13px] ${feishuTest.ok ? 'text-ink-2' : 'text-warn'}`} role="status">{feishuTest.message}</p>}
+                  {feishuTest && feishuTest !== 'busy' && <p className={`mt-3 text-[13px] ${feishuTest.ok ? 'text-ink-2' : 'text-warn'}`} role="status">{feishuTest.message} <DiagnosticButton target={feishuTest.operation} /></p>}
                   {isEdit && draft.system_execution_notification_mode === 'default' && <button type="button" className="mt-4 cursor-pointer rounded-[9px] bg-ink-1 px-5 py-2 text-surface disabled:opacity-45" onClick={onSave} disabled={!alertDirty || saving || functionTrial.running || feishuTest === 'busy'}>{saving ? '保存中…' : '保存'}</button>}
                   <ErrorNotice intent="mutation" title="保存执行告警失败" error={saveError} variant="mutation" onRetry={doSave} />
                 </div>

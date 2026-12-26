@@ -105,7 +105,13 @@ pub(super) fn check_day(book: &axile_accounting::resident::Resident, day: &str) 
 pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -> Result<()> {
     let (mut book, before) = a.ledger.begin_report();
     check_day(&book, &row.2.trading_day)?;
-    trace::report(107, || book.order_leg(&row.0));
+    trace::report(
+        || book.report_leg(&row.0, trace::pending),
+        || {
+            // @trace 收到委托回报
+            trace!();
+        },
+    );
     let snapshot = a.ledger.replay().map(|r| (r, row.0.clone()));
     let accepted = book.accept_report(row, None, false, watermark, a.clock.now())?;
     if let Some((r, key)) = snapshot.filter(|_| accepted) {
@@ -127,10 +133,16 @@ pub(super) fn accept_trade(
     if let Some(o) = &order {
         check_day(&book, &o.2.trading_day)?;
     }
-    trace::report(108, || {
-        let id = book.trade_order(&fill)?;
-        book.order_leg(&(fill.0 .0.clone(), id))
-    });
+    trace::report(
+        || {
+            let id = book.trade_order(&fill)?;
+            book.report_leg(&(fill.0 .0.clone(), id), trace::pending)
+        },
+        || {
+            // @trace 收到成交回报
+            trace!();
+        },
+    );
     let terms = if a.plugin.descriptor()["valuation"] == "wallet" {
         TradeTerms::Wallet(fill.2.quote_asset.clone())
     } else {
@@ -162,42 +174,17 @@ pub(super) fn accept_trade(
     Ok(())
 }
 
-fn trace_report(
-    index: u32,
-    symbol: &AxStr,
-    order: &AxStr,
-    detail: &AxStr,
-    volume: f64,
-    price: f64,
-) {
-    use axile_trace::Value::{Str, F64};
-    let base = trace::command_schema();
-    if base != 0 {
-        axile_trace::fixed(
-            base + 2 * index,
-            &[
-                Str(text(symbol).unwrap_or_default()),
-                Str(text(order).unwrap_or_default()),
-                Str(text(detail).unwrap_or_default()),
-                F64(volume),
-                F64(price),
-            ],
-        );
-    }
-}
-
 unsafe extern "C" fn on_order(ctx: Ptr, r: *const AxOrder) -> i32 {
     deliver(ctx, |host, a| {
         let row = r.as_ref().ok_or_else(|| Error::invalid("缺少委托回报"))?;
         trace::callback(
             || {
-                trace_report(
-                    2,
-                    &row.symbol,
-                    &row.order_id,
-                    &row.status,
+                trace!(
+                    symbol = text(&row.symbol).ok(),
+                    order = text(&row.order_id).ok(),
+                    status = text(&row.status).ok(),
                     row.volume,
-                    row.price,
+                    row.price
                 )
             },
             || accept_order(a, rows::order(row, &host.clock)?, None),
@@ -209,13 +196,12 @@ unsafe extern "C" fn on_trade(ctx: Ptr, r: *const AxTrade, o: *const AxOrder) ->
         let fill = r.as_ref().ok_or_else(|| Error::invalid("缺少成交回报"))?;
         trace::callback(
             || {
-                trace_report(
-                    3,
-                    &fill.symbol,
-                    &fill.order_id,
-                    &fill.trade_id,
+                trace!(
+                    symbol = text(&fill.symbol).ok(),
+                    order = text(&fill.order_id).ok(),
+                    trade_id = text(&fill.trade_id).ok(),
                     fill.volume,
-                    fill.price,
+                    fill.price
                 )
             },
             || {
@@ -368,7 +354,13 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                     .or_else(|| a.pending_cancel_id(symbol, order))
                     .unwrap_or_else(crate::runtime::id);
                 let mut book = a.ledger.lock();
-                trace::report(109, || book.order_leg(&(symbol.into(), order.into())));
+                trace::report(
+                    || book.order_leg(&(symbol.into(), order.into())),
+                    || {
+                        // @trace 收到撤单失败回报
+                        trace!();
+                    },
+                );
                 book.record_failure((
                     id,
                     "cancel_order".into(),

@@ -366,6 +366,8 @@ async fn test_quotes(
     .await?
     .map_err(|e| Error::invalid(*e.details))?;
     let kind = source["kind"].as_str().unwrap();
+    super::select_request(market.as_ref().and_then(|(id, _, _)| *id).unwrap_or(0));
+    trace!(symbols = symbols.len());
     let quotes = if let Some((id, plugin, config)) = market {
         let op = if kind == "broker" {
             "signal_quotes"
@@ -402,5 +404,8 @@ async fn test_quotes(
             json!({"symbol":symbol,"quote":quote,"error":error})
         })
         .collect();
+    let received = items.iter().filter(|item| !item["quote"].is_null()).count();
+    // @trace 共请求 {total} 个标的，收到 {received} 份报价
+    trace!(total = items.len(), received);
     Ok(Json(json!({"items":items})))
 }

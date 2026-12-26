@@ -197,7 +197,11 @@ pub fn flow_input(policy: &Bound<'_, PyAny>) -> PyResult<Policy> {
         return Ok(effective.get().engine_policy());
     }
     let policy = policy.cast::<AccountControlPolicy>()?.get();
-    Ok(control_input(&policy.timezone, &policy.operations, &policy.groups))
+    Ok(control_input(
+        &policy.timezone,
+        &policy.operations,
+        &policy.groups,
+    ))
 }
 
 model!(AccountControlPolicy, {

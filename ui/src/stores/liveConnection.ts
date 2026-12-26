@@ -10,7 +10,7 @@ interface State {
 export const useLiveConnection = create<State>(() => ({ frames: {}, connected: false }))
 
 const awaitingConnection: AccountConnectionDetail = {
-  status: 'unknown', observed_at: null, message: '连接状态待同步', error: null,
+  status: 'unknown', observed_at: null, message: '连接状态待同步',
 }
 
 /** 展示保留最近的 Watch 快照；不能用它判断操作是否可执行。 */
@@ -24,6 +24,6 @@ export function useAccountConnection(accountId: number): AccountConnectionDetail
   const connected = useLiveConnection(state => state.connected)
   return useMemo(() => connected ? frame : {
     ...frame, status: 'unknown', worker_alive: undefined, sampled_at: null, observed_at: null,
-    message: '连接状态待同步', error: null, presentation: null,
+    message: '连接状态待同步', can_connect_account: false,
   }, [frame, connected])
 }

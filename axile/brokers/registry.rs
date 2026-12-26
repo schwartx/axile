@@ -56,13 +56,13 @@ impl Plugin {
 pub(crate) struct Installation {
     library: PathBuf,
     metadata: Value,
-    loaded: Mutex<Option<(Library, AxBrokerApi)>>,
+    loaded: Mutex<Option<(Library, AxBrokerApi, bool)>>,
 }
 
 impl Installation {
     pub(crate) fn trade_maker(&self) -> axile_broker_abi::AxTradeMakerV1 {
         let loaded = self.loaded.lock().unwrap();
-        let (lib, _) = loaded.as_ref()?;
+        let (lib, _, _) = loaded.as_ref()?;
         // 已验证版本和布局的插件在进程内常驻。旧插件没有这个可选入口。
         unsafe {
             *lib.get::<axile_broker_abi::AxTradeMakerV1>(b"axile_broker_trade_maker_v1\0")
@@ -71,7 +71,8 @@ impl Installation {
     }
 
     fn request(&self, name: &str, args: &Value) -> Result<Value> {
-        let api = self.load()?;
+        let (api, linked) = self.load()?;
+        crate::runtime::trace::Operation::check_broker(linked);
         let input = args.to_string();
         let (rc, reply) = json_reply(|call| unsafe {
             api.request.unwrap()(
@@ -93,10 +94,10 @@ impl Installation {
         })
     }
 
-    pub(crate) fn load(&self) -> Result<AxBrokerApi> {
+    pub(crate) fn load(&self) -> Result<(AxBrokerApi, bool)> {
         let mut loaded = self.loaded.lock().unwrap();
-        if let Some((_, api)) = &*loaded {
-            return Ok(*api);
+        if let Some((_, api, linked)) = &*loaded {
+            return Ok((*api, *linked));
         }
         let path = &self.library;
         let fail = |e: libloading::Error| {
@@ -161,21 +162,12 @@ impl Installation {
         {
             return Err(Error::invalid("交易接口函数表不完整"));
         }
-        // Optional extension. Older brokers keep their original function table.
-        unsafe {
-            if let Ok(install) =
-                lib.get::<axile_broker_abi::AxInstallTrace>(b"axile_broker_trace_v1\0")
-            {
-                if let Some(set) = *install {
-                    set(Some(crate::runtime::trace::scope));
-                }
-            }
-        }
-        unsafe {
-            crate::runtime::trace::install(&lib, path);
-        }
-        *loaded = Some((lib, api));
-        Ok(api)
+        // Loading the trading ABI does not depend on optional diagnostic metadata.
+        // Python adapters already call the host writer directly.
+        let linked = self.metadata["adapter"] == "python"
+            || unsafe { crate::runtime::trace::install(&lib).is_some() };
+        *loaded = Some((lib, api, linked));
+        Ok((api, linked))
     }
 }
 
@@ -301,6 +293,15 @@ fn discover() -> Result<Catalog> {
 fn catalog() -> Result<&'static Catalog> {
     static PLUGINS: LazyLock<Result<Catalog>> = LazyLock::new(discover);
     PLUGINS.as_ref().map_err(Clone::clone)
+}
+
+/// Match maps to the same trusted installation roots used to load adapters.
+pub fn trace_directories() -> Vec<PathBuf> {
+    catalog()
+        .into_iter()
+        .flat_map(|catalog| catalog.values())
+        .filter_map(|item| item.library.parent().map(|parent| parent.join("trace")))
+        .collect()
 }
 
 pub fn find(target: &str) -> Result<Option<Plugin>> {

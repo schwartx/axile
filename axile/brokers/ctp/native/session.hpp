@@ -1,5 +1,6 @@
 #pragma once
 #include "fields.hpp"
+#include "trace.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -29,13 +30,14 @@ struct Error {
 };
 
 struct Reply {
+    diagnostic::Context context;
     Json rows = Json::array();
     std::vector<Order> orders;
     std::vector<Trade> trades;
     std::vector<Depth> quotes;
     std::vector<CThostFtdcInstrumentField> instruments;
     std::vector<CThostFtdcSettlementInfoField> documents;
-    string error;
+    int error_id = 0;
     bool done = false;
     size_t count() const {
         return rows.size() + orders.size() + trades.size() + quotes.size() + instruments.size() + documents.size();
@@ -167,11 +169,12 @@ struct Connection {
     template <class F> int complete(int id, const Info *e, bool last, F add) {
         std::lock_guard guard(mutex);
         if (auto *reply = pending(id)) {
+            diagnostic::Resume scope(reply->context);
             if (e && e->ErrorID)
-                reply->error = message(e);
+                reply->error_id = e->ErrorID;
             else
                 add(*reply);
-            reply->done = last || !reply->error.empty();
+            reply->done = last || reply->error_id;
             updated.notify_all();
         }
         return 0;

@@ -113,7 +113,7 @@ impl Broker {
     // behind a newer unsolicited report and must never roll it back.
     fn read(
         &self,
-        name: &str,
+        name: &'static str,
         symbol: Option<&str>,
         order: Option<&str>,
         ticket: Option<u64>,
@@ -225,7 +225,7 @@ impl Broker {
             .collect())
     }
 
-    pub fn rates(&self, name: &str, symbol: &str) -> Result<Value> {
+    pub fn rates(&self, name: &'static str, symbol: &str) -> Result<Value> {
         let spec = self
             .specs(&[symbol.into()])?
             .remove(symbol)

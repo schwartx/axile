@@ -3,13 +3,6 @@ import { command } from '@/lib/api/runtime'
 import { apiGet } from '@/lib/api/client'
 
 export type ConnectionStepStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped'
-export interface ConnectionStepError {
-  reason_code: string
-  message: string
-  error_id?: number | null
-  details?: string | null
-  traceback?: string | null
-}
 export type ConnectionCell = string | number | boolean | null
 
 export interface ConnectionKeyValueDetails {
@@ -45,7 +38,6 @@ export interface ConnectionStep {
   status: ConnectionStepStatus
   started_at?: string | null
   finished_at?: string | null
-  error?: ConnectionStepError | null
   details?: ConnectionStepDetails | null
 }
 export interface ConnectionRun {
@@ -56,7 +48,6 @@ export interface ConnectionRun {
   steps: ConnectionStep[]
   created_at: string
   finished_at: string | null
-  error: ConnectionStepError | null
 }
 export type ConnectionProgressSource = { kind: 'validation'; validationId: string }
   | { kind: 'account'; accountId: number; runId: string }
@@ -81,10 +72,8 @@ export function connectionRun(run: pb.ConnectionRun): ConnectionRun {
   return {
     run_id: run.runId, broker_type: run.brokerType, purpose: run.purpose as ConnectionRun['purpose'],
     status: run.status as ConnectionRun['status'], created_at: run.createdAt, finished_at: run.finishedAt ?? null,
-    error: run.error ? { reason_code: run.error.reasonCode, message: run.error.message } : null,
-    steps: run.steps.map(({ id, label, status, startedAt, finishedAt, error, details }) => ({
+    steps: run.steps.map(({ id, label, status, startedAt, finishedAt, details }) => ({
       id, label, status: status as ConnectionStepStatus, started_at: startedAt, finished_at: finishedAt,
-      error: error ? { reason_code: error.reasonCode, message: error.message } : null,
       details: !details ? null : details.kind === 'table' ? summary(details) : {
         title: details.title, rows: details.rows.map(row => ({ key: row.key, value: cell(row.value) })),
       },

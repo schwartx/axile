@@ -1,8 +1,9 @@
+import type { Operation } from '@/lib/api/operation'
 import { RuntimeError, command } from '@/lib/api/runtime'
 import { packObject, unpack, unpackObject } from './fields'
 import type { GMSessions } from '@/features/setup/cron'
 /** 账户相关接口。 */
-import { apiGet, apiSend } from '@/lib/api/client'
+import { apiGet, apiSend, apiTrial } from '@/lib/api/client'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
 import type {
   Account,
@@ -28,7 +29,7 @@ export interface AccountFeishuTestResult {
   ok: boolean
   message: string
   error_line?: number | null
-  traceback?: string | null
+  operation?: Operation
   output?: PythonOutput | null
 }
 
@@ -37,14 +38,14 @@ export function testAccountFeishu(
   id: number,
   feishuKey: string,
 ): Promise<AccountFeishuTestResult> {
-  return apiSend<AccountFeishuTestResult>('POST', `/account/${id}/feishu/test`, {
+  return apiTrial<AccountFeishuTestResult>(`/account/${id}/feishu/test`, {
     feishu_key: feishuKey,
   })
 }
 
 /** 用当前页面草稿运行一次样例执行通知函数。 */
 export function testAccountNotificationFunction(id: number, code: string, feishuKey?: string | null, eventType: 'execution.finished' | 'supplement.cancelled' = 'execution.finished'): Promise<AccountFeishuTestResult> {
-  return apiSend<AccountFeishuTestResult>('POST', `/account/${id}/notification/test`, {
+  return apiTrial<AccountFeishuTestResult>(`/account/${id}/notification/test`, {
     code,
     event_type: eventType,
     ...(feishuKey !== undefined ? { feishu_key: feishuKey } : {}),

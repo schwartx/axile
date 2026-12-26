@@ -10,7 +10,9 @@ from axile.algorithms.core.context import AlgorithmContext, ExecutionError
 from axile.algorithms.defaults.prev_close_auction.reference import ReferenceUnavailable, load_percent_limit
 from axile.shared._native._trading import AUCTION_PHASES
 from axile.shared.order_param_model import OrderParamModel
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 _OFFSET_DESCRIPTION = "填 2 表示买入比昨收高 2%，卖出比昨收低 2%。"
 
@@ -55,5 +57,6 @@ async def prev_close_auction(ctx: AlgorithmContext) -> None:
     except ReferenceUnavailable as exc:
         raise ExecutionError("COMMON.MARKET_DATA.UNAVAILABLE", str(exc), True) from exc
     ctx.memory["auction"] = dict(reference, limit_price=str(price), quantity=volume)
-    trace(ctx.params.offset_pct, ctx.buy, float(price), volume)
-    await ctx.submit(quantity=volume, price=float(price), retain=True)
+    limit_price = float(price)
+    trace(ctx.params.offset_pct, ctx.buy, limit_price, volume)
+    await ctx.submit(quantity=volume, price=limit_price, retain=True)

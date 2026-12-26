@@ -11,6 +11,7 @@ use tonic::{Code, Status};
 
 use super::proto::{AccountList, RuntimeAccess, RuntimeFrame};
 use super::{internal, Manager, Result};
+use crate::runtime::trace::Operation;
 
 type Key = (i64, u32);
 
@@ -72,6 +73,7 @@ impl Reply {
             request_id: self.key.1,
             payload,
             status: code as u32,
+            run_id: Operation::current().map(|op| op.id().to_owned()),
             ..Default::default()
         };
         if pending.frame.replace((frame, done)).is_none() {
@@ -212,8 +214,20 @@ impl RuntimeSocket {
         };
         let owner = self.owner.clone();
         let task = tokio::spawn(async move {
-            if let Err(status) = reply.route(owner, &frame.method, payload).await {
-                reply.send(None, status.code(), true);
+            // Never adopt a client-provided id. A socket can reuse request_id
+            // after cancellation without inheriting any earlier operation.
+            let call = async {
+                if let Err(status) = reply.route(owner, &frame.method, payload).await {
+                    if Operation::current().is_some() {
+                        trace!(code = status.code());
+                    }
+                    reply.send(None, status.code(), true);
+                }
+            };
+            if let Some(kind) = Operation::method(&frame.method) {
+                Operation::start(key.0, kind).scope(call).await
+            } else {
+                call.await
             }
         });
         routes.pending.insert(

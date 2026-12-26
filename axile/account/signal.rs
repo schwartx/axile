@@ -76,7 +76,11 @@ impl Account {
             50
         };
         for batch in symbols.chunks(batch_size) {
+            let parent = super::trace::Operation::current();
+            // @trace 向来源账户请求合约参数
+            trace!(account_id, count = batch.len());
             let request = SignalParameterRequest {
+                run_id: parent.map(|op| op.id().to_owned()),
                 account_id,
                 symbols: batch.to_vec(),
             };
@@ -92,6 +96,7 @@ impl Account {
                         Err(Error::unavailable("费率查询超时")),
                 }
             })?;
+            trace!(received = reply.error.is_empty());
             if !reply.error.is_empty() {
                 return Err(Error::unavailable(reply.error));
             }
@@ -143,7 +148,7 @@ impl Account {
         let follow = config["follow_account_id"].as_i64();
         if op == "signal_contract" {
             let plugin = parameter_plugin(&self.path, &config, &market)?;
-            return Ok(public::read(&plugin, &Value::Null, op, &args)?.value);
+            return Ok(public::read(&plugin, &Value::Null, "signal_contract", &args)?.value);
         }
         let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
         if op == "signal_securities" {
@@ -176,7 +181,7 @@ impl Account {
             let rules = &config["contract_rules"];
             let request =
                 json!({"symbols": symbols, "tiers":rules["tiers"], "fee_bps":rules["fee_bps"]});
-            return Ok(public::read(&plugin, &Value::Null, op, &request)?.value);
+            return Ok(public::read(&plugin, &Value::Null, "signal_parameters", &request)?.value);
         }
         if op != "signal_quotes" {
             return Err(Error::invalid("未知的账户资料查询"));

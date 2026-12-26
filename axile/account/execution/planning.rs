@@ -249,15 +249,13 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
         let (spec, conversion, rejection, tick) = match priced {
             Price::Ready(spec, conversion, tick) => (Some(spec), conversion, None, tick),
             Price::Rejected(row, issue) => {
-                use axile_trace::Value::{Str, F64};
-                crate::runtime::trace::decision(
-                    run.engine.owner,
-                    142,
-                    &[Str(&run.key), Str(symbol), F64(weight), Str(row.values.8)],
-                );
+                let _trace = crate::runtime::trace::observe(run.engine.owner);
+                let reason = row.values.8;
+                // @trace 未取得有效定价
+                trace!(symbol, weight, reason);
                 errors.push(engine::pricing_rejection((
                     symbol.into(),
-                    super::output::sizing_reason(account.plugin.id(), row.values.8).into_owned(),
+                    super::output::sizing_reason(account.plugin.id(), reason).into_owned(),
                     row.mode.clone(),
                     issue.map(str::to_owned),
                 )));

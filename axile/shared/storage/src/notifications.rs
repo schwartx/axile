@@ -686,6 +686,7 @@ fn simulation_records(
     since: Option<i64>,
     limit: usize,
 ) -> Result<(Vec<Value>, Value, bool), AnalysisError> {
+    let account_id = id(request, "account_id")?;
     let before = request["before"].as_i64().unwrap_or(i64::MAX);
     if before <= EXECUTION_CURSOR {
         return Ok((Vec::new(), Value::Null, false));
@@ -749,7 +750,7 @@ fn simulation_records(
         ORDER BY r.id DESC"
     )).map_err(database)?;
     let args = params![
-        id(request, "account_id")?,
+        account_id,
         before - EXECUTION_CURSOR,
         since,
         optional_text(request, "status")?,
@@ -779,8 +780,9 @@ fn simulation_records(
             .map(|raw| crate::json_codec::parse(&raw).map_err(invalid))
             .transpose()?;
         cursor = json!(EXECUTION_CURSOR + row.get::<_, i64>(1).map_err(database)?);
+        let execution_id: String = row.get(0).map_err(database)?;
         records.push(json!({
-            "id":row.get::<_,String>(0).map_err(database)?,
+            "id":execution_id,"account_id":account_id,"execution_id":execution_id,
             "created_at":crate::time_us::read(row,2).map_err(database)?,
             "trigger_source":row.get::<_,String>(3).map_err(database)?,
             "status":row.get::<_,String>(4).map_err(database)?,
@@ -906,7 +908,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 "id": event["id"], "created_at": event["created_at"],
                 "trigger_source": context["execution"]["trigger_source"],
                 "status": context["execution"]["status"], "error": context["execution"]["error"],
-                "error_details": context["error_details"],
+                "account_id": account_id, "execution_id": context["execution"]["id"],
                 "scheduled_at": context["scheduled_at"], "quantity_unit": context["quantity_unit"],
                 "targets": context["targets"]["target_volume"],
                 "node_change": context["node_change"],

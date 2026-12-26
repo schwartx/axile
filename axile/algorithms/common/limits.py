@@ -6,7 +6,9 @@ from math import isfinite
 
 from axile.algorithms.common.params import ChaseParamsMixin
 from axile.algorithms.core.context import AlgorithmContext, ExecutionError, OrderHandle, Quote
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 def best(quote: Quote, buy: bool, passive: bool) -> float:

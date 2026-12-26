@@ -179,11 +179,51 @@ async fn static_file(
     index(State(app), request).await
 }
 
+fn begin_request(kind: &str) {
+    // @trace $服务操作
+    trace!(kind);
+}
+
+fn select_request(account: i64) {
+    use crate::runtime::trace::Operation;
+    if Operation::select(account) {
+        if let Some(op) = Operation::current() {
+            begin_request(op.kind());
+        }
+    }
+}
+
 async fn api_request(
     State(app): State<App>,
     request: Request,
     next: axum::middleware::Next,
 ) -> Response {
+    let operation = trace::request_scope(&request);
+    let call = finish_request(app, request, next);
+    let Some(op) = operation else {
+        return call.await;
+    };
+    let mut response = op
+        .scope(async {
+            if op.assigned() {
+                begin_request(op.kind());
+            }
+            let response = call.await;
+            // @trace $服务响应
+            trace!(status = response.status());
+            response
+        })
+        .await;
+    if let Ok(id) = op.id().parse() {
+        response.headers_mut().insert("x-axile-run", id);
+        response
+            .headers_mut()
+            .insert("x-axile-account", op.account().into());
+    }
+    response
+}
+
+async fn finish_request(app: App, request: Request, next: axum::middleware::Next) -> Response {
     // 与原服务相同，关停后最多等待五秒钟读取未完整发送的请求。已提交的写入另行排空。
     let response = tokio::select! {
         response = next.run(request) => response,
@@ -270,6 +310,7 @@ fn router(app: App) -> Router {
         .merge(replay::routes())
         .merge(settlement::routes())
         .merge(timecheck::routes())
+        .merge(trace::routes())
         .merge(transfer::routes())
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),

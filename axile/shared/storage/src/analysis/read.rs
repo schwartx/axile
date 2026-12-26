@@ -317,7 +317,8 @@ pub(crate) fn chart(
     if !income.is_empty() {
         result["statement_income"] = Value::Array(income);
     }
-    crate::calendar::enrich(c, id, markets, &mut result).map_err(|e| failure("ANALYSIS_CALENDAR", e))?;
+    crate::calendar::enrich(c, id, markets, &mut result)
+        .map_err(|e| failure("ANALYSIS_CALENDAR", e))?;
     let records = records(c, &s, None)?;
     let mut days = BTreeMap::<String, Summary>::new();
     for r in &records {

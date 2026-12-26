@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -10,25 +11,42 @@ extern "C" {
 
 #define AX_BROKER_ABI 4u
 
-/* Optional axile_broker_trace_v1 export, independent of the AxHost layout.
+/* Optional axile_broker_trace_link_v1 export, independent of the AxHost layout.
    The scope invokes body(data) exactly once, synchronously on the same thread.
    Neither the closure nor its data may escape or unwind across the ABI. */
 typedef void (*AxTraceBody)(void *data);
-typedef void (*AxTraceScope)(uint32_t site, AxTraceBody body, void *data);
-typedef void (*AxInstallTrace)(AxTraceScope scope);
+typedef void (*AxTraceScope)(AxTraceBody body, void *data);
 
 /* UTF-8, borrowed for the call only. NULL is allowed only for an empty slice. */
 typedef struct { const uint8_t *data; size_t len; } AxStr;
 
-/* Optional axile_broker_schemas_v1, independent of the trading ABI.
-   Layouts and field arrays are borrowed. Type codes in order:
-   null, bool, uint64, int64, float32, float64, utf8, bytes.
+/* axile_broker_trace_build_v1 returns a static 32-hex-digit module id.
+   Unversioned extensions can still trade. Their records are not collected. */
+typedef AxStr (*AxTraceBuild)(void);
+/* The host passes the validated build id back once, independent of the trading ABI.
+   Layouts and field arrays are borrowed. The scalar tags below are AXTRACE4 wire tags.
    Numbers use their bit pattern in bits. For strings and bytes use data. */
-typedef struct { uint32_t site; AxStr types; } AxTraceLayout;
+enum {
+    AX_TRACE_NULL, AX_TRACE_BOOL, AX_TRACE_U64, AX_TRACE_I64,
+    AX_TRACE_F32, AX_TRACE_F64, AX_TRACE_UTF8, AX_TRACE_BYTES
+};
+enum { AX_TRACE_MAX_FIELDS = 31 };
+/* A pending query may resume on an SDK thread. Copy only this process-local
+   identity. The caller owns the request until all matching replies finish. */
+typedef struct { uint64_t context, leg; } AxTraceContext;
+typedef AxTraceContext (*AxTraceCapture)(void);
+typedef struct { uint32_t site; AxStr types; AxTraceContext owner; } AxTraceLayout;
 typedef struct { uint64_t bits; AxStr data; } AxTraceValue;
-typedef void (*AxTraceEmit)(uint32_t id, const AxTraceLayout *, const AxTraceValue *);
-typedef void (*AxTraceReady)(uint32_t base, AxTraceEmit emit);
-typedef const AxTraceLayout *(*AxTraceLayouts)(size_t *count, AxTraceReady *ready);
+/* A miss on a resumed task suppresses its completion marker. This return
+   value is for the adapter only and never changes a broker decision. */
+typedef bool (*AxTraceWrite)(uint64_t hi, uint64_t lo, const AxTraceLayout *, const AxTraceValue *);
+/* Independent maintenance (for example, a renewal) gets one ordinary
+   Context. There is no live writer or heap handle to release on cancellation. */
+typedef void (*AxTraceComplete)(uint64_t context);
+typedef struct { uint64_t context; AxTraceComplete complete; } AxTraceTask;
+typedef AxTraceTask (*AxTraceOpen)(void *host);
+typedef void (*AxTraceLink)(uint64_t hi, uint64_t lo, AxTraceWrite write, AxTraceScope scope,
+                            AxTraceCapture capture, AxTraceOpen open_task);
 
 typedef struct {
     /* For Chinese futures and options symbol is the local contract code.

@@ -247,7 +247,8 @@ impl Account {
         for key in tracked {
             if let Err(error) = broker.reconcile_order(&key, None) {
                 self.record_query_block(&error);
-                crate::runtime::trace::diagnostic(312, format_args!("撤单终态待核实 {key:?}"));
+                // @trace 撤单终态待核实
+                trace!();
             }
         }
         self.notify(Topic::Orders);
@@ -411,11 +412,9 @@ impl Account {
             });
         match result {
             Ok(_) => Ok("updated".into()),
-            Err(e) if assets => {
-                crate::runtime::trace::diagnostic(
-                    313,
-                    format_args!("资产已刷新，流水同步失败 {e}"),
-                );
+            Err(_) if assets => {
+                // @trace 资产已刷新，流水同步失败
+                trace!();
                 Ok("failed".into())
             }
             Err(e) => Err(e),

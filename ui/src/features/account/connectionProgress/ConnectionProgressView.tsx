@@ -1,35 +1,16 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { Check, Circle, LoaderCircle, TriangleAlert } from 'lucide-react'
 import { InkRewrite } from '@/components/ui/InkRewrite'
-import { shortErrorReason } from '@/lib/errorInfo'
 import { connectionCompletion, isConnectionTable, type ConnectionRun, type ConnectionStep, type ConnectionStepStatus, type ConnectionKeyValueDetails, type ConnectionProgressSource } from '@/lib/api/connectionProgress'
 import { ConnectionStepDetailsModal } from '@/features/account/connectionProgress/ConnectionStepDetailsModal'
-import { ConnectionStepErrorModal, type ConnectionErrorSelection } from '@/features/account/connectionProgress/ConnectionStepErrorModal'
 import { ConnectionRecordsModal, type ConnectionTableSelection } from '@/features/account/connectionProgress/ConnectionRecordsModal'
 
 const stepLabels: Record<ConnectionStepStatus, string> = { pending: '待检查', running: '进行中', passed: '已完成', failed: '失败', skipped: '未执行' }
 
-/** 错误文本常驻，收起时保留旧内容，让下方行随布局自然移动。 */
-export function ConnectionMessage({ message, inset = false, onDetails }: { message?: string | null; inset?: boolean; onDetails?: () => void }) {
-  const lastMessage = useRef(message)
-  if (message) lastMessage.current = message
-  return (
-    <div inert={!message} aria-hidden={!message} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${message ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
-      <div className="min-h-0 overflow-hidden">
-        <p role={message ? 'alert' : undefined} className={`pt-1 text-[12px] leading-relaxed text-warn ${inset ? 'pl-[22px]' : ''}`}>
-          {lastMessage.current ? shortErrorReason(lastMessage.current) : null}
-          {onDetails && <button type="button" onClick={onDetails} className="ml-2 inline cursor-pointer whitespace-nowrap text-[12px] text-accent underline-offset-4 hover:underline">查看错误详情</button>}
-        </p>
-      </div>
-    </div>
-  )
-}
-
 /** 图标在固定槽内交接，运行圆环只在该阶段真实执行时挂载。 */
-function ConnectionStepRow({ step, busy, onDetails, onStepDetails }: {
+function ConnectionStepRow({ step, busy, onStepDetails }: {
   step: ConnectionStep
   busy: boolean
-  onDetails: () => void
   onStepDetails: () => void
 }) {
   const running = step.status === 'running' && busy
@@ -73,7 +54,6 @@ function ConnectionStepRow({ step, busy, onDetails, onStepDetails }: {
             className="cursor-pointer whitespace-nowrap text-accent underline-offset-4 hover:underline">查看详情</button>
         </span>
       </div>
-      <ConnectionMessage message={step.error?.message} inset onDetails={step.error ? onDetails : undefined} />
     </li>
   )
 }
@@ -101,7 +81,6 @@ export function ConnectionProgressView({ progress, source, active = true, compac
   active?: boolean
   compactSummary?: boolean
 }) {
-  const [selectedError, setSelectedError] = useState<ConnectionErrorSelection | null>(null)
   const [selectedDetails, setSelectedDetails] = useState<ConnectionKeyValueDetails | null>(null)
   const [selectedTable, setSelectedTable] = useState<ConnectionTableSelection | null>(null)
   const busy = active && progress.status === 'running'
@@ -115,7 +94,6 @@ export function ConnectionProgressView({ progress, source, active = true, compac
       : <ConnectionProgressBar progress={progress} />}
     <ol aria-label="连接检查步骤" aria-busy={busy} className="border-t border-line pt-1">
       {progress.steps.map(step => <ConnectionStepRow key={step.id} step={step} busy={busy}
-        onDetails={() => { if (step.error) setSelectedError({ stage: step.label, error: step.error }) }}
         onStepDetails={() => {
           if (!step.details) return
           if (isConnectionTable(step.details)) {
@@ -125,6 +103,5 @@ export function ConnectionProgressView({ progress, source, active = true, compac
     </ol>
     <ConnectionRecordsModal selection={selectedTable} onClose={() => setSelectedTable(null)} />
     <ConnectionStepDetailsModal details={selectedDetails} onClose={() => setSelectedDetails(null)} />
-    <ConnectionStepErrorModal selection={selectedError} onClose={() => setSelectedError(null)} />
   </>
 }

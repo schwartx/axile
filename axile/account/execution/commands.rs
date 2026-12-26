@@ -4,7 +4,7 @@ use super::{
     driver::{Response, Run},
     pricing,
 };
-use crate::runtime::trace::{decision, observe};
+use crate::runtime::trace::observe;
 use crate::runtime::{
     broker::QuoteUse,
     price::{validation, PriceData},
@@ -17,7 +17,6 @@ use axile_accounting::{
     session::OrderMetadata,
 };
 use axile_broker_abi::{AxOrderRequest, AxStr as S};
-use axile_trace::Value::{Bool, Sint, Str, Uint, F64};
 use serde_json::{json, Value};
 
 fn authorize(run: &Run, cmd: &Command, valuable: Option<bool>) -> Result<bool> {
@@ -36,15 +35,8 @@ pub(super) fn perform(run: &Run, cmd: &Command) -> Response {
     let _trace = observe(run.engine.trace_leg(cmd.leg));
     let result = execute(run, cmd);
     if let Err(e) = &result {
-        decision(
-            cmd.leg,
-            141,
-            &[
-                Uint(cmd.ticket),
-                Str(e.reason().unwrap_or_default()),
-                Sint(e.code as i64),
-            ],
-        );
+        // @trace 本次执行指令未完成
+        trace!(cmd.ticket, reason = e.reason(), e.code);
     }
     match result {
         Ok(reply) => Response::Success(reply),
@@ -75,31 +67,23 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
             }
         }
         Action::Submit(sub) => {
-            crate::runtime::trace::record(0, || {
-                axile_trace::bind_leg(cmd.leg);
-                axile_trace::fixed(
-                    crate::runtime::trace::command_schema(),
-                    &[
-                        Str(&cmd.symbol),
-                        Uint(cmd.ticket),
-                        Uint(sub.intent),
-                        Bool(sub.buy),
-                        Bool(sub.market),
-                        F64(sub.quantity),
-                        F64(sub.price),
-                        Str(sub.offset),
-                    ],
-                );
-            });
+            // @trace 准备发送委托
+            trace!(
+                cmd.symbol,
+                cmd.ticket,
+                sub.intent,
+                sub.buy,
+                sub.market,
+                sub.quantity,
+                sub.price,
+                sub.offset
+            );
             reply.id = Some(submit(run, cmd, sub)?);
         }
         Action::Cancel(key, _) | Action::Cleanup(Cleanup::Cancel(key)) => {
             let reserved = matches!(cmd.action, Action::Cancel(..));
-            decision(
-                cmd.leg,
-                138,
-                &[Uint(cmd.ticket), Str(&key.1), Bool(reserved)],
-            );
+            let (_, order) = key;
+            trace!(cmd.ticket, order, reserved);
             if reserved && !authorize(run, cmd, None)? {
                 return Ok(reply);
             }
@@ -184,12 +168,16 @@ fn refresh(run: &Run) -> Result<()> {
     let b = &run.broker;
     let ledger = &run.engine.ledger;
     if !ledger.lock().settled() {
+        // @trace 委托与成交尚未核清，未刷新资金
+        trace!();
         return Err(Error::blocked(
             "COMMON.POSITION.UNCONFIRMED",
             "委托与成交尚未核清，暂不可用整户持仓",
         ));
     }
     let row = b.assets(Some(&run.key), true).map_err(|e| {
+        // @trace 刷新可用资金失败
+        trace!(e.code);
         if e.interrupts_execution() {
             e
         } else {
@@ -200,6 +188,8 @@ fn refresh(run: &Run) -> Result<()> {
         assets::settlement(&row.0, row.1.iter()),
         assets::Settlement::Confirmed
     ) {
+        // @trace 刷新资金后仍无法确认最终持仓
+        trace!();
         return Err(Error::blocked(
             "COMMON.POSITION.UNCONFIRMED",
             "最终持仓尚未确认",
@@ -266,16 +256,13 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
                 .strike
                 .filter(|x| *x > 0.)
                 .ok_or_else(|| Error::invalid("期权行权价无效"))?;
+            let underlying = underlying.row.1;
             let valuable = match option.option_type.as_str() {
-                "1" => underlying.row.1 > strike,
-                "2" => underlying.row.1 < strike,
+                "1" => underlying > strike,
+                "2" => underlying < strike,
                 _ => return Err(Error::invalid("未知期权类型")),
             };
-            decision(
-                cmd.leg,
-                144,
-                &[F64(strike), F64(underlying.row.1), Bool(valuable)],
-            );
+            trace!(strike, underlying, valuable);
             Some(valuable)
         } else {
             None
@@ -332,7 +319,7 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
                 .execution_position(symbol, Some(&run.key))?
                 .ok_or_else(|| Error::unavailable("卖平前持仓未核清，请重新查询可平数量"))?
                 .3;
-            decision(cmd.leg, 139, &[F64(available), F64(sub.quantity)]);
+            trace!(available, sub.quantity);
             if available + 1e-9 < sub.quantity {
                 return Err(Error::invalid(format!(
                     "{symbol} 卖出数量 {} 超过可卖数量 {available}",
@@ -370,17 +357,6 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
             live.lower_limit_price,
             live.upper_limit_price,
         );
-        decision(
-            cmd.leg,
-            140,
-            &[
-                F64(sub.price),
-                F64(tick),
-                F64(live.lower_limit_price),
-                F64(live.upper_limit_price),
-                Bool(valid),
-            ],
-        );
         if !valid {
             return Err(Error::invalid("委托价格不符合最小变价单位或涨跌停范围"));
         }
@@ -413,21 +389,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             return Err(Error::invalid("合约资料已过期，请重新生成计划"));
         }
         let (min, max) = row.bounds(sub.market);
-        let present = u64::from(min.is_some())
-            | (u64::from(max.is_some()) << 1)
-            | (u64::from(cap.is_some()) << 2);
-        decision(
-            cmd.leg,
-            143,
-            &[
-                F64(sub.quantity),
-                Bool(sub.market),
-                Uint(min.unwrap_or_default()),
-                Uint(max.unwrap_or_default()),
-                Uint(cap.unwrap_or_default()),
-                Uint(present),
-            ],
-        );
+        trace!(sub.quantity, sub.market, min, max, cap);
         pricing::check_volume(row, sub.quantity, sub.market, *cap)?;
         (row.key(), Some(row.multiplier))
     } else {

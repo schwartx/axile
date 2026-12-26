@@ -53,7 +53,7 @@ fn sqlite_bool(value: &str) -> std::result::Result<bool, String> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "y" | "t" | "1" => Ok(true),
         "false" | "no" | "off" | "n" | "f" | "0" => Ok(false),
-        _ => Err(format!("无效的布尔参数：{value}")),
+        _ => Err("无效的 SQLite 布尔参数".into()),
     }
 }
 
@@ -64,6 +64,8 @@ fn probe(uri: &str) -> std::result::Result<(), String> {
         .ok_or("数据库地址必须使用 sqlite+aiosqlite 协议")?;
     let (path, query) = dsn.split_once('?').unwrap_or((dsn, ""));
     if !path.is_empty() && !path.starts_with('/') {
+        // @trace 数据库地址必须指向本地文件
+        trace!();
         return Err("SQLite 地址不能包含主机或认证信息".into());
     }
     let mut path = path.strip_prefix('/').unwrap_or(path).to_owned();
@@ -115,7 +117,7 @@ fn probe(uri: &str) -> std::result::Result<(), String> {
         path = ":memory:".into();
     } else if path != ":memory:" {
         path = std::path::absolute(path)
-            .map_err(|e| e.to_string())?
+            .map_err(|_| "无法解析 SQLite 文件路径")?
             .to_string_lossy()
             .into_owned();
     }
@@ -124,17 +126,31 @@ fn probe(uri: &str) -> std::result::Result<(), String> {
         &json!({"uri": use_uri, "timeout": timeout.max(0.0)}),
     )
     .map(|_| ())
-    .map_err(|e| e.error)
+    .map_err(|_| {
+        // @trace 数据库访问测试未通过，请检查路径和权限
+        trace!();
+        "请检查 SQLite 文件路径和读写权限".into()
+    })
 }
 
 async fn test_database(Input(body): Input<Database>) -> Result<Json<Value>> {
     // A temporary probe must never acquire the production database pool.
-    Ok(
-        match tokio::task::spawn_blocking(move || probe(&body.uri)).await? {
-            Ok(()) => result(true, "数据库连接成功"),
-            Err(e) => result(false, format!("数据库连接失败：{e}")),
-        },
-    )
+    let probe = tokio::task::spawn_blocking(crate::runtime::trace::Operation::capture(move || {
+        probe(&body.uri)
+    }))
+    .await?;
+    Ok(match probe {
+        Ok(()) => {
+            // @trace 数据库连接测试通过
+            trace!();
+            result(true, "数据库连接成功")
+        }
+        Err(e) => {
+            // @trace 数据库连接测试失败
+            trace!();
+            result(false, format!("数据库连接失败：{e}"))
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -156,6 +172,8 @@ async fn test_feishu(State(app): State<App>, Input(body): Input<Feishu>) -> Resu
     let key = selected_key(&app, body.key).await;
     let key = key.trim();
     if key.is_empty() {
+        // @trace 未配置通知地址，未发送测试消息
+        trace!();
         return Ok(result(false, "请先填写飞书机器人 key"));
     }
     let message = format!(
@@ -219,7 +237,7 @@ fn sample_context(event: Sample) -> Value {
             "样例执行异常"
         };
         context["error"] = json!({
-            "type":"RuntimeError","message":message,"traceback":format!("RuntimeError: {message}\n")
+            "type":"RuntimeError","message":message,"traceback":""
         });
     }
     context
@@ -245,7 +263,7 @@ async fn test_notification(
     };
     Ok(Json(json!({
         "ok":result["ok"], "message":message, "error_line":result["error_line"],
-        "traceback":result["traceback"],"output":result["output"]
+        "output":result["output"]
     })))
 }
 

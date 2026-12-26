@@ -8,15 +8,62 @@ use std::{
         fence, AtomicU64, AtomicU8,
         Ordering::{Acquire, Relaxed, Release},
     },
+    sync::OnceLock,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub(crate) const MAX: usize = 4096;
+pub(crate) use axile_trace_decoder::wire::MAX_ROW as MAX;
 const HEADER: usize = 4096;
-const MAGIC: u64 = u64::from_le_bytes(*crate::MAGIC);
+
+/// Pair wall time with the monotonic clock once. A task can change rings
+/// between writes. Independent samples can otherwise reverse their order.
+/// Shift both origins by whole microseconds to keep each ring's deltas small.
+fn time_base() -> io::Result<(u128, Instant)> {
+    static ORIGIN: OnceLock<(u128, Instant)> = OnceLock::new();
+    let &(epoch, start) = match ORIGIN.get() {
+        Some(clock) => clock,
+        None => {
+            let wall = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?;
+            let sample = (wall.as_micros().max(1), Instant::now());
+            ORIGIN.get_or_init(|| sample)
+        }
+    };
+    let us = start.elapsed().as_micros() as u64;
+    Ok((epoch + u128::from(us), start + Duration::from_micros(us)))
+}
+
 pub(crate) struct Ring {
     map: MmapMut,
+    // An exclusive lock distinguishes a retired stream without guessing from PID reuse.
+    file: std::fs::File,
     mask: usize,
     pub(crate) catalog: Option<Catalog>,
+}
+// Allocate backing blocks without writing megabytes of zeroes on a short-lived
+// process startup. Keep the portable write path on unsupported file systems.
+fn reserve(mut file: &std::fs::File, size: u64) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is live and the requested length fits off_t.
+        let status = unsafe {
+            libc::posix_fallocate(
+                file.as_raw_fd(),
+                0,
+                size.try_into().map_err(|_| io::ErrorKind::InvalidInput)?,
+            )
+        };
+        if status == 0 {
+            return Ok(());
+        }
+        if !matches!(status, libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL) {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+    }
+    io::copy(&mut io::Read::take(io::repeat(0), size), &mut file)?;
+    Ok(())
 }
 fn validate(n: usize) -> io::Result<()> {
     if n < 2 * MAX || !n.is_power_of_two() || n > isize::MAX as usize - HEADER {
@@ -28,13 +75,7 @@ fn validate(n: usize) -> io::Result<()> {
     Ok(())
 }
 impl Ring {
-    pub(crate) fn create(path: &Path, n: usize) -> io::Result<Self> {
-        Self::allocate(path, n, false)
-    }
     pub(crate) fn create_v4(path: &Path, n: usize) -> io::Result<Self> {
-        Self::allocate(path, n, true)
-    }
-    fn allocate(path: &Path, n: usize, typed: bool) -> io::Result<Self> {
         validate(n)?;
         let file = OpenOptions::new()
             .read(true)
@@ -42,57 +83,32 @@ impl Ring {
             .create_new(true)
             .open(path)?;
         // Reserve backing storage before publishing the mapping (ENOSPC on first touch can SIGBUS).
-        io::copy(
-            &mut io::Read::take(
-                io::repeat(0),
-                (HEADER + n + if typed { REGION } else { 0 }) as u64,
-            ),
-            &mut &file,
-        )?;
+        reserve(&file, (HEADER + n + REGION) as u64)?;
+        file.try_lock().map_err(io::Error::from)?;
         let mut ring = Self::map(file)?;
-        if typed {
-            let epoch = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(io::Error::other)?
-                .as_micros();
+        {
+            let (epoch, start) = time_base()?;
             ring.catalog = Some(Catalog {
                 cache: Default::default(),
-                start: std::time::Instant::now(),
+                start,
             });
-            ring.append_meta(&[epoch.max(1)])
-                .ok_or(io::ErrorKind::InvalidData)?;
-            ring.catalog
-                .as_ref()
-                .unwrap()
-                .cache
-                .borrow_mut()
-                .sync(&ring)
+            ring.append_meta(&[epoch | crate::wire::PRECISE])
                 .ok_or(io::ErrorKind::InvalidData)?;
         }
-        ring.word(0).store(
-            if typed {
-                u64::from_le_bytes(*MAGIC4)
-            } else {
-                MAGIC
-            },
-            Release,
-        );
+        ring.word(0).store(u64::from_le_bytes(*MAGIC4), Release);
         Ok(ring)
     }
     fn map(file: std::fs::File) -> io::Result<Self> {
         let size =
             usize::try_from(file.metadata()?.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
         let data = size.saturating_sub(HEADER);
-        let capacity = if data.is_power_of_two() {
-            data
-        } else {
-            data.saturating_sub(REGION)
-        };
+        let capacity = data.saturating_sub(REGION);
         validate(capacity)?;
         // Private fixed-length file. All shared accesses below are atomic.
         let map = unsafe { MmapOptions::new().len(size).map_mut(&file)? };
         Ok(Self {
             map,
+            file,
             mask: capacity - 1,
             catalog: None,
         })
@@ -126,9 +142,6 @@ impl Ring {
         // Page aligned mapping; only disjoint aligned words in the header.
         unsafe { &*self.map.as_ptr().add(offset).cast::<AtomicU64>() }
     }
-    pub(crate) fn location(&self) -> &AtomicU64 {
-        self.word(128)
-    }
     fn head(&self) -> &AtomicU64 {
         self.word(64)
     }
@@ -161,20 +174,16 @@ pub struct Reader {
     pos: u64,
     bytes: Vec<u8>,
     retry: bool,
-    magic: &'static [u8; 8],
 }
 impl Reader {
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let ring = Ring::map(file)?;
         let magic = ring.word(0).load(Acquire).to_le_bytes();
-        let typed = magic == *MAGIC4;
-        if ring.map.len() != HEADER + ring.mask + 1 + if typed { REGION } else { 0 }
-            || (!typed && magic != *crate::MAGIC && magic != *crate::wire::LEGACY)
-        {
+        if magic != *MAGIC4 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "not an initialized trace ring",
+                "not an AXTRACE4 ring",
             ));
         }
         Ok(Self {
@@ -182,18 +191,16 @@ impl Reader {
             pos: 0,
             bytes: vec![],
             retry: false,
-            magic: if typed {
-                MAGIC4
-            } else if magic == *crate::MAGIC {
-                crate::MAGIC
-            } else {
-                crate::wire::LEGACY
-            },
         })
     }
     pub fn magic(&self) -> &'static [u8; 8] {
-        self.magic
+        MAGIC4
     }
+    /// A writer cannot be re-opened. Check the cursor again *after* acquiring the lease.
+    pub fn retired(&self) -> bool {
+        self.ring.file.try_lock().is_ok() && self.pos == self.ring.head().load(Acquire)
+    }
+
     pub fn position(&self) -> u64 {
         self.pos
     }
@@ -203,9 +210,6 @@ impl Reader {
         }
         self.pos = pos;
         Ok(())
-    }
-    pub fn location(&self) -> u64 {
-        self.ring.location().load(Relaxed)
     }
     /// Copy a snapshot. An empty record indicates a gap. Returns bytes written.
     pub fn drain(&mut self, output: &mut impl Write) -> io::Result<usize> {
@@ -237,7 +241,7 @@ impl Reader {
         } else {
             0
         };
-        if self.magic == MAGIC4 {
+        {
             let size = ring.word(192).load(Acquire);
             if !(1..=REGION as u64).contains(&size) {
                 return Err(io::ErrorKind::InvalidData.into());

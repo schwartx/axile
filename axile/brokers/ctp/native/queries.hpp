@@ -13,22 +13,39 @@ Reply Broker::ask(const AxCall &call, const string &operation, int (Trader::*sen
         requests.try_emplace(id);
     }
     try {
+        AX_TRACE(id, operation, symbol);
         auto rc = (trader->*send)(&request, id);
-        if (rc)
+        if (rc) {
+            // @trace CTP 未受理请求 {id}
+            AX_TRACE(id, rc);
             throw rejected(rc, operation);
+        }
         std::unique_lock guard(mutex);
         auto &reply = requests.at(id);
         while (!reply.done && !lost) {
             auto count = reply.count();
             if (!updated.wait_for(guard, 15s, [&] { return reply.done || lost || reply.count() != count; })) {
                 reply.done = true;
+                // @trace CTP 请求 {id} 等待回报超时
+                AX_TRACE(id, count);
                 throw Error::timeout("CTP " + operation + " 等待柜台回报超时");
             }
         }
-        if (lost)
+        if (lost) {
+            // @trace CTP 请求 {id} 在会话中断时停止
+            AX_TRACE(id);
             throw Error("CTP 会话中断");
-        if (!reply.error.empty())
-            throw Error("CTP " + operation + " " + reply.error);
+        }
+        if (reply.error_id) {
+            // @trace CTP 柜台拒绝请求 {id}
+            AX_TRACE(id, reply.error_id);
+            Error error("CTP " + operation + " 请求未通过");
+            error.data["error_id"] = reply.error_id;
+            throw error;
+        }
+        const auto count = reply.count();
+        // @trace CTP 请求 {id} 已收到完整应答
+        AX_TRACE(id, count);
         return std::move(requests.extract(id).mapped());
     } catch (...) {
         std::lock_guard guard(mutex);

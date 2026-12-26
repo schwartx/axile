@@ -39,18 +39,8 @@ impl Error {
 
     pub fn rpc(status: &tonic::Status, message: &str) -> Self {
         let mut fields = Self::rpc_fields(status);
-        let technical = fields["technical_detail"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(status.message());
-        let mut detail = json!({
-            "message":format!("{message}：{technical}"),
-            "technical_detail":technical,
-            "traceback":fields["traceback"],
-            "exception_type":"AccountRPCError",
-            "retryable": fields["retryable"]==true,
-        });
-        for key in ["code", "error_id", "error_scope", "diagnostics"] {
+        let mut detail = json!({"message":message, "retryable":fields["retryable"]==true});
+        for key in ["code", "error_id", "error_scope"] {
             if !fields[key].is_null() {
                 detail[key] = fields[key].take();
             }
@@ -62,8 +52,9 @@ impl Error {
         Self::new(422, detail)
     }
 
-    pub fn internal(error: impl std::fmt::Display) -> Self {
-        crate::runtime::trace::diagnostic(321, format_args!("Axile 服务异常: {error}"));
+    pub fn internal(_: impl std::fmt::Display) -> Self {
+        // @trace 服务请求未完成
+        trace!();
         Self::new(500, "服务器错误")
     }
 }

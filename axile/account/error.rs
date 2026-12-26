@@ -25,7 +25,7 @@ impl Error {
         let message = message.into();
         Self {
             code,
-            details: Box::new(json!({"message":message,"technical_detail":message})),
+            details: Box::new(json!({"message":message})),
             quota_block: None,
             message,
         }

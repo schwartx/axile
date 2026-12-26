@@ -1,8 +1,10 @@
-import { apiGet, apiSend } from '@/lib/api/client'
+import type { Operation } from '@/lib/api/operation'
+import { apiGet, apiTrial } from '@/lib/api/client'
 import type { SignalDailyPnl } from '@/types/api'
 import type { SignalQuoteSource, SignalConfig } from './signalData'
 
 export interface SignalQuoteTestResult {
+  operation?: Operation
   items: Array<{
     symbol: string
     quote: { last_price: number; timestamp: number; bids: [number, number][]; asks: [number, number][] } | null
@@ -11,7 +13,7 @@ export interface SignalQuoteTestResult {
 }
 
 export function testSignalQuote(quoteSource: SignalQuoteSource, symbols: string[], signal: AbortSignal, accountId?: number | null) {
-  return apiSend<SignalQuoteTestResult>('POST', '/account/signal/quote-test', { quote_source: quoteSource, symbols, follow_account_id: accountId }, signal)
+  return apiTrial<SignalQuoteTestResult>('/account/signal/quote-test', { quote_source: quoteSource, symbols, follow_account_id: accountId }, signal)
 }
 
 export function getSignalConfig(accountId: number, signal?: AbortSignal) {
@@ -35,7 +37,8 @@ export interface SignalRecord {
   trigger_source: 'manual' | 'scheduler'
   status: SignalRecordStatus
   error: string | null
-  error_details?: ({ message: string } & Record<string, unknown>) | null
+  account_id: number
+  execution_id: string | null
   quantity_unit: string
   targets: Record<string, number>
   node_change: SignalNodeChange | null

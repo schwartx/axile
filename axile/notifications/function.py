@@ -6,7 +6,7 @@ import ast
 from functools import lru_cache
 from types import CodeType
 
-from axile.shared.function_contract import has_generator_yield
+from axile.shared.function_contract import FunctionInputError, has_generator_yield
 
 _REQUIREMENTS = frozenset({"daily_return", "supplement_history"})
 
@@ -15,13 +15,13 @@ _REQUIREMENTS = frozenset({"daily_return", "supplement_history"})
 def compile_notification(code: str) -> tuple[CodeType, tuple[str, ...]]:
     """解析一次，保存声明和包含 notify 函数体的字节码。"""
     if not code.strip():
-        raise ValueError("通知函数不能为空")
+        raise FunctionInputError("通知函数不能为空")
     try:
         tree = ast.parse(code, filename="<notification>")
         requirements = _validate(tree)
         return compile(tree, "<notification>", "exec"), requirements
     except SyntaxError as exc:
-        raise ValueError(f"第 {exc.lineno} 行语法错误: {exc.msg}") from exc
+        raise FunctionInputError(f"第 {exc.lineno} 行语法错误") from exc
 
 
 def validate_notification_function(code: str) -> tuple[str, ...]:
@@ -36,9 +36,9 @@ def _validate(tree: ast.Module) -> tuple[str, ...]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "notify"
     ]
     if not functions:
-        raise ValueError("脚本必须定义 notify(context) 函数")
+        raise FunctionInputError("脚本必须定义 notify(context) 函数")
     if has_generator_yield(functions[-1]):
-        raise ValueError("notify 不支持生成器或异步生成器函数")
+        raise FunctionInputError("notify 不支持生成器或异步生成器函数")
     parameters = functions[-1].args
     if (
         len(parameters.posonlyargs) + len(parameters.args) != 1
@@ -46,7 +46,7 @@ def _validate(tree: ast.Module) -> tuple[str, ...]:
         or parameters.kwarg
         or parameters.kwonlyargs
     ):
-        raise ValueError("notify 必须且只能接收一个 context 参数")
+        raise FunctionInputError("notify 必须且只能接收一个 context 参数")
 
     declarations = [
         node
@@ -60,16 +60,16 @@ def _validate(tree: ast.Module) -> tuple[str, ...]:
     if not declarations:
         return ()
     if len(declarations) != 1:
-        raise ValueError("NOTIFICATION_REQUIRES 只能声明一次")
+        raise FunctionInputError("NOTIFICATION_REQUIRES 只能声明一次")
     value = declarations[0].value
     if value is None:
-        raise ValueError("NOTIFICATION_REQUIRES 必须是字符串列表或元组字面量")
+        raise FunctionInputError("NOTIFICATION_REQUIRES 必须是字符串列表或元组字面量")
     try:
         requirements = ast.literal_eval(value)
     except (ValueError, TypeError) as exc:
-        raise ValueError("NOTIFICATION_REQUIRES 必须是字符串列表或元组字面量") from exc
+        raise FunctionInputError("NOTIFICATION_REQUIRES 必须是字符串列表或元组字面量") from exc
     if not isinstance(requirements, (tuple, list)) or any(
         not isinstance(name, str) or name not in _REQUIREMENTS for name in requirements
     ):
-        raise ValueError("NOTIFICATION_REQUIRES 仅支持 daily_return 和 supplement_history")
+        raise FunctionInputError("NOTIFICATION_REQUIRES 仅支持 daily_return 和 supplement_history")
     return tuple(dict.fromkeys(requirements))

@@ -1,7 +1,9 @@
 """挂本方限价，余单留到下次执行。"""
 
 from axile.algorithms.api import ALL_ORDER_PARAM_MODELS, AlgorithmContext, register_algorithm
-from axile.trace import trace
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 
 @register_algorithm(

@@ -1,10 +1,11 @@
 import { ChevronRight, TriangleAlert } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Card } from '@/components/ui/Card'
-import { ErrorDetailsModal } from '@/components/ui/ErrorDetailsModal'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
+import { errorOperation } from '@/lib/api/operation'
 import { SymbolTagInput } from '@/components/ui/SymbolTagInput'
 import { ValidationCardHeader } from '@/features/account/connectionValidation/ValidationCardHeader'
-import { errorInfo, shortErrorReason, type ErrorInfo } from '@/lib/errorInfo'
+import { shortErrorReason } from '@/lib/errorInfo'
 import { withCurrency } from '@/lib/format'
 import { testSignalQuote, type SignalQuoteTestResult } from './signalApi'
 import { signalQuoteConfig, type SignalDraft } from './signalData'
@@ -92,7 +93,6 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
   const [result, setResult] = useState<SignalQuoteTestResult | null>(null)
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null)
   const [error, setError] = useState<Error | null>(null)
-  const [details, setDetails] = useState<ErrorInfo | null>(null)
   const [testedVersion, setTestedVersion] = useState<string | null>(null)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
@@ -186,14 +186,10 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
         </div>}
         {error && <div className="mt-2.5 flex items-center gap-1.5 border-t border-line pt-2.5 text-xs">
           <TriangleAlert className="shrink-0 text-warn" size={14} aria-hidden />
-          <p role="alert" title={reason} className="min-w-0 flex-1 truncate text-warn">{stale ? '上次：' : ''}{reason}</p>
-          <button type="button" onClick={() => setDetails(errorInfo(error))}
-            className="shrink-0 cursor-pointer rounded-sm px-1 py-0.5 text-ink-2 hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
-            详情
-          </button>
+          <p role="alert" className="min-w-0 flex-1 break-words text-warn">{stale ? '上次：' : ''}{reason}</p>
         </div>}
+        <DiagnosticButton target={result?.operation ?? errorOperation(error)} />
       </Card>
-      <ErrorDetailsModal selection={details ? { title: '行情测试错误详情', info: details } : null} onClose={() => setDetails(null)} />
     </aside>
   )
 }

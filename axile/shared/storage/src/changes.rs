@@ -17,8 +17,14 @@ impl std::fmt::Debug for Callback {
 type Listener = (PathBuf, Callback);
 static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
 
-pub fn listen_database(path: &str, callback: impl Fn(Updates) + Send + Sync + 'static) -> std::io::Result<()> {
-    *LISTENER.lock().unwrap() = Some((Path::new(path).canonicalize()?, Callback(Arc::new(callback))));
+pub fn listen_database(
+    path: &str,
+    callback: impl Fn(Updates) + Send + Sync + 'static,
+) -> std::io::Result<()> {
+    *LISTENER.lock().unwrap() = Some((
+        Path::new(path).canonicalize()?,
+        Callback(Arc::new(callback)),
+    ));
     Ok(())
 }
 

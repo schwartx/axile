@@ -48,11 +48,14 @@ def main(clock_for=None):
         load_configured_algorithm_modules()
         if prepare_only:
             from axile.algorithms.config import validate_algorithms
+            from axile.shared.function_contract import FunctionInputError
 
             try:
                 reply = {"result": validate_algorithms(json.loads(sys.stdin.buffer.readline()))}
-            except (ValueError, TypeError, KeyError) as exc:
-                reply = {"status": 422, "detail": str(exc)}
+            except FunctionInputError as exc:
+                reply = {"status": 422, "detail": exc.execution_error}
+            except (ValueError, TypeError, KeyError):
+                reply = {"status": 422, "detail": "请检查账户的算法配置"}
             output.write(json.dumps(reply, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() + b"\n")
             output.flush()
         line = sys.stdin.buffer.readline(4096)

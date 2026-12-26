@@ -32,7 +32,6 @@ pub(super) fn routes() -> Router<App> {
             "/account/executions/{execution_id}/artifacts",
             get(artifacts),
         )
-        .route("/account/executions/{execution_id}/trace", get(trace))
         .route(
             "/account/executions/{execution_id}/control/events",
             get(control_events),
@@ -376,28 +375,4 @@ async fn signals(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
         }
     }
     Ok(Json(page))
-}
-
-async fn trace(
-    State(app): State<App>,
-    Path(execution): Path<String>,
-    q: Params,
-) -> Result<Json<Value>> {
-    let (skip, limit) = q.page()?;
-    let root = app.config["trace_root"]
-        .as_str()
-        .ok_or_else(|| Error::new(503, "系统尚未完成初始化"))?
-        .to_owned();
-    let result = tokio::task::spawn_blocking(move || {
-        history::trace(
-            &root,
-            &execution,
-            q.get("symbol"),
-            q.get("order_id"),
-            skip,
-            limit,
-        )
-    })
-    .await??;
-    Ok(Json(result))
 }

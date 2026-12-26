@@ -13,44 +13,52 @@ from typing import Any
 
 from axile.main.adapters.input import AdapterError
 from axile.notifications.function import compile_notification, validate_notification_function
-from axile.shared.function_contract import accepts_context
+from axile.shared.function_contract import FunctionInputError, accepts_context
 from axile.shared.python_output import TrialStream
+from axile.trace import bind as bind_trace
+
+trace = bind_trace(__file__)
 
 # 正式发送按账户串行。运行时取出，超时仍在执行的线程不能再被复用。
 _idle: dict[tuple[bool, int], tuple[str, str, Callable, set[asyncio.Task]]] = {}
 
 
-def _failure(exc: BaseException, key: str = "") -> dict:
-    line = next(
-        (
-            frame.lineno
-            for frame in reversed(traceback.extract_tb(exc.__traceback__))
-            if frame.filename == "<notification>"
-        ),
-        getattr(exc, "lineno", None),
-    )
-    message = f"{type(exc).__name__}: {exc}"
-    detail = "".join(traceback.format_exception(exc))
-    if key:
-        message = message.replace(key, "[已隐藏]")
-        detail = detail.replace(key, "[已隐藏]")
-    return {"ok": False, "error": message, "error_line": line, "traceback": detail}
+def _failure(exc: BaseException) -> dict:
+    line = exc.lineno if isinstance(exc, SyntaxError) and type(exc.lineno) is int else None
+    for frame, number in traceback.walk_tb(exc.__traceback__):
+        if frame.f_code.co_filename == "<notification>":
+            line = number
+    syntax = isinstance(exc, SyntaxError)
+    timeout = isinstance(exc, TimeoutError)
+    # @trace 通知函数执行失败
+    trace(line, syntax, timeout)
+    message = "通知函数存在语法错误" if syntax else "通知函数执行超时" if timeout else "通知函数执行失败"
+    return {"ok": False, "error": message, "error_line": line}
 
 
 def validate_notification(code: str) -> None:
     """用执行通知函数的 Python 运行时校验用户脚本。"""
     try:
         validate_notification_function(code)
-    except ValueError as exc:
-        raise AdapterError(422, str(exc)) from exc
+    except FunctionInputError as exc:
+        raise AdapterError(422, exc.execution_error) from None
+
+
+def _invalid(error: FunctionInputError) -> dict:
+    """只接受静态入口校验的受控提示，用户函数异常走 _failure。"""
+    cause = error.__cause__
+    line = cause.lineno if isinstance(cause, SyntaxError) else None
+    # @trace 通知函数未通过入口校验
+    trace(line)
+    return {"ok": False, "error": error.execution_error, "error_line": line}
 
 
 def requirements(code: str) -> tuple[str, ...] | dict:
     """仅在 Rust 尚未缓存静态声明时解析，不运行用户代码。"""
     try:
         return validate_notification_function(code)
-    except ValueError as exc:
-        return _failure(exc)
+    except FunctionInputError as exc:
+        return _invalid(exc)
 
 
 def _local(module: ModuleType, **values: Any) -> ModuleType:
@@ -61,8 +69,11 @@ def _local(module: ModuleType, **values: Any) -> ModuleType:
 
 def _load(
     code: str, system: bool, key: str, stdout: TrialStream, stderr: TrialStream, tasks: set[asyncio.Task]
-) -> Callable:
-    compiled, _ = compile_notification(code)
+) -> Callable | dict:
+    try:
+        compiled, _ = compile_notification(code)
+    except FunctionInputError as exc:
+        return _invalid(exc)
     env = dict(
         os.environ, AXILE_ACCOUNT_FEISHU_KEY="" if system else key, AXILE_SYSTEM_FEISHU_KEY=key if system else ""
     )
@@ -146,7 +157,10 @@ async def run(code: str, context: dict, account_id: int | None, key: str | None,
             if cached and cached[:2] == (code, key):
                 function, tasks = cached[2:]
             else:
-                function = await asyncio.to_thread(_load, code, system, key, stdout, stderr, tasks)
+                loaded = await asyncio.to_thread(_load, code, system, key, stdout, stderr, tasks)
+                if isinstance(loaded, dict):
+                    return loaded
+                function = loaded
             if inspect.iscoroutinefunction(function):
                 result = await function(context)
             else:
@@ -154,12 +168,14 @@ async def run(code: str, context: dict, account_id: int | None, key: str | None,
             if inspect.isawaitable(result):
                 result = await result
             if inspect.isgenerator(result) or inspect.isasyncgen(result):
-                raise TypeError("notify 不支持返回生成器或异步生成器")
+                # @trace 通知函数不能返回生成器
+                trace()
+                return {"ok": False, "error": "notify 不支持返回生成器或异步生成器", "error_line": None}
         if not trial and not timer.expired() and not tasks:
             _idle[scope] = (code, key, function, tasks)
         response: dict[str, Any] = {"ok": True}
     except BaseException as exc:
-        response = _failure(exc, key)
+        response = _failure(exc)
     finally:
         for task in tasks:
             task.cancel()

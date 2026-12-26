@@ -5,7 +5,6 @@ import { Link } from '@/components/ui/nav'
 import { ChevronDown, Maximize } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { EdgeScrollHint } from '@/components/ui/EdgeScrollHint'
-import { ErrorDetailsModal } from '@/components/ui/ErrorDetailsModal'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { JournalEvidenceHeader, JournalEvidenceTable, JournalField as Field, JournalHeader, JournalRecordRow } from '@/components/ui/JournalRecord'
@@ -15,7 +14,7 @@ import { terminationDescription, terminationWarning } from '@/features/account/e
 import { ExecutionActionsTable } from '@/features/history/ExecutionEvidence'
 import { shanghaiLabel } from '@/features/history/costs'
 import { useScrollEdges } from '@/hooks/useScrollEdges'
-import { errorInfoFromEntries, errorValueText, shortErrorReason, type ErrorInfo } from '@/lib/errorInfo'
+import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
 import { getExecutionDetail } from '@/lib/api/executions'
 import { useRead, type ReadState } from '@/lib/hooks/useRead'
 import { formatObservedAt } from '@/lib/scheduleTime'
@@ -77,7 +76,7 @@ function SignalJournalRows({ records, expandedId, onExpand }: SignalSelection & 
 function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; open: boolean; onToggle: () => void }) {
   const panelId = useId()
   const failed = record.status === 'FAILED'
-  const error = record.error_details ? shortErrorReason(record.error_details) : record.error
+  const error = record.error
   const ledger = record.follow_ledger
   const { id } = useParams()
   const { pathname, search, state } = useLocation()
@@ -85,7 +84,7 @@ function SignalJournalRow({ record, open, onToggle }: { record: SignalRecord; op
   const currency = balances?.currency ?? ''
   const value = (n: number | null | undefined) => n == null ? '—' : quantity(n)
   const notificationFailed = record.notification_status === 'failed'
-  const expandable = !!record.simulation || !failed || !!record.scheduled_at || !!record.notification_error || !!record.error_details
+  const expandable = !!record.simulation || !failed || !!record.scheduled_at || !!record.notification_error || !!record.execution_id
   const detail = expandable && <div className="space-y-2 text-xs">
     {record.simulation && id && <Link viewTransition={false} className="inline-flex min-h-9 items-center text-accent hover:underline"
       to={`/accounts/${id}/executions/${record.id}`} state={{ journalReturn: pathname + search, signalVisit: state?.signalVisit }}>查看模拟执行详情 →</Link>}
@@ -201,7 +200,7 @@ function RecentSignalRow({ record }: { record: SignalRecord }) {
   </>
   const stopped = record.status === 'TERMINATED' && (record.simulation?.reason || record.simulation?.cancel_unconfirmed
     || terminationDescription(record.simulation?.termination_trigger, record.simulation?.termination_mode))
-  if (!stopped && !record.scheduled_at && !record.error && !record.error_details && !record.notification_error) return <div className={columns}>{cells}</div>
+  if (!stopped && !record.scheduled_at && !record.error && !record.execution_id && !record.notification_error) return <div className={columns}>{cells}</div>
   return <details className="group open:bg-surface">
     <summary className={`${columns} relative cursor-pointer list-none hover:bg-bg-subtle focus-visible:outline-offset-[-2px] group-open:bg-bg-subtle [&::-webkit-details-marker]:hidden`}>
       <ChevronDown aria-hidden size={14} className="absolute top-3.5 left-3 -rotate-90 text-ink-3 group-open:rotate-180" />
@@ -214,16 +213,7 @@ function RecentSignalRow({ record }: { record: SignalRecord }) {
 }
 
 function SignalRecordDiagnostics({ record, showError = true }: { record: SignalRecord; showError?: boolean }) {
-  const [selection, setSelection] = useState<ErrorInfo | null>(null)
-  const details = record.error_details
   const stopped = terminationDescription(record.simulation?.termination_trigger, record.simulation?.termination_mode)
-  const openDetails = () => {
-    if (!details) return
-    setSelection(errorInfoFromEntries(details.message, [
-      { label: '调仓记录', value: record.id },
-      { label: '调仓时间', value: shanghaiLabel(record.created_at) },
-    ], Object.entries(details).map(([label, value]) => ({ label, value: errorValueText(value) }))))
-  }
   return <>
     {record.scheduled_at && <p className="mb-2 text-ink-3">
       计划时间 <time className="num" dateTime={record.scheduled_at}>{shanghaiLabel(record.scheduled_at)}</time>
@@ -233,16 +223,9 @@ function SignalRecordDiagnostics({ record, showError = true }: { record: SignalR
       {stopped && <p className="mb-2 text-ink-2">{stopped}</p>}
       {record.simulation?.reason && <p className="mb-2 whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">终止原因 · {record.simulation.reason}</p>}
     </>}
-    {showError && (details || record.error) && <p className="mb-2 break-words text-warn">
-      {details ? shortErrorReason(details) : record.error}
-    </p>}
-    {details ? <button type="button" aria-haspopup="dialog" onClick={openDetails}
-      className="cursor-pointer rounded-sm text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-      查看错误详情
-    </button> : !record.simulation && record.status === 'FAILED' && <p className="text-ink-3">该记录未保存错误详情</p>}
+    {showError && record.error && <p className="mb-2 break-words text-warn">{record.error}</p>}
+    {record.execution_id && <DiagnosticButton target={{ accountId: record.account_id, runId: record.execution_id }} />}
     {record.notification_error && <p className="mb-2 break-words text-warn">通知：{record.notification_error}</p>}
-    {selection && <ErrorDetailsModal selection={{ title: '信号生成错误详情', info: selection }}
-      onClose={() => setSelection(null)} copyLabel="复制全部" />}
   </>
 }
 

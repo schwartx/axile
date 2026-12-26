@@ -6,7 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from axile.portfolio.target import PortfolioTarget
-from axile.shared._native import _core, _trading
+from axile.shared._native import _trading
+from axile.shared._native._core import StrategyAccount
 from axile.shared._native._trading import TargetSizingDecision
 from axile.shared.constants.trading import PositionDirection
 
@@ -25,7 +26,7 @@ class Context:
 
     def __init__(
         self,
-        runtime: _core.StrategyAccount | None = None,
+        runtime: StrategyAccount | None = None,
         *,
         read_assets: Callable[[], _trading.AccountAssets] | None = None,
         simulation: _trading.AccountAssets | None = None,
@@ -44,7 +45,7 @@ class Context:
         self._use_reference_quotes = use_reference_quotes
         self._quotes: dict[tuple[str, bool], _trading.PriceData] = {}
 
-    def _require_account(self, data: str) -> _core.StrategyAccount:
+    def _require_account(self, data: str) -> StrategyAccount:
         if self._runtime is None:
             if self._read_quotes is None:
                 raise ValueError("读取账户、持仓、行情或订单数据需要先选择账户")
