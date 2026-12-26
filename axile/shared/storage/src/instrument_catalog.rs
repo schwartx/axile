@@ -1,6 +1,7 @@
 //! 可重建的期货合约规格缓存。
 
 pub mod rules;
+pub mod securities;
 
 use std::path::Path;
 

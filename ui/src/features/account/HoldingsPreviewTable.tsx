@@ -1,3 +1,4 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
 import { holdingPnl, type Estimate } from '@/features/account/equityStream'
 import { EstimatePnl } from '@/features/account/EstimatedHoldings'
 import { positionDecimalText } from '@/features/account/positionRecordsModel'
@@ -82,6 +83,7 @@ export function HoldingsPreviewTable({
   numericWidths?: number[] | null
   onNumericWidthsChange?: (widths: number[]) => void
 }) {
+  const securityLabel = useSecurityNames(holdings?.map(row => row.symbol) ?? [])
   const viewport = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLTableElement>(null)
   const headerRow = useRef<HTMLTableRowElement>(null)
@@ -258,9 +260,9 @@ export function HoldingsPreviewTable({
                     <td className={`h-8 max-w-0 ${SYMBOL_CELL} text-[14px] font-[560] text-ink-1`}>{onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${holding.symbol}${label ? `（${label}）` : ''} 持仓与目标`}
                       onClick={event => { event.stopPropagation(); onSelect(holding.symbol, event.detail === 0) }}
                       className="flex min-h-8 w-full cursor-pointer items-center gap-1.5 text-left focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
-                      <OverflowText text={holding.symbol} />
+                      <OverflowText text={securityLabel(holding.symbol)} />
                       {label && <span className={`shrink-0 rounded-sm px-1 text-[12px] ${forbidden ? 'bg-warn-tint text-warn' : 'bg-fill text-(--palette-wheat)'}`}>{label}</span>}
-                    </button> : <OverflowText text={holding.symbol} className="block" />}</td>
+                    </button> : <OverflowText text={securityLabel(holding.symbol)} className="block" />}</td>
                     {quantityMode && quantitiesCell}
                     <td className={`num h-8 ${PREVIEW_NUMBER} ${needsAdjustment ? 'font-semibold text-warn' : 'text-ink-2'}`}>
                       <span className={targetTone ? `${numberTextClass ?? ''} ${targetTone}`.trim() : numberTextClass}

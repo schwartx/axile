@@ -1,3 +1,4 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
 import { useId, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
@@ -17,7 +18,7 @@ interface Props {
   emptyText: string
 }
 
-function PositionRow({ position, broker_type, units, currency, columns }: Omit<Props, 'positions' | 'emptyText'> & { position: Position; columns: PositionColumn[] }) {
+function PositionRow({ position, label, broker_type, units, currency, columns }: Omit<Props, 'positions' | 'emptyText'> & { position: Position; label: string; columns: PositionColumn[] }) {
   const [expanded, setExpanded] = useState(false)
   const panel = useId()
   const attrs = positionAttributes(position)
@@ -45,7 +46,7 @@ function PositionRow({ position, broker_type, units, currency, columns }: Omit<P
   ].filter(([, value]) => value != null && value !== '')
   return <tbody className="border-b border-line" data-activity-record>
     <tr className={RECORD_ROW} data-activity-row>
-      <td className="font-medium"><OverflowText text={position.symbol ?? '—'} className="w-full" /></td>
+      <td className="font-medium"><OverflowText text={label} className="w-full" /></td>
       <td>{positionDirection(position)}</td>
       <td className="num text-right" data-numeric><OverflowText text={quantity('volume')} /></td>
       <td className="num text-right" data-numeric><OverflowText text={quantity('available_volume')} /></td>
@@ -70,9 +71,10 @@ function PositionRow({ position, broker_type, units, currency, columns }: Omit<P
 }
 
 export function PositionRecordsTable(props: Props) {
+  const securityLabel = useSecurityNames(props.positions.map(position => position.symbol))
   const nativeColumns = positionColumns(props.broker_type, props.positions)
   const columns: RecordColumn[] = [
-    { key: 'symbol', label: '品种', grow: 1, sample: 'MA2703', values: props.positions.map(position => position.symbol ?? ''), maxWidth: 180 },
+    { key: 'symbol', label: '品种', grow: 1, sample: 'MA2703', values: props.positions.map(position => securityLabel(position.symbol)), maxWidth: 180 },
     { key: 'direction', label: '方向', sample: '多头' },
     { key: 'volume', label: '持仓', grow: 1, numeric: true, sample: '99,999.99999999 手' },
     { key: 'available', label: '可用', grow: 1, numeric: true, sample: '99,999.99999999 手' },
@@ -82,7 +84,7 @@ export function PositionRecordsTable(props: Props) {
     { key: 'details', label: '详情' },
   ]
   return <RecordTable columns={columns} kind="position" loading={props.loading} empty={!props.positions.length} emptyText={props.emptyText}>
-    {props.positions.map((position, index) => <PositionRow key={JSON.stringify([position.symbol, position.direction, index])} {...props} position={position} columns={nativeColumns} />)}
+    {props.positions.map((position, index) => <PositionRow key={JSON.stringify([position.symbol, position.direction, index])} {...props} position={position} label={securityLabel(position.symbol)} columns={nativeColumns} />)}
   </RecordTable>
 }
 

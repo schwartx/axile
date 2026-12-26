@@ -1,3 +1,4 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
 import {
@@ -123,6 +124,7 @@ export function HoldingsView({
     action: row.aligned ? 'aligned' as const : row.action,
     referenceQuoteTime: row.reference_quote_time,
   })) : plan.rows
+  const securityLabel = useSecurityNames(rows.map(row => row.symbol))
   const scale = plan.rows.reduce((max, row) => Math.max(max, Math.abs(row.cur), Math.abs(row.tgt)), 0)
   const actual = new Map(executablePlan?.rows.map(row => [row.symbol, row.current_quantity]))
   const available = !strategyQuantity && sizing?.status === 'available'
@@ -188,8 +190,8 @@ export function HoldingsView({
               {onSelect ? <button type="button" aria-haspopup="dialog" aria-label={`查看 ${row.symbol} 持仓与目标`}
                 onClick={event => onSelect(row.symbol, event.detail === 0)}
                 className="flex min-h-8 w-full cursor-pointer items-center text-left hover:text-accent focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent">
-                <OverflowText className="text-[14px] font-medium" text={row.symbol} />
-              </button> : <OverflowText className="text-[14px] font-medium" text={row.symbol} />}
+                <OverflowText className="text-[14px] font-medium" text={securityLabel(row.symbol)} />
+              </button> : <OverflowText className="text-[14px] font-medium" text={securityLabel(row.symbol)} />}
             </div>
             <div className="min-w-0 self-center">
               <PositionRuler row={row} scale={showQuantity ? Math.max(Math.abs(row.cur ?? 0), Math.abs(row.tgt ?? 0)) : scale}

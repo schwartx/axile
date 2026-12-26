@@ -1,5 +1,6 @@
 use super::*;
 use axile_trading::{settle_stock_fills, Request};
+use chrono::Datelike;
 use std::collections::BTreeMap;
 
 type Targets = BTreeMap<String, f64>;
@@ -15,12 +16,41 @@ impl Record {
     }
 }
 
+fn local_day(now: DateTime<chrono::Utc>) -> chrono::NaiveDate {
+    now.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
+        .date_naive()
+}
+
 impl Book {
     pub(super) fn positions(&self) -> impl Iterator<Item = &Value> {
         self.assets["positions"].as_array().into_iter().flatten()
     }
 
     fn release_stock_purchases(&mut self, now: DateTime<chrono::Utc>) -> Result<()> {
+        let date = local_day(now).num_days_from_ce();
+        // T+2 可同时存在两批待解锁买入。按成交时确定的可卖日期逐批释放。
+        for p in self.assets["positions"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if !p["stock_unlocks"].is_object() {
+                continue;
+            }
+            let mut pending: BTreeMap<i32, f64> =
+                serde_json::from_value(p["stock_unlocks"].clone())?;
+            let release: f64 = pending.range(..=date).map(|(_, n)| n).sum();
+            if release > 0. {
+                let free = p["available_volume"].as_f64().context("缺少股票可卖数量")?;
+                ensure!(
+                    free + release <= p["volume"].as_f64().context("缺少持仓数量")?,
+                    "证券解锁数量超出持仓"
+                );
+                p["available_volume"] = json!(free + release);
+                pending.retain(|day, _| *day > date);
+                p["stock_unlocks"] = json!(pending);
+            }
+        }
         // 只释放模拟买入造成的冻结，不能把用户手工指定的不可用股数也放开。
         if !self
             .positions()
@@ -90,7 +120,18 @@ impl Book {
 impl Local {
     pub(super) fn assets(&self, book: &mut Book, args: &Value, c: &AxCall) -> Result<()> {
         if self.stock() {
+            let previous = book.assets["positions"].clone();
             book.release_stock_purchases(self.now()?)?;
+            if previous != book.assets["positions"]
+                && previous
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p["stock_unlocks"].is_object())
+            {
+                let assets = book.assets.clone();
+                self.save(book, assets)?;
+            }
         }
         let assets = if args["refresh"] == true {
             book.assets.clone()
@@ -169,15 +210,31 @@ impl Local {
             let symbol = p["symbol"].as_str().context("缺少持仓标的")?;
             let free = p["available_volume"].as_f64().context("缺少股票可卖数量")?;
             let today = p["today_volume"].as_f64().unwrap_or_default();
-            availability.insert(symbol, (free, today));
+            let pending: BTreeMap<i32, f64> = match p.get("stock_unlocks").filter(|v| !v.is_null())
+            {
+                Some(value) => serde_json::from_value(value.clone())?,
+                None => BTreeMap::new(),
+            };
+            availability.insert(symbol, (free, today, pending));
         }
         let mut targets = previous.clone();
         let mut fill = Fill::default();
         if let Some((row, qty, price)) = trade {
             let buy = row.direction == "BUY";
-            let (free, today) = availability.entry(&row.symbol).or_default();
+            let (free, today, pending) = availability.entry(&row.symbol).or_default();
             if buy {
-                *today += qty;
+                match book.securities[&row.symbol]["trade_n"].as_u64() {
+                    Some(0) => *free += qty,
+                    Some(1) => *today += qty,
+                    Some(2) => {
+                        use axile_accounting::calendar::next_trading_day;
+                        let unlock = next_trading_day(local_day(self.now()?))
+                            .and_then(next_trading_day)
+                            .context("证券可卖日期超出交易日历")?;
+                        *pending.entry(unlock.num_days_from_ce()).or_default() += qty;
+                    }
+                    _ => bail!("{} 缺少有效的证券交易制度，请更新证券资料", row.symbol),
+                }
             } else if qty > *free {
                 return Ok((
                     book.assets.clone(),
@@ -241,9 +298,13 @@ impl Local {
                 .zip(values)
                 .filter(|((_, row), _)| row.1 != 0.)
                 .map(|((symbol, (_, qty, _, mark)), value)| {
-                    let (free, today) = availability[symbol.as_str()];
-                    json!({"symbol":symbol,"direction":"多头","volume":qty,"available_volume":free,
-                    "today_volume":today,"market_value":value,"last_price":mark})
+                    let (free, today, pending) = &availability[symbol.as_str()];
+                    let mut position = json!({"symbol":symbol,"direction":"多头","volume":qty,"available_volume":free,
+                    "today_volume":today,"market_value":value,"last_price":mark});
+                    if !pending.is_empty() {
+                        position["stock_unlocks"] = json!(pending);
+                    }
+                    position
                 })
                 .collect(),
         );

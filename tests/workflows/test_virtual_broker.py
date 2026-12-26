@@ -13,7 +13,7 @@ from axile_protocol import account_pb2 as pb
 from axile_protocol.quota_pb2 import Field, Object
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
-from tests.support._execution_test_support import create_account, create_portfolio, signal_account
+from tests.support._execution_test_support import create_portfolio, signal_account, stock_account
 from tests.workflows.test_account_rpc import account_rpc, when_idle
 
 
@@ -127,17 +127,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
 
 @pytest.fixture
 def stock(native_database, monkeypatch):
-    create_portfolio(native_database, "cn_stock", "")
-    shares = dict(symbol="600000.SH", direction="多头", volume=200, available_volume=100, market_value=None)
-    opening = dict(total_asset=10000, available_cash=8000, currency="CNY", positions=[shares])
-    create_account(
-        native_database,
-        portfolio_id=1,
-        market="cn_stock",
-        broker_type="rebalance_signal",
-        account_config=dict(quote_source=dict(kind="custom", code="test"), manual_assets=opening),
-        algorithm={"method": "SINGLE-MAKER", "params": {}},
-    )
+    stock_account(native_database)
     monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", partial(quotes, ask=10.01))
     return native_database
 
@@ -148,7 +138,9 @@ async def stock_target(path, target, hour):
     async with account_rpc(path) as (stub, _, clock, _):
         clock.advance_to(clock.time_us() + hour * 3_600_000_000)
         order = pb.ExecuteRequest(command_id=f"stock-{hour}", kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
-        await finish(stub, clock, await stub.Execute(order))
+        await finish(stub, clock, await when_idle(stub.Execute, order))
+        (position,) = (await assets(stub)).positions
+        return position.available_volume
 
 
 @pytest.mark.anyio
@@ -164,12 +156,14 @@ async def test_stock_cash_uses_fill_but_equity_uses_last_price(stock):
 
 
 @pytest.mark.anyio
-async def test_stock_sale_preserves_new_shares_and_prior_freeze_across_restart(stock):
-    """周五先买 100 股再卖完 100 股可卖旧仓，周一只解冻这次买入的 100 股。"""
-    await stock_target(stock, 300, 1)
+@pytest.mark.parametrize(("trade_n", "friday", "monday"), [(0, 200, 100), (1, 100, 100), (2, 100, 0)])
+async def test_stock_sale_preserves_new_shares_and_prior_freeze_across_restart(stock, trade_n, friday, monday):
+    """周五买入 100 再卖出 100。新仓按证券制度解冻，手工冻结的旧仓始终不可卖。"""
+    sql(stock, "UPDATE security_catalog SET trade_n=?", (trade_n,))
+    assert await stock_target(stock, 300, 1) == friday
     await stock_target(stock, 200, 2)
     async with account_rpc(stock) as (stub, _, clock, _):
         clock.advance_to(clock.time_us() + 73 * 3_600_000_000)
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         (position,) = (await assets(stub)).positions
-        assert (position.volume, position.available_volume) == (200, 100)
+        assert (position.volume, position.available_volume) == (200, monday)

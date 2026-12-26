@@ -1,3 +1,4 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
 import { fmtTradePrice } from '@/lib/format'
 import { directionChip } from '@/components/ui/directionChip'
 import { describeFailureText } from '@/features/account/failureReason'
@@ -36,7 +37,7 @@ function PositionPlan({ before, target, directionReference, unit }: { before: nu
   </>
 }
 
-function ActionRow({ row, unit, showSizing }: { row: SymbolChain; unit: string; showSizing: boolean }) {
+function ActionRow({ row, label, unit, showSizing }: { row: SymbolChain; label: string; unit: string; showSizing: boolean }) {
   const { observedBefore: before, observedAfter: after, target, filled } = row
   const qty = (n: number) => [quantityText(Math.abs(n)), unit].filter(Boolean).join(' ')
   const direction = (n: number) => n > 0 ? '净多' : n < 0 ? '净空' : '净仓为零'
@@ -52,7 +53,7 @@ function ActionRow({ row, unit, showSizing }: { row: SymbolChain; unit: string; 
   const loss = row.tca?.slippage_bps == null ? null : -row.tca.slippage_bps
   const status = incomplete ? '未完成' : row.action === 'skipped' ? '跳过' : row.reached === true ? '已到位' : '到位状态未知'
   return <tr className="border-t border-line">
-    <td>{row.symbol}<span className={`ms-2 ${directionChip(after)}`}>{after == null ? '方向未知' : direction(after)}</span></td>
+    <td>{label}<span className={`ms-2 ${directionChip(after)}`}>{after == null ? '方向未知' : direction(after)}</span></td>
     <td>
       <PositionPlan before={before} target={target} directionReference={after} unit={unit} />
       {showSizing && row.sizing?.reference_price != null && <div className="num text-xs text-ink-3">
@@ -79,6 +80,7 @@ type ActionsTableProps = { model: ExecutionDetailModel | null; units?: BrokerCap
 export function ExecutionActionsTable({ model, units, currency, hideNoop, signalUnit }: ActionsTableProps) {
   const involved = signalUnit != null ? model?.symbols : model?.symbols.filter(s =>
     s.action !== 'aligned' || s.filled !== 0 || s.broken || s.reached === false || s.orders.length > 0)
+  const securityLabel = useSecurityNames(involved?.map(row => row.symbol) ?? [])
   if (model && !involved?.length) {
     if (hideNoop && model.hasReconciliation) return null
     const emptyPositions = snapshotPositions(model.artifacts, 'account_snapshot')?.length === 0 && snapshotPositions(model.artifacts, 'account_snapshot_before')?.length === 0
@@ -87,7 +89,7 @@ export function ExecutionActionsTable({ model, units, currency, hideNoop, signal
   return <JournalEvidenceTable label="本次调仓"><thead className="text-ink-3"><tr><th>品种</th><th>调仓计划</th><th>执行结果</th><th>成交表现 <span className="text-xs font-normal">到达中间价 → 成交均价 · 滑点损耗</span></th></tr></thead>
         <tbody key={model ? 'data' : 'pending'} className={model ? 'motion-safe:animate-[panel-fade-in_150ms_ease-out]' : undefined}>
           {!model && <JournalLoadingRow columns={4} />}
-          {involved?.map(row => <ActionRow key={row.symbol} row={row} showSizing={signalUnit != null}
+          {involved?.map(row => <ActionRow key={row.symbol} label={securityLabel(row.symbol)} row={row} showSizing={signalUnit != null}
             unit={signalUnit ?? quantityUnit(units, row.symbol, currency)} />)}
         </tbody></JournalEvidenceTable>
 }

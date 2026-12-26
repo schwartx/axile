@@ -58,6 +58,28 @@ def signal_account(path, *, portfolio_id=None, cron_expr="", market="cn_futures"
     )
 
 
+def stock_account(path):
+    """带 100 股手工冻结和证券静态资料的本地模拟账户。"""
+    from tests.support._business_facts_test_support import sql
+
+    create_portfolio(path, "cn_stock", "")
+    sql(
+        path,
+        "CREATE TABLE security_catalog AS SELECT '600000.SH' symbol, '浦发银行' sec_name, "
+        "1 sec_type1, 1 board, 0.01 price_tick, 1 trade_n",
+    )
+    shares = dict(symbol="600000.SH", direction="多头", volume=200, available_volume=100, market_value=None)
+    opening = dict(total_asset=10000, available_cash=8000, currency="CNY", positions=[shares])
+    create_account(
+        path,
+        portfolio_id=1,
+        market="cn_stock",
+        broker_type="rebalance_signal",
+        account_config=dict(quote_source=dict(kind="custom", code="test"), manual_assets=opening),
+        algorithm={"method": "SINGLE-MAKER", "params": {}},
+    )
+
+
 def create_portfolio(path, market, code):
     from tests.support._business_facts_test_support import sql
 

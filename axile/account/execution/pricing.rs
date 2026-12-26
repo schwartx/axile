@@ -85,6 +85,8 @@ pub struct Pricing<'a> {
     checks: Validation,
     kind: &'a str,
     signal: bool,
+    securities: HashMap<String, axile_storage::instrument_catalog::securities::Security>,
+    star_board: Option<u32>,
     session: HashMap<String, InstrumentRules>,
 }
 
@@ -249,7 +251,25 @@ impl<'a> Pricing<'a> {
         let signal = account.plugin.manifest["signal"] == true;
         let kind = account.instrument_kind();
         let mut session = HashMap::new();
-        if kind == "linear" || kind == "spot" || (signal && kind == "futures") {
+        let mut securities = HashMap::new();
+        let mut star_board = None;
+        if kind == "stock" && signal {
+            let mut names: Vec<_> = symbols.map(|(symbol, _)| symbol.to_owned()).collect();
+            // 掘金不同版本的板块编号未固定，使用同一资料源里的代表证券校对。
+            names.extend(["688001.SH".to_owned(), "600000.SH".to_owned()]);
+            securities =
+                axile_storage::instrument_catalog::securities::lookup(&account.path, &names)
+                    .map_err(|e| crate::runtime::Error::invalid(e.to_string()))?;
+            star_board = securities
+                .get("688001.SH")
+                .filter(|star| {
+                    star.board != 0
+                        && securities
+                            .get("600000.SH")
+                            .is_some_and(|main| main.board != star.board)
+                })
+                .map(|s| s.board);
+        } else if kind == "linear" || kind == "spot" || (signal && kind == "futures") {
             // 缺行情的品种逐项拒绝，不让模拟合约再次查询或中断整批。
             let requested: Vec<_> = symbols
                 .filter_map(|(symbol, weight)| {
@@ -265,9 +285,28 @@ impl<'a> Pricing<'a> {
         Ok(Self {
             assets,
             checks: Validation::new(account),
+            securities,
+            star_board,
             kind,
             signal,
             session,
+        })
+    }
+
+    pub(super) fn stock_lot(&self, symbol: &str) -> Option<(u32, u32)> {
+        let row = self.securities.get(symbol)?;
+        Some(match row.sec_type1 {
+            8 => (10, 10),
+            1 if symbol.ends_with(".BJ") => (100, 1),
+            1 if symbol.ends_with(".SH")
+                && self.star_board.map_or_else(
+                    || symbol.starts_with("688") || symbol.starts_with("689"),
+                    |board| row.board == board,
+                ) =>
+            {
+                (200, 1)
+            }
+            _ => (100, 100),
         })
     }
 
@@ -339,11 +378,16 @@ impl<'a> Pricing<'a> {
             } else {
                 (Stock::Gm, crate::gm::gm_tick_size(symbol))
             };
-            return Ok(Price::Ready(
-                stock.specification(symbol, rule, price)?,
-                None,
-                tick,
-            ));
+            let mut spec = stock.specification(symbol, rule, price)?;
+            if let Some((_, step)) = self.stock_lot(symbol) {
+                spec.4 = Some(f64::from(step));
+            } else if self.signal && matches!(spec.0.as_str(), "stock") {
+                return Err(crate::runtime::Error::invalid(format!(
+                    "{symbol} 缺少证券资料，请在高级设置中下载"
+                )));
+            }
+            let tick = self.securities.get(symbol).map(|r| r.price_tick).or(tick);
+            return Ok(Price::Ready(spec, None, tick));
         }
         let row = self
             .session

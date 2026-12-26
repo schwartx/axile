@@ -33,6 +33,7 @@ struct Local {
 struct Book {
     assets: Value,
     quotes: Value,
+    securities: Value,
     records: Vec<std::sync::Arc<Record>>,
 }
 

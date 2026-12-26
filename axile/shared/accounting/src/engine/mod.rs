@@ -56,6 +56,7 @@ pub struct Rules {
     pub offset: bool,
     pub dual: bool,
     pub stock: bool,
+    pub stock_lot: Option<(u32, u32)>,
     pub clear: bool,
     pub step: Option<f64>,
     pub min_notional: f64,

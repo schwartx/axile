@@ -568,6 +568,36 @@ impl Resident {
         Ok((header, Vec::new(), rows))
     }
 
+    /// 模拟股票收尾时校准可卖量。保留本轮执行、委托和中断状态。
+    pub fn refresh_simulated_stock(
+        &mut self,
+        revision: u64,
+        execution: Option<&str>,
+        mut basis: BasisRow,
+        day: &str,
+    ) -> LedgerResult<bool> {
+        if self.execution_revision(execution)? != revision
+            || !self.settled()
+            || !self.readable(None)
+        {
+            return Ok(false);
+        }
+        let book = snapshot(&mut basis, day)?;
+        // 同一版本、所有成交均已入账且各方向数量一致时，才接受柜台的持仓。
+        if !self.account.sync(
+            book,
+            basis.0 .1,
+            None,
+            None,
+            true,
+            &mut self.session.activity,
+        ) {
+            return Ok(false);
+        }
+        self.session.basis = Some(Basis::new(self.account.revision, basis));
+        Ok(true)
+    }
+
     pub fn refresh_cash(
         &mut self,
         revision: u64,

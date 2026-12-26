@@ -40,6 +40,7 @@ pub(crate) const FUND_FACTS: &[&str] = &[
 pub(crate) const POSITION_FACTS: &[&str] = &[
     "raw",
     "today_volume",
+    "stock_unlocks",
     "isolated",
     "position_cost",
     "position_profit",
@@ -346,10 +347,7 @@ pub(crate) fn restore_stock(
     let Some(rows) = stock_positions(current) else {
         return Ok(());
     };
-    if !rows
-        .values()
-        .any(|&(qty, free, today)| free < qty && today == 0.)
-    {
+    if !rows.values().any(|&(qty, free, _)| free < qty) {
         return Ok(());
     }
     let book = latest(connection, account_id, Scope::StockSettlement)?;
@@ -365,9 +363,27 @@ pub(crate) fn restore_stock(
         && saved["available_cash"].as_f64() == current["available_cash"].as_f64()
         && rows.len() == positions.len()
         && matches
-        && positions != rows
     {
-        *snapshot = book;
+        if positions != rows {
+            *snapshot = book;
+        } else {
+            // 执行观测只携带可卖数量。恢复本地账本的待解锁批次，保留最新估值。
+            let unlocks: HashMap<_, _> = saved["positions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((p["symbol"].as_str()?, p.get("stock_unlocks")?)))
+                .collect();
+            for p in snapshot["assets"]["positions"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                if let Some(batch) = p["symbol"].as_str().and_then(|s| unlocks.get(s)) {
+                    p["stock_unlocks"] = (*batch).clone();
+                }
+            }
+        }
     }
     Ok(())
 }

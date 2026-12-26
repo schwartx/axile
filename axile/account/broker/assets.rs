@@ -126,7 +126,10 @@ impl Broker {
         )?;
         let assets = serde_json::from_value(response.value)?;
         let scope = execution.map(String::from);
-        let cash_only = refresh && !matches!(assets, Assets::Wallet(_));
+        // 股票模拟柜台已按每只证券的交易制度结算。只刷新资金会让账本把
+        // T+0 和 T+2 买入都当成 T+1，并把错误的可卖量写进执行快照。
+        let local_stock = a.plugin.manifest["signal"] == true && a.instrument_kind() == "stock";
+        let cash_only = refresh && !local_stock && !matches!(assets, Assets::Wallet(_));
         // 柜台请求完成后才加锁，安装与读取使用同一版本。
         let (mut book, before);
         let installed = match assets {
@@ -142,7 +145,9 @@ impl Broker {
                 }
                 let basis = *basis;
                 (book, before) = ledger.begin_report();
-                if refresh {
+                if refresh && local_stock {
+                    book.refresh_simulated_stock(revision, execution, basis, &day)?
+                } else if refresh {
                     let (total, available, _, _, stamp, _, funds) = basis.0;
                     book.refresh_cash(
                         revision,

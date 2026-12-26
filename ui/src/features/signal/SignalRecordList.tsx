@@ -1,3 +1,4 @@
+import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
 import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation, useParams } from 'react-router'
 import { Link } from '@/components/ui/nav'
@@ -130,6 +131,7 @@ function SimulationEvidence({ accountId, record }: { accountId: number; record: 
   const raw = Object.entries(record.simulation?.strategy_target ?? {})
   const weight = record.simulation?.target_mode === 'weight'
   const showRaw = raw.length > 0 && (weight || raw.some(([symbol, value]) => record.targets[symbol] !== value))
+  const securityLabel = useSecurityNames(showRaw ? raw.map(([symbol]) => symbol) : [])
   const executionId = record.id
   const evidence = useRead(useCallback(async (signal: AbortSignal) => {
     const result = await getExecutionDetail(executionId, accountId, signal)
@@ -140,7 +142,7 @@ function SimulationEvidence({ accountId, record }: { accountId: number; record: 
       <h4 className="mb-1 font-medium">{weight ? '组合目标权重' : '组合原始目标数量'}</h4>
       <ul className="flex flex-wrap gap-x-5 gap-y-1">
         {raw.map(([symbol, value]) => <li className="num" key={symbol}>
-          {symbol} {weight ? quantity(value * 100) + '%' : quantity(value) + ' ' + record.quantity_unit}
+          {securityLabel(symbol)} {weight ? quantity(value * 100) + '%' : quantity(value) + ' ' + record.quantity_unit}
         </li>)}
       </ul>
     </div>}
@@ -308,6 +310,7 @@ function allocateSignalFees(
 export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRecord; orders: [string, { delta: number }][] }) {
   const { quantity_unit: unit, settlement_prices: prices, follow_ledger: ledger } = record
   const estimate = ledger?.status === 'insufficient_cash'
+  const securityLabel = useSecurityNames(orders.map(([symbol]) => symbol))
   const rows = orders.map(([symbol, { delta }]) => {
     const price = prices?.[symbol]
     return { symbol, delta, price, amount: record.order_amounts?.[symbol] }
@@ -331,7 +334,7 @@ export function SignalOrderEvidence({ record, orders }: { record: SignalOrderRec
         </thead>
         <tbody className="divide-y divide-line">
           {rows.map(({ symbol, delta, price, amount }) => <tr key={symbol}>
-            <th scope="row" className="font-medium">{symbol}</th>
+            <th scope="row" className="font-medium">{securityLabel(symbol)}</th>
             <td><SignalOrderQuantity delta={delta} unit={unit} /></td>
             <td className="num text-right">{price == null ? '—' : quantity(price)}</td>
             <td className="num text-right">{signalAmountText(amount)}</td>
@@ -415,6 +418,7 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
   const unchanged = !detailed && changes != null && relevantSymbols.length === 0
   const followed = !detailed && !ledger && record.followed_target
   const visibleSymbols = view === 'all' ? symbols : relevantSymbols
+  const securityLabel = useSecurityNames(visibleSymbols)
   const hasHiddenSymbols = symbols.length > relevantSymbols.length
   const nodeNote = node?.status === 'first' ? '首次生成'
     : node?.status === 'missing' ? '上一节点无结果'
@@ -471,7 +475,7 @@ export function SignalTargets({ record, detailed = false }: { record: SignalReco
                   : adjustments ? quantity(delta, true) : '—'}
               </>
               return <tr key={symbol}>
-                <th scope="row" className="py-1.5 pr-3 text-left font-medium [overflow-wrap:anywhere]">{symbol}</th>
+                <th scope="row" className="py-1.5 pr-3 text-left font-medium [overflow-wrap:anywhere]">{securityLabel(symbol)}</th>
                 {showOrders && <>
                   <td className="num">{adjustments && delta === 0
                     ? <span className="text-ink-3">无需调仓</span> : order}</td>

@@ -459,6 +459,13 @@ impl Job {
             if !self.leg.buy && qty == position.1 && qty == position.3 {
                 return Ok(qty);
             }
+            if let Some((minimum, step)) = self.rules.stock_lot {
+                return Ok(if qty >= f64::from(minimum) {
+                    qty - qty % f64::from(step)
+                } else {
+                    0.
+                });
+            }
             if self.symbol.ends_with(".SH")
                 && (self.symbol.starts_with("688") || self.symbol.starts_with("689"))
             {

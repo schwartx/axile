@@ -146,6 +146,24 @@ impl Account {
             return Ok(public::read(&plugin, &Value::Null, op, &args)?.value);
         }
         let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
+        if op == "signal_securities" {
+            use axile_storage::instrument_catalog::securities;
+            let mut saved = securities::lookup(&self.path, &symbols)
+                .map_err(|e| Error::invalid(e.to_string()))?;
+            let missing: Vec<_> = symbols.iter().filter(|s| !saved.contains_key(*s)).collect();
+            if !missing.is_empty() && source["kind"] == "gm" {
+                let (_, plugin, market) = signal_market(&self.path, source, follow)?;
+                let response =
+                    public::read(&plugin, &market, "securities", &json!({"symbols":missing}))?;
+                let rows: Vec<securities::Security> = serde_json::from_value(response.value)?;
+                if !rows.is_empty() {
+                    securities::save(&self.path, &rows)
+                        .map_err(|e| Error::invalid(e.to_string()))?;
+                    saved.extend(rows.into_iter().map(|row| (row.symbol.clone(), row)));
+                }
+            }
+            return Ok(json!(saved));
+        }
         if op == "signal_parameters" {
             if let Some(id) = follow {
                 return self.contract_parameters(id, symbols);
