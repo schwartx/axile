@@ -78,6 +78,9 @@ fn public_order(
     }
     native_identity.retain(|_, v| !v.is_empty());
     let priced = *filled > 0. && avg.is_finite() && *avg > 0.;
+    // 带原生身份的回报只显示柜台确认的更新时间，避免把本地补时当成柜台时间。
+    let show_update =
+        info.native_identity.is_none() || info.exchange_time.as_ref() == Some(updated);
     pb::LiveOrder {
         position_side: text(&info.position_side),
         avg_price: priced.then_some(*avg),
@@ -103,7 +106,7 @@ fn public_order(
         execution_id: execution,
         native_identity,
         uncertain: !activity::active(status) && !activity::terminal(status),
-        update_time: info.native_identity.is_none().then(|| updated.clone()),
+        update_time: show_update.then(|| updated.clone()),
         reason: text(&info.last_msg),
     }
 }
