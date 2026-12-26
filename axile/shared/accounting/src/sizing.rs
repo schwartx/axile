@@ -388,7 +388,8 @@ impl PlanPosition {
                     target = current;
                     unavailable = fixed;
                     reason = "BELOW_MIN_NOTIONAL";
-                } else {
+                } else if reason != SMALL {
+                    // 非零目标不足一步时，保留数量不可用或权重取整为零的原因。
                     reason = "PURE_REDUCE_BELOW_MIN_NOTIONAL";
                 }
             }
