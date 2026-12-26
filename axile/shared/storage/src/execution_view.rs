@@ -324,6 +324,33 @@ fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value 
         "source_before":source(before),"source_after":source(after)},"symbols":symbols})
 }
 
+/// 只用同一次执行的冻结输入补充换算依据，不把当前账户配置套到历史记录上。
+pub(crate) fn record_view(record: &Value) -> Value {
+    let mut view = build(
+        &record["result"],
+        &record["before_account_assets"],
+        OrderPrices::Confirmed,
+    );
+    let input = &record["input"];
+    let Some(mode) = input["target_mode"].as_str() else {
+        return view;
+    };
+    let precision = input["sizing_context"]["weight_precision"].as_f64();
+    for row in view["reconciliation"]["symbols"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if row["sizing"]["sizing_mode"] == mode {
+            let strategy = row["symbol"]
+                .as_str()
+                .and_then(|key| input["strategy_target"][key].as_f64());
+            crate::target_view::sizing_weights(&mut row["sizing"], strategy, precision);
+        }
+    }
+    view
+}
+
 pub(crate) fn build(result: &Value, before: &Value, prices: OrderPrices) -> Value {
     let before = if before.is_null() {
         &result["before_account_assets"]

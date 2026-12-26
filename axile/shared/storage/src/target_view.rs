@@ -111,6 +111,32 @@ fn row(raw: &Value, kind: &str) -> Option<Value> {
     Some(result)
 }
 
+/// 用本次策略输入和定量结果补充展示字段，不改写存储事实。
+pub fn sizing_weights(row: &mut Value, strategy: Option<f64>, precision: Option<f64>) {
+    match row["sizing_mode"].as_str() {
+        Some("quantity") => {
+            for field in [
+                "strategy_weight",
+                "account_weight",
+                "account_multiplier",
+                "weight_precision",
+            ] {
+                row[field] = Value::Null;
+            }
+        }
+        Some("weight") => {
+            row["strategy_weight"] = json!(strategy);
+            row["account_multiplier"] = json!(row["account_weight"]
+                .as_f64()
+                .zip(strategy.filter(|v| *v != 0.))
+                .map(|(target, raw)| target / raw)
+                .filter(|v| v.is_finite()));
+            row["weight_precision"] = json!(precision);
+        }
+        _ => {}
+    }
+}
+
 fn rows(
     evidence: &Value,
     kind: &str,
@@ -123,30 +149,15 @@ fn rows(
             continue;
         };
         row["symbol"] = json!(key);
-        if kind == "quantity" {
-            for field in [
-                "strategy_weight",
-                "account_weight",
-                "account_multiplier",
-                "weight_precision",
-            ] {
-                row[field] = Value::Null;
-            }
-        } else {
-            row["strategy_weight"] = strategy.get(key).cloned().unwrap_or(Value::Null);
-            row["account_weight"] = targets.get(key).unwrap_or(&raw["account_weight"]).clone();
-            row["account_multiplier"] = json!(targets
-                .get(key)
-                .and_then(Value::as_f64)
-                .zip(
-                    strategy
-                        .get(key)
-                        .and_then(Value::as_f64)
-                        .filter(|v| *v != 0.)
-                )
-                .map(|(target, raw)| target / raw));
-            row["weight_precision"] = evidence["target_context"]["weight_precision"].clone();
-        }
+        // 风控可将非零目标置零，只有旧记录缺少实际定量权重时才回退到账户目标。
+        row["account_weight"] = json!(raw["account_weight"]
+            .as_f64()
+            .or_else(|| targets.get(key)?.as_f64()));
+        sizing_weights(
+            &mut row,
+            strategy.get(key).and_then(Value::as_f64),
+            evidence["target_context"]["weight_precision"].as_f64(),
+        );
         rows.insert(key.to_owned(), row);
     }
     rows
@@ -216,11 +227,15 @@ fn sizing(
     result
 }
 
-fn equal_targets(previous: &Value, mode_name: &str, targets: &Map<String, Value>) -> bool {
+fn equal_targets(previous: &Value, snapshot: &Value, targets: &Map<String, Value>) -> bool {
     let Some(prior) = weights(&previous["normalized_weights"]) else {
         return false;
     };
-    mode(previous) == mode_name
+    // 只比较归一后的权重会复用被风控清零的旧数量，或把不同的策略权重拼入旧证据。
+    mode(previous) == mode(snapshot)
+        && previous["sizing_policy_key"] == snapshot["sizing_policy_key"]
+        && previous["raw_weights"] == snapshot["raw_weights"]
+        && previous["portfolio_closed_symbols"] == snapshot["portfolio_closed_symbols"]
         && targets.len() == prior.len()
         && targets.iter().all(|(key, value)| {
             value
@@ -336,9 +351,16 @@ pub(crate) fn project(
     let mut used_at = &snapshot["calculated_at"];
     let history;
     if projection.quantities.is_none() && !projection.inflight {
-        history = read_history()?;
+        history = if snapshot["sizing_policy_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty())
+        {
+            read_history()?
+        } else {
+            Vec::new()
+        };
         for prior in &history {
-            if !equal_targets(prior, mode(snapshot), normalized) {
+            if !equal_targets(prior, snapshot, normalized) {
                 continue;
             }
             let evidence = prior["execution_id"]

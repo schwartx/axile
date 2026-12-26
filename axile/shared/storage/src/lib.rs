@@ -118,7 +118,8 @@ pub mod account {
     pub use crate::receipts::{accept, cancel, lookup, open, start};
     pub use crate::schedule::record_schedule_skip;
     pub use crate::supplements::{cancel_groups, create_group, fingerprint, recover_supplements};
-    pub use crate::target_ops::{account_target_view, target_operation};
+    pub use crate::target_ops::{account_target_view, sizing_policy_key, target_operation};
+    pub use crate::target_view::sizing_weights;
 }
 #[cfg(feature = "python")]
 pub mod history;

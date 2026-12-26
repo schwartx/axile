@@ -128,7 +128,8 @@ impl Account {
                 return Ok(reply);
             }
         };
-        let facts = json!({"curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
+        let facts = json!({"strategy_target":raw["targets"],"weight_precision":config["weight_precision"],
+            "curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],
             "product_algorithms":{},"trade_rules":config["trade_rules"]});
         match self.with_query(|broker| self.preview_rows(broker, &facts)) {
@@ -184,6 +185,11 @@ impl Account {
                     .remove(&symbol)
                     .ok_or_else(|| Error::invalid("定量结果缺失"))?
             };
+            db::sizing_weights(
+                &mut row,
+                facts["strategy_target"][&symbol].as_f64(),
+                facts["weight_precision"].as_f64(),
+            );
             delta(&mut row, self.market_schedule == MarketSchedule::CnStock);
             rows.push(row);
         }

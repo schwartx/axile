@@ -40,7 +40,7 @@ def calculate_portfolio(context):
 
 | 模型 | 常用字段 |
 | --- | --- |
-| 账户资产 | `total_asset`、`available_cash`、`market_value`、`positions`、`currency`、`source` |
+| 账户资产 | `total_asset`、`available_cash`、`market_value`、`positions`、`currency`、`source`、`update_time` |
 | 持仓 | `symbol`、`volume`、`available_volume`、`direction`、`market_value`、`avg_price` |
 | 行情 | `symbol`、`last_price`、`bid_price`、`ask_price`、`timestamp`、`extra` |
 | 订单 | `order_id`、`symbol`、`direction`、`volume`、`filled_volume`、`status` |
@@ -65,6 +65,8 @@ quote = context.get_quote("rb2705")
 
 组合脚本直接通过 `context` 查询资产、行情、挂单和成交。依赖常驻账户内部属性或交易方法的脚本需要调整。
 
-预览从已核对的账本读取资产。试跑不会自动执行返回的目标。Python 代码仍在受信任的环境运行，请勿调用外部交易接口或遗留后台任务。
+账户试跑和调仓预览从最近核对的账本读取资产和持仓。查看 `context.account.update_time` 可以确认快照时间。行情可能比资产快照更新，按权重换算的数量也可能与正式调仓时不同。需要更新资产时，请先在账户详情点击“刷新账户资产”。正式调仓会在执行开始时重新核对资产。
+
+试跑不会自动执行返回的目标。Python 代码仍在受信任的环境运行，请勿调用外部交易接口或遗留后台任务。
 
 完整定义见 [Context 源码](https://github.com/schwartx/axile/blob/next/axile/portfolio/context.py) 和[统一模型目录](https://github.com/schwartx/axile/tree/next/axile/shared/models)。

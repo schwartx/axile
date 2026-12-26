@@ -254,6 +254,7 @@ impl<'a> Trade<'a> {
             &json!({"op":"last_target","account_id":account.account_id,"target_mode":mode}),
         )?;
         let mut snapshot = json!({"op":"append","by_account":true,"portfolio_id":portfolio,"account_id":account.account_id,
+            "sizing_policy_key":db::sizing_policy_key(config, mode.as_str().unwrap_or_default()),
             "raw_weights":raw["targets"],"target_mode":mode,"normalized_weights":normalized,"source":"execution","execution_id":self.key});
         self.facts = account.select_algorithm(config)?;
         self.facts["last_target"] = previous["target"]
@@ -380,6 +381,46 @@ impl<'a> Trade<'a> {
     }
 }
 
+// f64 的最短十进制表示最多 17 位有效数字。权重和杠杆的整数系数之积可放入 i128，
+// 独立保留十进制指数，避免极小的策略残差或精度先被截断。
+fn decimal_parts(value: f64) -> Option<(i128, i32)> {
+    let text = format!("{value:e}");
+    let (digits, power) = text.split_once('e')?;
+    let places = digits
+        .split_once('.')
+        .map_or(0, |(_, tail)| tail.len() as i32);
+    Some((
+        digits.replace('.', "").parse().ok()?,
+        power.parse::<i32>().ok()? - places,
+    ))
+}
+
+fn account_weight(weight: f64, leverage: f64, precision: f64) -> Option<f64> {
+    let (w, wp) = decimal_parts(weight)?;
+    let (l, lp) = decimal_parts(leverage)?;
+    let (1, step) = decimal_parts(precision)? else {
+        return None;
+    };
+    let mut value = w * l;
+    let mut power = wp + lp;
+    if power < step {
+        let Some(divisor) = 10_i128.checked_pow((step - power) as u32) else {
+            // 最大 34 位的系数小于半个这样的精度单位。
+            return Some(0.);
+        };
+        let units = value / divisor;
+        let twice = 2 * (value % divisor).abs();
+        // 正负方向均按最近偶数处理恰好半步的情况。
+        let up = twice > divisor || (twice == divisor && units % 2 != 0);
+        value = if up { units + value.signum() } else { units };
+        power = step;
+    }
+    format!("{value}e{power}")
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
 pub fn normalize(
     raw: &Value,
     long: f64,
@@ -410,10 +451,13 @@ pub fn normalize(
     }
     if raw["mode"] == "weight" {
         for value in targets.as_object_mut().unwrap().values_mut() {
-            let weight = value.as_f64().unwrap();
-            let scaled = weight * if weight > 0. { long } else { short };
-            let amount = (scaled / precision).round_ties_even() * precision;
-            *value = json!(format!("{amount:.6}").parse::<f64>().unwrap());
+            let weight = value
+                .as_f64()
+                .ok_or_else(|| Error::invalid("组合权重无效"))?;
+            let leverage = if weight > 0. { long } else { short };
+            let amount = account_weight(weight, leverage, precision)
+                .ok_or_else(|| Error::invalid("账户权重精度无效或换算超出范围"))?;
+            *value = json!(amount);
         }
     }
     Ok(targets)

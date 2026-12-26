@@ -2,12 +2,30 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::business_facts_ops::encode;
 use crate::error::AnalysisError;
 use crate::writer_scope;
+
+/// 只对影响定量的设置取摘要。快照不复制账户配置，历史读取也不查询当前设置。
+pub fn sizing_policy_key(account: &Value, mode: &str) -> String {
+    let mut rules = json!({
+        "broker_type": account["broker_type"],
+        "risk_symbols": account["risk_symbols"],
+        "forbidden_symbols": account["forbidden_symbols"],
+        "trade_rules": account["trade_rules"],
+    });
+    if mode == "weight" {
+        for key in ["weight_precision", "long_leverage", "short_leverage"] {
+            rules[key] = account[key].clone();
+        }
+    }
+    rules.sort_all_objects();
+    format!("{:x}", Sha256::digest(rules.to_string().as_bytes()))
+}
 
 const ROLES: [&str; 2] = ["raw_weights", "normalized_weights"];
 const HEAD_COLUMNS: &str = "id,portfolio_id,account_id,raw_weights_kind,normalized_weights_kind,weights_metadata,source,execution_id,calculated_at_us,target_mode";
@@ -95,6 +113,9 @@ pub(crate) fn encode_snapshot_weights(
     {
         metadata.insert("portfolio_closed_symbols".into(), symbols.clone());
     }
+    if let Some(key) = payload.get("sizing_policy_key").and_then(Value::as_str) {
+        metadata.insert("sizing_policy_key".into(), json!(key));
+    }
     head.insert("weights_metadata".into(), Value::Object(metadata));
     Ok((Value::Object(head), rows))
 }
@@ -140,6 +161,7 @@ pub(crate) fn decode_snapshot_weights(
         "sizing_prices",
         "portfolio_closed_symbols",
         "reference_quotes",
+        "sizing_policy_key",
     ] {
         if let Some(values) = head["weights_metadata"].get(field) {
             result.insert(field.into(), values.clone());

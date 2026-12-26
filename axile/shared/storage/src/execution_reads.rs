@@ -336,11 +336,7 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                     detail["before_account_assets"] = before["account_assets"].clone();
                 }
             }
-            detail["view"] = crate::execution_view::build(
-                &detail["result"],
-                &detail["before_account_assets"],
-                crate::execution_view::OrderPrices::Confirmed,
-            );
+            detail["view"] = crate::execution_view::record_view(&detail);
             Ok(detail)
         }
         "status" => persisted_status(connection, request),
