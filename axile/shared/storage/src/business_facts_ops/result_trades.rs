@@ -198,13 +198,14 @@ fn save_account_trades(
             let id = trade_key(symbol, trade_id, exchange, day)
                 .ok_or_else(|| facts_error("柜台成交缺少身份"))?;
             let conversion = info.conversion.as_ref();
+            let execution = owner
+                .as_ref()
+                .or_else(|| links.get(&(symbol.clone(), order.clone())));
             count += statement
                 .execute(params![
                     account,
                     id,
-                    owner
-                        .as_ref()
-                        .or_else(|| links.get(&(symbol.clone(), order.clone()))),
+                    execution,
                     symbol,
                     at,
                     json!(info.native_trade_id.as_ref().unwrap_or(trade_id)).to_string(),
@@ -222,6 +223,20 @@ fn save_account_trades(
                     info.realized_pnl
                 ])
                 .map_err(super::sql)?;
+            // 重启后补查的成交没有内存委托。只从原执行的唯一同向委托找回整份换算，
+            // 重放时也允许修复旧行，已记录的证据及历史归属不变。
+            if let (None, Some(execution), "BUY" | "SELL") = (conversion, execution, direction) {
+                if !order.trim().is_empty() {
+                    count += c
+                        .prepare_cached(include_str!("restore_order_conversion.sql"))
+                        .and_then(|mut restore| {
+                            restore.execute(params![
+                                account, execution, symbol, order, id, volume, price, direction
+                            ])
+                        })
+                        .map_err(super::sql)?;
+                }
+            }
         }
         if count > 0 {
             c.execute("INSERT INTO account_analysis(account_id,source_version,dirty_record) VALUES(?1,1,0)

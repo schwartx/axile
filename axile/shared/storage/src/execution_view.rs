@@ -1,6 +1,7 @@
 //! 从冻结事实临时组装执行详情；不保存摘要或对账副本。
+use axile_accounting::activity;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const EPS: f64 = 1e-9;
 
@@ -145,45 +146,106 @@ fn fee(trade: &Value, prices: OrderPrices) -> (Option<f64>, Option<&str>) {
     )
 }
 
-fn order_id(value: &Value) -> String {
-    match &value["order_id"] {
+fn identity(value: &Value) -> String {
+    match value {
         Value::String(id) => id.clone(),
         Value::Number(id) => id.to_string(),
         _ => String::new(),
     }
 }
 
-fn orders_tree(result: &Value, prices: OrderPrices) -> Vec<Value> {
-    let mut by_order: HashMap<String, Vec<Value>> = HashMap::new();
+// 收尾时仍在排队的委托可能继续成交。只采用同品种、同方向、身份明确的逐笔成交，
+// 与原累计量取较新进度，不把两者相加。历史委托和收尾决策保持原样。
+fn later_fills(symbol: &str, order: &Value, trades: &[&Value]) -> Option<(f64, f64, &'static str)> {
+    let volume = number(&order["volume"]).filter(|v| *v > 0.0)?;
+    let previous = number(&order["filled_volume"]).filter(|v| *v >= 0.0)?;
+    if order["symbol"] != symbol || side(&order["direction"]) == "none" {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    let (mut quantity, mut amount) = (0.0, 0.0);
+    for trade in trades {
+        let id = identity(&trade["trade_id"]);
+        if trade["symbol"] != symbol
+            || trade["direction"] != order["direction"]
+            || id.trim().is_empty()
+            || !ids.insert(id)
+        {
+            return None;
+        }
+        let qty = number(&trade["trade_volume"]).filter(|q| *q > 0.0)?;
+        let price = number(&trade["trade_price"]).filter(|p| *p > 0.0)?;
+        quantity += qty;
+        amount += qty * price;
+    }
+    let tolerance = volume * 1e-12;
+    if quantity <= previous + tolerance || quantity > volume + tolerance || !amount.is_finite() {
+        return None;
+    }
+    let average = amount / quantity;
+    if (quantity - volume).abs() <= tolerance {
+        Some((volume, average, activity::FILLED))
+    } else {
+        Some((quantity, average, activity::PARTIALLY_FILLED))
+    }
+}
+
+fn trade_view(trade: &Value, prices: OrderPrices) -> Value {
+    let (fee, asset) = fee(trade, prices);
+    let native = number(&trade["trade_value"]);
+    let conversion = &trade["value_conversion"];
+    json!({
+        "price":number(&trade["trade_price"]),"volume":number(&trade["trade_volume"]),
+        "value":converted(native,conversion),"native_value":native,
+        "price_currency":conversion["price_currency"],"value_currency":conversion["value_currency"],
+        "time":trade["trade_time"],"fee":fee,"fee_asset":asset
+    })
+}
+
+fn orders_tree(symbol: &str, result: &Value, prices: OrderPrices) -> Vec<Value> {
+    let mut by_order: HashMap<String, Vec<&Value>> = HashMap::new();
     for trade in array(&result["trades"]).iter().filter(|t| t.is_object()) {
-        let (fee, asset) = fee(trade, prices);
-        let native = number(&trade["trade_value"]);
-        let conversion = &trade["value_conversion"];
-        by_order.entry(order_id(trade)).or_default().push(json!({
-            "price":number(&trade["trade_price"]),"volume":number(&trade["trade_volume"]),
-            "value":converted(native,conversion),"native_value":native,
-            "price_currency":conversion["price_currency"],"value_currency":conversion["value_currency"],
-            "time":trade["trade_time"],"fee":fee,"fee_asset":asset
-        }));
+        by_order
+            .entry(identity(&trade["order_id"]))
+            .or_default()
+            .push(trade);
+    }
+    let mut counts = HashMap::<String, usize>::new();
+    for order in array(&result["orders"]) {
+        *counts.entry(identity(&order["order_id"])).or_default() += 1;
     }
     array(&result["orders"])
         .iter()
         .filter(|o| o.is_object())
         .map(|order| {
-            let id = order_id(order);
-            let trades = by_order.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-            let average = match prices {
+            let id = identity(&order["order_id"]);
+            let raw = by_order.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+            let trades: Vec<_> = raw.iter().map(|t| trade_view(t, prices)).collect();
+            let mut status = text(&order["status"]);
+            let mut filled = number(&order["filled_volume"]);
+            let mut average = match prices {
                 OrderPrices::Confirmed => {
-                    order_average(order, if id.is_empty() { &[] } else { trades })
+                    order_average(order, if id.is_empty() { &[] } else { &trades })
                 }
                 OrderPrices::Legacy => number(&order["avg_price"]),
             };
+            if matches!(prices, OrderPrices::Confirmed)
+                && activity::active(status)
+                && !id.trim().is_empty()
+                && counts[&id] == 1
+            {
+                if let Some((qty, avg, state)) = later_fills(symbol, order, raw) {
+                    filled = Some(qty);
+                    average = Some(avg);
+                    status = state;
+                }
+            }
             json!({
                 "order_id":id,"side":side(&order["direction"]),
                 "order_type":text(&order["order_type"]).rsplit('.').next().unwrap_or(""),
                 "price":number(&order["price"]),"avg_price":average,
                 "value_conversion":order["value_conversion"],"volume":number(&order["volume"]),
-                "filled_volume":number(&order["filled_volume"]),"status":text(&order["status"]),
+                "filled_volume":filled,"status":status,
                 "client_order_id":order["extra"]["client_order_id"].as_str(),
                 "trades":trades
             })
@@ -216,8 +278,13 @@ fn liquidity(
     }
 }
 
-fn tca(result: &Value, average: Option<f64>, sell: bool, prices: OrderPrices) -> Value {
-    let orders = array(&result["orders"]);
+fn tca(
+    result: &Value,
+    orders: &[Value],
+    average: Option<f64>,
+    sell: bool,
+    prices: OrderPrices,
+) -> Value {
     let trades = array(&result["trades"]);
     let tick = &result["first_tick"];
     let bid = number(&tick["bids"][0][0]);
@@ -246,7 +313,7 @@ fn tca(result: &Value, average: Option<f64>, sell: bool, prices: OrderPrices) ->
         fees = fees.zip(amount).map(|(total, value)| total + value);
         asset = asset.or(currency);
     }
-    json!({"n_orders":orders.len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
+    json!({"n_orders":array(&result["orders"]).len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
         "arrival_mid":mid,"slippage_bps":slippage,"liquidity":liquidity(average,bid,ask,sell),
         "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":fees.and(asset)})
 }
@@ -260,7 +327,19 @@ fn symbol_row(
     prices: OrderPrices,
 ) -> Value {
     let target = number(&result["target_volume"]);
-    let orders = orders_tree(result, prices);
+    let orders = orders_tree(symbol, result, prices);
+    // 持仓变动只覆盖收尾时刻，后续成交不能倒算成收尾时的持仓偏差。
+    let at_close: f64 = array(&result["orders"])
+        .iter()
+        .map(|o| {
+            let qty = number(&o["filled_volume"]).unwrap_or_default().abs();
+            if side(&o["direction"]) == "sell" {
+                -qty
+            } else {
+                qty
+            }
+        })
+        .sum();
     let (filled, value, native, average) = filled(&orders, prices);
     let moved = after.zip(before).map(|(a, b)| a - b);
     let (ratio, reached) = match target.zip(after) {
@@ -288,8 +367,8 @@ fn symbol_row(
         "position_confirmed":result["position_confirmed"],
         "target":target,"filled":filled,"filled_value":value,"value_currency":currency_or("value_currency"),
         "filled_native_value":native,"native_currency":currency_or("price_currency"),"avg_price":average,
-        "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-filled),
-        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,average,filled<0.0,prices),
+        "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-at_close),
+        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,&orders,average,filled<0.0,prices),
         "orders":orders})
 }
 
