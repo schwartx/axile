@@ -644,7 +644,7 @@ impl Account {
         row: &TradeRow,
         side: Option<(i8, Offset)>,
         unit: Option<f64>,
-        freeze_open: bool,
+        cash_stock: bool,
     ) -> bool {
         let unit = unit
             .or_else(|| self.orders.get(&key)?.read().unit)
@@ -653,7 +653,9 @@ impl Account {
                 live.indices(&key.0)
                     .iter()
                     .find_map(|&i| live.book().legs[i].data.unit)
-            });
+            })
+            // 现货股票按股计价，首次买入时可能没有委托乘数和既有持仓。
+            .or(cash_stock.then_some(1.));
         let live = match self.record(&key, row, unit) {
             Ok(live) => live,
             Err(deliver) => return deliver,
@@ -674,7 +676,7 @@ impl Account {
             // @trace 已记录成交数量，合约乘数缺失或无效，需核对持仓
             trace!(qty, price, unit);
             self.invalid = true;
-        } else if freeze_open && matches!(offset, Offset::Open { .. }) {
+        } else if cash_stock && matches!(offset, Offset::Open { .. }) {
             live.freeze(&key.0, sign, qty);
         }
         true
