@@ -932,6 +932,13 @@ impl Job {
                 if f.code == "COMMON.ACCOUNT_CONTROL.REPLACE_DEFERRED" {
                     op.cancels.remove(&key.1);
                     op.result = Some(Err(f));
+                } else if f.code == "COMMON.ACCOUNT_CONTROL.BLOCKED" {
+                    // 额度已在发送前拒绝撤单。保留原委托归属，禁止自动重撤或补单。
+                    f.message = format!(
+                        "{}，撤单请求未发送，原委托 {} {} 可能仍有效",
+                        f.message, key.0, key.1
+                    );
+                    op.result = Some(Err(f));
                 } else if f.code == "COMMON.CANCEL.RESTRICTED" {
                     op.result = Some(Err(f));
                 } else {

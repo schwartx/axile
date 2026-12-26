@@ -1,6 +1,6 @@
 import { shanghaiLabel } from '@/features/history/costs'
 import { algorithmTimeLabel } from '@/features/account/algorithmSchedule'
-import { catalogEvidence } from '@/features/history/executionErrorAdapter'
+import { catalogEvidence, terminationRisk } from '@/features/history/executionErrorAdapter'
 import { executionOutcome, isSessionClosedSkip, outcomeOf, type OutcomeView } from '@/features/account/executionOutcome'
 import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import { recordOrders } from './recordOrders'
@@ -41,8 +41,8 @@ export interface SymbolChain {
   action: ChainAction
   /** 执行前带号持仓。 */
   before: number
-  /** 执行后带号持仓。 */
-  after: number
+  /** 执行后带号持仓，待核对时不把查询值或缺失值当成确认空仓。 */
+  after: number | null
   observedBefore: number | null
   observedAfter: number | null
   positionPending: boolean
@@ -163,7 +163,7 @@ export interface ExecutionDetailModel {
   conclusion: OutcomeView
   /** 执行任务状态真源；旧记录或接口不可用时为 null。 */
   task: ExecutionStatus | null
-  /** worker 被强制停止且无法确认挂单状态时的风险提示。 */
+  /** 终止时无法确认挂单状态的风险提示。 */
   terminationWarning: string | null
 }
 
@@ -385,16 +385,19 @@ function buildSymbolChain(
 ): SymbolChain {
   const symbol = asStr(recon.symbol)
   const before = asNum(recon.before) ?? 0
-  const after = asNum(recon.after) ?? 0
+  // 与存储层的对账口径一致。开仓被阻断时可能只有原因码，没有显式 false。
+  const positionPending = recon.position_confirmed === false || recon.reason_code === 'COMMON.POSITION.UNCONFIRMED'
+  const after = positionPending ? null : asNum(recon.after) ?? 0
   const target = asNum(recon.target)
   // PARTIAL 也可能是持仓已到位但订单收尾失败；执行状态不能覆盖持仓对账事实。
-  const reached = typeof recon.reached === 'boolean' ? recon.reached : null
+  const reached = !positionPending && typeof recon.reached === 'boolean' ? recon.reached : null
   const order = orders.get(symbol)
   const decision = decisions.get(symbol)
   const skipReason = skips.get(symbol)
   const sizing = asDict(recon.sizing) as TargetSizingRow | null
 
-  let action: ChainAction = target != null ? plannedPositionAction(before, target) : Math.abs(after - before) < 1e-9 ? 'aligned' : 'reduce'
+  let action: ChainAction = target != null ? plannedPositionAction(before, target)
+    : after == null ? 'skipped' : Math.abs(after - before) < 1e-9 ? 'aligned' : 'reduce'
   let reason = ''
   if (skipReason) {
     reason = skipReason
@@ -426,8 +429,8 @@ function buildSymbolChain(
     before,
     after,
     observedBefore: asNum(recon.before),
-    observedAfter: asNum(recon.after),
-    positionPending: recon.position_confirmed === false,
+    observedAfter: positionPending ? null : asNum(recon.after),
+    positionPending,
     queriedAfter: asNum(recon.position_observed),
     expectedAfter: asNum(recon.expected_volume),
     target,
@@ -443,9 +446,9 @@ function buildSymbolChain(
     terminalStatus,
     clientOrderId: order?.clientOrderId ?? null,
     legSeconds: diffSeconds(startedAt, order?.ts ?? null),
-    attainedRatio: asNum(recon.attained_ratio),
+    attainedRatio: positionPending ? null : asNum(recon.attained_ratio),
     reached,
-    drift: asNum(recon.drift) ?? 0,
+    drift: positionPending ? 0 : asNum(recon.drift) ?? 0,
     pnlBefore: pnlBefore.get(symbol) ?? null,
     pnlAfter: pnlAfter.get(symbol) ?? null,
     tca: (asDict(recon.tca) as SymbolTca | null) ?? null,
@@ -966,11 +969,7 @@ export function buildExecutionDetail(
   const failure = conclusion.sessionScope !== 'all' && ['FAILED', 'BLOCKED', 'PARTIAL'].includes(conclusion.state) && !!conclusion.reason
     ? describeFailureText(conclusion.reason || task?.error || '执行过程发生错误')
     : null
-  const terminatedDetails = asDict(eventAt(events, 'execution_terminated')?.details)
-  const termination = asDict(terminatedDetails?.termination)
-  const terminationWarning = termination?.forced === true && termination.cancel_unconfirmed === true
-    ? 'worker 已强制停止，挂单状态未确认'
-    : null
+  const terminationWarning = terminationRisk(task?.status ?? summary?.task_status, summary?.termination, events)
 
   return {
     header,

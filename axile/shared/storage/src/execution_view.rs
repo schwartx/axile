@@ -519,6 +519,15 @@ pub(crate) fn record_view(record: &Value) -> Value {
         &record["before_account_assets"],
         OrderPrices::Confirmed,
     );
+    // 终止时的挂单风险独立于执行事件。只投影确认标记，不复制逐单审计载荷。
+    let result = &record["result"];
+    let stop = &result["termination"];
+    if result["task_status"] == "TERMINATED" && stop["cancel_unconfirmed"].is_boolean() {
+        view["termination"] = json!({
+            "cancel_unconfirmed": stop["cancel_unconfirmed"],
+            "forced": stop["forced"].as_bool(),
+        });
+    }
     let input = &record["input"];
     let Some(mode) = input["target_mode"].as_str() else {
         return view;

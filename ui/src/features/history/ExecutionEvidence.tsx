@@ -46,12 +46,16 @@ function ActionRow({ row, unit }: { row: SymbolChain; unit: string }) {
   const fills = filled ? `${filled > 0 ? '净买入' : '净卖出'} ${qty(filled)}` : hasTrades ? '净成交为零' : '未记录成交'
   const loss = row.tca?.slippage_bps == null ? null : -row.tca.slippage_bps
   const status = incomplete ? '未完成' : row.action === 'skipped' ? '跳过' : row.reached === true ? '已到位' : '到位状态未知'
+  const queried = row.queriedAfter
+  const position = row.positionPending
+    ? '执行结束时持仓待核对' + (queried == null ? '' : ` · 交易接口查询 ${queried < 0 ? '−' : ''}${qty(queried)}`)
+    : after == null ? '执行后持仓未知' : `${before === after ? '仍持' : '现持'} ${qty(after)}`
   return <tr className="border-t border-line">
     <td>{row.symbol}<span className={`ms-2 ${directionChip(after)}`}>{after == null ? '方向未知' : direction(after)}</span></td>
     <td><PositionPlan before={before} target={target} directionReference={after} unit={unit} /></td>
     <td className="whitespace-normal">
       <span className={incomplete ? `${chip} bg-warn-soft text-warn` : 'text-ink-2'}>{status}</span>
-      <span className="ms-2">{filled !== 0 ? <span className={directionChip(filled)}>{fills}</span> : fills}，{after == null ? '执行后持仓未知' : `${before === after ? '仍持' : '现持'} ${qty(after)}`}{gap != null && gap > 0 && `，距目标 ${qty(gap)}`}</span>
+      <span className="ms-2">{filled !== 0 ? <span className={directionChip(filled)}>{fills}</span> : fills}，{position}{gap != null && gap > 0 && `，距目标 ${qty(gap)}`}</span>
       {reason && <div className="text-xs text-ink-2">{reason}</div>}
     </td>
     <td className="num">{amount(row.tca?.arrival_mid ?? null)} → {amount(row.avgPrice)}
@@ -63,7 +67,7 @@ function ActionRow({ row, unit }: { row: SymbolChain; unit: string }) {
 type ActionsTableProps = { model: ExecutionDetailModel | null; units?: BrokerCapability['units']; currency: string; hideNoop?: boolean }
 
 export function ExecutionActionsTable({ model, units, currency, hideNoop }: ActionsTableProps) {
-  const involved = model?.symbols.filter(s => s.action !== 'aligned' || s.filled !== 0 || s.broken || s.reached === false || s.orders.some(o => (o.filled_volume ?? 0) > 0))
+  const involved = model?.symbols.filter(s => s.action !== 'aligned' || s.filled !== 0 || s.broken || s.positionPending || s.reached === false || s.orders.some(o => (o.filled_volume ?? 0) > 0))
   if (model && !involved?.length) {
     if (hideNoop && model.hasReconciliation) return null
     const emptyPositions = snapshotPositions(model.artifacts, 'account_snapshot')?.length === 0 && snapshotPositions(model.artifacts, 'account_snapshot_before')?.length === 0

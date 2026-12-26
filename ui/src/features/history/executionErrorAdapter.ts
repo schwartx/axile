@@ -82,6 +82,18 @@ export function terminationReason(state?: string | null, reason?: string | null)
   return state === 'TERMINATED' && typeof reason === 'string' && reason.trim() ? reason : null
 }
 
+/** 优先使用记录中终止当时的核对结果。旧记录只有终止事件时保留事件证据。 */
+export function terminationRisk(state: unknown, saved: unknown, events: ExecutionEvent[] = []): string | null {
+  if (state != null && state !== 'TERMINATED') return null
+  const facts = dict(saved)
+  const stop = typeof facts.cancel_unconfirmed === 'boolean'
+    ? facts : dict(events.find(event => event.event_type === 'execution_terminated')?.details?.termination)
+  if (stop.cancel_unconfirmed !== true) return null
+  return stop.forced === true
+    ? 'worker 已强制停止，挂单状态未确认'
+    : '终止时挂单状态未确认，原委托可能仍有效，请核对当日委托与成交'
+}
+
 /** 技术载荷只在专用适配器解析；既有原文逐字保留。 */
 export function buildExecutionErrorInfo(input: {
   accountId: number; executionId?: string | null; recordId?: number | null; record?: ExecuteRecord | null
@@ -107,6 +119,12 @@ export function buildExecutionErrorInfo(input: {
   const archived = terminationReason(input.record?.task_status, input.record?.termination_reason)
   if (stop) details.push({ label: '执行状态 · 终止原因', value: stop })
   if (archived && archived !== stop) details.push({ label: '执行记录 · 终止原因', value: archived })
+  const record = input.record
+  const saved = typeof record?.termination_cancel_unconfirmed === 'boolean'
+    ? { cancel_unconfirmed: record.termination_cancel_unconfirmed, forced: record.termination_forced }
+    : dict(record?.result).termination
+  const risk = terminationRisk(input.status?.status ?? record?.task_status, saved, input.events)
+  if (risk) details.push({ label: '终止时的委托状态', value: risk })
   for (const event of input.events ?? []) {
     const catalog = catalogEvidence(event)
     if (catalog) details.push(catalog)
