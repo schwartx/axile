@@ -34,6 +34,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/portfolio/{portfolio_id}/archive", post(archive))
         .route("/portfolio/{portfolio_id}/restore", post(restore))
         .route("/portfolio/{portfolio_id}/target_snapshot", get(snapshot))
+        .route("/portfolio/target_snapshots", get(snapshots))
         .route(
             "/portfolio/{portfolio_id}/target_snapshot/refresh",
             post(refresh_portfolio),
@@ -74,6 +75,24 @@ async fn list(State(app): State<App>, q: Params) -> Result<Json<Value>> {
 
 async fn info(State(app): State<App>, PortfolioId(id): PortfolioId) -> Result<Json<Value>> {
     app.operation(portfolio_query, json!({"op":"get","portfolio_id":id}))
+        .await
+        .map(Json)
+}
+
+// 列表首屏按组读取，限制每个读事务的大小，不触发计算或写入。
+async fn snapshots(State(app): State<App>, q: Params) -> Result<Json<Value>> {
+    q.only(&["ids"])?;
+    let mut ids = Vec::new();
+    for item in q.required("ids")?.split(',') {
+        let id = super::params::decimal_id(item)
+            .filter(|id| *id > 0)
+            .ok_or_else(|| Error::invalid("组合 ID 必须为正整数"))?;
+        if ids.len() >= 50 {
+            return Err(Error::invalid("一次最多读取 50 个组合目标"));
+        }
+        ids.push(id);
+    }
+    app.operation(portfolio_query, json!({"op":"target_snapshots","ids":ids}))
         .await
         .map(Json)
 }
