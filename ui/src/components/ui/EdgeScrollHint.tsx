@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useScrollEdges } from '@/hooks/useScrollEdges'
 
@@ -11,6 +11,26 @@ export function EdgeScrollHint({ edge, visible, target, label = '导航', classN
   className?: string
 }) {
   const Icon = edge === 'up' ? ChevronUp : ChevronDown
+  const hint = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const arrow = hint.current
+    const viewport = target.current
+    if (visible || !viewport || !arrow?.contains(document.activeElement)) return
+    // 让焦点跟随尚可用的反向箭头。缩放后两端都消失时，留在原滚动区。
+    const other = arrow.parentElement?.querySelector<HTMLButtonElement>(':scope > [data-scroll-edge] > button[tabindex="0"]')
+    if (other) {
+      other.focus({ preventScroll: true })
+      return
+    }
+    if (!viewport.hasAttribute('tabindex')) {
+      viewport.tabIndex = -1
+      viewport.addEventListener('blur', () => {
+        if (viewport.tabIndex === -1) viewport.removeAttribute('tabindex')
+      }, { once: true })
+    }
+    viewport.focus({ preventScroll: true })
+  }, [visible, target])
+
   const nudge = () => {
     const el = target.current
     if (!el) return
@@ -22,6 +42,8 @@ export function EdgeScrollHint({ edge, visible, target, label = '导航', classN
   }
   return (
     <div
+      ref={hint}
+      data-scroll-edge={edge}
       aria-hidden={!visible}
       className={`pointer-events-none absolute inset-x-0 z-[2] flex h-5 to-transparent transition-opacity duration-200 motion-reduce:transition-none ${className} ${
         edge === 'up' ? 'top-0 items-start bg-gradient-to-b' : 'bottom-0 items-end bg-gradient-to-t'

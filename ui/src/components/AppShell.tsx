@@ -1,3 +1,4 @@
+import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { GlobalErrorContext } from '@/lib/errorPresentation'
 import { useCallback, useRef, useState } from 'react'
 import { BellRing, Settings2 } from 'lucide-react'
@@ -16,14 +17,14 @@ const SIDEBAR_COLLAPSED_KEY = 'axon.sidebarCollapsed'
 const settingsSections = [
   {
     id: 'alert', label: '告警通知', searchLabel: '系统告警', icon: <BellRing size={16} aria-hidden />,
-    searchItems: ['通知配置', '飞书 Webhook', '自定义执行通知函数', '最近一次告警'],
+    searchItems: ['浏览器通知', '通知配置', '飞书 Webhook', '自定义执行通知函数', '最近一次告警'],
     content: <SystemConfigPage section="alert" />,
   },
   {
     id: 'advanced', label: '高级设置', icon: <Settings2 size={16} aria-hidden />,
     searchItems: [
       '界面', '浏览器标签标题', '存储', '数据库地址', '数据传送', '期货合约资料',
-      '运行与日志', '运行环境', '日志滚动', '日志目录', '自定义算法', '添加算法目录', '按模块名添加',
+      '运行', '运行环境', '自定义算法', '添加算法目录', '按模块名添加',
     ],
     content: <SystemConfigPage section="advanced" />,
   },
@@ -33,12 +34,12 @@ const settingsSections = [
 export function AppShell() {
   const [navigationOpen, setNavigationOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
-    typeof window !== 'undefined' && window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true',
+    readLayoutPreference(SIDEBAR_COLLAPSED_KEY) === 'true',
   )
   const toggleSidebar = () => {
     const collapsed = !sidebarCollapsed
     setSidebarCollapsed(collapsed)
-    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed))
+    saveLayoutPreference(SIDEBAR_COLLAPSED_KEY, collapsed)
   }
   const [pageHeader, setPageHeader] = useState<HTMLDivElement | null>(null)
   const navigationTriggerRef = useRef<HTMLButtonElement>(null)
@@ -68,7 +69,7 @@ export function AppShell() {
         navigationTriggerRef={navigationTriggerRef}
         onClose={closeNavigation}
       />
-      <div className="flex min-w-0 flex-1 flex-col bg-bg md:rounded-tl-xl">
+      <div inert={navigationOpen} className="flex min-w-0 flex-1 flex-col bg-bg md:rounded-tl-xl">
         <TopBar pageHeaderRef={setPageHeader} navigationTriggerRef={navigationTriggerRef} onOpenNavigation={() => setNavigationOpen(true)}
           sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
         {/* 内容列在导航栏右侧的余量里居中；不设全局最小宽，窄视口（高 zoom）下

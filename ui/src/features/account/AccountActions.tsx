@@ -6,6 +6,7 @@ import type { ExecutionTerminateMode } from '@/lib/api/executions'
 import { ConfirmModal, type ConfirmSpec } from '@/components/ui/ConfirmModal'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { topModal } from '@/components/ui/modalContext'
 
 interface AccountActionsProps {
   name: string
@@ -27,7 +28,7 @@ interface AccountActionsProps {
   onDelete: () => void
 }
 
-const BTN = 'cursor-pointer whitespace-nowrap rounded-lg border px-3 py-1.5 text-[14px]'
+const BTN = 'cursor-pointer whitespace-nowrap rounded-lg border px-3 py-1.5 text-[14px] max-[380px]:w-full'
 
 /** 主操作说明气泡：hover 满 2s 才出，压制掠过噪音；不弹窗。 */
 const ACTION_TIP_MS = 2000
@@ -72,11 +73,24 @@ export function AccountActions(props: AccountActionsProps) {
 
   useEffect(() => {
     if (!menuOpen) return
-    const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) closeMenu()
+    // 归档确认挂在菜单子树，确认期间保持菜单挂载，先让内层处理焦点和 Escape。
+    const outside = (event: Event) => {
+      if (!topModal() && !ref.current?.contains(event.target as Node)) closeMenu()
     }
-    document.addEventListener('click', onDoc)
-    return () => document.removeEventListener('click', onDoc)
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || topModal()) return
+      event.preventDefault()
+      closeMenu()
+      menuTrigger.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+      document.removeEventListener('keydown', escape)
+    }
   }, [menuOpen])
 
   const execTip = (
@@ -116,7 +130,7 @@ export function AccountActions(props: AccountActionsProps) {
     'flex min-h-7 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm text-ink-1 hover:bg-option-hover focus-visible:bg-option-hover'
 
   return (
-    <div className="ml-auto flex flex-none items-center gap-2">
+    <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 max-[380px]:grid max-[380px]:w-full max-[380px]:grid-cols-2">
       {/* 主操作槽：同一按钮跨 running 存活，壳/提示/动作随态切，标签走日记式换字。
           两态若拆成两个分支会各自挂载，InkRewrite 当首帧不播——必须合一。 */}
       <Tooltip content={props.terminating ? '终止请求已发出，正在停止…' : props.runDisabledReason ?? (active ? terminateTip : execTip)} delay={ACTION_TIP_MS} arrow>
@@ -168,7 +182,7 @@ export function AccountActions(props: AccountActionsProps) {
       {/* ⋯ 仅留罕见/不可逆的配置类动作 */}
       <div className="relative" ref={ref}>
         <button
-          className="cursor-pointer rounded-md px-1.5 text-[23px] leading-none text-ink-3 hover:bg-fill hover:text-ink-1"
+          className="cursor-pointer rounded-md px-1.5 text-[23px] leading-none text-ink-3 hover:bg-fill hover:text-ink-1 max-[380px]:w-full max-[380px]:py-1.5 max-[380px]:text-sm"
           onClick={(e) => {
             e.stopPropagation()
             if (menuOpen) closeMenu()
@@ -178,10 +192,11 @@ export function AccountActions(props: AccountActionsProps) {
           aria-label="更多操作"
           aria-expanded={menuOpen}
         >
-          ⋯
+          <span className="max-[380px]:hidden">⋯</span>
+          <span className="min-[380px]:hidden">更多操作</span>
         </button>
         {menuMounted && (
-          <div
+          <div inert={!menuOpen}
             className={`${menuOpen ? 'select-pop-in' : 'select-pop-out'} absolute right-0 z-[37] mt-1.5 min-w-[170px] rounded-xl border border-line bg-popover p-1 shadow-popover`}
             onAnimationEnd={() => {
               if (!menuOpen) setMenuMounted(false)
@@ -191,7 +206,7 @@ export function AccountActions(props: AccountActionsProps) {
               <Pencil size={16} className="shrink-0" aria-hidden />
               <span>编辑账户</span>
             </button>
-            <button className={menuItem} onClick={() => { closeMenu(); props.onCopy() }}>
+            <button className={menuItem} onClick={() => { closeMenu(); menuTrigger.current?.focus({ preventScroll: true }); props.onCopy() }}>
               <Copy size={16} className="shrink-0" aria-hidden />
               <span>复制账户</span>
             </button>
@@ -205,6 +220,7 @@ export function AccountActions(props: AccountActionsProps) {
               className={menuItem}
               onClick={() => {
                 closeMenu()
+                menuTrigger.current?.focus({ preventScroll: true })
                 setConfirm({
                   title: '删除账户',
                   body: `删除 ${props.name} 及其全部执行和配置变更记录。此操作不可撤销。`,
