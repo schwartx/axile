@@ -1,4 +1,4 @@
-import { currentReplayQuote, defaultReplayPriceView, replayOnBookOrder, replayPriceY, type ReplayChartLayout, type ReplayPriceView } from '@/features/replay/chartGeometry'
+import { currentReplayQuote, defaultReplayPriceView, replayOnBookOrder, replayPriceY, replayQuoteEnd, type ReplayChartLayout, type ReplayPriceView } from '@/features/replay/chartGeometry'
 import type { ReplayGap, ReplayLevel, ReplayOrder, ReplayProjection, ReplayQuote, ReplayTrade } from '@/features/replay/types'
 
 export interface RecordedDepthLevel extends ReplayLevel { side: '买' | '卖'; rank: number | null }
@@ -20,6 +20,21 @@ export function replayBestLevel(quote: ReplayQuote, side: '买' | '卖'): Record
     if (!best || (side === '买' ? level.price > best.price : level.price < best.price)) best = level
   }
   return best ? { ...best, side, rank: 1 } : undefined
+}
+
+/** 快照的有效区间和买卖一档只随录制变化；保留空行，避免跨无效报价连线。 */
+export function replayBestQuotes(quotes: ReplayQuote[], gaps: ReplayGap[], through: number) {
+  return quotes.map((quote, index) => {
+    const next = quotes[index + 1]
+    const valid = currentReplayQuote(quote, quote.time_us, gaps)
+    const end = valid ? replayQuoteEnd(quote, next?.time_us ?? through, through, gaps) : quote.time_us
+    return {
+      time_us: quote.time_us, end,
+      bid: valid ? replayBestLevel(quote, '买')?.price : undefined,
+      ask: valid ? replayBestLevel(quote, '卖')?.price : undefined,
+      join: next != null && end === next.time_us && quote.recording_id === next.recording_id,
+    }
+  })
 }
 
 export function replayObservedPriceView(quotes: ReplayQuote[], orders: ReplayOrder[], trades: ReplayTrade[], tick?: number | null): ReplayPriceView | null {

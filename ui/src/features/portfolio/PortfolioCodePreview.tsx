@@ -61,6 +61,10 @@ export function PortfolioCodePreview({ portfolio, selected, onClose, onSelect }:
 
   return (
     <dialog ref={dialogRef} aria-labelledby="portfolio-code-title" onCancel={(event) => { event.preventDefault(); dismiss() }}
+      onKeyDown={event => {
+        // 保留原生 dialog 的 cancel 和焦点循环，不让外层账户设置先处理同一次按键。
+        if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation()
+      }}
       onClick={(event) => { if (event.target === event.currentTarget) dismiss() }}
       data-closing={closing || undefined}
       className="code-preview-dialog fixed inset-0 m-auto h-[min(760px,88dvh)] max-h-[88dvh] w-[min(1100px,94vw)] max-w-[94vw] overflow-hidden rounded-[18px] border border-line bg-surface p-0 text-ink-1 shadow-xl">

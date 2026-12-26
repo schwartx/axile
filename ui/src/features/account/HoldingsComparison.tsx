@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton'
 import { HoldingsPreviewTable } from '@/features/account/HoldingsPreviewTable'
@@ -12,11 +12,11 @@ const DEFAULT_SPLIT = 28
 const SPLIT_KEY = 'axon.holdings.summarySplit'
 const COLLAPSE_WIDTH = 100
 const MAX_SPLIT = 50
-const PANE_GRID = 'grid gap-4 @min-[40rem]/holdings:grid-cols-[minmax(0,var(--holdings-split))_minmax(0,1fr)] @min-[40rem]/holdings:gap-0'
+const PANE_GRID = 'flex flex-col gap-4 @min-[40rem]/holdings:grid @min-[40rem]/holdings:gap-0'
 const SUMMARY_PANE = 'min-w-0 border-t border-line pt-3'
 const TABLE_PANE = 'min-w-0 @min-[40rem]/holdings:col-start-2 @min-[40rem]/holdings:pl-5'
 
-type PreviewProps = Omit<ComponentProps<typeof HoldingsPreviewTable>, 'numericWidths' | 'onNumericWidthsChange'>
+type PreviewProps = Omit<ComponentProps<typeof HoldingsPreviewTable>, 'height' | 'numericWidths' | 'onNumericWidthsChange'>
 
 export function HoldingsComparison({ observation, actions, summary, table }: {
   observation?: ReactNode
@@ -32,7 +32,6 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
     } catch { return DEFAULT_SPLIT }
   })
   const [numericWidths, setNumericWidths] = useState<number[] | null>(null)
-  const dragOrigin = useRef(0)
   const [limit, setLimit] = useState(maxHeight)
   const [preferredHeight, setPreferredHeight] = useState(() => {
     try { return Number(localStorage.getItem(HEIGHT_KEY)) || DEFAULT_HEIGHT } catch { return DEFAULT_HEIGHT }
@@ -40,7 +39,8 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
   const height = Math.min(limit, Math.max(DEFAULT_HEIGHT, preferredHeight))
   const summaryLayout = table && split === 0 ? '@min-[40rem]/holdings:hidden' : '@min-[40rem]/holdings:mr-5'
   const width = split === 0 ? '0px' : `max(${COLLAPSE_WIDTH}px, ${split}%)`
-  const splitStyle = { '--holdings-split': width, '--holdings-height': `${height}px` } as CSSProperties
+  // 尺寸直接放在网格与滚动区，避免拖动时所有单元格都重算继承的自定义属性。
+  const gridStyle = { gridTemplateColumns: `minmax(0, ${width}) minmax(0, 1fr)` }
 
   useEffect(() => {
     const resize = () => setLimit(maxHeight())
@@ -64,7 +64,7 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
     try { localStorage.setItem(HEIGHT_KEY, String(snapped)) } catch { /* 当前页面仍可调整高度。 */ }
   }
 
-  return <div className="@container/holdings" style={splitStyle}>
+  return <div className="@container/holdings">
     <div className="mb-3 flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
       <div className="mr-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <h3 className="flex-none text-[14px] font-semibold text-ink-2">持仓 vs 目标</h3>
@@ -83,22 +83,24 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
       </div>
     </div>
     {table?.holdings === null ? (
-      <SkeletonGroup label="正在加载持仓与目标对照" className={`min-h-48 ${PANE_GRID}`}>
-        <div className={`${SUMMARY_PANE} space-y-3 ${summaryLayout}`}>
-          <Skeleton className="h-7 w-32" />
-          <Skeleton className="h-4 w-44" />
-          <Skeleton className="h-2 w-full" />
-        </div>
-        <div className={`${TABLE_PANE} @min-[40rem]/holdings:border-l @min-[40rem]/holdings:border-line`}>
-          <HoldingsPreviewTable {...table} />
+      <SkeletonGroup label="正在加载持仓与目标对照">
+        <div className={`min-h-48 ${PANE_GRID}`} style={gridStyle}>
+          <div className={`${SUMMARY_PANE} space-y-3 ${summaryLayout}`}>
+            <Skeleton className="h-7 w-32" />
+            <Skeleton className="h-4 w-44" />
+            <Skeleton className="h-2 w-full" />
+          </div>
+          <div className={`${TABLE_PANE} @min-[40rem]/holdings:border-l @min-[40rem]/holdings:border-line`}>
+            <HoldingsPreviewTable {...table} height={height} />
+          </div>
         </div>
       </SkeletonGroup>
     ) : (summary || table) && (
-      <div ref={comparison} className={`relative min-h-48 ${table ? PANE_GRID : ''}`}>
+      <div ref={comparison} style={table ? gridStyle : undefined} className={`relative min-h-48 ${table ? PANE_GRID : ''}`}>
         <div className={`${SUMMARY_PANE} ${table ? summaryLayout : ''}`}>{summary}</div>
         {table && <>
           <div className={TABLE_PANE}>
-            <HoldingsPreviewTable {...table} numericWidths={numericWidths} onNumericWidthsChange={setNumericWidths} />
+            <HoldingsPreviewTable {...table} height={height} numericWidths={numericWidths} onNumericWidthsChange={setNumericWidths} />
           </div>
           <ResizeHandle aria-label="调整持仓摘要与表格宽度" orientation="vertical"
             value={split} min={0} max={MAX_SPLIT} step={2}
@@ -106,7 +108,7 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
             title={split === 0 ? '向右拖动展开摘要 · 双击恢复默认' : '向左拖到底折叠摘要 · 双击恢复默认'}
             keyboardValue={() => split === 0 ? minSplit() - 2 : Math.max(split, minSplit())}
             className="absolute inset-y-0 z-10 hidden w-[7px] -translate-x-1/2 @min-[40rem]/holdings:block"
-            style={{ left: 'var(--holdings-split)' }}
+            style={{ left: width }}
             valueAt={x => {
               const bounds = comparison.current!.getBoundingClientRect()
               const percent = Math.round((x - bounds.left) / bounds.width * 100)
@@ -122,8 +124,7 @@ export function HoldingsComparison({ observation, actions, summary, table }: {
         className="top-1 h-2 select-none"
         value={height} min={DEFAULT_HEIGHT} max={limit} step={ROW_HEIGHT}
         aria-valuetext={`显示 ${Math.round(height / ROW_HEIGHT) - 1} 行持仓`}
-        onPointerDownCapture={event => { dragOrigin.current = event.clientY - height }}
-        valueAt={y => Math.max(DEFAULT_HEIGHT, Math.min(limit, y - dragOrigin.current))}
+        valueAt={(_, { initial, delta }) => initial + delta}
         onChange={setPreferredHeight} onCommit={saveHeight} onReset={() => saveHeight(DEFAULT_HEIGHT)} />
     </div>}
   </div>

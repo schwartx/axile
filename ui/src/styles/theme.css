@@ -370,6 +370,13 @@
   border-color: var(--color-surface);
 }
 
+/* 只有滚动条滑块需要继承交互颜色，避免鼠标进出时整张表都要重算样式。 */
+@property --quiet-scrollbar-thumb {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: transparent;
+}
+
 @layer base {
   ::selection {
     background-color: var(--color-accent-solid);
@@ -484,6 +491,7 @@
     height: 0;
   }
   .quiet-scrollbar::-webkit-scrollbar-thumb {
+    --quiet-scrollbar-thumb: inherit;
     background: var(--quiet-scrollbar-thumb);
     border: 2px solid transparent;
     background-clip: padding-box;
@@ -527,10 +535,11 @@
   view-transition-name: app-workspace;
 }
 
-/* Router 可能为同路径的历史返回启用页面过渡；设置弹窗已有独立退场。 */
-:root:has(.app-workspace[data-settings-transition]),
-:root:has(.app-workspace[data-settings-transition]) * {
-  view-transition-name: none !important;
+/* 路由过渡只捕获工作区和共享元素。常驻导航可立即点击，工作区快照仍挡住下方的新控件。 */
+:root:has(.app-workspace[data-route-transition]) {
+  view-transition-name: none;
+  &::view-transition { pointer-events: none; }
+  &::view-transition-group(app-workspace) { pointer-events: auto; }
 }
 
 /* 仅账户累计收益的小图展开；不缩放卡片或 Canvas 快照。 */
@@ -541,8 +550,7 @@
 }
 
 /* 工作区展开时保留页面实例和弹层宿主，隐藏的导航也退出键盘顺序。 */
-[data-app-shell]:has([data-performance-expanded]) > :is(aside, button),
-[data-app-shell]:has([data-performance-expanded]) > div:has(> .app-workspace) > header {
+[data-app-shell]:has([data-performance-expanded]) [data-app-navigation] {
   display: none;
 }
 

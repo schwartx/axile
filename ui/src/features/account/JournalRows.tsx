@@ -1,5 +1,5 @@
 import { displayCurrencyUnit } from '@/lib/format'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useStore, type StoreApi } from 'zustand'
 import { useLocation } from 'react-router'
 import { ChevronRight, ChevronDown, ExternalLink } from 'lucide-react'
@@ -30,6 +30,21 @@ function useRowExpansion(store: Expansions, key: string) {
   const expansion = useStore(store, rows => rows[key] ?? closedExpansion)
   const update = (next: Expansion) => store.setState({ [key]: next })
   return { expansion, update }
+}
+// 仅展开和退出动画期间挂载明细，避免给每个折叠行创建表格与读取订阅。
+function useJournalPanel(expansions: Expansions, key: string, exitMs: number) {
+  const { expansion, update } = useRowExpansion(expansions, key)
+  const [closing, setClosing] = useState(false)
+  useEffect(() => {
+    if (!closing) return
+    const timer = window.setTimeout(() => setClosing(false), exitMs)
+    return () => window.clearTimeout(timer)
+  }, [closing, exitMs])
+  const toggle = () => {
+    setClosing(expansion.open && !window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    update({ ...expansion, open: !expansion.open })
+  }
+  return { expansion, update, closing, toggle }
 }
 export type { LiveWindow }
 const tableClass = 'w-full whitespace-nowrap text-left text-xs [&_td]:px-3 [&_td]:py-2 [&_th]:px-3 [&_th]:py-2'
@@ -110,7 +125,7 @@ function TradeList({ accountId, scope, trades, expansion, update, currency, unit
     const page = await getPerformanceCosts<CostTrade>(accountId, JSON.parse(key), signal)
     if (!signal.aborted) remember(tradePages, cacheKey, page)
     return page
-  }, [accountId, key]), { queryKey: `journal-trades:${accountId}:${key}`, enabled: !!scope && expansion.open })
+  }, [accountId, key]), { queryKey: `journal-trades:${accountId}:${key}`, enabled: !!scope && expansion.open, retainDataWhenDisabled: true })
   const local = trades.filter(t => !side || t.side === side).toSorted((a, b) => b.time - a.time)
   const shown = scope ? poll.data?.data ?? [] : local.slice(0, expansion.count)
   const count = scope ? poll.data?.count ?? 0 : local.length
@@ -169,30 +184,20 @@ function JournalTime({ start, end, grouped }: { start: string; end?: string; gro
     first.slice(0, 10) === last.slice(0, 10) ? `–${last.slice(11)}` : <span className="block">至 {dateTime(last)}</span>
   )}</span>
 }
-export function ExecutionGroup({ expansions, grouped, ...props }: ExpandableRowProps & { grouped: boolean }) {
+export const ExecutionGroup = memo(function ExecutionGroup({ expansions, grouped, ...props }: ExpandableRowProps & { grouped: boolean }) {
   const { row, scope } = props
-  const { expansion, update } = useRowExpansion(expansions, row.key)
-  const [closing, setClosing] = useState(false)
-  useEffect(() => {
-    if (!closing) return
-    const timer = window.setTimeout(() => setClosing(false), 140)
-    return () => window.clearTimeout(timer)
-  }, [closing])
-  const toggle = () => {
-    setClosing(expansion.open && !window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-    update({ ...expansion, open: !expansion.open })
-  }
+  const { expansion, update, closing, toggle } = useJournalPanel(expansions, row.key, 140)
   const panel = `execution-panel-${row.key}`
   const expandable = row.recordId != null || !!row.executionId || row.trades.length > 0
   return <JournalRecordRow recordId={row.recordId ?? undefined} rowLayout={grouped ? `${rowLayout} [&>span:first-child]:pl-5` : rowLayout} time={<JournalTime start={row.time} grouped={grouped} />} panelId={panel} open={expansion.open} panelDuration={expansion.open ? 180 : 140}
     label={`${expansion.open ? '收起' : '展开'}执行 ${row.recordId ?? row.key}`}
     onToggle={expandable ? toggle : undefined}
-    details={<>{(expansion.open || closing) && <ExecutionExpansion {...props} expansion={closing ? { ...expansion, open: true } : expansion} update={update} />}</>}>
+    details={expandable && <>{(expansion.open || closing) && <ExecutionExpansion {...props} expansion={closing ? { ...expansion, open: true } : expansion} update={update} />}</>}>
       <span className="col-span-2 min-w-0 break-words text-ink-2 xl:col-span-1">{row.description}{scope && (scope.start != null || scope.day) && <small className="block text-ink-3">区间内成交</small>}</span>
       <span className={row.warning ? 'text-warn' : row.status === '调仓完成' ? 'text-accent' : 'text-ink-2'}>{row.status}</span>
       <Field label="成交额"><span className="num">{amount(row.summary?.value ?? null)}</span></Field><Field label="滑点损耗 BP"><Slip summary={row.summary} /></Field><Field label="滑点成本"><Cost summary={row.summary} /></Field><Field label="耗时"><span className="num">{durationText(row.durationSec)}</span></Field>
   </JournalRecordRow>
-}
+})
 
 export function RepeatedExecutionGroup({ rows, folded, grouped, expansions, children }: {
   rows: JournalExecution[]; folded: boolean; grouped: boolean; expansions: Expansions; children: () => ReactNode
@@ -214,21 +219,29 @@ export function RepeatedExecutionGroup({ rows, folded, grouped, expansions, chil
   </div>
 }
 
-export function SymbolGroup({ row, accountId, scope, expansions, detailLink, currency, units, liveWindow }: Omit<ExpandableRowProps, 'row'> & { row: JournalSymbol }) {
-  const { expansion, update } = useRowExpansion(expansions, `symbol:${row.symbol}`)
-  const panel = `symbol-${encodeURIComponent(row.symbol)}`
+function SymbolExpansion({ row, accountId, scope, expansion, update, detailLink, currency, units, liveWindow }: Omit<RowProps, 'row'> & { row: JournalSymbol }) {
   const fills = useRead(useCallback((signal: AbortSignal) => getActivitySymbols(accountId, { ...liveWindow!, symbol: row.symbol }, signal), [accountId, liveWindow, row.symbol]), {
     queryKey: `journal-symbol-trades:${accountId}:${row.symbol}:${liveWindow?.since}:${liveWindow?.until}`,
     enabled: expansion.open && !scope && !!liveWindow,
+    retainDataWhenDisabled: true,
   })
   const trades = scope ? row.trades : fills.data?.data[0]?.trades ?? []
-  return <div className="border-b border-line" data-journal-symbol={row.symbol}>
-    <button type="button" aria-label={`${row.symbol}成交`} aria-expanded={expansion.open} aria-controls={panel} onClick={() => update({ ...expansion, open: !expansion.open })} className={`${SYMBOL_COLS} w-full items-baseline px-3 py-4 text-left text-[13px] hover:bg-bg-subtle ${expansion.open ? 'bg-bg-subtle' : ''}`}>
-      <span className="col-span-2 break-all font-medium xl:col-span-1">{row.symbol}</span><Field label="成交额"><span className="num">{amount(row.summary.value)}</span></Field><Field label="滑点损耗 BP"><Slip summary={row.summary} /></Field><Field label="滑点成本"><Cost summary={row.summary} /></Field><Field label="成交笔数">{row.summary.count}</Field><Field label="最近成交"><span className="num text-xs text-ink-3">{row.lastTime ? shanghaiLabel(new Date(row.lastTime).toISOString()) : '—'}</span></Field><ChevronDown size={15} className={`text-ink-3 transition-transform motion-reduce:transition-none ${expansion.open ? 'rotate-180' : ''}`} />
-    </button>
-    <div id={panel} inert={!expansion.open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${expansion.open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><div className="border-t border-line bg-bg-subtle/50 px-3 xl:px-6">
-      <ErrorNotice intent="read" title="成交读取失败" hasData={fills.data != null} error={fills.error} onRetry={fills.refresh} />
-      <TradeList accountId={accountId} scope={scope ? { ...scope, symbol: row.symbol } : undefined} trades={trades} expansion={expansion} update={update} currency={currency} units={units} detailLink={detailLink} scoped={!!scope && (scope.start != null || !!scope.day)} loading={!scope && fills.loading} />
-    </div></div></div>
+  return <div className="border-t border-line bg-bg-subtle/50 px-3 xl:px-6">
+    <ErrorNotice intent="read" title="成交读取失败" hasData={fills.data != null} error={fills.error} onRetry={fills.refresh} />
+    <TradeList accountId={accountId} scope={scope ? { ...scope, symbol: row.symbol } : undefined} trades={trades} expansion={expansion} update={update} currency={currency} units={units} detailLink={detailLink} scoped={!!scope && (scope.start != null || !!scope.day)} loading={!scope && fills.loading} />
   </div>
 }
+
+export const SymbolGroup = memo(function SymbolGroup({ expansions, ...props }: Omit<ExpandableRowProps, 'row'> & { row: JournalSymbol }) {
+  const { row } = props
+  const { expansion, update, closing, toggle } = useJournalPanel(expansions, `symbol:${row.symbol}`, 200)
+  const panel = `symbol-${encodeURIComponent(row.symbol)}`
+  return <div className="border-b border-line" data-journal-symbol={row.symbol}>
+    <button type="button" aria-label={`${row.symbol}成交`} aria-expanded={expansion.open} aria-controls={panel} onClick={toggle} className={`${SYMBOL_COLS} w-full items-baseline px-3 py-4 text-left text-[13px] hover:bg-bg-subtle ${expansion.open ? 'bg-bg-subtle' : ''}`}>
+      <span className="col-span-2 break-all font-medium xl:col-span-1">{row.symbol}</span><Field label="成交额"><span className="num">{amount(row.summary.value)}</span></Field><Field label="滑点损耗 BP"><Slip summary={row.summary} /></Field><Field label="滑点成本"><Cost summary={row.summary} /></Field><Field label="成交笔数">{row.summary.count}</Field><Field label="最近成交"><span className="num text-xs text-ink-3">{row.lastTime ? shanghaiLabel(new Date(row.lastTime).toISOString()) : '—'}</span></Field><ChevronDown size={15} className={`text-ink-3 transition-transform motion-reduce:transition-none ${expansion.open ? 'rotate-180' : ''}`} />
+    </button>
+    <div id={panel} inert={!expansion.open} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${expansion.open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden">
+      {(expansion.open || closing) && <SymbolExpansion {...props} expansion={expansion} update={update} />}
+    </div></div>
+  </div>
+})

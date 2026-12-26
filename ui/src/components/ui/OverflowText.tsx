@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 
 import { Tooltip } from '@/components/ui/Tooltip'
 import {
@@ -27,70 +27,61 @@ interface OverflowTextProps {
  * 系统偏好减少动态效果时保留静态省略，在提示层中显示完整文本。
  */
 export function OverflowText({ text, className = '' }: OverflowTextProps) {
-  const viewportRef = useRef<HTMLSpanElement>(null)
+  const [viewport, setViewport] = useState<HTMLSpanElement | null>(null)
   const contentRef = useRef<HTMLSpanElement>(null)
   const [distance, setDistance] = useState(0)
-  const [reduceMotion, setReduceMotion] = useState(() =>
-    typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
-  )
-  const needsTooltip = distance > 0 && !!reduceMotion
+  const [reduceMotion, setReduceMotion] = useState(false)
 
+  // 表格可能有数千个文本槽。仅悬停的槽位需要播放层、尺寸观察和动态效果偏好。
   useLayoutEffect(() => {
-    const viewport = viewportRef.current
     const content = contentRef.current
     if (!viewport || !content) return
-
-    let active = true
-    const measure = () => {
-      if (!active) return
-      setDistance((current) => {
-        const measured = overflowTextDistance(content.offsetWidth, viewport.clientWidth)
-        return measured === current ? current : measured
-      })
-    }
-
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
+    const measure = () => setDistance(overflowTextDistance(content.offsetWidth, viewport.clientWidth))
+    const updateMotion = () => setReduceMotion(!!media?.matches)
+    updateMotion()
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(viewport)
     observer.observe(content)
-    void document.fonts?.ready.then(measure)
+    media?.addEventListener('change', updateMotion)
     return () => {
-      active = false
       observer.disconnect()
+      media?.removeEventListener('change', updateMotion)
     }
-  }, [text, needsTooltip])
-
-  useEffect(() => {
-    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)')
-    if (!media) return
-    const update = () => setReduceMotion(media.matches)
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
+  }, [viewport, text])
 
   const duration = overflowTextDuration(distance)
-  const style: OverflowTextStyle = {
+  const style: OverflowTextStyle | undefined = distance > 0 ? {
     '--overflow-text-delay': `${OVERFLOW_TEXT_DELAY_MS}ms`,
     '--overflow-text-distance': `${distance}px`,
     '--overflow-text-duration': `${duration}ms`,
-  }
-  const overflowed = distance > 0
+  } : undefined
 
-  const label = (
+  return (
     <span
-      ref={viewportRef}
+      onMouseEnter={event => setViewport(event.currentTarget)}
+      onMouseLeave={() => {
+        setViewport(null)
+        setDistance(0)
+      }}
       className={`overflow-text relative block min-w-0 ${className}`.trim()}
-      data-overflow={overflowed ? 'true' : 'false'}
+      data-overflow={distance > 0 ? 'true' : 'false'}
       style={style}
     >
       <span className="overflow-text-static block truncate">{text}</span>
-      <span className="overflow-text-motion pointer-events-none invisible absolute inset-0 overflow-hidden" aria-hidden>
-        <span ref={contentRef} key={text} className="overflow-text-track block w-max min-w-full whitespace-nowrap">
-          {text}
+      {viewport && (
+        <span className="overflow-text-motion pointer-events-none invisible absolute inset-0 overflow-hidden" aria-hidden>
+          <span ref={contentRef} key={text} className="overflow-text-track block w-max min-w-full whitespace-nowrap">
+            {text}
+          </span>
         </span>
-      </span>
+      )}
+      {viewport && distance > 0 && reduceMotion && (
+        <Tooltip content={text} initiallyHovered>
+          <span className="pointer-events-none absolute inset-0" aria-hidden />
+        </Tooltip>
+      )}
     </span>
   )
-  return needsTooltip ? <Tooltip content={text}>{label}</Tooltip> : label
 }

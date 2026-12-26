@@ -1,4 +1,4 @@
-import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { cloneElement, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactElement, ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { popupHost } from '@/components/ui/modalContext'
@@ -7,9 +7,8 @@ import { popupHost } from '@/components/ui/modalContext'
 interface TipPos {
   /** 锚点水平中点的视口坐标（卡片以此为中心，再做视口夹取）。 */
   centerX: number
-  /** 锚点上/下边缘视口坐标，供上翻/下落分别定位。 */
-  anchorTop: number
-  anchorBottom: number
+  /** 按实测高度选择方向并限制在视口内的卡片顶边。 */
+  top: number
   /** 'up' 卡在锚点上方，'down' 落在下方。 */
   placement: 'up' | 'down'
 }
@@ -26,6 +25,25 @@ interface AnchorProps {
 
 const GAP = 8
 const EDGE = 8
+
+// 操作按钮渲染在 Portal 里。只衔接两端，卡内和离开后的顺序交给浏览器。
+function navigateTip(event: KeyboardEvent, anchor: HTMLElement, card: HTMLElement) {
+  if (event.key !== 'Tab' || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
+  const focused = document.activeElement
+  if (focused !== anchor && !card.contains(focused)) return
+  const items = card.querySelectorAll<HTMLElement>('button:enabled:not([tabindex="-1"]), a[href]:not([tabindex="-1"])')
+  if (!items.length) return
+  if (!event.shiftKey && focused === anchor) {
+    event.preventDefault()
+    items[0].focus()
+  } else if (event.shiftKey && focused === items[0]) {
+    event.preventDefault()
+    anchor.focus({ preventScroll: true })
+  } else if (!event.shiftKey && focused === items[items.length - 1]) {
+    // 让本次原生 Tab 从锚点继续到下一个操作。
+    anchor.focus({ preventScroll: true })
+  }
+}
 
 /**
  * 通用悬浮卡（hover / focus 触发的富文本浮层）。
@@ -56,6 +74,7 @@ export function Tooltip({
   placement,
   arrow = false,
   interactive = false,
+  initiallyHovered = false,
   track = false,
   open: controlledOpen,
 }: {
@@ -66,6 +85,8 @@ export function Tooltip({
   arrow?: boolean
   /** 允许进入浮层操作，离开后延迟关闭。 */
   interactive?: boolean
+  /** 溢出时才挂载的提示，首次进入事件已由文本槽接收。 */
+  initiallyHovered?: boolean
   /** 时间轨道提示限制在轨道宽度内，键盘即时显示，离开时淡出。 */
   track?: boolean
   /** 显式控制显示，用于无需悬停即可出现的字段校验提示。 */
@@ -75,59 +96,103 @@ export function Tooltip({
   const anchorRef = useRef<HTMLElement | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const timer = useRef<number | undefined>(undefined)
-  const [hoverOpen, setOpen] = useState(false)
+  const [hover, setHover] = useState<'closed' | 'pending' | 'open'>('closed')
   const [leaving, setLeaving] = useState(false)
-  const open = controlledOpen ?? hoverOpen
+  const open = controlledOpen ?? (hover === 'open')
+  const active = hover !== 'closed'
   const [pos, setPos] = useState<TipPos | null>(null)
   const [dx, setDx] = useState(0)
   /** 箭头相对卡片左缘的水平位置（px），始终对准锚点中心并留边不脱卡。 */
   const [caretLeft, setCaretLeft] = useState(0)
 
-  /** 计算定位：未指定方向时，默认上方，上方空间不足时下落。 */
+  /** 优先沿用指定方向，余量不足时翻到空间更大的一侧。 */
   const place = useCallback(() => {
     const el = anchorRef.current
     if (!el) return
     if (!el.getClientRects().length) { setPos(null); return }
     const r = el.getBoundingClientRect()
-    setPos({ centerX: r.left + r.width / 2, anchorTop: r.top, anchorBottom: r.bottom, placement: placement ?? (r.top > 140 ? 'up' : 'down') })
+    const height = cardRef.current?.offsetHeight ?? 0
+    const above = r.top - GAP - EDGE
+    const below = window.innerHeight - r.bottom - GAP - EDGE
+    const up = placement === 'down'
+      ? below < height && above > below
+      : above >= height || above >= below
+    const preferredTop = up ? r.top - GAP - height : r.bottom + GAP
+    const top = Math.max(EDGE, Math.min(preferredTop, window.innerHeight - height - EDGE))
+    setPos({ centerX: r.left + r.width / 2, top, placement: up ? 'up' : 'down' })
   }, [placement])
 
   const show = useCallback((immediate = false) => {
     setLeaving(false)
     window.clearTimeout(timer.current)
+    if (open || controlledOpen === false) return
     const reveal = () => {
       place()
       setDx(0)
-      setOpen(true)
+      setHover('open')
     }
     if (immediate) reveal()
-    else timer.current = window.setTimeout(reveal, delay)
-  }, [delay, place])
+    else {
+      setHover('pending')
+      timer.current = window.setTimeout(reveal, delay)
+    }
+  }, [delay, place, open, controlledOpen])
+
+  const dismiss = useCallback(() => {
+    if (interactive && cardRef.current?.contains(document.activeElement)) {
+      anchorRef.current?.focus({ preventScroll: true })
+    }
+    window.clearTimeout(timer.current)
+    setHover('closed')
+  }, [interactive])
 
   const hide = useCallback(() => {
     window.clearTimeout(timer.current)
-    if (interactive) timer.current = window.setTimeout(() => setOpen(false), 150)
-    else if (track && cardRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!open) setHover('closed')
+    else if (interactive) {
+      timer.current = window.setTimeout(() => {
+        // 鼠标掠过不能打断键盘操作。鼠标点击后移开则收起，并保留列表中的焦点位置。
+        if (!cardRef.current?.querySelector(':focus-visible')) dismiss()
+      }, 150)
+    } else if (track && cardRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       setLeaving(true)
-      timer.current = window.setTimeout(() => setOpen(false), 90)
-    } else setOpen(false)
-  }, [interactive, track])
+      timer.current = window.setTimeout(() => setHover('closed'), 90)
+    } else setHover('closed')
+  }, [interactive, track, open, dismiss])
 
-  useEffect(() => () => window.clearTimeout(timer.current), [])
-
+  const showInitial = useEffectEvent(() => show())
   useEffect(() => {
-    if (!open) return
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        window.clearTimeout(timer.current)
-        setOpen(false)
-      }
-    }
-    document.addEventListener('keydown', escape)
-    return () => document.removeEventListener('keydown', escape)
-  }, [open])
+    if (initiallyHovered) showInitial()
+    return () => window.clearTimeout(timer.current)
+  }, [initiallyHovered])
 
-  // 打开时：定位随滚动/缩放实时重算（capture 捕获任意祖先滚动）。
+  // 等待显示期间也要响应 Esc 和滚动裁剪，避免锚点离开工作区后又弹出详情。
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current
+    if (!active || !anchor) return
+    const keydown = (event: KeyboardEvent) => {
+      const card = cardRef.current
+      if (event.key === 'Escape') {
+        if (interactive && card?.contains(document.activeElement)) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        dismiss()
+      } else if (interactive && card) navigateTip(event, anchor, card)
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.at(-1)?.isIntersecting) dismiss()
+    })
+    observer.observe(anchor)
+    document.addEventListener('keydown', keydown, true)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('keydown', keydown, true)
+    }
+  }, [active, interactive, dismiss])
+
+  // 受控提示可能先打开再挂载卡片。锚点移动、文字换行和异步内容变化都需重新定位。
+  const mounted = open && pos !== null
   useLayoutEffect(() => {
     if (!open) return
     place()
@@ -136,12 +201,13 @@ export function Tooltip({
     window.addEventListener('resize', on)
     const observer = new ResizeObserver(on)
     if (anchorRef.current) observer.observe(anchorRef.current)
+    if (cardRef.current) observer.observe(cardRef.current)
     return () => {
       window.removeEventListener('scroll', on, true)
       window.removeEventListener('resize', on)
       observer.disconnect()
     }
-  }, [open, place])
+  }, [open, mounted, place])
 
   // 卡片渲染后按实测宽度做水平夹取，越界则整体回推入视口。
   useLayoutEffect(() => {
@@ -209,9 +275,7 @@ export function Tooltip({
             style={{
               left: pos.centerX,
               transform: `translateX(calc(-50% + ${dx}px))`,
-              ...(pos.placement === 'up'
-                ? { bottom: window.innerHeight - pos.anchorTop + GAP }
-                : { top: pos.anchorBottom + GAP }),
+              top: pos.top,
             }}
           >
             <div

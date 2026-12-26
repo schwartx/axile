@@ -64,9 +64,9 @@ export function ArchiveAction({ kind, id, name, archivedAt, onChanged, className
       <Icon size={iconOnly ? 14 : 16} className="shrink-0" aria-hidden />{!iconOnly && <span>{label}</span>}
     </button>
     </Tooltip>
-    <div className={iconOnly ? 'absolute right-0 top-full z-10 mt-1 w-64 rounded-lg bg-surface' : undefined}>
+    {error && <div className={iconOnly ? 'absolute right-0 top-full z-10 mt-1 w-64 rounded-lg bg-surface' : undefined}>
       <ErrorNotice intent="mutation" title={`${verb}${noun}失败`} error={error} variant="compact" />
-    </div>
-    <ConfirmModal spec={confirm} onClose={() => setConfirm(null)} />
+    </div>}
+    {confirm && <ConfirmModal spec={confirm} onClose={() => setConfirm(null)} />}
   </div>
 }

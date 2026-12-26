@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { isCompositionKey } from '@/lib/keyboard'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import { Check, ExternalLink, GripHorizontal, LoaderCircle, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
@@ -25,9 +26,8 @@ interface MenuPos {
   maxHeight: number
   /** 'down' 锚在触发器下方，'up' 向上翻。 */
   placement: 'down' | 'up'
-  /** 触发器上/下边缘的视口坐标，供 up/down 分别定位。 */
-  anchorTop: number
-  anchorBottom: number
+  /** 菜单到视口上沿（向下展开）或下沿（向上展开）的距离。 */
+  inset: number
 }
 
 const GAP = 6
@@ -45,6 +45,22 @@ const TRIGGER_INLINE =
   'inline-flex items-center gap-2 rounded-[9px] border border-transparent bg-transparent ' +
   'text-ink-1 cursor-pointer transition-colors hover:bg-fill aria-expanded:bg-selection focus-visible:outline-2 focus-visible:outline-accent ' +
   'focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none'
+
+// 等高单行菜单最多显示约 13 行，为滚动预留两侧的余量。键盘指向的行
+// 即使位于窗口外也要挂载，才能在同一帧定位并保留 aria-activedescendant。
+const WINDOW_ROWS = 36
+function optionIndexes(count: number, first: number, active: number, windowed: boolean) {
+  const start = windowed ? Math.min(first, count - WINDOW_ROWS) : 0
+  const end = windowed ? start + WINDOW_ROWS : count
+  const indexes = Array.from({ length: end - start }, (_, offset) => start + offset)
+  if (active >= 0 && active < start) indexes.unshift(active)
+  if (active >= end && active < count) indexes.push(active)
+  return indexes
+}
+
+function optionGap(count: number, rowRem: number) {
+  return count > 0 ? <li aria-hidden role="presentation" style={{ height: `${count * rowRem}rem` }} /> : null
+}
 
 /**
  * 受控单选下拉框（原生 `<select>` 的替代）。
@@ -64,6 +80,7 @@ export function Select<T>({
   options,
   onChange,
   searchable = false,
+  uniformRows,
   placeholder = '请选择',
   className,
   ariaLabel,
@@ -80,6 +97,8 @@ export function Select<T>({
   options: SelectOption<T>[]
   onChange: (value: T) => void
   searchable?: boolean
+  /** 无分组且等高的选项，长列表仅挂载可见区域附近的行。 */
+  uniformRows?: 'single' | 'double'
   placeholder?: string
   className?: string
   ariaLabel?: string
@@ -94,6 +113,7 @@ export function Select<T>({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
   const scrollIntentRef = useRef<ScrollLogicalPosition | null>(null)
 
   // open=意图（决定 pop-in / pop-out），mounted=是否在 DOM。
@@ -103,26 +123,35 @@ export function Select<T>({
   const [pos, setPos] = useState<MenuPos | null>(null)
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
+  const [firstRow, setFirstRow] = useState(0)
 
   const [floating, setFloating] = useState<{ left: number; top: number } | null>(null)
   const floatingButton = useRef<HTMLButtonElement>(null)
-  const isFloating = floating !== null
+  const isFloating = open && floating !== null
+  const triggerVisible = useRef(true)
   const drag = useRef<{ x: number; y: number } | null>(null)
   const clampPosition = useCallback((left: number, top: number) => ({
     left: Math.max(4, Math.min(left, window.innerWidth - (menuRef.current?.offsetWidth ?? menuWidth ?? 0) - 4)),
     top: Math.max(4, Math.min(top, window.innerHeight - (menuRef.current?.offsetHeight ?? 180) - 4)),
   }), [menuWidth])
 
-  const filtered =
-    searchable && query
-      ? options.filter((o) => {
-          const needle = query.toLowerCase()
-          return [o.label, o.description, o.hint].some((text) => text?.toLowerCase().includes(needle))
-        })
-      : options
+  const filtered = useMemo(() => {
+    if (!searchable || !query) return options
+    const needle = query.toLowerCase()
+    return options.filter(o => [o.label, o.description, o.hint].some(text => text?.toLowerCase().includes(needle)))
+  }, [options, query, searchable])
 
   const selected = options.find((o) => o.value === value)
+  const rowRem = uniformRows === 'double' ? 2.5 : 1.75
+  const windowed = !!uniformRows && filtered.length > WINDOW_ROWS * 2
+  const indexes = mounted ? optionIndexes(filtered.length, firstRow, highlight, windowed) : []
+  const updateWindow = useCallback((list: HTMLElement) => {
+    if (!windowed) return
+    const row = Math.floor(list.scrollTop * filtered.length / list.scrollHeight)
+    setFirstRow(Math.max(0, row - 10))
+  }, [windowed, filtered.length])
 
+  const hasHeader = !!menuHeader
   /** 计算菜单定位：默认向下，下方空间不足且上方更宽敞时向上翻。 */
   const place = useCallback(() => {
     const el = triggerRef.current
@@ -131,37 +160,44 @@ export function Select<T>({
     const spaceBelow = window.innerHeight - r.bottom
     const spaceAbove = r.top
     const placement: 'down' | 'up' = spaceBelow < 220 && spaceAbove > spaceBelow ? 'up' : 'down'
-    const avail = (placement === 'up' ? spaceAbove : spaceBelow) - GAP - 8
-    setPos({
-      anchorX: appearance === 'inline' ? r.right : r.left,
-      minWidth: Math.min(menuWidth ?? r.width, window.innerWidth - 8),
-      maxHeight: Math.max(0, Math.min(320, avail)),
-      placement,
-      anchorTop: r.top,
-      anchorBottom: r.bottom,
-    })
-  }, [menuWidth, appearance])
+    const available = (placement === 'up' ? spaceAbove : spaceBelow) - GAP - 8
+    // 矮视口里允许菜单覆盖触发器，避免搜索框和表头挤掉最后一行。
+    const minimum = 72 + (searchable ? 40 : 0) + (hasHeader ? 28 : 0)
+    const maxHeight = Math.max(0, Math.min(320, window.innerHeight - 16, Math.max(minimum, available)))
+    const edge = placement === 'down' ? r.bottom : window.innerHeight - r.top
+    const inset = Math.max(8, Math.min(edge + GAP, window.innerHeight - maxHeight - 8))
+    const anchorX = appearance === 'inline' ? r.right : r.left
+    const minWidth = Math.min(menuWidth ?? r.width, window.innerWidth - 8)
+    setPos(old => old?.anchorX === anchorX && old.minWidth === minWidth && old.maxHeight === maxHeight
+      && old.placement === placement && old.inset === inset ? old : { anchorX, minWidth, maxHeight, placement, inset })
+  }, [menuWidth, appearance, searchable, hasHeader])
 
   const close = useCallback((refocus: boolean) => {
-    setFloating(null)
+    // 保留浮窗的位置和标题直到退场结束，避免在原触发器处闪回普通菜单。
+    drag.current = null
     setOpen(false)
-    setQuery('')
-    if (refocus) triggerRef.current?.focus({ preventScroll: true })
+    if (refocus && triggerVisible.current) triggerRef.current?.focus({ preventScroll: true })
     // reduce-motion 下 select-pop-out 为 none，onAnimationEnd 不触发，即时卸载兜底。
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) setMounted(false)
   }, [])
 
   const openMenu = useCallback(() => {
     if (disabled) return
+    setFloating(null)
+    triggerVisible.current = true
     place()
+    // 退场期间保留原筛选，不为已关闭的菜单重建整份列表。
+    setQuery('')
     scrollIntentRef.current = 'center'
-    setHighlight(Math.max(0, options.findIndex((o) => o.value === value)))
+    const index = Math.max(0, options.findIndex((o) => o.value === value))
+    setFirstRow(Math.max(0, index - Math.floor(WINDOW_ROWS / 2)))
+    setHighlight(index)
     setMounted(true)
     setOpen(true)
   }, [disabled, place, options, value])
 
   const detach = () => {
-    const rect = (menuRef.current ?? triggerRef.current)?.getBoundingClientRect()
+    const rect = (open ? menuRef.current : triggerRef.current)?.getBoundingClientRect()
     if (!rect) return
     if (!open) openMenu()
     setFloating(clampPosition(rect.left, open ? rect.top : rect.bottom + GAP))
@@ -180,18 +216,35 @@ export function Select<T>({
     return () => { observer.disconnect(); window.removeEventListener('resize', fit) }
   }, [isFloating, clampPosition])
 
-  // 打开时：定位随滚动/缩放实时重算（capture 捕获任意祖先滚动）。
+  // 普通菜单跟随锚点。滚动容器裁掉锚点后，释放焦点，避免按键在屏外重新打开它。
   useLayoutEffect(() => {
-    if (!open) return
+    const trigger = triggerRef.current
+    if (!open || !trigger) return
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries.at(-1)
+      if (!entry) return
+      triggerVisible.current = entry.isIntersecting && entry.intersectionRect.height > 0 && entry.intersectionRect.width > 0
+      if (triggerVisible.current || isFloating) return
+      const focused = document.activeElement
+      if (focused instanceof HTMLElement && (focused === trigger || menuRef.current?.contains(focused))) focused.blur()
+      close(false)
+    })
+    observer.observe(trigger)
+    // 浮窗独立停留，关闭时只将焦点交还给仍可见的触发器。
+    if (isFloating) return () => observer.disconnect()
     place()
-    const onScroll = () => place()
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return
+      place()
+    }
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onScroll)
     return () => {
+      observer.disconnect()
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onScroll)
     }
-  }, [open, place])
+  }, [open, isFloating, place, close])
 
   // 搜索态：打开即聚焦输入框；仅用户修改查询时重置高亮，保留打开时的已选项。
   useEffect(() => {
@@ -210,13 +263,47 @@ export function Select<T>({
     return () => document.removeEventListener('mousedown', onDown)
   }, [open, isFloating, close])
 
-  // 打开时居中，键盘和搜索仅确保可见；鼠标悬停不驱动滚动。
+  const previous = useRef<{ options: SelectOption<T>[]; query: string; rowRem: number } | null>(null)
+  const reveal = useCallback((index: number, block: ScrollLogicalPosition) => {
+    const target = document.getElementById(`${listId}-opt-${index}`)
+    target?.scrollIntoView({ block, behavior: 'instant' })
+    if (target?.parentElement) updateWindow(target.parentElement)
+  }, [listId, updateWindow])
+
+  // 查询不变但外部数据刷新时，按值保留高亮。原项消失则采用最近的有效行。
   useLayoutEffect(() => {
+    const last = previous.current
+    previous.current = open ? { options: filtered, query, rowRem } : null
+    if (!open) return
+    if (last && last.query === query && last.options !== filtered) {
+      const old = last.options[highlight]
+      const found = old ? filtered.findIndex(item => item.value === old.value) : -1
+      const next = found >= 0 ? found : Math.max(0, Math.min(highlight, filtered.length - 1))
+      if (next !== highlight) {
+        scrollIntentRef.current = 'nearest'
+        setHighlight(next)
+        return
+      }
+      if (found < 0 || last.rowRem !== rowRem) scrollIntentRef.current = 'nearest'
+    }
     const block = scrollIntentRef.current
-    if (!open || !block) return
     scrollIntentRef.current = null
-    document.getElementById(`${listId}-opt-${highlight}`)?.scrollIntoView({ block, behavior: 'instant' })
-  }, [open, highlight, query, listId])
+    if (block) reveal(highlight, block)
+  }, [open, highlight, query, filtered, rowRem, reveal])
+
+  const revealAfterResize = useEffectEvent(() => reveal(highlight, 'nearest'))
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!open || !list) return
+    let height = list.clientHeight
+    const observer = new ResizeObserver(() => {
+      const next = list.clientHeight
+      if (next < height) revealAfterResize()
+      height = next
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [open])
 
   const choose = (opt: SelectOption<T>) => {
     onChange(opt.value)
@@ -226,21 +313,21 @@ export function Select<T>({
 
   /** 打开态的键盘导航；触发器（非搜索）与搜索输入框共用。 */
   const onNavKey = (e: ReactKeyboardEvent) => {
-    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
-      scrollIntentRef.current = 'nearest'
+    if (isCompositionKey(e.nativeEvent)) {
+      e.stopPropagation()
+      return
     }
-    if (e.key === 'ArrowDown') {
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
       e.preventDefault()
-      setHighlight((h) => Math.min(filtered.length - 1, h + 1))
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      setHighlight((h) => Math.max(0, h - 1))
-    } else if (e.key === 'Home') {
-      e.preventDefault()
-      setHighlight(0)
-    } else if (e.key === 'End') {
-      e.preventDefault()
-      setHighlight(filtered.length - 1)
+      const last = Math.max(0, filtered.length - 1)
+      const next = e.key === 'ArrowDown' ? Math.min(last, highlight + 1)
+        : e.key === 'ArrowUp' ? Math.max(0, highlight - 1)
+        : e.key === 'End' ? last : 0
+      if (next === highlight) reveal(next, 'nearest')
+      else {
+        scrollIntentRef.current = 'nearest'
+        setHighlight(next)
+      }
     } else if (e.key === 'Enter' || (e.key === ' ' && !searchable)) {
       e.preventDefault()
       const opt = filtered[highlight]
@@ -307,9 +394,9 @@ export function Select<T>({
         </svg>}
       </button>
 
-      {floatingTitle && <Tooltip content={`浮动显示${floatingTitle}`}><button ref={floatingButton} type="button" aria-label={`浮动显示${floatingTitle}`} aria-pressed={!!floating}
+      {floatingTitle && <Tooltip content={`浮动显示${floatingTitle}`}><button ref={floatingButton} type="button" aria-label={`浮动显示${floatingTitle}`} aria-pressed={isFloating}
         className="inline-grid size-7 min-h-0! place-items-center rounded text-ink-2 hover:bg-fill hover:text-accent focus-visible:outline-accent"
-        onClick={() => floating ? inputRef.current?.focus() : detach()}><ExternalLink size={14} /></button></Tooltip>}
+        onClick={() => isFloating ? inputRef.current?.focus() : detach()}><ExternalLink size={14} /></button></Tooltip>}
       {mounted &&
         pos &&
         createPortal(
@@ -321,7 +408,8 @@ export function Select<T>({
               if (floating && !event.defaultPrevented && event.key === 'Escape') { event.preventDefault(); close(true) }
             }}
             inert={!open}
-            className={`${open ? 'select-pop-in' : 'select-pop-out'} fixed z-50 flex max-w-[calc(100vw-8px)] flex-col overflow-hidden rounded-xl border border-line contrast:border-border-strong bg-popover shadow-popover`}
+            // 可常驻的品种浮窗属于工作区，必须低于主导航遮罩和模态窗口。
+            className={`${open ? 'select-pop-in' : 'select-pop-out'} fixed ${floatingTitle ? 'z-[25]' : 'z-50'} flex max-w-[calc(100vw-8px)] flex-col overflow-hidden rounded-xl border border-line contrast:border-border-strong bg-popover shadow-popover`}
             onAnimationEnd={() => {
               if (!open) setMounted(false)
             }}
@@ -333,8 +421,8 @@ export function Select<T>({
               minWidth: pos.minWidth,
               maxHeight: floating ? 'min(22rem, calc(100dvh - 8px))' : pos.maxHeight,
               ...(floating ? { top: floating.top } : pos.placement === 'down'
-                ? { top: pos.anchorBottom + GAP }
-                : { bottom: window.innerHeight - pos.anchorTop + GAP }),
+                ? { top: pos.inset }
+                : { bottom: pos.inset }),
             }}
           >
             {floating && <div className="flex items-center justify-between border-b border-line px-2 py-1">
@@ -358,6 +446,7 @@ export function Select<T>({
                   onChange={(e) => {
                     scrollIntentRef.current = 'nearest'
                     setQuery(e.target.value)
+                    setFirstRow(0)
                     setHighlight(0)
                   }}
                   onKeyDown={onNavKey}
@@ -370,15 +459,20 @@ export function Select<T>({
               </div>
             )}
             {menuHeader}
-            <ul id={listId} role="listbox" aria-label={ariaLabel ?? placeholder} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
+            <ul ref={listRef} id={listId} role="listbox" aria-label={ariaLabel ?? placeholder}
+              onScroll={windowed ? event => updateWindow(event.currentTarget) : undefined}
+              style={windowed ? { overflowAnchor: 'none' } : undefined}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
               {filtered.length === 0 && (
                 <li className="px-2.5 py-2 text-[14px] text-ink-3">无匹配</li>
               )}
-              {filtered.map((o, i) => {
+              {indexes.map((i, offset) => {
+                const o = filtered[i]
                 const isSelected = o.value === value
                 const isActive = i === highlight
                 return (
                   <Fragment key={i}>
+                    {windowed && optionGap(i - (indexes[offset - 1] ?? -1) - 1, rowRem)}
                     {o.groupLabel && o.groupLabel !== filtered[i - 1]?.groupLabel && (
                       <li role="presentation" aria-hidden="true" className="mt-1 border-t border-line px-2.5 pt-2 pb-1 text-[12px] text-ink-3">
                         {o.groupLabel}
@@ -387,14 +481,18 @@ export function Select<T>({
                     <li
                       id={`${listId}-opt-${i}`}
                       role="option"
+                      aria-setsize={windowed ? filtered.length : undefined}
+                      aria-posinset={windowed ? i + 1 : undefined}
                       aria-selected={isSelected}
                       aria-description={o.groupLabel}
-                      onMouseEnter={() => {
+                      // 键盘滚动会在静止的指针下触发 enter，只有主动移动才切换高亮。
+                      onPointerMove={event => {
+                        if (event.pointerType === 'touch' || isActive) return
                         scrollIntentRef.current = null
                         setHighlight(i)
                       }}
                       onClick={() => choose(o)}
-                      className={`flex min-h-7 cursor-pointer items-start gap-2 rounded-lg px-2.5 py-1 text-sm leading-5 ${
+                      className={`flex ${uniformRows === 'double' ? 'min-h-10 items-center' : 'min-h-7 items-start'} cursor-pointer gap-2 rounded-lg px-2.5 py-1 text-sm leading-5 ${
                         isActive ? 'bg-option-hover' : ''
                       } text-ink-1`}
                     >
@@ -410,6 +508,7 @@ export function Select<T>({
                   </Fragment>
                 )
               })}
+              {windowed && optionGap(filtered.length - indexes.at(-1)! - 1, rowRem)}
             </ul>
           </div>,
           popupHost(triggerRef.current),

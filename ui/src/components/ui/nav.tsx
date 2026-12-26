@@ -13,9 +13,11 @@ import { isCurrentTabClick, navigationPath } from '@/lib/navigationPreparation'
 import { prepareCurveNavigation } from '@/features/history/curveTransition'
 
 /** 默认原生页面过渡；累计收益展开或收回成功时只保留 SVG 主连续。 */
-export function Link({ viewTransition = true, onClick, ...rest }: LinkProps & RefAttributes<HTMLAnchorElement>) {
+export function Link({ workspaceSwitch, viewTransition = !workspaceSwitch, onClick, ...rest }: LinkProps & RefAttributes<HTMLAnchorElement> & { workspaceSwitch?: boolean }) {
   const navigate = useRouterNavigate()
-  return <RouterLink viewTransition={viewTransition} {...rest} onClick={event => {
+  // 常驻导航只淡入工作区，避免文档快照拦截连续点击。收益曲线接管时沿用原始 state。
+  const state = workspaceSwitch ? { ...rest.state, workspaceSwitch: true } : rest.state
+  return <RouterLink viewTransition={viewTransition} {...rest} state={state} onClick={event => {
     onClick?.(event)
     if (!isCurrentTabClick(event, rest.target, rest.reloadDocument, rest.download)) return
     const url = new URL(event.currentTarget.href)

@@ -47,3 +47,13 @@ export function useScrollEdges(ref: RefObject<HTMLElement | null>): {
   }, [ref])
   return edges
 }
+
+/** 挂在导航当前项上的 ref。尺寸变化时跟随横纵布局，手动滚动和普通重绘不抢位置。 */
+export function keepCurrentVisible(item: HTMLElement | null) {
+  if (!item?.parentElement) return
+  const reveal = () => item.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+  const observer = new ResizeObserver(reveal)
+  observer.observe(item.parentElement)
+  observer.observe(item)
+  return () => observer.disconnect()
+}

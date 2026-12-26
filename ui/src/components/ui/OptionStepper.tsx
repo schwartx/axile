@@ -1,3 +1,4 @@
+import { hasShortcutModifier } from '@/lib/keyboard'
 import NumberFlow from '@number-flow/react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { KeyboardEvent } from 'react'
@@ -31,7 +32,7 @@ export function OptionStepper({ value, options, onChange, ariaLabel, unit, zeroL
     if (!disabled && target !== undefined && target !== value) onChange(target)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (disabled) return
+    if (disabled || hasShortcutModifier(event)) return
     switch (event.key) {
       case 'ArrowLeft':
       case 'ArrowDown':

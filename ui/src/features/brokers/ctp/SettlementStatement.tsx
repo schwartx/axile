@@ -9,7 +9,7 @@ import { getPreviousTradingDay, getSettlementStatement, getStatementDays, remove
 import { settlementDetails, settlementOverview, type DetailTable } from '@/features/brokers/ctp/settlementDetails'
 import type { AccountToolProps } from '@/features/tools/ToolsButton'
 import { formatMoney } from '@/lib/derive'
-import { StatementRange } from './StatementRange'
+import { StatementRange } from '@/features/brokers/ctp/StatementRange'
 
 export function SettlementStatement({ accountId, open }: AccountToolProps) {
   const batchId = useId()
@@ -25,11 +25,15 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
+  const submitButton = useRef<HTMLButtonElement>(null)
   useEffect(() => () => request.current?.abort(), [])
 
   useEffect(() => {
+    if (!open) {
+      setConfirm(false)
+      return
+    }
     const controller = new AbortController()
-    if (!open) return
     void getStatementDays(accountId, controller.signal).then(result => setLocal(result.local))
       .catch(cause => { if (!controller.signal.aborted) setError(cause.message) })
     void getPreviousTradingDay(today, controller.signal)
@@ -39,8 +43,8 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
   }, [today, accountId, open])
 
   async function query(refresh = false, selected = day) {
+    if (busy || request.current) return
     const day = selected
-    if (request.current) return
     if (day && parseDay(day) == null) {
       setError('请输入有效的交易日，格式为 YYYY-MM-DD。')
       return
@@ -51,6 +55,9 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     }
     const controller = new AbortController()
     request.current = controller
+    // 交易日输入框即将禁用，键盘提交时把焦点移到查询按钮；点击其他入口则保留原焦点。
+    if (document.activeElement instanceof HTMLInputElement) submitButton.current?.focus()
+    setDay(day)
     setDocuments(null)
     setError('')
     setBusy(true)
@@ -92,23 +99,23 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
       <DatePicker ariaLabel="交易日" markedDays={local} describedBy={dateHintId} value={day} max={today} disabled={busy} className="flex-[1_1_8.5rem]"
         shortcut={{ label: '上一交易日', day: previousDay }}
         onChange={value => { setDay(value); setConfirm(false); setDocuments(null); setError('') }} />
-      <button type="submit" disabled={busy}
-        className="cursor-pointer rounded-md border border-line px-2.5 py-1 hover:bg-fill disabled:cursor-not-allowed disabled:opacity-45">
+      <button type="submit" ref={submitButton} aria-disabled={busy}
+        className="cursor-pointer rounded-md border border-line px-2.5 py-1 hover:bg-fill aria-disabled:cursor-not-allowed aria-disabled:opacity-45">
         {busy ? '查询中…' : '查询结算单'}
       </button>
       <span id={dateHintId} className="order-first text-xs text-ink-2 max-sm:order-last max-sm:w-full">留空查询柜台最近一份</span>
     </form>
     <div className="mt-2 flex flex-wrap items-center justify-end gap-3 text-xs text-ink-2">
       <span>本地 {local.length} 天 · 日历加粗日期已下载</span>
-      {local.length > 0 && <button type="button" disabled={busy} className="text-accent" onClick={() => { setDay(local[0]); void query(false, local[0]) }}>本地最近一份</button>}
+      {local.length > 0 && <button type="button" aria-disabled={busy} className="text-accent aria-disabled:opacity-45" onClick={() => void query(false, local[0])}>本地最近一份</button>}
       <button type="button" aria-expanded={batch} aria-controls={batchId} onClick={() => setBatch(!batch)}
         className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm text-accent outline-none hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
         批量下载
         <ChevronDown aria-hidden size={14} className={`transition-transform duration-200 motion-reduce:transition-none ${batch ? 'rotate-180' : ''}`} />
       </button>
       {local.includes(day) && <>
-        <button type="button" disabled={busy} onClick={() => void query(true)}>重新下载</button>
-        {version != null && <button type="button" disabled={busy} onClick={() => setConfirm(!confirm)}>{confirm ? '取消清除' : '清除原文'}</button>}
+        <button type="button" aria-disabled={busy} className="aria-disabled:opacity-45" onClick={() => void query(true)}>重新下载</button>
+        {version != null && <button type="button" data-tool-cancel={confirm ? '' : undefined} disabled={busy} onClick={() => setConfirm(!confirm)}>{confirm ? '取消清除' : '清除原文'}</button>}
       </>}
     </div>
     {confirm && version != null && <p className="mt-2 text-xs text-warn">同一 CTP 账号共用的 {day} 原文将被清除，已采用的流水和绩效修正保留。

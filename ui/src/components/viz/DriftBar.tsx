@@ -63,16 +63,16 @@ export function DriftBar({ rows }: { rows: RebalanceRow[] }) {
   return (
     <div className="mt-2 pt-2.5">
       <div className="h-2 w-full rounded-full bg-line">
-        <div className="group/fill flex h-full w-full items-end" style={{ width: `${fillPct.toFixed(2)}%` }}>
+        <div className="flex h-full w-full items-end [&:has(:hover)>.drift-segment]:opacity-40 [&:has(:focus-visible)>.drift-segment]:opacity-40" style={{ width: `${fillPct.toFixed(2)}%` }}>
           {segs.map((r) => (
             <Tooltip key={r.symbol} content={<SegDetail row={r} turnover={turnover} />} arrow>
               <span
                 tabIndex={0}
                 aria-label={`${r.symbol} ${ACTION_TAG[r.action].text} ${pct(r.cur)} 到 ${pct(r.tgt)}`}
                 style={{ width: `${((r.amount / inner) * 100).toFixed(2)}%` }}
-                className={`block h-2 cursor-help outline-none transition-[height,background-color,opacity,box-shadow] duration-150 ease-out first:rounded-l-full last:rounded-r-full [&+&]:border-l [&+&]:border-surface ${
+                className={`drift-segment block h-2 cursor-help outline-none transition-[height,background-color,opacity,box-shadow] duration-150 ease-out first:rounded-l-full last:rounded-r-full [&+&]:border-l [&+&]:border-surface ${
                   r.action === 'flip' ? 'chart-hatch bg-warn' : 'bg-warn-mid'
-                } group-has-[:hover]/fill:opacity-40 group-has-[:focus-visible]/fill:opacity-40 hover:!opacity-100 hover:z-10 hover:h-[13px] hover:rounded-full hover:bg-warn hover:shadow-[0_4px_10px_rgba(0,0,0,0.28)] focus-visible:!opacity-100 focus-visible:z-10 focus-visible:h-[13px] focus-visible:rounded-full focus-visible:bg-warn focus-visible:shadow-[0_4px_10px_rgba(0,0,0,0.28)]`}
+                } hover:!opacity-100 hover:z-10 hover:h-[13px] hover:rounded-full hover:bg-warn hover:shadow-[0_4px_10px_rgba(0,0,0,0.28)] focus-visible:!opacity-100 focus-visible:z-10 focus-visible:h-[13px] focus-visible:rounded-full focus-visible:bg-warn focus-visible:shadow-[0_4px_10px_rgba(0,0,0,0.28)]`}
               />
             </Tooltip>
           ))}

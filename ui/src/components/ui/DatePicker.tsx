@@ -37,8 +37,8 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
   const selectable = availableDays?.filter(inBounds).sort()
   const allowed = (day: string) => selectable ? selectable.includes(day) : inBounds(day)
 
-  const place = useCallback(() => {
-    if (!root.current || !panel.current) return
+  const place = useCallback((event?: Event) => {
+    if (!root.current || !panel.current || event?.target === panel.current) return
     const anchor = root.current.getBoundingClientRect()
     const popup = panel.current
     const width = Math.min(284, window.innerWidth - 24)
@@ -49,6 +49,10 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
     const top = below + height <= window.innerHeight - 12 ? below : anchor.top - height - 6
     popup.style.left = Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12)) + 'px'
     popup.style.top = Math.max(12, Math.min(top, window.innerHeight - height - 12)) + 'px'
+  }, [])
+
+  const revealFocusedDay = useCallback(() => {
+    panel.current?.querySelector<HTMLElement>('[data-day]:focus')?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
   }, [])
 
   const close = (refocus = false) => {
@@ -75,17 +79,19 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
     if (focusWanted.current) {
       focusWanted.current = false
       panel.current?.querySelector<HTMLButtonElement>('[data-day="' + active + '"]')?.focus({ preventScroll: true })
+      revealFocusedDay()
     }
-  }, [open, active, month, place])
+  }, [open, active, month, place, revealFocusedDay])
   useEffect(() => {
     if (!open) return
-    window.addEventListener('resize', place)
+    const resize = () => { place(); revealFocusedDay() }
+    window.addEventListener('resize', resize)
     window.addEventListener('scroll', place, true)
     return () => {
-      window.removeEventListener('resize', place)
+      window.removeEventListener('resize', resize)
       window.removeEventListener('scroll', place, true)
     }
-  }, [open, place])
+  }, [open, place, revealFocusedDay])
 
   const choose = (day: string) => { onChange(day); close(true) }
   const focusDay = (day: string) => {
@@ -155,7 +161,7 @@ export function DatePicker({ value, onChange, ariaLabel, describedBy, min, max, 
           <button type="button" data-day={day} aria-label={markedDays?.includes(day) ? day + ' 已下载' : day} aria-current={day === today ? 'date' : undefined}
             tabIndex={day === active ? 0 : -1} disabled={!allowed(day)}
             onFocus={() => setActive(day)} onClick={() => choose(day)}
-            className={'num flex h-8 min-w-0! w-full cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-default disabled:opacity-25 '
+            className={'num flex h-8 min-w-0! w-full scroll-my-1 cursor-pointer items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface disabled:cursor-default disabled:opacity-25 '
               + (day === value ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-fill ' + (day.slice(0, 7) === month ? 'text-ink-1' : 'text-ink-3'))}>
             <span className={markedDays?.includes(day) ? 'font-semibold text-accent underline underline-offset-4' : day === today && day !== value ? 'border-b border-accent' : ''}>{Number(day.slice(8))}</span>
           </button>

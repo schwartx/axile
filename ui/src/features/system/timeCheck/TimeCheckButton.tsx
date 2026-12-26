@@ -63,7 +63,7 @@ export function TimeCheckButton() {
   const close = () => {
     if (busy) return
     if (dirty) {
-      setConfirm({ title: '放弃未保存的设置？', body: '检查配置尚未保存。关闭将放弃本次修改，正在运行的检查会继续。', okText: '放弃修改', onConfirm: () => { setConfirm(null); setOpen(false) } })
+      setConfirm({ title: '放弃未保存的设置？', body: '检查配置尚未保存。关闭将放弃本次修改，正在运行的检查会继续。', okText: '放弃修改', danger: true, onConfirm: () => { setConfirm(null); setOpen(false) } })
     } else setOpen(false)
   }
   const save = async () => {
