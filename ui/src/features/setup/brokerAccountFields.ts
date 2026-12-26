@@ -1,3 +1,4 @@
+import { connectionValueError } from '@/components/ui/connectionFieldValue'
 import type { BrokerAccountField } from '@/types/api'
 
 /** 判断交易接口账户字段在当前配置下是否可见。 */
@@ -59,4 +60,31 @@ export function updateBrokerAccountConfig(
     if (!brokerAccountFieldVisible(field, next)) delete next[field.name]
   }
   return next
+}
+
+/** 连接页和最终确认共用同一组可见字段校验。 */
+export function accountFieldError(field: BrokerAccountField, value: string) {
+  if (field.kind === 'boolean' || field.kind === 'select') return null
+  return connectionValueError({ ...field, kind: field.kind, value })
+}
+
+export function connectionErrors(acct: { name: string; config: Record<string, unknown> }, fields: BrokerAccountField[]) {
+  const errors: Record<string, string> = {}
+  const nameError = connectionValueError({ kind: 'text', value: acct.name, required: true, label: '账户名称' })
+  if (nameError) errors.name = nameError
+  for (const field of fields) {
+    if (!brokerAccountFieldVisible(field, acct.config)) continue
+    const value = String(acct.config[field.name] ?? field.default ?? '')
+    if (field.kind === 'boolean') {
+      if (field.required && typeof acct.config[field.name] !== 'boolean') errors[field.name] = `请选择${field.label}`
+    } else if (field.kind === 'select') {
+      if ((field.required && !value.trim()) || (value && !field.options?.some(option => option.value === value))) {
+        errors[field.name] = `请选择${field.label}`
+      }
+    } else {
+      const message = accountFieldError(field, value)
+      if (message) errors[field.name] = message
+    }
+  }
+  return errors
 }

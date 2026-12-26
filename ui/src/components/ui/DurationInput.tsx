@@ -1,3 +1,4 @@
+import { hasShortcutModifier } from '@/lib/keyboard'
 import NumberFlow, { NumberFlowGroup } from '@number-flow/react'
 import { useRef, useState, type KeyboardEvent } from 'react'
 import { joinDuration, splitDuration, formatDuration, durationPartVisible, type DurationParts } from '@/components/ui/duration'
@@ -64,6 +65,7 @@ export function DurationInput({ value, onChange, step, min, max, exclusiveMin, e
   }
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      if (hasShortcutModifier(event)) return
       event.preventDefault()
       apply(event.key === 'ArrowUp' ? increase : decrease)
     } else if (event.key === 'Enter' && !bad) {

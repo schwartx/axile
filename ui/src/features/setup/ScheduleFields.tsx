@@ -63,7 +63,7 @@ export function ScheduleFields({ value: v, patch, schedule, nightControls, rawEr
         />
       </div>
 
-      <div key={tabFade ? v.timerTab : undefined} id={panelId} role="tabpanel" aria-labelledby={`${panelId}-${v.timerTab}`} className={tabFade ? 'panel-fade-in' : undefined}>
+      <div key={v.timerTab} id={panelId} role="tabpanel" aria-labelledby={`${panelId}-${v.timerTab}`} className={tabFade ? 'panel-fade-in' : undefined}>
         {v.timerTab === 'quick' ? (
           <div>
             <div id={`${panelId}-cadence`} className="mb-2 text-sm font-medium text-ink-1">节奏</div>

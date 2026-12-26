@@ -1,26 +1,36 @@
 import { GlobalErrorContext } from '@/lib/errorPresentation'
 import { ServiceConnectionStatus } from '@/components/ServiceConnectionStatus'
+import { keepCurrentVisible } from '@/hooks/useScrollEdges'
 import { Outlet, useLocation } from 'react-router'
 import { Link } from '@/components/ui/nav'
 import { Toast } from '@/components/Toast'
 import { ThemeToggle } from '@/components/ThemeToggle'
 import { BrandWordmark } from '@/components/brand/BrandWordmark'
+import { connectionErrors } from '@/features/setup/brokerAccountFields'
+import { timerEditorError } from '@/features/setup/cron'
+import { useBrokerDescriptor } from '@/stores/brokers'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { useWizardStore } from '@/stores/wizard'
-import { flowOf, SIGNAL_STEPS, type Step } from '@/features/setup/steps'
+import { flowOf, ACCT_STEPS, SIGNAL_STEPS, type Step } from '@/features/setup/steps'
 
 function Rail({ steps, index, title }: { steps: Step[]; index: number; title: string }) {
+  const acct = useWizardStore(state => state.acct)
+  const broker = useBrokerDescriptor(acct.broker_type)
   return (
     <aside className="flex w-full flex-none overflow-x-auto border-b border-line bg-surface px-3 py-2 sm:block sm:w-[184px] sm:overflow-y-auto sm:border-r sm:border-b-0 sm:px-[18px] sm:py-7">
       <div className="hidden px-2.5 pb-3.5 text-xs font-semibold tracking-wide text-ink-3 sm:block">{title}</div>
       {steps.map((s, i) => {
-        const done = i < index
+        const incomplete = steps === ACCT_STEPS && (
+          (s.path === '/setup/acct/connect' && (!broker || Object.keys(connectionErrors(acct, broker.account_form.fields)).length > 0))
+          || (s.path === '/setup/acct/timer' && (!broker?.market || !!timerEditorError(acct, broker.market.schedule)))
+        )
+        const done = i < index && !incomplete
         const cur = i === index
         const className = `flex min-w-fit flex-none items-center gap-2 rounded-[8px] px-3 py-2 text-[14px] sm:mb-1 sm:w-full sm:gap-3 sm:p-2.5 sm:text-[15px] ${
           cur ? 'bg-accent-soft font-semibold text-ink-1' : 'text-ink-2'
         }`
         return (
-          <Link key={s.path} to={s.path} className={className} aria-current={cur ? 'step' : undefined}>
+          <Link ref={cur ? keepCurrentVisible : undefined} key={s.path} to={s.path} className={className} aria-current={cur ? 'step' : undefined}>
             <span
               className={`grid h-6 w-6 flex-none place-items-center rounded-full border text-xs ${
                 done
