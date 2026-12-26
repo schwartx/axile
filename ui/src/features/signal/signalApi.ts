@@ -19,6 +19,7 @@ export function getSignalConfig(accountId: number, signal?: AbortSignal) {
 }
 
 export type SignalRecordStatus = 'SUCCEEDED' | 'FAILED' | 'TERMINATED'
+export type SignalRecordResult = SignalRecordStatus | 'NOOP' | 'PARTIAL' | 'BLOCKED'
 
 type SignalChanges = { status: 'compared'; changes: Record<string, { before: number; after: number; delta: number }> }
 type SignalNodeChange = (SignalChanges | { status: 'first' | 'missing' }) & { previous_scheduled_at?: string }
@@ -94,6 +95,7 @@ export function getSignalRecords(accountId: number, options: {
   before?: number | null
   days?: number | null
   status?: SignalRecordStatus | null
+  result?: SignalRecordResult | null
   symbol?: string
   trigger_source?: SignalRecord['trigger_source']
   include_daily_pnl?: boolean

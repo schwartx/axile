@@ -695,19 +695,22 @@ fn simulation_records(
     let mut statement = connection.prepare(&format!(
         "WITH page AS (
           SELECT r.id, r.execution_id, r.created_at_us, r.account_id, r.input_id, r.result_input_id,
-                 r.facts_complete, r.display_status, r.display_error, r.display_outcome_reason,
+                 r.facts_complete, r.display_error, r.display_outcome_reason,
+                 CASE WHEN r.task_status='TERMINATED' THEN r.task_status ELSE r.display_status END AS conclusion,
                  r.termination_reason, r.termination_cancel_unconfirmed,
                  r.termination_trigger, r.termination_mode, e.trigger_source,
-                 CASE WHEN r.task_status IN ('SUCCEEDED','TERMINATED') THEN r.task_status ELSE 'FAILED' END AS result
+                 CASE WHEN r.task_status IN ('SUCCEEDED','TERMINATED') THEN r.task_status ELSE 'FAILED' END AS receipt_status
           FROM executerecord r JOIN execution_receipt e
             ON e.account_id=r.account_id AND e.execution_id=r.execution_id
           WHERE r.account_id=?1 AND r.id<?2 AND r.result_staged=0
             -- 行情、组合等准备阶段失败时，明细尚未写入柜台类型。
             AND e.broker_type='rebalance_signal' AND e.kind='rebalance'
-            AND (?3 IS NULL OR r.created_at_us>=?3) AND (?4 IS NULL OR result=?4)
+            AND (?3 IS NULL OR r.created_at_us>=?3) AND (?4 IS NULL OR receipt_status=?4)
             AND (?5 IS NULL OR EXISTS (SELECT 1 FROM execution_symbol_result s
                 WHERE s.record_id=r.id AND instr(lower(s.map_key),lower(?5))>0))
             AND (?6 IS NULL OR e.trigger_source=?6)
+            -- status 保留任务回执口径，result 按列表展示的业务结论过滤，先筛选再分页。
+            AND (?8 IS NULL OR coalesce(conclusion, receipt_status)=?8)
           ORDER BY r.id DESC LIMIT ?7
         ), fees AS (
           SELECT t.execution_id, CASE WHEN count(t.fee)=count(*) AND
@@ -715,10 +718,10 @@ fn simulation_records(
           FROM account_trade t JOIN page p ON t.account_id=p.account_id AND t.execution_id=p.execution_id
           WHERE t.account_id=?1 AND t.supplement IS NULL GROUP BY t.execution_id
         )
-        SELECT r.execution_id,r.id,r.created_at_us,r.trigger_source,r.result,
+        SELECT r.execution_id,r.id,r.created_at_us,r.trigger_source,r.receipt_status,
             r.display_error,
-            CASE WHEN r.result='TERMINATED' THEN r.termination_reason ELSE r.display_outcome_reason END,
-            CASE WHEN r.result='TERMINATED' THEN r.result ELSE r.display_status END,c.market,
+            CASE WHEN r.receipt_status='TERMINATED' THEN r.termination_reason ELSE r.display_outcome_reason END,
+            r.conclusion,c.market,
             (SELECT json_group_object(s.map_key,s.target_volume) FROM execution_symbol_result s
              WHERE s.record_id=r.id AND s.target_volume IS NOT NULL),
             CASE WHEN a.observation_valid AND {owner} THEN a.total_asset END,
@@ -741,7 +744,8 @@ fn simulation_records(
         optional_text(request, "status")?,
         optional_text(request, "symbol")?,
         optional_text(request, "trigger_source")?,
-        limit + 1
+        limit + 1,
+        optional_text(request, "result")?
     ];
     let mut rows = statement.query(args).map_err(database)?;
     let mut records = Vec::new();
@@ -814,6 +818,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 WHERE account_id=?1 AND event_type='signal.calculated'
                 AND (?2 IS NULL OR sequence<?2) AND (?3 IS NULL OR created_at_us>=?3)
                 AND (?4 IS NULL OR json_extract(context,'$.execution.status')=?4)
+                AND (?11 IS NULL OR json_extract(context,'$.execution.status')=?11)
                 AND (?5 IS NULL OR EXISTS (
                     SELECT 1 FROM json_each(context,'$.targets.target_volume')
                     WHERE instr(lower(key),lower(?5))>0
@@ -842,6 +847,7 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 scheduled_before,
                 followed,
                 ledger,
+                optional_text(request, "result")?,
             ])
             .map_err(database)?;
         let mut daily_pnl = None;

@@ -162,6 +162,7 @@ function signalResultLabel(record: SignalRecord) {
   if (record.status === 'TERMINATED') return '已终止'
   if (record.simulation) {
     if (record.simulation.status === 'PARTIAL') return '部分完成'
+    if (record.simulation.status === 'BLOCKED') return '执行受阻'
     if (record.status === 'FAILED') return '执行失败'
     if (record.simulation.status === 'NOOP') return record.simulation.reason || '无需调仓'
     return record.simulation.status === 'SUCCEEDED' ? '执行完成' : record.simulation.reason || '查看执行详情'

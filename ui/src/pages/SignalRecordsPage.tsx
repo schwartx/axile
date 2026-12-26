@@ -4,7 +4,7 @@ import { useJournalFilters } from '@/features/account/useJournalFilters'
 import { JournalFilters, JournalPageHeader, JournalRefresh, JournalSymbolSearch } from '@/components/ui/JournalRecord'
 import { Select } from '@/components/ui/Select'
 import { AccountPageTitle } from '@/features/account/pageHead'
-import { getSignalRecords, type SignalRecordStatus } from '@/features/signal/signalApi'
+import { getSignalRecords, type SignalRecordResult } from '@/features/signal/signalApi'
 import { SignalRecordList } from '@/features/signal/SignalRecordList'
 import { useRead } from '@/lib/hooks/useRead'
 import { useDomainStore } from '@/stores/domain'
@@ -15,9 +15,12 @@ const RANGES = [
   { value: 30, label: '近 30 天' },
   { value: 90, label: '近 90 天' },
 ]
-const STATUSES: { value: SignalRecordStatus | null; label: string }[] = [
+const STATUSES: { value: SignalRecordResult | null; label: string }[] = [
   { value: null, label: '全部状态' },
   { value: 'SUCCEEDED', label: '执行完成' },
+  { value: 'NOOP', label: '无需调仓' },
+  { value: 'PARTIAL', label: '部分完成' },
+  { value: 'BLOCKED', label: '执行受阻' },
   { value: 'FAILED', label: '执行失败' },
   { value: 'TERMINATED', label: '已终止' },
 ]
@@ -52,7 +55,7 @@ function SignalJournal({ accountId }: { accountId: number }) {
   const symbol = keyword.trim()
   const queryKey = `signal-records:${accountId}:${before}:${days}:${status}:${symbol}`
   const poll = useRead(useCallback((signal: AbortSignal) =>
-    getSignalRecords(accountId, { limit: 30, before, days, status, symbol }, signal),
+    getSignalRecords(accountId, { limit: 30, before, days, result: status, symbol }, signal),
   [accountId, before, days, status, symbol]), {
     queryKey,
     revision: before == null && !symbol ? account?.last_exec_at : null,
