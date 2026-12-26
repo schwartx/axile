@@ -225,7 +225,7 @@ unsafe extern "C" fn on_trade(ctx: Ptr, r: *const AxTrade, o: *const AxOrder) ->
             || {
                 accept_trade(
                     a,
-                    rows::trade(fill)?,
+                    rows::trade(fill, host.trade_maker)?,
                     o.as_ref()
                         .map(|v| rows::order(v, &host.clock))
                         .transpose()?,

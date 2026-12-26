@@ -82,6 +82,12 @@ typedef struct {
     uint8_t weak_identity;
 } AxTrade;
 
+/* Optional axile_broker_trade_maker_v1 export. Only call it synchronously on
+   the original row during AxHost.trade or AxCall.trades. Return 1 for an
+   account maker fill, 0 for taker, -1 if unknown. Do not retain the row.
+   This is independent of the buyer's role on the public market stream. */
+typedef int32_t (*AxTradeMakerV1)(const AxTrade *);
+
 typedef struct { double price, volume; } AxLevel;
 typedef struct {
     AxStr symbol, exchange_id;

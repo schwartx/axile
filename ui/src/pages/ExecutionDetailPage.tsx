@@ -18,7 +18,7 @@ import { withViewTransition } from '@/lib/viewTransition'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { formatDuration } from '@/components/ui/duration'
 import { ExecutionErrorEvidence } from '@/features/history/ExecutionErrorEvidence'
-import { readEvidencePages, type EvidencePage } from '@/features/history/executionErrorAdapter'
+import { readEvidencePages, terminationReason, type EvidencePage } from '@/features/history/executionErrorAdapter'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { SizingEvidence } from '@/features/account/SizingEvidence'
 import { Topic, useAccountTopic } from '@/lib/api/accountWatch'
@@ -31,6 +31,7 @@ import {
   buildExecutionDetail,
   executionHeadline,
   formatOrderTradeCounts,
+  isTerminalOrderStatus,
   SOURCE_DEGRADED_LABEL,
   type ExecutionDetailModel,
   type SymbolChain,
@@ -117,6 +118,7 @@ function Header({
 }) {
   const [fullAmounts, setFullAmounts] = useState(false)
   const v = executionHeadline(m)
+  const stop = terminationReason(m.task?.status, m.task?.cancel_reason)
   const h = m.header
   const b = m.bookends
   const meta = [TRIGGER_LABEL[h.trigger] ?? h.trigger, KIND_LABEL[h.kind] ?? h.kind].filter(Boolean).join(' ')
@@ -147,9 +149,10 @@ function Header({
         {(h.exposureBefore != null || h.exposureAfter != null) && <span>敞口 {expPct(h.exposureBefore)} <ChangeArrow before={h.exposureBefore} after={h.exposureAfter} /> {expPct(h.exposureAfter)}</span>}
       </div>
       <SnapshotNote m={m} assetLabel={assetLabel} />
-      {m.terminationWarning && (
-        <div className="mt-2 rounded bg-warn-soft px-2.5 py-1.5 text-[13.5px] text-warn">
-          {m.terminationWarning}
+      {(m.terminationWarning || stop) && (
+        <div className="mt-2 rounded bg-warn-soft px-2.5 py-1.5 text-[13.5px] text-warn [overflow-wrap:anywhere]">
+          {m.terminationWarning && <p>{m.terminationWarning}</p>}
+          {stop && <p>终止原因 · {stop}</p>}
         </div>
       )}
       {errorDetails}
@@ -176,8 +179,11 @@ function SnapshotNote({ m, assetLabel }: { m: ExecutionDetailModel; assetLabel: 
 }
 
 /** 订单 → 成交 树（默认折叠的取证下钻）。 */
-function OrderTree({ orders, currency, units, children }: { orders: ExecOrder[]; currency: string; units: DisplayUnits; children: ReactNode }) {
+function OrderTree({ orders, currency, units, finished, children }: {
+  orders: ExecOrder[]; currency: string; units: DisplayUnits; finished: boolean; children: ReactNode
+}) {
   if (orders.length === 0) return <>{children}</>
+  const needsCheck = (o: ExecOrder) => finished && !isTerminalOrderStatus(o.status)
   const nTrades = orders.reduce((n, o) => n + o.trades.length, 0)
   const hasFills = orders.some((o) => (o.filled_volume ?? 0) > 0)
   return (
@@ -187,13 +193,16 @@ function OrderTree({ orders, currency, units, children }: { orders: ExecOrder[];
       </summary>
       <div className="mt-1 border-l border-line pl-3">
         {children}
+        {orders.some(needsCheck) && (
+          <p className="text-[12.5px] text-ink-3">执行已结束。请到“当日委托与成交”核对委托的当前状态。</p>
+        )}
         {orders.map((o) => (
           <div key={o.order_id} className="num py-1 text-[12.5px]">
             <div className="text-ink-2">
               {(o.side === 'buy' || o.side === 'sell') && <span className={directionChip(o.side === 'buy' ? 1 : -1)}>{o.side === 'buy' ? '买' : '卖'}</span>} {ORDER_TYPE_LABEL[o.order_type] ?? o.order_type}
               {o.order_type !== 'MARKET' && o.price != null && <span> @{fmtPrice(o.price, units, currency)}</span>}
               {' · '}成交 {fmtQty(o.filled_volume ?? 0, units, false)}/{fmtQty(o.volume ?? 0, units)}
-              {o.status && <span className="text-ink-3"> · {o.status}</span>}
+              {o.status && <span className="text-ink-3"> · {needsCheck(o) && '历史记录为'}{o.status}</span>}
               {o.client_order_id && <span className="text-ink-3"> · {o.client_order_id}</span>}
             </div>
             {o.trades.map((t, i) => (
@@ -233,7 +242,7 @@ function SymbolChainRow({
   s,
   currency,
   units,
-  events, algorithm, initiallyOpen,
+  events, algorithm, initiallyOpen, finished,
 }: {
   s: SymbolChain
   currency: string
@@ -241,6 +250,7 @@ function SymbolChainRow({
   events: ExecutionEvent[]
   algorithm: string
   initiallyOpen: boolean
+  finished: boolean
 }) {
   // 到位比例随成交推进而变，用 NumberTicker 里程表式滚动（仅 isLive 轮询下值真变时才动，完成态静止）。
   const ratioNode =
@@ -294,7 +304,9 @@ function SymbolChainRow({
         <div className="num mt-2 grid grid-cols-[4rem_minmax(0,1fr)] items-baseline text-[13px]">
           <span className="font-medium">成交表现</span>
           <div>
-          {tca.liquidity && <span className="text-ink-2">{LIQUIDITY_LABEL[tca.liquidity] ?? tca.liquidity}成交</span>}
+          {tca.liquidity && <span className="text-ink-2">
+            {tca.liquidity_source !== 'exchange' && '按到达盘口估算为'}{LIQUIDITY_LABEL[tca.liquidity] ?? tca.liquidity}成交
+          </span>}
           {tca.slippage_bps != null && (
             <span className="text-ink-2">
               {tca.liquidity ? ' · ' : ''}滑点损耗 <span className={lossClass(-tca.slippage_bps)}>{fmtBps(-tca.slippage_bps)}</span>
@@ -333,7 +345,7 @@ function SymbolChainRow({
             {step.dateConflict && <span className="text-ink-2">按原始成交回报时间显示</span>}
           </div>
         })}
-        <OrderTree orders={s.orders} currency={currency} units={priceUnits}>
+        <OrderTree orders={s.orders} currency={currency} units={priceUnits} finished={finished}>
         {ratioNode != null && <div className="num text-[13px] text-ink-2">实际持仓 {positionChip(s.observedAfter, units)} · 到位比例 {ratioNode}</div>}
       {s.side !== 'none' && s.filled !== 0 && (
         <div className="num mt-0.5 text-[13.5px] text-ink-3">
@@ -420,6 +432,7 @@ function SymbolWorkspace({ model, currency, units, events, progress }: {
       <Card className="symbol-detail-card min-w-0">
         <div className="px-4 py-2" id="execution-symbol-panel" role="tabpanel" aria-labelledby={`symbol-tab-${selected.symbol}`} tabIndex={0}>
           <SymbolChainRow key={selected.symbol} s={selected} currency={currency} units={units}
+            finished={Boolean(model.task?.finished_at) && !isActiveExecution(model.task?.status)}
             events={events.filter(e => e.symbol === selected.symbol)} algorithm={algorithm} initiallyOpen />
         </div>
       </Card>

@@ -49,6 +49,8 @@ ABI v4 要求核心和插件一起重新编译。插件在 `AxBrokerApi` 中填�
 
 委托、成交、资金和持仓只传递业务字段。成交的已实现盈亏使用 `AxTrade.realized_pnl`，由 `has_realized_pnl` 区分零值和未知值。账户数据库升级到 0055 时回填历史盈亏，后续分析直接读取成交列。
 
+插件可选导出 `int32_t axile_broker_trade_maker_v1(const AxTrade *)`。宿主仅在 `AxHost.trade` 或 `AxCall.trades` 同步回调内用原行指针查询，不保留指针。返回 1 表示本账户被动成交，0 表示主动成交，未知返回 -1。公开市场成交流的买方标记不能代替本账户标记。该扩展不改变 ABI v4 的结构体布局。执行详情仅在逐笔标记齐全且数量与对账一致时采用柜台结果，其他情况会标明盘口估算或省略判读。
+
 诊断字段由插件按白名单写入 Trace。原生插件通过 `axile_broker_schemas_v1` 提供静态布局，宿主返回的基址加上布局下标后，使用 `2 * (base + index + 1)` 作为编号。异步回报通过 `axile_broker_trace_v1` 把字段和宿主回调放入同一条记录。Python 插件可直接调用 `trace(a, b, c)`。只传基础类型，禁止写入密钥或签名。源码映射保存在构建机。
 
 - `instrument_kind` 取 `stock`、`spot`、`linear`、`futures` 或 `integer_futures`。后两种使用国内期货合约目录，组合目标传本地代码（如 `rb2705`），下单的 `instrument` 携带交易所限定代码。`uppercase_symbols` 让完整交易对按大写匹配算法配置。

@@ -816,6 +816,8 @@ impl Resident {
             if !known.agrees(&row.1, &row.2) {
                 return Err(invalid("补查成交与已有回报冲突"));
             }
+            known.info.is_maker = known.info.is_maker.or(row.2.is_maker);
+            row.2.is_maker = known.info.is_maker;
             known.info.realized_pnl = known.info.realized_pnl.or(row.2.realized_pnl);
             if known.info.commission.is_none() && row.2.commission.is_some() {
                 known.info.commission = row.2.commission;

@@ -202,6 +202,21 @@ fn trade_view(trade: &Value, prices: OrderPrices) -> Value {
     })
 }
 
+fn client_order_id(order: &Value, prices: OrderPrices) -> Option<&str> {
+    let extra = &order["extra"];
+    if matches!(prices, OrderPrices::Legacy) {
+        return extra["client_order_id"].as_str();
+    }
+    [
+        &order["client_order_id"],
+        &extra["client_order_id"],
+        &extra["cl_ord_id"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|id| !id.trim().is_empty())
+}
+
 fn orders_tree(symbol: &str, result: &Value, prices: OrderPrices) -> Vec<Value> {
     let mut by_order: HashMap<String, Vec<&Value>> = HashMap::new();
     for trade in array(&result["trades"]).iter().filter(|t| t.is_object()) {
@@ -246,7 +261,7 @@ fn orders_tree(symbol: &str, result: &Value, prices: OrderPrices) -> Vec<Value> 
                 "price":number(&order["price"]),"avg_price":average,
                 "value_conversion":order["value_conversion"],"volume":number(&order["volume"]),
                 "filled_volume":filled,"status":status,
-                "client_order_id":order["extra"]["client_order_id"].as_str(),
+                "client_order_id":client_order_id(order, prices),
                 "trades":trades
             })
         })
@@ -278,7 +293,88 @@ fn liquidity(
     }
 }
 
+// 不同委托上的多报与漏报可能抵消。逐单核对，避免把总量相同当作证据完整。
+struct OrderVolume<'a> {
+    side: &'a str,
+    filled: f64,
+    reported: f64,
+}
+
+fn order_volumes<'a>(
+    symbol: &str,
+    raw: &[Value],
+    orders: &'a [Value],
+) -> Option<HashMap<&'a str, OrderVolume<'a>>> {
+    if raw.len() != orders.len() {
+        return None;
+    }
+    let mut volumes = HashMap::new();
+    for (order, source) in orders.iter().zip(raw) {
+        let id = text(&order["order_id"]);
+        let side = text(&order["side"]);
+        let filled = number(&order["filled_volume"]).filter(|n| *n >= 0.0)?;
+        let volume = number(&order["volume"]).filter(|n| *n > 0.0)?;
+        if source["symbol"] != symbol
+            || id.trim().is_empty()
+            || side == "none"
+            || filled > volume * (1.0 + 1e-12)
+            || volumes
+                .insert(
+                    id,
+                    OrderVolume {
+                        side,
+                        filled,
+                        reported: 0.0,
+                    },
+                )
+                .is_some()
+        {
+            return None;
+        }
+    }
+    Some(volumes)
+}
+
+fn reported_liquidity(symbol: &str, result: &Value, orders: &[Value]) -> Option<&'static str> {
+    let trades = array(&result["trades"]);
+    trades.first()?["is_maker"].as_bool()?;
+    let mut volumes = order_volumes(symbol, array(&result["orders"]), orders)?;
+    let (mut maker, mut taker) = (false, false);
+    let mut ids = HashSet::new();
+    for trade in trades {
+        let id = identity(&trade["trade_id"]);
+        let order = volumes.get_mut(identity(&trade["order_id"]).as_str())?;
+        if id.trim().is_empty()
+            || !ids.insert(id)
+            || trade["symbol"] != symbol
+            || side(&trade["direction"]) != order.side
+            || number(&trade["trade_price"])? <= 0.0
+        {
+            return None;
+        }
+        order.reported += number(&trade["trade_volume"]).filter(|q| *q > 0.0)?;
+        if trade["is_maker"].as_bool()? {
+            maker = true;
+        } else {
+            taker = true;
+        }
+    }
+    if volumes
+        .values()
+        .any(|o| (o.reported - o.filled).abs() > 1e-12 * o.filled)
+    {
+        return None;
+    }
+    match (maker, taker) {
+        (true, true) => Some("mixed"),
+        (true, false) => Some("passive"),
+        (false, true) => Some("aggressive"),
+        _ => None,
+    }
+}
+
 fn tca(
+    symbol: &str,
     result: &Value,
     orders: &[Value],
     average: Option<f64>,
@@ -313,9 +409,22 @@ fn tca(
         fees = fees.zip(amount).map(|(total, value)| total + value);
         asset = asset.or(currency);
     }
-    json!({"n_orders":array(&result["orders"]).len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
-        "arrival_mid":mid,"slippage_bps":slippage,"liquidity":liquidity(average,bid,ask,sell),
-        "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":fees.and(asset)})
+    let reported = match prices {
+        OrderPrices::Confirmed => reported_liquidity(symbol, result, orders),
+        OrderPrices::Legacy => None,
+    };
+    let role = reported.or_else(|| liquidity(average, bid, ask, sell));
+    let mut view = json!({"n_orders":array(&result["orders"]).len(),"n_trades":trades.len(),"arrival_bid":bid,"arrival_ask":ask,
+        "arrival_mid":mid,"slippage_bps":slippage,"liquidity":role,
+        "fill_ratio":(ordered>EPS).then(|| filled/ordered),"fee":fees,"fee_asset":fees.and(asset)});
+    if matches!(prices, OrderPrices::Confirmed) && role.is_some() {
+        view["liquidity_source"] = json!(if reported.is_some() {
+            "exchange"
+        } else {
+            "estimate"
+        });
+    }
+    view
 }
 
 fn symbol_row(
@@ -368,7 +477,7 @@ fn symbol_row(
         "target":target,"filled":filled,"filled_value":value,"value_currency":currency_or("value_currency"),
         "filled_native_value":native,"native_currency":currency_or("price_currency"),"avg_price":average,
         "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-at_close),
-        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(result,&orders,average,filled<0.0,prices),
+        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(symbol,result,&orders,average,filled<0.0,prices),
         "orders":orders})
 }
 

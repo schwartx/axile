@@ -165,14 +165,23 @@ fn save_account_trades(
                 value_currency=coalesce(account_trade.value_currency,excluded.value_currency),
                 rate=coalesce(account_trade.rate,excluded.rate),
                 reference=coalesce(account_trade.reference,excluded.reference),
-                extra=json_patch(coalesce(account_trade.extra,'{}'),json_patch(
+                extra=json_patch(coalesce(account_trade.extra,'{}'),json_patch(json_patch(
                     CASE WHEN account_trade.fee IS NULL AND excluded.fee IS NOT NULL
                         THEN json_object('commission',excluded.fee,'commission_asset',excluded.fee_currency) ELSE '{}' END,
                     CASE WHEN json_extract(account_trade.extra,'$.multiplier') IS NULL AND json_extract(excluded.extra,'$.multiplier') IS NOT NULL
-                        THEN json_object('multiplier',json_extract(excluded.extra,'$.multiplier')) ELSE '{}' END))
+                        THEN json_object('multiplier',json_extract(excluded.extra,'$.multiplier')) ELSE '{}' END),
+                    CASE WHEN json_type(account_trade.extra,'$.is_maker') IS NULL
+                              AND json_type(excluded.extra,'$.is_maker') IN ('true','false')
+                              AND account_trade.order_id=excluded.order_id
+                              AND account_trade.trade_time_us=excluded.trade_time_us
+                        THEN json_object('is_maker',json(json_type(excluded.extra,'$.is_maker'))) ELSE '{}' END))
             WHERE ((account_trade.execution_id IS NULL AND excluded.execution_id IS NOT NULL )
                    OR (account_trade.realized_pnl IS NULL AND excluded.realized_pnl IS NOT NULL)
                    OR (json_extract(account_trade.extra,'$.multiplier') IS NULL AND json_extract(excluded.extra,'$.multiplier') IS NOT NULL)
+                   OR (json_type(account_trade.extra,'$.is_maker') IS NULL
+                              AND json_type(excluded.extra,'$.is_maker') IN ('true','false')
+                              AND account_trade.order_id=excluded.order_id
+                              AND account_trade.trade_time_us=excluded.trade_time_us)
                    OR (account_trade.rate IS NULL AND excluded.rate IS NOT NULL)
                    OR (account_trade.fee IS NULL AND excluded.fee IS NOT NULL))
               AND account_trade.trade_price=excluded.trade_price AND account_trade.trade_volume=excluded.trade_volume
@@ -191,6 +200,7 @@ fn save_account_trades(
                 "exchange_order_id":info.exchange_order_id,"direction":direction,"offset":info.offset,
                 "position_side":info.position_side,"timestamp":info.timestamp,"client_order_id":info.client_order_id,
                 "commission":info.commission,"commission_asset":info.commission_asset,"hedge_flag":info.hedge_flag,
+                "is_maker":info.is_maker,
                 "order_sys_id":info.order_sys_id,"offset_flag":(!info.offset_flag.is_empty()).then_some(&info.offset_flag),
                 "account_id":info.account_id,"multiplier":unit
             });

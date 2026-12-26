@@ -286,7 +286,7 @@ function orderKey(symbol: unknown, orderId: unknown): string {
   return JSON.stringify([symbol, orderId])
 }
 
-function isTerminalOrderStatus(status: unknown): boolean {
+export function isTerminalOrderStatus(status: unknown): boolean {
   return ['已成交', '已撤销', '已拒绝', '已过期'].includes(asStr(status))
 }
 
@@ -784,6 +784,24 @@ function provisionalRows(events: ExecutionEvent[], artifacts: ExecutionArtifact[
   return [...rows.values()]
 }
 
+/** 对账可以补齐收尾后成交。身份冲突、数据不全或进度倒退时仍使用原始委托。 */
+function detailOrders(result: Dict, evidence: ExecOrder[] = []): ExecOrder[] {
+  if (!Array.isArray(result.orders)) return evidence
+  const raw = recordOrders(result)
+  if (!evidence.length) return raw
+  const byId = new Map(evidence.map(order => [order.order_id, order]))
+  if (byId.size !== evidence.length || new Set(raw.map(order => order.order_id)).size !== raw.length) return raw
+  return raw.map(order => {
+    const fact = byId.get(order.order_id)
+    if (!order.order_id.trim() || !fact || fact.side !== order.side || fact.volume !== order.volume) return order
+    if (fact.client_order_id && order.client_order_id && fact.client_order_id !== order.client_order_id) return order
+    if (!Array.isArray(fact.trades) || fact.trades.length < order.trades.length) return order
+    if ((fact.filled_volume ?? 0) < (order.filled_volume ?? 0)) return order
+    if (isTerminalOrderStatus(order.status) && fact.status !== order.status) return order
+    return { ...fact, client_order_id: fact.client_order_id ?? order.client_order_id }
+  })
+}
+
 /**
  * 由事件流与附件组合出执行详情视图模型.
  *
@@ -818,7 +836,7 @@ export function buildExecutionDetail(
     const result = asDict(value) ?? {}
     const evidence = recon?.symbols.find(row => row.symbol === symbol)
     return { ...evidence, ...result, symbol, target: result.target_volume ?? evidence?.target,
-      orders: Array.isArray(result.orders) ? recordOrders(result) : evidence?.orders ?? [] }
+      orders: detailOrders(result, evidence?.orders) }
   }) : recon?.symbols ?? []
   const checkpoints = checkpointOrders(events)
   const bySymbol = new Map<string, Dict>(

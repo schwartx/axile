@@ -63,6 +63,7 @@ pub struct TradeInfo {
     pub position_side: String,
     pub timestamp: Option<i64>,
     pub client_order_id: String,
+    pub is_maker: Option<bool>,
     pub realized_pnl: Option<f64>,
     pub commission: Option<f64>,
     pub commission_asset: String,
@@ -409,6 +410,7 @@ impl Activity {
                 info.conversion.clone_from(&old.info.conversion);
             }
             info.timestamp = info.timestamp.or(old.info.timestamp);
+            info.is_maker = old.info.is_maker.or(info.is_maker);
             info.realized_pnl = old.info.realized_pnl.or(info.realized_pnl);
             if info.commission.is_none() {
                 info.commission = old.info.commission;

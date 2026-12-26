@@ -77,6 +77,11 @@ export function catalogEvidence(event: ExecutionEvent): ErrorEvidence | null {
   ].filter(item => item != null).join('\n') }
 }
 
+/** 请求终止不代表已终止。只给已确认的终态展示原文。 */
+export function terminationReason(state?: string | null, reason?: string | null): string | null {
+  return state === 'TERMINATED' && typeof reason === 'string' && reason.trim() ? reason : null
+}
+
 /** 技术载荷只在专用适配器解析；既有原文逐字保留。 */
 export function buildExecutionErrorInfo(input: {
   accountId: number; executionId?: string | null; recordId?: number | null; record?: ExecuteRecord | null
@@ -98,6 +103,10 @@ export function buildExecutionErrorInfo(input: {
     details.push(...errorFields(input.record.result, `${label} · 结果`))
   }
   if (input.status?.error) details.push({ label: '执行状态 · 原因', value: input.status.error })
+  const stop = terminationReason(input.status?.status, input.status?.cancel_reason)
+  const archived = terminationReason(input.record?.task_status, input.record?.termination_reason)
+  if (stop) details.push({ label: '执行状态 · 终止原因', value: stop })
+  if (archived && archived !== stop) details.push({ label: '执行记录 · 终止原因', value: archived })
   for (const event of input.events ?? []) {
     const catalog = catalogEvidence(event)
     if (catalog) details.push(catalog)

@@ -298,6 +298,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
             position_side: position_side.into(),
             timestamp,
             client_order_id: client_order_id.into(),
+            is_maker: None,
             realized_pnl,
             commission,
             commission_asset: commission_asset.into(),

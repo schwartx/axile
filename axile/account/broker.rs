@@ -48,6 +48,7 @@ pub(super) struct Host {
     account: RwLock<Weak<Account>>,
     clock: Arc<Clock>,
     callbacks: AxHost,
+    trade_maker: AxTradeMakerV1,
     pub(super) quotes: crate::runtime::quotes::Quotes,
     pub(super) streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
@@ -220,7 +221,7 @@ unsafe extern "C" fn trades(ctx: Ptr, items: *const AxTrade, n: usize) {
     accept(ctx, |call| {
         let fills = call.result.trades.get_or_insert_default();
         for r in slice(items, n)? {
-            fills.push(rows::trade(r)?);
+            fills.push(rows::trade(r, call.host.trade_maker)?);
         }
         Ok(())
     });
@@ -267,6 +268,7 @@ impl Broker {
             account: RwLock::new(account),
             clock,
             callbacks: AxHost::default(),
+            trade_maker: entry.trade_maker(),
             quotes: Default::default(),
             streams: Default::default(),
             progress: Mutex::default(),
