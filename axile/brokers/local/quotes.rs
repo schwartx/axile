@@ -26,6 +26,12 @@ impl Local {
             let data = self.lookup("signal_securities", &json!({"symbols":symbols}))?;
             for symbol in symbols {
                 book.securities[symbol] = data[symbol].clone();
+                // @trace {symbol} 模拟交易制度 T+{trade_n}，最小价格变动 {tick}
+                trace!(
+                    symbol,
+                    trade_n = data[symbol]["trade_n"].as_u64(),
+                    tick = data[symbol]["price_tick"].as_f64()
+                );
                 if let Some(tick) = data[symbol]["price_tick"].as_f64() {
                     if rows[symbol].is_object() {
                         rows[symbol]["price_tick"] = json!(tick);

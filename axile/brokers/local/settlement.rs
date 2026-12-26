@@ -46,6 +46,8 @@ impl Book {
                     free + release <= p["volume"].as_f64().context("缺少持仓数量")?,
                     "证券解锁数量超出持仓"
                 );
+                // @trace {symbol} 到期解锁 {release} 股，解锁前可卖 {free} 股
+                trace!(symbol = p["symbol"].as_str(), release, free);
                 p["available_volume"] = json!(free + release);
                 pending.retain(|day, _| *day > date);
                 p["stock_unlocks"] = json!(pending);
@@ -75,7 +77,18 @@ impl Book {
                 let bought = p["today_volume"].as_f64().unwrap_or_default();
                 let free = p["available_volume"].as_f64().context("缺少股票可卖数量")?;
                 let volume = p["volume"].as_f64().context("缺少股票持仓数量")?;
-                p["available_volume"] = json!((free + bought).min(volume));
+                let available = (free + bought).min(volume);
+                if bought > 0. {
+                    // @trace {symbol} 隔日解锁，前次买入 {bought} 股，可卖量从 {free} 变为 {available}
+                    trace!(
+                        symbol = p["symbol"].as_str(),
+                        bought,
+                        free,
+                        available,
+                        volume
+                    );
+                }
+                p["available_volume"] = json!(available);
                 p["today_volume"] = json!(0.);
             }
         }
@@ -215,6 +228,9 @@ impl Local {
                 Some(value) => serde_json::from_value(value.clone())?,
                 None => BTreeMap::new(),
             };
+            let deferred = pending.values().fold(0.0, |total, qty| total + qty);
+            // @trace {symbol} 持仓 {volume}，可卖 {free}，待解锁 T+1 {today}，T+2 {deferred}
+            trace!(symbol, volume = p["volume"].as_f64(), free, today, deferred);
             availability.insert(symbol, (free, today, pending));
         }
         let mut targets = previous.clone();
@@ -223,7 +239,10 @@ impl Local {
             let buy = row.direction == "BUY";
             let (free, today, pending) = availability.entry(&row.symbol).or_default();
             if buy {
-                match book.securities[&row.symbol]["trade_n"].as_u64() {
+                let trade_n = book.securities[&row.symbol]["trade_n"].as_u64();
+                // @trace {symbol} 按 T+{trade_n} 试算买入 {qty} 股
+                trace!(row.symbol, trade_n, qty);
+                match trade_n {
                     Some(0) => *free += qty,
                     Some(1) => *today += qty,
                     Some(2) => {
@@ -236,6 +255,8 @@ impl Local {
                     _ => bail!("{} 缺少有效的证券交易制度，请更新证券资料", row.symbol),
                 }
             } else if qty > *free {
+                // @trace {symbol} 卖出 {qty} 股超过可卖 {free} 股，拒绝撮合
+                trace!(row.symbol, qty, free);
                 return Ok((
                     book.assets.clone(),
                     Fill {
@@ -279,6 +300,8 @@ impl Local {
             rows.clone(),
         )
         .map_err(anyhow::Error::msg)?;
+        // @trace 股票模拟结算结果 {status}，费用 {fee}，可用资金 {cash}
+        trace!(status, fee, cash, equity, value);
         if status != "settled" {
             return Ok((
                 assets,
