@@ -1,4 +1,5 @@
 import type { AccountActivity, CurrentOrder, OperationFailure } from '@/lib/api/orders'
+import { operationName as controlOperationName } from '@/features/account/controlPreferences'
 
 export type ActivityTab = 'positions' | 'trades' | 'orders' | 'pending' | 'failures' | 'operations'
 
@@ -23,9 +24,7 @@ function operationName(operation: string): string {
     case 'place_order': return '下单'
     case 'cancel_order': return '撤单'
     case 'query_order': return '查询委托'
-    case 'query_trades': return '查询成交'
-    case 'query_account': return '查询资金'
-    default: return operation || '未知操作'
+    default: return controlOperationName(operation) || '未知操作'
   }
 }
 

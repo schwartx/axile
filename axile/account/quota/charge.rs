@@ -19,6 +19,7 @@ pub struct Meter<'a> {
     session: &'a Session,
     command: Option<(Arc<Executor>, Arc<Command>)>,
     source: String,
+    manual_assets: bool,
 }
 
 impl<'a> Meter<'a> {
@@ -27,7 +28,16 @@ impl<'a> Meter<'a> {
             session,
             command: current_command(&session.identity.instance_id),
             source: session.operation_source(),
+            manual_assets: false,
         }
+    }
+
+    pub(in crate::runtime) fn for_request(session: &'a Session, name: &str) -> Self {
+        let mut meter = Self::new(session);
+        // 资产查询也用于连接和执行，账户查询也包含试算、估值与对账。
+        // 只有手动核对资产同时满足这两个条件，扣额来源保持原值。
+        meter.manual_assets = name == "assets" && meter.source == "account_query";
+        meter
     }
 
     fn reserve(
@@ -142,7 +152,9 @@ impl<'a> Meter<'a> {
 
     pub(in crate::runtime) fn is_manual_query(&self, op: &str) -> bool {
         // 手动撤单也可能先查原单，查单被拦时还没有进入撤单发送路径。
-        self.source == "order_query" || (self.source == "manual_cancel" && op == "query_order")
+        self.manual_assets
+            || self.source == "order_query"
+            || (self.source == "manual_cancel" && op == "query_order")
     }
 
     pub fn acquire(

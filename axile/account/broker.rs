@@ -116,10 +116,10 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn new(host: &'a Host, session: Option<&'a Session>, authorize: Option<Authorize<'a>>) -> Self {
+    fn new(host: &'a Host, meter: Option<Meter<'a>>, authorize: Option<Authorize<'a>>) -> Self {
         Self {
             host,
-            meter: session.map(Meter::new),
+            meter,
             authorize,
             extra: None,
             result: Response::default(),
@@ -336,7 +336,8 @@ impl Broker {
         session: Option<&'a Session>,
         confirm: Option<Authorize<'a>>,
     ) -> Result<Response> {
-        let mut call = Call::new(&self.host, session, confirm);
+        let meter = session.map(|s| Meter::for_request(s, name));
+        let mut call = Call::new(&self.host, meter, confirm);
         let code = unsafe {
             self.api.request.unwrap()(
                 self.handle,
@@ -367,7 +368,7 @@ impl Broker {
         request: &AxOrderRequest,
         confirm: Authorize<'_>,
     ) -> Result<OrderRow> {
-        let mut call = Call::new(&self.host, Some(session), Some(confirm));
+        let mut call = Call::new(&self.host, Some(Meter::new(session)), Some(confirm));
         let code = unsafe { self.api.send_order.unwrap()(self.handle, request, &call.callbacks()) };
         let mut result = call.finish(code)?;
         result
@@ -382,7 +383,7 @@ impl Broker {
         request: &AxCancelRequest,
         confirm: Authorize<'_>,
     ) -> Result<Option<OrderRow>> {
-        let mut call = Call::new(&self.host, Some(session), Some(confirm));
+        let mut call = Call::new(&self.host, Some(Meter::new(session)), Some(confirm));
         let code =
             unsafe { self.api.send_cancel.unwrap()(self.handle, request, &call.callbacks()) };
         let mut response = call.finish(code)?;
