@@ -17,8 +17,7 @@ pub type Fill = (String, String, f64, f64, f64);
 // 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
 fn limit_update_ordering(old: &Order, fields: &Fields, info: &OrderInfo) -> Option<Ordering> {
     let prior = &old.info;
-    if old.submitted
-        || !old.reported
+    if !old.reported
         || old.fields.1 != crate::activity::LIMIT_ORDER
         || fields.1 != old.fields.1
         || fields.0 != old.fields.0
@@ -433,6 +432,28 @@ impl Resident {
 }
 
 impl Resident {
+    // 收尾后的独立挂单仍可在柜台改量。只认本合约、本委托保存的原始归属，
+    // 不用旧记录的编号推断，也不允许本轮占用或替单链据此改变可报数量。
+    fn can_amend_order(&self, key: &Key, old: &Order) -> bool {
+        let run = &self.session.execution;
+        if run.owned.contains_key(key) || run.reservations.contains_key(&key.0) {
+            return false;
+        }
+        if !old.submitted {
+            return self.order_execution(key).is_none() && self.order_leg(key).is_none();
+        }
+        run.id.is_none()
+            && !run.cancelling.contains_key(key)
+            && !self.session.identity_conflict
+            && self.session.metadata.get(key).is_some_and(|m| {
+                m.parent_order_id.is_none()
+                    && m.execution_id
+                        .as_ref()
+                        .is_some_and(|id| !id.trim().is_empty())
+                    && m.intent_id.as_ref().is_some_and(|id| !id.trim().is_empty())
+            })
+    }
+
     pub fn accept_report(
         &mut self,
         row: OrderRow,
@@ -469,13 +490,10 @@ impl Resident {
             old.reported && !crate::execution::same_fill(old.fields.2, fields.2)
         });
         let mut amended = false;
-        if let Some(old) = previous.as_deref().filter(|_| {
-            !submitted
-                && !self.session.execution.owned.contains_key(&key)
-                && !self.session.execution.reservations.contains_key(&key.0)
-                && self.order_execution(&key).is_none()
-                && self.order_leg(&key).is_none()
-        }) {
+        if let Some(old) = previous
+            .as_deref()
+            .filter(|old| !submitted && self.can_amend_order(&key, old))
+        {
             match limit_update_ordering(old, &fields, &info) {
                 Some(Ordering::Less) if !increased => return Ok(false),
                 Some(Ordering::Greater) => amended = resized && !old.terminal(),

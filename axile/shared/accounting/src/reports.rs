@@ -60,8 +60,7 @@ impl Order {
         use crate::activity::{CANCELED, EXPIRED, FILLED, PARTIALLY_FILLED, PENDING};
         let volume = next.fields.2;
         let filled = next.fields.5;
-        if self.submitted
-            || self.replaced != 0.
+        if self.replaced != 0.
             || !volume.is_finite()
             || volume <= 0.
             || !next.fields.3.is_finite()
@@ -332,7 +331,7 @@ impl Account {
         let status = next.report_status();
         let entity = self.entity(key);
         let mut order = entity.write();
-        // 经确认的外部改单沿用下方的冻结量差额计算。
+        // 会话已核对改单归属和时序，这里再核对成交与替单占用。
         let resize = amended && order.can_resize(&next);
         if order.reported
             && (order.fields.0 != next.fields.0
@@ -371,7 +370,7 @@ impl Account {
             || !filled.is_finite()
             || filled < 0.
             || (filled + order.replaced > volume && !same(filled + order.replaced, volume))
-            || (order.submitted && volume != order.fields.2 && status != Status::Closed)
+            || (order.submitted && !resize && volume != order.fields.2 && status != Status::Closed)
         {
             self.invalid = true;
         }
