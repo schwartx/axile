@@ -603,8 +603,10 @@ impl Quota {
                     if let Some(block) = scopes
                         .iter()
                         .filter(|s| {
-                            s.rules.iter().flatten().any(|r| r.1)
-                                || s.rules[1].is_some_and(|r| r.0 == 0)
+                            s.rules
+                                .iter()
+                                .enumerate()
+                                .any(|(i, rule)| rule.is_some_and(|r| hard_block(i, r)))
                         })
                         .filter_map(|s| self.hit(s, w))
                         .find(|h| h.2 .3)

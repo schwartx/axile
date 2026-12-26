@@ -1,6 +1,31 @@
 //! 引擎按额度安排交易接口调用。调度时预留，交易接口领取时扣额，发送前确认。
 use super::*;
-use crate::control::{Admission, ControlSession};
+use crate::control::{Admission, ControlSession, Hit, Request};
+
+// 从本次命中的规则取值。之后保存的策略和其他请求的计数都不能说明此次阻断。
+fn blocked_message(request: &Request, hit: &Hit) -> String {
+    let (_, _, operation, symbol, _) = request;
+    let (scope, key, (rule, limit, value, _, _)) = hit;
+    let action = match operation.as_str() {
+        "place_order" => "下单",
+        "cancel_order" => "撤单",
+        "query_order" => "查询订单",
+        "query_trades" => "查询成交",
+        other => other,
+    };
+    let scope = match *scope {
+        "symbol" => format!("合约 {} ", symbol.as_deref().unwrap_or("未知")),
+        "group" => format!("共享操作组 {key} "),
+        _ => "账户".to_owned(),
+    };
+    let reason = match *rule {
+        "min_interval_ms" => format!("距上次操作 {value} 毫秒，至少需要 {limit} 毫秒"),
+        "per_day" => format!("当日已用 {value} 次，上限 {limit} 次"),
+        "per_minute" => format!("本分钟已用 {value} 次，上限 {limit} 次"),
+        other => other.to_owned(),
+    };
+    format!("{action}被流控阻断，{scope}{reason}（{key}.{rule}）")
+}
 
 impl Driver {
     fn operation_key(
@@ -316,8 +341,7 @@ impl Driver {
                             }
                             _ => None,
                         };
-                        let hit = receipt.3.as_ref().unwrap();
-                        let message = format!("账户流控阻断 {}.{}", hit.1, hit.2 .0);
+                        let message = blocked_message(&receipt.0, receipt.3.as_ref().unwrap());
                         usage.record(receipt, &source, order, None);
                         Some(Failure::blocked("COMMON.ACCOUNT_CONTROL.BLOCKED", message))
                     }
