@@ -345,6 +345,7 @@ impl Account {
             signals.closed.notify_one();
         }
         self.clock.uninstall();
+        self.updates.drain().await;
         server.stop().await?;
         result
     }
