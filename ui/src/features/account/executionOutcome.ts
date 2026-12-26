@@ -1,3 +1,5 @@
+import type { ExecutionEvent, ExecutionStatus } from '@/types/api'
+
 /** 只读取执行记录已有字段，不从错误文本推断机器态。BLOCKED 标题认 reason_code，不解析 error。 */
 const SESSION_CLOSED = 'COMMON.SESSION.CLOSED'
 type Dict = Record<string, unknown>
@@ -102,6 +104,39 @@ export function executionRecordView(value: unknown, clear = false): OutcomeView 
 }
 
 export const executionOutcome = executionRecordView
+
+export function terminationDescription(trigger: unknown, mode: unknown) {
+  const source = trigger === 'operator' ? '操作员请求' : trigger === 'external_order' ? '其他委托触发'
+    : trigger === 'timeout' ? '执行超时' : trigger === 'disconnect' ? '连接中断' : ''
+  const action = mode === 'cancel_pending' ? '停止并请求撤单' : mode === 'graceful' ? '停止，保留挂单' : ''
+  return [source, action].filter(Boolean).join(' · ')
+}
+
+export const orderReconciliationGuide = '请在账户概览打开「持仓、委托与成交」，选择「在途委托」，点击「核对委托」。'
+
+export function terminationWarning(unconfirmed: unknown, forced?: unknown) {
+  if (unconfirmed !== true) return null
+  return (forced === true ? '执行进程已强制停止。' : '') + '终止时挂单状态未确认，原委托可能仍有效。' + orderReconciliationGuide
+}
+
+/** 终止请求不代表任务已停止。终态记录、完整结果和旧事件可能只保留其中一种。 */
+export function executionTermination(task: ExecutionStatus | null | undefined, value: unknown, events: ExecutionEvent[] = []) {
+  const record = dict(value), result = resultOf(record)
+  const state = task?.status ?? fieldOf(record, result, 'task_status')
+  const event = events.find(item => item.event_type === 'execution_terminated')
+  if (state ? state !== 'TERMINATED' : !event) return null
+  const saved = dict(result.termination), observed = dict(event?.details?.termination)
+  const reason = [record.termination_reason, saved.reason, observed.reason, task?.cancel_reason]
+    .map(text).find(reason => reason.trim()) ?? null
+  // 终止时的确认结果由落库记录决定。旧事件只补全缺失字段。
+  const warning = terminationWarning(
+    record.termination_cancel_unconfirmed ?? saved.cancel_unconfirmed ?? observed.cancel_unconfirmed,
+    record.termination_forced ?? saved.forced ?? observed.forced,
+  )
+  const description = terminationDescription(record.termination_trigger ?? saved.trigger ?? observed.trigger,
+    record.termination_mode ?? saved.mode ?? observed.mode ?? task?.terminate_mode)
+  return { reason, warning, description }
+}
 
 /** 摘要描述执行规模；结论单独由状态列显示。 */
 export function executionRecordSummary(value: unknown, recordedTradeCount?: number | null): string {

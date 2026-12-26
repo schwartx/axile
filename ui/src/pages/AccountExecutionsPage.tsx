@@ -1,6 +1,7 @@
 import { displayCurrencyUnit } from '@/lib/format'
-import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useParams, useSearchParams } from 'react-router'
+import { Fragment, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useParams } from 'react-router'
+import { useJournalFilters } from '@/features/account/useJournalFilters'
 import { ExternalLink, ChevronRight, CircleHelp } from 'lucide-react'
 import { createStore } from 'zustand'
 import { Link } from '@/components/ui/nav'
@@ -30,6 +31,11 @@ const STATUSES = ['全部状态', '已完成', '执行不到位', '执行失败'
 const SORTS = [{ value: 'time', label: '时间从近到远' }, { value: 'value', label: '成交额从高到低' }, { value: 'slippage', label: '滑点损耗优先' }, { value: 'cost', label: '滑点成本从高到低' }]
 interface Visit { collapsed: Set<string>; revealed: Set<string>; expanded: Record<string, Expansion>; count: number; scroll: number }
 const visits = new Map<string, Visit>()
+function rememberVisit(key: string, visit: Visit) {
+  visits.delete(key)
+  visits.set(key, visit)
+  if (visits.size > 20) visits.delete(visits.keys().next().value!)
+}
 const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short', timeZone: 'Asia/Shanghai' })
 const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 
@@ -91,7 +97,7 @@ export function AccountExecutionsPage() {
   return <ExecutionJournal key={id} accountId={Number(id)} />
 }
 function ExecutionJournal({ accountId }: { accountId: number }) {
-  const [params, setParams] = useSearchParams()
+  const { params, input, change, flush } = useJournalFilters()
   const location = useLocation()
   const item = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const descriptor = useBrokerDescriptor(item?.broker_type)
@@ -108,7 +114,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const scope = useMemo(() => JSON.parse(scopeKey) as typeof parsed.scope, [scopeKey])
   const window = journalWindow(range, from, to)
   const start = window?.start ?? 0, end = window?.end ?? 0
-  const liveWindow = !scope && window ? activityWindowQuery(window) : undefined
+  const liveWindow = useMemo(() => !scope && start < end ? activityWindowQuery({ start, end }) : undefined, [scope, start, end])
   const exportDates = scope ? evidenceDatesFromSnapshot(scope)
     : range === 'custom' ? { from, to } : evidenceDatesFromWindow(window)
   const poll = useRead(useCallback((signal: AbortSignal) => scope
@@ -122,9 +128,9 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
     return (scope ? rows : filterLiveExecutions(rows, keyword)).filter(row => matchesJournalStatus(row, status)).toSorted((a, b) => compareJournal(a, b, sort))
   }, [poll.data, scope, keyword, status, sort])
   const visitKey = `${accountId}:${location.search}`
-  const initial = useRef(visits.get(visitKey))
-  const [revealed, setRevealed] = useState<Set<string>>(() => initial.current?.revealed ?? new Set())
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => initial.current?.collapsed ?? new Set())
+  const [initial] = useState(() => visits.get(visitKey))
+  const [revealed, setRevealed] = useState<Set<string>>(() => initial?.revealed ?? new Set())
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => initial?.collapsed ?? new Set())
   const toggleDay = (day: string) => setCollapsed(previous => {
     const next = new Set(previous)
     if (!next.delete(day)) next.add(day)
@@ -138,7 +144,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const quiet = useMemo(() => fold === 'quiet' ? quietJournal(filtered, sort === 'time', revealed, scope?.record_id) : null, [fold, filtered, sort, revealed, scope])
   const groups = useMemo(() => quiet?.groups ?? (fold === 'off' ? filtered.map(row => [row])
     : groupJournalExecutions(filtered, (poll.data?.executions ?? []).toSorted((a, b) => compareJournal(a, b, 'time')))), [quiet, fold, filtered, poll.data])
-  const [count, setCount] = useState(initial.current?.count ?? 50)
+  const [count, setCount] = useState(initial?.count ?? 50)
   const daySummaries = useMemo(() => journalDaySummaries(filtered), [filtered])
   const currentYear = today().slice(0, 4)
   const showYear = Array.from(daySummaries.keys()).some(day => day && !day.startsWith(currentYear))
@@ -146,19 +152,23 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const symbols = useMemo(() => (poll.data?.symbols ?? []).filter(row => scope || row.symbol.toLowerCase().includes(keyword.trim().toLowerCase())).toSorted((a, b) => compareJournal(a, b, sort)), [poll.data, scope, keyword, sort])
   const summary = useMemo(() => journalTotals(view === 'executions' ? filtered : symbols), [view, filtered, symbols])
   const fade = useRemountFade(view)
-  const [expansions] = useState(() => createStore<Record<string, Expansion>>(() => initial.current?.expanded ?? (scope?.record_id ? { [`execution:${scope.record_id}`]: { ...closedExpansion, open: true } } : {})))
-  const restoreScroll = useRef<number | null>(initial.current?.scroll ?? null)
-  const located = useRef(initial.current != null)
-  const snapshot = useRef({ count, revealed, collapsed, scroll: initial.current?.scroll ?? 0 })
-  snapshot.current.collapsed = collapsed
-  snapshot.current.count = count
-  snapshot.current.revealed = revealed
-  useEffect(() => {
+  const [expansions] = useState(() => createStore<Record<string, Expansion>>(() => initial?.expanded ?? (scope?.record_id ? { [`execution:${scope.record_id}`]: { ...closedExpansion, open: true } } : {})))
+  const restoreScroll = useRef<number | null>(initial?.scroll ?? null)
+  const located = useRef(initial != null)
+  const snapshot = useRef({ visitKey, count, revealed, collapsed, scroll: initial?.scroll ?? 0 })
+  useLayoutEffect(() => {
+    snapshot.current = { visitKey, count, revealed, collapsed, scroll: snapshot.current.scroll }
+  }, [visitKey, count, revealed, collapsed])
+  useLayoutEffect(() => {
     const main = document.querySelector('main.app-workspace')
     const save = () => { snapshot.current.scroll = main?.scrollTop ?? 0 }
     main?.addEventListener('scroll', save, { passive: true })
-    return () => { main?.removeEventListener('scroll', save); visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState() }) }
-  }, [visitKey, expansions])
+    return () => {
+      main?.removeEventListener('scroll', save)
+      const { visitKey, ...visit } = snapshot.current
+      rememberVisit(visitKey, { ...visit, expanded: expansions.getState() })
+    }
+  }, [expansions])
   useLayoutEffect(() => {
     if (!poll.data) return
     const main = document.querySelector('main.app-workspace')
@@ -188,22 +198,22 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
       document.querySelector(`[data-journal-record="${scope.record_id}"]`)?.scrollIntoView({ block: 'start' })
     }
   }, [poll.data, scope])
+  const selected: Record<string, string> = { view, status, sort, fold, range: scope || parsed.error ? 'snapshot' : range }
   const update = (key: string, value: string) => {
-    visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState() })
-    const next = new URLSearchParams(params)
+    if (selected[key] === value) return
+    const next = new URLSearchParams(input)
     next.set(key, value)
     if (key === 'range' || key === 'from' || key === 'to') SNAPSHOT_PARAMS.forEach(k => next.delete(k))
-    setParams(next, { replace: true, preventScrollReset: true })
+    change(next, key === 'symbol' || key === 'from' || key === 'to')
     setCount(50)
     setCollapsed(new Set())
     setRevealed(new Set())
     if (key === 'symbol' || key === 'range' || key === 'from' || key === 'to') expansions.setState(previous => Object.fromEntries(Object.entries(previous).map(([id, state]) => [id, { ...state, cursors: [undefined], count: 20 }])))
   }
-  const detailLink = (executionId: string | null) => executionId ? <Link to={`/accounts/${accountId}/executions/${executionId}`} state={{ journalReturn: `${location.pathname}${location.search}` }}
-    onClick={() => visits.set(visitKey, { ...snapshot.current, expanded: expansions.getState(), scroll: document.querySelector('main.app-workspace')?.scrollTop ?? 0 })}
-    className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline">完整执行详情 <ExternalLink size={13} aria-hidden /></Link> : <span className="text-ink-3">无执行详情</span>
+  const detailLink = useCallback((executionId: string | null) => executionId ? <Link viewTransition={false} to={`/accounts/${accountId}/executions/${executionId}`} state={{ journalReturn: `${location.pathname}${location.search}` }}
+    className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline">完整执行详情 <ExternalLink size={13} aria-hidden /></Link> : <span className="text-ink-3">无执行详情</span>, [accountId, location.pathname, location.search])
   const expired = poll.error instanceof ApiError && poll.error.status === 409
-  const scopedQuery = scope ? { ...scope, symbol_search: keyword.trim() || undefined } : undefined
+  const scopedQuery = useMemo(() => scope ? { ...scope, symbol_search: keyword.trim() || undefined } : undefined, [scope, keyword])
   return <section className="min-w-0 [&_button]:min-h-9 [&_button]:min-w-9">
     <header className="mb-2 flex flex-wrap items-center gap-3 has-[.account-page-title.sr-only]:mb-0">
       <AccountPageTitle accountId={accountId} page="执行记录" name={item?.name} broker_type={item?.broker_type} market={item?.market} />
@@ -216,7 +226,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
     <JournalFilters compact>
       <Segmented size="sm" className="[&_button]:min-h-8!" value={view} options={VIEWS} onChange={value => update('view', value)} />
       <Select ariaLabel="时间范围" value={scope ? 'snapshot' : range} options={scope ? [{ value: 'snapshot', label: '绩效选定范围' }, ...RANGES] : RANGES} onChange={value => { if (value !== 'snapshot') update('range', value) }} />
-      <JournalSymbolSearch value={keyword} onChange={value => update('symbol', value)} />
+      <JournalSymbolSearch value={input.get('symbol') ?? ''} onChange={value => update('symbol', value)} onCommit={flush} />
       {view === 'executions' && <Select ariaLabel="执行状态" value={status} options={STATUSES} onChange={value => update('status', value)} />}
       <Select ariaLabel="排序" value={sort} options={SORTS} onChange={value => update('sort', value)} />
       <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -226,8 +236,8 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
       </div>
     </JournalFilters>
     <div inert={!!scope || range !== 'custom'} className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${!scope && range === 'custom' ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}><div className="min-h-0 overflow-hidden"><div className="flex flex-wrap items-center gap-3 py-3">
-      <div className="flex min-w-0 items-center gap-2 text-xs text-ink-3">开始<DatePicker ariaLabel="开始日期" value={from} max={to} onChange={value => update('from', value)} className="w-44" /></div>
-      <div className="flex min-w-0 items-center gap-2 text-xs text-ink-3">结束<DatePicker ariaLabel="结束日期" value={to} min={from} onChange={value => update('to', value)} className="w-44" /></div>
+      <div onBlur={flush} className="flex min-w-0 items-center gap-2 text-xs text-ink-3">开始<DatePicker ariaLabel="开始日期" value={input.get('from') ?? today()} max={to} onChange={value => update('from', value)} className="w-44" /></div>
+      <div onBlur={flush} className="flex min-w-0 items-center gap-2 text-xs text-ink-3">结束<DatePicker ariaLabel="结束日期" value={input.get('to') ?? today()} min={from} onChange={value => update('to', value)} className="w-44" /></div>
     </div></div></div>
     {parsed.error && <p role="alert" className="py-4 text-sm text-warn">{parsed.error.message}</p>}
     {!scope && !window && <p role="alert" className="py-4 text-sm text-warn">请选择有效的起止日期，结束日期不能早于开始日期。</p>}

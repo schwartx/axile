@@ -57,6 +57,8 @@ export async function getDefaultAccountNotification(id: number, signal?: AbortSi
   return result.code
 }
 
+type ScheduleSkipReason = 'CALENDAR.CLOSED' | 'CALENDAR.NO_NIGHT_SESSION' | 'CALENDAR.SESSION_CLOSED' | 'CALENDAR.UNAVAILABLE' | 'BUSY'
+
 export interface SchedulePreview {
   timezone: 'Asia/Shanghai'
   evaluated_at: string
@@ -84,7 +86,7 @@ export interface SchedulePreview {
     unavailable_reason: 'uncovered' | 'read_failed' | null
     calendar_id: string | null
     label: string | null
-    reason_code: 'CALENDAR.CLOSED' | 'CALENDAR.NO_NIGHT_SESSION' | 'CALENDAR.SESSION_CLOSED' | 'BUSY' | null
+    reason_code: ScheduleSkipReason | null
   }>
 }
 
@@ -93,7 +95,7 @@ export interface ScheduleSkipActivity {
   occurred_at: string
   id: number
   broker_type: string
-  reason_code: 'CALENDAR.CLOSED' | 'CALENDAR.NO_NIGHT_SESSION' | 'CALENDAR.SESSION_CLOSED' | 'BUSY'
+  reason_code: ScheduleSkipReason
   calendar_day: string
   calendar_id: string
   calendar_label: string

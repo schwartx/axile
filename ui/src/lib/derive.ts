@@ -156,6 +156,18 @@ export function positionsOfAssets(assets: AccountAssets | null | undefined): Pos
   return Array.isArray(assets?.positions) ? assets.positions : []
 }
 
+/** 离线时仅展示调仓信号已保存的同一次观测，不作为当前委托或调仓计算的依据。 */
+export function savedSignalObservation(item: AccountOverview | null) {
+  if (item?.broker_type !== 'rebalance_signal' || !item.asset_observed_at) return null
+  return {
+    observedAt: item.asset_observed_at,
+    totalAsset: item.total_asset,
+    availableCash: item.available_cash ?? null,
+    positions: item.positions,
+    currency: item.currency,
+  }
+}
+
 /**
  * 当前观测权益：与持仓同一帧的资产快照优先，缺字段时才退回仪表盘聚合。
  *

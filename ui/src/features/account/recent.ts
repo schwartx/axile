@@ -34,7 +34,7 @@ export type RecentRow =
     }
   | { type: 'blocked'; key: string; time: string; count: number; executionId: string | null; reason: string; sessionScope?: 'all' | null }
   | { type: 'terminated'; key: string; time: string; count: number; executionId: string | null }
-  | { type: 'skip'; key: string; time: string; count: number; reason: string }
+  | { type: 'skip'; key: string; time: string; count: number; reason: string; warning: boolean }
 
 /**
  * 记录分类：终止 / 约束跳过 / 部分成功 / 失败 / 清仓 / 空跑 / 成交。
@@ -145,13 +145,18 @@ export function buildRecentActivity(
     const current = activity[i]
     if (current.kind === 'schedule_skip') {
       let j = i + 1
-      while (j < activity.length && activity[j].kind === 'schedule_skip') j += 1
+      while (j < activity.length) {
+        const next = activity[j]
+        if (next.kind !== 'schedule_skip' || next.reason_code !== current.reason_code) break
+        j += 1
+      }
       all.push({
         type: 'skip',
         key: `s${current.id}`,
         time: current.occurred_at,
         count: j - i,
         reason: executionReasonText(current.reason_code, '排程已跳过'),
+        warning: current.reason_code === 'CALENDAR.UNAVAILABLE',
       })
       i = j
       continue

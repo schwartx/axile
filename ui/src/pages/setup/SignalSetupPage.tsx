@@ -1,6 +1,6 @@
 import { CircleHelp } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useLocation } from 'react-router'
+import { Navigate, useLocation } from 'react-router'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useNavigate } from '@/components/ui/nav'
@@ -19,18 +19,19 @@ import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { initialSignalDraft, parameterSource, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
-import { createAccount } from '@/lib/api/accounts'
+import { useWizardCreation } from '@/stores/wizard'
 import { useRemountFade } from '@/lib/viewTransition'
 import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 
 export function SignalSetupPage() {
   const navigate = useNavigate()
+  const { creating, submitAccount } = useWizardCreation()
   const portfolios = useDomainStore((state) => state.portfolios)
   const catalog = useBrokerCatalogStore((state) => state.brokers)
   const catalogError = useBrokerCatalogStore((state) => state.error)
   const refreshCatalog = useBrokerCatalogStore((state) => state.refresh)
-  const { pathname, search } = useLocation()
+  const { pathname, search, state } = useLocation()
   const { index: step, steps } = flowOf(pathname, search)
   const nextStep = steps[step + 1]
   const [name, setName] = useState('')
@@ -84,6 +85,13 @@ export function SignalSetupPage() {
 
   const quoteErrors = signalQuoteErrors(data)
   const accountErrors = signalAccountErrors(data, market)
+  const missing = [
+    false, accountBlocked, Object.values(quoteErrors).some(Boolean), Object.keys(accountErrors).length > 0, timerBlocked,
+  ].findIndex(Boolean)
+  if (missing >= 0 && missing < step) {
+    return <Navigate replace to={steps[missing].path} state={{ validateStep: missing }} />
+  }
+
   const validateQuotes = () => {
     setShowQuoteErrors(true)
     return !Object.values(quoteErrors).some(Boolean)
@@ -104,12 +112,12 @@ export function SignalSetupPage() {
         if (Object.keys(accountErrors).length) return
       }
       if (nextStep) {
-        navigate(nextStep.path)
+        navigate(nextStep.path, { viewTransition: false })
         return
       }
       if (accountBlocked || !timer || timerBlocked) return
       const config = signalConfig(data, market)
-      const account = await createAccount({
+      const account = await submitAccount({
         name: name.trim(),
         market,
         broker_type: SIGNAL_BROKER,
@@ -135,7 +143,7 @@ export function SignalSetupPage() {
         feishu_key: null,
         write_empty_record: null,
       })
-      navigate(`/accounts/${account.id}`)
+      if (account) navigate(`/accounts/${account.id}`)
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     }
@@ -143,7 +151,7 @@ export function SignalSetupPage() {
 
   const previous = () => {
     setError(null)
-    navigate(steps[step - 1].path)
+    navigate(steps[step - 1].path, { viewTransition: false })
   }
   const blocked = [
     false,
@@ -240,7 +248,7 @@ export function SignalSetupPage() {
           {errorNotice}
         </WizardPage>
       </div>
-      <WizardNav onPrev={previous} onNext={advance} nextDisabled={blocked} nextLabel="创建账户" />
+      <WizardNav onPrev={previous} onNext={advance} nextDisabled={blocked || creating} nextLabel={creating ? '处理中…' : '创建账户'} />
     </div>
   }
 
@@ -294,14 +302,14 @@ export function SignalSetupPage() {
         exampleSymbols={descriptor.portfolio?.example_symbols}
         quoteHeading={heading}
         quoteFooter={footer}
-        quoteErrors={showQuoteErrors ? quoteErrors : undefined}
+        quoteErrors={showQuoteErrors || state?.validateStep === 2 ? quoteErrors : undefined}
         onValidateQuotes={validateQuotes}
         value={data}
         savedQuoteCode={initialSignalDraft.quoteCode}
         onChange={updateDraft}
         identity="signal:setup"
       />}
-      {assetStep && <SignalAssetsSetup value={data} errors={accountErrors} showErrors={showAccountErrors}
+      {assetStep && <SignalAssetsSetup value={data} errors={accountErrors} showErrors={showAccountErrors || state?.validateStep === 3}
         market={market} heading={heading} footer={footer}
         onChange={(patch) => updateDraft({ ...data, ...patch })} />}
       {!workspaceStep && footer}

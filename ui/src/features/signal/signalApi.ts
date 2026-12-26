@@ -18,7 +18,7 @@ export function getSignalConfig(accountId: number, signal?: AbortSignal) {
   return apiGet<{ account_config: SignalConfig }>(`/account/${accountId}/signal-config`, signal)
 }
 
-export type SignalRecordStatus = 'SUCCEEDED' | 'FAILED'
+export type SignalRecordStatus = 'SUCCEEDED' | 'FAILED' | 'TERMINATED'
 
 type SignalChanges = { status: 'compared'; changes: Record<string, { before: number; after: number; delta: number }> }
 type SignalNodeChange = (SignalChanges | { status: 'first' | 'missing' }) & { previous_scheduled_at?: string }
@@ -69,7 +69,18 @@ export interface SignalRecord {
     equity: number
     fee: number
   } | null
-  notification_status: 'pending' | 'calling' | 'succeeded' | 'failed' | 'unknown'
+  simulation?: {
+    reason: string | null
+    status: string | null
+    cancel_unconfirmed?: boolean | null
+    termination_trigger?: string | null
+    termination_mode?: string | null
+    equity: number | null
+    cash: number | null
+    currency: string | null
+    fee: number | null
+  }
+  notification_status: 'absent' | 'pending' | 'calling' | 'succeeded' | 'failed' | 'unknown'
   notification_error: string | null
 }
 

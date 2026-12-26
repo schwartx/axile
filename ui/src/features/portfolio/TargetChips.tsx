@@ -25,20 +25,25 @@ export function TargetChips({ entries, compact = false, expandable = false, quan
   const toggleClass = 'relative z-2 shrink-0 cursor-pointer whitespace-nowrap rounded-chip px-2 py-[3px] text-xs tabular-nums text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent'
   const rowRef = useRef<HTMLDivElement>(null)
   const measureRef = useRef<HTMLDivElement>(null)
-  const [visibleCount, setVisibleCount] = useState(entries.length)
-  // 权重刷新会改 chip 文案宽度，内容签名驱动重测；条目数只影响签名，不单独依赖。
-  const signature = entries.map((entry) => `${entry.symbol}:${entry.mode}:${entry.weight}`).join('|')
+  // 先测每行少量标签。当前样本全能放下时再扩大范围，仍按实际宽度决定折叠数。
+  const [measureCount, setMeasureCount] = useState(maxRows * 6)
+  const total = entries.length
+  const sample = entries.slice(0, measureCount)
+  const [visibleCount, setVisibleCount] = useState(sample.length)
+  const signature = sample.map((entry) => `${entry.symbol}:${entry.mode}:${entry.weight}`).join('|')
 
   useLayoutEffect(() => {
     const row = rowRef.current
     const measure = measureRef.current
     if (!row || !measure) return
     const measured = Array.from(measure.children) as HTMLElement[]
-    if (measured.length < 2) return
+    if (measured.length < 2) {
+      setVisibleCount(total)
+      return
+    }
     // 末位是按「只剩 1 个可见」预留的最宽折叠占位，实际渲染的「另有 N 个」只会更窄。
     const widths = measured.slice(0, -1).map((element) => element.offsetWidth)
     const reserve = measured[measured.length - 1].offsetWidth
-    const total = widths.length
 
     // 贪心模拟 flex-wrap：逐行从左往右摆，最后一行按需给折叠占位预留宽度。
     const greedy = (reserveLastRow: boolean): number => {
@@ -48,7 +53,7 @@ export function TargetChips({ entries, compact = false, expandable = false, quan
       let used = 0
       let rowIndex = 0
       let count = 0
-      for (let index = 0; index < total; index += 1) {
+      for (let index = 0; index < widths.length; index += 1) {
         const width = widths[index]
         const next = used === 0 ? width : used + CHIP_GAP + width
         if (next <= capacityOf(rowIndex)) {
@@ -71,6 +76,10 @@ export function TargetChips({ entries, compact = false, expandable = false, quan
 
     const fit = () => {
       const all = greedy(false)
+      if (all === widths.length && all < total) {
+        setMeasureCount(Math.min(total, all * 2))
+        return
+      }
       // 全部能摆下就不留折叠占位；否则在最后一行预留宽度再算一遍，保证「另有 N 个」不溢到第 4 行。
       setVisibleCount(all >= total ? total : greedy(true))
     }
@@ -79,15 +88,15 @@ export function TargetChips({ entries, compact = false, expandable = false, quan
     const observer = new ResizeObserver(fit)
     observer.observe(row)
     return () => observer.disconnect()
-  }, [signature, maxRows, expandable, quantityUnit])
+  }, [signature, total, maxRows, expandable, quantityUnit])
 
-  const hiddenCount = entries.length - visibleCount
+  const hiddenCount = total - Math.min(visibleCount, total)
   const showAll = expandable && expanded && hiddenCount > 0
   return (
     <div ref={rowRef} className={expandable ? `relative flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden ${showAll ? 'flex-wrap' : ''}` : compact ? "relative flex h-6 min-w-0 flex-1 items-center gap-1.5 overflow-hidden" : "relative mt-3 flex flex-wrap items-center gap-1.5"}>
       {/* 测量层：保持布局但不显示，读到的即各 chip 的固有宽度。 */}
-      <div ref={measureRef} className="invisible absolute left-0 top-0 flex items-center gap-1.5" aria-hidden="true">
-        {entries.map((entry) => (
+      <div ref={measureRef} className="invisible absolute left-0 top-0 flex max-w-full items-center gap-1.5 overflow-hidden" aria-hidden="true">
+        {sample.map((entry) => (
           <TargetChip key={entry.symbol} entry={entry} quantityUnit={quantityUnit} />
         ))}
         {expandable ? <span className={toggleClass}>{moreLabel(entries.length)}</span> : (entries.length > 1 || compact) && <Chip className="flex-none whitespace-nowrap text-ink-3">{moreLabel(entries.length)}</Chip>}

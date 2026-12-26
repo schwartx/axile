@@ -31,6 +31,16 @@ export function getPortfolioTargetSnapshot(id: number, signal?: AbortSignal): Pr
   return apiGet<TargetWeightSnapshot>(`/portfolio/${id}/target_snapshot`, signal)
 }
 
+export interface PortfolioSnapshots {
+  data: Record<number, TargetWeightSnapshot>
+  errors: Record<number, { code: string; error: string }>
+}
+
+/** 读取现有目标，不执行策略。单项错误与有效快照分开返回。 */
+export function getPortfolioTargetSnapshots(ids: number[], signal: AbortSignal): Promise<PortfolioSnapshots> {
+  return apiGet<PortfolioSnapshots>(`/portfolio/target_snapshots?ids=${ids.join(',')}`, signal)
+}
+
 /** 主动执行组合函数并保存原始目标快照。 */
 export function refreshPortfolioTargetSnapshot(id: number): Promise<TargetWeightSnapshot> {
   return apiSend<TargetWeightSnapshot>('POST', `/portfolio/${id}/target_snapshot/refresh`)

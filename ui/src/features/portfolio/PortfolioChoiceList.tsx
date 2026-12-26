@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react'
 import { useId, useState } from 'react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
+import { usePortfoliosTargets } from '@/features/portfolio/usePortfoliosTargets'
 import { PortfolioCodePreview } from '@/features/portfolio/PortfolioCodePreview'
 import { PortfolioChoiceCard, PortfolioChoiceOption } from '@/features/setup/PortfolioChoiceCard'
 import { useDomainStore } from '@/stores/domain'
@@ -32,6 +33,7 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
   const refresh = useDomainStore((s) => s.refreshPortfolios)
   const [preview, setPreview] = useState<PortfolioLite | null>(null)
   const groupName = useId()
+  const targets = usePortfoliosTargets(portfolios)
 
   return (
     <div className="grid grid-cols-1 gap-3">
@@ -43,7 +45,7 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
           disabled={portfolios == null} onSelect={() => onSelect(null)} />}
         {portfolios?.map((p) => (
           <PortfolioChoiceCard compactRows={compactRows} key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
-            onSelect={() => onSelect(p.id)} onPreview={() => setPreview(p)} />
+            target={p.id == null ? undefined : targets[p.id]} onSelect={onSelect} onPreview={setPreview} />
         ))}
         {preview && <PortfolioCodePreview portfolio={preview} selected={selectedId === preview.id && preview.id != null}
           onClose={() => setPreview(null)} onSelect={() => { onSelect(preview.id); setPreview(null) }} />}

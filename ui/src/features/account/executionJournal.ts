@@ -166,14 +166,15 @@ export function journalExecutions(activity: AccountActivity[]): JournalExecution
     const recent = buildRecentActivity([a], { fetchLimit: 2 }).rows[0]
     const record = a.kind === 'execution' ? a.record : null
     const view = record ? executionOutcome(record) : null
+    const warning = view?.warning ?? (recent.type === 'skip' && recent.warning)
     const status = view?.title ?? '已跳过'
     const symbols = record ? Object.keys(dict(record.symbol_results)) : []
     return {
       key: a.kind === 'execution' ? `execution:${record?.id ?? record?.execution_id}` : `skip:${a.id}`,
       time: a.occurred_at, executionId: record?.execution_id ?? null, status,
-      warning: view?.warning ?? false,
+      warning,
       repeatKey: record ? journalRepeatKey(record, record.trade_count, record.summary)
-        : a.kind === 'schedule_skip' && a.reason_code.startsWith('CALENDAR.') ? `skip:${a.reason_code}` : null,
+        : a.kind === 'schedule_skip' && !warning && a.reason_code.startsWith('CALENDAR.') ? `skip:${a.reason_code}` : null,
       description: record ? executionRecordSummary(record, record.trade_count) : recentRowText(recent),
       symbols, trades: [], summary: record ? record.summary : summarizeCosts([]), recordId: record?.id ?? null, durationSec: record?.duration_sec ?? null,
     }

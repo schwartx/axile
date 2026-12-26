@@ -9,7 +9,14 @@ import { buildExecutionErrorInfo, readEvidencePages, catalogEvidence, type Evide
 import type { ExecuteRecord, ExecutionArtifact, ExecutionEvent, ExecutionStatus } from '@/types/api'
 import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 
-interface Context { accountId: number; executionId?: string | null; recordId?: number | null; record?: ExecuteRecord | null; status?: ExecutionStatus | null }
+interface Context {
+  accountId: number
+  executionId?: string | null
+  recordId?: number | null
+  record?: ExecuteRecord | null
+  status?: ExecutionStatus | null
+  view?: Record<string, unknown> | null
+}
 type Source = 'record' | 'events' | 'artifacts' | 'status'
 interface Snapshot {
   context: Context
@@ -79,7 +86,12 @@ export function ExecutionErrorEvidence(props: Context & { events?: ExecutionEven
   }
   const open = () => {
     close()
-    const context: Context = { accountId: props.accountId, executionId: props.executionId, recordId: props.recordId ?? props.status?.record_id, record: props.record ? structuredClone(props.record) : null, status: props.status ? structuredClone(props.status) : null }
+    const context: Context = {
+      accountId: props.accountId, executionId: props.executionId, recordId: props.recordId ?? props.status?.record_id,
+      record: props.record ? structuredClone(props.record) : null,
+      status: props.status ? structuredClone(props.status) : null,
+      view: props.view && { task_status: props.view.task_status, termination: structuredClone(props.view.termination) },
+    }
     const sources: Source[] = context.executionId ? ['record', 'status', 'events', 'artifacts'] : ['record']
     setSnapshot({ context, record: context.record ?? null, events: null, artifacts: null, status: context.status ?? null, errors: {}, pending: sources })
     for (const source of sources) void load(source, context, generation.current)

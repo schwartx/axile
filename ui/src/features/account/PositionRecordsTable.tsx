@@ -4,7 +4,8 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
 import { positionAttributes, positionEvidence, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject } from '@/features/account/positionRecordsModel'
 import type { PositionColumn, Position } from '@/features/account/positionRecordsModel'
-import { isLivePosition } from '@/lib/derive'
+import { AssetObservationTime } from '@/features/account/AssetObservationTime'
+import { isLivePosition, type savedSignalObservation } from '@/lib/derive'
 import type { BrokerCapability } from '@/types/api'
 
 interface Props {
@@ -83,4 +84,25 @@ export function PositionRecordsTable(props: Props) {
   return <RecordTable columns={columns} kind="position" loading={props.loading} empty={!props.positions.length} emptyText={props.emptyText}>
     {props.positions.map((position, index) => <PositionRow key={JSON.stringify([position.symbol, position.direction, index])} {...props} position={position} columns={nativeColumns} />)}
   </RecordTable>
+}
+
+/** 和在线持仓对照分开展示，历史数量不能产生当前买卖建议。 */
+export function SavedSignalHoldings({ observation, units, preview = false }: {
+  observation: NonNullable<ReturnType<typeof savedSignalObservation>>
+  units?: BrokerCapability['units']
+  preview?: boolean
+}) {
+  const { observedAt, positions, currency } = observation
+  const rows = positions ?? []
+  const visible = preview ? rows.slice(0, 8) : rows
+  return <section aria-label="上次保存的持仓" className="min-w-0">
+    <p className="mb-2 text-[13px] text-ink-2">
+      上次快照 · <AssetObservationTime observedAt={observedAt} /> · 当前持仓待核实
+    </p>
+    <PositionRecordsTable positions={visible} broker_type="rebalance_signal" units={units} currency={currency}
+      emptyText={positions == null ? '快照未记录持仓明细' : '快照记录为空仓'} />
+    {visible.length < rows.length && <p className="mt-2 text-xs text-ink-3">
+      显示前 {visible.length} 条，共 {rows.length} 条。可在持仓明细查看全部记录。
+    </p>}
+  </section>
 }

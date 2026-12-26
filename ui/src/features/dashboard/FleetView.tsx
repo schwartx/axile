@@ -1,6 +1,6 @@
 import { useAccountConnection } from '@/stores/liveConnection'
 import { displayedEquity, useEquityEstimate } from '@/features/account/useEquityEstimate'
-import { useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { usePinnedCards } from '@/hooks/usePinnedCards'
 import { useViewTransitionState } from 'react-router'
 import { ArrowUpRight, Copy, Plus } from 'lucide-react'
@@ -28,7 +28,7 @@ import { displayCurrencyUnit, withCurrency } from '@/lib/format'
 import { useRunning } from '@/stores/liveExec'
 import type { AccountOverview, BrokerCapability } from '@/types/api'
 
-function FleetCard({
+const FleetCard = memo(function FleetCard({
   broker,
   item,
   portfolioName,
@@ -45,7 +45,7 @@ function FleetCard({
   positionValueDecimals: number
   leverageText: string
   pinned: boolean
-  onTogglePin: () => void
+  onTogglePin: (id: number) => void
 }) {
   const navigate = useNavigate()
   const [copyOpen, setCopyOpen] = useState(false)
@@ -59,7 +59,10 @@ function FleetCard({
   const connection = useAccountConnection(item.account_id)
   const { estimate, toggle } = useEquityEstimate(item.account_id, broker, connection.status === 'ready')
   const { equity, pnl } = displayedEquity(item, estimate)
-  const holdings = currentHoldingPreview(estimate?.positions ?? item.positions ?? [], estimate ? (estimate.equity ?? 0) : item.total_asset).filter(row => row.volume !== 0)
+  const positions = estimate?.positions ?? item.positions
+  const capital = estimate ? (estimate.equity ?? 0) : item.total_asset
+  const holdings = useMemo(() => currentHoldingPreview(positions ?? [], capital).filter(row => row.volume !== 0),
+    [positions, capital])
 
   return <>
     <Card
@@ -68,13 +71,14 @@ function FleetCard({
     >
       <div className="flex flex-wrap items-center gap-3">
         <IdentityHover name={item.name} id={item.account_id} kind="账户">
-          <span
-            tabIndex={0}
-            className="[view-transition-class:account-name] text-[16px] font-[620] focus-visible:outline-2 focus-visible:outline-accent"
+          <Link
+            to={to}
+            onClick={event => event.stopPropagation()}
+            className="[view-transition-class:account-name] text-[16px] font-[620] hover:underline focus-visible:outline-2 focus-visible:outline-accent"
             style={transitioning ? { viewTransitionName: `account-name-${item.account_id}` } : undefined}
           >
             {item.name}
-          </span>
+          </Link>
         </IdentityHover>
         {/* 交易接口徽章与账户名同一逻辑单元：同门控挂名、同轨飞行，不与名字撕开。 */}
         <span
@@ -96,7 +100,7 @@ function FleetCard({
             {gate.gate !== 'paused' && INTEGRITY_ICON[state.integrity]} {state.text}
           </span>
         ) : <span className="ml-auto" />}
-        <PinButton label="置顶账户" name={item.name} pinned={pinned} onToggle={onTogglePin} />
+        <PinButton label="置顶账户" name={item.name} pinned={pinned} onToggle={() => onTogglePin(item.account_id)} />
         <button
           type="button"
           className="inline-flex flex-none items-center gap-1 rounded-chip border border-line px-2.5 py-1 text-[13px] text-ink-2 hover:border-border-strong hover:text-ink-1"
@@ -165,7 +169,7 @@ function FleetCard({
     </Card>
     <CopyAccountDialog accountId={item.account_id} name={item.name} isStarted={item.is_started} isBusy={Boolean(live)} open={copyOpen} onClose={() => setCopyOpen(false)} />
   </>
-}
+})
 
 /** 当前账户的状态摘要和创建入口，放在账户范围选择器旁。 */
 export function FleetSummary({ items }: { items: AccountOverview[] }) {
@@ -229,7 +233,7 @@ export function FleetView({
             <FleetCard
               broker={broker}
               pinned={pins.has(item.account_id)}
-              onTogglePin={() => togglePin(item.account_id)}
+              onTogglePin={togglePin}
               item={item}
               positionValueDecimals={broker?.ui.position_value_decimals ?? 0}
               unit={portfolioQuantityUnit(brokers, item.market, item.broker_type)}

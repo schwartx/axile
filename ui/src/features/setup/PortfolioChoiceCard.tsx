@@ -1,12 +1,11 @@
-import { useCallback, useId, type ReactNode } from 'react'
+import { memo, useId, useRef, type ReactNode } from 'react'
 import { Check, Code2 } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { TargetChips } from '@/features/portfolio/TargetChips'
-import { formatTargetUpdatedAt, formatTargetWeight, portfolioTargetState, targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
+import { formatTargetUpdatedAt, formatTargetWeight, targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
-import { getPortfolioTargetSnapshot } from '@/lib/api/portfolios'
-import { useRead } from '@/lib/hooks/useRead'
+import type { PortfolioTargetFetch } from '@/features/portfolio/usePortfoliosTargets'
 import { useDomainStore } from '@/stores/domain'
 import { marketLabel, useBrokerCatalogStore } from '@/stores/brokers'
 import type { PortfolioLite } from '@/types/api'
@@ -41,21 +40,26 @@ export function PortfolioChoiceOption({ compactRows = false, groupName, title, s
 }
 
 /** 选择与代码预览独立；只读快照，不在向导里执行策略。 */
-export function PortfolioChoiceCard({ compactRows = false, groupName, portfolio, selected, onSelect, onPreview }: {
+export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRows = false, groupName, portfolio, target, selected, onSelect, onPreview }: {
   compactRows?: boolean
   groupName: string
   portfolio: PortfolioLite
+  target?: PortfolioTargetFetch
   selected: boolean
-  onSelect: () => void
-  onPreview: () => void
+  onSelect: (id: number | null) => void
+  onPreview: (portfolio: PortfolioLite) => void
 }) {
-  const reader = useCallback((signal: AbortSignal) => getPortfolioTargetSnapshot(portfolio.id!, signal), [portfolio.id])
-  const snapshot = useRead(reader, { queryKey: `setup-portfolio:${portfolio.id}:${portfolio.updated_at}`, enabled: portfolio.id != null })
+  const preview = useRef<HTMLButtonElement>(null)
+  const retry = () => {
+    // 重试会移除错误按钮，先将键盘焦点交还同一行，保留草稿和滚动位置。
+    preview.current?.focus({ preventScroll: true })
+    return target?.refresh()
+  }
   const accounts = useDomainStore((state) => state.accounts)
   const brokers = useBrokerCatalogStore((state) => state.brokers)
-  const contextBroker = accounts?.find((account) => account.account_id === snapshot.data?.context_account_id)?.broker_type
+  const contextBroker = accounts?.find((account) => account.account_id === target?.snapshot?.context_account_id)?.broker_type
   const quantityUnit = portfolioQuantityUnit(brokers ?? [], portfolio.market, contextBroker)
-  const state = portfolioTargetState(snapshot.data, snapshot.loading, snapshot.error, snapshot.stale)
+  const state = target?.state ?? { kind: portfolio.id == null ? 'uncalculated' : 'loading' }
   const calculated = state.kind === 'ready' || state.kind === 'empty'
   const summary = state.kind === 'ready' ? state.summary : null
   const holdings = state.kind === 'empty' ? '目标为空仓'
@@ -65,7 +69,7 @@ export function PortfolioChoiceCard({ compactRows = false, groupName, portfolio,
 
   return (
     <div className="min-w-0">
-      <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} title={portfolio.name} selected={selected} disabled={portfolio.id == null} onSelect={onSelect}
+      <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} title={portfolio.name} selected={selected} disabled={portfolio.id == null} onSelect={() => onSelect(portfolio.id)}
         meta={<>
           <span className="shrink-0 rounded-md bg-fill px-1.5 py-0.5 text-xs text-ink-2">{marketLabel(portfolio.market)}</span>
           {summary && <span className="hidden shrink-0 items-center gap-2 text-xs text-ink-3 @min-[24rem]:inline-flex">
@@ -78,13 +82,13 @@ export function PortfolioChoiceCard({ compactRows = false, groupName, portfolio,
           {portfolio.description && <OverflowText text={portfolio.description} className="hidden min-w-0 flex-1 text-xs text-ink-3 @min-[38rem]:block" />}
         </>}
         details={summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} expandable={compactRows} compact /> : <span className="truncate text-[13px] text-ink-3">{holdings}</span>}
-        action={<button type="button" aria-label={`预览代码：${portfolio.name}`} onClick={onPreview}
+        action={<button ref={preview} type="button" aria-label={`预览代码：${portfolio.name}`} onClick={() => onPreview(portfolio)}
           className="relative z-2 inline-flex min-h-7 min-w-7 cursor-pointer items-center justify-center gap-1 justify-self-end rounded-md px-1.5 text-[13px] text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
           <Code2 size={15} aria-hidden /><span className="hidden @min-[23rem]:inline">代码</span>
         </button>}
         time={calculated && <time dateTime={state.calculatedAt} title={`最近成功计算：${state.calculatedAt}`}>{formatTargetUpdatedAt(state.calculatedAt)}</time>}
       />
-      <ErrorNotice hasData={snapshot.data != null} intent="read" title={`${portfolio.name} 目标持仓读取失败`} error={snapshot.error} evidence={[{ label: '组合 ID', value: String(portfolio.id) }]} variant={snapshot.data ? 'stale' : 'compact'} updatedAt={snapshot.updatedAt} onRetry={snapshot.refresh} contextKey={portfolio.id ?? undefined} />
+      <ErrorNotice hasData={target?.snapshot != null} intent="read" title={`${portfolio.name} 目标持仓读取失败`} error={target?.error} evidence={[{ label: '组合 ID', value: String(portfolio.id) }]} variant={target?.snapshot ? 'stale' : 'compact'} updatedAt={target?.updatedAt} onRetry={retry} contextKey={portfolio.id ?? undefined} />
     </div>
   )
-}
+})

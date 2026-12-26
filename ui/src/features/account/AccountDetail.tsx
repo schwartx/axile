@@ -37,6 +37,7 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton'
+import { SavedSignalHoldings } from '@/features/account/PositionRecordsTable'
 import { AccountActions } from '@/features/account/AccountActions'
 import { CopyAccountDialog } from '@/features/account/CopyAccountDialog'
 import { useExecutionRunner } from '@/features/account/useExecutionRunner'
@@ -72,7 +73,7 @@ import {
 } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
-import { stateVerdict, gateOf, observedTotalAsset, rebalanceSummary, formatMoney, type StatusLevel } from '@/lib/derive'
+import { stateVerdict, gateOf, observedTotalAsset, savedSignalObservation, rebalanceSummary, formatMoney, type StatusLevel } from '@/lib/derive'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
@@ -174,11 +175,12 @@ export function AccountDetail({
 
   const recordList = activity.data?.data.flatMap((item) => item.kind === 'execution' ? [item.record] : []) ?? []
   const latestAssets = ledger?.assets
+  const saved = latestAssets ? null : savedSignalObservation(item)
   const observedAt = latestAssets?.updateTime ?? null
   const positionsObserved = !!latestAssets?.positionsKnown
   const positions = positionsObserved ? latestAssets.positions : []
   const connection = useAccountConnection(accountId)
-  const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.totalAsset ?? null)
+  const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.totalAsset ?? saved?.totalAsset ?? null)
   const holdingsCount = positionsObserved ? positions.length : null
   const comparisonLoading = weights.loading
   const quantityComparison = comparison?.target_mode === 'quantity' ? comparison : null
@@ -400,14 +402,14 @@ export function AccountDetail({
 
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
-            availableCash={latestAssets?.availableCash ?? null}
-            observedAt={estimate?.observedAt ?? observedAt}
+            availableCash={latestAssets?.availableCash ?? saved?.availableCash ?? null}
+            observedAt={estimate?.observedAt ?? observedAt ?? saved?.observedAt}
             estimateBase={estimate?.base}
             estimateToggle={toggle}
             refreshing={refreshingAssets}
             refreshDisabledReason={!ledger?.ready ? '连接账户后可刷新资产' : undefined}
             onRefresh={onRefreshAssets}
-            feedback={<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={null} />}
+            feedback={<>{saved && <span>上次快照</span>}<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={null} /></>}
             summary={<span className="inline-flex items-baseline whitespace-nowrap text-[14.5px] text-ink-2">
               <TodayPnl pnl={pnl} />
               {item.performance?.status !== 'ready' && <PerformanceStatus status={item.performance?.status} />}
@@ -569,7 +571,7 @@ export function AccountDetail({
                 持仓明细 →
               </Link>
             </>}
-            summary={showComparisonPanel && <>
+            summary={!saved && showComparisonPanel && <>
               <div className={`text-[23px] font-[640] ${STATUS_TEXT_CLASS[driftLevel]}`}>
                 {driftHeadline}
               </div>
@@ -596,7 +598,7 @@ export function AccountDetail({
                 </>
               )}
             </>}
-            table={comparisonLoading || showComparisonPanel ? {
+            table={!saved && (comparisonLoading || showComparisonPanel) ? {
               symbolControls: displayConfig,
               holdings: comparisonLoading ? null : currentHoldings,
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
@@ -611,6 +613,7 @@ export function AccountDetail({
               quantityLabel: brokerDescriptor?.units?.quantity_label,
             } : undefined}
           />
+          {saved && <SavedSignalHoldings observation={saved} units={brokerDescriptor?.units} preview />}
           <CurrentOrdersDialog state={currentOrders} units={brokerDescriptor?.units} broker_type={item.broker_type} />
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
@@ -700,6 +703,7 @@ export function AccountDetail({
                     const executionId = 'executionId' in row && row.executionId
                     const warning = row.type === 'partial' || row.type === 'fail' || row.type === 'terminated'
                       || (row.type === 'blocked' && row.sessionScope !== 'all')
+                      || (row.type === 'skip' && row.warning)
                     const resultClass = warning ? 'text-warn'
                       : row.type === 'fill' ? 'font-medium text-ink-1'
                       : row.type === 'noop' ? 'text-ink-3' : 'text-ink-2'

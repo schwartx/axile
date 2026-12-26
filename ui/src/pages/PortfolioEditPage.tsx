@@ -193,6 +193,9 @@ export function PortfolioEditPage() {
   const snapshotContextName =
     accounts?.find((account) => account.account_id === weights.data?.context_account_id)?.name
     ?? (weights.data?.context_account_id != null ? `#${weights.data.context_account_id}` : null)
+  const snapshotBlockedReason = weights.recalculating ? '正在重新计算目标'
+    : weights.loading ? '正在读取目标…'
+      : anyFollowerRunning ? '账户正在执行，结束后可重新计算' : undefined
   const snapshotStatusText = weights.data?.calculated_at
     ? `${weights.data.context_account_id == null ? '无账户' : `账户 ${snapshotContextName}`} · 目标更新于 ${shanghaiLabel(weights.data.calculated_at).slice(11, 16)}`
     : weights.error
@@ -204,25 +207,17 @@ export function PortfolioEditPage() {
   const snapshotStatus = (
     <span className="ml-auto flex min-w-0 items-center gap-1 px-3.5 text-[12.5px]">
       <span
-        title={targetSnapshotText(weights.data, snapshotContextName)}
+        title={weights.error && !weights.data?.calculated_at ? snapshotStatusText : targetSnapshotText(weights.data, snapshotContextName, snapshotBlockedReason)}
         className="min-w-0 text-ink-3"
       >
         <InkRewrite text={snapshotStatusText} tone="label" />
       </span>
-      <Tooltip
-        content={
-          anyFollowerRunning
-            ? '账户正在执行，结束后可重新计算'
-            : weights.recalculating
-              ? '正在重新计算目标'
-              : '重新计算当前目标'
-        }
-      >
+      <Tooltip content={snapshotBlockedReason ?? '重新计算当前目标'}>
         <span className="inline-flex flex-none">
           <button
             type="button"
             onClick={() => void weights.recalculate()}
-            disabled={anyFollowerRunning || weights.loading || weights.recalculating}
+            disabled={!!snapshotBlockedReason}
             aria-label={weights.recalculating ? '正在重新计算目标' : '重新计算当前目标'}
             className="grid h-6 w-6 cursor-pointer place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1 disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
           >
@@ -493,7 +488,7 @@ export function PortfolioEditPage() {
               </div>
             )}
             statusOverride={targetTab === 'effective' ? snapshotStatus : undefined}
-            contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
+            contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights} blockedReason={snapshotBlockedReason} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
             resultContent={calc.result?.valid && calc.result.target ? <><WeightResult
               target={calc.result.target} mode={calc.result.target_mode}
               controls={calc.result.trialAccountId === calc.accountId && controls?.accountId === calc.accountId ? controls : null}

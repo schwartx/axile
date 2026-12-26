@@ -1,4 +1,5 @@
 import type { AccountActivity, CurrentOrder, OperationFailure } from '@/lib/api/orders'
+import { shanghaiTime } from '@/features/account/executionValues'
 
 export type ActivityTab = 'positions' | 'trades' | 'orders' | 'pending' | 'failures' | 'operations'
 
@@ -18,10 +19,25 @@ export function endedActivityOrders(data: AccountActivity): CurrentOrder[] {
     .sort((a, b) => (b.createTime ?? '').localeCompare(a.createTime ?? '') || a.orderId.localeCompare(b.orderId))
 }
 
+function operationName(operation: string): string {
+  switch (operation) {
+    case 'place_order': return '下单'
+    case 'cancel_order': return '撤单'
+    case 'query_order': return '查询委托'
+    case 'query_account': return '查询资金'
+    case 'query_trades': return '查询成交'
+    default: return '其他操作'
+  }
+}
+
 export function operationEvents(data: AccountActivity): ActivityEvent[] {
-  return data.failures.map((event: OperationFailure): ActivityEvent => ({
-    key: `failure:${event.eventId}`, time: event.time, symbol: event.symbol, orderId: event.orderId ?? null,
-    label: event.outcome === 'rejected' ? (event.operation === 'cancel_order' ? '撤单被拒绝' : '下单被拒绝') : event.operation === 'cancel_order' ? '撤单失败 / 待确认' : '下单失败 / 待确认',
-    message: event.message, warning: true, operation: event.operation === 'cancel_order' ? '撤单' : event.operation === 'place_order' ? '下单' : event.operation,
-  })).sort((a, b) => (b.time ?? '').localeCompare(a.time ?? '') || a.key.localeCompare(b.key))
+  const timestamp = (event: ActivityEvent) => (event.time && shanghaiTime(event.time)) || 0
+  return data.failures.map((event: OperationFailure): ActivityEvent => {
+    const operation = operationName(event.operation)
+    const result = event.outcome === 'blocked' ? '未发送' : event.outcome === 'rejected' ? '被拒绝' : '结果待确认'
+    return {
+      key: `failure:${event.eventId}`, time: event.time, symbol: event.symbol, orderId: event.orderId ?? null,
+      label: operation + result, message: event.message, warning: true, operation,
+    }
+  }).sort((a, b) => timestamp(b) - timestamp(a) || a.key.localeCompare(b.key))
 }

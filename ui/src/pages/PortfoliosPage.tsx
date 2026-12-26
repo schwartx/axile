@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ListToolbar } from '@/components/ListToolbar'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { getPortfolios } from '@/lib/api/portfolios'
@@ -31,7 +32,6 @@ import { deletePortfolio, refreshPortfolioTargetSnapshot, setPortfolioArchived }
 import {
   formatTargetWeight,
   formatTargetUpdatedAt,
-  portfolioTargetState,
   targetDirectionClass,
   type PortfolioTargetState,
 } from '@/features/portfolio/portfolioCardSummary'
@@ -42,7 +42,7 @@ import { useToastStore } from '@/stores/ui'
 import type { AccountLink, AccountOverview, PortfolioLite } from '@/types/api'
 
 /** 组合列表 /portfolios —— 组合的「家」，保证每个组合始终可达 + 管理入口。 */
-function CurrentPortfolios() {
+function CurrentPortfolios({ tools }: { tools: HTMLDivElement | null }) {
   const navigate = useNavigate()
   const toast = useToastStore((s) => s.toast)
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null)
@@ -124,18 +124,11 @@ function CurrentPortfolios() {
   const { pins, listRef, togglePin } = usePinnedCards('axile-pinned-portfolios')
 
   // 目标快照页面层统一拉取：卡片目标态与页头判词同一份派生结果，不各自为政。
-  const targetFetches = usePortfoliosTargets((portfolios ?? []).map(p => p.id))
+  const targetFetches = usePortfoliosTargets(portfolios)
   const isPinned = (p: PortfolioLite) => p.id != null && pins.has(p.id)
   const list = [...(portfolios ?? [])].sort((a, b) => Number(isPinned(b)) - Number(isPinned(a)))
   const targetStates = list.map((p): PortfolioTargetState =>
-    p.id == null
-      ? { kind: 'uncalculated' }
-      : portfolioTargetState(
-          targetFetches[p.id]?.snapshot ?? null,
-          targetFetches[p.id]?.loading ?? true,
-          targetFetches[p.id]?.error ?? null,
-          !!targetFetches[p.id]?.error,
-        ),
+    p.id == null ? { kind: 'uncalculated' } : targetFetches[p.id]?.state ?? { kind: 'loading' },
   )
   const targetsReady = list.every((p) => p.id == null || (targetFetches[p.id] !== undefined && !targetFetches[p.id].loading))
   const unboundCount = accounts != null && !accountsError
@@ -145,7 +138,7 @@ function CurrentPortfolios() {
   const onlyArchivedFollowers = blockedFollowers.length > 0 && blockedFollowers.every(account => account.archived_at)
 
   return <>
-    <ListToolbar kind="组合">
+    {tools && createPortal(<>
       <span className={`flex min-w-0 items-center gap-1.5 text-[13px] ${PORTFOLIO_ROLLUP_TEXT_CLASS[rollup.key]}`}>
         {rollup.text !== '组合' && rollup.key !== 'todo' && <span aria-hidden>{PORTFOLIO_ROLLUP_ICON[rollup.key]}</span>}
         <span className="truncate">{rollup.text}</span>
@@ -157,7 +150,7 @@ function CurrentPortfolios() {
       >
         <Plus size={14} aria-hidden />新建组合
       </button>
-    </ListToolbar>
+    </>, tools)}
 
     <div className="w-full">
       {portfolios == null && !portfoliosError && (
@@ -498,6 +491,7 @@ function PortfolioFollowerLink({ account, showId = false }: { account: AccountLi
 
 /** 归档组合只读，不挂载当前组合的运行与复制入口。 */
 export function PortfoliosPage() {
+  const [tools, setTools] = useState<HTMLDivElement | null>(null)
   const [params] = useSearchParams()
   const archived = params.get('archived') === '1'
   const refresh = useDomainStore(s => s.refreshPortfolios)
@@ -505,8 +499,8 @@ export function PortfoliosPage() {
     queryKey: 'archived-portfolios', enabled: archived,
   })
   return <section>
-    {!archived ? <CurrentPortfolios /> : <div className="space-y-3">
-      <ListToolbar kind="组合" />
+    <ListToolbar kind="组合">{!archived && <div className="contents" ref={setTools} />}</ListToolbar>
+    {!archived ? <CurrentPortfolios tools={tools} /> : <div className="space-y-3">
       <ErrorNotice intent="read" title="已归档组合加载失败" error={archive.error} onRetry={archive.refresh} />
       {archive.loading && <p className="text-sm text-ink-2">加载已归档组合…</p>}
       {archive.data?.data.length === 0 && <p className="text-sm text-ink-2">没有已归档组合。</p>}

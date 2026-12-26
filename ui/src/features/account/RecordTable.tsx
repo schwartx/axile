@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 export const RECORD_ROW = 'h-11 text-[13px] [&>td]:whitespace-nowrap [&>td]:px-3 [&>td]:py-1.5 [&>td:first-child]:pl-0 [&>td:last-child]:pr-0'
 
@@ -7,7 +7,7 @@ export interface RecordColumn {
   label: string
   /** 加载前也已知的完整值示例，用于首帧预留空间。 */
   sample?: string
-  values?: string[]
+  values?: string[] | (() => string[])
   maxWidth?: number
   numeric?: boolean
   /** 主要列按权重分配视口剩余空间；短枚举与操作列保持内容宽度。 */
@@ -23,13 +23,35 @@ type Props = {
   children: ReactNode
 }
 
+/** 保留 aria-controls 指向的容器，收起过渡完成后再释放明细。 */
+export function RecordPanel({ id, expanded, children }: { id: string; expanded: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [mounted, setMounted] = useState(expanded)
+  if (expanded && !mounted) setMounted(true)
+  useLayoutEffect(() => {
+    if (expanded || !mounted) return
+    let active = true
+    const runs = ref.current!.getAnimations()
+    void Promise.allSettled(runs.map(run => run.finished)).then(() => {
+      if (active) setMounted(false)
+    })
+    return () => { active = false }
+  }, [expanded, mounted])
+  return <div ref={ref} id={id} aria-hidden={!expanded} inert={!expanded} className={`grid transition-[grid-template-rows,visibility] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr] visible' : 'grid-rows-[0fr] invisible'}`}>
+    <div className="sticky left-0 min-h-0 min-w-0 max-w-[calc(92vw-44px)] overflow-hidden">{mounted && children}</div>
+  </div>
+}
+
 function columnWidths(columns: RecordColumn[]): number[] {
   const context = document.createElement('canvas').getContext('2d')
   if (context) context.font = `13px ${getComputedStyle(document.body).fontFamily}`
-  const measure = (text: string) => context?.measureText(text.replace(/\d/g, '8')).width ?? Array.from(text).reduce((width, char) => width + (char.charCodeAt(0) > 255 ? 13 : 8), 0)
+  const measure = (text: string) => context?.measureText(text).width ?? Array.from(text).reduce((width, char) => width + (char.charCodeAt(0) > 255 ? 13 : 8), 0)
   return columns.map((column, index) => {
     if (column.key === 'details') return 32
-    const content = Math.max(...[column.label, column.sample ?? '', ...(column.values ?? [])].map(measure))
+    const values = typeof column.values === 'function' ? column.values() : column.values
+    const samples = new Set([column.label, column.sample ?? '', ...(values ?? [])].map(value => value.replace(/\d/g, '8')))
+    let content = 0
+    for (const value of samples) content = Math.max(content, measure(value))
     // 两侧各 12px，首列贴齐内容区；留少量字体加载误差，避免数值挤到相邻列。
     const padding = index === 0 ? 12 : 24
     return Math.ceil(Math.min(content + 6, column.maxWidth ?? 220) + padding)

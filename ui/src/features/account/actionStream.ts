@@ -13,7 +13,7 @@ import { executionOutcome } from '@/features/account/executionOutcome'
  */
 import { eventError } from '@/features/account/executionRows'
 import { executionReasonText } from '@/features/account/executionReason'
-import { displayCurrencyUnit } from '@/lib/format'
+import { fmtTradePrice } from '@/lib/format'
 import type { ExecOrder, ExecutionEvent } from '@/types/api'
 
 /** 动作流的一行：一条事件渲染成的动词句。 */
@@ -66,11 +66,8 @@ function fmtQty(v: number | null, units: ActionDisplayUnits): string {
   return units.quantityLabel ? `${value} ${units.quantityLabel}` : value
 }
 
-/** 价格按通用精度格式化，并在交易接口声明时追加报价单位。 */
 function fmtPrice(v: number | null, units: ActionDisplayUnits): string {
-  if (v == null) return ''
-  const value = v.toLocaleString('zh-CN', { maximumFractionDigits: 6 })
-  return units.priceLabel ? `${value} ${displayCurrencyUnit(units.priceLabel)}` : value
+  return v == null ? '' : fmtTradePrice(v, units.priceLabel)
 }
 
 /** 订单方向枚举串（`OrderDirection.SELL`）→ 买/卖/空。 */
@@ -381,7 +378,7 @@ export function symbolTimeline(events: ExecutionEvent[], units: ActionDisplayUni
     const time = confirmation ?? fill.time
     const label = confirmation ? '收到成交回报' : '成交'
     const price = fill.trade.price
-    add(time, orderText(label, fill.side, fmtQty(fill.trade.volume, units), price == null ? '' : ' @' + fmtPrice(price, units)), label, dateConflict && !confirmation)
+    add(time, orderText(label, fill.side, fmtQty(fill.trade.volume, units) || '—', price == null ? '' : ' @' + fmtTradePrice(price, fill.trade.price_currency || units.priceLabel)), label, dateConflict && !confirmation)
     lastTrade = Math.max(lastTrade ?? -Infinity, shanghaiTime(time))
   }
   steps.sort((a, b) => a.stamp - b.stamp)

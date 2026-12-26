@@ -11,8 +11,8 @@ type TargetSnapshotState = ReturnType<typeof useTargetSnapshot>
  * 排版与试跑结果（WeightResult）同构（摘要行 + WeightBars），来源由面板头部的
  * 生效/试跑分段显式命名；快照特有的加载 / 错误 / 空态在这里收口。
  */
-export function SnapshotResult({ weights, contextKey, quantityUnit = '' }: {
-  weights: TargetSnapshotState; contextKey?: string | number; quantityUnit?: string
+export function SnapshotResult({ weights, contextKey, blockedReason, quantityUnit = '' }: {
+  weights: TargetSnapshotState; contextKey?: string | number; blockedReason?: string; quantityUnit?: string
 }) {
   const mode = weights.data?.target_mode
   const summary = portfolioTargetSummary(weights.data ?? { weights: {}, calculated_at: null, source: null, execution_id: null, context_account_id: null })
@@ -32,10 +32,10 @@ export function SnapshotResult({ weights, contextKey, quantityUnit = '' }: {
         title="重新计算失败"
         error={weights.recalculateError}
         variant="mutation"
-        onRetry={() => void weights.recalculate()}
+        onRetry={blockedReason ? undefined : () => void weights.recalculate()}
       />
       {!weights.loading && !weights.error && !weights.data?.calculated_at && (
-        <p className="text-[13.5px] text-ink-3">尚无目标持仓，点击右上角刷新按钮计算。</p>
+        <p className="text-[13.5px] text-ink-3">{blockedReason ?? '尚无目标持仓，点击右上角刷新按钮计算。'}</p>
       )}
       {!weights.loading && !weights.error && weights.data?.calculated_at && entries.length === 0 && (
         <p className="text-[13.5px] text-ink-3">当前目标为空仓。</p>

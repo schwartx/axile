@@ -1,4 +1,5 @@
 import { historicalDiagnostic } from './historicalDiagnostic'
+import { executionTermination } from '@/features/account/executionOutcome'
 import { formatDuration } from '@/components/ui/duration'
 import { errorValueText, shortErrorReason, type ErrorEvidence, type ErrorInfo } from '@/lib/errorInfo'
 import type { ExecuteRecord, ExecutionEvent, ExecutionArtifact, ExecutionStatus } from '@/types/api'
@@ -79,6 +80,7 @@ export function catalogEvidence(event: ExecutionEvent): ErrorEvidence | null {
 
 /** 技术载荷只在专用适配器解析；既有原文逐字保留。 */
 export function buildExecutionErrorInfo(input: {
+  view?: Record<string, unknown> | null
   accountId: number; executionId?: string | null; recordId?: number | null; record?: ExecuteRecord | null
   status?: ExecutionStatus | null; events?: ExecutionEvent[]; artifacts?: ExecutionArtifact[]; scope?: ErrorEvidence[]
 }): ErrorInfo {
@@ -89,6 +91,13 @@ export function buildExecutionErrorInfo(input: {
   if (input.status) evidence.push({ label: '最后已知状态', value: input.status.status })
   evidence.push(...(input.scope ?? []))
   const details: ErrorEvidence[] = []
+  const termination = executionTermination(input.status, input.record ?? input.view, input.events)
+  if (termination?.reason) details.push({ label: '终止原因', value: termination.reason })
+  if (termination?.warning) details.push({ label: '挂单风险', value: termination.warning })
+  if (termination?.description) details.push({ label: '终止方式', value: termination.description })
+  if (termination && input.status?.cancel_reason?.trim() && input.status.cancel_reason !== termination.reason) {
+    details.push({ label: '终止请求原因', value: input.status.cancel_reason })
+  }
   if (input.record) {
     const label = `记录 ${input.record.id}`
     details.push(...errorFields(input.record, `${label} · 主信息`))
