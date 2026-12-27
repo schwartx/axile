@@ -23,7 +23,10 @@ pub fn iso(t: Local) -> String {
     t.to_rfc3339_opts(precision, false)
 }
 
+type AdvanceHook = Arc<dyn Fn(i64) + Send + Sync>;
+
 struct Manual {
+    broker: Mutex<Option<AdvanceHook>>,
     initial: i64,
     value: Mutex<i64>,
     changed: Condvar,
@@ -47,6 +50,7 @@ impl Clock {
             start: Instant::now(),
             manual: start.map(|initial| Manual {
                 initial,
+                broker: Mutex::default(),
                 value: Mutex::new(initial),
                 changed: Condvar::new(),
                 updates: watch::channel(initial).0,
@@ -100,6 +104,12 @@ impl Clock {
         local(self.time_us())
     }
 
+    pub(super) fn set_advance_hook(&self, hook: Option<AdvanceHook>) {
+        if let Some(manual) = &self.manual {
+            *manual.broker.lock().unwrap() = hook;
+        }
+    }
+
     pub fn advance_to(&self, target: i64) -> Result<(), &'static str> {
         let manual = self.manual.as_ref().ok_or("实时时钟不能推进")?;
         if DateTime::<Utc>::from_timestamp_micros(target).is_none() {
@@ -112,6 +122,12 @@ impl Clock {
         *current = target;
         manual.updates.send_replace(target);
         manual.changed.notify_all();
+        drop(current);
+        // 插件可能正在读取时钟。跨库调用前先释放两把锁。
+        let hook = manual.broker.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(target.div_euclid(1000));
+        }
         Ok(())
     }
 

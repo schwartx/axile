@@ -453,7 +453,6 @@ async fn repairs(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
         return Ok(Json(data));
     }
     let key = config_key(&account)?;
-    let today = local(now_us()).date_naive();
     let mut days = BTreeSet::new();
     if currency.is_some() {
         data["income_statement"] = json!(true);
@@ -461,10 +460,12 @@ async fn repairs(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
         if scope.is_null() {
             return Ok(Json(data));
         }
-        let earliest = app
+        let window = app
             .query_plugin(Some(id), json!({"op":"income","broker_type":broker}))
             .await?;
-        let first = date(scope["first"].as_str().unwrap())?.max(date(earliest.as_str().unwrap())?);
+        let earliest = date(window["first"].as_str().unwrap_or_default())?;
+        let today = date(window["today"].as_str().unwrap_or_default())?;
+        let first = date(scope["first"].as_str().unwrap())?.max(earliest);
         let last = date(scope["last"].as_str().unwrap())?.min(today.pred_opt().unwrap());
         days.extend(
             first
@@ -485,6 +486,7 @@ async fn repairs(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
         data["remote_start"] = json!(first.to_string());
     } else {
         // 停止执行后仍可能有柜台成交，结算单取至今天。
+        let today = local(now_us()).date_naive();
         let first = date(start.as_ref().and_then(Value::as_str).unwrap())?;
         days.extend(
             first

@@ -430,11 +430,23 @@ impl Account {
         // 连接完成前不对外提供实例，避免合约查询与登录交错。
         session.query("connect", json!({"login":login}))?;
         let broker = Arc::new(session);
+        if self.clock.virtual_time() {
+            if let Some(advance) = self.plugin.installation.clock_advance() {
+                // 重连替换旧回调。仅在调用期间保持句柄有效，避免时钟与柜台循环引用。
+                let current = Arc::downgrade(&broker);
+                self.clock.set_advance_hook(Some(Arc::new(move |now_ms| {
+                    if let Some(broker) = current.upgrade() {
+                        unsafe { advance(broker.handle, now_ms) }
+                    }
+                })));
+            }
+        }
         *self.broker.lock().unwrap() = Some(broker.clone());
         Ok(broker)
     }
 
     pub(super) fn close_broker(&self) {
+        self.clock.set_advance_hook(None);
         let broker = self.broker.lock().unwrap().take();
         if let Some(b) = broker {
             *b.host.account.write().unwrap() = Weak::new();

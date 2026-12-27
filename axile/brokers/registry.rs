@@ -60,6 +60,15 @@ pub(crate) struct Installation {
 }
 
 impl Installation {
+    pub(crate) fn clock_advance(&self) -> axile_broker_abi::AxClockAdvanceV1 {
+        let loaded = self.loaded.lock().unwrap();
+        let (lib, _, _) = loaded.as_ref()?;
+        unsafe {
+            *lib.get::<axile_broker_abi::AxClockAdvanceV1>(b"axile_broker_clock_advance_v1\0")
+                .ok()?
+        }
+    }
+
     pub(crate) fn trade_maker(&self) -> axile_broker_abi::AxTradeMakerV1 {
         let loaded = self.loaded.lock().unwrap();
         let (lib, _, _) = loaded.as_ref()?;
