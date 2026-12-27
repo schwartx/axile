@@ -89,6 +89,24 @@ impl Control {
         let Some(stop) = state.stop(interruption, &self.clock) else {
             return Ok(());
         };
+        // 同一次停止可经过多个检查点。只在首次应答记录触发事实，旧单的回报仍归原执行。
+        if state.stop_ack.is_none() {
+            match stop {
+                Stop::Ledger(Interruption::ExternalOrder((symbol, order))) => {
+                    // @trace 检测到本轮之外的委托或成交 {symbol} {order}，停止调仓
+                    trace!(symbol, order);
+                }
+                Stop::Ledger(Interruption::SendUnknown((symbol, order))) => {
+                    // @trace 发送结果未知，{symbol} 委托 {order} 归属待确认，停止发单
+                    trace!(symbol, order);
+                }
+                Stop::Timeout(seconds) => {
+                    // @trace 执行达到总超时 {seconds} 秒
+                    trace!(seconds);
+                }
+                _ => {}
+            }
+        }
         let mut fields = match stop {
             Stop::Operator(mode, reason) => {
                 json!({"trigger":"operator","mode":mode,"reason":reason})
