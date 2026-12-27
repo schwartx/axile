@@ -75,6 +75,19 @@
     "refresh_error?": "资金刷新未完成，已阻止开仓",
     "*": "持仓或委托尚未核清，已阻止开仓"
   },
+  "执行终止": {
+    "forced=true": "执行进程已强制停止",
+    "trigger=operator": "执行已按操作员请求终止",
+    "trigger=external_order": "其他委托触发保护，执行已终止",
+    "trigger=send_unknown": "委托发送结果未知，执行已终止",
+    "trigger=disconnect": "账户连接中断，执行已终止",
+    "trigger=timeout": "执行已超时终止"
+  },
+  "终止撤单": {
+    "cancel_unconfirmed=true": "终止时挂单状态未确认，原委托可能仍有效，请核对在途委托和成交",
+    "mode=cancel_pending": "终止方式为停止并请求撤单",
+    "mode=graceful": "终止方式为平稳停止"
+  },
   "执行阶段": {
     "phase=snapshot": "读取本次执行快照",
     "phase=planning": "计算执行计划",

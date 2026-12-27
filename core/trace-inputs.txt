@@ -11,9 +11,11 @@ account/config.rs
 account/connection.rs
 account/execution.rs
 account/execution/commands.rs
+account/execution/control.rs
 account/execution/driver.rs
 account/execution/executor.rs
 account/execution/planning.rs
+account/execution/records.rs
 account/execution/trade.rs
 account/ledger/mod.rs
 account/mod.rs

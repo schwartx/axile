@@ -1,5 +1,6 @@
 //! 执行回执只记录已发生的事实。重启不从回执恢复交易命令。
 use super::{db, Account, Error, Result};
+use crate::runtime::trace::Operation;
 use axile_accounting::conclusion;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -25,7 +26,78 @@ fn termination(row: &Value, reason: &Value, mode: &str, at: &str, interrupted: b
     })
 }
 
+// 操作员备注来自请求。只接受短业务说明和简短编号，不转录异常、链接或配置。
+fn operator_note(reason: &Value) -> Option<&str> {
+    let note = reason.as_str()?.trim();
+    if note.is_empty() || note.len() > 192 {
+        return None;
+    }
+    if !note
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '一'..='鿿' | ' ' | '，' | '。' | '、'))
+        || note
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word.len() > 12)
+        || !note.chars().any(char::is_alphabetic)
+    {
+        return None;
+    }
+    let label = note
+        .to_ascii_lowercase()
+        .replace([' ', '，', '。', '、'], "");
+    let sensitive = [
+        "密码",
+        "密钥",
+        "口令",
+        "凭证",
+        "令牌",
+        "签名",
+        "会话",
+        "授权码",
+        "验证码",
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "key",
+        "auth",
+        "bearer",
+        "credential",
+        "signature",
+        "session",
+        "cookie",
+    ];
+    (!sensitive.iter().any(|key| label.contains(key))).then_some(note)
+}
+
 impl Account {
+    fn trace_termination(&self, row: &Value, stop: &Value) {
+        let Some(key) = row["execution_id"].as_str() else {
+            return;
+        };
+        // 启动前取消和恢复收尾可能在其他操作中发生。按原执行归属，不能记到终止 RPC 上。
+        let op = Operation::current()
+            .filter(|op| op.id() == key && op.account() == self.account_id)
+            .unwrap_or_else(|| Operation::new(self.account_id, key.to_owned(), "execution"));
+        op.run(|| {
+            let trigger = stop["trigger"].as_str();
+            let mode = stop["mode"].as_str();
+            let forced = stop["forced"].as_bool();
+            let cancel_unconfirmed = stop["cancel_unconfirmed"].as_bool();
+            // @trace $执行终止
+            trace!(trigger, forced);
+            if trigger == Some("operator") {
+                if let Some(note) = operator_note(&stop["reason"]) {
+                    // @trace 终止原因：{note}
+                    trace!(note);
+                }
+            }
+            // @trace $终止撤单
+            trace!(mode, cancel_unconfirmed);
+        });
+    }
+
     pub(super) fn open_receipts(&self) -> Result<Vec<Value>> {
         let rows = db::open(&self.path, &json!({"account_id":self.account_id}))?;
         Ok(rows.as_array().unwrap().clone())
@@ -63,12 +135,17 @@ impl Account {
                 &at,
             )
         });
-        db::cancel(
+        let state = db::cancel(
             &self.path,
             &json!({"execution_id":row["execution_id"],"now":at,
             "reason":reason,"mode":mode,"record":before_start}),
-        )
-        .map_err(Into::into)
+        )?;
+        if state["status"] == "TERMINATED" && state["started_at"].is_null() {
+            if let Some(request) = before_start {
+                self.trace_termination(row, &request["raw_result"]["termination"]);
+            }
+        }
+        Ok(state)
     }
 
     pub(super) fn finish_termination(&self, row: &Value, feedback: Option<&Value>) -> Result<()> {
@@ -117,7 +194,9 @@ impl Account {
                 "error":{"type":"RuntimeError","message":message,"traceback":""}
             });
         }
-        self.commit(&request)
+        self.commit(&request)?;
+        self.trace_termination(row, &request["raw_result"]["termination"]);
+        Ok(())
     }
 
     pub(super) fn finish(
