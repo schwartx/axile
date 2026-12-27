@@ -34,6 +34,8 @@ const EDITABLE_IDENTITY: [&str; 6] = [
     "portfolio_id",
 ];
 const DEFAULT_CLEAR_TIMEOUT: u64 = 120;
+const MIN_WEIGHT_STEP: f64 = 0.000001;
+const WEIGHT_STEPS: [f64; 7] = [1.0, 0.1, 0.01, 0.001, 0.0001, 0.00001, MIN_WEIGHT_STEP];
 const EXECUTION: &[&str] = &[
     "account_control_preset",
     "account_control_override",
@@ -87,6 +89,17 @@ fn sql(error: rusqlite::Error) -> AnalysisError {
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("ACCOUNT_INPUT", message)
+}
+
+pub fn validate_weight_precision(value: &Value) -> Result<(), &'static str> {
+    if value
+        .as_f64()
+        .is_some_and(|step| WEIGHT_STEPS.contains(&step))
+    {
+        Ok(())
+    } else {
+        Err("权重精度应为 1、0.1、0.01 等，最多 6 位小数，最小为 0.000001")
+    }
 }
 
 fn validate_replay_recording(value: Option<&Value>, code: &str) -> Result<(), AnalysisError> {
@@ -175,6 +188,14 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
         data.extend(object(&group)?);
     }
     // 只转换旧账户的运行配置，历史执行记录保留当时的决策。
+    if let Some(step) = data.get_mut("weight_precision") {
+        if step
+            .as_f64()
+            .is_some_and(|n| n > 0.0 && n < MIN_WEIGHT_STEP)
+        {
+            *step = json!(MIN_WEIGHT_STEP);
+        }
+    }
     if let Some(policy) = data.get_mut("futures_close_policy") {
         if policy["mode"] == "fee" {
             policy["mode"] = json!("rules");
@@ -380,6 +401,9 @@ fn settings(data: &Value, fields: &[&str]) -> Value {
 pub(crate) const SIGNAL_BROKER: &str = "rebalance_signal";
 
 fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, AnalysisError> {
+    if let Some(step) = data.get("weight_precision") {
+        validate_weight_precision(step).map_err(invalid)?;
+    }
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_INPUT")?;
     crate::control_policy::parse_override(data["account_control_override"].clone())
         .map_err(|error| AnalysisError::caused_by("ACCOUNT_INPUT", error))?;
@@ -663,6 +687,9 @@ fn patch_on(
     data: &Map<String, Value>,
     now: &str,
 ) -> Result<(), AnalysisError> {
+    if let Some(step) = data.get("weight_precision") {
+        validate_weight_precision(step).map_err(invalid)?;
+    }
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_INPUT")?;
     let mut columns = vec!["updated_at_us=?1".to_owned()];
     let mut arguments = vec![SqlValue::Integer(
