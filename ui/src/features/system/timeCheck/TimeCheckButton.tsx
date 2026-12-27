@@ -22,6 +22,7 @@ export function TimeCheckButton() {
   const [draft, setDraft] = useState<TimeCheckSettings | null>(null)
   const [timer, setTimer] = useState<TimerEditorState | null>(null)
   const [baseline, setBaseline] = useState('')
+  const [draftKey, setDraftKey] = useState(0)
   const [pending, setPending] = useState<'save' | 'run' | null>(null)
   const busy = pending !== null
   const [actionError, setActionError] = useState<string | null>(null)
@@ -43,13 +44,17 @@ export function TimeCheckButton() {
     return () => window.clearTimeout(timeout)
   }, [open, connected])
 
-  const loadDraft = () => {
-    const config = useTimeCheck.getState().snapshot?.settings
-    if (!config) return
+  const resetDraft = (config: TimeCheckSettings) => {
     setActionError(null)
     setDraft({ ...config })
     setTimer(parseSavedTimer(UNRESTRICTED, config.cron_expr, null))
     setBaseline(JSON.stringify(config))
+    // 取消时配置可能完全相同，仍需清空面板内偏差和端口的编辑文本。
+    setDraftKey(key => key + 1)
+  }
+  const loadDraft = () => {
+    const config = useTimeCheck.getState().snapshot?.settings
+    if (config) resetDraft(config)
   }
   useEffect(() => {
     if (open && !draft && snapshot) loadDraft()
@@ -72,9 +77,7 @@ export function TimeCheckButton() {
     try {
       const saved = await saveTimeCheck(settings)
       useTimeCheck.getState().accept(saved)
-      setDraft(saved.settings)
-      setTimer(parseSavedTimer(UNRESTRICTED, saved.settings.cron_expr, null))
-      setBaseline(JSON.stringify(saved.settings))
+      resetDraft(saved.settings)
     } catch (error) { setActionError(error instanceof Error ? error.message : String(error)) }
     finally { setPending(null) }
   }
@@ -133,7 +136,7 @@ export function TimeCheckButton() {
           <section aria-label="检查设置" className="min-w-0 space-y-5 border-t border-line pb-2 pt-5 md:min-h-0 md:overflow-y-auto md:overscroll-contain md:border-t-0 md:border-l md:pt-0 md:pl-8 md:[scrollbar-gutter:stable]">
             {draft && timer ? <fieldset disabled={busy} className="min-w-0">
               <TimeCheckSettingsPanel
-                key={baseline} draft={draft} onChange={setDraft} timer={timer} onTimerChange={setTimer}
+                key={draftKey} draft={draft} onChange={setDraft} timer={timer} onTimerChange={setTimer}
                 rawError={rawError}
                 nextRun={snapshot?.settings.enabled ? date(snapshot.next_run_at) : '自动检查已关闭'}
                 conflict={!!conflict} onReload={loadDraft} />
