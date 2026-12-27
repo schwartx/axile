@@ -83,7 +83,7 @@ export function AccountLeverageDialog({ accountId, account, broker, onSavingChan
           </StepperRow>}
         </div>
         <StepperRow stacked id="account-settings-precision" label="权重精度" error={precisionError}
-          hint={precisionError ? undefined : `权重最小变化 ${weightPrecisionPercent(precision)}`}>
+          hint={precisionError ? undefined : `权重最小变化 ${weightPrecisionPercent(precision)}，精度最多 6 位小数。`}>
           <WeightPrecisionInput id="account-settings-precision" value={precision} onChange={setPrecision}
             invalid={!!precisionError} describedBy="account-settings-precision-help" />
         </StepperRow>

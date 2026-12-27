@@ -10,7 +10,7 @@ import {
 const SPIN_TIMING = { duration: 220, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }
 const TRANSFORM_TIMING = { duration: 180, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' }
 const OPACITY_TIMING = { duration: 160, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' }
-const NUMBER_FORMAT = { useGrouping: false, maximumFractionDigits: 20 }
+const NUMBER_FORMAT = { useGrouping: false, maximumFractionDigits: 6 }
 
 interface WeightPrecisionInputProps {
   id?: string
@@ -75,7 +75,7 @@ export function WeightPrecisionInput({
       >
         −
       </button>
-      <div className="relative min-w-[78px] cursor-text px-2">
+      <div className="relative min-w-[90px] cursor-text px-2">
         <div
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 flex items-center justify-center ${
@@ -105,10 +105,13 @@ export function WeightPrecisionInput({
             ref={inputRef}
             id={id}
             role="spinbutton"
+            aria-valuemin={0.000001}
+            aria-valuemax={1}
+            aria-valuenow={validValue ?? undefined}
             aria-describedby={describedBy}
             aria-invalid={invalid}
             inputMode="decimal"
-            className="num w-[70px] border-0 bg-transparent p-0 text-center text-[16px] text-ink-1 outline-none"
+            className="num w-[82px] border-0 bg-transparent p-0 text-center text-[16px] text-ink-1 outline-none"
             value={value}
             onChange={(event) => onChange(event.target.value)}
             onFocus={() => setIsEditing(true)}

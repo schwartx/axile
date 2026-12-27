@@ -94,7 +94,7 @@ pub(crate) mod receipts;
 pub mod account {
     pub use crate::accounts::{
         account_get, account_runtime_valid, account_update, last_execution,
-        latest_cash_flow_change, latest_execution_event,
+        latest_cash_flow_change, latest_execution_event, validate_weight_precision,
     };
     pub use crate::analysis::settlement::save as settlement_fees;
     pub use crate::analysis::{
