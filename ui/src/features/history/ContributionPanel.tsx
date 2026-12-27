@@ -75,7 +75,7 @@ export function ContributionPanel({ chart, selection, scaleMode }: {
                   </button>
                 </div></td>
                 <td className={`whitespace-nowrap py-1 pr-3 text-right ${returnColor(row.gross)}`}>{amount(row.gross)}</td>
-                <td className={`whitespace-nowrap py-1 pr-3 text-right ${returnColor(row.net)}`}>{amount(row.net)}</td>
+                <td className={`whitespace-nowrap py-1 pr-3 text-right ${returnColor(row.net)}`}>{row.feeMissing > 0 ? '待核对' : amount(row.net)}</td>
                 <td className="whitespace-nowrap py-1 text-ink-3">
                   {row.gross == null ? <span className={row.issues > 0 ? 'text-warn' : undefined}>{row.issues > 0 ? '待核对' : '估值未知'}</span> : null}
                   {row.gross == null && row.feeMissing > 0 && ' · '}

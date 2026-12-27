@@ -341,6 +341,7 @@ export interface AccountPerformance {
   uncollected_asset_count?: number
   skips: { count: number; missing_target: number; missing_ticks: number; first_time: string | null; last_time: string | null } | null
   target_skips?: AccountPerformance['skips']
+  data_quality?: Partial<Record<'asset' | 'fee' | 'closed' | `${'sized' | 'target'}_${'mark' | 'trade' | 'instruction'}`, Record<string, number>>>
   sizing_fallback_count?: number | null
   points: PerformancePoint[]
   executions?: import('@/lib/api/performance').CostExecutionRow[]

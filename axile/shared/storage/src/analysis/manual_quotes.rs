@@ -1,6 +1,6 @@
 //! Missing prices are scoped to the same canonical observations as the chart.
 use super::{failure, read, sql, State};
-use crate::{error::AnalysisError, fact_observation, time_us, writer_scope};
+use crate::{error::AnalysisError, fact_observation, replay::ReplayLedger, time_us, writer_scope};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -41,30 +41,88 @@ fn range_start(c: &Connection, state: &State) -> Result<i64, AnalysisError> {
     Ok(start)
 }
 
+/// Counts are per observation, not per missing symbol. Both modes can
+/// request the same repair, but a quote is entered only once.
+pub(super) type Coverage = BTreeMap<&'static str, BTreeMap<String, i64>>;
+
 pub(super) fn gaps(c: &Connection, state: &State) -> Result<Vec<Gap>, AnalysisError> {
+    coverage(c, state, &BTreeSet::new(), &mut Coverage::new())
+}
+
+pub(super) fn coverage(
+    c: &Connection,
+    state: &State,
+    uncollected: &BTreeSet<i64>,
+    counts: &mut Coverage,
+) -> Result<Vec<Gap>, AnalysisError> {
     let mut gaps = Vec::new();
     let start = range_start(c, state)?;
-    if state.missing_price == 0 && state.target_missing_price == 0 && start == state.start {
+    if state.initial_equity.is_some()
+        && state.skipped == 0
+        && state.target_skipped == 0
+        && state.invalid_assets == 0
+        && start == state.start
+    {
         return Ok(gaps);
     }
-    let mut previous = [BTreeSet::new(), BTreeSet::new()];
+    let replay_needed = state.skipped > 0 || state.target_skipped > 0;
+    let ledger = |weight| {
+        state
+            .initial_equity
+            .map(|initial| ReplayLedger::new(initial, state.fee_rate, weight))
+            .transpose()
+            .map_err(|e| failure("ANALYSIS_FACTS", e))
+    };
+    let mut modes = [
+        (
+            ledger(false)?,
+            ["sized_mark", "sized_trade", "sized_instruction"],
+        ),
+        (
+            ledger(true)?,
+            ["target_mark", "target_trade", "target_instruction"],
+        ),
+    ];
     fact_observation::scan(c, state.account_id, start, |item| {
-        if item.time == state.start {
-            previous.iter_mut().for_each(BTreeSet::clear);
+        let mut count = |kind| -> Result<(), String> {
+            let day = time_us::local_datetime(item.time)?.date().to_string();
+            *counts.entry(kind).or_default().entry(day).or_default() += 1;
+            Ok(())
+        };
+        if item.time >= state.start && item.asset.is_none() && !uncollected.contains(&item.id) {
+            count("asset")?;
         }
-        if item.session_closed {
+        if item.session_closed
+            || (state.initial_equity.is_some() && !replay_needed && item.time >= state.start)
+        {
             return Ok(());
         }
         let mut missing = BTreeSet::new();
-        for (index, held) in previous.iter_mut().enumerate() {
-            if let Some(target) = item.replay_target(index == 1) {
-                let absent: BTreeSet<_> =
-                    item.missing_symbols(target, held.iter()).cloned().collect();
-                if absent.is_empty() || item.quantity_target {
-                    item.advance_symbols(target, held);
+        for (index, (ledger, keys)) in modes.iter_mut().enumerate() {
+            let Some(ledger) = ledger.as_mut().filter(|_| item.time >= state.start) else {
+                // Before the anchor there are no confirmed simulated holdings.
+                for (symbol, &value) in item.replay_target(index == 1).into_iter().flatten() {
+                    if value != 0.0
+                        && !item.closed_symbols.contains(symbol)
+                        && !item.prices.contains_key(symbol)
+                    {
+                        missing.insert(symbol.clone());
+                    }
                 }
-                missing.extend(absent);
+                continue;
+            };
+            let step = ledger.push(&item)?;
+            if !step.marks.is_empty() {
+                count(keys[0])?;
             }
+            if !step.trades.is_empty() {
+                count(keys[1])?;
+            }
+            if step.target {
+                count(keys[2])?;
+            }
+            missing.extend(step.marks);
+            missing.extend(step.trades);
         }
         for symbol in missing {
             gaps.push(Gap {

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::replay::{Observation, ReplayClose, ReplayLedger};
 use crate::result_reader::Point;
 
-const ENGINE_VERSION: &str = "equity-ledger-1";
+use crate::replay::ENGINE_VERSION;
 
 fn database_error(error: rusqlite::Error) -> String {
     error.to_string()
@@ -85,10 +85,9 @@ pub(crate) struct Skips {
     pub(crate) last_time: Option<i64>,
 }
 
-/// Tracks the same carried target as build_wbt_input, without materializing bars.
+/// Participation follows the positions actually advanced by the ledger.
 #[derive(Clone)]
 struct Participants {
-    previous_symbols: BTreeSet<String>,
     used: usize,
     start: Option<i64>,
     skips: Skips,
@@ -98,7 +97,6 @@ struct Participants {
 impl Participants {
     fn new(equity: Option<f64>, fee: f64, target_weight: bool) -> Result<Self, String> {
         Ok(Self {
-            previous_symbols: BTreeSet::new(),
             used: 0,
             start: None,
             skips: Skips::default(),
@@ -108,54 +106,23 @@ impl Participants {
         })
     }
 
-    fn push(&mut self, item: &Observation, target_weight: bool) -> Result<bool, String> {
-        if item.carry_forward {
-            if let Some(ledger) = self.ledger.as_mut() {
-                if ledger.mark_held(item)? {
-                    self.used += 1;
-                    return Ok(true);
-                }
-            }
+    fn push(&mut self, item: &Observation) -> Result<bool, String> {
+        let Some(ledger) = self.ledger.as_mut() else {
             return Ok(false);
-        }
-        let target = item.replay_target(target_weight);
-        let missing = target.is_some_and(|t| {
-            item.missing_symbols(t, self.previous_symbols.iter())
-                .next()
-                .is_some()
-        });
-        if target.is_none() || missing {
+        };
+        let gaps = ledger.push(item)?;
+        if !gaps.complete() {
             self.skips.count += 1;
-            if target.is_none() {
-                self.skips.missing_target += 1;
-            } else {
-                self.skips.missing_ticks += 1;
-            }
-            self.skips.first_time.get_or_insert_with(|| item.time);
+            self.skips.missing_target += usize::from(gaps.target);
+            self.skips.missing_ticks +=
+                usize::from(!gaps.marks.is_empty() || !gaps.trades.is_empty());
+            self.skips.first_time.get_or_insert(item.time);
             self.skips.last_time = Some(item.time);
-            if !item.quantity_target || target.is_none() {
-                if missing {
-                    if let Some(ledger) = self.ledger.as_mut() {
-                        ledger
-                            .closes
-                            .insert(parse_time(item.time)?.date().to_string(), None);
-                    }
-                }
-                return Ok(false);
-            }
-        }
-        item.advance_symbols(
-            target.expect("target checked above"),
-            &mut self.previous_symbols,
-        );
-        if !missing {
+        } else if ledger.initialized {
             self.used += 1;
             self.start.get_or_insert(item.time);
         }
-        if let Some(ledger) = self.ledger.as_mut() {
-            ledger.push(item)?;
-        }
-        Ok(true)
+        Ok(ledger.initialized && !gaps.target)
     }
 }
 
@@ -205,13 +172,17 @@ struct RangeBaseline {
 fn baseline_eligible(item: &Observation) -> bool {
     !item.session_closed
         && item.asset.is_some_and(|asset| asset > 0.0)
+        && item.replay_target(false).is_some()
+}
+
+// Start even with a partial first instruction, so priced positions are not
+// lost. A later partial observation cannot replace an existing range anchor.
+fn can_reanchor(item: &Observation) -> bool {
+    item.closed_symbols.is_empty()
         && item.replay_target(false).is_some_and(|target| {
-            target.iter().all(|(symbol, weight)| {
-                *weight == 0.0
-                    || item.closed_symbols.contains(symbol)
-                    || item.quantity_target
-                    || item.prices.contains_key(symbol)
-            })
+            target
+                .iter()
+                .all(|(symbol, value)| *value == 0.0 || item.prices.contains_key(symbol))
         })
 }
 
@@ -223,10 +194,8 @@ impl RangeBaseline {
         if item.time >= self.cutoff && self.fallback_equity.is_none() {
             self.fallback_equity = Some(asset);
         }
-        // A partial-session observation cannot replace an anchor with an existing position.
         if baseline_eligible(item)
-            && (self.candidate.is_none()
-                || item.time <= self.cutoff && item.closed_symbols.is_empty())
+            && (self.candidate.is_none() || item.time <= self.cutoff && can_reanchor(item))
         {
             self.candidate = Some((item.time, asset));
         }
@@ -380,9 +349,9 @@ impl RangeState {
         if self.baseline.is_none() && item.asset.is_some_and(|asset| asset > 0.0) {
             self.baseline = Some(Sample::from_observation(item));
         }
-        let participant = self.executable.push(item, false)?;
+        let participant = self.executable.push(item)?;
         if include_backtest {
-            self.target.push(item, true)?;
+            self.target.push(item)?;
             if participant && item.sizing_fallback {
                 self.fallback_count += 1;
                 self.fallback_days.insert(day.clone());
@@ -415,9 +384,8 @@ impl RangeState {
             });
             samples.closed = false;
             samples.last = sample.clone();
-            if participant {
-                samples.participant = Some(sample);
-            }
+            // An incomplete replay must not hide a later account observation.
+            samples.participant = Some(sample);
         }
         Ok(())
     }

@@ -1,4 +1,4 @@
-//! Independent equity ledger, matching Python's `equity-ledger-1` semantics.
+//! Independent, per-symbol equity replay for native and browser analysis.
 //!
 //! A ledger accepts one already-filtered observation at a time. Only current
 //! holdings, their last prices, and one closing equity per observed day remain
@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub const ENGINE_VERSION: &str = "equity-ledger-1";
+pub const ENGINE_VERSION: &str = "equity-ledger-2";
 
 /// One normalized execution observation. Absent and empty targets differ:
 /// upstream participation filtering skips absent targets and accepts clears.
@@ -46,35 +46,30 @@ impl Observation {
         }
     }
 
-    pub fn missing_symbols<'a>(
-        &'a self,
-        target: &'a BTreeMap<String, f64>,
-        previous: impl Iterator<Item = &'a String> + 'a,
-    ) -> impl Iterator<Item = &'a String> {
-        previous
-            .chain(
-                target
-                    .iter()
-                    .filter(|(_, value)| **value != 0.0)
-                    .map(|(s, _)| s),
-            )
-            .filter(|s| !self.closed_symbols.contains(*s) && !self.prices.contains_key(*s))
+    fn quantity(&self, symbol: &str) -> Option<f64> {
+        self.target_quantities.as_ref()?.get(symbol).copied()
     }
 
-    pub fn advance_symbols(&self, target: &BTreeMap<String, f64>, previous: &mut BTreeSet<String>) {
-        previous.retain(|symbol| {
-            self.closed_symbols.contains(symbol) || !self.prices.contains_key(symbol)
-        });
-        previous.extend(
-            target
-                .iter()
-                .filter(|(symbol, weight)| {
-                    **weight != 0.0
-                        && !self.closed_symbols.contains(*symbol)
-                        && self.prices.contains_key(*symbol)
-                })
-                .map(|(symbol, _)| symbol.clone()),
-        );
+    fn fixed_units(&self, target_weight: bool) -> Option<&BTreeMap<String, f64>> {
+        if self.quantity_target || !target_weight {
+            self.target_units.as_ref()
+        } else {
+            None
+        }
+    }
+}
+
+/// A missing trade price can also be a missing mark for an existing position.
+#[derive(Default)]
+pub struct ReplayGaps {
+    pub target: bool,
+    pub marks: BTreeSet<String>,
+    pub trades: BTreeSet<String>,
+}
+
+impl ReplayGaps {
+    pub fn complete(&self) -> bool {
+        !self.target && self.marks.is_empty() && self.trades.is_empty()
     }
 }
 
@@ -153,59 +148,129 @@ impl ReplayLedger {
         Ok(true)
     }
 
-    /// Settle the previous holdings, then rebalance at pre-fee equity.
-    ///
-    /// The first observation establishes an already-open baseline, so opening
-    /// turnover before this baseline is deliberately not charged. For fixed quantities
-    /// an unpriced symbol keeps its previous position and mark until a quote arrives.
-    pub fn push(&mut self, item: &Observation) -> Result<(), String> {
+    /// Settle each priced holding exactly once, even on an incomplete day.
+    /// An unknown mark stays at its last valid price until the next observation.
+    pub fn push(&mut self, item: &Observation) -> Result<ReplayGaps, String> {
         let day = local_datetime(item.time)?.date().to_string();
-
-        // Compute the complete transition before replacing state, so a missing
-        // price or invalid weight transition never partially advances a ledger.
-        let mut equity = self.equity;
-        if self.initialized {
-            let mut pnl = 0.0;
-            for (symbol, holding) in &self.positions {
-                if !item.closed_symbols.contains(symbol)
-                    && !(item.quantity_target && !item.prices.contains_key(symbol))
-                {
-                    pnl += holding.units * (price(item, symbol)? - holding.mark);
-                }
+        let mut gaps = ReplayGaps::default();
+        let mut pnl = 0.0;
+        for (symbol, old) in &self.positions {
+            if item.closed_symbols.contains(symbol) {
+                continue;
             }
-            equity += pnl;
+            if let Some(price) = item.prices.get(symbol) {
+                pnl += old.units * (price - old.mark);
+            } else {
+                gaps.marks.insert(symbol.clone());
+            }
         }
-        let complete = !item.quantity_target
-            || item.target_units.as_ref().is_some_and(|units| {
-                item.missing_symbols(units, self.positions.keys())
-                    .next()
-                    .is_none()
-            });
-        let mut target = positions(item, equity, self.target_weight)?;
-        if self.initialized {
-            let mut total_turnover = 0.0;
-            for (symbol, old) in &self.positions {
-                if item.closed_symbols.contains(symbol)
-                    || (item.quantity_target && !item.prices.contains_key(symbol))
-                {
-                    target.insert(symbol.clone(), *old);
-                    continue;
+        let mut equity = self.equity + pnl;
+        let instruction = item.replay_target(self.target_weight);
+        gaps.target = instruction.is_none() && !item.carry_forward;
+        if let Some(target) = instruction.filter(|_| !item.carry_forward) {
+            let next = self.plan(item, target, equity, &mut gaps)?;
+            if self.initialized {
+                let mut total_turnover = 0.0;
+                for (symbol, old) in &self.positions {
+                    if item.closed_symbols.contains(symbol) || gaps.marks.contains(symbol) {
+                        continue;
+                    }
+                    let new = next.get(symbol).copied().unwrap_or(Holding::ZERO);
+                    total_turnover += turnover(*old, new, item.prices[symbol]);
                 }
-                let new = target.get(symbol).copied().unwrap_or(Holding::ZERO);
-                total_turnover += turnover(*old, new, price(item, symbol)?);
+                for (symbol, new) in &next {
+                    if !self.positions.contains_key(symbol) {
+                        total_turnover += turnover(Holding::ZERO, *new, new.mark);
+                    }
+                }
+                equity -= self.fee_rate * total_turnover;
             }
-            for (symbol, new) in &target {
-                if !self.positions.contains_key(symbol) {
-                    total_turnover += turnover(Holding::ZERO, *new, new.mark);
+            self.positions = next;
+            self.initialized = true;
+        } else {
+            // Without an instruction we can still mark holdings, never clear them.
+            for (symbol, old) in &mut self.positions {
+                if !item.closed_symbols.contains(symbol) {
+                    if let Some(price) = item.prices.get(symbol) {
+                        old.mark = *price;
+                    }
                 }
             }
-            equity -= self.fee_rate * total_turnover;
         }
-        self.positions = target;
         self.equity = equity;
-        self.initialized = true;
-        self.closes.insert(day, complete.then_some(equity));
-        Ok(())
+        self.closes
+            .insert(day, (self.initialized && gaps.complete()).then_some(equity));
+        Ok(gaps)
+    }
+
+    fn plan(
+        &self,
+        item: &Observation,
+        target: &BTreeMap<String, f64>,
+        equity: f64,
+        gaps: &mut ReplayGaps,
+    ) -> Result<BTreeMap<String, Holding>, String> {
+        let units = item.fixed_units(self.target_weight);
+        let desired = units.unwrap_or(target);
+        let mut next = BTreeMap::new();
+        let mut reduce_only = false;
+        for (symbol, old) in &self.positions {
+            if item.closed_symbols.contains(symbol) {
+                next.insert(symbol.clone(), *old);
+            } else if gaps.marks.contains(symbol) {
+                next.insert(symbol.clone(), *old);
+                let unchanged = units
+                    .and_then(|map| map.get(symbol))
+                    .is_some_and(|units| old.same_quantity(*units, item.quantity(symbol)));
+                if !unchanged {
+                    gaps.trades.insert(symbol.clone());
+                    reduce_only = true;
+                }
+            }
+        }
+        for (symbol, &value) in desired {
+            if value == 0.0 || item.closed_symbols.contains(symbol) || gaps.marks.contains(symbol) {
+                continue;
+            }
+            let Some(&mark) = item.prices.get(symbol) else {
+                gaps.trades.insert(symbol.clone());
+                continue;
+            };
+            let old = self.positions.get(symbol).copied().unwrap_or(Holding::ZERO);
+            let new = if units.is_some() {
+                Holding {
+                    units: value,
+                    quantity: item.quantity(symbol),
+                    mark,
+                }
+            } else if !gaps.marks.is_empty() {
+                // Unknown simulated equity: a clear or the closing leg of a
+                // reversal is known, but no nonzero weight can be sized.
+                if value.signum() == old.units.signum() {
+                    next.insert(symbol.clone(), Holding { mark, ..old });
+                }
+                continue;
+            } else {
+                if equity <= 0.0 {
+                    return Err("模拟权益非正，无法继续按权重调仓".into());
+                }
+                if mark == 0.0 {
+                    return Err(format!("zero price for {symbol} at {}", item.time));
+                }
+                Holding {
+                    units: value * equity / mark,
+                    quantity: None,
+                    mark,
+                }
+            };
+            // Unconfirmed existing exposure blocks all additions, including
+            // the opening half of a reversal. Priced reductions still settle.
+            let allowed = if reduce_only { old.reduce_to(new) } else { new };
+            if allowed.units != 0.0 {
+                next.insert(symbol.clone(), allowed);
+            }
+        }
+        Ok(next)
     }
 
     /// Consume the ledger without retaining a second map of closing equities.
@@ -227,76 +292,35 @@ impl ReplayLedger {
     }
 }
 
-fn price(item: &Observation, symbol: &str) -> Result<f64, String> {
-    item.prices
-        .get(symbol)
-        .copied()
-        .ok_or_else(|| format!("missing price for {symbol} at {}", item.time))
-}
-
-fn positions(
-    item: &Observation,
-    equity: f64,
-    target_weight: bool,
-) -> Result<BTreeMap<String, Holding>, String> {
-    if !target_weight || item.quantity_target {
-        if let Some(units) = &item.target_units {
-            return units
-                .iter()
-                .filter(|(symbol, units)| {
-                    **units != 0.0
-                        && !item.closed_symbols.contains(*symbol)
-                        && (!item.quantity_target || item.prices.contains_key(*symbol))
-                })
-                .map(|(symbol, units)| {
-                    Ok((
-                        symbol.clone(),
-                        Holding {
-                            units: *units,
-                            quantity: item
-                                .target_quantities
-                                .as_ref()
-                                .and_then(|quantities| quantities.get(symbol))
-                                .copied(),
-                            mark: price(item, symbol)?,
-                        },
-                    ))
-                })
-                .collect();
+impl Holding {
+    fn same_quantity(self, units: f64, quantity: Option<f64>) -> bool {
+        match self.quantity.zip(quantity) {
+            Some((old, new)) => old == new,
+            None => self.units == units,
         }
     }
-    let weights = if target_weight {
-        item.target_weight.as_ref()
-    } else {
-        item.target.as_ref()
-    };
-    let Some(weights) = weights else {
-        return Ok(BTreeMap::new());
-    };
-    let active = || {
-        weights
-            .iter()
-            .filter(|(symbol, weight)| **weight != 0.0 && !item.closed_symbols.contains(*symbol))
-    };
-    if equity <= 0.0 && active().next().is_some() {
-        return Err("模拟权益非正，无法继续按权重调仓".into());
-    }
-    active()
-        .map(|(symbol, weight)| {
-            let mark = price(item, symbol)?;
-            if mark == 0.0 {
-                return Err(format!("zero price for {symbol} at {}", item.time));
-            }
-            Ok((
-                symbol.clone(),
-                Holding {
-                    units: weight * equity / mark,
-                    quantity: None,
-                    mark,
+
+    fn reduce_to(self, new: Self) -> Self {
+        let (from, to) = self
+            .quantity
+            .zip(new.quantity)
+            .unwrap_or((self.units, new.units));
+        if from == 0.0 || from.signum() != to.signum() {
+            Self::ZERO
+        } else if to.abs() > from.abs() {
+            Self {
+                units: if self.quantity.is_some() && new.quantity.is_some() {
+                    new.units * (from / to)
+                } else {
+                    self.units
                 },
-            ))
-        })
-        .collect()
+                mark: new.mark,
+                ..self
+            }
+        } else {
+            new
+        }
+    }
 }
 
 fn turnover(old: Holding, new: Holding, price: f64) -> f64 {
@@ -349,7 +373,6 @@ pub fn replay_observations(
     mut observe: impl FnMut(&ReplayLedger, &Observation) -> Result<(), String>,
 ) -> Result<PreviewMode, String> {
     let mut ledger = ReplayLedger::new(equity, fee, target_weight)?;
-    let mut previous = BTreeSet::new();
     let mut start = None;
     let mut used = 0;
     let mut skipped = 0;
@@ -357,32 +380,11 @@ pub fn replay_observations(
         if item.session_closed {
             continue;
         }
-        if item.carry_forward {
-            observe(&ledger, item)?;
-            used += usize::from(ledger.mark_held(item)?);
-            continue;
-        }
-        let Some(target) = item.replay_target(target_weight) else {
-            skipped += 1;
-            continue;
-        };
-        let missing = item
-            .missing_symbols(target, previous.iter())
-            .next()
-            .is_some();
-        if missing {
-            skipped += 1;
-            if !item.quantity_target {
-                ledger
-                    .closes
-                    .insert(local_datetime(item.time)?.date().to_string(), None);
-                continue;
-            }
-        }
-        item.advance_symbols(target, &mut previous);
         observe(&ledger, item)?;
-        ledger.push(item)?;
-        if !missing {
+        let gaps = ledger.push(item)?;
+        if !gaps.complete() {
+            skipped += 1;
+        } else if ledger.initialized {
             start.get_or_insert(item.time);
             used += 1;
         }

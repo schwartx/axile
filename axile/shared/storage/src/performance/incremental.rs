@@ -82,7 +82,6 @@ fn participants(c: &Connection, s: &State, mode: &str) -> Result<Participants, A
             s.executable_close_equity,
         )
     };
-    let previous_symbols = positions.keys().cloned().collect();
     let ledger = s.initial_equity.map(|initial| ReplayLedger {
         initial_equity: initial,
         equity: equity.unwrap_or(initial),
@@ -97,7 +96,6 @@ fn participants(c: &Connection, s: &State, mode: &str) -> Result<Participants, A
             .unwrap_or_default(),
     });
     Ok(Participants {
-        previous_symbols,
         used: used as usize,
         start: start.clone(),
         skips,
@@ -183,7 +181,7 @@ fn baseline_moves(c: &Connection, s: &State, last: i64) -> Result<bool, Analysis
         let item = reader
             .read(s.account_id, id["id"].as_i64().unwrap())
             .map_err(error)?;
-        if baseline_eligible(&item) && (!confirmed || item.closed_symbols.is_empty()) {
+        if baseline_eligible(&item) && (!confirmed || can_reanchor(&item)) {
             return Ok(true);
         }
     }
