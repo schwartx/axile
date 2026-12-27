@@ -643,6 +643,8 @@ export function AcctTimer() {
     scheduleRules: acct.scheduleRules,
     selectedRuleId: acct.selectedRuleId,
   }
+  const timerBlocked = !schedule || Boolean(timerEditorError(timerValue, schedule))
+    || (timerValue.autoOn && !timerStateToCronExpr(schedule, timerValue))
 
   const heading = (
     <WizardHeading
@@ -653,7 +655,7 @@ export function AcctTimer() {
   )
 
   return (
-    <WizardTimerPage footer={<WizardNav prevTo="/setup/acct/trade" nextTo="/setup/acct/confirm" nextDisabled={!schedule} />}>
+    <WizardTimerPage footer={<WizardNav prevTo="/setup/acct/trade" nextTo="/setup/acct/confirm" nextDisabled={timerBlocked} />}>
       {schedule ? (
         <TimerEditor
           brokerType={acct.broker_type}
