@@ -412,7 +412,10 @@ pub fn normalize(
         for value in targets.as_object_mut().unwrap().values_mut() {
             let weight = value.as_f64().unwrap();
             let scaled = weight * if weight > 0. { long } else { short };
-            let amount = (scaled / precision).round_ties_even() * precision;
+            // 兼容 Python 的 round(round(scaled / precision) * precision, 6)。
+            // 内层 round 返回整数，负权重舍入到零时不保留负号。
+            let steps = (scaled / precision).round_ties_even();
+            let amount = if steps == 0. { 0. } else { steps * precision };
             *value = json!(format!("{amount:.6}").parse::<f64>().unwrap());
         }
     }
