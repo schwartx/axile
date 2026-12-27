@@ -114,6 +114,7 @@ export function TimeSeriesChart({ height, label, surfaceRef, overlayRef, onResiz
     <canvas {...interaction} ref={overlay} data-chart-overlay="" tabIndex={0} role="group" aria-label={label} className="absolute inset-0 h-full w-full cursor-crosshair touch-pan-y outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       onDoubleClick={event => { interaction.onDoubleClick?.(event); if (!event.defaultPrevented) navigation.onReset() }}
       onKeyDown={event => {
+        if (event.ctrlKey || event.metaKey || event.altKey) return
         interaction.onKeyDown?.(event)
         if (event.defaultPrevented) return
         const index = keyboardPoint(event.key, navigation.current, navigation.times.length)
