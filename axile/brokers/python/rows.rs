@@ -89,6 +89,14 @@ pub(super) fn trade(
     let mut field = strings(t);
     let fee = t.getattr("commission")?.extract::<Option<f64>>()?;
     let pnl = t.getattr("realized_pnl")?.extract::<Option<f64>>()?;
+    // 实时回报显式传入的乘数优先，主动查询与回报共用逐笔乘数。
+    let unit = match unit {
+        Some(_) => unit,
+        None => match t.getattr_opt("volume_multiple")? {
+            Some(value) => value.extract::<Option<f64>>()?,
+            None => None,
+        },
+    };
     emit(&AxTrade {
         symbol: field("symbol")?,
         order_id: field("order_id")?,

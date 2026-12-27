@@ -222,6 +222,9 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
 #[pyclass(frozen, name = "Trade", module = "axile.shared._native._trading")]
 pub(crate) struct PyTrade {
     pub row: activity::TradeRow,
+    // 柜台传给交易接口的逐笔计价乘数，不从历史成交金额反推。
+    #[pyo3(get)]
+    volume_multiple: Option<f64>,
 }
 
 impl From<activity::TradeRow> for PyTrade {
@@ -229,11 +232,14 @@ impl From<activity::TradeRow> for PyTrade {
         if let Some(id) = row.2.native_trade_id.take() {
             row.0 .3 = id;
         }
-        Self { row }
+        Self {
+            row,
+            volume_multiple: None,
+        }
     }
 }
 
-trade_fields! { snapshot PyTrade [] |trade, py| {
+trade_fields! { snapshot PyTrade [volume_multiple] |trade, py| {
     value_conversion: crate::bindings::codec::conversion_dict(py, &trade.row.2.conversion)?,
 }
     #[new]
@@ -241,7 +247,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
     #[pyo3(signature = (trade_id, symbol="", order_id="", trade_time=None, trade_volume=0., trade_price=0.,
         direction="", offset="", trading_day="", exchange_id="", position_side="", timestamp=None, hedge_flag="",
         offset_flag="", order_sys_id="", account_id=None, native_symbol="", exchange_order_id="", client_order_id="",
-        commission=None, commission_asset="", *, trade_value=None, realized_pnl=None, value_conversion=None, weak_identity=false, is_maker=None))]
+        commission=None, commission_asset="", *, trade_value=None, realized_pnl=None, value_conversion=None, weak_identity=false, is_maker=None, volume_multiple=None))]
     fn new(
         py: Python<'_>,
         trade_id: String,
@@ -270,6 +276,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
         value_conversion: Option<&Bound<'_, PyAny>>,
         weak_identity: bool,
         is_maker: Option<bool>,
+        volume_multiple: Option<f64>,
     ) -> PyResult<Self> {
         if realized_pnl.is_some_and(|value| !value.is_finite()) {
             return Err(pyo3::exceptions::PyValueError::new_err("realized_pnl must be finite"));
@@ -310,6 +317,7 @@ trade_fields! { snapshot PyTrade [] |trade, py| {
         };
         Ok(Self {
             row: (key, fill, info),
+            volume_multiple,
         })
     }
 
