@@ -54,6 +54,13 @@ pub fn read(
             .as_ref()
             .map_err(Clone::clone)?;
         let mut response = broker.request(operation, args, Some(session), None)?;
+        if operation == "income_start" {
+            // 可查起点和已结束的交易日必须依据同一个柜台时钟。
+            response.value = json!({
+                "first": response.value,
+                "today": broker.host.clock.shanghai().date_naive().to_string(),
+            });
+        }
         if operation == "signal_quotes" && !response.value.is_null() {
             let mut events: HashMap<String, Option<_>> =
                 serde_json::from_value(response.value.take())?;

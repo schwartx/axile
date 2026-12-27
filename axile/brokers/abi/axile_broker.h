@@ -106,6 +106,11 @@ typedef struct {
    This is independent of the buyer's role on the public market stream. */
 typedef int32_t (*AxTradeMakerV1)(const AxTrade *);
 
+/* Optional axile_broker_clock_advance_v1 export. The host calls this only
+   when advancing a manual clock on a connected trading handle. May run
+   concurrently with requests. Check deadlines without waiting for I/O. */
+typedef void (*AxClockAdvanceV1)(void *handle, int64_t now_ms);
+
 typedef struct { double price, volume; } AxLevel;
 typedef struct {
     AxStr symbol, exchange_id;

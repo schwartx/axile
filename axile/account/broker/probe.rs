@@ -14,7 +14,10 @@ impl Broker {
             .unwrap_or("default");
         let policy = axile_storage::account::resolve(preset.into(), None)
             .map_err(|e| Error::invalid(e.to_string()))?;
-        let clock = Clock::new(None);
+        // 独立行情与所在账户共用虚拟时间。开户验证和无账户查询仍使用实时时钟。
+        let clock = crate::runtime::clock::installed()
+            .filter(|clock| market_only && clock.virtual_time())
+            .unwrap_or_else(|| Clock::new(None));
         let session = Guard::standalone(
             None,
             broker_type.to_owned(),
