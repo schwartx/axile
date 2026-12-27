@@ -30,7 +30,7 @@ import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
 import { initialTimerForSchedule, useWizardStore } from '@/stores/wizard'
 import { useToastStore } from '@/stores/ui'
 import { formatPlannedAt } from '@/lib/scheduleTime'
-import { resolveCronList, cronToExpr, describeCron } from '@/features/setup/cron'
+import { describeCron, timerEditorError, timerStateToCronExpr, timerSupplement } from '@/features/setup/cron'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { ACCT_STEPS, SIGNAL_STEPS } from '@/features/setup/steps'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
@@ -682,8 +682,7 @@ export function AcctConfirm() {
   const schedule = market?.schedule
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
 
-  const cronList = schedule ? resolveCronList(schedule, acct) : []
-  const cronExpr = cronToExpr(cronList)
+  const cronExpr = schedule ? timerStateToCronExpr(schedule, acct) : ''
   const scheduleDescription = schedule
     ? describeCron(schedule, cronExpr, acct.broker_type === 'gm' ? acct.gm_sessions : null)
     : null
@@ -721,8 +720,9 @@ export function AcctConfirm() {
         toast('交易接口描述尚未加载，请稍后重试')
         return
       }
-      if (!cronExpr) {
-        toast('定时规则尚未就绪，请返回上一步检查')
+      const timerError = timerEditorError(acct, market.schedule)
+      if (timerError || (acct.autoOn && !cronExpr)) {
+        toast(timerError || '定时规则尚未就绪，请返回上一步检查')
         return
       }
       const algo = acct.algorithm
@@ -754,7 +754,7 @@ export function AcctConfirm() {
         is_started: acct.autoOn,
         cron_expr: cronExpr,
         broker_options: acct.broker_type === 'gm' && acct.gm_sessions ? { gm: acct.gm_sessions } : {},
-        supplement: acct.supN > 0 ? { count: acct.supN, interval_minutes: acct.supM } : null,
+        supplement: timerSupplement(acct),
         remark: null,
         brokerage: acct.broker_type,
         weight_precision: 0.01,
