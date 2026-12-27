@@ -49,3 +49,14 @@ export const useThemeStore = create<ThemeState>((set) => {
     },
   }
 })
+
+window.addEventListener('storage', (event) => {
+  if (event.key !== STORAGE_KEY && event.key !== null) return
+  try { if (event.storageArea !== window.localStorage) return }
+  catch { return }
+  // 读取最新偏好，避免快速切换时旧事件覆盖新选择。接收端不回写。
+  const mode = readStored()
+  if (mode === useThemeStore.getState().mode) return
+  apply(mode)
+  useThemeStore.setState({ mode })
+})
