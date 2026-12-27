@@ -2,6 +2,7 @@ import { marketLabel } from '@/stores/brokers'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { python } from '@codemirror/lang-python'
 import { Copy, X } from 'lucide-react'
+import { trapTab } from '@/components/ui/modalContext'
 import { pythonEditorTheme } from '@/components/ui/pythonEditorTheme'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { useToastStore } from '@/stores/ui'
@@ -10,7 +11,7 @@ import type { PortfolioLite } from '@/types/api'
 const CodeMirror = lazy(() => import('@uiw/react-codemirror'))
 const extensions = [...pythonEditorTheme, python()]
 
-/** 原生模态框负责焦点约束、Escape 和焦点归还，预览不改变向导选择。 */
+/** 只读预览在弹窗内循环焦点，关闭后归还给原预览按钮。 */
 export function PortfolioCodePreview({ portfolio, selected, onClose, onSelect }: {
   portfolio: PortfolioLite
   selected: boolean
@@ -62,8 +63,9 @@ export function PortfolioCodePreview({ portfolio, selected, onClose, onSelect }:
   return (
     <dialog ref={dialogRef} aria-labelledby="portfolio-code-title" onCancel={(event) => { event.preventDefault(); dismiss() }}
       onKeyDown={event => {
-        // 保留原生 dialog 的 cancel 和焦点循环，不让外层账户设置先处理同一次按键。
+        // 不让外层账户设置处理同一次按键，Escape 仍由原生 dialog 触发 cancel。
         if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation()
+        if (event.key === 'Tab' && !event.defaultPrevented) trapTab(event.nativeEvent, event.currentTarget)
       }}
       onClick={(event) => { if (event.target === event.currentTarget) dismiss() }}
       data-closing={closing || undefined}
