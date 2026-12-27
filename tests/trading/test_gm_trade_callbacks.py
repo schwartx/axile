@@ -51,6 +51,7 @@ def test_early_native_trade_callback_replays_after_canonical_order_is_added(monk
     assert [trade.trade_id for trade in trades] == [query_trade.trade_id]
     assert trades[0].symbol == query_trade.symbol == "600000.SH"
     assert trades[0].trade_time == query_trade.trade_time
+    assert trades[0].volume_multiple == query_trade.volume_multiple == 1.0
     assert trades[0].trade_volume == 40 and trades[0].trade_price == 12.3
 
 

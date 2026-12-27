@@ -197,6 +197,8 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
         trade_time=trade_time or "",
         trade_volume=trade_volume,
         trade_price=trade_price,
+        # 掘金 A 股成交量已按股返回，价格为每股价格。
+        volume_multiple=1.0,
         native_symbol=gm_symbol,
     )
 
