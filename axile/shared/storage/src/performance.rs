@@ -204,6 +204,11 @@ fn can_reanchor(item: &Observation) -> bool {
         })
 }
 
+fn rolling_cutoff(last: i64, range: &str) -> Result<i64, String> {
+    let days = range.parse::<i64>().map_err(|e| e.to_string())?;
+    Ok(canonical_time(parse_time(last)? - Duration::days(days)))
+}
+
 impl RangeBaseline {
     fn push(&mut self, item: &Observation) {
         let Some(asset) = item.asset.filter(|asset| *asset > 0.0) else {
@@ -732,9 +737,7 @@ fn calculate_states(
             if key == "all" {
                 *first
             } else {
-                canonical_time(
-                    parse_time(*last)? - Duration::days(key.parse::<i64>().expect("range days")),
-                )
+                rolling_cutoff(*last, key)?
             }
         } else {
             0
