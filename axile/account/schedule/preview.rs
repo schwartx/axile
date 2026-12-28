@@ -96,7 +96,7 @@ impl SchedulePreview {
         supplement: Option<(u8, u8)>,
     ) -> Result<Self> {
         let windows = market::windows(schedule, &config["broker_options"], false);
-        let cron = Cron::parse(&effective(config, schedule)?)?;
+        let cron = effective(config, schedule)?;
         Ok(Self {
             schedule,
             windows,

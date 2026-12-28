@@ -181,7 +181,10 @@ impl Account {
                 // @trace $受理执行
                 trace!(clear);
                 let result = account
-                    .blocking(move |account| account.run_execution(&key, market, control))
+                    .blocking(move |account| {
+                        account.run_execution(&key, market, control)?;
+                        account.skip_busy_schedule()
+                    })
                     .await;
                 if result.is_err() {
                     account.stop(false);

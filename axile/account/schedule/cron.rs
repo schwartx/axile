@@ -2,8 +2,9 @@
 use crate::runtime::{clock::Local, Error, Result};
 use chrono::{Datelike, Duration, Timelike};
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Cron(Vec<Rule>);
+#[derive(Clone, PartialEq)]
 struct Rule {
     minutes: u64,
     hours: u64,
@@ -91,6 +92,46 @@ impl Cron {
         }
         Ok(Self(rules))
     }
+    pub(super) fn stock_sessions(&mut self, options: &serde_json::Value) -> Result<()> {
+        // 先从普通 Cron 剔除竞价分钟，再加入各阶段指定的唯一基础点。
+        let mut extra = Vec::new();
+        for (name, start, end) in axile_accounting::china_stock::SPECIAL {
+            if axile_accounting::china_stock::is_auction(name) {
+                self.exclude_minutes(start, end);
+            }
+            let phase = &options[name];
+            if phase["enabled"] == true {
+                let at = phase["time"]
+                    .as_str()
+                    .map(super::minute)
+                    .transpose()?
+                    .unwrap_or(start);
+                extra.extend(Self::parse(&format!("{} {} * * *", at % 60, at / 60))?.0);
+            }
+        }
+        self.0.extend(extra);
+        Ok(())
+    }
+
+    fn exclude_minutes(&mut self, start: u16, end: u16) {
+        debug_assert_eq!(start / 60, (end - 1) / 60);
+        let hour = 1 << (start / 60);
+        let mask = ((1 << (end - start)) - 1) << (start % 60);
+        let mut split = Vec::new();
+        for rule in &mut self.0 {
+            if rule.hours & hour != 0 && rule.minutes & mask != 0 {
+                split.push(Rule {
+                    hours: hour,
+                    minutes: rule.minutes & !mask,
+                    ..rule.clone()
+                });
+                rule.hours &= !hour;
+            }
+        }
+        self.0.extend(split);
+        self.0.retain(|r| r.hours != 0 && r.minutes != 0);
+    }
+
     pub fn scheduled(&self) -> bool {
         !self.0.is_empty()
     }

@@ -1,4 +1,4 @@
-//! 调度只保留一个到期点。交易结束后重新读取时钟，过期的点合并到最近一次。
+//! 空闲时错过的基础点合并到最近一次，执行期间错过的基础点记为忙碌跳过。
 mod cron;
 mod market;
 pub mod preview;
@@ -57,7 +57,6 @@ struct Step {
 
 #[derive(Default)]
 pub(super) struct Schedule {
-    expression: String,
     cron: Cron,
     next: Option<Local>,
     fee_preheat: Option<Local>,
@@ -119,29 +118,12 @@ fn next_fee_preheat(now: Local) -> Local {
         .unwrap()
 }
 
-fn effective(config: &Value, schedule: MarketSchedule) -> Result<String> {
-    let mut text = config["cron_expr"]
-        .as_str()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    if text.is_empty() {
-        return Ok(String::new());
+fn effective(config: &Value, schedule: MarketSchedule) -> Result<Cron> {
+    let mut cron = Cron::parse(config["cron_expr"].as_str().unwrap_or_default())?;
+    if cron.scheduled() && schedule == MarketSchedule::CnStock {
+        cron.stock_sessions(&config["broker_options"]["gm"])?;
     }
-    if schedule == MarketSchedule::CnStock {
-        for (name, start, _) in axile_accounting::china_stock::SPECIAL {
-            let session = &config["broker_options"]["gm"][name];
-            if session["enabled"] == true {
-                let at = session["time"]
-                    .as_str()
-                    .map(minute)
-                    .transpose()?
-                    .unwrap_or(start);
-                text.push_str(&format!("|{} {} * * *", at % 60, at / 60));
-            }
-        }
-    }
-    Ok(text)
+    Ok(cron)
 }
 
 // 基础点和每次补发都必须早于下一基础点及本场收盘。
@@ -164,21 +146,43 @@ fn plan_steps(
 }
 
 impl Account {
+    /// 仍持有执行槽时消费已到期的普通基础点，不能生成补发组。
+    pub(super) fn skip_busy_schedule(&self) -> Result<()> {
+        let now = self.clock.shanghai();
+        let mut state = self.schedule.lock().unwrap();
+        while let Some(point) = state.next.filter(|t| *t <= now) {
+            let (calendar, label) = self
+                .market_schedule
+                .calendar()
+                .unwrap_or(("unrestricted", "全天"));
+            db::record_schedule_skip(
+                &self.path,
+                &json!({
+                    "account_id": self.account_id, "broker_type": self.plugin.id(),
+                    "triggered_at": iso(point), "calendar_id": calendar,
+                    "calendar_day": point.date_naive().to_string(), "calendar_label": label,
+                    "reason_code": "BUSY"
+                }),
+            )?;
+            state.next = state.cron.next(point, true);
+            self.watch.notify(Topic::Schedule);
+        }
+        Ok(())
+    }
+
     pub(super) fn configure(&self) -> Result<()> {
         let now = self.clock.shanghai();
         let config = self.config.lock().unwrap();
         let enabled = config["is_started"] == true;
-        let expression = if enabled && !config["portfolio_id"].is_null() {
+        let cron = if enabled && !config["portfolio_id"].is_null() {
             effective(&config, self.market_schedule)?
         } else {
-            String::new()
+            Cron::default()
         };
-        let cron = Cron::parse(&expression)?;
         let mut state = self.schedule.lock().unwrap();
-        if state.expression != expression {
+        if state.cron != cron {
             state.next = cron.next(now, false);
         }
-        state.expression = expression;
         state.fee_preheat = (enabled
             && self.market_schedule == MarketSchedule::CnFutures
             && self.plugin.manifest["settlement_queries"] == true)
