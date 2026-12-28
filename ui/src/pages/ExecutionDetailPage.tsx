@@ -269,12 +269,13 @@ function SymbolChainRow({
       <NumberTicker value={s.attainedRatio * 100} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} suffix="%" />
     )
   const normalSkip = s.action === 'skipped' && !s.broken
+  const both = s.buyFilled > 0 && s.sellFilled > 0
   const sideText = s.side === 'sell' ? '卖' : s.side === 'buy' ? '买' : ''
   const driftNotable = Math.abs(s.drift) > 1e-6
   // 浮盈：当前水平取 after（无则回退 before）。未成交时前→后 Δ 纯为行情漂移、与执行无关，
   // 只显当前水平、不摆箭头（不把行情盈亏栽到执行头上）；成交了才显前→后。
   const pnlLevel = s.pnlAfter ?? s.pnlBefore
-  const showPnlDelta = s.filled !== 0 && s.pnlBefore != null && s.pnlAfter != null
+  const showPnlDelta = (both || s.filled !== 0) && s.pnlBefore != null && s.pnlAfter != null
   const tca = s.tca
   const hasQuality = tca != null && (tca.n_trades > 0 || tca.slippage_bps != null)
   const priceUnits = s.priceCurrency ? { ...units, price_label: s.priceCurrency } : units
@@ -284,7 +285,7 @@ function SymbolChainRow({
     priceLabel: priceUnits.price_label || currency,
   }, s.orders)
   const idle = s.action === 'aligned' && !s.inProgress && !s.broken && !s.filled && !s.orders.length
-  const processSummary = idle ? '未执行' : s.filled !== 0 && sideText
+  const processSummary = idle ? '未执行' : both ? '双向成交' : s.filled !== 0 && sideText
     ? `${sideText === '买' ? '买到' : '卖出'} ${fmtQty(s.filled, units)}` : ''
   const plannedDelta = s.target != null && s.observedBefore != null ? s.target - s.observedBefore : null
   const content = <>
@@ -329,7 +330,7 @@ function SymbolChainRow({
           )}
           <span className="text-ink-2">
             {tca.liquidity || tca.slippage_bps != null ? ' · ' : ''}
-            {formatOrderTradeCounts(tca.n_orders, tca.n_trades, s.filled !== 0)}
+            {formatOrderTradeCounts(tca.n_orders, tca.n_trades, both || s.filled !== 0)}
             {tca.fill_ratio != null && tca.fill_ratio < 0.999 && (
               <span> · 成交率 {(tca.fill_ratio * 100).toFixed(0)}%</span>
             )}
@@ -362,7 +363,9 @@ function SymbolChainRow({
         })}
         <OrderTree orders={s.orders} currency={currency} units={priceUnits} historical={historical}>
         {ratioNode != null && <div className="num text-[13px] text-ink-2">实际持仓 {positionChip(s.observedAfter, units)} · 到位比例 {ratioNode}</div>}
-      {s.side !== 'none' && s.filled !== 0 && (
+      {both ? <div className="num mt-0.5 text-[13.5px] text-ink-2">
+        买入 {fmtQty(s.buyFilled, units)} · 卖出 {fmtQty(s.sellFilled, units)} · 均价按各笔委托查看
+      </div> : s.side !== 'none' && s.filled !== 0 && (
         <div className="num mt-0.5 text-[13.5px] text-ink-3">
           <span className={directionChip(s.side === 'buy' ? 1 : -1)}>{sideText} {fmtQty(s.filled, units)}</span>
           {s.avgPrice != null && <span> @{fmtTradePrice(s.avgPrice, priceUnits.price_label || currency)}</span>}

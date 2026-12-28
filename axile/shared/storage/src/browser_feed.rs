@@ -107,24 +107,20 @@ fn read(db: &Connection, req: &Value) -> Result<Value, AnalysisError> {
                                         && o["symbol"] == trade["symbol"]
                                 })
                             });
-                            let multiplier = symbols
+                            let sizing = symbols
                                 .as_array()
                                 .and_then(|items| {
                                     items.iter().find(|s| s["symbol"] == trade["symbol"])
                                 })
-                                .and_then(|s| s["sizing"]["unit_multiplier"].as_f64());
-                            let conversion = &trade["value_conversion"];
-                            let rate = if conversion.is_null() {
-                                Some(1.0)
-                            } else {
-                                crate::fact_prices::positive(conversion["rate"].as_f64())
-                            };
-                            let value = trade["trade_price"]
-                                .as_f64()
-                                .zip(trade["trade_volume"].as_f64())
-                                .zip(multiplier)
-                                .zip(rate)
-                                .map(|(((p, q), m), rate)| p * q * m * rate);
+                                .map(|s| &s["sizing"])
+                                .unwrap_or(&Value::Null);
+                            let fallback = order
+                                .map(|o| &o["value_conversion"])
+                                .unwrap_or(&Value::Null);
+                            let conversion =
+                                crate::execution_view::conversion(trade, sizing, fallback);
+                            let value =
+                                crate::execution_view::trade_amount(trade, sizing, conversion);
                             *trade = json!({
                                 "symbol":trade["symbol"],"price":trade["trade_price"],"volume":trade["trade_volume"],
                                 "value":value,"direction":order.map(|o|&o["direction"]),

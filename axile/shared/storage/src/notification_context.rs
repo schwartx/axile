@@ -393,13 +393,32 @@ fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) ->
     let mut orders = Vec::new();
     let mut trades = Vec::new();
     let mut targets = Map::new();
+    let mut turnover = Some(0.0);
     for (symbol, result) in symbols {
         orders.extend(
             array(&result["orders"])
                 .iter()
                 .map(|order| projected_order(order, now)),
         );
-        trades.extend(array(&result["trades"]).iter().map(projected_trade));
+        let mut rates = std::collections::HashMap::new();
+        for order in array(&result["orders"]) {
+            if let Some(id) = order["order_id"].as_str().filter(|s| !s.is_empty()) {
+                rates
+                    .entry(id)
+                    .and_modify(|v| *v = &Value::Null)
+                    .or_insert(&order["value_conversion"]);
+            }
+        }
+        for trade in array(&result["trades"]) {
+            let fallback = trade["order_id"]
+                .as_str()
+                .and_then(|id| rates.get(id).copied())
+                .unwrap_or(&Value::Null);
+            let fx = crate::execution_view::conversion(trade, &result["sizing"], fallback);
+            let amount = crate::execution_view::trade_amount(trade, &result["sizing"], fx);
+            turnover = turnover.zip(amount).map(|(total, value)| total + value);
+            trades.push(projected_trade(trade));
+        }
         projected_symbols.push(symbol_context(symbol, result));
         if !result["target_volume"].is_null() {
             targets.insert(symbol.clone(), result["target_volume"].clone());
@@ -447,12 +466,7 @@ fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) ->
     context["targets"]["target_volume"] = target;
     context["assets"] = assets;
     context["positions"] = positions;
-    context["summary"]["trade_value"] = number_value(
-        trades
-            .iter()
-            .map(|trade| number(&trade["trade_value"]).unwrap_or(0.0))
-            .sum::<f64>(),
-    );
+    context["summary"]["trade_value"] = json!(turnover);
     context["orders"] = Value::Array(orders);
     context["trades"] = Value::Array(trades);
     context["symbols"] = Value::Array(projected_symbols);

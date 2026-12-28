@@ -76,7 +76,7 @@ fn observed(assets: &Value, positions: &HashMap<&str, f64>, symbol: &str) -> Opt
 }
 
 fn converted(value: Option<f64>, conversion: &Value) -> Option<f64> {
-    if !conversion.is_object() {
+    if conversion.is_null() {
         return value;
     }
     Some(value? * number(&conversion["rate"]).filter(|rate| *rate > 0.0)?)
@@ -110,37 +110,102 @@ fn order_average(order: &Value, trades: &[Value]) -> Option<f64> {
     (quantity > EPS && (quantity - filled).abs() <= EPS).then(|| value / quantity)
 }
 
+// 净数量用于对账。成交价格与滑点只使用价量积，不乘合约乘数或汇率。
+struct Fills {
+    net: f64,
+    gross: f64,
+    signed_cost: Option<f64>,
+    native: Option<f64>,
+    value: Option<f64>,
+    average: Option<f64>,
+}
+
+fn multiplier(sizing: &Value, trade: &Value) -> Option<f64> {
+    number(&sizing["unit_multiplier"])
+        .or_else(|| number(&trade["extra"]["multiplier"]))
+        .filter(|m| *m > 0.)
+}
+
+pub(crate) fn conversion<'a>(item: &'a Value, sizing: &'a Value, fallback: &'a Value) -> &'a Value {
+    [&item["value_conversion"], &sizing["value_conversion"]]
+        .into_iter()
+        .find(|v| !v.is_null())
+        .unwrap_or(fallback)
+}
+
+fn native_amount(trade: &Value, sizing: &Value) -> Option<f64> {
+    let price = number(&trade["trade_price"])?;
+    let volume = number(&trade["trade_volume"])?;
+    let amount = price * volume * multiplier(sizing, trade)?;
+    (price > 0. && volume > 0. && amount.is_finite()).then_some(amount)
+}
+
+pub(crate) fn trade_amount(trade: &Value, sizing: &Value, fx: &Value) -> Option<f64> {
+    converted(native_amount(trade, sizing), fx).filter(|v| v.is_finite())
+}
+
 fn filled(
     orders: &[Value],
     prices: OrderPrices,
     verified: Option<&HashMap<&str, OrderVolume<'_>>>,
-) -> (f64, Option<f64>, Option<f64>, Option<f64>) {
-    let (mut quantity, mut value, mut native) = (0.0, Some(0.0), Some(0.0));
+    sizing: &Value,
+) -> Fills {
+    let legacy = matches!(prices, OrderPrices::Legacy);
+    let (mut net, mut gross, mut signed_cost) = (0.0, 0.0, Some(0.0));
+    let (mut value, mut native) = (Some(0.0), Some(0.0));
+    let mut both = false;
     for order in orders {
         let sign = if order["side"] == "sell" { -1.0 } else { 1.0 };
         let volume = sign * number(&order["filled_volume"]).unwrap_or(0.0).abs();
-        if volume == 0.0 && matches!(prices, OrderPrices::Confirmed) {
+        if volume == 0.0 && !legacy {
             continue;
         }
         let average = number(&order["avg_price"]);
-        let amount = match prices {
-            OrderPrices::Confirmed => verified
-                .and_then(|fills| fills.get(text(&order["order_id"])))
+        let evidence = verified.and_then(|fills| fills.get(text(&order["order_id"])));
+        let cost = if legacy {
+            Some(volume * average.unwrap_or(0.0))
+        } else if order["side"] == "none" {
+            None
+        } else {
+            evidence
                 .and_then(|fills| fills.amount)
                 .map(|amount| sign * amount)
-                .or_else(|| average.map(|price| volume * price)),
-            OrderPrices::Legacy => Some(volume * average.unwrap_or(0.0)),
+                .or_else(|| average.filter(|p| *p > 0.).map(|price| volume * price))
         };
-        quantity += volume;
-        native = native.zip(amount).map(|(sum, amount)| sum + amount);
-        value = value
-            .zip(converted(amount, &order["value_conversion"]))
-            .map(|(sum, amount)| sum + amount);
+        let (amount, converted_amount) = if legacy {
+            (cost, converted(cost, &order["value_conversion"]))
+        } else if let Some(fills) = evidence {
+            (
+                fills.native.map(|v| sign * v),
+                fills.value.map(|v| sign * v),
+            )
+        } else {
+            let native = cost
+                .zip(multiplier(sizing, &Value::Null))
+                .map(|(v, m)| v * m);
+            (
+                native,
+                converted(native, conversion(order, sizing, &Value::Null)),
+            )
+        };
+        both |= net * volume < 0.;
+        net += volume;
+        gross += volume.abs();
+        signed_cost = signed_cost.zip(cost).map(|(a, b)| a + b);
+        native = native.zip(amount).map(|(a, b)| a + b);
+        value = value.zip(converted_amount).map(|(a, b)| a + b);
     }
-    let average = native
-        .filter(|_| quantity.abs() > EPS)
-        .map(|amount| amount.abs() / quantity.abs());
-    (quantity, value, native, average)
+    let average = signed_cost
+        .filter(|_| (legacy || !both) && net.abs() > EPS)
+        .map(|amount| amount.abs() / net.abs());
+    Fills {
+        net,
+        gross,
+        signed_cost,
+        native,
+        value,
+        average,
+    }
 }
 
 fn fee(trade: &Value, prices: OrderPrices) -> (Option<f64>, Option<&str>) {
@@ -287,10 +352,15 @@ fn later_fills(
     }
 }
 
-fn trade_view(trade: &Value, prices: OrderPrices) -> Value {
+fn trade_view(trade: &Value, prices: OrderPrices, sizing: &Value, fallback: &Value) -> Value {
     let (fee, asset) = fee(trade, prices);
-    let native = number(&trade["trade_value"]);
-    let conversion = &trade["value_conversion"];
+    let (native, conversion) = match prices {
+        OrderPrices::Legacy => (number(&trade["trade_value"]), &trade["value_conversion"]),
+        OrderPrices::Confirmed => (
+            native_amount(trade, sizing),
+            conversion(trade, sizing, fallback),
+        ),
+    };
     json!({
         "price":number(&trade["trade_price"]),"volume":number(&trade["trade_volume"]),
         "value":converted(native,conversion),"native_value":native,
@@ -332,7 +402,10 @@ fn orders_tree(symbol: &str, result: &Value, prices: OrderPrices) -> Vec<Value> 
         .map(|order| {
             let id = identity(&order["order_id"]);
             let raw = by_order.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-            let trades: Vec<_> = raw.iter().map(|t| trade_view(t, prices)).collect();
+            let trades: Vec<_> = raw
+                .iter()
+                .map(|t| trade_view(t, prices, &result["sizing"], &order["value_conversion"]))
+                .collect();
             let mut status = text(&order["status"]);
             let mut filled = number(&order["filled_volume"]);
             let mut average = match prices {
@@ -398,6 +471,8 @@ struct OrderVolume<'a> {
     filled: f64,
     reported: f64,
     amount: Option<f64>,
+    native: Option<f64>,
+    value: Option<f64>,
     conversion: &'a Value,
 }
 
@@ -429,6 +504,8 @@ fn order_volumes<'a>(
                         filled,
                         reported: 0.0,
                         amount: Some(0.0),
+                        native: Some(0.0),
+                        value: Some(0.0),
                         conversion: &order["value_conversion"],
                     },
                 )
@@ -463,6 +540,11 @@ fn verified_fills<'a>(
         let price = number(&trade["trade_price"]).filter(|p| *p > 0.0)?;
         let quantity = number(&trade["trade_volume"]).filter(|q| *q > 0.0)?;
         order.reported += quantity;
+        let native = native_amount(trade, &result["sizing"]);
+        let fx = conversion(trade, &result["sizing"], order.conversion);
+        let value = converted(native, fx);
+        order.native = order.native.zip(native).map(|(sum, v)| sum + v);
+        order.value = order.value.zip(value).map(|(sum, v)| sum + v);
         // 委托回报的均价可能已舍入。只在逐笔价款和冻结换算均匹配时，
         // 以同一计量口径累加成交额，保留委托原始均价。
         order.amount = order.amount.and_then(|sum| {
@@ -500,8 +582,7 @@ fn tca(
     reported: Option<&'static str>,
     result: &Value,
     orders: &[Value],
-    average: Option<f64>,
-    sell: bool,
+    fills: &Fills,
     prices: OrderPrices,
 ) -> Value {
     let trades = array(&result["trades"]);
@@ -513,10 +594,16 @@ fn tca(
         .filter(|(b, a)| *b > 0.0 && *a > 0.0)
         .map(|(b, a)| (b + a) / 2.0)
         .or_else(|| number(&tick["last_price"]));
-    let slippage = average
-        .zip(mid)
-        .filter(|(_, m)| *m > 0.0)
-        .map(|(a, m)| (a - m) / m * 1e4 * if sell { 1.0 } else { -1.0 });
+    let sell = fills.net < 0.;
+    let average = fills.average;
+    let slippage = mid.filter(|m| *m > 0.).and_then(|m| match prices {
+        OrderPrices::Legacy => average.map(|a| (a - m) / m * 1e4 * if sell { 1.0 } else { -1.0 }),
+        OrderPrices::Confirmed if fills.gross > 0. => {
+            // 买卖各自相对同一到达中价的改善，按绝对成交量加权。
+            Some((fills.net * m - fills.signed_cost?) / (fills.gross * m) * 1e4)
+        }
+        _ => None,
+    });
     let (mut ordered, mut filled) = (0.0, 0.0);
     let mut volume_known = true;
     for order in orders.iter().filter(|o| o.is_object()) {
@@ -584,7 +671,7 @@ fn symbol_row(
     let reported = verified
         .as_ref()
         .and_then(|_| reported_liquidity(array(&result["trades"])));
-    let (filled, value, native, average) = filled(&orders, prices, verified.as_ref());
+    let fills = filled(&orders, prices, verified.as_ref(), &result["sizing"]);
     let moved = after.zip(before).map(|(a, b)| a - b);
     let (ratio, reached) = match target.zip(after) {
         Some((target, after)) if target.abs() <= EPS => {
@@ -598,7 +685,15 @@ fn symbol_row(
         None => (None, None),
     };
     let sizing = result["sizing"].as_object();
-    let conversion = &result["sizing"]["value_conversion"];
+    let mut conversion = &result["sizing"]["value_conversion"];
+    if conversion.is_null() && matches!(prices, OrderPrices::Confirmed) {
+        conversion = array(&result["trades"])
+            .iter()
+            .chain(&orders)
+            .map(|item| &item["value_conversion"])
+            .find(|v| v.is_object())
+            .unwrap_or(conversion);
+    }
     let currency_or = |key: &str| {
         conversion[key]
             .as_str()
@@ -609,10 +704,10 @@ fn symbol_row(
         "outcome":result["outcome"],"outcome_reason":result["outcome_reason"],"final_volume":result["final_volume"],
         "start_volume":result["start_volume"],"expected_volume":result["expected_volume"],
         "position_confirmed":result["position_confirmed"],
-        "target":target,"filled":filled,"filled_value":value,"value_currency":currency_or("value_currency"),
-        "filled_native_value":native,"native_currency":currency_or("price_currency"),"avg_price":average,
+        "target":target,"filled":fills.net,"filled_value":fills.value,"value_currency":currency_or("value_currency"),
+        "filled_native_value":fills.native,"native_currency":currency_or("price_currency"),"avg_price":fills.average,
         "before":before,"after":after,"moved":moved,"drift":moved.map(|m|m-at_close),
-        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(reported,result,&orders,average,filled<0.0,prices),
+        "attained_ratio":ratio,"reached":reached,"sizing":sizing,"tca":tca(reported,result,&orders,&fills,prices),
         "orders":orders})
 }
 

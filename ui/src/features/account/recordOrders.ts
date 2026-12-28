@@ -8,15 +8,19 @@ export function isTerminalOrderStatus(status: unknown): boolean {
   return typeof status === 'string' && ['已成交', '已撤销', '已拒绝', '已过期'].includes(status)
 }
 
-function rawTrade(trade: Record<string, unknown>): ExecTrade {
+function rawTrade(trade: Record<string, unknown>, sizing: Record<string, unknown>, fallback: unknown): ExecTrade {
   const legacy = dict(trade.extra)
   const asset = trade.commission_asset ?? legacy.commission_asset
-  const conversion = dict(trade.value_conversion)
+  const fx = trade.value_conversion ?? sizing.value_conversion ?? fallback
+  const conversion = dict(fx)
   const rate = num(conversion.rate)
-  const native = num(trade.trade_value)
-  const value = trade.value_conversion == null ? native
+  const multiple = num(sizing.unit_multiplier ?? legacy.multiplier)
+  const price = num(trade.trade_price), volume = num(trade.trade_volume)
+  const native = price != null && price > 0 && volume != null && volume > 0 && multiple != null && multiple > 0
+    ? num(price * volume * multiple) : null
+  const value = fx == null ? native
     : native != null && rate != null && rate > 0 ? num(native * rate) : null
-  return { price: num(trade.trade_price), volume: num(trade.trade_volume),
+  return { price, volume,
     value, native_value: native, time: typeof trade.trade_time === 'string' ? trade.trade_time : null,
     price_currency: typeof conversion.price_currency === 'string' ? conversion.price_currency : null,
     value_currency: typeof conversion.value_currency === 'string' ? conversion.value_currency : null,
@@ -35,12 +39,12 @@ export function recordOrders(result: Record<string, unknown>, evidence: ExecOrde
     if (id) confirmed.set(id, confirmed.has(id) ? null : row)
   }
   const orders = result.orders.map(dict)
-  const seen = new Set<string>()
+  const seen = new Map<string, unknown>()
   const ambiguous = new Set<string>()
   for (const order of orders) {
     const id = identifier(order.order_id)
     if (seen.has(id)) ambiguous.add(id)
-    seen.add(id)
+    seen.set(id, order.value_conversion)
   }
   const trades = new Map<string, ExecTrade[]>()
   for (const trade of Array.isArray(result.trades) ? result.trades.map(dict) : []) {
@@ -48,7 +52,7 @@ export function recordOrders(result: Record<string, unknown>, evidence: ExecOrde
     if (!id || ambiguous.has(id) || !seen.has(id)) continue
     if (result.symbol && trade.symbol && trade.symbol !== result.symbol) continue
     const list = trades.get(id) ?? []
-    list.push(rawTrade(trade))
+    list.push(rawTrade(trade, dict(result.sizing), seen.get(id)))
     trades.set(id, list)
   }
   return orders.map(order => {
