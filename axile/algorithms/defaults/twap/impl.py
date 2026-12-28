@@ -114,16 +114,18 @@ def compute_slice_quantity(
 )
 async def twap(ctx: AlgorithmContext, params: TwapParams) -> None:
     """按累计计划量扣除已成及在途量，错过的时间片不补发过期委托。"""
-    interval = params.interval_seconds
+    duration = params.total_duration
     total = ctx.remaining
     details = ctx.memory.setdefault("slice_details", [])
     for index in range(1, params.slices + 1):
-        start = ctx.start + (index - 1) * interval
+        # 每个边界直接按总时长等分，避免浮点间隔乘序号时跨过整微秒。
+        start = ctx.start + (index - 1) * duration / params.slices
+        stop = ctx.start + index * duration / params.slices
         if ctx.now < start:
             await ctx.until(start)
         now = ctx.now
-        if now >= start + interval:
-            trace(index, start, interval, now)
+        if now >= stop:
+            trace(index, start, stop, now)
             continue
         state = ctx.progress()
         if state.finished:
@@ -134,7 +136,7 @@ async def twap(ctx: AlgorithmContext, params: TwapParams) -> None:
         if quantity <= 0:
             continue
         price = ctx.quote.passive if params.price_strategy == "PASSIVE" else ctx.quote.active
-        end = min(start + interval, ctx.now + params.max_wait_seconds)
+        end = min(stop, ctx.now + params.max_wait_seconds)
         trace(params.price_strategy, price, end)
         detail = await execute_slice(ctx, quantity, price, end)
         details.append(dict(detail, slice_index=index))
