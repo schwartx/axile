@@ -2,6 +2,7 @@
 use crate::error::AnalysisError;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
+use std::collections::{hash_map::Entry, HashMap};
 use std::path::Path;
 
 fn invalid(error: impl ToString) -> AnalysisError {
@@ -72,6 +73,7 @@ fn read(db: &Connection, req: &Value) -> Result<Value, AnalysisError> {
             let mut rows = statement
                 .query(params![after, head, query["accounts"].to_string()])
                 .map_err(invalid)?;
+            let mut daily_returns = HashMap::new();
             while let Some(row) = rows.next().map_err(invalid)? {
                 let seq: i64 = row.get(0).map_err(invalid)?;
                 let account: i64 = row.get(1).map_err(invalid)?;
@@ -79,9 +81,14 @@ fn read(db: &Connection, req: &Value) -> Result<Value, AnalysisError> {
                 let raw: String = row.get(3).map_err(invalid)?;
                 let mut event: Value = serde_json::from_str(&raw).map_err(invalid)?;
                 if kind == "execution" {
-                    event["change"] = crate::analysis::returns_on(db, account, false)?
-                        ["live_daily_return"]
-                        .take();
+                    let change = match daily_returns.entry(account) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => entry.insert(
+                            crate::analysis::returns_on(db, account, false)?["live_daily_return"]
+                                .take(),
+                        ),
+                    };
+                    event["change"] = change.clone();
                     let orders = event
                         .as_object_mut()
                         .unwrap()
