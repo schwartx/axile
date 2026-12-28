@@ -310,6 +310,49 @@ fn target_reviews(
     Ok(reviews)
 }
 
+// A selection starting inside a group must undo its cumulative release.
+// Only executions spanning an observation can produce such a group.
+fn split_fees(c: &Connection, s: &State, times: &[i64]) -> Result<Vec<Value>, AnalysisError> {
+    let mut out = Vec::new();
+    let (Some(start), Some(end)) = (s.baseline_time, s.last_time) else {
+        return Ok(out);
+    };
+    if s.broker_type != "ctp" || times.len() < 3 {
+        return Ok(out);
+    }
+    let index = |at: i64| times.partition_point(|&t| t < at);
+    let mut query=c.prepare("SELECT e.id,min(coalesce(t.trade_time_us,e.created_at_us)),max(coalesce(t.trade_time_us,e.created_at_us))
+        FROM account_trade t JOIN executerecord e ON t.account_id=e.account_id AND t.execution_id=e.execution_id
+        WHERE t.account_id=?1 AND t.supplement IS NULL AND t.fee IS NULL
+        AND coalesce(t.trade_time_us,e.created_at_us)>?2 AND coalesce(t.trade_time_us,e.created_at_us)<=?3
+        GROUP BY e.id HAVING count(*)>1").map_err(sql)?;
+    let mut rows = query.query((s.account_id, start, end)).map_err(sql)?;
+    while let Some(row) = rows.next().map_err(sql)? {
+        if index(row.get(1).map_err(sql)?) == index(row.get(2).map_err(sql)?) {
+            continue;
+        }
+        let record = row.get(0).map_err(sql)?;
+        for fee in crate::ctp_fees::resolve(c, record).map_err(sql)? {
+            if fee.per_fill()
+                || fee.count < 2
+                || !fee.starts_after(start)
+                || Some(&fee.currency) != s.contribution_currency.as_ref()
+            {
+                continue;
+            }
+            let Some(group) = fee.resolved(record) else {
+                continue;
+            };
+            let first = index(fee.members[0].0);
+            let last = index(fee.members[fee.count - 1].0);
+            if first < last && last < times.len() {
+                out.push(json!({"symbol":fee.symbol,"first":first,"last":last,"count":group.count,"amount":group.amount}));
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn chart(
     c: &Connection,
     id: i64,
@@ -375,6 +418,14 @@ pub(crate) fn chart(
         .enumerate()
         .filter_map(|(i, p)| p["date"].as_str().map(|d| (d.to_owned(), i)))
         .collect::<BTreeMap<_, _>>();
+    let times = points
+        .iter()
+        .map(|p| {
+            crate::time_us::parse(p["observed_at"].as_str().unwrap_or_default())
+                .map_err(|e| failure("ANALYSIS_TIME", e))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let split = split_fees(c, &s, &times)?;
     let mut contributions=store::rows(c,"SELECT day,symbol,product,currency,gross_pnl,fee,fee_missing,issues,trades FROM analysis_contribution_day WHERE account_id=?1 AND range_key=?2 ORDER BY day,symbol",&[&id,&key])?;
     for row in &mut contributions {
         let day = row.as_object_mut().unwrap().remove("day").unwrap();
@@ -383,8 +434,29 @@ pub(crate) fn chart(
             .copied()
             .ok_or_else(|| failure("ANALYSIS_STATE", "contribution has no daily point"))?);
     }
+    // Without contract rows, require actual empty observations at both endpoints.
+    let first_contract = contributions
+        .iter()
+        .filter_map(|r| r["idx"].as_u64())
+        .min()
+        .unwrap_or(points.len() as u64);
+    let mut empty = Vec::new();
+    if s.initial_known == 1 && s.contribution_currency.is_some() {
+        for (idx, p) in points.iter().take(first_contract as usize).enumerate() {
+            let (unit, positions) = crate::contributions::positions(
+                c,
+                id,
+                p["record_id"].as_i64(),
+                times[idx],
+                &s.broker_type,
+            )?;
+            if unit == s.contribution_currency && positions.is_some_and(|m| m.is_empty()) {
+                empty.push(idx);
+            }
+        }
+    }
     Ok(
-        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":reviews,"quote_gaps":gaps,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions}),
+        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":reviews,"quote_gaps":gaps,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions,"contribution_currency":s.contribution_currency,"empty_positions":empty,"split_fees":split}),
     )
 }
 fn trade_json(t: &Trade, id: i64, index: usize, execution: &Value) -> Value {

@@ -590,12 +590,13 @@ async fn settlement_preview(
         let mut selected = Vec::new();
         for item in entries.as_array_mut().unwrap() {
             item["id"] = json!(new_id());
-            if body["automatic"] == true && (item["entry_type"] == "flow" || item["undo"] == true) {
-                continue;
-            }
-            if item["selectable"] == true || item["undo"] == true {
+            let manual_only = item["entry_type"] == "flow" || item["undo"] == true;
+            if (body["automatic"] != true || !manual_only)
+                && (item["selectable"] == true || item["undo"] == true)
+            {
                 selected.push(item.clone());
             }
+            item.as_object_mut().unwrap().remove("saved");
         }
         body["items"] = Value::Array(selected);
         data["items"] = json!([]);

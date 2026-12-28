@@ -16,7 +16,7 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
   const [page, setPage] = useState(0)
   const term = search.trim().toLowerCase()
   const rows = repair.progress.income.filter(i => (filter === 'all' || i[filter]) &&
-    (!term || [label(i), i.symbol, i.trade_id, i.key, shanghaiLabel(i.occurred_at), i.currency].join(' ').toLowerCase().includes(term)))
+    (!term || [label(i), i.symbol, i.trade_id, i.saved_trade_id, i.key, shanghaiLabel(i.occurred_at), i.currency].join(' ').toLowerCase().includes(term)))
   const eligible = rows.filter(i => i.selectable)
   const checked = new Set(repair.checked)
   const count = eligible.filter(i => checked.has(i.id)).length
@@ -44,10 +44,11 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
             <tr key={i.id} className="hover:bg-fill">
               <td>{(i.selectable || i.undo) && <TradeCheck label={`${i.undo ? '撤销' : '采用'}${label(i)} ${i.key}`} disabled={saving} checked={checked.has(i.id)} toggle={() => repair.toggle([i], !checked.has(i.id))} />}</td>
               <td>{shanghaiLabel(i.occurred_at)}</td><td title={i.key}>{label(i)}</td>
-              <td>{i.symbol || '—'}{i.trade_id && <div className="text-xs text-ink-3">{i.trade_id}</div>}</td>
+              <td>{i.symbol || '—'}{i.trade_id && <div className="text-xs text-ink-3">{i.trade_id}</div>}
+                {i.saved_trade_id && <div className="text-xs text-warn">原关联 {i.saved_trade_id}</div>}</td>
               <td className="text-right">{quantityText(i.previous)}</td>
-              <td className="text-right font-medium text-ink-1">{quantityText(i.amount)}
-                {(i.selectable || i.undo) && i.currency !== i.value_currency && <div className="text-xs font-normal text-ink-2"
+              <td className="text-right font-medium text-ink-1">{i.local_only ? '—' : quantityText(i.amount)}
+                {!i.local_only && (i.selectable || i.undo) && i.currency !== i.value_currency && <div className="text-xs font-normal text-ink-2"
                   title={i.rate_at_us ? `取 ${shanghaiLabel(new Date(i.rate_at_us / 1000).toISOString())} 的历史汇率 ${i.rate}` : `成交冻结汇率 ${i.rate}`}>{i.rate_at_us ? '估算 ' : '≈ '}{quantityText(i.amount * i.rate)} {i.value_currency}</div>}
               </td>
               <td>{i.currency}</td><td className={i.conflict ? 'text-warn' : i.selectable ? 'text-accent' : ''}>{i.undo ? checked.has(i.id) ? '待撤销' : i.status + ' · 勾选撤销' : i.status}</td>
