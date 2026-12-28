@@ -134,7 +134,8 @@ async def _market_finish(ctx: AlgorithmContext, order: OrderHandle, deadline: fl
         base = Decimal(str(original))
         change = Decimal(str(price)) - base
         adverse = change if ctx.buy else -change
-        trace(original, price, float(adverse))
+        adverse_change = float(adverse)
+        trace(original, price, adverse_change)
         return price if adverse <= base * Decimal("0.005") else None
 
     while ctx.now < deadline and state.pending:

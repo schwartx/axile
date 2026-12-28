@@ -1,4 +1,4 @@
-"""仅供发行打包或显式离线定位。依赖 Python 标准库，运行时不加载。"""
+"""仅供构建安装包或显式离线定位。依赖 Python 标准库，运行时不加载。"""
 
 from __future__ import annotations
 

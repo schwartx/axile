@@ -65,11 +65,6 @@ fn root(app: &App) -> Result<PathBuf> {
 }
 
 fn maps(app: &App) -> Vec<PathBuf> {
-    if let Some(paths) = std::env::var_os("AXILE_TRACE_MAPS") {
-        return std::env::split_paths(&paths)
-            .filter(|path| path.is_absolute())
-            .collect();
-    }
     let mut paths = Vec::new();
     if let Some(prefix) = app.config["prefix"].as_str() {
         paths.push(PathBuf::from(prefix).join("share/axile/trace"));
