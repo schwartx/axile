@@ -84,6 +84,21 @@ impl Leg {
 use axile_accounting::engine::{Intent, QuoteRequest};
 
 impl Run {
+    // 本地柜台订阅只返回当时的快照，后续决策按需查询，不模拟推送或成交增量。
+    pub fn refresh_signal_quote(&self, symbol: &str) -> Result<()> {
+        self.control
+            .checkpoint(self.engine.ledger.lock().interruption())?;
+        let quotes = self
+            .broker
+            .quotes(&[symbol], crate::runtime::broker::QuoteUse::Snapshot)?;
+        self.control
+            .checkpoint(self.engine.ledger.lock().interruption())?;
+        if !quotes.contains_key(symbol) {
+            return Err(Error::unavailable(format!("{symbol} 缺少模拟行情")));
+        }
+        Ok(())
+    }
+
     pub fn id(&self) -> &str {
         &self.key
     }
