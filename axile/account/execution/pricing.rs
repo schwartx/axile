@@ -562,6 +562,43 @@ impl<'a> Pricing<'a> {
             }
             return Ok(Price::Ready(spec, Some(Box::new(evidence)), row.tick));
         }
+        // 本地线性合约已由柜台把折算率纳入乘数，沿用线性合约的开平仓定量。
+        if self.signal && self.kind == "spot" {
+            let lots = rule_set.lots(false);
+            if lots.step <= 0. {
+                return Ok(rejected(
+                    mode(rule),
+                    weight,
+                    self.assets.0,
+                    "MISSING_QUANTITY_STEP",
+                    None,
+                ));
+            }
+            if mode(rule) == "quantity" && weight != 0. {
+                let aligned = axile_accounting::sizing::quantize(weight, lots.step)?;
+                if (weight - aligned).abs() > lots.step * 1e-9 {
+                    return Ok(rejected(
+                        mode(rule),
+                        weight,
+                        self.assets.0,
+                        "COMMON.SIZING.INVALID_QUANTITY_STEP",
+                        Some("显式目标数量不符合合约步长"),
+                    ));
+                }
+            }
+            let spec = (
+                "linear".into(),
+                mode(rule).into(),
+                price,
+                row.multiplier,
+                Some(lots.step),
+                None,
+                lots.minimum,
+                notional,
+                None,
+            );
+            return Ok(Price::Ready(spec, None, row.tick));
+        }
         let (step, precision) = if self.signal {
             (row.quantity_step, None)
         } else {

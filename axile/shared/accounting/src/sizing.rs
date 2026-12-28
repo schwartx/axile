@@ -446,7 +446,13 @@ impl PlanPosition {
             Some((equity * weight).abs())
         };
         let minimum_value = if kind == "linear" {
-            notional.map(|n| n * price / native_price)
+            notional.map(|n| {
+                if native.is_some() {
+                    n * price / native_price
+                } else {
+                    n * multiple
+                }
+            })
         } else {
             notional
         };

@@ -103,7 +103,15 @@ impl Local {
         } else {
             let contracts = self.contracts(book, &symbols)?;
             for s in symbols {
-                rules[&s] = json!({"tick":contracts[&s]["tick"],"multiplier":contracts[&s]["unit"],"quantity_step":contracts[&s]["step"]});
+                let contract = &contracts[&s];
+                let unit = contract["unit"]
+                    .as_f64()
+                    .filter(|v| *v > 0.)
+                    .context("合约乘数无效")?;
+                // 结算门槛按账户币种计，报单时需与原币委托价格核对。
+                rules[&s] = json!({"tick":contract["tick"],"multiplier":unit,"quantity_step":contract["step"],
+                    "min_quantity":contract["min_qty"],"min_reduce_quantity":contract["step"],
+                    "min_notional":contract["min_value"].as_f64().map(|n| n/unit)});
             }
         }
         Ok(rules)
