@@ -95,7 +95,10 @@ export function CashFlowPanel({ accountId }: { accountId: number }) {
       const submittedAt = Date.now()
       setNow(submittedAt)
       if (cashFlowTimeError(date, time, submittedAt)) return
-      const occurredAt = cashFlowTimestamp(date, time)
+      const original = editing && shanghaiLabel(editing.occurred_at)
+      const occurredAt = editing && original?.slice(0, 10) === date && original.slice(11, 19) === time
+        ? editing.occurred_at
+        : cashFlowTimestamp(date, time)
       if (!occurredAt) { setError(new Error('请填写有效的发生日期和时、分、秒')); return }
       void mutate(async () => {
         await saveCashFlow(accountId, { direction, amount: Number(value), occurred_at: occurredAt, note }, editing)

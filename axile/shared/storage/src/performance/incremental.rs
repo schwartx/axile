@@ -163,13 +163,19 @@ fn baseline_moves(c: &Connection, s: &State, last: i64) -> Result<bool, Analysis
     if confirmed && s.range_key == "all" {
         return Ok(false);
     }
-    let cutoff = if confirmed {
-        canonical_time(
-            parse_time(last).map_err(error)?
-                - Duration::days(s.range_key.parse::<i64>().map_err(error)?),
-        )
-    } else {
+    // 资产基准只能落在窗口内。执行基准还需核对是否有可重建持仓的新锚点。
+    let cutoff = if s.range_key == "all" {
         last
+    } else {
+        let cutoff = rolling_cutoff(last, &s.range_key).map_err(error)?;
+        if !confirmed && s.baseline_time.is_none_or(|time| time < cutoff) {
+            return Ok(true);
+        }
+        if confirmed {
+            cutoff
+        } else {
+            last
+        }
     };
     let after = if confirmed {
         s.baseline_time
@@ -181,6 +187,11 @@ fn baseline_moves(c: &Connection, s: &State, last: i64) -> Result<bool, Analysis
         let item = reader
             .read(s.account_id, id["id"].as_i64().unwrap())
             .map_err(error)?;
+        // 全量先处理执行，再合并资产快照。首笔有效执行即使无回放目标，
+        // 也会替代纯资产基准，但不能替代已有的执行基准。
+        if s.baseline_id.is_none() && execution_equity_eligible(&item) {
+            return Ok(true);
+        }
         if baseline_eligible(&item) && (!confirmed || can_reanchor(&item)) {
             return Ok(true);
         }

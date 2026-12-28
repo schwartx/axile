@@ -5,6 +5,7 @@ import { StatementProgress } from '@/components/ui/StatementProgress'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { getPerformanceRepairs, previewStatement, repairHistory, savePerformanceRepairs, type AnalysisChart, type RepairProgress, type StatementScope } from '@/lib/api/performance'
 import type { BrokerCapability } from '@/types/api'
+import { shanghaiTime } from './costs'
 import { assetCoverage, inSelection, selectionLabel, timeLabel, type ChartSelection } from './chartModel'
 
 type Kind = NonNullable<BrokerCapability['history_repair']>[number]
@@ -46,7 +47,7 @@ async function repairIncome({ accountId, chart, signal, selection, symbol, setSa
     signal.throwIfAborted()
     const result = await previewStatement(accountId, chart, preview, day, signal, false, true)
     for (const item of result.income ?? []) {
-      if ((symbol && item.symbol !== symbol) || !inSelection(selection, Date.parse(item.occurred_at))) continue
+      if ((symbol && item.symbol !== symbol) || !inSelection(selection, shanghaiTime(item.occurred_at))) continue
       if (item.selectable && item.entry_type !== 'flow') ids.push(item.id)
       else if (item.selectable || item.conflict) remaining++
     }
@@ -104,7 +105,7 @@ export function QuickRepair(props: Props) {
     setCounts(value)
   }
   const [error, setError] = useState<unknown>(null)
-  const gaps = chart.quote_gaps?.filter(g => (!symbol || g.symbol === symbol) && inSelection(selection, Date.parse(g.time), g.record_id)) ?? []
+  const gaps = chart.quote_gaps?.filter(g => (!symbol || g.symbol === symbol) && inSelection(selection, shanghaiTime(g.time), g.record_id)) ?? []
   const { missing, uncollected } = assetCoverage(chart.result)
   const options = [
     { kind: 'quotes', icon: ChartCandlestick, name: '历史行情', label: '修复行情', unavailable: !gaps.length,

@@ -1,5 +1,6 @@
 import { apiGet } from '@/lib/api/client'
 import type { AnalysisChart, AnalysisTable, CostQuery, PerformanceRange } from '@/lib/api/performance'
+import { pointTime } from './chartModel'
 import { decodeAnalysisTable } from './analysisClient'
 import type { CostSummary } from './costs'
 
@@ -78,7 +79,7 @@ export function previewPerformance(chart: AnalysisChart, preview: NonNullable<Fe
       const input = preview[mode]
       if (index === 0 && point.account_daily_return == null) {
         const start = input.start == null ? null : input.start / 1000
-        carried[mode] = start != null && start <= Date.parse(point.observed_at ?? point.date) ? 0 : null
+        carried[mode] = start != null && start <= pointTime(point) ? 0 : null
         return { cumulative_return: carried[mode], daily_return: null }
       }
       const close = input.closes[point.date.slice(0, 10)]

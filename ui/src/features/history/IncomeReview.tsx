@@ -10,6 +10,19 @@ const label = (item: IncomeItem) => item.entry_type === 'other' ? item.category 
 type Filter = 'all' | 'selectable' | 'conflict' | 'undo'
 const size = 80
 
+function converted(item: IncomeItem) {
+  if (!(item.selectable || item.undo)) return null
+  if (item.currency === item.value_currency && !item.rate_source) return null
+  const source = item.rate_source === 'spot_close' ? '现货分钟收盘价'
+    : item.rate_source === 'trade' ? '同日成交汇率'
+    : item.rate_source === 'fill' ? '成交冻结汇率' : '汇率来源未记录'
+  const time = item.rate_at_us == null ? '' : shanghaiLabel(new Date(item.rate_at_us / 1000).toISOString())
+  return <div className="text-xs font-normal text-ink-2" title={[source, time, item.rate].filter(Boolean).join(' · ')}>
+    {item.undo && item.conflict && !item.local_only ? `本地记录 · ${source}` :
+      <>{source} · {item.rate_source === 'fill' ? '折合 ' : '估算 '}{quantityText(item.amount * item.rate)} {item.value_currency}</>}
+  </div>
+}
+
 export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof useSettlementRepair>; saving: boolean }) {
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
@@ -48,8 +61,7 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
                 {i.saved_trade_id && <div className="text-xs text-warn">原关联 {i.saved_trade_id}</div>}</td>
               <td className="text-right">{quantityText(i.previous)}</td>
               <td className="text-right font-medium text-ink-1">{i.local_only ? '—' : quantityText(i.amount)}
-                {!i.local_only && (i.selectable || i.undo) && i.currency !== i.value_currency && <div className="text-xs font-normal text-ink-2"
-                  title={i.rate_at_us ? `取 ${shanghaiLabel(new Date(i.rate_at_us / 1000).toISOString())} 的历史汇率 ${i.rate}` : `成交冻结汇率 ${i.rate}`}>{i.rate_at_us ? '估算 ' : '≈ '}{quantityText(i.amount * i.rate)} {i.value_currency}</div>}
+                {converted(i)}
               </td>
               <td>{i.currency}</td><td className={i.conflict ? 'text-warn' : i.selectable ? 'text-accent' : ''}>{i.undo ? checked.has(i.id) ? '待撤销' : i.status + ' · 勾选撤销' : i.status}</td>
             </tr>)}</tbody>

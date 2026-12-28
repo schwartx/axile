@@ -188,7 +188,15 @@ fn edit(c: &Connection, account: i64, r: &Value, now: i64) -> Result<Value, Anal
         return Err(invalid("只能修改有效的手工流水"));
     }
     let (direction, amount, time, note) = checked(r, now)?;
-    let status = manual_status(c, account, direction, amount, time)?;
+    // 备注不改变资金事实，也不撤回已确认的去重判断。
+    let status = if before["direction"] == direction
+        && before["amount"].as_f64() == Some(amount)
+        && before["occurred_at_us"].as_i64() == Some(time)
+    {
+        "active"
+    } else {
+        manual_status(c, account, direction, amount, time)?
+    };
     audit(c, &before, now)?;
     c.execute("UPDATE account_cash_flow SET direction=?2,amount=?3,occurred_at_us=?4,note=?5,status=?7,revision=revision+1,updated_at_us=?6 WHERE id=?1", params![id,direction,amount,time,note,now,status]).map_err(analysis::sql)?;
     changed(c, account)?;

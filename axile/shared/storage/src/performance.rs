@@ -187,10 +187,12 @@ struct RangeBaseline {
     fallback_equity: Option<f64>,
 }
 
+fn execution_equity_eligible(item: &Observation) -> bool {
+    !item.session_closed && item.asset.is_some_and(|asset| asset > 0.0)
+}
+
 fn baseline_eligible(item: &Observation) -> bool {
-    !item.session_closed
-        && item.asset.is_some_and(|asset| asset > 0.0)
-        && item.replay_target(false).is_some()
+    execution_equity_eligible(item) && item.replay_target(false).is_some()
 }
 
 // Start even with a partial first instruction, so priced positions are not
@@ -202,6 +204,11 @@ fn can_reanchor(item: &Observation) -> bool {
                 .iter()
                 .all(|(symbol, value)| *value == 0.0 || item.prices.contains_key(symbol))
         })
+}
+
+fn rolling_cutoff(last: i64, range: &str) -> Result<i64, String> {
+    let days = range.parse::<i64>().map_err(|e| e.to_string())?;
+    Ok(canonical_time(parse_time(last)? - Duration::days(days)))
 }
 
 impl RangeBaseline {
@@ -394,7 +401,7 @@ impl RangeState {
         if item.session_closed {
             return self.close_session(&day, item);
         }
-        if self.baseline.is_none() && item.asset.is_some_and(|asset| asset > 0.0) {
+        if self.baseline.is_none() && execution_equity_eligible(item) {
             self.baseline = Some(Sample::from_observation(item));
         }
         let participant = self.executable.push(item)?;
@@ -732,9 +739,7 @@ fn calculate_states(
             if key == "all" {
                 *first
             } else {
-                canonical_time(
-                    parse_time(*last)? - Duration::days(key.parse::<i64>().expect("range days")),
-                )
+                rolling_cutoff(*last, key)?
             }
         } else {
             0

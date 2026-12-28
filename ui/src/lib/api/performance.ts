@@ -243,6 +243,7 @@ export interface IncomeItem {
   previous: number | null
   rate: number
   rate_at_us?: number | null
+  rate_source?: 'trade' | 'spot_close' | 'fill' | null
   undo?: boolean
   local_only?: boolean
   saved_trade_id?: string
