@@ -52,10 +52,29 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         )
         .optional()
         .map_err(sql)?;
-    let Some((entries, version)) = archive else {
+    // Accepted adjustments outlive downloads, including on a transferred account.
+    let mut known = rows(c, "SELECT a.external_id,a.kind,a.amount,a.currency,a.occurred_at_us,a.symbol,'active' status,
+        a.rate,a.rate_at_us,a.trade_key,a.value_currency,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id
+        FROM account_income_adjustment a LEFT JOIN account_trade t
+        ON t.account_id=a.account_id AND t.trade_key=a.trade_key
+        WHERE a.account_id=?1 AND a.occurred_at_us>=?2 AND a.occurred_at_us<?3
+        AND a.occurred_at_us>?4 AND a.occurred_at_us<=?5
+        ORDER BY a.occurred_at_us,a.external_id", &[&account,&start,&end,&state.baseline_time,&state.last_time])?;
+    if archive.is_none() && known.is_empty() {
         return Ok(Value::Null);
+    }
+    for row in &mut known {
+        row["occurred_at"] =
+            json!(time_us::format(row["occurred_at_us"].as_i64().unwrap()).map_err(invalid)?);
+    }
+    known.extend(rows(c,"SELECT external_id,'flow' kind,CASE direction WHEN 'deposit' THEN amount ELSE -amount END amount,
+        occurred_at_us,status FROM account_cash_flow WHERE account_id=?1 AND occurred_at_us>=?2
+        AND occurred_at_us<?3 AND source='broker'", &[&account,&start,&end])?);
+    let version = archive.as_ref().map(|(_, v)| *v);
+    let archive: Vec<Value> = match archive {
+        Some((entries, _)) => serde_json::from_str(&entries).map_err(|e| invalid(e.to_string()))?,
+        None => vec![],
     };
-    let archive: Vec<Value> = serde_json::from_str(&entries).map_err(|e| invalid(e.to_string()))?;
     let count = archive.len();
     let mut entries = Vec::new();
     for mut item in archive {
@@ -87,11 +106,6 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         }
     }
     fills.sort_by_key(|row| row["trade_time_us"].as_i64());
-    let known = rows(c, "SELECT external_id,kind,amount,currency,occurred_at_us,symbol,'active' status,rate,rate_at_us
-        FROM account_income_adjustment WHERE account_id=?1 AND occurred_at_us>=?2 AND occurred_at_us<?3
-        UNION ALL SELECT external_id,'flow',CASE direction WHEN 'deposit' THEN amount ELSE -amount END,
-        NULL,occurred_at_us,NULL,status,NULL,NULL FROM account_cash_flow WHERE account_id=?1
-        AND occurred_at_us>=?2 AND occurred_at_us<?3 AND source='broker'", &[&account,&start,&end])?;
     Ok(
         json!({"entries":entries,"excluded":excluded,"downloaded_at_us":version,"fills":fills,"known":known}),
     )
@@ -125,8 +139,11 @@ pub fn operation(path: &str, q: &Value) -> Result<Value, AnalysisError> {
             let days = rows(
                 c,
                 "SELECT day FROM account_income_statement WHERE account_id=?1 AND config_key=?2
-                AND day BETWEEN ?3 AND ?4 ORDER BY day DESC",
-                &[&account, &key, &first, &last],
+                AND day BETWEEN ?3 AND ?4
+                UNION SELECT date(occurred_at_us / 1000000,'unixepoch','+8 hours') AS day
+                FROM account_income_adjustment WHERE account_id=?1 AND occurred_at_us>?5 AND occurred_at_us<=?6
+                ORDER BY day DESC",
+                &[&account, &key, &first, &last,&start,&end],
             )?;
             Ok(json!({"first":first,"last":last,"days":days}))
         });
@@ -166,6 +183,30 @@ pub(super) fn apply(
         if !in_window(s, at) {
             return Err(invalid("损益流水不在当前绩效范围"));
         }
+        if item["undo"] == true {
+            let saved = &item["saved"];
+            let original = saved["occurred_at_us"]
+                .as_i64()
+                .filter(|t| in_window(s, *t))
+                .ok_or_else(|| invalid("修正不在当前绩效范围"))?;
+            let removed=c.execute("DELETE FROM account_income_adjustment WHERE account_id=?1 AND external_id=?2
+                AND kind=?3 AND occurred_at_us=?4 AND symbol=?5 AND amount=?6 AND currency=?7 AND rate=?8
+                AND value_currency=?9 AND trade_key IS ?10 AND rate_at_us IS ?11",
+                params![account,item["key"].as_str(),saved["kind"].as_str(),original,saved["symbol"].as_str(),
+                saved["amount"].as_f64(),saved["currency"].as_str(),saved["rate"].as_f64(),saved["value_currency"].as_str(),
+                saved["trade_key"].as_str(),saved["rate_at_us"].as_i64()]).map_err(sql)?;
+            if removed != 1 {
+                return Err(invalid("修正已变化，请重新核对"));
+            }
+            crate::transfer_ops::corrections::record(
+                c,
+                "account_income_adjustment",
+                json!([account, item["key"]]),
+                original,
+                true,
+            )?;
+            continue;
+        }
         let day = item["day"].as_str().ok_or_else(|| invalid("缺少日期"))?;
         let version = item["downloaded_at_us"]
             .as_i64()
@@ -184,32 +225,20 @@ pub(super) fn apply(
             }
         }
         let amount = item["amount"].as_f64().ok_or_else(|| invalid("金额无效"))?;
-        if item["entry_type"] != "flow" {
-            crate::transfer_ops::corrections::record(
-                c,
-                "account_income_adjustment",
-                json!([account, item["key"]]),
-                at,
-                item["undo"] == true,
-            )?;
-        }
-        if item["undo"] == true {
-            let removed = c
-                .execute(
-                    "DELETE FROM account_income_adjustment WHERE account_id=?1 AND external_id=?2",
-                    params![account, item["key"].as_str()],
-                )
-                .map_err(sql)?;
-            if removed != 1 {
-                return Err(invalid("修正已变化，请重新核对"));
-            }
-        } else if item["entry_type"] == "flow" {
+        if item["entry_type"] == "flow" {
             let flow = json!({"direction":if amount>0.0 {"deposit"}else{"withdraw"},"amount":amount.abs(),
                 "external_id":item["key"],"occurred_at":item["occurred_at"]});
             if !cash_flows::sync_one(c, account, &flow, now)? {
                 return Err(invalid("出入金已处理，请重新核对"));
             }
         } else {
+            crate::transfer_ops::corrections::record(
+                c,
+                "account_income_adjustment",
+                json!([account, item["key"]]),
+                at,
+                false,
+            )?;
             insert_adjustment(c, account, item, at, amount)?;
         }
     }

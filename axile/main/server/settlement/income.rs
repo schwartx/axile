@@ -130,7 +130,7 @@ fn compare(data: &Value, currency: &str, day: &str) -> Vec<Value> {
                 .push(fill);
         }
     }
-    let known: HashMap<_, _> = data["known"]
+    let mut known: HashMap<_, _> = data["known"]
         .as_array()
         .unwrap()
         .iter()
@@ -161,15 +161,13 @@ fn compare(data: &Value, currency: &str, day: &str) -> Vec<Value> {
         let kind = text(row, "kind");
         let symbol = text(row, "symbol");
         let trade = text(row, "trade_id");
-        let status = if let Some(saved) = known.get(text(row, "external_id")) {
-            Some(saved_status(&mut item, saved))
+        let matches = fills.get(&(symbol, trade)).map_or(&[][..], Vec::as_slice);
+        let duplicate = counts[&(kind, symbol, trade)] > 1;
+        let status = if let Some(saved) = known.remove(text(row, "external_id")) {
+            Some(saved_status(&mut item, saved, matches, duplicate))
         } else {
             match kind {
-                "fee" | "realized" => trade_status(
-                    &mut item,
-                    fills.get(&(symbol, trade)).map_or(&[], Vec::as_slice),
-                    counts[&(kind, symbol, trade)] > 1,
-                ),
+                "fee" | "realized" => trade_status(&mut item, matches, duplicate),
                 "flow" => (item["currency"] != currency || item["amount"].as_f64() == Some(0.))
                     .then_some("无法计入本金"),
                 "funding" | "rebate" if item["currency"] != currency => rate_status(
@@ -193,13 +191,30 @@ fn compare(data: &Value, currency: &str, day: &str) -> Vec<Value> {
         ));
         items.push(item);
     }
+    // Missing from the refreshed archive, or intentionally transferred without it.
+    for saved in data["known"].as_array().unwrap() {
+        if saved["kind"] == "flow" || !known.contains_key(text(saved, "external_id")) {
+            continue;
+        }
+        items.push(json!({"kind":"income","entry_type":saved["kind"],"key":saved["external_id"],"day":day,
+            "symbol":saved["symbol"],"trade_id":text(saved,"trade_id"),"occurred_at":saved["occurred_at"],
+            "currency":saved["currency"],"value_currency":saved["value_currency"],"rate":saved["rate"],
+            "rate_at_us":saved["rate_at_us"],"amount":saved["amount"],"previous":saved["amount"],
+            "saved":saved,"undo":true,"local_only":true,"conflict":true,"selectable":false,"status":"仅有本地修正"}));
+    }
     items
 }
 
-fn saved_status(item: &mut Value, saved: &Value) -> &'static str {
+fn saved_status(
+    item: &mut Value,
+    saved: &Value,
+    matches: &[&Value],
+    duplicate: bool,
+) -> &'static str {
     item["previous"] = saved["amount"].clone();
     if saved["kind"] != "flow" {
         item["undo"] = json!(true);
+        item["saved"] = saved.clone();
         item["rate"] = saved["rate"].clone();
         item["rate_at_us"] = saved["rate_at_us"].clone();
     }
@@ -209,6 +224,15 @@ fn saved_status(item: &mut Value, saved: &Value) -> &'static str {
         } else {
             "出入金待核对"
         };
+    }
+    if saved["kind"] == "fee"
+        && (duplicate
+            || !matches!(matches,[fill] if fill["trade_key"]==saved["trade_key"] && saved["trade_key"].is_string()))
+    {
+        item["saved_trade_id"] = json!(saved["trade_id"]
+            .as_str()
+            .unwrap_or_else(|| text(saved, "trade_key")));
+        return "原关联成交需核对";
     }
     if saved["kind"] != item["entry_type"]
         || saved["amount"].as_f64() != item["amount"].as_f64()
