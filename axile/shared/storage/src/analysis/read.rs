@@ -1,6 +1,6 @@
 //! Read daily results and derive requested details directly from canonical business facts.
 use super::{self as store, failure, sql, State};
-use crate::{cost_summary::Summary, error::AnalysisError, fact_trades::Trade};
+use crate::{cash_flows, cost_summary::Summary, error::AnalysisError, fact_trades::Trade};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -122,14 +122,17 @@ pub(crate) fn account_returns(
         .map(|s| point_rows(c, s))
         .transpose()?
         .unwrap_or_default();
-    crate::cash_flows::adjust(c, id, &mut points)?;
+    // 信号账本按原始流水时间判断，曲线与实时盈亏共用按结算日对齐的时间。
+    let raw = cash_flows::load(c, id)?;
+    let flows = cash_flows::for_points(&raw, &points)?;
+    cash_flows::adjust_points(&flows, &mut points)?;
+    let observation =
+        crate::assets::latest(c, id, crate::assets::Scope::All).map_err(AnalysisError::from)?;
+    let pnl = cash_flows::live_pnl(&flows, &points, &observation)?;
     let last = points.last().unwrap_or(&Value::Null);
     let performance = json!({"version":meta["version"],"status":meta["status"],"computed_at":meta["computed_at"],
         "observed_at":last["observed_at"],"account_equity":last["account_equity"],
         "account_daily_return":last["account_daily_return"],"points":points});
-    let observation =
-        crate::assets::latest(c, id, crate::assets::Scope::All).map_err(AnalysisError::from)?;
-    let pnl = crate::cash_flows::live_pnl(c, id, &observation, &performance)?;
     let mut output = json!({
         "performance":performance, "observation_id":observation["id"],
         "live_daily_return":pnl.as_ref().map(|p| p.rate()), "live_daily_pnl":pnl,
@@ -146,7 +149,7 @@ pub(crate) fn account_returns(
             observation["assets"]["total_asset"].as_f64(),
         ) {
             output["signal_daily_pnl"] =
-                crate::cash_flows::SignalDailyPnl::new(c, id)?.evaluate(at, equity)?;
+                cash_flows::SignalDailyPnl::with_flows(c, id, raw).evaluate(at, equity)?;
         }
     }
     Ok(output)

@@ -262,36 +262,37 @@ impl Leg {
             .map(|row| PyProgress { row })
             .map_err(super::ledger::error)
     }
+    // 兼容直接访问原生 Leg 的调用方。字段含义只由 PyProgress 定义。
     fn _setup(&self) -> PyResult<(f64, f64, f64, bool, bool, bool)> {
-        Ok(self.progress()?.row.1)
+        Ok(*self.progress()?.setup())
     }
     fn _position(&self) -> PyResult<Option<PyQuantities>> {
-        Ok(self.progress()?.row.0.map(|row| PyQuantities { row }))
+        Ok(self.progress()?.position())
     }
     /// 本腿已核对的有效成交数量。
     #[getter]
     fn filled(&self) -> PyResult<f64> {
-        Ok(self.progress()?.row.2 .0)
+        Ok(*self.progress()?.filled())
     }
     /// 尚未释放的委托数量。
     #[getter]
     fn pending(&self) -> PyResult<f64> {
-        Ok(self.progress()?.row.2 .1)
+        Ok(*self.progress()?.pending())
     }
     /// 尚需成交的数量，含在途部分。
     #[getter]
     fn remaining(&self) -> PyResult<f64> {
-        Ok(self.progress()?.row.2 .2)
+        Ok(*self.progress()?.remaining())
     }
     /// 扣除在途量、冻结和数量步长约束后的可发量。
     #[getter]
     fn available(&self) -> PyResult<f64> {
-        Ok(self.progress()?.row.2 .3)
+        Ok(*self.progress()?.available())
     }
     /// 当前执行腿已核清且达到目标。
     #[getter]
     fn finished(&self) -> PyResult<bool> {
-        Ok(self.progress()?.row.2 .4)
+        Ok(*self.progress()?.finished())
     }
     fn _orders(&self) -> PyResult<Vec<u64>> {
         let r = self.run.get();

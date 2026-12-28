@@ -263,17 +263,43 @@ class AlgorithmContext(_Leg):
     """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
     def __init__(self, leg):
-        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self._setup()
+        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
         self._evidence: ContextVar[Quote | None] = ContextVar("quote", default=None)
 
     @property
     def position(self) -> _trading.PositionQuantities:
         """当前可核清的净仓、双边数量及各自可平量。"""
-        values = self._position()
+        values = self.progress().position
         if values is None:
             raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "持仓与成交尚未核清", True)
         return values
+
+    # 单项访问读取最新进度。需要同一时点的多项数据时，策略直接调用一次 progress()。
+    @property
+    def filled(self) -> float:
+        """本腿已核对的有效成交量。"""
+        return self.progress().filled
+
+    @property
+    def pending(self) -> float:
+        """尚未释放的委托量。"""
+        return self.progress().pending
+
+    @property
+    def remaining(self) -> float:
+        """尚需成交的数量，含在途部分。"""
+        return self.progress().remaining
+
+    @property
+    def available(self) -> float:
+        """扣除在途量、冻结和数量步长约束后的可发量。"""
+        return self.progress().available
+
+    @property
+    def finished(self) -> bool:
+        """当前执行腿已核清且达到目标。"""
+        return self.progress().finished
 
     @property
     def orders(self) -> list[OrderHandle]:

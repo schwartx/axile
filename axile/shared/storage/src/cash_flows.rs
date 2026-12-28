@@ -1,5 +1,5 @@
 //! Account-owned external capital movements; edits invalidate analysis in the same transaction.
-use std::{collections::HashMap, path::Path};
+use std::{borrow::Cow, collections::HashMap, path::Path};
 
 use chrono::NaiveDate;
 
@@ -434,12 +434,20 @@ pub(crate) struct SignalDailyPnl<'a> {
 
 impl<'a> SignalDailyPnl<'a> {
     pub(crate) fn new(connection: &'a Connection, account: i64) -> Result<Self, AnalysisError> {
-        Ok(Self {
+        Ok(Self::with_flows(
             connection,
             account,
-            flows: load(connection, account)?,
+            load(connection, account)?,
+        ))
+    }
+
+    pub(crate) fn with_flows(connection: &'a Connection, account: i64, flows: Vec<Flow>) -> Self {
+        Self {
+            connection,
+            account,
+            flows,
             baselines: HashMap::new(),
-        })
+        }
     }
 
     fn read_baseline(
@@ -507,15 +515,13 @@ impl<'a> SignalDailyPnl<'a> {
 }
 
 pub(crate) fn live_pnl(
-    c: &Connection,
-    account: i64,
+    flows: &[Flow],
+    points: &[Value],
     observation: &Value,
-    performance: &Value,
 ) -> Result<Option<IntervalPnl>, AnalysisError> {
-    let (Some(end), Some(after), Some(points)) = (
+    let (Some(end), Some(after)) = (
         observation["created_at"].as_str(),
         observation["assets"]["total_asset"].as_f64(),
-        performance["points"].as_array(),
     ) else {
         return Ok(None);
     };
@@ -535,7 +541,6 @@ pub(crate) fn live_pnl(
                 return Ok(None);
             };
             // 流水晚于资产观测时，实时权益可能已含转账，等下一次观测再计算。
-            let flows = load_for_points(c, account, points)?;
             if flows.last().is_some_and(|flow| flow.time > end) {
                 return Ok(None);
             }
@@ -545,20 +550,20 @@ pub(crate) fn live_pnl(
                     capital: before,
                 }));
             }
-            return Ok(interval_pnl(&flows, time, end, before, after));
+            return Ok(interval_pnl(flows, time, end, before, after));
         }
     }
     Ok(None)
 }
 
-fn load_for_points(
-    c: &Connection,
-    account: i64,
+pub(crate) fn for_points<'a>(
+    flows: &'a [Flow],
     points: &[Value],
-) -> Result<Vec<Flow>, AnalysisError> {
-    let mut flows = load(c, account)?;
+) -> Result<Cow<'a, [Flow]>, AnalysisError> {
+    let mut flows = Cow::Borrowed(flows);
     // 日终权益沿用当天最后一次实际观测时间，可能早于 15:15。净额应落到同一绩效点。
     if flows.iter().any(|f| f.statement) {
+        let flows = flows.to_mut();
         let closes: HashMap<_, _> = points
             .iter()
             .filter_map(|p| Some((p["date"].as_str()?, p)))
@@ -582,7 +587,9 @@ pub(crate) fn adjust(
     account: i64,
     points: &mut [Value],
 ) -> Result<Value, AnalysisError> {
-    let flows = load_for_points(c, account, points)?;
+    let raw = load(c, account)?;
+    let flows = for_points(&raw, points)?;
+    let relevant = adjust_points(&flows, points)?;
     let pending: i64 = c
         .query_row(
             "SELECT count(*) FROM account_cash_flow WHERE account_id=?1 AND status='pending'",
@@ -590,6 +597,17 @@ pub(crate) fn adjust(
             |r| r.get(0),
         )
         .map_err(analysis::sql)?;
+    Ok(
+        json!({"method":"modified_dietz","approximate":!relevant.is_empty(),"pending":pending,
+        "flows":relevant.iter().map(|f| Ok(json!({"occurred_at":time_us::format(f.time).map_err(invalid)?,"amount":f.amount}))).collect::<Result<Vec<_>,AnalysisError>>()?}),
+    )
+}
+
+/// 只用曲线区间内的流水修正收益，返回该区间供明细页展示。
+pub(crate) fn adjust_points<'a>(
+    flows: &'a [Flow],
+    points: &mut [Value],
+) -> Result<&'a [Flow], AnalysisError> {
     let first = points
         .first()
         .and_then(|p| p["observed_at"].as_str())
@@ -602,19 +620,17 @@ pub(crate) fn adjust(
         .map(time_us::parse)
         .transpose()
         .map_err(invalid)?;
-    let relevant = flows
-        .iter()
-        .filter(|f| first.is_some_and(|s| f.time > s) && last.is_some_and(|e| f.time <= e))
-        .copied()
-        .collect::<Vec<_>>();
+    let (Some(start), Some(end)) = (first, last) else {
+        return Ok(&[]);
+    };
+    let after_start = &flows[flows.partition_point(|f| f.time <= start)..];
+    let relevant = &after_start[..after_start.partition_point(|f| f.time <= end)];
     if !relevant.is_empty() {
-        adjust_curve(&relevant, points)?;
+        adjust_curve(relevant, points)?;
     }
-    Ok(
-        json!({"method":"modified_dietz","approximate":!relevant.is_empty(),"pending":pending,
-        "flows":relevant.iter().map(|f| Ok(json!({"occurred_at":time_us::format(f.time).map_err(invalid)?,"amount":f.amount}))).collect::<Result<Vec<_>,AnalysisError>>()?}),
-    )
+    Ok(relevant)
 }
+
 fn adjust_curve(flows: &[Flow], points: &mut [Value]) -> Result<(), AnalysisError> {
     let Some(base) = points.first() else {
         return Ok(());
@@ -690,13 +706,13 @@ mod tests {
             json!({"date":"2026-11-27","observed_at":"2026-11-27T14:58:00+08:00","account_equity":121000.0}),
         ];
         apply_statement(&c, 1, &item, now).unwrap();
-        adjust(&c, 1, &mut points).unwrap();
+        let raw = load(&c, 1).unwrap();
+        let flows = for_points(&raw, &points).unwrap();
+        adjust_points(&flows, &mut points).unwrap();
         assert_eq!(points[1]["account_daily_return"], 0.01);
         let observation =
             json!({"created_at":points[1]["observed_at"],"assets":{"total_asset":121000.0}});
-        let pnl = live_pnl(&c, 1, &observation, &json!({"points":points}))
-            .unwrap()
-            .unwrap();
+        let pnl = live_pnl(&flows, &points, &observation).unwrap().unwrap();
         assert_eq!(pnl.amount, 1000.0);
         assert_eq!(pnl.rate(), 0.01);
     }
@@ -714,17 +730,18 @@ mod tests {
     #[test]
     fn live_pnl_waits_for_post_deposit_equity_and_weights_capital() {
         let c = crate::migrations::test_database();
-        let summary = json!({"points":[
-            {"date":"2026-11-26","observed_at":"2026-11-26T18:00:00+08:00","account_equity":100.0}
-        ]});
+        let points = [
+            json!({"date":"2026-11-26","observed_at":"2026-11-26T18:00:00+08:00","account_equity":100.0}),
+        ];
         let before =
             json!({"created_at":"2026-11-27T05:00:00+08:00","assets":{"total_asset":100.0}});
         let after =
             json!({"created_at":"2026-11-27T18:00:00+08:00","assets":{"total_asset":155.0}});
         deposit(&c, "2026-11-27T06:00:00+08:00", 50.0);
 
-        assert!(live_pnl(&c, 1, &before, &summary).unwrap().is_none());
-        let pnl = live_pnl(&c, 1, &after, &summary).unwrap().unwrap();
+        let flows = load(&c, 1).unwrap();
+        assert!(live_pnl(&flows, &points, &before).unwrap().is_none());
+        let pnl = live_pnl(&flows, &points, &after).unwrap().unwrap();
         assert_eq!(pnl.amount, 5.0);
         assert_eq!(pnl.rate(), 0.04);
     }
