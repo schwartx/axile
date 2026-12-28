@@ -237,6 +237,23 @@ pub(super) fn export(database: &str, request: &Value) -> Result<Value> {
         database,
         &json!({"snapshot":snapshot,"start_us":plan.start.map(|t|t.timestamp_micros()).unwrap_or(0),"end_us":end}),
     )?;
+    let executions: Vec<String> =
+        serde_json::from_value(report["executions"].clone()).map_err(invalid)?;
+    // 只确认实际打入离线包的版本，不能在导出后重读运行库。
+    let db = rusqlite::Connection::open_with_flags(
+        &snapshot,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(invalid)?;
+    db.set_prepared_statement_cache_capacity(64);
+    let mut execution_digests = BTreeMap::new();
+    for id in &executions {
+        execution_digests.insert(
+            id.clone(),
+            super::direct::execution_digest(&db, "main", id)?,
+        );
+    }
+    drop(db);
     let end_time = plan
         .end
         .unwrap_or(Utc.timestamp_micros(end).unwrap().fixed_offset());
@@ -268,14 +285,14 @@ pub(super) fn export(database: &str, request: &Value) -> Result<Value> {
     let batch = uuid::Uuid::new_v4().simple().to_string();
     let manifest = serde_json::to_value(Manifest {
         format: 2,
-        execution_digests: BTreeMap::new(),
+        execution_digests,
         recording_stamps: BTreeMap::new(),
         requester: String::new(),
         batch: batch.clone(),
         source_id: source.to_owned(),
         start: plan.start.map(iso),
         end: iso(end_time),
-        executions: serde_json::from_value(report["executions"].clone()).map_err(invalid)?,
+        executions,
         files: entries,
     })
     .map_err(invalid)?;

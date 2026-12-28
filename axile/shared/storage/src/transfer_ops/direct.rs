@@ -20,6 +20,7 @@ fn limits(plan: &Plan, days: Option<u32>, now: i64) -> (i64, i64) {
 }
 
 const RECORD_TABLES: &[&str] = &[
+    "account_manual_fee",
     "business_asset_binding",
     "business_asset_snapshot",
     "execution_extension",
@@ -37,6 +38,10 @@ const RECORD_TABLES: &[&str] = &[
 pub(super) fn execution_digest(connection: &Connection, schema: &str, id: &str) -> Result<String> {
     use rusqlite::types::ValueRef;
     let mut hash = Sha256::new();
+    let fee_versions = super::corrections::present(connection,schema)?.then_some((
+        "transfer_correction",
+        "table_name='account_manual_fee' AND json_extract(row_key,'$[0]') IN (SELECT id FROM owner)"
+    ));
     for (table, filter) in RECORD_TABLES
         .iter()
         .map(|table| (*table, "record_id IN (SELECT id FROM owner)"))
@@ -50,6 +55,7 @@ pub(super) fn execution_digest(connection: &Connection, schema: &str, id: &str) 
             ]
             .map(|table| (table, "execution_id=?1")),
         )
+        .chain(fee_versions)
         .chain([(
             "business_asset_position",
             "asset_id IN (SELECT asset_id FROM assets)",
@@ -233,6 +239,12 @@ fn payload(
          INSERT OR IGNORE INTO inputs SELECT result_input_id FROM selected CROSS JOIN source.executerecord USING(id) WHERE result_input_id IS NOT NULL;
          INSERT OR IGNORE INTO inputs SELECT id FROM source.execution_input WHERE owner_execution_id IN (SELECT execution_id FROM selected)"
     ).map_err(invalid)?;
+    connection
+        .execute(
+            "CREATE TEMP TABLE window AS SELECT ?1 AS start_us, ?2 AS end_us",
+            params![start, end],
+        )
+        .map_err(invalid)?;
     let tables = super::tables(&connection, "source")?;
     for table in &tables {
         let schema: String = connection
@@ -247,6 +259,13 @@ fn payload(
     for table in tables {
         let filter = match table.as_str() {
             "account" | "account_settings" | "portfolio" | "account_change" => "1",
+            "account_cash_flow" | "account_income_adjustment" => "occurred_at_us>=(SELECT start_us FROM window) AND occurred_at_us<(SELECT end_us FROM window)",
+            "account_cash_flow_revision" => "cash_flow_id IN (SELECT id FROM main.account_cash_flow)",
+            "account_manual_quote" | "account_manual_asset" => "observed_at_us>=(SELECT start_us FROM window) AND observed_at_us<(SELECT end_us FROM window)",
+            "account_settlement_equity" => "cutoff_us>=(SELECT start_us FROM window) AND cutoff_us<(SELECT end_us FROM window)",
+            "account_settlement_fee" => "EXISTS(SELECT 1 FROM source.account_trade t
+                WHERE t.account_id=account_settlement_fee.account_id AND t.trade_key=account_settlement_fee.trade_key
+                AND (t.execution_id IN (SELECT execution_id FROM selected) OR (t.trade_time_us>=(SELECT start_us FROM window) AND t.trade_time_us<(SELECT end_us FROM window))))",
             "executerecord" => "id IN (SELECT id FROM selected)",
             "account_trade" | "execution_receipt" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
                 "execution_id IN (SELECT execution_id FROM selected)",
@@ -269,7 +288,8 @@ fn payload(
         };
         let table = super::quote(&table);
         let sql = format!("INSERT INTO main.{table} SELECT * FROM source.{table} WHERE {filter}");
-        if let Err(error) = connection.execute_batch(&sql) {
+        let result = connection.execute(&sql, []);
+        if let Err(error) = result {
             // SQLITE_FULL 可回滚整笔事务，须重新读取一致快照，不能沿用旧摘要。
             if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
                 && revisions.len() > 1
@@ -287,6 +307,7 @@ fn payload(
             return Err(invalid(error));
         }
     }
+    super::corrections::copy_direct(&connection, start, end)?;
     connection.execute_batch("COMMIT").map_err(invalid)?;
     let missing: bool = connection
         .query_row(

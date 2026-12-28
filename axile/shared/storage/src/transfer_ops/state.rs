@@ -189,10 +189,9 @@ fn cleanup(database: &str, manifest: &Manifest, plan: &Plan) -> Result<Value> {
         let cutoff = now
             .checked_sub(i64::from(days) * 86_400_000_000)
             .ok_or_else(|| invalid("保留范围无效"))?;
-        let mut request = json!({"cutoff_us":cutoff,"executions":manifest.executions});
-        if manifest.format == 3 {
-            request["execution_digests"] = json!(manifest.execution_digests);
-        }
+        // 旧包没有版本证据，仍可确认接收，但保留执行记录。
+        let request = json!({"cutoff_us":cutoff,"executions":manifest.executions,
+            "execution_digests":manifest.execution_digests});
         removed["removed_executions"] =
             super::prune_history(database, &request)?["removed_executions"].clone();
     }

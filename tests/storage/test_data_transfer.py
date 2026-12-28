@@ -127,3 +127,14 @@ def test_direct_old_receipt_keeps_late_event_until_fresh_receipt(peers):
     assert result["removed_executions"] == 1
     assert events(target) == ["late-event"]
     assert events(source) == []
+
+
+def test_offline_receipt_cannot_delete_events_added_after_export(peers):
+    source, target = peers
+    seed(source)
+    seed(source, 2)
+    receipt = transfer(target, "import_package", package=export(source)["package"])["receipt"]
+    append_late_events(source)
+    transfer(source, "acknowledge", receipt=receipt, plan={"execution_days": 1})
+    assert events(source) == ["late-event"]
+    assert events(target) == []

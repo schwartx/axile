@@ -184,6 +184,15 @@ pub(super) fn apply(
             }
         }
         let amount = item["amount"].as_f64().ok_or_else(|| invalid("金额无效"))?;
+        if item["entry_type"] != "flow" {
+            crate::transfer_ops::corrections::record(
+                c,
+                "account_income_adjustment",
+                json!([account, item["key"]]),
+                at,
+                item["undo"] == true,
+            )?;
+        }
         if item["undo"] == true {
             let removed = c
                 .execute(

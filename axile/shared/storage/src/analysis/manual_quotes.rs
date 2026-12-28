@@ -444,6 +444,13 @@ pub fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
             }
         }
         for edit in fees {
+            crate::transfer_ops::corrections::record(
+                &c,
+                "account_manual_fee",
+                json!([edit.record, edit.key]),
+                0,
+                edit.amount.is_none(),
+            )?;
             if let Some(amount) = edit.amount {
                 c.execute("INSERT INTO account_manual_fee(record_id,fee_key,amount) VALUES(?1,?2,?3) ON CONFLICT(record_id,fee_key) DO UPDATE SET amount=excluded.amount",params![edit.record,edit.key,amount]).map_err(sql)?;
             } else {
@@ -456,6 +463,11 @@ pub fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
         }
         for edit in edits {
             let t = edit.time;
+            let (table, key) = match &edit.symbol {
+                Some(symbol) => ("account_manual_quote", json!([account, t, symbol])),
+                None => ("account_manual_asset", json!([account, t])),
+            };
+            crate::transfer_ops::corrections::record(&c, table, key, t, edit.value.is_none())?;
             match (edit.symbol,edit.value) {
                 (Some(symbol),Some(price)) => c.execute(
                     "INSERT INTO account_manual_quote(account_id,observed_at_us,symbol,price) VALUES(?1,?2,?3,?4)
