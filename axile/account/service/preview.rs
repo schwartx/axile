@@ -103,15 +103,16 @@ impl Account {
             reference_quotes: serde_json::from_value::<Option<_>>(raw["reference_quotes"].clone())?
                 .unwrap_or_default(),
             validation_error: invalid.then(|| raw["error"].clone().into()),
+            ..Default::default()
         };
         let mut reply = pb::RebalancePlan {
             portfolio: Some(portfolio),
             ..Default::default()
         };
-        if !plan || invalid {
+        if invalid {
             return Ok(reply);
         }
-        if !ready {
+        if plan && !ready {
             reply.planning_error = "请连接账户后预览调仓".into();
             return Ok(reply);
         }
@@ -119,15 +120,24 @@ impl Account {
             &raw,
             long,
             short,
-            config["weight_precision"].as_f64().unwrap(),
+            config["weight_precision"]
+                .as_f64()
+                .ok_or_else(|| Error::invalid("缺少账户权重精度"))?,
             self.uses_catalog(),
         ) {
             Ok(weights) => weights,
+            Err(error) if !plan => return Err(error),
             Err(error) => {
                 reply.planning_error = error.message;
                 return Ok(reply);
             }
         };
+        if !plan {
+            let portfolio = reply.portfolio.as_mut().unwrap();
+            portfolio.normalized_targets = serde_json::from_value(weights)?;
+            portfolio.sizing_config = Some(db::sizing_config(&config, long, short).into());
+            return Ok(reply);
+        }
         let facts = json!({"strategy_target":raw["targets"],"weight_precision":config["weight_precision"],
             "curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],

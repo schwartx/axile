@@ -240,6 +240,9 @@ message Portfolio {
   map<string, string> output = 5;
   reserved 6;
   axile.quota.v1.Field validation_error = 8;
+  // 手动刷新使用账户进程本次计算的快照，空目标也是有效结果。
+  map<string, double> normalized_targets = 9;
+  axile.quota.v1.Field sizing_config = 10;
 }
 message Symbol { string symbol = 1; }
 message Symbols { repeated string symbols = 1; }
