@@ -7,7 +7,6 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import type { FocusEvent as ReactFocusEvent } from 'react'
 import { ChevronDown, Pencil, Search } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { useReadRecovery } from '@/lib/hooks/useReadRecovery'
 import { Segmented } from '@/components/ui/Segmented'
 import { Select } from '@/components/ui/Select'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
@@ -35,10 +34,11 @@ import { quotaWarningPercentError } from '@/features/account/quotaWarning'
 import { Link } from '@/components/ui/nav'
 import { ControlUsage, ControlUsageNotice } from '@/features/account/ControlUsage'
 import { useLiveControl } from '@/stores/liveControl'
-import { getAccount, getAccountControlPolicy } from '@/lib/api/accounts'
+import { getAccountControlPolicy } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
 import type {
+  Account,
   AccountControlOperationMeta,
   AccountControlOperationOverride,
   AccountControlOperationPolicy,
@@ -519,20 +519,30 @@ function ControlOperationRow({
   )
 }
 
-export function AccountControlSettings({ accountId, onSavingChange }: {
-  accountId: number
+export function AccountControlSettings({ account, onSavingChange }: {
+  account: Account
   onSavingChange?: (saving: boolean) => void
 }) {
+  const accountId = account.id!
   const monitorFrame = useLiveControl((state) => state.frames[accountId])
   const warnings = useControlQuotaWarnings(monitorFrame)
   const warningLabels = Object.fromEntries(warnings.map(item => [item.operation, quotaStageName(item.stage) + (item.stale ? ' · 数据待更新' : '')]))
   const toast = useToastStore((state) => state.toast)
-  const account = useRead(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
-    queryKey: `account:${accountId}`,
+  // 流控模型还包含预设规则与操作元数据，只在流控配置变化时跟随账户重读。
+  const policy = useRead(useCallback((signal: AbortSignal) =>
+    getAccountControlPolicy(accountId, undefined, signal), [accountId]), {
+    queryKey: `account-control:${accountId}`,
+    revision: JSON.stringify([account.account_control_preset, account.account_control_override]),
   })
-  const [model, setModel] = useState<AccountControlPolicyEditorModel | null>(null)
-  const [presetKey, setPresetKey] = useState('')
-  const [override, setOverride] = useState<AccountControlOverride>({ operations: {}, groups: {} })
+  const [preview, setPreview] = useState<AccountControlPolicyEditorModel | null>(null)
+  const [draft, setDraft] = useState<AccountControlOverride | null>(null)
+  const model = preview ?? policy.data
+  const presetKey = model?.preset_key ?? account.account_control_preset
+  const originalOverride = policy.data?.override ?? null
+  const savedOverride = useMemo(() => cloneOverride(originalOverride), [originalOverride])
+  const override = draft ?? savedOverride
+  const setOverride = (edit: (value: AccountControlOverride) => AccountControlOverride) =>
+    setDraft(previous => edit(previous ?? savedOverride))
   const [openKey, setOpenKey] = useState<string | null>(null)
   const [tab, setTab] = useState('运行监测')
   const [scope, setScope] = useState('常用')
@@ -548,34 +558,11 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
   const [invalidWarnings, setInvalidWarnings] = useState<Record<string, boolean>>({})
   const [warningEditVersion, setWarningEditVersion] = useState(0)
   const reportWarningInvalid = useCallback((operation: string, invalid: boolean) => setInvalidWarnings((previous) => previous[operation] === invalid ? previous : { ...previous, [operation]: invalid }), [])
-  const [policyError, setPolicyError] = useState<Error | null>(null)
   const [previewError, setPreviewError] = useState<Error | null>(null)
   const [saveError, setSaveError] = useState<Error | null>(null)
 
-  const policyRequest = useRef<AbortController | null>(null)
-  useEffect(() => () => policyRequest.current?.abort(), [accountId])
-  const loadPolicy = useCallback((preserveDraft = false) => {
-    if (!account.data) return
-    policyRequest.current?.abort()
-    const controller = new AbortController()
-    policyRequest.current = controller
-    setPolicyError(null)
-    getAccountControlPolicy(accountId, undefined, controller.signal)
-      .then((value) => {
-        if (controller.signal.aborted) return
-        setModel(value)
-        if (!preserveDraft) {
-          setPresetKey(value.preset_key)
-          setOverride(cloneOverride(value.override))
-        }
-      })
-      .catch((error) => { if (!controller.signal.aborted) setPolicyError(error instanceof Error ? error : new Error(String(error))) })
-  }, [account.data, accountId])
-  useReadRecovery(() => loadPolicy(model != null))
-
-  useEffect(() => {
-    if (!model) loadPolicy()
-  }, [loadPolicy, model])
+  const previewRequest = useRef<AbortController | null>(null)
+  useEffect(() => () => previewRequest.current?.abort(), [])
 
   /** 取消：放弃草稿（含预设切换预览与展开态），从服务端重新加载已保存的策略。 */
   const cancelEdit = () => {
@@ -585,16 +572,20 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
     setPreviewNote('')
     setPreviewError(null)
     setSaveError(null)
-    loadPolicy()
+    previewRequest.current?.abort()
+    setPreviewing(false)
+    setPreview(null)
+    setDraft(null)
+    void policy.refresh()
   }
 
-  const acc = account.data
   const normalized = normalizedAccountControlOverride(override)
   const effective = useMemo(() => model ? resolveAccountControlPolicy(model.preset_policy, override) : null, [model, override])
   const overrideCount = countAccountControlOverrides(normalized)
-  const originalOverride = model?.override ?? null
-  const dirtyPreset = Boolean(acc && presetKey !== acc.account_control_preset)
+  const dirtyPreset = preview != null && presetKey !== account.account_control_preset
   const dirtyOverride = !sameAccountControlOverride(normalized, originalOverride)
+  if (draft && !dirtyOverride) setDraft(null)
+  if (preview && !dirtyPreset && policy.data?.preset_key === presetKey) setPreview(null)
   const dirty = dirtyPreset || dirtyOverride
   const errors = Object.values(override.operations ?? {}).flatMap((operation) => [
     priorityError(operation.priority),
@@ -608,32 +599,24 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
     ),
   )
 
-  if (account.error && !acc) return <EditError error={account.error} onRetry={account.refresh} />
-  if (policyError && !model)
-    return (
-      <EditError
-        error={policyError}
-        onRetry={loadPolicy}
-      />
-    )
-  if (!acc || !model || !effective)
-    return <EditLoading bare />
+  if (policy.error && !model) return <EditError error={policy.error} onRetry={policy.refresh} />
+  if (!model || !effective) return <EditLoading bare />
 
   const switchPreset = async (nextKey: string) => {
     if (nextKey === presetKey) return
-    const previous = presetKey
-    setPresetKey(nextKey)
+    const controller = new AbortController()
+    previewRequest.current = controller
     setPreviewing(true)
     setPreviewError(null)
     try {
-      const preview = await getAccountControlPolicy(accountId, nextKey)
-      setModel(preview)
-      setPreviewNote(`已按「${preview.preset_display_name}」方案重新计算，你改过的 ${overrideCount} 处设置保持不变。`)
+      const next = await getAccountControlPolicy(accountId, nextKey, controller.signal)
+      if (controller.signal.aborted) return
+      setPreview(next)
+      setPreviewNote(`已按「${next.preset_display_name}」方案重新计算，你改过的 ${overrideCount} 处设置保持不变。`)
     } catch (error) {
-      setPresetKey(previous)
-      setPreviewError(error instanceof Error ? error : new Error(String(error)))
+      if (!controller.signal.aborted) setPreviewError(error instanceof Error ? error : new Error(String(error)))
     } finally {
-      setPreviewing(false)
+      if (previewRequest.current === controller) setPreviewing(false)
     }
   }
 
@@ -689,10 +672,6 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
       })
       if (!updated) return
       toast('已保存，下次执行生效')
-      // 保存后留在本页：刷新 dirty 基线（acc 的 preset 与 model.override），
-      // 否则底栏不会收敛（此前靠跳页卸载掩盖）。
-      account.refresh()
-      loadPolicy()
     } catch (error) {
       setSaveError(error instanceof Error ? error : new Error(String(error)))
     } finally {
