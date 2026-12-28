@@ -187,10 +187,12 @@ struct RangeBaseline {
     fallback_equity: Option<f64>,
 }
 
+fn execution_equity_eligible(item: &Observation) -> bool {
+    !item.session_closed && item.asset.is_some_and(|asset| asset > 0.0)
+}
+
 fn baseline_eligible(item: &Observation) -> bool {
-    !item.session_closed
-        && item.asset.is_some_and(|asset| asset > 0.0)
-        && item.replay_target(false).is_some()
+    execution_equity_eligible(item) && item.replay_target(false).is_some()
 }
 
 // Start even with a partial first instruction, so priced positions are not
@@ -399,7 +401,7 @@ impl RangeState {
         if item.session_closed {
             return self.close_session(&day, item);
         }
-        if self.baseline.is_none() && item.asset.is_some_and(|asset| asset > 0.0) {
+        if self.baseline.is_none() && execution_equity_eligible(item) {
             self.baseline = Some(Sample::from_observation(item));
         }
         let participant = self.executable.push(item)?;
