@@ -130,9 +130,6 @@ impl Record {
                     c.trades.unwrap()(c.ctx, &trade, 1);
                 }
             }
-            if host.is_some() {
-                c.receipt.unwrap()(c.ctx, &order);
-            }
         }
         Ok(())
     }
@@ -378,13 +375,23 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             c.authorize.unwrap()(c.ctx, S::borrow(&row.id)) == 0,
             "委托未获授权"
         );
-        if volume > 0. && row.crosses(price) {
-            row.fill = local.settle(&mut book, &row, volume, price)?;
-        }
+        let forced = if volume > 0. && row.crosses(price) {
+            let (fill, forced) = local.settle(&mut book, &row, volume, price)?;
+            row.fill = fill;
+            forced
+        } else {
+            Vec::new()
+        };
         let row = std::sync::Arc::new(row);
         book.records.push(row.clone());
+        book.records.extend(forced.iter().cloned());
         drop(book);
-        row.emit(c, Some(&local.host))
+        row.emit(c, Some(&local.host))?;
+        for close in forced {
+            close.emit(c, Some(&local.host))?;
+        }
+        c.receipt.unwrap()(c.ctx, &row.order());
+        Ok(())
     })
 }
 

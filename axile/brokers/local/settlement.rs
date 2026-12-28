@@ -1,11 +1,48 @@
 use super::*;
 use axile_trading::{settle_stock_fills, Request};
 use chrono::Datelike;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 type Targets = BTreeMap<String, f64>;
 
+struct Settlement {
+    assets: Value,
+    report: Value,
+    unit: f64,
+    forced: Vec<Arc<Record>>,
+}
+
 impl Record {
+    fn liquidation(f: &Value, contracts: &Value, currency: &Value) -> Result<Self> {
+        let (symbol, side) = f["key"]
+            .as_str()
+            .and_then(|key| key.rsplit_once(':'))
+            .context("缺少强平持仓方向")?;
+        let volume = f["quantity"].as_f64().context("缺少强平数量")?;
+        let at = DateTime::from_timestamp_millis(f["time"].as_i64().context("缺少强平时间")?)
+            .context("无效强平时间")?;
+        Ok(Self {
+            id: format!("liquidation-{}", uuid::Uuid::new_v4().simple()),
+            symbol: symbol.to_owned(),
+            side: side.to_owned(),
+            direction: if side == "LONG" { "SELL" } else { "BUY" }.into(),
+            kind: "MARKET".into(),
+            volume,
+            price: 0.,
+            time: at.to_rfc3339(),
+            currency: currency.as_str().context("缺少强平币种")?.to_owned(),
+            fill: Fill {
+                volume,
+                price: f["price"].as_f64().context("缺少强平价格")?,
+                fee: f["fee"].as_f64().context("缺少手续费")?
+                    + f["penalty"].as_f64().context("缺少强平费用")?,
+                realized_pnl: f["pnl"].as_f64(),
+                unit: contracts[symbol]["unit"].as_f64().context("缺少强平乘数")?,
+                ..Default::default()
+            },
+        })
+    }
+
     pub(super) fn crosses(&self, price: f64) -> bool {
         self.kind == "MARKET"
             || if self.direction == "BUY" {
@@ -146,6 +183,7 @@ impl Local {
                 self.save(book, assets)?;
             }
         }
+        let mut liquidated = false;
         let assets = if args["refresh"] == true {
             book.assets.clone()
         } else {
@@ -158,14 +196,23 @@ impl Local {
                 book.assets = assets.clone();
                 assets
             } else {
-                let (assets, report, _) = self.contract_settlement(book, None)?;
-                if args["execution_id"]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty())
-                    && !symbols.is_empty()
+                let Settlement {
+                    assets,
+                    report,
+                    forced,
+                    ..
+                } = self.contract_settlement(book, None)?;
+                liquidated = report["liquidated"] == true;
+                if !symbols.is_empty() && assets["contract_state"] != book.assets["contract_state"]
                 {
                     self.save(book, assets.clone())?;
-                    ensure!(report["liquidated"] != true, "本轮发生强平，不再调仓");
+                }
+                for row in forced {
+                    book.records.push(row.clone());
+                    unsafe {
+                        c.orders.unwrap()(c.ctx, &row.order(), 1);
+                    }
+                    row.emit(c, None)?;
                 }
                 assets
             }
@@ -212,7 +259,12 @@ impl Local {
                 ])
             })
             .collect();
-        reply(c, json!({"snapshot":[header,positions]}));
+        let kind = if liquidated {
+            "liquidation"
+        } else {
+            "snapshot"
+        };
+        reply(c, json!({(kind):[header,positions]}));
         Ok(())
     }
 
@@ -339,7 +391,7 @@ impl Local {
         &self,
         book: &Book,
         trade: Option<(&Record, f64)>,
-    ) -> Result<(Value, Value, f64)> {
+    ) -> Result<Settlement> {
         let hedge = self.config["follow_hedge"] == true;
         let mut symbols = book.quantities(false)?;
         let mut targets = None;
@@ -383,7 +435,26 @@ impl Local {
         let assets = json!({"total_asset":data["equity"],"available_cash":data["cash"],"positions":positions,
             "currency":book.assets["currency"],"market_value":null,"source":"signal_follow","positions_known":true,
             "contract_state":data["state"]});
-        Ok((assets, data["report"].take(), unit))
+        let report = data["report"].take();
+        let mut forced = Vec::new();
+        for f in report["fills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["forced"] == true)
+        {
+            forced.push(Arc::new(Record::liquidation(
+                f,
+                &contracts,
+                &book.assets["currency"],
+            )?));
+        }
+        Ok(Settlement {
+            assets,
+            report,
+            unit,
+            forced,
+        })
     }
 
     pub(super) fn settle(
@@ -392,59 +463,64 @@ impl Local {
         row: &Record,
         qty: f64,
         price: f64,
-    ) -> Result<Fill> {
-        let (assets, fill) = if self.stock() {
+    ) -> Result<(Fill, Vec<Arc<Record>>)> {
+        if self.stock() {
             book.release_stock_purchases(self.now()?)?;
-            self.stocks(book, Some((row, qty, price)))?
-        } else {
-            let (assets, report, unit) = self.contract_settlement(book, Some((row, qty)))?;
-            if report["liquidated"] == true {
+            let (assets, fill) = self.stocks(book, Some((row, qty, price)))?;
+            if fill.volume > 0. {
                 self.save(book, assets)?;
-                return Ok(Fill {
-                    rejection: "强平后禁止开仓".into(),
-                    ..Default::default()
-                });
             }
-            let mut fill = Fill {
-                unit,
-                fee: report["fee"].as_f64().context("缺少手续费")?,
-                ..Default::default()
-            };
-            for f in report["fills"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|f| f["forced"] != true)
-            {
-                let price = f["price"].as_f64().context("缺少成交价")?;
-                if !row.crosses(price) {
-                    return Ok(Fill {
+            return Ok((fill, vec![]));
+        }
+        let Settlement {
+            assets,
+            report,
+            unit,
+            forced,
+        } = self.contract_settlement(book, Some((row, qty)))?;
+        let mut fill = Fill {
+            unit,
+            ..Default::default()
+        };
+        for f in report["fills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["forced"] != true)
+        {
+            let price = f["price"].as_f64().context("缺少成交价")?;
+            if !row.crosses(price) {
+                return Ok((
+                    Fill {
                         rejection: "可成交盘口已超出限价".into(),
                         ..Default::default()
-                    });
-                }
-                if fill.volume == 0. {
-                    fill.opening = f["open"] == true;
-                }
-                let volume = f["quantity"].as_f64().context("缺少成交量")?;
-                *fill.realized_pnl.get_or_insert(0.) +=
-                    f["pnl"].as_f64().context("缺少已实现盈亏")?;
-                fill.volume += volume;
-                fill.price += volume * price;
+                    },
+                    vec![],
+                ));
             }
             if fill.volume == 0. {
-                let reason = report["issues"][0].as_str().unwrap_or("未成交");
-                return Ok(Fill {
-                    rejection: reason.into(),
-                    ..Default::default()
-                });
+                fill.opening = f["open"] == true;
             }
-            fill.price /= fill.volume;
-            (assets, fill)
-        };
-        if fill.volume > 0. {
-            self.save(book, assets)?;
+            let volume = f["quantity"].as_f64().context("缺少成交量")?;
+            *fill.realized_pnl.get_or_insert(0.) += f["pnl"].as_f64().context("缺少已实现盈亏")?;
+            fill.fee += f["fee"].as_f64().context("缺少手续费")?;
+            fill.volume += volume;
+            fill.price += volume * price;
         }
-        Ok(fill)
+        if fill.volume == 0. {
+            if report["liquidated"] != true {
+                fill.rejection = report["issues"][0].as_str().unwrap_or("未成交").into();
+                return Ok((fill, vec![]));
+            }
+            fill.rejection = "强平后禁止开仓".into();
+        } else {
+            fill.price /= fill.volume;
+            ensure!(
+                fill.volume <= row.volume && fill.price.is_finite() && fill.price > 0.,
+                "模拟成交量或成交价无效"
+            );
+        }
+        self.save(book, assets)?;
+        Ok((fill, forced))
     }
 }

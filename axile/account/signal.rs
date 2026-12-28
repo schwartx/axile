@@ -123,7 +123,7 @@ impl Account {
                 for follow in [true, false] {
                     let mut row = db::asset_snapshot_latest(
                         &self.path,
-                        &json!({"account_id":id,"follow_only":follow,"restore_stock":stock}),
+                        &json!({"account_id":id,"follow_only":follow,"restore_stock":stock,"restore_contract":!stock}),
                     )?;
                     if !row.is_null() {
                         return Ok(row["assets"].take());

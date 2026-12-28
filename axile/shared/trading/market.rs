@@ -122,7 +122,19 @@ pub(crate) struct Book {
 }
 
 pub(crate) fn lots(value: f64, step: f64) -> f64 {
-    steps(value, step) as f64 * step
+    quantity(steps(value, step), step)
+}
+
+fn quantity(count: i64, step: f64) -> f64 {
+    use rust_decimal::Decimal;
+    // Convert the aggregate step count once, without rounding each level into the total.
+    step.to_string()
+        .parse::<Decimal>()
+        .ok()
+        .filter(|v| !v.is_zero())
+        .and_then(|v| v.checked_mul(Decimal::from(count)))
+        .and_then(|v| v.to_string().parse().ok())
+        .unwrap_or(count as f64 * step)
 }
 
 fn steps(value: f64, step: f64) -> i64 {
@@ -154,7 +166,7 @@ impl Book {
             && !matches!((self.bids.first(), self.asks.first()), (Some(b),Some(a)) if b.0>=a.0)
     }
 
-    pub(crate) fn plan(&self, buy: bool, requested: f64, step: f64) -> Vec<(usize, f64)> {
+    pub(crate) fn plan(&self, buy: bool, requested: f64, step: f64) -> Vec<(usize, i64)> {
         let side = if buy { &self.asks } else { &self.bids };
         let levels = side.iter().map(|&(p, q)| (p, steps(q, step)));
         sweep(
@@ -163,24 +175,28 @@ impl Book {
             Some(self.lower),
             (self.upper > 0.).then_some(self.upper),
         )
-        .into_iter()
-        .map(|(i, n)| (i, n as f64 * step))
-        .collect()
     }
-    pub(crate) fn average(&self, buy: bool, plan: &[(usize, f64)]) -> (f64, f64) {
+    pub(crate) fn average(&self, buy: bool, plan: &[(usize, i64)], step: f64) -> (f64, f64) {
         let side = if buy { &self.asks } else { &self.bids };
         let mut amount = 0.;
-        let mut filled = 0.;
+        let mut filled = 0_i64;
         for &(i, q) in plan {
-            amount += q * side[i].0;
+            amount += q as f64 * side[i].0;
             filled += q;
         }
-        (filled, if filled > 0. { amount / filled } else { 0. })
+        (
+            quantity(filled, step),
+            if filled > 0 {
+                amount / filled as f64
+            } else {
+                0.
+            },
+        )
     }
-    pub(crate) fn consume(&mut self, buy: bool, plan: Vec<(usize, f64)>) {
+    pub(crate) fn consume(&mut self, buy: bool, plan: Vec<(usize, i64)>, step: f64) {
         let side = if buy { &mut self.asks } else { &mut self.bids };
         for (i, q) in plan {
-            side[i].1 -= q;
+            side[i].1 -= quantity(q, step);
         }
     }
 }

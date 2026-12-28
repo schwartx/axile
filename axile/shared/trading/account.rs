@@ -262,13 +262,17 @@ impl Contract {
 fn release_margin(leg: &mut Leg, qty: f64, before: f64, net: f64, forced: bool) -> f64 {
     if let Some(balance) = &mut leg.data.isolated {
         // 逐仓穿仓记为缺口，不能从其他仓位的保证金扣除。
-        if forced && leg.position.qty > 0. {
-            *balance += net;
-        } else {
-            let released = *balance * (qty / before);
-            *balance -= released;
-            return (-released - net).max(0.);
+        if leg.position.qty == 0. {
+            return (-*balance - net).max(0.);
         }
+        // A loss exceeding the proportional release consumes this leg's remaining
+        // collateral. Only final closure establishes an uncovered deficit.
+        let released = if forced {
+            0.
+        } else {
+            (*balance * (qty / before)).max(0.)
+        };
+        *balance += if forced { net } else { net.min(-released) };
     }
     0.
 }
@@ -379,7 +383,7 @@ impl Request {
             if let Some(c) = contracts.get_mut(name).filter(|c| c.time == *time) {
                 for (buy, qty) in [(true, *bought), (false, *sold)] {
                     let plan = c.book.plan(buy, qty, c.step);
-                    c.book.consume(buy, plan);
+                    c.book.consume(buy, plan, c.step);
                 }
             }
         }
@@ -574,8 +578,9 @@ impl Request {
                 break;
             };
             let after = &mut self.state.ledger.legs[index];
-            after.data.pending = after.position.qty >= qty;
-            if after.data.pending {
+            // 盘口只够部分成交时，继续完成本档减仓，不能因风险暂时回落丢掉余量。
+            after.data.pending = after.position.qty > remaining;
+            if after.position.qty >= qty {
                 break;
             }
         }
@@ -611,7 +616,7 @@ impl Request {
         let buy = (old.sign > 0) == open;
         let size = lots(want.min(c.max_qty.unwrap_or(want)), c.step);
         let plan = c.book.plan(buy, size, c.step);
-        let (qty, price) = c.book.average(buy, &plan);
+        let (qty, price) = c.book.average(buy, &plan, c.step);
         if qty <= 0. || (open && (qty < c.min_qty || qty * c.mark * c.unit < c.min_value)) {
             if !forced {
                 self.report
@@ -680,7 +685,7 @@ impl Request {
         let leg = &self.state.ledger.legs[index];
         let key = &leg.data.key;
         let c = self.contracts.get_mut(&leg.symbol).unwrap();
-        c.book.consume(buy, plan);
+        c.book.consume(buy, plan, c.step);
         if leg.data.time == c.time {
             let entry = self.state.consumed.entry(leg.symbol.clone()).or_default();
             if entry.0 != leg.data.time {

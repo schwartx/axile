@@ -15,6 +15,7 @@ type Wallet = (WalletSnapshot, WalletFunds, Vec<WalletDetail>);
 #[serde(rename_all = "snake_case")]
 enum Assets {
     Snapshot(Box<assets::BasisRow>),
+    Liquidation(Box<assets::BasisRow>),
     Wallet(Box<Wallet>),
     Cash(Cash),
 }
@@ -198,11 +199,14 @@ impl Broker {
             json!({"refresh":refresh,"execution_id":execution}),
         )?;
         let assets = serde_json::from_value(response.value)?;
-        let scope = execution.map(String::from);
-        // 股票模拟柜台已按每只证券的交易制度结算。只刷新资金会让账本把
-        // T+0 和 T+2 买入都当成 T+1，并把错误的可卖量写进执行快照。
-        let local_stock = a.plugin.manifest["signal"] == true && a.instrument_kind() == "stock";
-        let cash_only = refresh && !local_stock && !matches!(assets, Assets::Wallet(_));
+        let liquidated = matches!(assets, Assets::Liquidation(_));
+        if liquidated && (refresh || a.plugin.manifest["signal"] != true) {
+            return Err(Error::invalid("无效的模拟强平快照"));
+        }
+        let scope = execution.filter(|_| !liquidated).map(String::from);
+        // 同步模拟柜台持有结算后的可卖量、均价和市值，实盘收尾仍只刷新资金。
+        let simulated = a.plugin.manifest["signal"] == true;
+        let cash_only = refresh && !simulated && !matches!(assets, Assets::Wallet(_));
         // 柜台请求完成后才加锁，安装与读取使用同一版本。
         let (mut book, before);
         let installed = match assets {
@@ -211,7 +215,7 @@ impl Broker {
                 (book, before) = ledger.begin_report();
                 book.wallet_snapshot(wallet, funds, details, revision, (scope, refresh))?
             }
-            Assets::Snapshot(basis) => {
+            Assets::Snapshot(basis) | Assets::Liquidation(basis) => {
                 let (.., source, (.., confirmed)) = &basis.0;
                 if assets::DEGRADED_SOURCES.contains(&source.as_str()) || (!refresh && !confirmed) {
                     // @trace 缺少已确认的资产快照，账本保持不变
@@ -220,8 +224,25 @@ impl Broker {
                 }
                 let basis = *basis;
                 (book, before) = ledger.begin_report();
-                if refresh && local_stock {
-                    book.refresh_simulated_stock(revision, execution, basis, &day)?
+                if liquidated {
+                    // The broker settled these independent closes while valuing the account.
+                    // Reconcile their order/trade pairs before accepting the absolute snapshot.
+                    let fills = response.trades.unwrap_or_default();
+                    if book.revision() != revision || fills.len() != response.orders.len() {
+                        return Ok(None);
+                    }
+                    for (fill, order) in fills.into_iter().zip(response.orders) {
+                        let terms = axile_accounting::resident::TradeTerms::Instrument {
+                            unit: fill.unit,
+                            cash_stock: false,
+                            require_close_split: false,
+                        };
+                        book.record_trade(fill.row, terms, Some((order, a.clock.now())))?;
+                    }
+                    let current = book.revision();
+                    book.install_assets(basis, &day, (None, Some(current)), None, false, None)?
+                } else if refresh && simulated {
+                    book.refresh_simulated_positions(revision, execution, basis, &day)?
                 } else if refresh {
                     let (total, available, _, _, stamp, _, funds) = basis.0;
                     book.refresh_cash(
@@ -289,8 +310,9 @@ impl Broker {
         if !installed {
             return Ok(None);
         }
-        let snapshot =
-            crate::runtime::ledger::snapshot::own_assets(book.read_assets(None, execution)?);
+        let snapshot = crate::runtime::ledger::snapshot::own_assets(
+            book.read_assets(None, execution.filter(|_| !liquidated))?,
+        );
         if let Some(replay) = ledger.replay() {
             if cash_only {
                 replay.capture_cash((snapshot.0 .0, snapshot.0 .1), revision);
@@ -300,6 +322,12 @@ impl Broker {
         }
         ledger.finish_report(book, before)?;
         a.balances_changed();
+        if liquidated {
+            a.orders_changed();
+            if execution.is_some() {
+                return Err(Error::unavailable("本轮发生强平，不再调仓"));
+            }
+        }
         Ok(Some(snapshot))
     }
 

@@ -302,6 +302,7 @@ pub(crate) enum Scope {
     All,
     Follow,
     StockSettlement,
+    ContractSettlement,
 }
 
 pub fn page(
@@ -330,6 +331,62 @@ pub(crate) fn latest(
         .into_iter()
         .next()
         .unwrap_or(Value::Null))
+}
+
+// 执行快照和普通资产刷新没有合约的持仓事件游标与盘口消耗记录。
+// 只恢复最近一次结算，不能回退到更早的同量仓位。
+pub(crate) fn restore_contract(
+    connection: &Connection,
+    account_id: i64,
+    snapshot: &mut Value,
+) -> Result<(), String> {
+    let current = &snapshot["assets"];
+    if snapshot.is_null() || current["contract_state"].is_object() {
+        return Ok(());
+    }
+    let book = latest(connection, account_id, Scope::ContractSettlement)?;
+    if book.is_null() {
+        return Ok(());
+    }
+    let positions = current["positions"]
+        .as_array()
+        .ok_or_else(|| invalid("缺少合约持仓观测"))?;
+    let state = &book["assets"]["contract_state"];
+    let legs = state["legs"]
+        .as_object()
+        .ok_or_else(|| invalid("缺少模拟合约账本"))?;
+    let mut remaining = legs.iter().collect::<HashMap<_, _>>();
+    for row in positions {
+        let volume = row["volume"]
+            .as_f64()
+            .ok_or_else(|| invalid("缺少合约持仓量"))?;
+        if volume == 0. {
+            continue;
+        }
+        let symbol = row["symbol"]
+            .as_str()
+            .ok_or_else(|| invalid("缺少持仓标的"))?;
+        let side = match row["direction"].as_str() {
+            Some("多头") => "LONG",
+            Some("空头") => "SHORT",
+            _ => return Err(invalid("缺少持仓方向")),
+        };
+        let leg = remaining.remove(&format!("{symbol}:{side}"));
+        if leg.and_then(|l| l["qty"].as_f64()) != Some(volume) {
+            return Err(invalid("合约持仓与最近模拟结算不一致，请核对账户"));
+        }
+    }
+    if !remaining.is_empty() {
+        if remaining.len() == legs.len() {
+            return Ok(());
+        }
+        return Err(invalid("合约持仓与最近模拟结算不一致，请核对账户"));
+    }
+    if current["currency"] != book["assets"]["currency"] {
+        return Err(invalid("模拟结算币种不一致"));
+    }
+    *snapshot = book;
+    Ok(())
 }
 
 // 旧版执行快照在混仓卖出时会丢失今仓，再次执行还会将其写成 0。
@@ -432,10 +489,15 @@ fn read_page(
     // 暂停跟随期间的手工观测不能覆盖上次模拟的持仓成本和事件游标。
     let source = match scope {
         Scope::All => "",
-        Scope::Follow | Scope::StockSettlement => "AND EXISTS (SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id AND a.source='signal_follow')",
+        Scope::Follow | Scope::StockSettlement | Scope::ContractSettlement => "AND EXISTS (SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id AND a.source='signal_follow')",
     };
     let settlement = match scope {
         Scope::StockSettlement => "AND s.source='manual'",
+        Scope::ContractSettlement => {
+            "AND s.source='manual' AND EXISTS (
+           SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id
+             AND a.observation_valid=1 AND json_type(a.extra,'$.contract_state')='object')"
+        }
         _ => "",
     };
     let page_sql = format!(
