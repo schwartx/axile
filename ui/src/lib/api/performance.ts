@@ -131,6 +131,9 @@ export interface AnalysisChart {
   execution_index: AnalysisExecutionSummary[]
   external_trades?: RepairTrade[]
   contributions?: ContributionObservation[]
+  contribution_currency?: string | null
+  empty_positions?: number[]
+  split_fees?: { symbol: string; first: number; last: number; count: number; amount: number }[]
 }
 
 export type AnalysisDisplay = AnalysisChart
@@ -241,6 +244,8 @@ export interface IncomeItem {
   rate: number
   rate_at_us?: number | null
   undo?: boolean
+  local_only?: boolean
+  saved_trade_id?: string
   value_currency: string
   status: string
   conflict: boolean

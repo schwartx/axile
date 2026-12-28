@@ -213,7 +213,6 @@ fn apply_fills(
         .map_err(sql)?;
     let mut current = None;
     let mut resolved = BTreeMap::new();
-    let mut seen = BTreeMap::<String, usize>::new();
     while let Some(row) = fills.next().map_err(sql)? {
         let t = contributions::fill(row, &s.broker_type).map_err(sql)?;
         let b = balances
@@ -241,16 +240,12 @@ fn apply_fills(
                 continue;
             };
             if current != Some(record) {
-                resolved = crate::ctp_fees::by_trade(source, record).map_err(sql)?;
+                resolved =
+                    crate::ctp_fees::trade_fees(source, record, s.baseline_time).map_err(sql)?;
                 current = Some(record);
-                seen.clear();
             }
             if let Some(group) = resolved.get(&key) {
-                let count = seen.entry(group.id.clone()).or_default();
-                *count += 1;
-                if *count == group.count
-                    && Some(&group.currency) == s.contribution_currency.as_ref()
-                {
+                if Some(&group.currency) == s.contribution_currency.as_ref() {
                     b.fee += group.amount;
                     b.fee_missing -= group.count as i64;
                 }

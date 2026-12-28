@@ -197,7 +197,7 @@ fn read_snapshot(
 
 #[derive(Default)]
 struct Leg {
-    paths: Vec<String>,
+    members: Vec<(i64, String)>,
     ids: Vec<String>,
     quantity: f64,
     turnover: f64,
@@ -216,12 +216,21 @@ pub(crate) struct Fee {
     pub source: &'static str,
     pub count: usize,
     #[serde(skip)]
-    paths: Vec<String>,
+    pub members: Vec<(i64, String)>,
     #[serde(skip)]
     settled: Vec<f64>,
 }
 
 impl Fee {
+    pub fn starts_after(&self, start: i64) -> bool {
+        self.members
+            .iter()
+            .all(|(at, key)| *at > start && !key.starts_with("audit:"))
+    }
+    pub fn per_fill(&self) -> bool {
+        self.source == "settlement" && self.corrected.is_none()
+    }
+
     pub fn resolved(&self, record: i64) -> Option<GroupFee> {
         Some(GroupFee {
             id: format!("{record}:{}", self.fee_key),
@@ -236,11 +245,30 @@ pub(crate) fn by_trade(
     c: &Connection,
     record: i64,
 ) -> rusqlite::Result<BTreeMap<String, GroupFee>> {
+    trade_fees(c, record, None)
+}
+
+// Cost summaries count members in the selected set. Cumulative contributions
+// release a whole group once, on its last fill, if it started after the baseline.
+pub(crate) fn trade_fees(
+    c: &Connection,
+    record: i64,
+    baseline: Option<i64>,
+) -> rusqlite::Result<BTreeMap<String, GroupFee>> {
     let mut map = BTreeMap::new();
     for fee in resolve(c, record)? {
         if let Some(total) = fee.resolved(record) {
-            for (index, path) in fee.paths.into_iter().enumerate() {
-                let group = if fee.source == "settlement" && fee.corrected.is_none() {
+            let per_fill = fee.per_fill();
+            if let Some(start) = baseline.filter(|_| !per_fill) {
+                if fee.starts_after(start) {
+                    if let Some((_, key)) = fee.members.last() {
+                        map.insert(key.clone(), total);
+                    }
+                }
+                continue;
+            }
+            for (index, (_, path)) in fee.members.into_iter().enumerate() {
+                let group = if per_fill {
                     GroupFee {
                         id: format!("{}:{index}", total.id),
                         count: 1,
@@ -314,9 +342,9 @@ struct Execution {
 
 fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>> {
     let mut stmt = c.prepare_cached(
-        "SELECT t.trade_key,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,CASE WHEN t.fee IS NULL THEN 'absent' ELSE 'value' END,t.fee,t.fee_currency,e.account_id
+        "SELECT t.trade_key,t.symbol,t.trade_id,t.trade_volume,t.trade_price,t.extra,CASE WHEN t.fee IS NULL THEN 'absent' ELSE 'value' END,t.fee,t.fee_currency,e.account_id,coalesce(t.trade_time_us,e.created_at_us) AS at_us
          FROM account_trade t JOIN executerecord e ON t.account_id=e.account_id AND t.execution_id=e.execution_id
-         WHERE e.id=?1 AND e.broker_type='ctp' AND e.result_staged=0 AND t.supplement IS NULL ORDER BY t.trade_time_us,t.trade_key")?;
+         WHERE e.id=?1 AND e.broker_type='ctp' AND e.result_staged=0 AND t.supplement IS NULL ORDER BY at_us,t.trade_key")?;
     let mut trades = stmt.query([record])?;
     let mut execution = Execution::default();
     let mut ids = BTreeSet::new();
@@ -372,7 +400,7 @@ fn execution(c: &Connection, record: i64) -> rusqlite::Result<Option<Execution>>
                 {
                     group.settled.push(amount);
                 }
-                group.paths.push(row.get(0)?);
+                group.members.push((row.get(10)?, row.get(0)?));
                 group.ids.push(id);
             }
             _ => return Ok(None),
@@ -390,7 +418,7 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
     else {
         return Ok(vec![]);
     };
-    if legs.values().all(|leg| leg.paths.is_empty()) {
+    if legs.values().all(|leg| leg.members.is_empty()) {
         return Ok(vec![]);
     }
     let before = snapshot(c, record, true)?;
@@ -422,7 +450,7 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
         });
         matched &= valid;
         accounted += leg.recorded;
-        if leg.paths.is_empty() {
+        if leg.members.is_empty() {
             matched &= inferred.is_some_and(|v| close(v, 0.0));
             continue;
         }
@@ -441,8 +469,15 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
         let corrected = saved
             .query_row((record, &fee_key), |r| r.get(0))
             .optional()?;
-        accounted += inferred.unwrap_or(0.0);
-        let settled = currency == "CNY" && leg.settled.len() == leg.paths.len();
+        let settled = currency == "CNY" && leg.settled.len() == leg.members.len();
+        let original = if settled {
+            let amount = leg.settled.iter().sum();
+            matched &= inferred.is_none_or(|v| close(v, amount));
+            Some(amount)
+        } else {
+            inferred
+        };
+        accounted += original.unwrap_or(0.0);
         if observed.is_none() && !settled {
             continue;
         }
@@ -452,11 +487,7 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
             action,
             currency: currency.to_owned(),
 
-            original: if settled {
-                Some(leg.settled.iter().sum())
-            } else {
-                inferred
-            },
+            original,
             corrected,
             source: if settled {
                 "settlement"
@@ -465,8 +496,8 @@ pub(crate) fn resolve(c: &Connection, record: i64) -> rusqlite::Result<Vec<Fee>>
             } else {
                 "missing"
             },
-            count: leg.paths.len(),
-            paths: leg.paths,
+            count: leg.members.len(),
+            members: leg.members,
             settled: leg.settled,
         });
     }

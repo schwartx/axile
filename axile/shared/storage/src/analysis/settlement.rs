@@ -59,13 +59,13 @@ pub(crate) fn amount(c: &Connection, account: i64, key: &str) -> rusqlite::Resul
 
 // A night session's calendar date can differ from its trading day.
 const FILLS: &str = "SELECT ctp_trade_key(json_extract(t.extra,'$.exchange_id') || ':' || ?2 || ':' || t.symbol || ':' || trim(json_extract(t.trade_id,'$'))),
- t.trade_price,t.trade_volume,json_extract(t.extra,'$.direction'),json_extract(t.extra,'$.offset_flag')
+ t.trade_price,t.trade_volume,json_extract(t.extra,'$.direction'),json_extract(t.extra,'$.offset_flag'),NULL
  FROM account_trade t WHERE t.account_id=?1
  AND json_extract(t.extra,'$.trading_day')=?2 AND t.trade_id IS NOT NULL
  UNION
  SELECT ctp_trade_key(json_extract(supplement,'$.key')),json_extract(supplement,'$.price'),json_extract(supplement,'$.volume'),
  CASE json_extract(supplement,'$.direction') WHEN 'BUY' THEN '0' WHEN 'SELL' THEN '1' END,
- json_extract(supplement,'$.offset') FROM account_trade WHERE supplement IS NOT NULL AND account_id=?1
+ json_extract(supplement,'$.offset'),json_extract(supplement,'$.multiplier') FROM account_trade WHERE supplement IS NOT NULL AND account_id=?1
  AND trade_key LIKE '%:' || ?2 || ':%'";
 
 struct Matches {
@@ -90,40 +90,66 @@ fn compare(
     let mut rows = stmt.query((account, day)).map_err(sql)?;
     let mut matched = BTreeMap::new();
     let mut total = 0;
-    let mut seen = BTreeSet::new();
+    let mut seen = BTreeMap::new();
     while let Some(row) = rows.next().map_err(sql)? {
-        total += 1;
         let Some(key) = row.get::<_, Option<String>>(0).map_err(sql)? else {
+            total += 1;
             continue;
         };
-
-        // UNION removes identical copies. A repeated key here has conflicting fill facts.
-        if !seen.insert(key.clone()) {
+        let mut offset = row.get::<_, Option<String>>(4).map_err(sql)?;
+        // SHFE and INE report yesterday's close as Close. Preserve the raw audit rows.
+        if (key.starts_with("SHFE:") || key.starts_with("INE:")) && offset.as_deref() == Some("1") {
+            offset = Some("4".into());
+        }
+        let facts = (
+            row.get::<_, Option<f64>>(1).map_err(sql)?,
+            row.get::<_, Option<f64>>(2).map_err(sql)?,
+            row.get::<_, Option<String>>(3).map_err(sql)?,
+            offset,
+        );
+        let multiplier = row
+            .get::<_, Option<f64>>(5)
+            .map_err(sql)?
+            .filter(|m| *m > 0.);
+        let (prior, known_multiplier) = seen.entry(key).or_insert_with(|| (facts.clone(), None));
+        if *prior != facts
+            || known_multiplier
+                .zip(multiplier)
+                .is_some_and(|(a, b)| a != b)
+        {
             return Err(failure(
                 "INVALID_REQUEST",
                 "本地成交编号对应多条不同成交，未更新手续费",
             ));
         }
-        let Some(fee) = candidates.get(key.as_str()) else {
+        *known_multiplier = multiplier.or(*known_multiplier);
+    }
+    total += seen.len();
+    for (key, ((price, volume, direction, offset), multiplier)) in &seen {
+        let Some(fee) = candidates.get(key) else {
             continue;
         };
-        let offset = row.get::<_, Option<String>>(4).map_err(sql)?;
-        let open = match offset.as_deref() {
+        let opening = match offset.as_deref() {
             Some("0") => true,
             Some("1" | "3" | "4") => false,
             _ => continue,
         };
-        if row.get::<_, Option<f64>>(1).map_err(sql)? == Some(fee.price)
-            && row.get::<_, Option<f64>>(2).map_err(sql)? == Some(fee.volume)
-            && row.get::<_, Option<String>>(3).map_err(sql)?.as_deref() == Some(fee.direction)
-            && (fee.offset == "0") == open
+        if *price == Some(fee.price)
+            && *volume == Some(fee.volume)
+            && direction.as_deref() == Some(fee.direction)
+            && (fee.offset == "0") == opening
+            && !matches!(
+                (offset.as_deref(), fee.offset),
+                (Some("3"), "4") | (Some("4"), "3")
+            )
+            && !multiplier.zip(fee.multiplier).is_some_and(|(a, b)| a != b)
         {
             matched.insert(fee.key.clone(), fee.amount);
         }
     }
     Ok(Matches {
         fees: matched,
-        known: seen,
+        known: seen.into_keys().collect(),
         total,
     })
 }
