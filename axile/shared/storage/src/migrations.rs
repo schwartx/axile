@@ -7,6 +7,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 
 use crate::error::AnalysisError;
+use crate::transfer_ops::migration_hashes;
 
 mod account_trades;
 mod archival;
@@ -51,6 +52,8 @@ const BROKER_REVISION: u32 = 53;
 const MARKET_REVISION: u32 = 54;
 const REALIZED_REVISION: u32 = 55;
 const PUBLIC_HEAD_NUMBER: u32 = 56;
+const TRADE_ROWS: &[(&str, &str)] = &[("account_trade", "account_id,trade_key")];
+const INCOME_ROWS: &[(&str, &str)] = &[("account_income_adjustment", "account_id,external_id")];
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("MIGRATION_VALUE", message)
@@ -530,6 +533,22 @@ fn check_change_downgrade(
     }
     Ok(())
 }
+pub(crate) fn realized_pnl(extra: &Value) -> Option<f64> {
+    let amount = |v: &Value| {
+        v.as_f64()
+            .or_else(|| v.as_str()?.parse().ok())
+            .filter(|n| n.is_finite())
+    };
+    amount(&extra["realized_pnl"]).or_else(|| {
+        let raw = &extra["raw"];
+        if let Some(text) = raw.as_str() {
+            amount(&serde_json::from_str::<Value>(text).ok()?["realized_pnl"])
+        } else {
+            amount(&raw["realized_pnl"])
+        }
+    })
+}
+
 fn move_public(
     connection: &Connection,
     current: &mut State,
@@ -666,6 +685,7 @@ fn move_public(
             current.public = MARKET_REVISION;
         }
         if current.public == MARKET_REVISION && target >= REALIZED_REVISION {
+            migration_hashes(connection, true, TRADE_ROWS)?;
             connection
                 .execute_batch("ALTER TABLE account_trade ADD COLUMN realized_pnl REAL")
                 .map_err(sql)?;
@@ -685,28 +705,18 @@ fn move_public(
                         .map_err(|_| invalid("invalid trade fields"))?,
                 )
                 .map_err(|_| invalid("invalid trade fields"))?;
-                let amount = |v: &Value| {
-                    v.as_f64()
-                        .or_else(|| v.as_str()?.parse().ok())
-                        .filter(|n| n.is_finite())
-                };
-                let pnl = amount(&extra["realized_pnl"]).or_else(|| {
-                    let raw = &extra["raw"];
-                    if let Some(text) = raw.as_str() {
-                        amount(&serde_json::from_str::<Value>(text).ok()?["realized_pnl"])
-                    } else {
-                        amount(&raw["realized_pnl"])
-                    }
-                });
+                let pnl = realized_pnl(&extra);
                 if let Some(pnl) = pnl {
                     update
                         .execute((pnl, row.get::<_, i64>(0).map_err(sql)?))
                         .map_err(sql)?;
                 }
             }
+            migration_hashes(connection, false, TRADE_ROWS)?;
             current.public = REALIZED_REVISION;
         }
         if current.public == REALIZED_REVISION && target >= PUBLIC_HEAD_NUMBER {
+            migration_hashes(connection, true, INCOME_ROWS)?;
             // 旧估算只有时间，没有区分成交与收盘价的依据。
             connection
                 .execute_batch(
@@ -714,10 +724,12 @@ fn move_public(
                 CHECK(rate_source IN ('trade','spot_close','fill'))",
                 )
                 .map_err(sql)?;
+            migration_hashes(connection, false, INCOME_ROWS)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         if current.public == PUBLIC_HEAD_NUMBER && target < PUBLIC_HEAD_NUMBER {
+            migration_hashes(connection, true, INCOME_ROWS)?;
             let has_sources: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM account_income_adjustment WHERE rate_source IS NOT NULL)",
                 [], |r| r.get(0)).map_err(sql)?;
@@ -727,12 +739,15 @@ fn move_public(
             connection
                 .execute_batch("ALTER TABLE account_income_adjustment DROP COLUMN rate_source")
                 .map_err(sql)?;
+            migration_hashes(connection, false, INCOME_ROWS)?;
             current.public = REALIZED_REVISION;
         }
         if current.public == REALIZED_REVISION && target < REALIZED_REVISION {
+            migration_hashes(connection, true, TRADE_ROWS)?;
             connection.execute_batch("UPDATE account_trade SET extra=json_set(coalesce(extra,'{}'),'$.realized_pnl',realized_pnl)
                 WHERE realized_pnl IS NOT NULL AND json_extract(extra,'$.realized_pnl') IS NULL;
                 ALTER TABLE account_trade DROP COLUMN realized_pnl;").map_err(sql)?;
+            migration_hashes(connection, false, TRADE_ROWS)?;
             current.public = MARKET_REVISION;
         }
         if current.public == MARKET_REVISION && target < MARKET_REVISION {

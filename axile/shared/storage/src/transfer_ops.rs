@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod compatibility;
 pub(crate) mod corrections;
 mod direct;
 mod files;
@@ -214,28 +215,34 @@ fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), An
             .collect::<Vec<_>>()
             .join(",")
     );
-    let row_hash = format!(
-        "transfer_hash(json_array({}))",
+    let values = format!(
+        "json_array({})",
         cols.iter()
             .map(|(n, _)| format!("m.{}", quote(n)))
             .collect::<Vec<_>>()
             .join(",")
     );
+    let row_hash = format!("transfer_hash({values})");
     // CROSS JOIN 固定本批为外层，让冲突检查和摘要更新按主键查接收库。
     let matched = format!("incoming.{table} i CROSS JOIN main.{table} m ON {join}");
-    let conflict: bool = c
-        .query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM {matched}
+    // 旧版升级可能保留迁移前的接收摘要。仅对不匹配行检查旧格式，
+    // 成功合并后仍由同一事务统一写入当前摘要。
+    {
+        let mut stmt = c
+            .prepare(&format!(
+                "SELECT r.row_hash,{values} FROM {matched}
                   LEFT JOIN transfer_rows r ON r.table_name=?1 AND r.row_key={row_key}
-                  WHERE r.row_hash IS NOT {row_hash})"
-            ),
-            [t],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    if conflict {
-        return Err(err(format!("接收端存在独立新增或修改的数据: {t}")));
+                  WHERE r.row_hash IS NOT {row_hash}"
+            ))
+            .map_err(err)?;
+        let mut rows = stmt.query([t]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let expected: Option<String> = row.get(0).map_err(err)?;
+            let current: String = row.get(1).map_err(err)?;
+            if !expected.is_some_and(|hash| compatibility::verified_previous(t, &current, &hash)) {
+                return Err(err(format!("接收端存在独立新增或修改的数据: {t}")));
+            }
+        }
     }
     if corrections::tracked(t) {
         corrections::apply(c, t, &row_key, &row_hash)?;
@@ -487,7 +494,7 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
             )
             .map_err(err)
         };
-        if schema("main")? != schema("incoming")? {
+        if !compatibility::same_schema(t, &schema("main")?, &schema("incoming")?) {
             return Err(err(format!("表结构不匹配: {t}")));
         }
     }
