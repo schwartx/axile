@@ -138,3 +138,16 @@ def test_offline_receipt_cannot_delete_events_added_after_export(peers):
     transfer(source, "acknowledge", receipt=receipt, plan={"execution_days": 1})
     assert events(source) == ["late-event"]
     assert events(target) == []
+
+
+def test_direct_transfers_corrections_without_another_execution(peers):
+    source, target = peers
+    seed(source)
+    seed(source, 2)
+    acknowledge_revision(source, target)
+    with closing(sqlite3.connect(source)) as db, db:
+        db.execute("INSERT INTO account_manual_asset VALUES(1,1,1100)")
+    assert acknowledge_revision(source, target)["executions"] == []
+    with closing(sqlite3.connect(target)) as db:
+        assert db.execute("SELECT total_asset FROM account_manual_asset").fetchone() == (1100,)
+    assert transfer(source, "prepare_direct", plan={"execution_days": 1})["manifest"] is None

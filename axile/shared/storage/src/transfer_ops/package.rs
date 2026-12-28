@@ -57,6 +57,8 @@ pub struct Manifest {
     pub executions: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub execution_digests: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_digest: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recording_stamps: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -286,6 +288,7 @@ pub(super) fn export(database: &str, request: &Value) -> Result<Value> {
     let manifest = serde_json::to_value(Manifest {
         format: 2,
         execution_digests,
+        account_digest: None,
         recording_stamps: BTreeMap::new(),
         requester: String::new(),
         batch: batch.clone(),
