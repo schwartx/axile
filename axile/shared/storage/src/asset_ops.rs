@@ -438,6 +438,8 @@ pub fn asset_snapshot_latest(path: &str, request: &Value) -> Result<Value, Analy
         )?;
         if follow && request["restore_stock"] == true {
             restore_stock(connection, account_id, &mut snapshot)?;
+        } else if follow && request["restore_contract"] == true {
+            crate::assets::restore_contract(connection, account_id, &mut snapshot)?;
         }
         if !snapshot.is_null() && request["include_unit_values"] == true {
             // 同一标的最近一次有效市值除以当时数量，得到已含乘数的单位持仓价值。

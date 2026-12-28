@@ -204,10 +204,9 @@ impl Broker {
             return Err(Error::invalid("无效的模拟强平快照"));
         }
         let scope = execution.filter(|_| !liquidated).map(String::from);
-        // 股票模拟柜台已按每只证券的交易制度结算。只刷新资金会让账本把
-        // T+0 和 T+2 买入都当成 T+1，并把错误的可卖量写进执行快照。
-        let local_stock = a.plugin.manifest["signal"] == true && a.instrument_kind() == "stock";
-        let cash_only = refresh && !local_stock && !matches!(assets, Assets::Wallet(_));
+        // 同步模拟柜台持有结算后的可卖量、均价和市值，实盘收尾仍只刷新资金。
+        let simulated = a.plugin.manifest["signal"] == true;
+        let cash_only = refresh && !simulated && !matches!(assets, Assets::Wallet(_));
         // 柜台请求完成后才加锁，安装与读取使用同一版本。
         let (mut book, before);
         let installed = match assets {
@@ -242,8 +241,8 @@ impl Broker {
                     }
                     let current = book.revision();
                     book.install_assets(basis, &day, (None, Some(current)), None, false, None)?
-                } else if refresh && local_stock {
-                    book.refresh_simulated_stock(revision, execution, basis, &day)?
+                } else if refresh && simulated {
+                    book.refresh_simulated_positions(revision, execution, basis, &day)?
                 } else if refresh {
                     let (total, available, _, _, stamp, _, funds) = basis.0;
                     book.refresh_cash(

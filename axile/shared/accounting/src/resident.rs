@@ -578,8 +578,8 @@ impl Resident {
         Ok((header, Vec::new(), rows))
     }
 
-    /// 模拟股票收尾时校准可卖量。保留本轮执行、委托和中断状态。
-    pub fn refresh_simulated_stock(
+    /// 模拟柜台收尾时校准可卖量、成本和市值。保留本轮执行、委托和中断状态。
+    pub fn refresh_simulated_positions(
         &mut self,
         revision: u64,
         execution: Option<&str>,
