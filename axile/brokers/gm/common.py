@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from datetime import datetime
 from enum import IntEnum
 from typing import Any
@@ -13,7 +14,11 @@ from gm.api import (  # type: ignore  # pyright: ignore[reportUnknownVariableTyp
     ExecType_Trade,
     OrderSide_Buy,
     OrderSide_Sell,
+    OrderType_AHT,
     OrderType_Limit,
+    OrderType_Limit_FAK,
+    OrderType_Limit_FOK,
+    OrderType_Market,
 )
 
 from axile.brokers.python.fields import native_number
@@ -77,11 +82,46 @@ def convert_gm_side_to_direction(side: int) -> OrderDirection:
     return OrderDirection.BUY
 
 
+_PRICED_TYPES = {
+    OrderType_Limit: "LIMIT",
+    OrderType_Limit_FAK: "LIMIT_FAK",
+    OrderType_Limit_FOK: "LIMIT_FOK",
+    OrderType_AHT: "AHT",
+}
+
+
 def convert_gm_order_type_to_type(order_type: int) -> OrderType:
-    """将 GM 订单类型转换为统一订单类型枚举."""
-    if order_type == OrderType_Limit:
+    """按委托价格约束分类，成交条件单独保留。"""
+    if order_type in _PRICED_TYPES:
         return OrderType.LIMIT
-    return OrderType.MARKET
+    if order_type == OrderType_Market or order_type in range(20, 29):
+        return OrderType.MARKET
+    return OrderType.UNKNOWN
+
+
+def _order_fields(order: dict[str, Any]) -> dict[str, str]:
+    """仅传递由柜台明确提供的展示字段。"""
+    kind = order.get("order_type")
+    fields = {
+        "display.native_order_type": _PRICED_TYPES.get(kind, f"GM_{kind}" if isinstance(kind, int) else "UNKNOWN")
+    }
+    for key in ("filled_amount", "order_business", "ord_rej_reason"):
+        value = native_number(order.get(key))
+        if value is not None:
+            fields[f"display.{key}"] = str(int(value)) if value.is_integer() else str(value)
+    return fields
+
+
+def _rejection(order: dict[str, Any]) -> str:
+    """拒单说明只保留短文本，屏蔽账户标识与凭据。"""
+    detail = order.get("ord_rej_reason_detail")
+    if order.get("status") != 8 or not isinstance(detail, str):
+        return ""
+    message = " ".join(detail.split())
+    if re.search(r"(?i)password|token|secret|authorization|密码|密钥", message):
+        return "拒单详情含敏感信息，请在柜台核对"
+    account = str(order.get("account_id") or "")
+    return (message.replace(account, "***") if account else message)[:256]
 
 
 def convert_gm_status_to_string(status: int) -> str:
@@ -240,6 +280,8 @@ def from_gm_order(order: dict[str, Any]) -> Order:
     )
     return Order(
         order_id=gm_actionable_order_id(order),
+        native_identity=_order_fields(order),
+        last_msg=_rejection(order),
         offset=_effect(order),
         position_side={1: "LONG", 2: "SHORT"}.get(order.get("position_side"), ""),
         account_id=order.get("account_id"),

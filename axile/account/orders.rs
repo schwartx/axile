@@ -76,6 +76,7 @@ fn public_order(
     if let Some(fields) = &info.native_identity {
         native_identity.extend(fields.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
+    native_identity.extend(info.display_fields.clone());
     native_identity.retain(|_, v| !v.is_empty());
     let priced = *filled > 0. && avg.is_finite() && *avg > 0.;
     // 带原生身份的回报只显示柜台确认的更新时间，避免把本地补时当成柜台时间。

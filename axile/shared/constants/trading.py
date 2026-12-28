@@ -17,6 +17,7 @@ class OrderType(str, Enum):
 
     MARKET = Order.MARKET  # 市价单
     LIMIT = Order.LIMIT  # 限价单
+    UNKNOWN = "UNKNOWN"  # 仅接收无法分类的柜台委托
 
 
 class PositionDirection(str, Enum):

@@ -424,6 +424,8 @@ class GMBroker(Broker):
         """下单，返回统一订单模型."""
         if not is_positive_integer_volume(volume):
             raise ValueError("GM 委托数量必须为正整数")
+        if order_type not in (OrderType.LIMIT, OrderType.MARKET):
+            raise ValueError("不支持的委托类型")
         if order_type == OrderType.LIMIT and (not math.isfinite(price) or price <= 0):
             raise ValueError("限价委托需要有效的正数报价")
         if not self.account_id:
