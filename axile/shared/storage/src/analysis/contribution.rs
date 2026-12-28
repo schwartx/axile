@@ -40,6 +40,9 @@ fn new_balance(s: &State, symbol: &str, product: &str) -> Balance {
 fn apply(p: &mut Balance, t: &Fill, currency: Option<&str>) {
     p.trades += 1;
     if let Some(q) = t.quantity {
+        if t.opening_only && p.quantity * q < 0.0 {
+            p.issues += 1;
+        }
         p.quantity += q;
     } else {
         p.issues += 1;
@@ -163,7 +166,11 @@ pub(crate) fn advance(
                         b.fee_missing += 1;
                         continue;
                     }
-                    b.cash -= amount * h.rate;
+                    b.cash += if h.price_currency == h.value_currency {
+                        -amount
+                    } else {
+                        h.realized
+                    } * h.rate;
                     if h.fee_currency == h.value_currency {
                         b.fee += h.fee;
                     } else if h.fee_currency == h.price_currency {
@@ -214,7 +221,8 @@ fn apply_fills(
     let mut current = None;
     let mut resolved = BTreeMap::new();
     while let Some(row) = fills.next().map_err(sql)? {
-        let t = contributions::fill(row, &s.broker_type).map_err(sql)?;
+        let t = contributions::fill(row, &s.broker_type, s.contribution_currency.as_deref())
+            .map_err(sql)?;
         let b = balances
             .entry(t.symbol.clone())
             .or_insert_with(|| new_balance(s, &t.symbol, &t.product));
