@@ -120,6 +120,7 @@ pub struct Book {
     lower: f64,
     upper: f64,
     order_limit: Option<f64>,
+    depth_id: Option<i64>,
 }
 
 pub(crate) fn lots(value: f64, step: f64) -> f64 {
@@ -153,6 +154,11 @@ pub(crate) fn aligned(value: f64, step: f64) -> bool {
 }
 
 impl Book {
+    // 已用深度的旧三元组用正时间戳作键。负数保留给原生更新号，避免两者碰撞。
+    pub(crate) fn depth_key(&self, time: i64) -> i64 {
+        self.depth_id.map_or(time, |id| -id)
+    }
+
     pub(crate) fn validate(&self, tick: Option<f64>) -> bool {
         let valid = |levels: &Depth, direction: f64| {
             levels
@@ -162,7 +168,8 @@ impl Book {
                     .windows(2)
                     .all(|a| direction * (a[1].0 - a[0].0) > 0.)
         };
-        valid(&self.bids, -1.)
+        self.depth_id.is_none_or(|id| id > 0)
+            && valid(&self.bids, -1.)
             && valid(&self.asks, 1.)
             && !matches!((self.bids.first(), self.asks.first()), (Some(b),Some(a)) if b.0>=a.0)
     }

@@ -20,7 +20,10 @@ impl Local {
         let mut rows = if kind == "tushare" {
             tushare::read(source, symbols)?
         } else {
-            self.lookup("signal_quotes", &json!({"symbols":symbols,"starts":starts}))?
+            self.lookup(
+                "signal_quotes",
+                &json!({"symbols":symbols,"starts":starts,"include_depth_ids":true}),
+            )?
         };
         if self.stock() {
             let data = self.lookup("signal_securities", &json!({"symbols":symbols}))?;
@@ -139,7 +142,7 @@ impl Local {
                 .as_f64()
                 .context("缺少模拟价格")?;
             c["time"] = q["timestamp"].clone();
-            c["book"] = json!({"bids":q["bids"],"asks":q["asks"],
+            c["book"] = json!({"depth_id":q["depth_id"],"bids":q["bids"],"asks":q["asks"],
                 "lower":bound.map_or_else(||number(q,"lower_limit_price"),|b|mark*(1.-b)),
                 "upper":bound.map_or_else(||number(q,"upper_limit_price"),|b|mark*(1.+b))});
             if let Some(leg) = book.assets["contract_state"]["legs"]
