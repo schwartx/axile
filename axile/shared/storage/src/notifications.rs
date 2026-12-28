@@ -533,7 +533,15 @@ fn notification_daily_return(
     let Some((start, Some(before))) = basis else {
         return Ok(None);
     };
-    let flows = crate::cash_flows::load(connection, account)?;
+    let mut flows = crate::cash_flows::load(connection, account)?;
+    // 上次日终观测可能早于结算单记账时刻。仅把已经计入该观测的日净额移到区间左端。
+    if previous.is_some() {
+        let close_day = crate::time_us::local_datetime(start)
+            .map_err(invalid)?
+            .date()
+            .to_string();
+        crate::cash_flows::align_statements(&mut flows, |day| (day == close_day).then_some(start))?;
+    }
     Ok(crate::cash_flows::interval(
         &flows, start, end, before, after,
     ))
