@@ -4,7 +4,7 @@ import { X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react'
 
 import { appendUniqueSymbols, splitSymbols } from '@/components/ui/symbolTags'
-import { matchingProducts, moveProductHighlight } from '@/features/instrumentCatalog/productSuggestions'
+import { catalogProductKey, matchingProducts, moveProductHighlight } from '@/features/instrumentCatalog/productSuggestions'
 import { ProductOptions } from '@/features/instrumentCatalog/ProductPicker'
 import type { Product } from '@/features/instrumentCatalog/catalogApi'
 import { algorithmScopeLabel } from '@/features/account/productAlgorithms'
@@ -98,7 +98,9 @@ export function SymbolTagInput({
       edit(raw)
       setValidating(true)
       try {
-        incoming = await Promise.all(incoming.map(async item => (await validateAlgorithmScope(productControl.broker_type, item, controller.signal)).code))
+        incoming = await Promise.all(incoming.map(async item =>
+          catalogProductKey(productControl.products, item)
+          ?? (await validateAlgorithmScope(productControl.broker_type, item, controller.signal)).code))
         if (controller.signal.aborted) return
       } catch (cause) {
         if (!controller.signal.aborted) setError(shortErrorReason(cause))
