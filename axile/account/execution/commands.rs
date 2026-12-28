@@ -388,9 +388,9 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         {
             return Err(Error::invalid("合约资料已过期，请重新生成计划"));
         }
-        let (min, max) = row.bounds(sub.market);
+        let (min, max) = row.bounds(sub.market, sub.offset == "open");
         trace!(sub.quantity, sub.market, min, max, cap);
-        pricing::check_volume(row, sub.quantity, sub.market, *cap)?;
+        pricing::check_volume((min, max), sub.quantity, *cap)?;
         (row.key(), Some(row.multiplier))
     } else {
         (String::new(), None)

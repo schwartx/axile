@@ -87,7 +87,12 @@ impl Account {
     ) -> Result<Rows> {
         self.require_active()?;
         let date = self.clock.shanghai().format("%Y%m%d").to_string();
-        let valid = |row: &Instrument| day.is_empty() || row.limits_day == day;
+        // 旧缓存和其他接口的规格不含天勤开仓限制。天勤即使没有专用下限也会返回一手。
+        let opening_limits = self.plugin.id() == "tq" && !local_only;
+        let valid = |row: &Instrument| {
+            (day.is_empty() || row.limits_day == day)
+                && (!opening_limits || row.open_min_limit.is_some())
+        };
         let mut rows = instrument::load(&self.path, &date, keys)?;
         rows.retain(|_, r| valid(r));
         if local_only {
@@ -134,7 +139,7 @@ impl Account {
             });
         rows.extend(fresh.into_iter().map(|r| (r.key(), r)));
         // 并发下载时，使用数据库实际保留的 CTP 规格。
-        if !kept.is_empty() {
+        if !kept.is_empty() && !opening_limits {
             rows.extend(instrument::load(
                 &self.path,
                 &date,

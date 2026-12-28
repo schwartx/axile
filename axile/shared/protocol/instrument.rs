@@ -74,6 +74,10 @@ pub fn load(path: &str, date: &str, keys: &[String]) -> Result<Rows, AnalysisErr
             min_market: r.get(12)?,
             max_market: r.get(13)?,
             limits_day: r.get(14)?,
+            open_min_limit: r.get(15)?,
+            open_max_limit: r.get(16)?,
+            open_min_market: r.get(17)?,
+            open_max_market: r.get(18)?,
         })
     })? {
         row.validate_at(date)
@@ -112,6 +116,10 @@ pub fn save(
                 r.min_market,
                 r.max_market,
                 r.limits_day,
+                r.open_min_limit,
+                r.open_max_limit,
+                r.open_min_market,
+                r.open_max_market,
             ])
         },
     )

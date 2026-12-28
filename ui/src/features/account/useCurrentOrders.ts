@@ -22,53 +22,61 @@ export function useCurrentOrders(accountId: number, ledger: Ledger | null, setSc
   const result = assetResult?.accountId === accountId ? assetResult.result : null
   const connectionReady = !!ledger?.ready
   const [openFor, setOpenFor] = useState<number | null>(null)
-  const [local, setLocal] = useState<{ accountId: number; values: CancelReceipt[] }>({ accountId, values: [] })
-  const [checking, setChecking] = useState<number | null>(null)
-  const [failure, setFailure] = useState<{ accountId: number; error: Error } | null>(null)
+  const instance = ledger?.orders?.instanceId
+  const session = useRef({ accountId, instance, pending: new Set<string>() })
+  // 暂时没有快照时仍保留同会话的未决请求，确认换代后隔离所有迟到响应。
+  if (session.current.accountId !== accountId || (instance && session.current.instance !== instance)) {
+    session.current = { accountId, instance, pending: new Set<string>() }
+  }
+  const current = session.current
+  const [local, setLocal] = useState<{ session: typeof current; values: CancelReceipt[] }>({ session: current, values: [] })
+  const [checking, setChecking] = useState<typeof current | null>(null)
+  const [failure, setFailure] = useState<{ session: typeof current; error: Error } | null>(null)
   const data = ledger?.orders ?? null
   const connected = !!data
-  const error = useMemo(() => data?.error ? new Error(data.error) : failure?.accountId === accountId ? failure.error : null, [accountId, data?.error, failure])
+  const refreshError = failure?.session === current ? failure.error : null
+  const error = useMemo(() => data?.error ? new Error(data.error) : refreshError, [data?.error, refreshError])
   const refresh = useCallback(async () => {
     if (!connectionReady) return
-    setChecking(accountId)
+    setChecking(current)
     setFailure(null)
     try {
       await command(accountId, 'sync', { facts: [Fact.OPEN_ORDERS] })
     }
     catch (error) {
-      setFailure({ accountId, error: error instanceof Error ? error : new Error(String(error)) })
+      if (session.current !== current) return
+      setFailure({ session: current, error: error instanceof Error ? error : new Error(String(error)) })
     }
-    finally { setChecking(current => current === accountId ? null : current) }
-  }, [accountId, connectionReady])
-  const pending = useRef(new Set<string>())
+    finally { setChecking(previous => previous === current ? null : previous) }
+  }, [accountId, connectionReady, current])
   const open = openFor === accountId
-  const query = { data, error, refreshError: failure?.accountId === accountId ? failure.error : null, stale: !connected || !connectionReady || !!error,
-    loading: false, refreshing: checking === accountId,
+  const query = { data, error, refreshError, stale: !connected || !connectionReady || !!error,
+    loading: false, refreshing: checking === current,
     updatedAt: data && (data.complete || data.data.length > 0 || data.count != null) ? Date.parse(data.sampledAt) : null, refresh }
   const snapshot = query.data
   useEffect(() => {
     if (!snapshot?.cancellations.length) return
     setLocal(previous => {
-      if (previous.accountId !== accountId || !previous.values.length) return previous
+      if (previous.session !== current || !previous.values.length) return previous
       const values = reconcileLocalReceipts(snapshot.cancellations, previous.values)
-      return values.every((value, index) => value === previous.values[index]) ? previous : { accountId, values }
+      return values.every((value, index) => value === previous.values[index]) ? previous : { session: current, values }
     })
-  }, [accountId, snapshot])
-  const receipts = mergeReceipts(snapshot?.cancellations ?? [], local.accountId === accountId ? local.values : [])
+  }, [current, snapshot])
+  const receipts = mergeReceipts(snapshot?.cancellations ?? [], local.session === current ? local.values : [])
   const show = () => {
     setOpenFor(accountId)
   }
   const cancel = async (order: CurrentOrder) => {
-    if (query.stale || !snapshot?.complete || !snapshot.instanceId) return
-    const key = `${accountId}:${currentOrderKey(order)}`
-    if (pending.current.has(key)) return
-    pending.current.add(key)
+    if (session.current !== current || query.stale || !snapshot?.complete || !snapshot.instanceId) return
+    const key = currentOrderKey(order)
+    if (current.pending.has(key)) return
+    current.pending.add(key)
     const requestId = crypto.randomUUID()
     const receipt: CancelReceipt = { $typeName: 'axile.account.v1.CancelReceipt', requestId, orderId: order.orderId, symbol: order.symbol,
       state: 'submitting', message: '正在提交撤单请求', requestedAt: new Date().toISOString(), order }
     const save = (value: CancelReceipt) => {
-      if (currentAccount.current !== accountId) return
-      setLocal(previous => ({ accountId, values: updateLocalReceipt(previous.accountId === accountId ? previous.values : [], value) }))
+      if (session.current !== current) return
+      setLocal(previous => ({ session: current, values: updateLocalReceipt(previous.session === current ? previous.values : [], value) }))
     }
     save(receipt)
     try {
@@ -77,7 +85,7 @@ export function useCurrentOrders(accountId: number, ledger: Ledger | null, setSc
       // HTTP 失败也可能发生在柜台收到请求之后；保留未知状态，等待回报或人工核对。
       save({ ...receipt, state: 'unknown', message: '撤单结果待确认，请刷新核对；未自动重试' })
     } finally {
-      pending.current.delete(key)
+      current.pending.delete(key)
     }
   }
   return { accountId, connectionReady, query, open, show, close: () => setOpenFor(null), refresh, cancel, receipts,

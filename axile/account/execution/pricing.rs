@@ -45,28 +45,41 @@ pub(in crate::runtime) fn order_cap(value: &Value) -> crate::runtime::Result<Opt
 }
 
 impl Instrument {
-    pub(super) fn bounds(&self, market: bool) -> Bounds {
+    pub(super) fn bounds(&self, market: bool, opening: bool) -> Bounds {
         let positive = |n: Option<i32>| n.filter(|v| *v > 0).map(|v| v as u64);
-        if market {
-            (positive(self.min_market), positive(self.max_market))
+        let (min, max, open_min, open_max) = if market {
+            (
+                self.min_market,
+                self.max_market,
+                self.open_min_market,
+                self.open_max_market,
+            )
         } else {
-            (positive(self.min_limit), positive(self.max_limit))
-        }
+            (
+                self.min_limit,
+                self.max_limit,
+                self.open_min_limit,
+                self.open_max_limit,
+            )
+        };
+        let extra = |n| positive(n).filter(|_| opening);
+        (
+            positive(min).into_iter().chain(extra(open_min)).max(),
+            positive(max).into_iter().chain(extra(open_max)).min(),
+        )
     }
 }
 
 pub(in crate::runtime) fn check_volume(
-    row: &Instrument,
+    bounds: Bounds,
     quantity: f64,
-    market: bool,
     cap: Option<u64>,
 ) -> crate::runtime::Result<()> {
     if quantity <= 0. || quantity.fract() != 0. {
         return Err(crate::runtime::Error::invalid("委托数量必须为正整数手"));
     }
     let lots = quantity as u64;
-    let (min, max) =
-        volume_bounds(row.bounds(market), cap).map_err(crate::runtime::Error::invalid)?;
+    let (min, max) = volume_bounds(bounds, cap).map_err(crate::runtime::Error::invalid)?;
     if let Some(low) = min.filter(|n| lots < *n) {
         return Err(crate::runtime::Error::invalid(format!(
             "下单数量 {lots} 低于合约最小数量 {low}"
@@ -85,8 +98,43 @@ struct SessionRule {
     #[serde(flatten)]
     instrument: InstrumentRules,
     min_reduce_quantity: Option<f64>,
+    max_quantity: Option<f64>,
+    market_quantity_step: Option<f64>,
+    market_min_quantity: Option<f64>,
+    market_max_quantity: Option<f64>,
+    tradable: Option<bool>,
     #[serde(default)]
     reduce_only: bool,
+}
+
+impl SessionRule {
+    fn lots(&self, market: bool) -> axile_accounting::engine::OrderLots {
+        let market = market && self.market_quantity_step.is_some();
+        let (step, min, max) = if market {
+            (
+                self.market_quantity_step,
+                self.market_min_quantity,
+                self.market_max_quantity,
+            )
+        } else {
+            (
+                self.instrument.quantity_step,
+                self.instrument.min_quantity,
+                self.max_quantity,
+            )
+        };
+        axile_accounting::engine::OrderLots {
+            step: step.unwrap_or_default(),
+            minimum: QuantityMinimum {
+                standard: min,
+                reduce: self
+                    .min_reduce_quantity
+                    .filter(|v| *v >= step.unwrap_or_default()),
+                reduce_step: None,
+            },
+            max,
+        }
+    }
 }
 
 pub struct Pricing<'a> {
@@ -263,13 +311,27 @@ impl<'a> Pricing<'a> {
         let mut session = HashMap::new();
         let mut securities = HashMap::new();
         let mut star_board = None;
-        if kind == "stock" && signal {
+        if kind == "stock" {
             let mut names: Vec<_> = symbols.map(|(symbol, _)| symbol.to_owned()).collect();
             // 掘金不同版本的板块编号未固定，使用同一资料源里的代表证券校对。
             names.extend(["688001.SH".to_owned(), "600000.SH".to_owned()]);
-            securities =
-                axile_storage::instrument_catalog::securities::lookup(&account.path, &names)
-                    .map_err(|e| crate::runtime::Error::invalid(e.to_string()))?;
+            if signal {
+                securities =
+                    axile_storage::instrument_catalog::securities::lookup(&account.path, &names)
+                        .map_err(|e| crate::runtime::Error::invalid(e.to_string()))?;
+            } else if names.len() > 2 {
+                names.sort_unstable();
+                names.dedup();
+                let rows: Vec<axile_storage::instrument_catalog::securities::Security> = account
+                    .broker()?
+                    .query_json("securities", json!({"symbols":names}))?;
+                for row in rows {
+                    if securities.insert(row.symbol.clone(), row).is_some() {
+                        return Err(crate::runtime::Error::invalid("柜台返回重复证券资料"));
+                    }
+                }
+                securities.retain(|_, row| row.valid());
+            }
             star_board = securities
                 .get("688001.SH")
                 .filter(|star| {
@@ -302,6 +364,16 @@ impl<'a> Pricing<'a> {
             signal,
             session,
         })
+    }
+
+    pub(super) fn order_lots(
+        &self,
+        symbol: &str,
+    ) -> Option<[axile_accounting::engine::OrderLots; 2]> {
+        let row = self.session.get(symbol)?;
+        (self.kind == "linear"
+            && (row.market_quantity_step.is_some() || row.max_quantity.is_some()))
+        .then(|| [row.lots(false), row.lots(true)])
     }
 
     pub(super) fn stock_lot(&self, symbol: &str) -> Option<(u32, u32)> {
@@ -353,6 +425,7 @@ impl<'a> Pricing<'a> {
         instrument: Option<&Instrument>,
         quote: Option<&PriceData>,
         fixed: Option<f64>,
+        algorithm: &Value,
     ) -> crate::runtime::Result<Price> {
         let price = match fixed {
             Some(price) => price,
@@ -387,12 +460,29 @@ impl<'a> Pricing<'a> {
                         .or(Some(0.01)),
                 )
             } else {
-                (Stock::Gm, crate::gm::gm_tick_size(symbol))
+                (Stock::Gm, None)
             };
             let mut spec = stock.specification(symbol, rule, price)?;
             if let Some((_, step)) = self.stock_lot(symbol) {
-                spec.4 = Some(f64::from(step));
-            } else if self.signal && matches!(spec.0.as_str(), "stock") {
+                if !self.signal && rule.get("一手数量").is_some() {
+                    let configured = rule["一手数量"].as_u64().unwrap_or(0);
+                    if configured == 0 || configured % u64::from(step) != 0 {
+                        return Err(crate::runtime::Error::invalid(format!(
+                            "{symbol} 一手数量不符合柜台交易单位"
+                        )));
+                    }
+                } else {
+                    spec.4 = Some(f64::from(step));
+                }
+            } else if !self.signal {
+                return Ok(rejected(
+                    mode(rule),
+                    weight,
+                    self.assets.0,
+                    "COMMON.SIZING.MISSING_SECURITY",
+                    Some("柜台缺少有效证券资料或最小价位，无法安全定量和报价"),
+                ));
+            } else if matches!(spec.0.as_str(), "stock") {
                 return Err(crate::runtime::Error::invalid(format!(
                     "{symbol} 缺少证券资料，请在高级设置中下载"
                 )));
@@ -407,7 +497,22 @@ impl<'a> Pricing<'a> {
         let row = &rule_set.instrument;
         let notional = if weight == 0. { None } else { row.min_notional };
         if self.kind == "linear" {
-            let Some(step) = row.quantity_step.filter(|n| *n > 0.) else {
+            if rule_set.tradable == Some(false) {
+                return Ok(rejected(
+                    mode(rule),
+                    weight,
+                    self.assets.0,
+                    "COMMON.SIZING.NOT_TRADABLE",
+                    Some("合约当前不可交易"),
+                ));
+            }
+            let market = |key: &str| {
+                algorithm["method"] == "SINGLE-MAKER" && algorithm["params"][key] == "MARKET"
+            };
+            let open = rule_set.lots(market("open_order_type"));
+            let close = rule_set.lots(market("close_order_type"));
+            let step = open.step;
+            if step <= 0. || close.step <= 0. {
                 return Ok(rejected(
                     mode(rule),
                     weight,
@@ -439,8 +544,9 @@ impl<'a> Pricing<'a> {
                 Some(step),
                 None,
                 QuantityMinimum {
-                    standard: row.min_quantity,
-                    reduce: rule_set.min_reduce_quantity.filter(|v| *v >= step),
+                    standard: open.minimum.standard,
+                    reduce: close.minimum.reduce.or(close.minimum.standard),
+                    reduce_step: Some(close.step),
                 },
                 notional,
                 Some(price),

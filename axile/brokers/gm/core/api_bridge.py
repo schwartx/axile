@@ -13,7 +13,10 @@ from gm.api import (
     order_volume,
 )
 
+from axile.brokers.gm.reference import security_info
+
 GMSdkOperation: TypeAlias = Literal[
+    "security_info",
     "get_cash",
     "get_position",
     "current",
@@ -25,7 +28,7 @@ GMSdkOperation: TypeAlias = Literal[
 ]
 
 GMBridgeOperation: TypeAlias = GMSdkOperation | Literal["subscribe_symbols"]
-GM_MARKET_OPERATIONS = frozenset({"current", "subscribe_symbols"})
+GM_MARKET_OPERATIONS = frozenset({"current", "subscribe_symbols", "security_info"})
 
 
 def _query_orders(*, unfinished: bool, account_id: str | None) -> list[dict[str, Any]]:
@@ -56,8 +59,6 @@ def _query_orders(*, unfinished: bool, account_id: str | None) -> list[dict[str,
             orders.ParseFromString(payload)
         for order in orders.data:
             row = protobuf_to_dict(order, including_default_value_fields=True, dcls=DictLikeOrder)
-            row["origin_module"] = order.properties.get("origin_module")
-            row["origin_product"] = order.properties.get("origin_product")
             rows.append(row)
     return rows
 
@@ -118,6 +119,7 @@ class GMApiBridge:
                 "get_cash": get_cash,
                 "get_position": get_position,
                 "current": current,
+                "security_info": security_info,
                 "get_orders": get_orders,
                 "get_unfinished_orders": get_unfinished_orders,
                 "get_execution_reports": get_execution_reports,

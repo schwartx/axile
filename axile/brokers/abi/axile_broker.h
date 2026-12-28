@@ -302,7 +302,9 @@ typedef struct {
      of the respective stream to invalidate incomplete increments.
    instruments {keys,by_product} -> Instrument[] (account.proto)
    instrument_rules [symbols] -> {symbol:{multiplier,tick?,quantity_step?,
-     min_quantity?,min_reduce_quantity?,min_notional?,quote_asset?}}
+     min_quantity?,max_quantity?,min_reduce_quantity?,min_notional?,quote_asset?,
+     market_quantity_step?,market_min_quantity?,market_max_quantity?,tradable?}}
+     A market step selects the market bounds instead of the limit bounds.
      A linear contract may provide a separate minimum for closing orders.
      When omitted, min_quantity applies to both legs. Quantity steps and
      opening constraints still apply.

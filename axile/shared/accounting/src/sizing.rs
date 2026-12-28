@@ -10,6 +10,7 @@ use std::collections::HashSet;
 pub struct QuantityMinimum {
     pub standard: Option<f64>,
     pub reduce: Option<f64>,
+    pub reduce_step: Option<f64>,
 }
 
 impl QuantityMinimum {
@@ -256,7 +257,7 @@ impl PlanPosition {
                     Some(0.),
                     Some(0.),
                     Some(current),
-                    step,
+                    limits.reduce_step.or(step),
                     None,
                     None,
                     None,
@@ -323,6 +324,9 @@ impl PlanPosition {
         if !raw.is_finite() {
             return Err(invalid("目标数量无效"));
         }
+        if kind == "linear" && !crate::execution::classify(current, self.long, self.short, raw).1 {
+            step = limits.reduce_step.or(step);
+        }
         let mut target = match kind.as_str() {
             "linear" | "units" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
             "stock" | "board_lot" => {
@@ -372,7 +376,10 @@ impl PlanPosition {
                 crate::execution::classify(current, self.long, self.short, target);
             let boundary = reduced.unwrap_or(current);
             let lot = step.unwrap();
-            let close = quantize((boundary - current).abs(), lot)?;
+            let close = quantize(
+                (boundary - current).abs(),
+                limits.reduce_step.unwrap_or(lot),
+            )?;
             let quantity = if opening {
                 quantize((target - boundary).abs(), lot)?
             } else {

@@ -633,7 +633,7 @@ class ValuationQuote(_message.Message):
     def __init__(self, symbol: _Optional[str] = ..., last_price: _Optional[float] = ..., bids: _Optional[_Iterable[_Union[Level, _Mapping]]] = ..., asks: _Optional[_Iterable[_Union[Level, _Mapping]]] = ..., volume: _Optional[float] = ..., turnover: _Optional[float] = ..., timestamp: _Optional[int] = ..., update_time: _Optional[str] = ..., volume_known: bool = ..., volume_is_cumulative: bool = ..., source: _Optional[str] = ..., time_basis: _Optional[str] = ..., native_symbol: _Optional[str] = ..., exchange_id: _Optional[str] = ..., trading_day: _Optional[str] = ..., received_at: _Optional[float] = ..., lower_limit_price: _Optional[float] = ..., upper_limit_price: _Optional[float] = ..., pre_settlement_price: _Optional[float] = ..., volume_multiple: _Optional[float] = ..., price_tick: _Optional[float] = ..., valuation_reference: bool = ..., valuation_source: _Optional[str] = ..., event_date: _Optional[str] = ..., event_clock: _Optional[str] = ..., event_millisec: _Optional[int] = ..., event_time_source: _Optional[str] = ..., event_time_status: _Optional[str] = ..., event_time_reason: _Optional[str] = ..., raw_trading_day: _Optional[str] = ..., normalized_date: _Optional[str] = ..., price_basis: _Optional[str] = ..., last_trade_price: _Optional[float] = ..., mark_price: _Optional[float] = ..., quote_to_base_rate: _Optional[float] = ..., follow_events: _Optional[_Union[MarkEvents, _Mapping]] = ..., sim_time_us: _Optional[int] = ..., sim_seq: _Optional[int] = ..., valid_until_us: _Optional[int] = ..., field_quality: _Optional[_Union[FieldQuality, _Mapping]] = ..., error: _Optional[str] = ...) -> None: ...
 
 class Instrument(_message.Message):
-    __slots__ = ("exchange", "symbol", "kind", "multiplier", "tick", "expiry", "product", "underlying", "strike", "option_type", "min_limit", "max_limit", "min_market", "max_market", "limits_day")
+    __slots__ = ("exchange", "symbol", "kind", "multiplier", "tick", "expiry", "product", "underlying", "strike", "option_type", "min_limit", "max_limit", "min_market", "max_market", "limits_day", "open_min_limit", "open_max_limit", "open_min_market", "open_max_market")
     EXCHANGE_FIELD_NUMBER: _ClassVar[int]
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
@@ -649,6 +649,10 @@ class Instrument(_message.Message):
     MIN_MARKET_FIELD_NUMBER: _ClassVar[int]
     MAX_MARKET_FIELD_NUMBER: _ClassVar[int]
     LIMITS_DAY_FIELD_NUMBER: _ClassVar[int]
+    OPEN_MIN_LIMIT_FIELD_NUMBER: _ClassVar[int]
+    OPEN_MAX_LIMIT_FIELD_NUMBER: _ClassVar[int]
+    OPEN_MIN_MARKET_FIELD_NUMBER: _ClassVar[int]
+    OPEN_MAX_MARKET_FIELD_NUMBER: _ClassVar[int]
     exchange: str
     symbol: str
     kind: str
@@ -664,7 +668,11 @@ class Instrument(_message.Message):
     min_market: int
     max_market: int
     limits_day: str
-    def __init__(self, exchange: _Optional[str] = ..., symbol: _Optional[str] = ..., kind: _Optional[str] = ..., multiplier: _Optional[float] = ..., tick: _Optional[float] = ..., expiry: _Optional[str] = ..., product: _Optional[str] = ..., underlying: _Optional[str] = ..., strike: _Optional[float] = ..., option_type: _Optional[str] = ..., min_limit: _Optional[int] = ..., max_limit: _Optional[int] = ..., min_market: _Optional[int] = ..., max_market: _Optional[int] = ..., limits_day: _Optional[str] = ...) -> None: ...
+    open_min_limit: int
+    open_max_limit: int
+    open_min_market: int
+    open_max_market: int
+    def __init__(self, exchange: _Optional[str] = ..., symbol: _Optional[str] = ..., kind: _Optional[str] = ..., multiplier: _Optional[float] = ..., tick: _Optional[float] = ..., expiry: _Optional[str] = ..., product: _Optional[str] = ..., underlying: _Optional[str] = ..., strike: _Optional[float] = ..., option_type: _Optional[str] = ..., min_limit: _Optional[int] = ..., max_limit: _Optional[int] = ..., min_market: _Optional[int] = ..., max_market: _Optional[int] = ..., limits_day: _Optional[str] = ..., open_min_limit: _Optional[int] = ..., open_max_limit: _Optional[int] = ..., open_min_market: _Optional[int] = ..., open_max_market: _Optional[int] = ...) -> None: ...
 
 class InstrumentsRequest(_message.Message):
     __slots__ = ("symbols", "products", "save_products")

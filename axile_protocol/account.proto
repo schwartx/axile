@@ -314,6 +314,10 @@ message Instrument {
   optional int32 min_market = 14;
   optional int32 max_market = 15;
   string limits_day = 16;
+  optional int32 open_min_limit = 17;
+  optional int32 open_max_limit = 18;
+  optional int32 open_min_market = 19;
+  optional int32 open_max_market = 20;
 }
 message InstrumentsRequest {
   reserved 1, 3;

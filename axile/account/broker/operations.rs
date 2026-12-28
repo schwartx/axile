@@ -452,6 +452,12 @@ impl Broker {
                 instruments.get(symbol),
                 quote.as_ref(),
                 None,
+                crate::runtime::execution::planning::selected_algorithm(
+                    &account,
+                    &facts["algorithm"],
+                    &facts["product_algorithms"],
+                    symbol,
+                )?,
             )? {
                 Price::Ready(spec, conversion, _) => {
                     inputs.push((symbol.to_owned(), weight, spec, conversion))
@@ -463,7 +469,7 @@ impl Broker {
                         None,
                         account.plugin.id(),
                     );
-                    if row.values.8 == "COMMON.SIZING.ZERO_OPEN_LIMIT" {
+                    if error.is_some() {
                         result["error"] = json!(error);
                     }
                     rejected.insert(symbol.to_owned(), result);

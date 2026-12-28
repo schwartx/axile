@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from gm.api import *  # type: ignore  # noqa: F401, F403
+from gm.api import ExecType_CancelRejected
 from gm.api._errors import GmError
 from gm.csdk.c_sdk import TickLikeDict2  # type: ignore
 from gm.model import DictLikeAccountStatus, DictLikeExecRpt, DictLikeOrder  # type: ignore
@@ -23,6 +24,7 @@ from axile.brokers.gm.common import (
     AccConnectionState,
     convert_gm_trade_to_trade_record,
     from_gm_price,
+    gm_actionable_order_id,
 )
 from axile.brokers.gm.connection import (
     AUTHENTICATION_ERRORS,
@@ -33,6 +35,7 @@ from axile.brokers.gm.connection import (
 )
 from axile.brokers.gm.core.api_bridge import GM_MARKET_OPERATIONS, GMApiBridge, GMBridgeOperation
 from axile.brokers.gm.core.bridge_context import GMStrategyRuntimeContext, get_gm_strategy_runtime_context
+from axile.shared._native._core import gm_to_axile
 from axile.shared._native._trading import Order, PriceData, Trade
 from axile.shared.market_data import MarketDataUnavailableError
 from axile.trace import bind as bind_trace
@@ -365,6 +368,14 @@ def on_execution_report(_context: Context, execrpt: DictLikeExecRpt) -> None:
             stats["execution_report_received"] += 1
 
         if broker:
+            if execrpt.exec_type == ExecType_CancelRejected:
+                row = dict(execrpt)
+                order_id = gm_actionable_order_id(row)
+                if broker.account_id and row.get("account_id") == broker.account_id and order_id and row.get("symbol"):
+                    report_id = row.get("exec_id") or row.get("sno") or row.get("created_at")
+                    reason = row.get("ord_rej_reason_detail") or "掘金拒绝撤单"
+                    broker.on_cancel_rejected(gm_to_axile(row["symbol"]), order_id, str(report_id), str(reason))
+                return
             trade_record = _convert_execrpt_to_trade(execrpt)
             if trade_record is not None and trade_record.account_id == broker.account_id:
                 broker.on_trade(trade_record)

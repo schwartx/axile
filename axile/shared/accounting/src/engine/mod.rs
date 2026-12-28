@@ -50,6 +50,13 @@ enum Queue {
     Finished,
 }
 
+#[derive(Clone, Copy)]
+pub struct OrderLots {
+    pub step: f64,
+    pub minimum: crate::sizing::QuantityMinimum,
+    pub max: Option<f64>,
+}
+
 /// 交易所上下限、计价格点与最小金额是外部规则。实际可用量每次都从账本重算。
 #[derive(Default)]
 pub struct Rules {
@@ -57,6 +64,7 @@ pub struct Rules {
     pub dual: bool,
     pub stock: bool,
     pub stock_lot: Option<(u32, u32)>,
+    pub lots: Option<[OrderLots; 2]>,
     pub clear: bool,
     pub step: Option<f64>,
     pub min_notional: f64,
@@ -64,6 +72,8 @@ pub struct Rules {
     pub tick: Option<f64>,
     pub limit: (Option<u64>, Option<u64>),
     pub market: (Option<u64>, Option<u64>),
+    pub open_limit: (Option<u64>, Option<u64>),
+    pub open_market: (Option<u64>, Option<u64>),
     pub close: Option<crate::futures::Policy>,
 }
 

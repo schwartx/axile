@@ -72,7 +72,7 @@ impl Instrument {
         &self.0.option_type
     }
     #[new]
-    #[pyo3(signature=(exchange,symbol,kind,multiplier,tick,expiry="",*,product="",underlying="",strike=None,option_type="",min_limit=None,max_limit=None,min_market=None,max_market=None))]
+    #[pyo3(signature=(exchange,symbol,kind,multiplier,tick,expiry="",*,product="",underlying="",strike=None,option_type="",min_limit=None,max_limit=None,min_market=None,max_market=None,open_min_limit=None,open_max_limit=None,open_min_market=None,open_max_market=None))]
     fn new(
         exchange: String,
         symbol: String,
@@ -88,6 +88,10 @@ impl Instrument {
         max_limit: Option<i32>,
         min_market: Option<i32>,
         max_market: Option<i32>,
+        open_min_limit: Option<i32>,
+        open_max_limit: Option<i32>,
+        open_min_market: Option<i32>,
+        open_max_market: Option<i32>,
     ) -> Self {
         Self(pb::Instrument {
             exchange,
@@ -104,6 +108,10 @@ impl Instrument {
             max_limit,
             min_market,
             max_market,
+            open_min_limit,
+            open_max_limit,
+            open_min_market,
+            open_max_market,
             ..Default::default()
         })
     }
