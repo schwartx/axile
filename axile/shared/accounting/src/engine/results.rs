@@ -209,6 +209,10 @@ impl Driver {
                     Some(Failure::blocked(
                         "COMMON.TARGET.NOT_REACHED",
                         match (actual, target) {
+                            (Some(_), Some(0.0)) if job.plan.clear_sides => {
+                                let (_, long, short, ..) = book.position_quantities(&job.symbol)?;
+                                format!("清仓未完成，剩余多仓 {long}，空仓 {short}")
+                            }
                             (Some(net), Some(goal)) => {
                                 format!("目标未完成，持仓 {net}，目标 {goal}")
                             }

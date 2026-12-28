@@ -261,7 +261,7 @@ fn asset_context(result: &Value, inputs: &Value, target: &Value) -> (Value, Valu
                 &["volume", "available_volume", "market_value", "avg_price"],
             );
             let symbol = position["symbol"].as_str().unwrap_or("");
-            value["target_volume"] = target.get(symbol).cloned().unwrap_or(json!(0));
+            value["target_volume"] = target.get(symbol).cloned().unwrap_or(Value::Null);
             value["target_weight"] = if inputs["target_mode"] == "quantity" {
                 Value::Null
             } else {
@@ -320,7 +320,7 @@ fn legacy_variables(
     let total = number(&assets["total_assets"]);
     let usable = !positions.is_null();
     let legacy_positions = positions.as_array().map(|positions| positions.iter().filter(|position| number(&position["market_value"]).map_or(true,|value| !(value<=0.0))).map(|position| {
-        json!({"symbol":position["symbol"],"direction":position["direction"],"market_value":decimal(&position["market_value"],2,"暂无有效行情"),"volume":decimal(&position["volume"],4,"0.0000"),"target_volume":decimal(&position["target_volume"],4,"0.0000"),"rate":match (number(&position["market_value"]),total) {(Some(value),Some(total)) if total>0.0=>format!("{}%",formatted_number(value/total*100.0,2)),_=>"—".into()}})
+        json!({"symbol":position["symbol"],"direction":position["direction"],"market_value":decimal(&position["market_value"],2,"暂无有效行情"),"volume":decimal(&position["volume"],4,"0.0000"),"target_volume":decimal(&position["target_volume"],4,"—"),"rate":match (number(&position["market_value"]),total) {(Some(value),Some(total)) if total>0.0=>format!("{}%",formatted_number(value/total*100.0,2)),_=>"—".into()}})
     }).collect::<Vec<_>>()).unwrap_or_else(|| vec![json!({"symbol":"未获取","direction":"—","market_value":"未获取","volume":"—","target_volume":"—","rate":"—"})]);
     let legacy_trades: Vec<_> = trades.iter().map(|trade| {
         let order = orders.iter().rev().find(|order| order["symbol"]==trade["symbol"] && order["order_id"]==trade["order_id"]);

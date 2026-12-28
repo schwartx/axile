@@ -616,6 +616,34 @@ fn symbol_row(
         "orders":orders})
 }
 
+// 显式清仓核对实际剩仓。净仓为零仍可能同时持有多空两侧。
+fn remaining(assets: &Value, symbol: &str) -> Option<(f64, f64)> {
+    if degraded(assets) || assets["positions_known"] == false {
+        return None;
+    }
+    let (mut long, mut short) = (0., 0.);
+    for p in assets["positions"].as_array()? {
+        if p["symbol"].as_str()?.is_empty() {
+            return None;
+        }
+        if p["symbol"] != symbol {
+            continue;
+        }
+        let qty = number(&p["volume"])?;
+        if qty == 0. {
+            continue;
+        }
+        match text(&p["direction"]).to_uppercase().as_str() {
+            "空头" | "SHORT" => short += qty.abs(),
+            "多头" | "LONG" => long += qty.abs(),
+            "净" | "NET" if qty < 0. => short -= qty,
+            "净" | "NET" => long += qty,
+            _ => return None,
+        }
+    }
+    Some((long, short))
+}
+
 fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value {
     let after = &result["account_assets"];
     let before_positions = positions(before);
@@ -640,6 +668,25 @@ fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value 
                 prices,
             );
             row["position_observed"] = json!(observed(after, &after_positions, symbol));
+            if matches!(prices, OrderPrices::Confirmed)
+                && result["execution_kind"] == "clear_positions"
+            {
+                let legs = if pending {
+                    None
+                } else {
+                    remaining(after, symbol)
+                };
+                let reached = legs.map(|(long, short)| long == 0. && short == 0.);
+                row["reached"] = json!(reached);
+                row["attained_ratio"] = json!((reached == Some(true)).then_some(1.0));
+                row["remaining_long"] = json!(legs.map(|p| p.0));
+                row["remaining_short"] = json!(legs.map(|p| p.1));
+                if legs.is_none() {
+                    row["after"] = Value::Null;
+                    row["moved"] = Value::Null;
+                    row["drift"] = Value::Null;
+                }
+            }
             symbols.push(row);
         }
     }

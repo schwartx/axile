@@ -288,7 +288,8 @@ function SymbolChainRow({
     ? `${sideText === '买' ? '买到' : '卖出'} ${fmtQty(s.filled, units)}` : ''
   const plannedDelta = s.target != null && s.observedBefore != null ? s.target - s.observedBefore : null
   const content = <>
-      {s.reached === false && s.target != null && s.observedAfter != null &&
+      {s.remaining ? <div className="text-sm text-warn">清仓未完成 · 剩余多仓 {fmtQty(s.remaining.long, units)} · 空仓 {fmtQty(s.remaining.short, units)}</div>
+        : s.reached === false && s.target != null && s.observedAfter != null &&
         <div className="text-sm text-warn">目标 {fmtPosition(s.target, units)} · 实际 {fmtPosition(s.observedAfter, units)} · 相差 {fmtQty(s.target - s.observedAfter, units)}</div>}
       {s.positionPending && (
         <div className="num mt-0.5 text-[13px] text-warn">

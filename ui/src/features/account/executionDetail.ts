@@ -46,6 +46,7 @@ export interface SymbolChain {
   after: number | null
   observedBefore: number | null
   observedAfter: number | null
+  remaining?: { long: number; short: number }
   positionPending: boolean
   queriedAfter: number | null
   expectedAfter: number | null
@@ -413,6 +414,9 @@ function buildSymbolChain(
     reason = asStr(recon.outcome_reason) || skipReason || '非交易时段，已正常跳过'
   }
 
+  const long = asNum(recon.remaining_long), short = asNum(recon.remaining_short)
+  const remaining = reached === false && long != null && short != null ? { long, short } : undefined
+  if (remaining && /^(目标未完成，持仓|清仓未完成，剩余多仓)/.test(reason)) reason = ''
   const filled = asNum(recon.filled) ?? 0
   const terminalStatus = order?.terminalStatus ?? null
   const canceled = terminalStatus === '已撤销' || terminalStatus === '已拒绝'
@@ -430,6 +434,7 @@ function buildSymbolChain(
     after,
     observedBefore: before,
     observedAfter: after,
+    remaining,
     positionPending,
     queriedAfter: asNum(recon.position_observed),
     expectedAfter: asNum(recon.expected_volume),
