@@ -9,7 +9,7 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { AccountBasicDialog } from '@/features/account/AccountBasicDialog'
 import { AccountLeverageDialog } from '@/features/account/AccountLeverageDialog'
 import { AccountSymbolsDialog } from '@/features/account/AccountSymbolsDialog'
-import { accountSettingsUrl, notifyAccountSettingsSave, subscribeAccountSettingsSave, readAccountSettings, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
+import { accountSettingsUrl, subscribeAccountSettingsSave, readAccountSettings, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
 import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
 import { EditLoading } from '@/features/account/editUi'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
@@ -26,7 +26,6 @@ import { AccountHoldingsSection } from '@/pages/AccountHoldingsPage'
 import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
-import type { Account } from '@/types/api'
 
 const categories = [
   { id: 'basic', label: '基本信息', Icon: UserRound },
@@ -92,8 +91,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   const leverageBroker = signal ? (broker && market ? { ...broker, ui: market.ui } : undefined) : broker
   const refresh = account.refresh
   useEffect(() => subscribeAccountSettingsSave(accountId, () => { void refresh() }), [accountId, refresh])
-  const onSaved = (updated: Account) => {
-    notifyAccountSettingsSave(accountId, updated)
+  const onSaved = () => {
     useToastStore.getState().toast('设置已保存')
   }
   const available = categories.filter(({ id }) => data?.archived_at ? id === 'holdings'
@@ -110,7 +108,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       case 'basic': return <AccountBasicDialog accountId={accountId} name={data.name} remark={data.remark} notification={data} onSaved={onSaved} {...writes} />
       case 'parameters':
       case 'quotes': return <SignalAccountDataPage id={accountId} account={data} section={id} onSaved={onSaved} {...writes} />
-      case 'connection': return <AccountConnectionSettings account={data} onRefresh={account.refresh} {...writes} />
+      case 'connection': return <AccountConnectionSettings account={data} {...writes} />
       case 'leverage': return leverageBroker
         ? <AccountLeverageDialog accountId={accountId} account={data} broker={leverageBroker} onSaved={onSaved} {...writes} />
         : catalogError || brokers
@@ -135,7 +133,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
             </section>}
         </div>
       </div>
-      case 'timer': return <AccountTimerSettings account={data} onRefresh={account.refresh} {...writes} />
+      case 'timer': return <AccountTimerSettings account={data} {...writes} />
     }
   }
   const fields: Partial<Record<AccountSettingsSection, string[]>> = {

@@ -293,10 +293,7 @@ export function AccountDetail({
       const updated = await updateAccount(accountId, { is_started: next })
       if (!updated) return
       if (generation !== toggleGeneration.current) return
-      setStartedOverride(updated.is_started)
       toast(next ? '已启动自动执行' : '已暂停自动执行')
-      account.refresh()
-      nextRun.refresh()
     } catch (e) {
       if (generation !== toggleGeneration.current) return
       setStartedOverride(null)

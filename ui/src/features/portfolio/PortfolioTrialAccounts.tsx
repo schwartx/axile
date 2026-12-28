@@ -1,14 +1,14 @@
 import { updateAccount } from '@/features/account/updateAccount'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { Settings } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Chip } from '@/components/ui/Card'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { Select } from '@/components/ui/Select'
 import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
 import { AccountSymbolsPopover, type SymbolDraft } from '@/features/account/AccountSymbolsDialog'
-import { notifyAccountSettingsSave, subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
+import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useRead } from '@/lib/hooks/useRead'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { describeLeverage, describeSymbolControl, writeAccountConfigSummary } from '@/features/account/configSummary'
@@ -53,6 +53,7 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
   } | null>(null)
   const overrides = leverageDraft?.overrides
   const saveState = usePythonSave()
+  const readback = useRef<Promise<void> | null>(null)
   const apply = (next: TrialLeverageOverrides | null, invalid: boolean, changes: TrialLeverageOverrides) => {
     setLeverageDraft(next || invalid ? { overrides: next, invalid, changes } : null)
     onLeverageChange(id, next, invalid)
@@ -66,8 +67,8 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
   const save = () => saveState.save(!symbols?.editing && !leverageDraft?.invalid, async () => {
     const updated = await updateAccount(id, { ...leverageDraft?.changes, ...symbols?.patch })
     if (!updated) return
-    await refresh()
-    notifyAccountSettingsSave(id, updated)
+    // 保存确认事件已启动读回，等新配置到位后再清空试算草稿。
+    await readback.current
     reset()
   })
   useEffect(() => () => onLeverageChange(id, null, false), [id, onLeverageChange])
@@ -75,8 +76,8 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
     writeAccountConfigSummary(id, updated, { showShortLeverage: showShort })
     useDomainStore.setState(state => ({ accounts: state.accounts?.map(item => item.account_id === id
       ? { ...item, long_leverage: updated.long_leverage, short_leverage: updated.short_leverage } : item) ?? null }))
-    if (!saveState.saving) void refresh()
-  }), [id, refresh, showShort, saveState.saving])
+    readback.current = refresh()
+  }), [id, refresh, showShort])
   const leverage = describeLeverage(
     overrides?.long_leverage ?? account.long_leverage ?? data?.long_leverage ?? broker?.defaults.long_leverage ?? null,
     overrides?.short_leverage ?? account.short_leverage ?? data?.short_leverage ?? broker?.defaults.short_leverage ?? null,

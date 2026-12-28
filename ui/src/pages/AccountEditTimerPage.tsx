@@ -2,7 +2,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import type { Account } from '@/types/api'
 import { useToastStore } from '@/stores/ui'
-import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import {
   gmTimerSessions,
   describeCron,
@@ -22,9 +21,8 @@ import {
   EditSaveBar,
 } from '@/features/account/editUi'
 
-export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }: {
+export function AccountTimerSettings({ account: acc, onSavingChange }: {
   account: Account
-  onRefresh: () => void
   onSavingChange?: (saving: boolean) => void
 }) {
   const accountId = acc.id!
@@ -78,10 +76,7 @@ export function AccountTimerSettings({ account: acc, onRefresh, onSavingChange }
   const save = () => {
     if (err) return toast(`执行节奏有误：${err}`)
     if (!change) return toast('没有改动')
-    void saveSettings(change, (updated) => {
-      notifyAccountSettingsSave(accountId, updated)
-      onRefresh()
-    })
+    void saveSettings(change)
   }
 
   return (

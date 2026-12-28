@@ -38,7 +38,6 @@ import { useLiveControl } from '@/stores/liveControl'
 import { getAccount, getAccountControlPolicy } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
-import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import type {
   AccountControlOperationMeta,
   AccountControlOperationOverride,
@@ -689,7 +688,6 @@ export function AccountControlSettings({ accountId, onSavingChange }: {
         account_control_override: normalized,
       })
       if (!updated) return
-      notifyAccountSettingsSave(accountId, updated)
       toast('已保存，下次执行生效')
       // 保存后留在本页：刷新 dirty 基线（acc 的 preset 与 model.override），
       // 否则底栏不会收敛（此前靠跳页卸载掩盖）。

@@ -1,3 +1,4 @@
+import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { updateAccount } from '@/features/account/updateAccount'
 import { assertPythonBaseline } from '@/components/ui/pythonWorkbenchState'
 import { useSavedCodeDiff } from '@/components/ui/useSavedCodeDiff'
@@ -85,7 +86,9 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
         const { account_config: current } = await getSignalConfig(id)
         const actual = parameterConfig(configToSignalDraft(current), domestic)
         if (JSON.stringify(actual) !== JSON.stringify(account_config)) throw cause
-        return getAccount(id)
+        const confirmed = await getAccount(id)
+        notifyAccountSettingsSave(id, confirmed)
+        return confirmed
       })
       if (!updated) return
       const field = 'quoteCode'

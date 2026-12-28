@@ -13,7 +13,6 @@ import { replayRecordingPatch } from '@/features/replay/accountSetting'
 import { getAccount } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
-import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useBrokerDescriptor } from '@/stores/brokers'
 import {
   writeAccountConfigSummary,
@@ -173,7 +172,6 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
     try {
       const updated = await updateAccount(accountId, patch)
       if (!updated) return
-      notifyAccountSettingsSave(accountId, updated)
       if (!alive.current) return
       setSavedAccount(updated)
       writeAlgorithmAccountPreview(accountId, updated)
