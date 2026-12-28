@@ -157,6 +157,7 @@ fn compare(data: &Value, currency: &str, day: &str) -> Vec<Value> {
         item["downloaded_at_us"] = data["downloaded_at_us"].clone();
         item["value_currency"] = json!(currency);
         item["rate"] = json!(1.);
+        item["rate_source"] = Value::Null;
         item["previous"] = Value::Null;
         let kind = text(row, "kind");
         let symbol = text(row, "symbol");
@@ -199,7 +200,7 @@ fn compare(data: &Value, currency: &str, day: &str) -> Vec<Value> {
         items.push(json!({"kind":"income","entry_type":saved["kind"],"key":saved["external_id"],"day":day,
             "symbol":saved["symbol"],"trade_id":text(saved,"trade_id"),"occurred_at":saved["occurred_at"],
             "currency":saved["currency"],"value_currency":saved["value_currency"],"rate":saved["rate"],
-            "rate_at_us":saved["rate_at_us"],"amount":saved["amount"],"previous":saved["amount"],
+            "rate_at_us":saved["rate_at_us"],"rate_source":saved["rate_source"],"amount":saved["amount"],"previous":saved["amount"],
             "saved":saved,"undo":true,"local_only":true,"conflict":true,"selectable":false,"status":"仅有本地修正"}));
     }
     items
@@ -216,6 +217,7 @@ fn saved_status(
         item["undo"] = json!(true);
         item["saved"] = saved.clone();
         item["rate"] = saved["rate"].clone();
+        item["rate_source"] = saved["rate_source"].clone();
         item["rate_at_us"] = saved["rate_at_us"].clone();
     }
     if saved["status"] != "active" {
@@ -298,6 +300,7 @@ fn trade_status(item: &mut Value, matches: &[&Value], duplicate: bool) -> Option
             return Some("缺少成交汇率");
         }
         item["rate"] = fill["rate"].clone();
+        item["rate_source"] = json!("fill");
     }
     None
 }
@@ -309,6 +312,7 @@ fn rate_status(item: &mut Value, rates: &[&Value]) -> Option<&'static str> {
         item["needs_rate"] = json!(true);
         return Some("缺少历史汇率");
     };
+    item["rate_source"] = json!("trade");
     item["rate_at_us"] = rate["trade_time_us"].clone();
     item["rate"] = rate["rate"].clone();
     None

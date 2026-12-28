@@ -54,7 +54,7 @@ fn preview(c: &Connection, account: i64, key: &str, q: &Value) -> Result<Value, 
         .map_err(sql)?;
     // Accepted adjustments outlive downloads, including on a transferred account.
     let mut known = rows(c, "SELECT a.external_id,a.kind,a.amount,a.currency,a.occurred_at_us,a.symbol,'active' status,
-        a.rate,a.rate_at_us,a.trade_key,a.value_currency,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id
+        a.rate,a.rate_at_us,a.rate_source,a.trade_key,a.value_currency,CAST(json_extract(t.trade_id,'$') AS TEXT) trade_id
         FROM account_income_adjustment a LEFT JOIN account_trade t
         ON t.account_id=a.account_id AND t.trade_key=a.trade_key
         WHERE a.account_id=?1 AND a.occurred_at_us>=?2 AND a.occurred_at_us<?3
@@ -191,10 +191,10 @@ pub(super) fn apply(
                 .ok_or_else(|| invalid("修正不在当前绩效范围"))?;
             let removed=c.execute("DELETE FROM account_income_adjustment WHERE account_id=?1 AND external_id=?2
                 AND kind=?3 AND occurred_at_us=?4 AND symbol=?5 AND amount=?6 AND currency=?7 AND rate=?8
-                AND value_currency=?9 AND trade_key IS ?10 AND rate_at_us IS ?11",
+                AND value_currency=?9 AND trade_key IS ?10 AND rate_at_us IS ?11 AND rate_source IS ?12",
                 params![account,item["key"].as_str(),saved["kind"].as_str(),original,saved["symbol"].as_str(),
                 saved["amount"].as_f64(),saved["currency"].as_str(),saved["rate"].as_f64(),saved["value_currency"].as_str(),
-                saved["trade_key"].as_str(),saved["rate_at_us"].as_i64()]).map_err(sql)?;
+                saved["trade_key"].as_str(),saved["rate_at_us"].as_i64(),saved["rate_source"].as_str()]).map_err(sql)?;
             if removed != 1 {
                 return Err(invalid("修正已变化，请重新核对"));
             }
@@ -256,10 +256,10 @@ fn insert_adjustment(
     let inserted = c
         .execute(
             "INSERT INTO account_income_adjustment
-        SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11
+        SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12
         WHERE ?3!='fee' OR EXISTS(SELECT 1 FROM account_trade t
         WHERE t.account_id=?1 AND t.trade_key=?10 AND t.symbol=?5
-        AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?12)
+        AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?13)
         ON CONFLICT DO NOTHING",
             params![
                 account,
@@ -273,6 +273,7 @@ fn insert_adjustment(
                 item["value_currency"].as_str(),
                 key,
                 item["rate_at_us"].as_i64(),
+                item["rate_source"].as_str(),
                 item["trade_id"].as_str()
             ],
         )

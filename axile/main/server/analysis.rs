@@ -412,6 +412,7 @@ pub(super) async fn supplement_rates(
             if (rate * item["amount"].as_f64().unwrap()).is_finite() {
                 item["rate"] = json!(rate);
                 item["rate_at_us"] = json!(at * 1000);
+                item["rate_source"] = json!("spot_close");
                 item["status"] = json!("可采用");
                 item["selectable"] = json!(true);
                 item["conflict"] = json!(false);
