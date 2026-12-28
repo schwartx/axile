@@ -60,10 +60,10 @@ class PovParams:
 
     def validate(self) -> None:
         """限制跟量时限，使其至少容纳一个决策间隔。"""
-        if self.max_duration < self.interval_seconds:
+        if self.max_duration <= self.interval_seconds:
             raise ValueError(
-                f"max_duration（{self.max_duration}秒）不应小于 interval_seconds"
-                f"（{self.interval_seconds}秒），否则无法完成一个轮询。"
+                f"max_duration（{self.max_duration}秒）必须大于 interval_seconds"
+                f"（{self.interval_seconds}秒），否则截止前无法进行首次跟量决策。"
             )
 
 

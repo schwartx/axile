@@ -28,8 +28,8 @@ export function validateAlgorithmParams(params: Record<string, unknown>, info: A
   if (info.name === 'TWAP' && Number(params.total_duration) / Number(params.slices) < 0.1) {
     return '单片间隔需至少 0.1 秒，请增加执行时长或减少切片数量'
   }
-  if (info.name === 'POV' && Number(params.max_duration) < Number(params.interval_seconds)) {
-    return '跟量时限不能小于下单间隔'
+  if (info.name === 'POV' && Number(params.max_duration) <= Number(params.interval_seconds)) {
+    return '跟量时限必须大于下单间隔'
   }
   if (params.chase_enabled === true && 'chase_ticks' in params && 'max_chase_count' in params && 'chase_interval' in params) {
     const ticks = Number(params.chase_ticks)
