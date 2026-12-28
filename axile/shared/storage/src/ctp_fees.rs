@@ -584,10 +584,7 @@ pub(crate) fn exclude_baseline_fills(
     let mut query = c.prepare_cached(&format!("SELECT asset_id,currency,update_time_us,extra,total_asset
         FROM business_asset_snapshot WHERE source='real' AND observation_valid=1 AND positions_kind='array'
         AND update_time_us IS NOT NULL AND currency IS NOT NULL AND extra IS NOT NULL
-        AND asset_id=CASE WHEN ?2 IS NOT NULL THEN (
-            SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
-        ) ELSE (SELECT s.asset_fact_id {} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1) END",
-        crate::performance::MANUAL_ASSETS))?;
+        AND asset_id={}", crate::performance::observation_asset_id()))?;
     let Some(base) = read_snapshot(c, &mut query, (state.account_id, state.baseline_id, at))?
     else {
         return Ok(());

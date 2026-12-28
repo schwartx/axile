@@ -173,13 +173,22 @@ fn load(
             "SELECT supplement FROM account_trade WHERE supplement IS NOT NULL AND account_id=?1
       AND trade_time_us>?2 AND trade_time_us<=?3+86400000000
       AND CASE WHEN json_extract(supplement,'$.settlement_day') IS NULL THEN trade_time_us<=?3
-        ELSE (?4 OR json_extract(supplement,'$.settlement_day')>coalesce(date(?2/1000000,'unixepoch','+8 hours'),''))
+        ELSE json_extract(supplement,'$.settlement_day')>coalesce(date(?2/1000000,'unixepoch','+8 hours',?4),'')
          AND json_extract(supplement,'$.settlement_day')<=coalesce(date(?3/1000000,'unixepoch','+8 hours'),'9999-12-31')
       END ORDER BY trade_time_us,trade_key",
         )
         .map_err(sql)?;
     let mut cursor = stmt
-        .query(params![account, after, until, include_opening_day])
+        .query(params![
+            account,
+            after,
+            until,
+            if include_opening_day {
+                "-1 day"
+            } else {
+                "+0 days"
+            }
+        ])
         .map_err(sql)?;
     let mut trades = Vec::new();
     let mut seen = std::collections::BTreeSet::new();

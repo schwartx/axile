@@ -58,13 +58,18 @@ struct Sample {
 
 impl Sample {
     fn matches_day(&self, c: &Connection, account: i64, day: &str) -> Result<bool, String> {
-        let trading_day: Option<String> = c.prepare_cached(&format!(
-            "SELECT json_extract(extra,'$.trading_day') FROM business_asset_snapshot
-             WHERE asset_id=CASE WHEN ?2 IS NOT NULL THEN (
-                 SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
-             ) ELSE (SELECT s.asset_fact_id {MANUAL_ASSETS} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1) END"
-        )).map_err(database_error)?.query_row(rusqlite::params![account,self.id,self.time],|r|r.get(0))
-          .optional().map_err(database_error)?.flatten();
+        let mut stmt = c
+            .prepare_cached(&format!(
+                "SELECT CAST(json_extract(extra,'$.trading_day') AS TEXT)
+                 FROM business_asset_snapshot WHERE asset_id={}",
+                observation_asset_id()
+            ))
+            .map_err(database_error)?;
+        let trading_day: Option<String> = stmt
+            .query_row(rusqlite::params![account, self.id, self.time], |r| r.get(0))
+            .optional()
+            .map_err(database_error)?
+            .flatten();
         Ok(trading_day
             .filter(|v| !v.is_empty())
             .is_none_or(|value| value.replace('-', "") == day.replace('-', "")))
@@ -219,6 +224,18 @@ pub(crate) const MANUAL_ASSETS: &str = "FROM account_asset_snapshot s
     JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id AND a.account_snapshot_id=s.id
     WHERE s.account_id=?1 AND s.source='manual' AND a.source='real'
       AND a.observation_valid=1 AND a.total_asset IS NOT NULL";
+
+// 同一观测的交易日、持仓和累计成交必须来自同一份资产快照。
+// 参数按账户、执行记录（可空）、观测时刻绑定。
+pub(crate) fn observation_asset_id() -> String {
+    format!(
+        "CASE WHEN ?2 IS NOT NULL THEN (
+        SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
+    ) ELSE (
+        SELECT s.asset_fact_id {MANUAL_ASSETS} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1
+    ) END"
+    )
+}
 
 pub(crate) fn bounds(c: &Connection, account: i64) -> rusqlite::Result<(Option<i64>, Option<i64>)> {
     c.query_row(
