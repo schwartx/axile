@@ -12,6 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// 两个入口均按半开查询区间与录制覆盖的首末事件时间相交选取。
+pub(super) const OVERLAP: &str = "watermark>=?1 AND (SELECT first_time FROM location_pages WHERE recording=id ORDER BY first_seq LIMIT 1)<?2";
+
 fn database(account: &Path) -> Result<Connection> {
     let path = account.join(".replay-v2.sqlite");
     files::reject_links(&path)?;
@@ -81,7 +84,11 @@ pub(super) fn collect(
             continue;
         }
         let db = database(&account)?;
-        let mut stmt = db.prepare("SELECT id,commit_id FROM recordings WHERE seq>0 AND watermark>=?1 AND (SELECT first_time FROM location_pages WHERE recording=id ORDER BY first_seq LIMIT 1)<?2 LIMIT 65").map_err(invalid)?;
+        let mut stmt = db
+            .prepare(&format!(
+                "SELECT id,commit_id FROM recordings WHERE seq>0 AND {OVERLAP} LIMIT 65"
+            ))
+            .map_err(invalid)?;
         let mut queue = stmt
             .query_map(params![start, end], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -577,6 +584,7 @@ pub(super) fn prune_live(
     name: &str,
     entry: &Entry,
     cutoff: i64,
+    plan: &super::package::Plan,
 ) -> Result<(bool, bool)> {
     let path = base.join(name);
     let tombstone = path.with_extension("mcap.deleted");
@@ -624,6 +632,23 @@ pub(super) fn prune_live(
         .map_err(invalid)?;
     let mut removed = false;
     if !retired && (path.exists() || tombstone.exists()) {
+        // 相交的封口段可以整段发送，只有完全位于接收范围内的段才可清理。
+        // 保留期内不重读整份录制。真正删除前仍在事务内复核封口、水位与引用。
+        let bounds = db.query_row(
+            "SELECT (SELECT first_time FROM location_pages WHERE recording=?1 ORDER BY first_seq LIMIT 1),watermark FROM recordings WHERE id=?1",
+            [recording], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, i64>(1)?))
+        ).optional().map_err(invalid)?;
+        let Some((Some(first), last)) = bounds else {
+            return Ok((false, false));
+        };
+        if plan.start.is_some_and(|t| first < t.timestamp_micros())
+            || plan.end.is_some_and(|t| last >= t.timestamp_micros())
+        {
+            return Ok((false, false));
+        }
+        if last >= cutoff {
+            return Ok((false, true));
+        }
         let source = if path.exists() { &path } else { &tombstone };
         if fs::metadata(source).map_err(invalid)?.len() != entry.size
             || files::digest(source)? != entry.sha256

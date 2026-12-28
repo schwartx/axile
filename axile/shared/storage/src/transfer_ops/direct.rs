@@ -8,17 +8,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-fn limits(plan: &Plan, days: Option<u32>, now: i64) -> (i64, i64) {
-    let start = plan.start.map(|time| time.timestamp_micros()).unwrap_or(0);
-    let end = days
-        .map(|days| now - i64::from(days) * 86_400_000_000)
-        .unwrap_or(now);
-    (
-        start,
-        end.min(plan.end.map(|time| time.timestamp_micros()).unwrap_or(now)),
-    )
-}
-
 const RECORD_TABLES: &[&str] = &[
     "account_manual_fee",
     "business_asset_binding",
@@ -127,6 +116,15 @@ fn hash_rows(
 fn account_digest(c: &Connection) -> Result<Option<String>> {
     let mut hash = Sha256::new();
     let mut any = false;
+    // 调度开关和更新时间不是接收端需要跟随的配置。对配置回改也使用最近一次确认。
+    for (table, sql) in [
+        ("account", "SELECT id,name,market,broker_type,remark,brokerage,portfolio_id,created_at_us,copied_from_account_id,copied_from_account_name,archived_at_us FROM main.account"),
+        ("account_settings", "SELECT account_id,connection,execution,json_remove(schedule,'$.is_started'),notification,backtest FROM main.account_settings"),
+        ("portfolio", "SELECT * FROM main.portfolio"),
+        ("account_change", "SELECT * FROM main.account_change WHERE field!='is_started'"),
+    ] {
+        any |= hash_rows(c, &mut hash, table, sql, [])?;
+    }
     for table in [
         "account_cash_flow",
         "account_cash_flow_revision",
@@ -185,11 +183,12 @@ fn recordings(
         }
         let connection = Connection::open_with_flags(index, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(invalid)?;
-        let mut statement = connection.prepare(
-            "SELECT id FROM recordings r WHERE state='closed' AND seq>0 AND watermark>=?1 AND watermark<?2
+        let overlap = super::raw::OVERLAP;
+        let mut statement = connection.prepare(&format!(
+            "SELECT id FROM recordings r WHERE state='closed' AND seq>0 AND {overlap}
              AND NOT EXISTS(SELECT 1 FROM content_refs WHERE recording<>target AND (recording=r.id OR target=r.id))
              ORDER BY watermark,id"
-        ).map_err(invalid)?;
+        )).map_err(invalid)?;
         for id in statement
             .query_map(params![start, end], |row| row.get::<_, String>(0))
             .map_err(invalid)?
@@ -235,7 +234,6 @@ fn payload(
     database: &str,
     start: i64,
     end: i64,
-    retention: bool,
     confirmed: &BTreeMap<String, BTreeSet<String>>,
     limit: usize,
 ) -> Result<Payload> {
@@ -249,7 +247,6 @@ fn payload(
     let mut candidates = connection.prepare(
         "SELECT id,execution_id FROM source.executerecord r
          WHERE execution_id IS NOT NULL AND created_at_us>=?1 AND created_at_us<?2
-         AND (NOT ?3 OR id<(SELECT max(id) FROM source.executerecord))
          AND NOT EXISTS(SELECT 1 FROM source.execution_receipt i WHERE i.execution_id=r.execution_id AND i.outcome IS NULL)
          ORDER BY id"
     ).map_err(invalid)?;
@@ -257,7 +254,7 @@ fn payload(
     let mut pending = Vec::new();
     let mut acknowledged = Vec::new();
     for candidate in candidates
-        .query_map(params![start, end, retention], |row| {
+        .query_map(params![start, end], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(invalid)?
@@ -351,14 +348,7 @@ fn payload(
                 && revisions.len() > 1
             {
                 drop(connection);
-                return payload(
-                    database,
-                    start,
-                    end,
-                    retention,
-                    confirmed,
-                    revisions.len() / 2,
-                );
+                return payload(database, start, end, confirmed, revisions.len() / 2);
             }
             return Err(invalid(error));
         }
@@ -397,21 +387,15 @@ pub(super) fn prepare(database: &str, request: &Value) -> Result<Value> {
     }
     let (confirmed_recordings, confirmed_executions, confirmed_account) =
         super::state::confirmed_direct(database, source, requester, &plan)?;
-    let (start, end) = limits(&plan, plan.replay_days, now);
+    // 保留期限与最高 ID 只约束确认后的删除，不裁剪可发送的快照。
+    let start = plan.start.map_or(0, |t| t.timestamp_micros());
+    let end = plan.end.map_or(now, |t| t.timestamp_micros().min(now));
     let (mut entries, recording_stamps) = recordings(&base, start, end, &confirmed_recordings)?;
-    let (start, end) = limits(&plan, plan.execution_days, now);
     let Payload {
         data,
         executions: execution_digests,
         account: account_digest,
-    } = payload(
-        database,
-        start,
-        end,
-        plan.execution_days.is_some(),
-        &confirmed_executions,
-        BATCH_SIZE,
-    )?;
+    } = payload(database, start, end, &confirmed_executions, BATCH_SIZE)?;
     if entries.is_empty()
         && execution_digests.is_empty()
         && (account_digest.is_none() || account_digest == confirmed_account)

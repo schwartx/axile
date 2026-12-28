@@ -33,6 +33,13 @@ pub(super) fn execution_columns(db: &Connection, up: bool) -> Result<(), Analysi
 }
 
 pub(super) fn migrate(db: &Connection, up: bool) -> Result<(), AnalysisError> {
+    let tables = &[
+        ("account_settings", "account_id"),
+        ("account_change", "id"),
+        ("account_cash_flow", "id"),
+        ("account_cash_flow_revision", "id"),
+    ];
+    crate::transfer_ops::migration_hashes(db, true, tables)?;
     execution_columns(db, up)?;
     for table in ["account", "analysis_state"] {
         rename(db, table, "trade_channel", up)?;
@@ -73,5 +80,6 @@ pub(super) fn migrate(db: &Connection, up: bool) -> Result<(), AnalysisError> {
           CASE WHEN json_extract(before_json,'$.source')='{old}' THEN json_set(before_json,'$.source','{new}') ELSE before_json END,changed_at_us FROM old_revision;
         DROP TABLE old_revision;
         DROP TABLE old_flow;
-    ")).map_err(sql)
+    ")).map_err(sql)?;
+    crate::transfer_ops::migration_hashes(db, false, tables)
 }

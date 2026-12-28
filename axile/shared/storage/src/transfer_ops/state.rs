@@ -152,7 +152,8 @@ pub(super) fn acknowledge(database: &str, request: &Value) -> Result<Value> {
             files::write_json(
                 &queued,
                 &json!({"plan": {
-                    "execution_days": plan.execution_days, "replay_days": plan.replay_days
+                    "execution_days": plan.execution_days, "replay_days": plan.replay_days,
+                    "start":plan.start, "end":plan.end
                 }}),
             )?;
         }
@@ -202,16 +203,19 @@ fn cleanup(database: &str, manifest: &Manifest, plan: &Plan) -> Result<Value> {
         // 旧包没有版本证据，仍可确认接收，但保留执行记录。
         let request = json!({"cutoff_us":cutoff,"executions":manifest.executions,
             "execution_digests":manifest.execution_digests});
-        removed["removed_executions"] =
-            super::prune_history(database, &request)?["removed_executions"].clone();
+        let result = super::prune_history(database, &request)?;
+        removed["removed_executions"] = result["removed_executions"].clone();
+        if manifest.format == 3 {
+            removed["cleanup_pending"] = result["cleanup_pending"].clone();
+        }
     }
     if let Some(days) = plan.replay_days {
         let cutoff = now
             .checked_sub(i64::from(days) * 86_400_000_000)
             .ok_or_else(|| invalid("保留范围无效"))?;
-        let (count, pending) = prune_recordings(database, manifest, cutoff)?;
+        let (count, pending) = prune_recordings(database, manifest, cutoff, plan)?;
         removed["removed_recordings"] = json!(count);
-        removed["cleanup_pending"] = json!(pending);
+        removed["cleanup_pending"] = json!(pending || removed["cleanup_pending"] == true);
     }
     Ok(removed)
 }
@@ -227,9 +231,16 @@ pub(super) fn prune_recordings_request(database: &str, request: &Value) -> Resul
     let cutoff = request["cutoff_us"]
         .as_i64()
         .ok_or_else(|| invalid("缺少保留时间"))?;
-    Ok(json!({"removed_recordings":prune_recordings(database, &manifest, cutoff)?.0}))
+    Ok(
+        json!({"removed_recordings":prune_recordings(database, &manifest, cutoff, &Plan::default())?.0}),
+    )
 }
-fn prune_recordings(database: &str, manifest: &Manifest, cutoff: i64) -> Result<(u64, bool)> {
+fn prune_recordings(
+    database: &str,
+    manifest: &Manifest,
+    cutoff: i64,
+    plan: &Plan,
+) -> Result<(u64, bool)> {
     let base = files::base(database)?;
     let mut removed = 0;
     let mut pending = false;
@@ -238,7 +249,7 @@ fn prune_recordings(database: &str, manifest: &Manifest, cutoff: i64) -> Result<
             continue;
         }
         if manifest.format == 3 {
-            let (deleted, more) = super::raw::prune_live(&base, name, entry, cutoff)?;
+            let (deleted, more) = super::raw::prune_live(&base, name, entry, cutoff, plan)?;
             removed += u64::from(deleted);
             pending |= more;
         } else {
