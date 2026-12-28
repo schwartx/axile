@@ -1196,6 +1196,9 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         } else {
             None
         };
+        if current.public >= MARKET_REVISION {
+            markets::repair(connection, policy.market_labels)?;
+        }
         let initial_report = if current.public == 0 {
             move_public(
                 connection,
