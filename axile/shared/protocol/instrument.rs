@@ -9,10 +9,14 @@ use std::collections::HashMap;
 
 pub const FUTURES_EXCHANGES: [&str; 6] = ["CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"];
 
+fn product_key(exchange: &str, code: &str) -> String {
+    format!("{exchange}.{code}")
+}
+
 pub fn products() -> Value {
     let rows = axile_storage::instrument_catalog::PRODUCTS
         .iter()
-        .map(|p| json!({"code":p.0,"name":p.3}))
+        .map(|p| json!({"code":p.0,"name":p.3,"key":product_key(p.1, p.2)}))
         .collect();
     Value::Array(rows)
 }
@@ -24,7 +28,7 @@ pub fn product_keys(codes: Vec<String>) -> Result<Vec<String>, &'static str> {
             .iter()
             .find(|p| p.0.eq_ignore_ascii_case(code.trim()))
             .ok_or("请选择有效的期货品种")?;
-        let key = format!("{}.{}", p.1, p.2);
+        let key = product_key(p.1, p.2);
         if !keys.contains(&key) {
             keys.push(key);
         }

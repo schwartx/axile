@@ -484,8 +484,6 @@ export interface AccountOverview {
   available_cash?: number | null
   /** 最近一次资产观测的持仓摘要，null 表示尚未获得持仓。 */
   positions: LivePosition[] | null
-  /** 各持仓市值绝对值降序（最多 12），用于敞口条。 */
-  position_weights: number[]
   /** 已发布的全区间绩效；金额、日收益与曲线同版。 */
   performance?: PerformanceSummary
   /** 当前 total_asset 的真实资产观测时间；null 表示尚未查询，performance 为独立历史绩效。 */

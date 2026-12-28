@@ -171,8 +171,6 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
     if (target.portfolio_id !== portfolioId) return
     const signal = basic.brokerType === 'rebalance_signal'
     const positions = signal && !observation?.positionsKnown ? null : observation?.positions ?? null
-    const weights = positions?.every(p => p.marketValue != null)
-      ? positions.map(p => Math.abs(p.marketValue!)).sort((a, b) => b - a).slice(0, 12) : []
     const observationId = observation ? Number(observation.id) : null
     const assets = ledger?.assets
     const current = signal ? positions : assets?.positionsKnown === false ? null : assets?.positions ?? null
@@ -189,7 +187,7 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
       portfolio_id: portfolioId,
       is_started: schedule.isStarted, is_scheduled: schedule.isScheduled, next_run_time: schedule.nextRunTime ?? null,
       observation_id: observationId, total_asset: observation?.totalAsset ?? 0, available_cash: observation?.availableCash,
-      asset_observed_at: observation?.createdAt, positions, holdings_count: positions?.length ?? null, position_weights: weights,
+      asset_observed_at: observation?.createdAt, positions, holdings_count: positions?.length ?? null,
       ...result, performance: returns.performance,
       live_daily_return: sameReturns ? returns.live_daily_return : null,
       live_daily_pnl: sameReturns ? returns.live_daily_pnl : null,

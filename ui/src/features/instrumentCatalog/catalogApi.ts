@@ -1,6 +1,6 @@
 import { apiGet, apiSend } from '@/lib/api/client'
 
-export interface Product { code: string; name: string }
+export interface Product { code: string; name: string; key?: string }
 export interface ContractSpec {
   exchange: string
   symbol: string

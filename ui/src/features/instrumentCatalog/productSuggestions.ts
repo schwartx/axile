@@ -1,6 +1,12 @@
 import type { KeyboardEvent } from 'react'
 import type { Product } from '@/features/instrumentCatalog/catalogApi'
 
+export function catalogProductKey(products: Product[], input: string) {
+  const term = input.toLowerCase()
+  const matches = products.filter(p => p.code.toLowerCase() === term || p.key?.toLowerCase() === term)
+  return matches.length === 1 ? matches[0].key : undefined
+}
+
 export function matchingProducts(products: Product[], selected: string[], query: string) {
   const term = query.trim().toLowerCase()
   if (!term) return []
