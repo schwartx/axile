@@ -249,13 +249,53 @@ pub(super) async fn quiet(app: &App) -> bool {
 
 async fn receive(app: &App, plan: &Plan, scheduled: bool) -> Result<Value> {
     let _guard = app.transfer.lock.lock().await;
-    let local = app.transfer.local()?;
+    // 回执只确认一批。固定本次查询上界，直到来源返回空清单才确认取完。
+    const MAX_BATCHES: u64 = 8;
+    let mut range = plan.clone();
+    let now = DateTime::from_timestamp_micros(crate::supervisor::now_us())
+        .ok_or_else(incomplete)?
+        .fixed_offset();
+    if range.end.is_none_or(|end| end > now) && range.start.is_none_or(|start| start < now) {
+        range.end = Some(now);
+    }
     let client = client(120)?;
+    let mut summary = json!({"batch":null,"batches":0,"complete":false,
+        "removed_executions":0,"removed_recordings":0,"cleanup_pending":false});
+    for n in 0..MAX_BATCHES {
+        if scheduled && !quiet(app).await {
+            summary["deferred"] = json!(true);
+            break;
+        }
+        let result = receive_batch(app, &range, scheduled, &client).await?;
+        if result["deferred"] == true {
+            summary["deferred"] = json!(true);
+            break;
+        }
+        if result["batch"].is_null() {
+            summary["complete"] = json!(true);
+            break;
+        }
+        summary["batch"] = result["batch"].clone();
+        summary["batches"] = json!(n + 1);
+        summary["cleanup_pending"] =
+            json!(summary["cleanup_pending"] == true || result["cleanup_pending"] == true);
+        for key in ["removed_executions", "removed_recordings"] {
+            summary[key] = json!(summary[key]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_add(result[key].as_u64().unwrap_or(0)));
+        }
+    }
+    Ok(summary)
+}
+
+async fn receive_batch(app: &App, plan: &Plan, scheduled: bool, client: &Client) -> Result<Value> {
+    let local = app.transfer.local()?;
     let pending = local.root.join("pull-pending.json");
     if pending.exists() {
         // 升级前未交回的离线包回执仍然属于原来源及其保留规则。
         let delivery = storage::read_json(&pending)?;
-        let result = confirm(app, &client, &delivery).await?;
+        let result = confirm(app, client, &delivery).await?;
         storage::remove_file(&pending)?;
         return Ok(result);
     }
@@ -265,13 +305,11 @@ async fn receive(app: &App, plan: &Plan, scheduled: bool) -> Result<Value> {
     let mut delivery = if state.exists() {
         storage::read_json(&state)?
     } else {
-        let Some(value) = prepare(app, &client, &dir, plan).await? else {
+        let Some(value) = prepare(app, client, &dir, plan).await? else {
             tokio::fs::remove_dir_all(&dir)
                 .await
                 .map_err(Error::internal)?;
-            return Ok(
-                json!({"batch":null,"removed_executions":0,"removed_recordings":0,"cleanup_pending":false}),
-            );
+            return Ok(json!({"batch":null}));
         };
         value
     };
@@ -292,7 +330,7 @@ async fn receive(app: &App, plan: &Plan, scheduled: bool) -> Result<Value> {
                 let url = endpoint(source, &format!("move/{}/{name}", manifest.batch));
                 tokio::select! {
                     _ = app.stop.cancelled() => return Err(incomplete()),
-                    result = recording(&client, url, dir.join(name), entry.size) => result?,
+                    result = recording(client, url, dir.join(name), entry.size) => result?,
                 }
             }
             if scheduled && !quiet(app).await {
@@ -303,7 +341,7 @@ async fn receive(app: &App, plan: &Plan, scheduled: bool) -> Result<Value> {
         delivery["receipt"] = receipt;
         storage::write_json(&state, &delivery)?;
     }
-    let result = confirm(app, &client, &delivery).await?;
+    let result = confirm(app, client, &delivery).await?;
     tokio::fs::remove_dir_all(&dir)
         .await
         .map_err(Error::internal)?;
@@ -354,7 +392,10 @@ pub(super) async fn scheduled(app: &App) {
             } else {
                 Ok(json!({"deferred":true}))
             };
-            if result.as_ref().is_ok_and(|v| v["deferred"] == true) {
+            if result
+                .as_ref()
+                .is_ok_and(|v| v["deferred"] == true || v["complete"] == false)
+            {
                 timer.reset_after(Duration::from_secs(60));
                 continue;
             }

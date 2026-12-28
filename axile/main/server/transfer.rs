@@ -43,7 +43,7 @@ struct Local {
     algorithms: Value,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Plan {
     start: Option<DateTime<FixedOffset>>,

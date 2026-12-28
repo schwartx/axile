@@ -12,6 +12,12 @@ import { DurationStepper } from '@/components/ui/DurationStepper'
 import { positiveInteger, transferDraft, transferPlan, type TransferDraft, type TransferPlan } from '@/features/transfer/transferForm'
 import { apiGet, apiSend, apiUpload } from '@/lib/api/client'
 
+type PullResult = { batch: string | null; batches: number; complete: boolean }
+function pullMessage(result: PullResult): string {
+  if (!result.complete) return `已确认 ${result.batches} 批，尚未核实是否取完。请再次点击「立即拉取」继续。`
+  return result.batches ? `拉取完成，共确认 ${result.batches} 批` : '所选范围内没有新增数据'
+}
+
 type Settings = { plan: Partial<TransferPlan>; last_run: { ok: boolean; at: string; error?: string } | null }
 const retentionFields = [{ key: 'execution_days', label: '执行记录' }, { key: 'replay_days', label: '回放' }] as const
 const buttonClass = 'cursor-pointer rounded-[9px] border border-line px-4 py-2 text-[14px] hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-45'
@@ -70,7 +76,7 @@ function DataTransferModal({ open, onClose }: { open: boolean; onClose: () => vo
         <button type="button" className={buttonClass} disabled={!!formError}
           onClick={() => void run(async () => { await apiSend('PUT', '/transfer/settings', effective()); setMessage('传送规则已保存') })}>保存规则</button>
         <button type="button" className="cursor-pointer rounded-[9px] border border-ink-1 bg-ink-1 px-4 py-2 text-[14px] font-medium text-surface hover:opacity-90 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45"
-          disabled={!draft.source_url.trim() || !!formError} onClick={() => void run(async () => { const result = await apiSend<{ batch: string }>('POST', '/transfer/pull', effective()); setMessage(`拉取完成 · ${result.batch}`) })}>立即拉取</button>
+          disabled={!draft.source_url.trim() || !!formError} onClick={() => void run(async () => { const result = await apiSend<PullResult>('POST', '/transfer/pull', effective()); setMessage(pullMessage(result)) })}>立即拉取</button>
       </fieldset>
     </div>}>
     <p className="mt-2 text-[14px] text-ink-3">从来源端拉取数据并在本机累积历史，来源端收到确认后才按规则清理。</p>

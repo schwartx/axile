@@ -576,12 +576,26 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let c = &tx;
     idle(c)?;
     let mut removed = 0;
+    let mut pending = false;
     for id in ids {
         let id = id.as_str().ok_or_else(|| err("无效执行 ID"))?;
         if let Some(revisions) = request["execution_digests"].as_object() {
             let Some(expected) = revisions.get(id).and_then(Value::as_str) else {
                 continue;
             };
+            // 尚未到期、或仍承担 ID 水位的记录留在清理队列。到期后重新校验版本。
+            let waiting: bool = c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM executerecord WHERE execution_id=?1
+                  AND (created_at_us>=?2 OR id=(SELECT max(id) FROM executerecord)))",
+                    params![id, cutoff],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if waiting {
+                pending = true;
+                continue;
+            }
             if direct::execution_digest(c, "main", id)? != expected {
                 continue;
             }
@@ -602,5 +616,5 @@ fn prune_history(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         removed += count;
     }
     tx.commit().map_err(err)?;
-    Ok(json!({"removed_executions":removed}))
+    Ok(json!({"removed_executions":removed,"cleanup_pending":pending}))
 }
