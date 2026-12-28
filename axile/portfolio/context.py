@@ -43,7 +43,7 @@ class Context:
         self._account = simulation
         self._reference_quote_reader = reference_quote_reader
         self._use_reference_quotes = use_reference_quotes
-        self._quotes: dict[tuple[str, bool], _trading.PriceData] = {}
+        self._quotes: dict[tuple[str, bool], _trading.PriceData | None] = {}
 
     def _require_account(self, data: str) -> StrategyAccount:
         if self._runtime is None:
@@ -65,10 +65,23 @@ class Context:
         return sdk.portfolio_assets()
 
     def get_market_data(self, symbols: list[str]) -> dict[str, _trading.PriceData]:
-        """批量读取当前组合的行情源。"""
-        if self._read_quotes is not None:
-            return self._read_quotes(symbols)
-        return self._require_account("行情").portfolio_quotes(symbols)
+        """按本次计算的默认取价规则批量读取，只请求尚未读取的标的。"""
+        return self._market_data(symbols, self._use_reference_quotes)
+
+    def _market_data(self, symbols: list[str], reference: bool) -> dict[str, _trading.PriceData]:
+        reader = self._reference_quote_reader if reference else None
+        key = reader is not None
+        missing = [s for s in dict.fromkeys(symbols) if (s, key) not in self._quotes]
+        if missing:
+            if reader is not None:
+                fresh = {s: reader(s) for s in missing}
+            elif self._read_quotes is not None:
+                fresh = self._read_quotes(missing)
+            else:
+                fresh = self._require_account("行情").portfolio_quotes(missing)
+            for symbol in missing:
+                self._quotes[symbol, key] = fresh.get(symbol)
+        return {s: q for s in symbols if (q := self._quotes[s, key]) is not None}
 
     @property
     def settings(self) -> ContextSettings:
@@ -103,20 +116,9 @@ class Context:
 
     def get_quote(self, symbol: str, *, allow_stale: bool = False) -> _trading.PriceData:
         """按本次计算的取价规则分别缓存参考行情和交易行情。"""
-        read_reference = self._reference_quote_reader if self._use_reference_quotes or allow_stale else None
-        use_reference = read_reference is not None
-        cached = self._quotes.get((symbol, use_reference))
-        if cached is not None:
-            return cached
-
-        if read_reference is not None:
-            quote = read_reference(symbol)
-        else:
-            quotes = self.get_market_data([symbol])
-            quote = quotes.get(symbol)
-            if quote is None:
-                raise ValueError(f"无法获取行情: {symbol}")
-        self._quotes[symbol, use_reference] = quote
+        quote = self._market_data([symbol], self._use_reference_quotes or allow_stale).get(symbol)
+        if quote is None:
+            raise ValueError(f"无法获取行情: {symbol}")
         return quote
 
     def size_weights(self, weights: dict[str, float]) -> dict[str, TargetSizingDecision]:
@@ -136,7 +138,7 @@ class Context:
         return {
             symbol: {"symbol": quote.symbol, "update_time": quote.update_time}
             for (symbol, reference), quote in self._quotes.items()
-            if reference
+            if reference and quote is not None
         }
 
     def get_price(self, symbol: str) -> float:
