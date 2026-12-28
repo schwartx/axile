@@ -262,13 +262,17 @@ impl Contract {
 fn release_margin(leg: &mut Leg, qty: f64, before: f64, net: f64, forced: bool) -> f64 {
     if let Some(balance) = &mut leg.data.isolated {
         // 逐仓穿仓记为缺口，不能从其他仓位的保证金扣除。
-        if forced && leg.position.qty > 0. {
-            *balance += net;
-        } else {
-            let released = *balance * (qty / before);
-            *balance -= released;
-            return (-released - net).max(0.);
+        if leg.position.qty == 0. {
+            return (-*balance - net).max(0.);
         }
+        // A loss exceeding the proportional release consumes this leg's remaining
+        // collateral. Only final closure establishes an uncovered deficit.
+        let released = if forced {
+            0.
+        } else {
+            (*balance * (qty / before)).max(0.)
+        };
+        *balance += if forced { net } else { net.min(-released) };
     }
     0.
 }
