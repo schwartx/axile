@@ -578,8 +578,9 @@ impl Request {
                 break;
             };
             let after = &mut self.state.ledger.legs[index];
-            after.data.pending = after.position.qty >= qty;
-            if after.data.pending {
+            // 盘口只够部分成交时，继续完成本档减仓，不能因风险暂时回落丢掉余量。
+            after.data.pending = after.position.qty > remaining;
+            if after.position.qty >= qty {
                 break;
             }
         }
