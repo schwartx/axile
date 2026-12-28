@@ -159,6 +159,23 @@ impl Book {
         self.depth_id.map_or(time, |id| -id)
     }
 
+    /// 有更新号时只比较盘口编号，否则沿用行情时间。两种来源的键不能混用。
+    pub fn checked_depth_key(&self, time: i64, previous: Option<i64>) -> Result<i64> {
+        ensure!(
+            time > 0 && self.depth_id.is_none_or(|id| id > 0),
+            "盘口标识无效"
+        );
+        let key = self.depth_key(time);
+        if let Some(old) = previous {
+            if key < 0 && old < 0 {
+                ensure!(key <= old, "盘口更新编号回退");
+            } else if key > 0 && old > 0 {
+                ensure!(key >= old, "盘口时间回退");
+            }
+        }
+        Ok(key)
+    }
+
     pub(crate) fn validate(&self, tick: Option<f64>) -> bool {
         let valid = |levels: &Depth, direction: f64| {
             levels

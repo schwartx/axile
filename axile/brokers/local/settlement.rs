@@ -459,17 +459,18 @@ impl Local {
             let buy = row.direction == "BUY";
             let side = if buy { "bought" } else { "sold" };
             let mut used = book.assets["stock_depth"][&row.symbol].clone();
-            ensure!(
-                used["time"].as_i64() <= quote["timestamp"].as_i64(),
-                "股票盘口时间回退"
-            );
-            if used["time"] != quote["timestamp"] {
-                used = json!({"time":quote["timestamp"]});
+            let depth: axile_trading::OrderBook = serde_json::from_value(json!({
+                "bids":quote["bids"],"asks":quote["asks"],"order_limit":row.limit(),"depth_id":quote["depth_id"]
+            }))?;
+            let previous = used["key"].as_i64();
+            let key = depth.checked_depth_key(
+                quote["timestamp"].as_i64().context("缺少股票行情时间")?,
+                previous,
+            )?;
+            if previous != Some(key) {
+                used = json!({"key":key});
             }
             let prior = used[side].as_f64().unwrap_or_default();
-            let depth: axile_trading::OrderBook = serde_json::from_value(json!({
-                "bids":quote["bids"],"asks":quote["asks"],"order_limit":row.limit()
-            }))?;
             let (qty, price) = depth.stock_fill(buy, prior, row.volume);
             if qty == 0. {
                 return Ok((Fill::default(), vec![]));

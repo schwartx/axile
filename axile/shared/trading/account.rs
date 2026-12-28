@@ -344,12 +344,9 @@ impl Request {
     fn validate(&self) -> Result<()> {
         for (symbol, c) in &self.contracts {
             c.validate(symbol)?;
-            if let Some(&(previous, ..)) = self.state.consumed.get(symbol) {
-                let key = c.book.depth_key(c.time);
-                if previous < 0 && key < 0 && key > previous {
-                    return Err(format!("{symbol} 盘口更新编号回退"));
-                }
-            }
+            c.book
+                .checked_depth_key(c.time, self.state.consumed.get(symbol).map(|entry| entry.0))
+                .map_err(|e| format!("{symbol} {e}"))?;
             if !self.hedge
                 && self.state.index(&leg_key(symbol, 1)).is_ok()
                 && self.state.index(&leg_key(symbol, -1)).is_ok()
