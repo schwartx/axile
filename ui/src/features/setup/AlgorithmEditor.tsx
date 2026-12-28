@@ -174,9 +174,16 @@ function GenericEditor({
   onChange: (p: Record<string, unknown>) => void
   onValidationError?: (error: string | null) => void
 }) {
-  const [text, setText] = useState(() => JSON.stringify(params, null, 2))
+  // 切回栏目时 effect 会重新挂载，只有参数内容变化才应替换未完成的 JSON。
+  const saved = JSON.stringify(params, null, 2)
+  const [baseline, setBaseline] = useState(saved)
+  const [text, setText] = useState(saved)
   const [err, setErr] = useState<string | null>(null)
-  useEffect(() => { setText(JSON.stringify(params, null, 2)); setErr(null) }, [params])
+  if (saved !== baseline) {
+    setBaseline(saved)
+    setText(saved)
+    setErr(null)
+  }
   useEffect(() => { onValidationError?.(err) }, [err, onValidationError])
   return (
     <div className="max-w-[620px]">

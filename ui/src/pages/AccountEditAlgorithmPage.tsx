@@ -5,7 +5,7 @@
  */
 
 import { updateAccount } from '@/features/account/updateAccount'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from 'lucide-react'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ReplayRecordingStatus } from '@/features/replay/ReplayRecordingStatus'
@@ -55,6 +55,15 @@ function useAlgorithmField<T>(saved: T, value: (item: T) => unknown = item => it
   return [edit === undefined ? saved : edit, setEdit, changed] as const
 }
 
+/** 读回时按时段匹配上一份配置，保留编辑器身份。 */
+function useScheduleDraft<S, T>(source: S, build: (source: S, previous?: T) => T) {
+  const [saved, setSaved] = useState(() => ({ source, draft: build(source) }))
+  if (source === saved.source) return saved.draft
+  const draft = build(source, saved.draft)
+  setSaved({ source, draft })
+  return draft
+}
+
 export function AccountAlgorithmSettings({ account: acc, onSavingChange }: {
   account: Account
   onSavingChange?: (saving: boolean) => void
@@ -68,10 +77,10 @@ export function AccountAlgorithmSettings({ account: acc, onSavingChange }: {
   const [trade, setTrade, tradeChanged] = useAlgorithmField(algorithmRefOf(acc.algorithm) ?? descriptor?.defaults.trade_algorithm ?? null)
   const [empty, setEmpty, emptyChanged] = useAlgorithmField(algorithmRefOf(acc.empty_positions_algorithm))
   const [schedule, setSchedule, scheduleChanged] = useAlgorithmField(
-    useMemo(() => algorithmScheduleDraft(acc.algorithm_schedule ?? []), [acc.algorithm_schedule]), algorithmScheduleValue,
+    useScheduleDraft(acc.algorithm_schedule, algorithmScheduleDraft), algorithmScheduleValue,
   )
   const [products, setProducts, productsChanged] = useAlgorithmField(
-    useMemo(() => productAlgorithmDraft(acc.product_algorithms), [acc.product_algorithms]), productAlgorithmValue,
+    useScheduleDraft(acc.product_algorithms, productAlgorithmDraft), productAlgorithmValue,
   )
   const [scope, setScope] = useState('')
   if (scope && !(scope in products)) setScope('')
@@ -223,7 +232,7 @@ export function AccountAlgorithmSettings({ account: acc, onSavingChange }: {
         </fieldset>
       </div>
 
-      <fieldset disabled={saving} className="min-h-0 min-w-0 overflow-hidden @min-[46rem]/algorithm:contents" inert={saving}>
+      <fieldset key={inputRevision} disabled={saving} className="min-h-0 min-w-0 overflow-hidden @min-[46rem]/algorithm:contents" inert={saving}>
         <div className="h-full min-h-0 @min-[46rem]/algorithm:contents">
           <div className={scope === '' ? 'h-full @min-[46rem]/algorithm:contents' : 'hidden'} inert={scope !== ''}>
             <AlgorithmWorkbench
