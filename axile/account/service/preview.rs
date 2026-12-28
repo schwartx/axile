@@ -169,7 +169,13 @@ impl Account {
         let futures = self.market_schedule == MarketSchedule::CnFutures;
         let mut others: BTreeSet<_> = held
             .iter()
-            .chain(facts["curr_target"].as_object().unwrap().keys())
+            .chain(
+                facts["curr_target"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|(s, w)| (w.as_f64() != Some(0.)).then_some(s)),
+            )
             .chain(&closed)
             .cloned()
             .collect();

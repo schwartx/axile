@@ -169,7 +169,6 @@ pub(crate) fn position_targets<'py>(
             .map_err(crate::bindings::error::to_py)?;
     let plan = engine::Targets::from((
         current,
-        Vec::new(),
         HashSet::new(),
         forbidden_symbols.into_iter().collect(),
         risk_symbols.into_iter().collect(),

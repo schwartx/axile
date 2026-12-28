@@ -355,10 +355,10 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
                 .is_some_and(|until| until < now.timestamp_micros()),
             "模拟行情已过期"
         );
-        let buy = direction == "BUY";
-        let top = &q[if buy { "asks" } else { "bids" }][0];
-        let price = top[0].as_f64().unwrap_or_default();
-        let volume = r.volume.min(top[1].as_f64().unwrap_or_default());
+        ensure!(
+            kind == "MARKET" || (r.price.is_finite() && r.price > 0.),
+            "委托价格无效"
+        );
         let mut row = Record {
             id: Uuid::new_v4().simple().to_string(),
             symbol: symbol.into(),
@@ -375,13 +375,8 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             c.authorize.unwrap()(c.ctx, S::borrow(&row.id)) == 0,
             "委托未获授权"
         );
-        let forced = if volume > 0. && row.crosses(price) {
-            let (fill, forced) = local.settle(&mut book, &row, volume, price)?;
-            row.fill = fill;
-            forced
-        } else {
-            Vec::new()
-        };
+        let (fill, forced) = local.settle(&mut book, &row)?;
+        row.fill = fill;
         let row = std::sync::Arc::new(row);
         book.records.push(row.clone());
         book.records.extend(forced.iter().cloned());

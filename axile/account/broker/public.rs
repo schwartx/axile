@@ -62,8 +62,13 @@ pub fn read(
             });
         }
         if operation == "signal_quotes" && !response.value.is_null() {
-            let mut events: HashMap<String, Option<_>> =
-                serde_json::from_value(response.value.take())?;
+            // 兼容只提供逐标的历史事件的行情源。盘口编号仅供模拟撮合使用。
+            let history = if response.value["depth_ids"].is_object() {
+                response.value["events"].take()
+            } else {
+                response.value.take()
+            };
+            let mut events: HashMap<String, Option<_>> = serde_json::from_value(history)?;
             for q in &mut response.quotes {
                 q.follow_events = events.remove(&q.row.0).flatten();
             }

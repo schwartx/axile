@@ -222,7 +222,6 @@ async fn controls(
 ) -> Result<Json<BTreeMap<String, f64>>> {
     let plan = Targets::from((
         body.target.into_iter().collect(),
-        Vec::new(),
         HashSet::new(),
         body.forbidden_symbols,
         body.risk_symbols,

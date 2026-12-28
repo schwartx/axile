@@ -50,6 +50,10 @@ impl Host {
             }
         }
         if !self.quotes.apply(&mut q, settlement) {
+            // 本地柜台按本次查询的盘口撮合，不能用宿主缓存掩盖行情回退。
+            if a.plugin.manifest["signal"] == true {
+                return Err(Error::unavailable(format!("{} 模拟行情时间回退", q.row.0)));
+            }
             return Ok(self.quotes.get(&q.row.0));
         }
         if let Some(r) = a.ledger.replay() {

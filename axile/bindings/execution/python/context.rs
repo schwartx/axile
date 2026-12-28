@@ -223,13 +223,18 @@ impl Leg {
 
     fn _latest(&self, py: Python<'_>) -> PyResult<Option<PriceData>> {
         self.check()?;
-        let data = self.feed.lock().unwrap().latest();
         let account = self
             .run
             .get()
             .broker
             .account()
             .map_err(crate::bindings::error::to_py)?;
+        if account.plugin.manifest["signal"] == true {
+            py.detach(|| self.run.get().refresh_signal_quote(&self.symbol))
+                .map_err(crate::bindings::error::to_py)?;
+            self.check()?;
+        }
+        let data = self.feed.lock().unwrap().latest();
         let checks = super::price::validation::Validation::new(&account);
         if let Some(error) = checks.error(&self.symbol, data.as_ref(), "sizing") {
             return self.market_unavailable(py, error);

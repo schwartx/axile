@@ -344,6 +344,9 @@ impl Request {
     fn validate(&self) -> Result<()> {
         for (symbol, c) in &self.contracts {
             c.validate(symbol)?;
+            c.book
+                .checked_depth_key(c.time, self.state.consumed.get(symbol).map(|entry| entry.0))
+                .map_err(|e| format!("{symbol} {e}"))?;
             if !self.hedge
                 && self.state.index(&leg_key(symbol, 1)).is_ok()
                 && self.state.index(&leg_key(symbol, -1)).is_ok()
@@ -378,12 +381,14 @@ impl Request {
     }
 
     fn apply_consumed(state: &State, contracts: &mut Contracts) {
-        // 相同时间戳的再次跟随只能使用上轮剩余深度。
-        for (name, (time, bought, sold)) in &state.consumed {
-            if let Some(c) = contracts.get_mut(name).filter(|c| c.time == *time) {
+        // 同一盘口只使用上轮剩余深度，标记价和资金费仍按行情时间推进。
+        for (name, (key, bought, sold)) in &state.consumed {
+            if let Some(c) = contracts
+                .get_mut(name)
+                .filter(|c| c.book.depth_key(c.time) == *key)
+            {
                 for (buy, qty) in [(true, *bought), (false, *sold)] {
-                    let plan = c.book.plan(buy, qty, c.step);
-                    c.book.consume(buy, plan, c.step);
+                    c.book.restore(buy, qty, c.step);
                 }
             }
         }
@@ -615,7 +620,7 @@ impl Request {
         let c = &self.contracts[&old.symbol];
         let buy = (old.sign > 0) == open;
         let size = lots(want.min(c.max_qty.unwrap_or(want)), c.step);
-        let plan = c.book.plan(buy, size, c.step);
+        let plan = c.book.plan(buy, size, c.step, !forced);
         let (qty, price) = c.book.average(buy, &plan, c.step);
         if qty <= 0. || (open && (qty < c.min_qty || qty * c.mark * c.unit < c.min_value)) {
             if !forced {
@@ -688,8 +693,9 @@ impl Request {
         c.book.consume(buy, plan, c.step);
         if leg.data.time == c.time {
             let entry = self.state.consumed.entry(leg.symbol.clone()).or_default();
-            if entry.0 != leg.data.time {
-                *entry = (leg.data.time, 0., 0.);
+            let key = c.book.depth_key(c.time);
+            if entry.0 != key {
+                *entry = (key, 0., 0.);
             }
             if buy {
                 entry.1 += qty;

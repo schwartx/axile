@@ -43,13 +43,8 @@ impl Record {
         })
     }
 
-    pub(super) fn crosses(&self, price: f64) -> bool {
-        self.kind == "MARKET"
-            || if self.direction == "BUY" {
-                price <= self.price
-            } else {
-                price >= self.price
-            }
+    fn limit(&self) -> Option<f64> {
+        (self.kind == "LIMIT").then_some(self.price)
     }
 }
 
@@ -387,15 +382,12 @@ impl Local {
         Ok((assets, fill))
     }
 
-    fn contract_settlement(
-        &self,
-        book: &Book,
-        trade: Option<(&Record, f64)>,
-    ) -> Result<Settlement> {
+    fn contract_settlement(&self, book: &Book, trade: Option<&Record>) -> Result<Settlement> {
         let hedge = self.config["follow_hedge"] == true;
         let mut symbols = book.quantities(false)?;
         let mut targets = None;
-        if let Some((row, qty)) = trade {
+        if let Some(row) = trade {
+            let qty = row.volume;
             symbols.entry(row.symbol.clone()).or_default();
             let mut amounts = book.quantities(hedge)?;
             let key = if hedge {
@@ -407,9 +399,12 @@ impl Local {
             *amounts.entry(key).or_default() += if increase { qty } else { -qty };
             targets = Some(amounts);
         }
-        let contracts = self.contracts(book, &symbols.into_keys().collect::<Vec<_>>())?;
+        let mut contracts = self.contracts(book, &symbols.into_keys().collect::<Vec<_>>())?;
+        if let Some(row) = trade {
+            contracts[&row.symbol]["book"]["order_limit"] = json!(row.limit());
+        }
         let unit = trade
-            .and_then(|(row, _)| contracts[&row.symbol]["unit"].as_f64())
+            .and_then(|row| contracts[&row.symbol]["unit"].as_f64())
             .unwrap_or_default();
         let mut coverage = json!({});
         for (s, c) in contracts.as_object().unwrap() {
@@ -457,17 +452,37 @@ impl Local {
         })
     }
 
-    pub(super) fn settle(
-        &self,
-        book: &mut Book,
-        row: &Record,
-        qty: f64,
-        price: f64,
-    ) -> Result<(Fill, Vec<Arc<Record>>)> {
+    pub(super) fn settle(&self, book: &mut Book, row: &Record) -> Result<(Fill, Vec<Arc<Record>>)> {
         if self.stock() {
             book.release_stock_purchases(self.now()?)?;
-            let (assets, fill) = self.stocks(book, Some((row, qty, price)))?;
+            let quote = &book.quotes[&row.symbol];
+            let buy = row.direction == "BUY";
+            let side = if buy { "bought" } else { "sold" };
+            let mut used = book.assets["stock_depth"][&row.symbol].clone();
+            let depth: axile_trading::OrderBook = serde_json::from_value(json!({
+                "bids":quote["bids"],"asks":quote["asks"],"order_limit":row.limit(),"depth_id":quote["depth_id"]
+            }))?;
+            let previous = used["key"].as_i64();
+            let key = depth.checked_depth_key(
+                quote["timestamp"].as_i64().context("缺少股票行情时间")?,
+                previous,
+            )?;
+            if previous != Some(key) {
+                used = json!({"key":key});
+            }
+            let prior = used[side].as_f64().unwrap_or_default();
+            let (qty, price) = depth.stock_fill(buy, prior, row.volume);
+            if qty == 0. {
+                return Ok((Fill::default(), vec![]));
+            }
+            ensure!(
+                qty <= row.volume && price.is_finite() && price > 0.,
+                "模拟成交量或成交价无效"
+            );
+            let (mut assets, fill) = self.stocks(book, Some((row, qty, price)))?;
             if fill.volume > 0. {
+                used[side] = json!(prior + fill.volume);
+                assets["stock_depth"][&row.symbol] = used;
                 self.save(book, assets)?;
             }
             return Ok((fill, vec![]));
@@ -477,7 +492,7 @@ impl Local {
             report,
             unit,
             forced,
-        } = self.contract_settlement(book, Some((row, qty)))?;
+        } = self.contract_settlement(book, Some(row))?;
         let mut fill = Fill {
             unit,
             ..Default::default()
@@ -489,15 +504,6 @@ impl Local {
             .filter(|f| f["forced"] != true)
         {
             let price = f["price"].as_f64().context("缺少成交价")?;
-            if !row.crosses(price) {
-                return Ok((
-                    Fill {
-                        rejection: "可成交盘口已超出限价".into(),
-                        ..Default::default()
-                    },
-                    vec![],
-                ));
-            }
             if fill.volume == 0. {
                 fill.opening = f["open"] == true;
             }
@@ -505,7 +511,7 @@ impl Local {
             *fill.realized_pnl.get_or_insert(0.) += f["pnl"].as_f64().context("缺少已实现盈亏")?;
             fill.fee += f["fee"].as_f64().context("缺少手续费")?;
             fill.volume += volume;
-            fill.price += volume * price;
+            fill.price += (price - fill.price) * (volume / fill.volume);
         }
         if fill.volume == 0. {
             if report["liquidated"] != true {
@@ -514,7 +520,6 @@ impl Local {
             }
             fill.rejection = "强平后禁止开仓".into();
         } else {
-            fill.price /= fill.volume;
             ensure!(
                 fill.volume <= row.volume && fill.price.is_finite() && fill.price > 0.,
                 "模拟成交量或成交价无效"

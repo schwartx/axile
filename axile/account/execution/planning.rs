@@ -84,16 +84,13 @@ pub(in crate::runtime) fn targets(
         let weight = value
             .as_f64()
             .ok_or_else(|| crate::runtime::Error::invalid("目标数量无效"))?;
-        current.push((symbol.clone(), weight));
+        // 历史目标仅用于展示。实际持仓在每次规划时单独补零，含撤单期间新增的持仓。
+        if weight != 0. {
+            current.push((symbol.clone(), weight));
+        }
     }
     Ok(engine::Targets::from((
         current,
-        facts["last_target"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect(),
         closed,
         codes(facts, "forbidden_symbols"),
         codes(facts, "risk_symbols"),

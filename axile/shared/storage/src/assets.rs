@@ -36,6 +36,7 @@ pub(crate) const FUND_FACTS: &[&str] = &[
     "index_generation",
     "positions_known",
     "contract_state",
+    "stock_depth",
 ];
 pub(crate) const POSITION_FACTS: &[&str] = &[
     "raw",
@@ -302,6 +303,7 @@ pub(crate) enum Scope {
     All,
     Follow,
     StockSettlement,
+    StockDepth,
     ContractSettlement,
 }
 
@@ -397,17 +399,22 @@ pub(crate) fn restore_stock(
     account_id: i64,
     snapshot: &mut Value,
 ) -> Result<(), String> {
-    if snapshot["source"] != "execution" {
+    let current = &snapshot["assets"];
+    if snapshot.is_null() || current["stock_depth"].is_object() {
         return Ok(());
     }
-    let current = &snapshot["assets"];
     let Some(rows) = stock_positions(current) else {
         return Ok(());
     };
-    if !rows.values().any(|&(qty, free, _)| free < qty) {
-        return Ok(());
+    // 同一帧可能在重连后再次到达。即使无冻结股或已经卖空，也需核对成交时的已用深度。
+    let mut book = latest(connection, account_id, Scope::StockDepth)?;
+    if book.is_null() {
+        // 旧账本没有盘口标识，沿用原有的冻结批次恢复条件。
+        if snapshot["source"] != "execution" || !rows.values().any(|&(qty, free, _)| free < qty) {
+            return Ok(());
+        }
+        book = latest(connection, account_id, Scope::StockSettlement)?;
     }
-    let book = latest(connection, account_id, Scope::StockSettlement)?;
     let saved = &book["assets"];
     let Some(positions) = stock_positions(saved) else {
         return Ok(());
@@ -424,6 +431,9 @@ pub(crate) fn restore_stock(
         if positions != rows {
             *snapshot = book;
         } else {
+            if let Some(depth) = saved.get("stock_depth") {
+                snapshot["assets"]["stock_depth"] = depth.clone();
+            }
             // 执行观测只携带可卖数量。恢复本地账本的待解锁批次，保留最新估值。
             let unlocks: HashMap<_, _> = saved["positions"]
                 .as_array()
@@ -489,10 +499,15 @@ fn read_page(
     // 暂停跟随期间的手工观测不能覆盖上次模拟的持仓成本和事件游标。
     let source = match scope {
         Scope::All => "",
-        Scope::Follow | Scope::StockSettlement | Scope::ContractSettlement => "AND EXISTS (SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id AND a.source='signal_follow')",
+        Scope::Follow | Scope::StockSettlement | Scope::StockDepth | Scope::ContractSettlement => "AND EXISTS (SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id AND a.source='signal_follow')",
     };
     let settlement = match scope {
         Scope::StockSettlement => "AND s.source='manual'",
+        Scope::StockDepth => {
+            "AND s.source='manual' AND EXISTS (
+           SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id
+             AND a.observation_valid=1 AND json_type(a.extra,'$.stock_depth')='object')"
+        }
         Scope::ContractSettlement => {
             "AND s.source='manual' AND EXISTS (
            SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id

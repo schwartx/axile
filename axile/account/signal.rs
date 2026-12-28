@@ -206,10 +206,14 @@ impl Account {
         } else {
             args
         };
-        let quotes = public::read(&plugin, &market, operation, &request)?.quotes;
+        let response = public::read(&plugin, &market, operation, &request)?;
         let mut rows = json!({});
-        for q in quotes {
-            rows[&q.row.0] = q.payload();
+        for q in response.quotes {
+            let symbol = &q.row.0;
+            rows[symbol] = q.payload();
+            if let Some(id) = response.value["depth_ids"].get(symbol) {
+                rows[symbol]["depth_id"] = id.clone();
+            }
         }
         Ok(rows)
     }

@@ -114,11 +114,13 @@ pub(crate) fn sweep<P: PartialOrd + Copy>(
 type Depth = Vec<(f64, f64)>;
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub(crate) struct Book {
+pub struct Book {
     bids: Depth,
     asks: Depth,
     lower: f64,
     upper: f64,
+    order_limit: Option<f64>,
+    depth_id: Option<i64>,
 }
 
 pub(crate) fn lots(value: f64, step: f64) -> f64 {
@@ -152,6 +154,28 @@ pub(crate) fn aligned(value: f64, step: f64) -> bool {
 }
 
 impl Book {
+    // 已用深度的旧三元组用正时间戳作键。负数保留给原生更新号，避免两者碰撞。
+    pub(crate) fn depth_key(&self, time: i64) -> i64 {
+        self.depth_id.map_or(time, |id| -id)
+    }
+
+    /// 有更新号时只比较盘口编号，否则沿用行情时间。两种来源的键不能混用。
+    pub fn checked_depth_key(&self, time: i64, previous: Option<i64>) -> Result<i64> {
+        ensure!(
+            time > 0 && self.depth_id.is_none_or(|id| id > 0),
+            "盘口标识无效"
+        );
+        let key = self.depth_key(time);
+        if let Some(old) = previous {
+            if key < 0 && old < 0 {
+                ensure!(key <= old, "盘口更新编号回退");
+            } else if key > 0 && old > 0 {
+                ensure!(key >= old, "盘口时间回退");
+            }
+        }
+        Ok(key)
+    }
+
     pub(crate) fn validate(&self, tick: Option<f64>) -> bool {
         let valid = |levels: &Depth, direction: f64| {
             levels
@@ -161,23 +185,50 @@ impl Book {
                     .windows(2)
                     .all(|a| direction * (a[1].0 - a[0].0) > 0.)
         };
-        valid(&self.bids, -1.)
+        self.depth_id.is_none_or(|id| id > 0)
+            && valid(&self.bids, -1.)
             && valid(&self.asks, 1.)
             && !matches!((self.bids.first(), self.asks.first()), (Some(b),Some(a)) if b.0>=a.0)
     }
 
-    pub(crate) fn plan(&self, buy: bool, requested: f64, step: f64) -> Vec<(usize, i64)> {
+    pub(crate) fn plan(
+        &self,
+        buy: bool,
+        requested: f64,
+        step: f64,
+        ordinary: bool,
+    ) -> Vec<(usize, i64)> {
         let side = if buy { &self.asks } else { &self.bids };
         let levels = side.iter().map(|&(p, q)| (p, steps(q, step)));
-        sweep(
-            levels,
-            steps(requested, step),
-            Some(self.lower),
-            (self.upper > 0.).then_some(self.upper),
-        )
+        let mut lower = self.lower;
+        let mut upper = (self.upper > 0.).then_some(self.upper);
+        // 恢复已用深度和风险强平不受本次委托限价约束。
+        if let Some(limit) = self.order_limit.filter(|_| ordinary) {
+            if buy {
+                upper = Some(upper.map_or(limit, |p| p.min(limit)));
+            } else {
+                lower = lower.max(limit);
+            }
+        }
+        sweep(levels, steps(requested, step), Some(lower), upper)
     }
+    pub(crate) fn restore(&mut self, buy: bool, used: f64, step: f64) {
+        let plan = self.plan(buy, used, step, false);
+        self.consume(buy, plan, step);
+    }
+
+    /// 股票撮合只试算本次可成交量。持久化成功后由柜台记入已用深度。
+    pub fn stock_fill(mut self, buy: bool, used: f64, requested: f64) -> (f64, f64) {
+        self.restore(buy, used, 1.);
+        let plan = self.plan(buy, requested, 1., true);
+        self.average(buy, &plan, 1.)
+    }
+
     pub(crate) fn average(&self, buy: bool, plan: &[(usize, i64)], step: f64) -> (f64, f64) {
         let side = if buy { &self.asks } else { &self.bids };
+        if let [(i, q)] = plan {
+            return (quantity(*q, step), side[*i].0);
+        }
         let mut amount = 0.;
         let mut filled = 0_i64;
         for &(i, q) in plan {
