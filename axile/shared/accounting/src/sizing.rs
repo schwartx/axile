@@ -329,8 +329,16 @@ impl PlanPosition {
                 let lot = step
                     .filter(|s| *s > 0.)
                     .ok_or_else(|| invalid("一手数量无效"))?;
-                let lots = raw / lot;
-                (if fixed { lots.trunc() } else { lots.floor() }) * lot
+                // 数量模式指定最终持仓。整手、零股和可卖限制由委托差量执行。
+                if kind == "stock" && mode == "quantity" {
+                    if raw < 0. || raw.fract() != 0. {
+                        return Err(invalid(format!("{symbol} 的目标持仓必须为非负整数")));
+                    }
+                    raw
+                } else {
+                    let lots = raw / lot;
+                    (if fixed { lots.trunc() } else { lots.floor() }) * lot
+                }
             }
             "integer_futures" => raw.trunc(),
             _ => {
