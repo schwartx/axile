@@ -324,11 +324,28 @@ impl PlanPosition {
         if !raw.is_finite() {
             return Err(invalid("目标数量无效"));
         }
-        if kind == "linear" && !crate::execution::classify(current, self.long, self.short, raw).1 {
-            step = limits.reduce_step.or(step);
-        }
         let mut target = match kind.as_str() {
-            "linear" | "units" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
+            "linear" => {
+                // 步长限制本腿的委托量。减仓从当前净仓起算，反手开仓从减仓后的边界起算。
+                let (reduced, opening, unchanged) =
+                    crate::execution::classify(current, self.long, self.short, raw);
+                let base = if opening {
+                    reduced.unwrap_or(current)
+                } else {
+                    step = limits.reduce_step.or(step);
+                    current
+                };
+                if unchanged {
+                    current
+                } else {
+                    let delta = quantize(raw - base, step.ok_or_else(|| invalid("缺少数量步长"))?)?;
+                    decimal(base)?
+                        .checked_add(decimal(delta)?)
+                        .and_then(|n| n.to_f64())
+                        .ok_or_else(|| invalid("目标数量无效"))?
+                }
+            }
+            "units" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
             "stock" | "board_lot" => {
                 let lot = step
                     .filter(|s| *s > 0.)
