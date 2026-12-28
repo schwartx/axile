@@ -60,7 +60,16 @@ dev = [
 axile = "axile.cli.main:main"
 
 [tool.uv]
-cache-keys = [{file = "pyproject.toml"}, {file = "hatch_build.py"}, {file = "axile/shared/_native/brokers/**/*"}]
+cache-keys = [
+    {file = "pyproject.toml"},
+    {file = "hatch_build.py"},
+    {file = "scripts/trace_maps.py"},
+    {file = "axile/**/*.py"},
+    {file = "axile/**/*.trace.json"},
+    {file = "axile/shared/_native/_core.*"},
+    {file = "axile/shared/_native/axile-validate*"},
+    {file = "axile/shared/_native/brokers/**/*"},
+]
 
 [[tool.uv.index]]
 name = "pypi"

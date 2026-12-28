@@ -108,20 +108,16 @@ class NativeAnalysisBuildHook(BuildHookInterface):
         """Include validated native artifacts with the crate's CPython 3.12 stable ABI tag."""
         native_dir = Path(self.root) / "axile" / "shared" / "_native"
         extension = native_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
-        identity, debug = verify_native_extension(extension)
-        self._trace_temp = None
-        if version != "editable" and not debug:
-            self._trace_temp = tempfile.TemporaryDirectory(prefix="axile-production-")
-            local = native_dir / "brokers" / "rebalance_signal"
-            library = next((p for p in local.glob("*") if p.suffix in {".so", ".dll", ".dylib"}), None)
-            if (local / "broker.json").exists() and not library:
-                raise ValueError("Missing local broker binary")
-            generate = runpy.run_path(str(Path(self.root) / "scripts/trace_maps.py"))["generate"]
-            validator = extension.with_name("axile-validate.exe" if sys.platform == "win32" else "axile-validate")
-            maps = generate(
-                Path(self._trace_temp.name), identity=identity, local=library, artifacts=(extension, validator)
-            )
-            build_data.setdefault("shared_data", {}).update(maps)
+        identity, _ = verify_native_extension(extension)
+        self._trace_temp = tempfile.TemporaryDirectory(prefix="axile-trace-")
+        local = native_dir / "brokers" / "rebalance_signal"
+        library = next((p for p in local.glob("*") if p.suffix in {".so", ".dll", ".dylib"}), None)
+        if (local / "broker.json").exists() and not library:
+            raise ValueError("Missing local broker binary")
+        generate = runpy.run_path(str(Path(self.root) / "scripts/trace_maps.py"))["generate"]
+        validator = extension.with_name("axile-validate.exe" if sys.platform == "win32" else "axile-validate")
+        maps = generate(Path(self._trace_temp.name), identity=identity, local=library, artifacts=(extension, validator))
+        build_data.setdefault("shared_data", {}).update(maps)
         build_data.setdefault("force_include", {})[str(extension)] = extension.relative_to(Path(self.root)).as_posix()
         # A local build has not been audited for manylinux/musllinux compliance.
         platform = next(tag.platform for tag in sys_tags() if not tag.platform.startswith(("manylinux", "musllinux")))
@@ -129,6 +125,5 @@ class NativeAnalysisBuildHook(BuildHookInterface):
         build_data["tag"] = f"cp312-abi3-{platform}"
 
     def finalize(self, version: str, build_data: dict[str, Any], artifact_path: str) -> None:
-        """只清理本次发行步骤的临时产物。"""
-        if self._trace_temp is not None:
-            self._trace_temp.cleanup()
+        """只清理本次构建的临时产物。"""
+        self._trace_temp.cleanup()
