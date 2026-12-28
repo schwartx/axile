@@ -83,6 +83,20 @@ fn decimal(n: f64) -> LedgerResult<Decimal> {
     n.to_string().parse().map_err(|_| invalid("价格或数量无效"))
 }
 
+// Keep consecutive decimal fills on the same scale as the sizing inputs.
+pub(crate) fn add_quantity(a: f64, b: f64) -> f64 {
+    let sum = a + b;
+    if a.fract() == 0. && b.fract() == 0. {
+        return sum;
+    }
+    let exact = |v| decimal(v).ok().filter(|d| d.to_f64() == Some(v));
+    exact(a)
+        .zip(exact(b))
+        .and_then(|(x, y)| x.checked_add(y))
+        .and_then(|n| n.to_f64())
+        .unwrap_or(sum)
+}
+
 pub(crate) fn below_quantity(quantity: f64, minimum: Option<f64>) -> bool {
     minimum.is_some_and(|v| quantity < v && !crate::execution::same_fill(quantity, v))
 }

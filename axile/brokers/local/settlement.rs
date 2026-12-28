@@ -440,6 +440,10 @@ impl Local {
                 });
             }
             fill.price /= fill.volume;
+            ensure!(
+                fill.volume <= row.volume && fill.price.is_finite() && fill.price > 0.,
+                "模拟成交量或成交价无效"
+            );
             (assets, fill)
         };
         if fill.volume > 0. {

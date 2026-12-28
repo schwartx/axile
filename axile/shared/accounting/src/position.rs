@@ -1,4 +1,4 @@
-use crate::{notional, pnl};
+use crate::{notional, pnl, sizing::add_quantity};
 
 // 快照给出金额，逐笔成交给出价格与手数。乘数未到时分别保留两部分。
 #[derive(Clone, Copy, Default)]
@@ -171,11 +171,11 @@ impl Position {
     }
 
     pub fn open(&mut self, qty: f64, price: f64, today: bool) {
-        self.qty += qty;
+        self.qty = add_quantity(self.qty, qty);
         let lots = qty * price;
         if today {
             if let Some(n) = &mut self.today {
-                *n += qty;
+                *n = add_quantity(*n, qty);
             }
         } else if let Some(cost) = &mut self.yesterday {
             cost.lots += lots;
@@ -211,21 +211,34 @@ impl Position {
 
     /// today 为实际平今手数。无法区分混仓时仅保留总手数和相对快照的权益变化。
     pub fn close(&mut self, qty: f64, price: f64, today: Option<f64>) -> bool {
+        use crate::execution::same_fill;
+        // Decimal fills may straddle the remaining quantity by a few ULPs.
+        // Keep tiny positions distinct from zero, including each inventory bucket.
+        let snap = |value: f64, held: f64| if same_fill(value, held) { held } else { value };
+        if !qty.is_finite() || today.is_some_and(|v| !v.is_finite()) {
+            return false;
+        }
+        let qty = snap(qty, self.qty);
         if qty <= 0. || qty > self.qty {
             return false;
         }
         if let (Some(held), Some(n)) = (self.today, today) {
-            if n < 0. || n > qty || n > held || qty - n > self.qty - held + 1e-10 {
+            let n = snap(n, held);
+            if n < 0.
+                || (n > qty && !same_fill(n, qty))
+                || n > held
+                || (qty - n > self.qty - held && !same_fill(qty, self.qty - held + n))
+            {
                 return false;
             }
             self.cost = self.remove(qty, n);
-            self.today = Some((held - n).min(self.qty - qty));
+            self.today = Some(add_quantity(held, -n).min(add_quantity(self.qty, -qty)));
         } else {
             self.today = None;
             self.cost = None;
             self.yesterday = None;
         }
-        self.qty -= qty;
+        self.qty = add_quantity(self.qty, -qty);
         if let Some(reference) = &mut self.reference {
             reference.lots -= qty * price;
         }

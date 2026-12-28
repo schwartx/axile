@@ -379,7 +379,7 @@ impl Request {
             if let Some(c) = contracts.get_mut(name).filter(|c| c.time == *time) {
                 for (buy, qty) in [(true, *bought), (false, *sold)] {
                     let plan = c.book.plan(buy, qty, c.step);
-                    c.book.consume(buy, plan);
+                    c.book.consume(buy, plan, c.step);
                 }
             }
         }
@@ -611,7 +611,7 @@ impl Request {
         let buy = (old.sign > 0) == open;
         let size = lots(want.min(c.max_qty.unwrap_or(want)), c.step);
         let plan = c.book.plan(buy, size, c.step);
-        let (qty, price) = c.book.average(buy, &plan);
+        let (qty, price) = c.book.average(buy, &plan, c.step);
         if qty <= 0. || (open && (qty < c.min_qty || qty * c.mark * c.unit < c.min_value)) {
             if !forced {
                 self.report
@@ -680,7 +680,7 @@ impl Request {
         let leg = &self.state.ledger.legs[index];
         let key = &leg.data.key;
         let c = self.contracts.get_mut(&leg.symbol).unwrap();
-        c.book.consume(buy, plan);
+        c.book.consume(buy, plan, c.step);
         if leg.data.time == c.time {
             let entry = self.state.consumed.entry(leg.symbol.clone()).or_default();
             if entry.0 != leg.data.time {
