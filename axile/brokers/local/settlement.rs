@@ -459,6 +459,10 @@ impl Local {
             let buy = row.direction == "BUY";
             let side = if buy { "bought" } else { "sold" };
             let mut used = book.assets["stock_depth"][&row.symbol].clone();
+            ensure!(
+                used["time"].as_i64() <= quote["timestamp"].as_i64(),
+                "股票盘口时间回退"
+            );
             if used["time"] != quote["timestamp"] {
                 used = json!({"time":quote["timestamp"]});
             }
