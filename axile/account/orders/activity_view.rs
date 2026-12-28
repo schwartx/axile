@@ -73,8 +73,14 @@ impl Account {
                 }
             }
         };
+        // 仅同一轮全账户核对可传回插件提供的成交发现信息，失败或旧插件仍独立查询。
+        let mut discovery = serde_json::Value::Null;
         if orders {
-            let result = broker.recent_orders(target).map(|rows| {
+            let result = broker.recent_orders(target).map(|response| {
+                if trades && target.is_none() {
+                    discovery = response.value["trade_discovery"].clone();
+                }
+                let rows = response.orders;
                 let count = rows.len();
                 let mut book = self.ledger.lock();
                 for order in rows {
@@ -85,7 +91,7 @@ impl Account {
             record("委托", result, &mut order_errors);
         }
         if trades {
-            let result = broker.sync_trades(target, &mut trade_errors);
+            let result = broker.sync_trades(target, &mut trade_errors, &discovery);
             record("成交", result, &mut trade_errors);
         }
         let scope = match self.market_schedule {
