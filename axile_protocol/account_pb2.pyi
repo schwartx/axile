@@ -419,17 +419,19 @@ class PortfolioRequest(_message.Message):
     def __init__(self, portfolio_id: _Optional[int] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., trial: bool = ..., capture_output: bool = ..., draft_source: _Optional[str] = ..., trial_cache_prefix: _Optional[str] = ...) -> None: ...
 
 class RebalancePlan(_message.Message):
-    __slots__ = ("portfolio", "rows", "planning_error")
+    __slots__ = ("portfolio", "rows", "planning_error", "symbol_controls")
     PORTFOLIO_FIELD_NUMBER: _ClassVar[int]
     ROWS_FIELD_NUMBER: _ClassVar[int]
     PLANNING_ERROR_FIELD_NUMBER: _ClassVar[int]
+    SYMBOL_CONTROLS_FIELD_NUMBER: _ClassVar[int]
     portfolio: Portfolio
     rows: _containers.RepeatedCompositeFieldContainer[SizingRow]
     planning_error: str
-    def __init__(self, portfolio: _Optional[_Union[Portfolio, _Mapping]] = ..., rows: _Optional[_Iterable[_Union[SizingRow, _Mapping]]] = ..., planning_error: _Optional[str] = ...) -> None: ...
+    symbol_controls: SymbolControls
+    def __init__(self, portfolio: _Optional[_Union[Portfolio, _Mapping]] = ..., rows: _Optional[_Iterable[_Union[SizingRow, _Mapping]]] = ..., planning_error: _Optional[str] = ..., symbol_controls: _Optional[_Union[SymbolControls, _Mapping]] = ...) -> None: ...
 
 class Portfolio(_message.Message):
-    __slots__ = ("mode", "targets", "closed_symbols", "reference_quotes", "output", "validation_error")
+    __slots__ = ("mode", "targets", "closed_symbols", "reference_quotes", "output", "validation_error", "normalized_targets", "sizing_config")
     class TargetsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -451,19 +453,30 @@ class Portfolio(_message.Message):
         key: str
         value: str
         def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    class NormalizedTargetsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: float
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[float] = ...) -> None: ...
     MODE_FIELD_NUMBER: _ClassVar[int]
     TARGETS_FIELD_NUMBER: _ClassVar[int]
     CLOSED_SYMBOLS_FIELD_NUMBER: _ClassVar[int]
     REFERENCE_QUOTES_FIELD_NUMBER: _ClassVar[int]
     OUTPUT_FIELD_NUMBER: _ClassVar[int]
     VALIDATION_ERROR_FIELD_NUMBER: _ClassVar[int]
+    NORMALIZED_TARGETS_FIELD_NUMBER: _ClassVar[int]
+    SIZING_CONFIG_FIELD_NUMBER: _ClassVar[int]
     mode: str
     targets: _containers.ScalarMap[str, float]
     closed_symbols: _containers.RepeatedScalarFieldContainer[str]
     reference_quotes: _containers.MessageMap[str, ReferenceQuote]
     output: _containers.ScalarMap[str, str]
     validation_error: _quota_pb2.Field
-    def __init__(self, mode: _Optional[str] = ..., targets: _Optional[_Mapping[str, float]] = ..., closed_symbols: _Optional[_Iterable[str]] = ..., reference_quotes: _Optional[_Mapping[str, ReferenceQuote]] = ..., output: _Optional[_Mapping[str, str]] = ..., validation_error: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ...) -> None: ...
+    normalized_targets: _containers.ScalarMap[str, float]
+    sizing_config: _quota_pb2.Field
+    def __init__(self, mode: _Optional[str] = ..., targets: _Optional[_Mapping[str, float]] = ..., closed_symbols: _Optional[_Iterable[str]] = ..., reference_quotes: _Optional[_Mapping[str, ReferenceQuote]] = ..., output: _Optional[_Mapping[str, str]] = ..., validation_error: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ..., normalized_targets: _Optional[_Mapping[str, float]] = ..., sizing_config: _Optional[_Union[_quota_pb2.Field, _Mapping]] = ...) -> None: ...
 
 class Symbol(_message.Message):
     __slots__ = ("symbol",)
@@ -1785,3 +1798,11 @@ class ConversionReference(_message.Message):
     base_index: AssetIndex
     generation: int
     def __init__(self, quote_index: _Optional[_Union[AssetIndex, _Mapping]] = ..., base_index: _Optional[_Union[AssetIndex, _Mapping]] = ..., generation: _Optional[int] = ...) -> None: ...
+
+class SymbolControls(_message.Message):
+    __slots__ = ("forbidden_symbols", "risk_symbols")
+    FORBIDDEN_SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    RISK_SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    forbidden_symbols: _containers.RepeatedScalarFieldContainer[str]
+    risk_symbols: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, forbidden_symbols: _Optional[_Iterable[str]] = ..., risk_symbols: _Optional[_Iterable[str]] = ...) -> None: ...

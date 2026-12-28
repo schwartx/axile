@@ -87,10 +87,11 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
   const forbidden = preview?.forbidden_symbols
   const risk = preview?.risk_symbols
   useEffect(() => {
-    onControlsChange((forbidden?.length || risk?.length) ? {
+    onControlsChange(data ? {
       accountId: id, broker_type: account.broker_type, forbidden_symbols: forbidden ?? [], risk_symbols: risk ?? [],
+      saved: { forbidden_symbols: data.forbidden_symbols ?? [], risk_symbols: data.risk_symbols ?? [] },
     } : null)
-  }, [id, account.broker_type, forbidden, risk, onControlsChange])
+  }, [id, account.broker_type, data, forbidden, risk, onControlsChange])
   return <div className="min-w-0 px-1.5">
     <fieldset key={revision} disabled={disabled || saveState.saving} className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-1.5 text-[14px]">
       <AccountLeveragePopover accountId={id} account={data} broker={descriptor} value={leverage} onTrialChange={apply} />

@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use axile_accounting::engine::Targets;
 use axile_storage::account::{
-    account_target_view, config_key, portfolio_operation, portfolio_query, sizing_config,
-    target_operation,
+    account_target_view, config_key, portfolio_operation, portfolio_query, target_operation,
 };
 use axum::{
     extract::{FromRequestParts, Path, State},
@@ -20,7 +19,6 @@ use serde_json::{json, Value};
 
 use super::{now, App, Error, Params, Result};
 use crate::pb::{Portfolio, PortfolioRequest, RebalancePlan};
-use crate::runtime::execution::normalize;
 use crate::supervisor::process::Process;
 
 const LIMIT: Option<Duration> = Some(Duration::from_secs(35));
@@ -367,39 +365,28 @@ async fn calculate(
     if let Some(error) = script_error(&result)? {
         return Err(calculation_error(&error));
     }
-    let plugins = app.plugins().await?;
-    let broker = account["broker_type"].as_str().unwrap();
-    let defaults = &plugins["brokers"][broker]["defaults"];
-    let leverage = |key: &str| {
-        account[key]
-            .as_f64()
-            .or_else(|| defaults[key].as_f64())
-            .ok_or_else(|| Error::invalid("缺少账户杠杆设置"))
-    };
-    let precision = account["weight_precision"]
-        .as_f64()
-        .ok_or_else(|| Error::invalid("缺少账户权重精度"))?;
-    if result.targets.values().any(|n| !n.is_finite()) {
-        return Err(Error::invalid("组合目标必须为有限数值"));
+    let sizing = result
+        .sizing_config
+        .as_ref()
+        .ok_or_else(|| Error::invalid("账户进程未返回本次定量配置，请重启账户后重试"))?;
+    if result.targets.len() != result.normalized_targets.len()
+        || result.targets.iter().any(|(symbol, raw)| {
+            !raw.is_finite()
+                || !result
+                    .normalized_targets
+                    .get(symbol)
+                    .is_some_and(|n| n.is_finite())
+        })
+    {
+        return Err(Error::invalid("账户进程返回的组合目标不完整或含非有限数值"));
     }
-    let raw =
-        json!({"targets":result.targets,"mode":result.mode,"closed_symbols":result.closed_symbols});
-    let (long, short) = (leverage("long_leverage")?, leverage("short_leverage")?);
-    let normalized = normalize(
-        &raw,
-        long,
-        short,
-        precision,
-        plugins["futures"][broker] == true,
-    )
-    .map_err(|e| calculation_error(&e.details))?;
     let mut fields = json!({
         "op":"append", "portfolio_id":portfolio_id, "account_id":account["id"], "source":"manual",
         "by_account":by_account, "calculated_at":now(), "target_mode":result.mode,
-        "raw_weights":raw["targets"], "normalized_weights":normalized
+        "raw_weights":result.targets, "normalized_weights":result.normalized_targets
     });
     if by_account {
-        fields["sizing_config"] = sizing_config(account, long, short);
+        fields["sizing_config"] = json!(sizing);
     }
     if !result.closed_symbols.is_empty() {
         fields["portfolio_closed_symbols"] = json!(result.closed_symbols);
@@ -812,7 +799,13 @@ async fn live_trial(app: App, id: i64, input: Trial) -> Result<Json<Value>> {
             ))
         }
     };
-    let rows = preview_rows(&plan)?;
+    let mut rows = preview_rows(&plan)?;
+    if let Some(controls) = plan.symbol_controls {
+        rows["symbol_controls"] = json!({
+            "forbidden_symbols": controls.forbidden_symbols,
+            "risk_symbols": controls.risk_symbols,
+        });
+    }
     let portfolio = plan
         .portfolio
         .ok_or_else(|| Error::internal("账户未返回试跑结果"))?;

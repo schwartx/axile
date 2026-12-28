@@ -264,7 +264,7 @@ impl Broker {
                         self.positions(&a, cash, observed, execution.is_some())?;
                     let fills = if totals.as_ref().is_none_or(|t| ledger.lock().needs_fills(t)) {
                         Some(
-                            self.recent_fills(None)?
+                            self.recent_fills(None, &Value::Null)?
                                 .into_iter()
                                 .map(|f| f.row)
                                 .collect(),

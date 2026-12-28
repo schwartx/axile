@@ -190,7 +190,7 @@ impl Broker {
                 .any(|fill| book.trade_order(&fill.row).is_none())
         };
         if missing {
-            let orders = self.recent_orders(symbol)?;
+            let orders = self.recent_orders(symbol)?.orders;
             let (mut book, before) = a.ledger.begin_report();
             for o in orders {
                 events::check_day(&book, &o.2.trading_day)?;
@@ -244,7 +244,7 @@ impl Broker {
 
     pub fn repair_trades(&self) -> Result<Vec<Value>> {
         let a = self.account()?;
-        let fills = self.recent_trade_rows(None)?;
+        let fills = self.recent_trade_rows(None, &Value::Null)?;
         let keys = fills
             .iter()
             .map(|r| r.row.0 .0.clone())
@@ -365,16 +365,16 @@ impl Broker {
         result
     }
 
-    pub(in crate::runtime) fn recent_orders(&self, symbol: Option<&str>) -> Result<Vec<OrderRow>> {
-        Ok(self.read("recent_orders", symbol, None, None)?.0.orders)
+    pub(in crate::runtime) fn recent_orders(&self, symbol: Option<&str>) -> Result<Response> {
+        Ok(self.read("recent_orders", symbol, None, None)?.0)
     }
 
-    fn recent_trade_rows(&self, symbol: Option<&str>) -> Result<Vec<Fill>> {
+    fn recent_trade_rows(&self, symbol: Option<&str>, discovery: &Value) -> Result<Vec<Fill>> {
         let a = self.account()?;
         // 分品种查询要在接口确认品种后逐次申请。独立操作名让声明与旧插件不匹配时明确失败。
         let response = if symbol.is_none() && a.plugin.manifest["metered_recent_trades"] == true {
             with_session(&a, false, |s| {
-                self.request("metered_recent_trades", &Value::Null, Some(s), None)
+                self.request("metered_recent_trades", discovery, Some(s), None)
             })?
         } else {
             self.read("recent_trades", symbol, None, None)?.0
@@ -382,8 +382,12 @@ impl Broker {
         Ok(response.trades.unwrap_or_default())
     }
 
-    pub(super) fn recent_fills(&self, symbol: Option<&str>) -> Result<Vec<Fill>> {
-        let mut fills = self.recent_trade_rows(symbol)?;
+    pub(super) fn recent_fills(
+        &self,
+        symbol: Option<&str>,
+        discovery: &Value,
+    ) -> Result<Vec<Fill>> {
+        let mut fills = self.recent_trade_rows(symbol, discovery)?;
         self.identify(&mut fills, symbol)?;
         Ok(fills)
     }
@@ -392,9 +396,10 @@ impl Broker {
         &self,
         symbol: Option<&str>,
         errors: &mut Vec<String>,
+        discovery: &Value,
     ) -> Result<usize> {
         let a = self.account()?;
-        let mut fills = self.recent_fills(symbol)?;
+        let mut fills = self.recent_fills(symbol, discovery)?;
         let count = fills.len();
         if a.uses_catalog() {
             let keys = fills

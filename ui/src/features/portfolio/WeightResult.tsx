@@ -11,9 +11,10 @@ export function WeightResult({ controls, target, mode = 'weight', quantityUnit =
   controls: TrialSymbolControls | null
   target: Record<string, number>; mode?: TargetMode; quantityUnit?: string
 }) {
+  const restricted = Boolean(controls && (controls.forbidden_symbols.length || controls.risk_symbols.length))
   const { data, error, loading, refresh } = useRead(
     signal => previewSymbolControls(target, controls!, signal),
-    { queryKey: controls ? JSON.stringify([controls, target]) : '', enabled: !!controls },
+    { queryKey: controls ? JSON.stringify([controls, target]) : '', enabled: restricted },
   )
   if (error) return <ErrorNotice title="品种控制预览失败" intent="read" error={error} variant="compact" onRetry={refresh} />
   if (loading) return <p className="text-sm text-ink-3">正在预览品种控制…</p>
@@ -24,7 +25,7 @@ export function WeightResult({ controls, target, mode = 'weight', quantityUnit =
   return (
     <div>
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 text-[14px]">
-        <span className="flex items-center gap-1.5 font-[550] text-accent"><Check size={14} /> {mode === 'quantity' ? '目标持仓' : changes.length ? '目标权重' : '返回权重'}</span>
+        <span className="flex items-center gap-1.5 font-[550] text-accent"><Check size={14} /> {controls ? '品种控制即时试算' : mode === 'quantity' ? '目标持仓' : '返回权重'}</span>
         <dl className="flex flex-wrap items-baseline justify-end gap-x-4 gap-y-1 text-ink-3">
           <div className="flex items-baseline gap-1.5">
             <dt className="sr-only">目标品种数</dt>

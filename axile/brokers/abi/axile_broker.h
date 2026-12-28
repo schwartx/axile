@@ -272,7 +272,11 @@ typedef struct {
    order, open_orders, recent_orders {symbol,order_id} -> orders
    order_trades, recent_trades {symbol,order_id} -> trades
      A null filter means all symbols or orders in the current session.
-   metered_recent_trades null -> trades for all symbols
+   metered_recent_trades null or discovery -> trades for all symbols
+     A complete unfiltered recent_orders query may also return
+     {trade_discovery: discovery} via result. During that same combined
+     query the host passes this opaque value back to the same broker.
+     Use one cutoff for both windows. With null, discover independently.
      Optional for brokers declaring metered_recent_trades: true. The host
      makes no initial charge. Call meter before each discovery request and
      before every trade lookup, including the first, with its actual symbol.
