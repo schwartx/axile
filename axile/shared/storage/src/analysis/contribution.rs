@@ -146,6 +146,9 @@ pub(crate) fn advance(
                 let b = balances
                     .entry(t.symbol.clone())
                     .or_insert_with(|| new_balance(s, &t.symbol, &product));
+                if t.baseline_uncertain {
+                    b.issues += 1;
+                }
                 let quantity = if t.direction == "BUY" {
                     t.volume
                 } else {

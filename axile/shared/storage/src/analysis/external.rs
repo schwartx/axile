@@ -12,6 +12,9 @@ pub(crate) struct Trade {
     pub time: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settlement_day: Option<String>,
+    // 只描述当前分析区间的归属，不能写回原补录。
+    #[serde(skip)]
+    pub baseline_uncertain: bool,
     pub symbol: String,
     pub exchange: String,
     pub direction: String,
@@ -154,18 +157,30 @@ pub(crate) fn saved(
     after: i64,
     until: i64,
 ) -> Result<Vec<Trade>, AnalysisError> {
+    load(c, account, after, until, false)
+}
+
+fn load(
+    c: &Connection,
+    account: i64,
+    after: i64,
+    until: i64,
+    include_opening_day: bool,
+) -> Result<Vec<Trade>, AnalysisError> {
     // Date-only trades belong to their trading day even if the last observation preceded close.
     let mut stmt = c
         .prepare(
             "SELECT supplement FROM account_trade WHERE supplement IS NOT NULL AND account_id=?1
       AND trade_time_us>?2 AND trade_time_us<=?3+86400000000
       AND CASE WHEN json_extract(supplement,'$.settlement_day') IS NULL THEN trade_time_us<=?3
-        ELSE json_extract(supplement,'$.settlement_day')>coalesce(date(?2/1000000,'unixepoch','+8 hours'),'')
+        ELSE (?4 OR json_extract(supplement,'$.settlement_day')>coalesce(date(?2/1000000,'unixepoch','+8 hours'),''))
          AND json_extract(supplement,'$.settlement_day')<=coalesce(date(?3/1000000,'unixepoch','+8 hours'),'9999-12-31')
       END ORDER BY trade_time_us,trade_key",
         )
         .map_err(sql)?;
-    let mut cursor = stmt.query(params![account, after, until]).map_err(sql)?;
+    let mut cursor = stmt
+        .query(params![account, after, until, include_opening_day])
+        .map_err(sql)?;
     let mut trades = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     while let Some(row) = cursor.next().map_err(sql)? {
@@ -184,7 +199,9 @@ pub(super) fn effective(
     after: i64,
     until: i64,
 ) -> Result<Vec<Trade>, AnalysisError> {
-    let mut trades = saved(c, state.account_id, after, until)?;
+    // 仅首个非空区间可接收基准当天的日期型成交。后续同日增量不能再计一次。
+    let opening = state.baseline_time == Some(after) && until > after;
+    let mut trades = load(c, state.account_id, after, until, opening)?;
     if trades.iter().any(|t| t.settlement_day.is_some()) {
         crate::ctp_fees::exclude_baseline_fills(c, state, &mut trades).map_err(sql)?;
     }

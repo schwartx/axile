@@ -571,7 +571,7 @@ fn external_position(
     Some(key.clone())
 }
 
-// A night-session opening balance can already include fills on the next settlement date.
+// Opening balances can already include fills on their own trading day.
 // Match a whole side, never guess which identical lots belong before the baseline.
 pub(crate) fn exclude_baseline_fills(
     c: &Connection,
@@ -606,8 +606,10 @@ pub(crate) fn exclude_baseline_fills(
         leg.ids.push(t.key.clone());
     }
     let mut included = BTreeSet::new();
+    let mut uncertain = BTreeSet::new();
     for ((key, opening), leg) in groups {
         let Some(totals) = base.positions[&key] else {
+            uncertain.extend(leg.ids);
             continue;
         };
         let (volume, amount) = if opening {
@@ -616,6 +618,9 @@ pub(crate) fn exclude_baseline_fills(
             (totals.closed, totals.close_amount)
         };
         if !close(volume, leg.quantity) || !close(amount, leg.turnover) {
+            if volume > 0. || amount > 0. {
+                uncertain.extend(leg.ids);
+            }
             continue;
         }
         // A timed fill can explain the same counters. Keep the statement in doubt in that case.
@@ -626,10 +631,10 @@ pub(crate) fn exclude_baseline_fills(
           AND json_extract(t.extra,'$.trading_day')=?4 AND json_extract(t.extra,'$.direction')=?5
           AND (json_extract(t.extra,'$.offset_flag')='0')=?6
           UNION ALL SELECT 1 FROM account_trade WHERE account_id=?1 AND trade_time_us<=?2
-          AND json_extract(payload,'$.symbol')=?3 AND trade_key LIKE '%:'||?4||':%'
-          AND json_extract(payload,'$.settlement_day') IS NULL
-          AND (json_extract(payload,'$.direction')='BUY')=(?5='0')
-          AND (json_extract(payload,'$.offset')='0')=?6",
+          AND json_extract(supplement,'$.symbol')=?3 AND trade_key LIKE '%:'||?4||':%'
+          AND json_extract(supplement,'$.settlement_day') IS NULL
+          AND (json_extract(supplement,'$.direction')='BUY')=(?5='0')
+          AND (json_extract(supplement,'$.offset')='0')=?6",
             )?
             .exists(rusqlite::params![
                 state.account_id,
@@ -639,11 +644,16 @@ pub(crate) fn exclude_baseline_fills(
                 if key.long == opening { "0" } else { "1" },
                 opening
             ])?;
-        if !recorded {
+        if recorded {
+            uncertain.extend(leg.ids);
+        } else {
             included.extend(leg.ids);
         }
     }
-    trades.retain(|t| !included.contains(&t.key));
+    trades.retain_mut(|t| {
+        t.baseline_uncertain = uncertain.contains(&t.key);
+        !included.contains(&t.key)
+    });
     Ok(())
 }
 
