@@ -382,8 +382,7 @@ impl Request {
         for (name, (time, bought, sold)) in &state.consumed {
             if let Some(c) = contracts.get_mut(name).filter(|c| c.time == *time) {
                 for (buy, qty) in [(true, *bought), (false, *sold)] {
-                    let plan = c.book.plan(buy, qty, c.step);
-                    c.book.consume(buy, plan, c.step);
+                    c.book.restore(buy, qty, c.step);
                 }
             }
         }
@@ -615,7 +614,7 @@ impl Request {
         let c = &self.contracts[&old.symbol];
         let buy = (old.sign > 0) == open;
         let size = lots(want.min(c.max_qty.unwrap_or(want)), c.step);
-        let plan = c.book.plan(buy, size, c.step);
+        let plan = c.book.plan(buy, size, c.step, !forced);
         let (qty, price) = c.book.average(buy, &plan, c.step);
         if qty <= 0. || (open && (qty < c.min_qty || qty * c.mark * c.unit < c.min_value)) {
             if !forced {

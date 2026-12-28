@@ -114,11 +114,12 @@ pub(crate) fn sweep<P: PartialOrd + Copy>(
 type Depth = Vec<(f64, f64)>;
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub(crate) struct Book {
+pub struct Book {
     bids: Depth,
     asks: Depth,
     lower: f64,
     upper: f64,
+    order_limit: Option<f64>,
 }
 
 pub(crate) fn lots(value: f64, step: f64) -> f64 {
@@ -166,18 +167,44 @@ impl Book {
             && !matches!((self.bids.first(), self.asks.first()), (Some(b),Some(a)) if b.0>=a.0)
     }
 
-    pub(crate) fn plan(&self, buy: bool, requested: f64, step: f64) -> Vec<(usize, i64)> {
+    pub(crate) fn plan(
+        &self,
+        buy: bool,
+        requested: f64,
+        step: f64,
+        ordinary: bool,
+    ) -> Vec<(usize, i64)> {
         let side = if buy { &self.asks } else { &self.bids };
         let levels = side.iter().map(|&(p, q)| (p, steps(q, step)));
-        sweep(
-            levels,
-            steps(requested, step),
-            Some(self.lower),
-            (self.upper > 0.).then_some(self.upper),
-        )
+        let mut lower = self.lower;
+        let mut upper = (self.upper > 0.).then_some(self.upper);
+        // 恢复已用深度和风险强平不受本次委托限价约束。
+        if let Some(limit) = self.order_limit.filter(|_| ordinary) {
+            if buy {
+                upper = Some(upper.map_or(limit, |p| p.min(limit)));
+            } else {
+                lower = lower.max(limit);
+            }
+        }
+        sweep(levels, steps(requested, step), Some(lower), upper)
     }
+    pub(crate) fn restore(&mut self, buy: bool, used: f64, step: f64) {
+        let plan = self.plan(buy, used, step, false);
+        self.consume(buy, plan, step);
+    }
+
+    /// 股票撮合只试算本次可成交量。持久化成功后由柜台记入已用深度。
+    pub fn stock_fill(mut self, buy: bool, used: f64, requested: f64) -> (f64, f64) {
+        self.restore(buy, used, 1.);
+        let plan = self.plan(buy, requested, 1., true);
+        self.average(buy, &plan, 1.)
+    }
+
     pub(crate) fn average(&self, buy: bool, plan: &[(usize, i64)], step: f64) -> (f64, f64) {
         let side = if buy { &self.asks } else { &self.bids };
+        if let [(i, q)] = plan {
+            return (quantity(*q, step), side[*i].0);
+        }
         let mut amount = 0.;
         let mut filled = 0_i64;
         for &(i, q) in plan {

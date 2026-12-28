@@ -38,7 +38,7 @@ pub use account::{settle_follow, settle_stock_fills, Request, Summary};
 #[cfg(all(feature = "runtime", not(feature = "python")))]
 pub use axile_accounting::engine::{Failure, Notice, PositionView, QuoteRequest};
 pub use exchange::{Exchange, Fill, Order};
-pub use market::{Quote, Side, SCALE};
+pub use market::{Book as OrderBook, Quote, Side, SCALE};
 #[cfg(all(feature = "runtime", not(feature = "python")))]
 pub use runtime::execution::driver::{Algorithms, Leg, Run};
 #[cfg(all(feature = "runtime", not(feature = "python")))]
