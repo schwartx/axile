@@ -102,11 +102,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdk", type=Path)
     parser.add_argument("--output", type=Path, default=Path.home() / ".axile/brokers/ctp")
-    parser.add_argument("--release", action="store_true", help="随正式插件生成精简生产映射")
     args = parser.parse_args()
     target = build(args.sdk.resolve(), args.output.resolve())
-    if args.release:
-        Maps(target.parent / "trace").native(Path(__file__).resolve().parent, library=target)
+    Maps(target.parent / "trace").native(Path(__file__).resolve().parent, library=target)
     print(target)
 
 
