@@ -1075,7 +1075,13 @@ export interface Message {
   message: string
 }
 
+export interface SymbolControls {
+  forbidden_symbols: string[]
+  risk_symbols: string[]
+}
+
 export interface RebalancePreview {
+  symbol_controls?: SymbolControls
   error: string | null
   rows: Array<{
     symbol: string

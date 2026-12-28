@@ -138,6 +138,16 @@ impl Account {
             portfolio.sizing_config = Some(db::sizing_config(&config, long, short).into());
             return Ok(reply);
         }
+        if request.trial {
+            reply.symbol_controls = Some(pb::SymbolControls {
+                forbidden_symbols: serde_json::from_value::<Option<_>>(
+                    config["forbidden_symbols"].clone(),
+                )?
+                .unwrap_or_default(),
+                risk_symbols: serde_json::from_value::<Option<_>>(config["risk_symbols"].clone())?
+                    .unwrap_or_default(),
+            });
+        }
         let facts = json!({"strategy_target":raw["targets"],"weight_precision":config["weight_precision"],
             "curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],

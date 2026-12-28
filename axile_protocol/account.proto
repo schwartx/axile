@@ -230,6 +230,7 @@ message RebalancePlan {
   reserved 2;
   repeated SizingRow rows = 4;
   string planning_error = 3;
+  SymbolControls symbol_controls = 5;
 }
 message Portfolio {
   string mode = 1;
@@ -923,4 +924,9 @@ message ConversionReference {
   AssetIndex quote_index = 1;
   AssetIndex base_index = 2;
   optional uint64 generation = 3;
+}
+
+message SymbolControls {
+  repeated string forbidden_symbols = 1;
+  repeated string risk_symbols = 2;
 }

@@ -9,6 +9,7 @@ import type {
   ValidateCustomCalcResult,
   TrialLeverageOverrides,
   SimulationAccount,
+  SymbolControls,
 } from '@/types/api'
 
 /** 组合列表（不含策略）。 */
@@ -117,11 +118,10 @@ export function deletePortfolio(id: number): Promise<Message> {
   return apiSend<Message>('DELETE', `/portfolio/${id}`)
 }
 
-export interface TrialSymbolControls {
+export interface TrialSymbolControls extends SymbolControls {
   accountId: number
   broker_type: string
-  forbidden_symbols: string[]
-  risk_symbols: string[]
+  saved: SymbolControls
 }
 
 export function previewSymbolControls(target: Record<string, number>, controls: TrialSymbolControls, signal: AbortSignal) {

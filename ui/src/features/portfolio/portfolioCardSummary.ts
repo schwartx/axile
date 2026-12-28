@@ -1,4 +1,5 @@
-import type { TargetMode, TargetWeightSnapshot } from '@/types/api'
+import type { TrialSymbolControls } from '@/lib/api/portfolios'
+import type { SymbolControls, TargetMode, TargetWeightSnapshot } from '@/types/api'
 
 const ACTIVE_WEIGHT_EPSILON = 1e-9
 
@@ -112,4 +113,20 @@ export function formatTargetUpdatedAt(iso: string, now = Date.now()): string {
   if (difference === 1) return `昨天 ${time}`
   const year = targetParts.year === currentParts.year ? '' : `${targetParts.year} 年 `
   return `${year}${targetParts.month} 月 ${targetParts.day} 日 ${time}`
+}
+
+function sameControls(a: SymbolControls, b: SymbolControls) {
+  const same = (x: string[], y: string[]) => {
+    const expected = new Set(y)
+    return x.length === y.length && x.every(symbol => expected.has(symbol))
+  }
+  return same(a.forbidden_symbols, b.forbidden_symbols) && same(a.risk_symbols, b.risk_symbols)
+}
+
+export function trialControlNotice(controls: TrialSymbolControls | null, used?: SymbolControls) {
+  if (!controls) return '当前品种控制尚未读取，列表显示脚本原始目标。'
+  if (!used) return '本次试跑缺少品种控制记录，无法核对调仓预览。'
+  if (!sameControls(controls.saved, used)) return '账户品种控制已变更。调仓预览仍用试跑时的设置，请重新试跑。'
+  if (!sameControls(controls, used)) return '调仓预览只使用已保存的品种控制。请保存草稿后重新试跑。'
+  return null
 }

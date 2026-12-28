@@ -30,7 +30,7 @@ import { SnapshotResult } from '@/features/portfolio/SnapshotResult'
 import { BatchExecutionResults } from '@/features/portfolio/BatchExecutionResults'
 import type { BatchResult } from '@/features/portfolio/batchExecutionSnapshot'
 import { targetSnapshotText } from '@/features/portfolio/targetSnapshotDisplay'
-import { portfolioTargetSummary } from '@/features/portfolio/portfolioCardSummary'
+import { portfolioTargetSummary, trialControlNotice } from '@/features/portfolio/portfolioCardSummary'
 import { portfolioMarketDescriptor, portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { useCustomCalcValidation } from '@/features/portfolio/useCustomCalcValidation'
 import { PortfolioTrialAccounts } from '@/features/portfolio/PortfolioTrialAccounts'
@@ -148,6 +148,9 @@ export function PortfolioEditPage() {
 
   // 试跑状态机（与初始化向导共用）：上下文选择、结果、stale、Ctrl+Enter 的回调目标。
   const calc = useCustomCalcValidation(code, head?.market, portfolioId, sourceId ?? activeAccountId)
+  const trialControls = calc.result?.trialAccountId === calc.accountId && controls?.accountId === calc.accountId ? controls : null
+  const controlNotice = calc.result?.preview && calc.result.trialAccountId != null && calc.result.trialAccountId === calc.accountId
+    ? trialControlNotice(trialControls, calc.result.preview.symbol_controls) : null
   const quantityUnitForAccount = (accountId: number | null | undefined) =>
     portfolioQuantityUnit(brokers ?? [], head?.market, accounts?.find((account) => account.account_id === accountId)?.broker_type)
 
@@ -497,11 +500,13 @@ export function PortfolioEditPage() {
             contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
             resultContent={calc.result?.valid && calc.result.target ? <><WeightResult
               target={calc.result.target} mode={calc.result.target_mode}
-              controls={calc.result.trialAccountId === calc.accountId && controls?.accountId === calc.accountId ? controls : null}
+              controls={trialControls}
               quantityUnit={calc.result.trialAccountId == null
                 ? portfolioQuantityUnit(brokers ?? [], head?.market, calc.simulationBroker?.broker_type)
                 : quantityUnitForAccount(calc.result.trialAccountId)}
-            />{calc.result.preview && <details className="mt-3 border-t border-line pt-2">
+            />
+            {controlNotice && <p role="status" className="mt-2 text-sm text-warn">{controlNotice}</p>}
+            {calc.result.preview && <details className="mt-3 border-t border-line pt-2">
               <summary className="mb-2 cursor-pointer text-sm font-medium">调仓预览 · 本次试跑</summary>
               <PlanRows plan={calc.result.preview} />
             </details>}</> : null}

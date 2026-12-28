@@ -799,7 +799,13 @@ async fn live_trial(app: App, id: i64, input: Trial) -> Result<Json<Value>> {
             ))
         }
     };
-    let rows = preview_rows(&plan)?;
+    let mut rows = preview_rows(&plan)?;
+    if let Some(controls) = plan.symbol_controls {
+        rows["symbol_controls"] = json!({
+            "forbidden_symbols": controls.forbidden_symbols,
+            "risk_symbols": controls.risk_symbols,
+        });
+    }
     let portfolio = plan
         .portfolio
         .ok_or_else(|| Error::internal("账户未返回试跑结果"))?;
