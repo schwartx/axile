@@ -57,6 +57,24 @@ struct Sample {
 }
 
 impl Sample {
+    fn matches_day(&self, c: &Connection, account: i64, day: &str) -> Result<bool, String> {
+        let mut stmt = c
+            .prepare_cached(&format!(
+                "SELECT CAST(json_extract(extra,'$.trading_day') AS TEXT)
+                 FROM business_asset_snapshot WHERE asset_id={}",
+                observation_asset_id()
+            ))
+            .map_err(database_error)?;
+        let trading_day: Option<String> = stmt
+            .query_row(rusqlite::params![account, self.id, self.time], |r| r.get(0))
+            .optional()
+            .map_err(database_error)?
+            .flatten();
+        Ok(trading_day
+            .filter(|v| !v.is_empty())
+            .is_none_or(|value| value.replace('-', "") == day.replace('-', "")))
+    }
+
     fn from_observation(item: &Observation) -> Self {
         Self {
             time: item.time,
@@ -207,6 +225,18 @@ pub(crate) const MANUAL_ASSETS: &str = "FROM account_asset_snapshot s
     WHERE s.account_id=?1 AND s.source='manual' AND a.source='real'
       AND a.observation_valid=1 AND a.total_asset IS NOT NULL";
 
+// 同一观测的交易日、持仓和累计成交必须来自同一份资产快照。
+// 参数按账户、执行记录（可空）、观测时刻绑定。
+pub(crate) fn observation_asset_id() -> String {
+    format!(
+        "CASE WHEN ?2 IS NOT NULL THEN (
+        SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
+    ) ELSE (
+        SELECT s.asset_fact_id {MANUAL_ASSETS} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1
+    ) END"
+    )
+}
+
 pub(crate) fn bounds(c: &Connection, account: i64) -> rusqlite::Result<(Option<i64>, Option<i64>)> {
     c.query_row(
         &format!(
@@ -264,7 +294,16 @@ impl RangeState {
                 }
             }
         }
-        // Settlement equity is a daily total. Preserve the actual position observation and fills cutoff.
+        self.merge_settlements(c, account, start, after)
+    }
+
+    fn merge_settlements(
+        &mut self,
+        c: &Connection,
+        account: i64,
+        start: i64,
+        after: i64,
+    ) -> Result<(), String> {
         let mut stmt = c
             .prepare(
                 "SELECT day,cutoff_us,equity FROM account_settlement_equity
@@ -282,25 +321,34 @@ impl RangeState {
         while let Some(row) = rows.next().map_err(database_error)? {
             let day: String = row.get(0).map_err(database_error)?;
             let time: i64 = row.get(1).map_err(database_error)?;
-            let asset = Some(row.get(2).map_err(database_error)?);
+            let equity: f64 = row.get(2).map_err(database_error)?;
+            let close = Sample {
+                time,
+                asset: Some(equity),
+                id: None,
+                execution_id: None,
+            };
+            // 结算单可早于首次手动刷新，只提供权益，不推造持仓或回测执行。
+            // 查询起点已受执行基准约束，不能把回测起点向前移动。
+            if self.baseline.as_ref().is_none_or(|b| time < b.time) {
+                if equity <= 0. {
+                    continue;
+                }
+                self.baseline = Some(close.clone());
+            }
             self.end = Some(self.end.map_or(time, |end| end.max(time)));
             if let Some(samples) = self.days.get_mut(&day) {
-                samples
-                    .participant
-                    .as_mut()
-                    .unwrap_or(&mut samples.last)
-                    .asset = asset;
+                let sample = samples.participant.as_mut().unwrap_or(&mut samples.last);
+                // 同一自然日的夜盘属于下个交易日，不能把日盘权益拼到夜盘持仓上。
+                if sample.time <= time && sample.matches_day(c, account, &day)? {
+                    sample.asset = close.asset;
+                }
             } else {
                 self.count += 1;
                 self.days.insert(
                     day,
                     DaySamples {
-                        last: Sample {
-                            time,
-                            asset,
-                            id: None,
-                            execution_id: None,
-                        },
+                        last: close,
                         participant: None,
                         closed: true,
                     },

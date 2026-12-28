@@ -560,26 +560,36 @@ pub(crate) fn for_points<'a>(
     flows: &'a [Flow],
     points: &[Value],
 ) -> Result<Cow<'a, [Flow]>, AnalysisError> {
-    let mut flows = Cow::Borrowed(flows);
-    // 日终权益沿用当天最后一次实际观测时间，可能早于 15:15。净额应落到同一绩效点。
-    if flows.iter().any(|f| f.statement) {
-        let flows = flows.to_mut();
-        let closes: HashMap<_, _> = points
-            .iter()
-            .filter_map(|p| Some((p["date"].as_str()?, p)))
-            .collect();
-        for flow in flows.iter_mut().filter(|f| f.statement) {
-            let day = time_us::local_datetime(flow.time)
-                .map_err(invalid)?
-                .date()
-                .to_string();
-            if let Some(point) = closes.get(day.as_str()) {
-                flow.time = timestamp(point, "observed_at")?;
-            }
-        }
-        flows.sort_by_key(|f| f.time);
+    if !flows.iter().any(|f| f.statement) {
+        return Ok(Cow::Borrowed(flows));
     }
-    Ok(flows)
+    let mut closes = HashMap::new();
+    for point in points {
+        if let Some(day) = point["date"].as_str() {
+            closes.insert(day, timestamp(point, "observed_at")?);
+        }
+    }
+    let mut adjusted = flows.to_vec();
+    align_statements(&mut adjusted, |day| closes.get(day).copied())?;
+    Ok(Cow::Owned(adjusted))
+}
+
+// 日终净额跟随对应收盘观测。普通逐笔流水保留原时间。
+pub(crate) fn align_statements(
+    flows: &mut [Flow],
+    close: impl Fn(&str) -> Option<i64>,
+) -> Result<(), AnalysisError> {
+    for flow in flows.iter_mut().filter(|f| f.statement) {
+        let day = time_us::local_datetime(flow.time)
+            .map_err(invalid)?
+            .date()
+            .to_string();
+        if let Some(time) = close(&day) {
+            flow.time = time;
+        }
+    }
+    flows.sort_by_key(|f| f.time);
+    Ok(())
 }
 
 pub(crate) fn adjust(
@@ -646,7 +656,8 @@ fn adjust_curve(flows: &[Flow], points: &mut [Value]) -> Result<(), AnalysisErro
             (Some(a), Some(b)) if time > previous_time => {
                 interval(flows, previous_time, time, a, b)
             }
-            (_, Some(_)) if time == previous_time => Some(0.0),
+            // 基准和首日收盘可同刻，采用结算权益后两者金额也可能不同。
+            (Some(a), Some(b)) if time == previous_time && a > 0. => Some(b / a - 1.),
             _ => None,
         };
         if equity.is_some() {
@@ -656,7 +667,7 @@ fn adjust_curve(flows: &[Flow], points: &mut [Value]) -> Result<(), AnalysisErro
                 .filter(|v| v.is_finite());
         }
         p["account_return"] = json!(equity.and(factor).map(|f| f - 1.0));
-        p["account_daily_return"] = json!(ret.filter(|_| adjacent_valid && time > previous_time));
+        p["account_daily_return"] = json!(ret.filter(|_| adjacent_valid));
         p["difference"] = json!(p["account_return"]
             .as_f64()
             .zip(p["portfolio_return"].as_f64())

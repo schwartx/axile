@@ -41,11 +41,7 @@ pub(crate) fn positions(
 ) -> Result<(Option<String>, Option<BTreeMap<String, Position>>), AnalysisError> {
     let root = connection.query_row(
         &format!("SELECT a.asset_id,a.currency,a.positions_kind,a.positions_count,a.observation_valid,a.source
-         FROM business_asset_snapshot a WHERE a.asset_id=CASE WHEN ?2 IS NOT NULL THEN (
-           SELECT asset_id FROM business_asset_binding WHERE record_id=?2 AND path='/account_assets'
-         ) ELSE (
-           SELECT s.asset_fact_id {} AND s.created_at_us=?3 ORDER BY s.id DESC LIMIT 1
-         ) END", crate::performance::MANUAL_ASSETS),
+         FROM business_asset_snapshot a WHERE a.asset_id={}", crate::performance::observation_asset_id()),
          rusqlite::params![account,record,at], |r| Ok((
             r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?,
             r.get::<_,Option<usize>>(3)?,r.get::<_,bool>(4)?,r.get::<_,Option<String>>(5)?)))
