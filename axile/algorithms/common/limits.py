@@ -126,12 +126,16 @@ async def _market_finish(ctx: AlgorithmContext, order: OrderHandle, deadline: fl
     original = state.initial_price
 
     def safe_price(quote: Quote) -> float | None:
-        if not quote.book_valid or original <= 0:
+        if not quote.book_valid or not isfinite(original) or original <= 0:
             return None
         price = quote.active
-        adverse = price - original if ctx.buy else original - price
-        trace(original, price, adverse)
-        return price if adverse / original <= 0.005 else None
+        if not isfinite(price) or price <= 0:
+            return None
+        base = Decimal(str(original))
+        change = Decimal(str(price)) - base
+        adverse = change if ctx.buy else -change
+        trace(original, price, float(adverse))
+        return price if adverse <= base * Decimal("0.005") else None
 
     while ctx.now < deadline and state.pending:
         if safe_price(ctx.quote) is None or await _replace(ctx, order, deadline, safe_price, market=True):
