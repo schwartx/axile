@@ -100,11 +100,15 @@ export interface StateVerdict {
   loud: boolean
 }
 
-/** 毛敞口 = Σ|持仓市值| / 总权益（>1 即杠杆）。position_weights 取前 12 大绝对市值，>12 只时略低估。 */
-export function grossExposure(item: AccountOverview): number {
-  if (!(item.total_asset > 0)) return 0
-  const gross = item.position_weights.reduce((sum, w) => sum + Math.abs(w), 0)
-  return gross / item.total_asset
+/** 使用同一次观测的完整持仓与总权益，未知持仓与空仓分开处理。 */
+export function grossExposure({ positions, total_asset }: AccountOverview): number | null {
+  if (!positions || !Number.isFinite(total_asset) || total_asset <= 0) return null
+  let gross = 0
+  for (const { marketValue } of positions) {
+    if (marketValue == null || !Number.isFinite(marketValue)) return null
+    gross += Math.abs(marketValue)
+  }
+  return gross / total_asset
 }
 
 function lastAttemptFailed(item: AccountOverview): boolean {
@@ -127,9 +131,9 @@ export function stateVerdict(item: AccountOverview, showOffCount = true): StateV
     const pausedText = showOffCount ? `${item.off_symbol_count} 只偏离目标 · 账户已暂停` : '偏离目标 · 账户已暂停'
     return { integrity, text: pausedText, loud: false }
   }
+  const loud = (grossExposure(item) ?? 0) > 1
   if (forbiddenCount(item.comparison) === item.off_symbol_count) {
     const message = showOffCount ? text : '禁投保留原仓'
-    const loud = grossExposure(item) > 1
     return { integrity, text: loud ? `${message} · 敞口偏高` : message, loud }
   }
   const countText = showOffCount ? `${text} · ` : ''
@@ -138,10 +142,10 @@ export function stateVerdict(item: AccountOverview, showOffCount = true): StateV
     return { integrity, text: next ? `${countText}等待下次 ${next}` : `${countText}等待下次自动执行`, loud: false }
   }
   if (lastAttemptFailed(item)) {
-    if (grossExposure(item) > 1) return { integrity, text: '上次未到位 · 将自动重试 · 敞口偏高', loud: true }
+    if (loud) return { integrity, text: '上次未到位 · 将自动重试 · 敞口偏高', loud: true }
     return { integrity, text: '上次未到位 · 将自动重试', loud: false }
   }
-  if (grossExposure(item) > 1) return { integrity, text: `${countText}将自动重试 · 敞口偏高`, loud: true }
+  if (loud) return { integrity, text: `${countText}将自动重试 · 敞口偏高`, loud: true }
   return { integrity, text: `${countText}将自动重试`, loud: false }
 }
 
