@@ -60,9 +60,7 @@ impl Host {
             r.quote(&q);
         }
         // 查询快照可以更新参考价，不能重复推送或重复计入市场增量。
-        if pushed {
-            self.streams.quote(&q);
-        }
+        self.streams.quote(&q, pushed);
         // 钱包按标记价估值，盘口推送不会改变权益。
         if a.plugin.descriptor()["valuation"] != "wallet" {
             a.notify(Topic::Estimate);

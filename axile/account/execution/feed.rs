@@ -14,6 +14,34 @@ enum Volume {
     Lost,
 }
 
+impl Volume {
+    // 只在首读建立基线。之后每份已接受的累计量都参与核对，不能等下一次轮询。
+    fn observe(&mut self, data: &PriceData, pushed: bool) {
+        match self {
+            Self::Delta(total) if pushed => match data.known_volume() {
+                Some(n) if !data.volume_is_cumulative && n >= 0. => *total += n,
+                _ => *self = Self::Lost,
+            },
+            Self::Cumulative { last, time, .. } if data.timestamp >= *time => {
+                let Some(n) = data
+                    .known_volume()
+                    .filter(|n| data.volume_is_cumulative && *n >= 0.)
+                else {
+                    *self = Self::Lost;
+                    return;
+                };
+                if n >= *last {
+                    *last = n;
+                    *time = data.timestamp;
+                } else if data.timestamp > *time {
+                    *self = Self::Lost;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub type SharedFeed = Arc<Mutex<Feed>>;
 
 // 同一账户一次只执行一轮。每个品种上一条腿结束后才能启动下一条。
@@ -46,9 +74,9 @@ impl Streams {
         }
         feed.decisions.get(&ticket).cloned()
     }
-    pub fn quote(&self, q: &PriceData) {
+    pub fn quote(&self, q: &PriceData, pushed: bool) {
         if let Some(feed) = self.get(&q.row.0) {
-            feed.lock().unwrap().quote(q);
+            feed.lock().unwrap().quote(q, pushed);
         }
     }
     pub fn trade(&self, symbol: &str, t: MarketTrade) {
@@ -61,7 +89,7 @@ impl Streams {
             let mut feed = feed.lock().unwrap();
             if matches!(
                 (trades, &feed.volume),
-                (true, Volume::Trades(_)) | (false, Volume::Delta(_))
+                (true, Volume::Trades(_)) | (false, Volume::Delta(_) | Volume::Cumulative { .. })
             ) {
                 feed.volume = Volume::Lost;
             }
@@ -109,13 +137,11 @@ impl Feed {
             self.wake.notify_one();
         }
     }
-    fn quote(&mut self, data: &PriceData) {
+    fn quote(&mut self, data: &PriceData, pushed: bool) {
         debug_assert_eq!(data.row.0, self.symbol);
-        if let Volume::Delta(total) = &mut self.volume {
-            match data.known_volume() {
-                Some(n) if !data.volume_is_cumulative && n >= 0. => *total += n,
-                _ => self.volume = Volume::Lost,
-            }
+        self.volume.observe(data, pushed);
+        if !pushed {
+            return;
         }
         let mut notify = !self.unread;
         for queue in self.streams.values_mut() {
@@ -186,53 +212,33 @@ impl Feed {
     pub fn volume(&mut self) -> Result<Option<f64>, &'static str> {
         match self.volume {
             Volume::Trades(total) | Volume::Delta(total) => return Ok(Some(total)),
+            Volume::Cumulative { start, last, .. } => return Ok(Some(last - start)),
             Volume::Lost => return Err("市场成交量观测已中断"),
-            _ => {}
+            Volume::Idle => {}
         }
         let q = self
             .engine
             .quotes
             .get(&self.symbol)
             .ok_or("无市场量观测起点")?;
-        if !q.volume_is_cumulative && matches!(self.volume, Volume::Idle) {
-            if !q.volume_known {
-                // 确认订阅期间也会收到成交或断流，先记下本腿的观测起点。
-                self.volume = Volume::Trades(0.);
-                return Ok(None);
+        self.volume = if q.volume_is_cumulative {
+            let Some(n) = q.known_volume().filter(|n| *n >= 0.) else {
+                self.volume = Volume::Lost;
+                return Err("市场成交量缺失或累计量已重置");
+            };
+            Volume::Cumulative {
+                start: n,
+                last: n,
+                time: q.timestamp,
             }
-            self.volume = Volume::Delta(0.);
-            return Ok(Some(0.));
-        }
-        // 累计量从本腿首次取数开始，迟到帧不能倒退起点，新帧回退后本腿不再可用。
-        if let Some(n) = q
-            .known_volume()
-            .filter(|n| q.volume_is_cumulative && *n >= 0.)
-        {
-            let at = q.timestamp;
-            match &mut self.volume {
-                Volume::Idle => {
-                    self.volume = Volume::Cumulative {
-                        start: n,
-                        last: n,
-                        time: at,
-                    };
-                    return Ok(Some(0.));
-                }
-                Volume::Cumulative { start, last, time } => {
-                    if at < *time || at == *time && n <= *last {
-                        return Ok(Some(*last - *start));
-                    }
-                    if n >= *last {
-                        *last = n;
-                        *time = at;
-                        return Ok(Some(n - *start));
-                    }
-                }
-                _ => {}
-            }
-        }
-        self.volume = Volume::Lost;
-        Err("市场成交量缺失或累计量已重置")
+        } else if q.volume_known {
+            Volume::Delta(0.)
+        } else {
+            // 确认订阅期间也会收到成交或断流，先记下本腿的观测起点。
+            self.volume = Volume::Trades(0.);
+            return Ok(None);
+        };
+        Ok(Some(0.))
     }
     pub fn request(
         &mut self,
