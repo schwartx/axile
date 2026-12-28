@@ -92,12 +92,13 @@ def convert_gm_status_to_string(status: int) -> str:
         3: OrderStatus.FILLED,
         5: OrderStatus.CANCELED,
         8: OrderStatus.REJECTED,
-        10: "待报",
+        6: OrderStatus.SUBMITTED,  # 待撤期间原单仍可成交
+        10: OrderStatus.PENDING,
         12: OrderStatus.EXPIRED,
-        15: "待触发",
-        16: "已触发",
+        15: OrderStatus.PENDING,
+        16: OrderStatus.SUBMITTED,
     }
-    return status_map.get(status, "未知")
+    return status_map.get(status, OrderStatus.UNKNOWN)
 
 
 def _build_gm_trade_id(
@@ -193,7 +194,7 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
             trade_price=trade_price,
         ),
         symbol=gm_to_axile(gm_symbol),
-        order_id=_get_gm_actionable_order_id(trade),
+        order_id=gm_actionable_order_id(trade),
         trade_time=trade_time or "",
         trade_volume=trade_volume,
         trade_price=trade_price,
@@ -203,7 +204,7 @@ def convert_gm_trade_to_trade_record(trade: dict[str, Any]) -> Trade | None:
     )
 
 
-def _get_gm_actionable_order_id(order: dict[str, Any]) -> str:
+def gm_actionable_order_id(order: dict[str, Any]) -> str:
     """返回 GM 通用层使用的可操作订单主键."""
     return str(order.get("cl_ord_id") or order.get("order_id") or "")
 
@@ -238,7 +239,7 @@ def from_gm_order(order: dict[str, Any]) -> Order:
         order.get("target_percent"),
     )
     return Order(
-        order_id=_get_gm_actionable_order_id(order),
+        order_id=gm_actionable_order_id(order),
         offset=_effect(order),
         position_side={1: "LONG", 2: "SHORT"}.get(order.get("position_side"), ""),
         account_id=order.get("account_id"),

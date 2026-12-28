@@ -194,7 +194,15 @@ pub(in crate::bindings) fn size_weights<'py>(
         let tick = data.remove(&symbol);
         let instrument = instruments.get(&symbol);
         match pricing
-            .price(&symbol, weight, &empty, instrument, tick.as_ref(), None)
+            .price(
+                &symbol,
+                weight,
+                &empty,
+                instrument,
+                tick.as_ref(),
+                None,
+                &empty,
+            )
             .map_err(crate::bindings::error::to_py)?
         {
             Price::Ready(spec, conversion, _) => inputs.push((symbol, weight, spec, conversion)),

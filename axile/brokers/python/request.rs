@@ -192,7 +192,10 @@ fn request(
                 }
             }
         }
-        "securities" if market_only => {
+        "securities" => {
+            if !market_only {
+                meter(py, c, "query_instruments")?;
+            }
             let rows = b.call_method1("securities", (symbols(args["symbols"].take())?,))?;
             unsafe { c.result.unwrap()(c.ctx, s(&encode(&rows)?)) };
             return Ok(());

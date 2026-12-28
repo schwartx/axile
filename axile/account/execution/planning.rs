@@ -159,11 +159,23 @@ pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds, 
 
 pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> crate::runtime::Result<&'a Value> {
     let inputs = &run.inputs;
-    let products = &inputs.product_algorithms;
+    selected_algorithm(
+        run.broker.account()?.as_ref(),
+        &inputs.algorithm,
+        &inputs.product_algorithms,
+        symbol,
+    )
+}
+
+pub(in crate::runtime) fn selected_algorithm<'a>(
+    account: &crate::runtime::Account,
+    default: &'a Value,
+    products: &'a Value,
+    symbol: &str,
+) -> crate::runtime::Result<&'a Value> {
     if !products.as_object().is_some_and(|items| !items.is_empty()) {
-        return Ok(&inputs.algorithm);
+        return Ok(default);
     }
-    let account = run.broker.account()?;
     let selected = if account.uses_catalog() {
         let key = engine::futures_scope(symbol)
             .filter(|name| !name.contains('_'))
@@ -178,7 +190,7 @@ pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> crate::runtime::Resul
     } else {
         products.get(symbol)
     };
-    Ok(selected.unwrap_or(&inputs.algorithm))
+    Ok(selected.unwrap_or(default))
 }
 
 pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<engine::Reply> {
@@ -235,6 +247,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
                     .map(|q| (q.reference_price(), q.timestamp))
             });
         let fixed = unchanged.then(|| reference.map_or(0., |r| r.0));
+        let config = algorithm(run, symbol)?;
         let priced = pricing.price(
             symbol,
             weight,
@@ -242,8 +255,8 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             instrument.as_ref(),
             quote.as_ref(),
             fixed,
+            config,
         )?;
-        let config = algorithm(run, symbol)?;
         let name = config["method"]
             .as_str()
             .ok_or_else(|| Error::invalid("缺少算法名称"))?;
@@ -289,6 +302,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
                 .prepare(symbol, config, &run.session.identity.broker_type, &model)?;
         let mut rules = Rules {
             stock_lot: pricing.stock_lot(symbol),
+            lots: pricing.order_lots(symbol),
             offset,
             dual,
             tick,
@@ -299,8 +313,10 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
                 .as_ref()
                 .ok_or_else(|| Error::invalid(format!("缺少合约资料: {symbol}")))?;
             rules.close = Some(inputs.futures_close_policy.resolve(symbol, &row.exchange));
-            rules.limit = row.bounds(false);
-            rules.market = row.bounds(true);
+            rules.limit = row.bounds(false, false);
+            rules.market = row.bounds(true, false);
+            rules.open_limit = row.bounds(false, true);
+            rules.open_market = row.bounds(true, true);
         }
         rules.limit = volume_bounds(rules.limit, cap).map_err(Error::invalid)?;
         rules.market = volume_bounds(rules.market, cap).map_err(Error::invalid)?;

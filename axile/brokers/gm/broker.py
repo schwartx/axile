@@ -47,7 +47,7 @@ from axile.brokers.python.broker import Broker
 from axile.brokers.python.connection_state import preserve_connection_failure
 from axile.brokers.python.fields import is_positive_integer_volume, native_number
 from axile.brokers.python.market_data import MarketDataStatus
-from axile.shared._native._core import gm_tick_size, gm_to_axile, to_gm
+from axile.shared._native._core import gm_to_axile, to_gm
 from axile.shared._native._trading import (
     AccountAssets,
     Order,
@@ -137,6 +137,7 @@ class GMBroker(Broker):
 
     def _setup(self) -> None:
         """初始化执行状态和交易接口专属回调。"""
+        self._cancel_rejections: set[tuple[str, str, str]] = set()
         self.just_started = False
         self.account_id = self.account_config.account_id if isinstance(self.account_config, GMAccountConfig) else None
 
@@ -366,6 +367,14 @@ class GMBroker(Broker):
         trades = (convert_gm_trade_to_trade_record(row) for row in rows if row.get("account_id") == account_id)
         return [trade for trade in trades if trade is not None and (symbol is None or trade.symbol == symbol)]
 
+    def on_cancel_rejected(self, symbol: str, order_id: str, report_id: str, reason: str) -> None:
+        """同一条柜台回报不能解锁后来显式重试的请求。"""
+        key = (symbol, order_id, report_id)
+        if key in self._cancel_rejections:
+            return
+        self.events.cancel_rejected(symbol, order_id, reason)
+        self._cancel_rejections.add(key)
+
     def cancel_order(self, symbol: str, order_id: str, *, authorize=None) -> bool:
         """
         撤销指定订单.
@@ -468,9 +477,17 @@ class GMBroker(Broker):
         """获取未完成订单."""
         return self._query_order_records(symbol, unfinished=True)
 
+    def securities(self, symbols: list[str]) -> list[dict]:
+        """通过当前会话批量核对证券分类和最小价位。"""
+        return self._request("security_info", symbols=[to_gm(s) for s in symbols], timeout=10.0)
+
     def get_tick_size(self, symbol: str) -> float | None:
-        """获取品种的最小价格变动单位."""
-        return gm_tick_size(symbol)
+        """只有唯一匹配的有效价位才能用于委托。"""
+        rows = self.securities([symbol])
+        if len(rows) != 1 or rows[0]["symbol"] != symbol:
+            return None
+        tick = rows[0]["price_tick"]
+        return tick if tick > 0 else None
 
     def account_mark(self) -> str:
         """获取GM账户标识."""

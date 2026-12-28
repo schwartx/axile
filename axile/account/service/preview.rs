@@ -148,10 +148,11 @@ impl Account {
                     .unwrap_or_default(),
             });
         }
+        let selection = self.select_algorithm(&config)?;
         let facts = json!({"strategy_target":raw["targets"],"weight_precision":config["weight_precision"],
             "curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],
-            "product_algorithms":{},"trade_rules":config["trade_rules"]});
+            "algorithm":selection["algorithm"],"product_algorithms":selection["product_algorithms"],"trade_rules":config["trade_rules"]});
         match self.with_query(|broker| self.preview_rows(broker, &facts)) {
             Ok(_) if self.clock.monotonic() >= deadline => {
                 reply.planning_error = "组合计算超时".into()

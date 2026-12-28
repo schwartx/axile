@@ -54,6 +54,10 @@ def from_tq(row: dict) -> Instrument:
         max_limit=lots("max_limit_order_volume"),
         min_market=lots("min_market_order_volume") or 1,
         max_market=lots("max_market_order_volume"),
+        open_min_limit=lots("open_min_limit_order_volume") or 1,
+        open_max_limit=lots("open_max_limit_order_volume"),
+        open_min_market=lots("open_min_market_order_volume") or 1,
+        open_max_market=lots("open_max_market_order_volume"),
     )
 
 

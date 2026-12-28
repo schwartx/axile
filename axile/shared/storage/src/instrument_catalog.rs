@@ -156,7 +156,7 @@ pub fn load<T>(
         let mut statement = connection
             .prepare(
                 "SELECT exchange,symbol,kind,multiplier,tick,expiry,coalesce(underlying_instr_id,''),coalesce(product_id,''),strike,
-                    coalesce(option_type,''),min_limit,max_limit,min_market,max_market,coalesce(limits_day,'')
+                    coalesce(option_type,''),min_limit,max_limit,min_market,max_market,coalesce(limits_day,''),open_min_limit,open_max_limit,open_min_market,open_max_market
              FROM instrument_catalog WHERE (expiry='' OR expiry>=?1)
              AND (symbol IN (SELECT value FROM json_each(?2))
                   OR exchange||'.'||symbol IN (SELECT value FROM json_each(?2)))",
@@ -180,8 +180,8 @@ pub fn save<'a, T: 'a>(
         let mut statement = connection
             .prepare_cached(
                 "INSERT INTO instrument_catalog (
-                    exchange,symbol,kind,expiry,multiplier,tick,underlying_instr_id,product_id,source,updated_at_us,strike,option_type,min_limit,max_limit,min_market,max_market,limits_day
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                    exchange,symbol,kind,expiry,multiplier,tick,underlying_instr_id,product_id,source,updated_at_us,strike,option_type,min_limit,max_limit,min_market,max_market,limits_day,open_min_limit,open_max_limit,open_min_market,open_max_market
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
                  ON CONFLICT(exchange,symbol) DO UPDATE SET
                     kind=excluded.kind,expiry=excluded.expiry,multiplier=excluded.multiplier,tick=excluded.tick,
                     underlying_instr_id=excluded.underlying_instr_id,product_id=excluded.product_id,
@@ -191,7 +191,7 @@ pub fn save<'a, T: 'a>(
                     max_limit=excluded.max_limit,
                     min_market=excluded.min_market,
                     max_market=excluded.max_market,
-                    limits_day=excluded.limits_day,
+                    limits_day=excluded.limits_day,open_min_limit=excluded.open_min_limit,open_max_limit=excluded.open_max_limit,open_min_market=excluded.open_min_market,open_max_market=excluded.open_max_market,
                     source=excluded.source,updated_at_us=excluded.updated_at_us
                  WHERE instrument_catalog.source<>'ctp' OR excluded.source='ctp'",
             )

@@ -10,6 +10,7 @@ use std::collections::HashSet;
 pub struct QuantityMinimum {
     pub standard: Option<f64>,
     pub reduce: Option<f64>,
+    pub reduce_step: Option<f64>,
 }
 
 impl QuantityMinimum {
@@ -256,7 +257,7 @@ impl PlanPosition {
                     Some(0.),
                     Some(0.),
                     Some(current),
-                    step,
+                    limits.reduce_step.or(step),
                     None,
                     None,
                     None,
@@ -324,7 +325,27 @@ impl PlanPosition {
             return Err(invalid("目标数量无效"));
         }
         let mut target = match kind.as_str() {
-            "linear" | "units" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
+            "linear" => {
+                // 步长限制本腿的委托量。减仓从当前净仓起算，反手开仓从减仓后的边界起算。
+                let (reduced, opening, unchanged) =
+                    crate::execution::classify(current, self.long, self.short, raw);
+                let base = if opening {
+                    reduced.unwrap_or(current)
+                } else {
+                    step = limits.reduce_step.or(step);
+                    current
+                };
+                if unchanged {
+                    current
+                } else {
+                    let delta = quantize(raw - base, step.ok_or_else(|| invalid("缺少数量步长"))?)?;
+                    decimal(base)?
+                        .checked_add(decimal(delta)?)
+                        .and_then(|n| n.to_f64())
+                        .ok_or_else(|| invalid("目标数量无效"))?
+                }
+            }
+            "units" => quantize(raw, step.ok_or_else(|| invalid("缺少数量步长"))?)?,
             "stock" | "board_lot" => {
                 let lot = step
                     .filter(|s| *s > 0.)
@@ -372,7 +393,10 @@ impl PlanPosition {
                 crate::execution::classify(current, self.long, self.short, target);
             let boundary = reduced.unwrap_or(current);
             let lot = step.unwrap();
-            let close = quantize((boundary - current).abs(), lot)?;
+            let close = quantize(
+                (boundary - current).abs(),
+                limits.reduce_step.unwrap_or(lot),
+            )?;
             let quantity = if opening {
                 quantize((target - boundary).abs(), lot)?
             } else {

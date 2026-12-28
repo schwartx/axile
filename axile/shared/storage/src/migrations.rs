@@ -1206,6 +1206,18 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
                      ALTER TABLE instrument_catalog ADD COLUMN limits_day TEXT;"
                 ).map_err(sql)?;
             }
+            if !connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('instrument_catalog') WHERE name='open_min_limit')",
+                [],
+                |r| r.get::<_,bool>(0),
+            ).map_err(sql)? {
+                connection.execute_batch(
+                    "ALTER TABLE instrument_catalog ADD COLUMN open_min_limit INTEGER;
+                     ALTER TABLE instrument_catalog ADD COLUMN open_max_limit INTEGER;
+                     ALTER TABLE instrument_catalog ADD COLUMN open_min_market INTEGER;
+                     ALTER TABLE instrument_catalog ADD COLUMN open_max_market INTEGER;"
+                ).map_err(sql)?;
+            }
         }
         if crosses_structured {
             connection

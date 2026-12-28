@@ -27,7 +27,7 @@ impl Security {
             trade_n: row.get(5)?,
         })
     }
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.symbol.split_once('.').is_some_and(|(code, exchange)| {
             matches!(exchange, "SH" | "SZ" | "BJ")
                 && code.len() == 6

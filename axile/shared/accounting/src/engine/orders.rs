@@ -447,7 +447,12 @@ impl Job {
         }
     }
     fn orderable(&self, quantity: f64, position: PositionQuantities) -> LedgerResult<f64> {
-        let mut qty = match self.rules.step {
+        let step = if self.closing(position) {
+            self.rules.min_quantity.reduce_step.or(self.rules.step)
+        } else {
+            self.rules.step
+        };
+        let mut qty = match step {
             Some(step) => crate::sizing::quantize(quantity, step)?,
             None => quantity,
         };
@@ -580,7 +585,13 @@ fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Ve
             "下单数量低于最小手数",
         ));
     }
-    let n = total.div_ceil(max).min(total / min);
+    let n = total.div_ceil(max);
+    if n > total / min {
+        return Err(Failure::blocked(
+            "COMMON.SIZING.BELOW_MIN_QUANTITY",
+            "委托无法按上下限完整拆分",
+        ));
+    }
     let mut left = total;
     let mut out = Vec::new();
     for after in (0..n).rev() {
@@ -589,6 +600,43 @@ fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Ve
         left -= q;
     }
     Ok(out)
+}
+
+impl OrderLots {
+    // 把数量和名义金额下限向上换算成步数，单笔上限向下取整，尾单也必须合法。
+    fn chunks(
+        self,
+        quantity: f64,
+        price: f64,
+        closing: bool,
+        notional: f64,
+    ) -> Result<Vec<f64>, Failure> {
+        let step = self.step;
+        let aligned = crate::sizing::quantize(quantity, step)?;
+        if aligned <= 0. {
+            return Err(Failure::blocked(
+                "COMMON.SIZING.BELOW_MIN_QUANTITY",
+                "委托数量不足一个步长",
+            ));
+        }
+        let Some(max) = self.max.filter(|v| aligned > *v) else {
+            return Ok(vec![aligned]);
+        };
+        let max = (crate::sizing::quantize(max, step)? / step).round() as u64;
+        let mut min = self.minimum.for_order(closing).unwrap_or(step);
+        if !closing && notional > 0. && price > 0. {
+            min = min.max(notional / price);
+        }
+        let min = ((min / step - 1e-9).ceil() as u64).max(1);
+        let units = (aligned / step).round();
+        if max == 0 || units / max as f64 > 10000. {
+            return Err(Failure::failed("单笔上限无效或拆单数量过多"));
+        }
+        chunks(units, (Some(min), Some(max)))?
+            .into_iter()
+            .map(|n| Ok(crate::sizing::quantize(n * step, step)?))
+            .collect()
+    }
 }
 
 impl Job {
@@ -643,11 +691,21 @@ impl Job {
         } else {
             limits.push((None, left));
         }
-        let bounds @ (min, maximum) = if market {
+        let mut bounds = if market {
             self.rules.market
         } else {
             self.rules.limit
         };
+        if self.rules.offset && !closing {
+            let opening = if market {
+                self.rules.open_market
+            } else {
+                self.rules.open_limit
+            };
+            bounds.0 = bounds.0.into_iter().chain(opening.0).max();
+            bounds.1 = bounds.1.into_iter().chain(opening.1).min();
+        }
+        let (min, maximum) = bounds;
         let side = self.rules.dual.then_some(position_side(buy, closing));
         let total = left.min(limits.iter().map(|(_, q)| q).sum());
         if total <= 0. {
@@ -665,19 +723,30 @@ impl Job {
         } else {
             vec![(total, if closing { "close" } else { "open" })]
         };
-        let minimum = self.rules.min_quantity.for_order(closing);
+        let lots = self.rules.lots.map(|pair| pair[usize::from(market)]);
+        let minimum = lots
+            .map_or(self.rules.min_quantity, |r| r.minimum)
+            .for_order(closing);
         for (parent, mut amount) in limits {
             for (capacity, offset) in &mut legs {
                 let mut volume = amount.min(*capacity);
                 // left 已按步长对齐，只有原单或分腿缩量后才需重算。
-                if let Some(step) = self.rules.step.filter(|_| volume < left) {
+                if let Some(step) = self
+                    .rules
+                    .step
+                    .filter(|_| volume < left && self.rules.lots.is_none())
+                {
                     volume = crate::sizing::quantize(volume, step)?;
                 }
                 if volume <= 0. {
                     continue;
                 }
                 trace!(op.ticket, amount, capacity, volume, min, maximum,);
-                for quantity in chunks(volume, bounds)? {
+                let parts = match lots {
+                    Some(r) => r.chunks(volume, price, closing, self.rules.min_notional)?,
+                    None => chunks(volume, bounds)?,
+                };
+                for quantity in parts {
                     trace!(
                         op.ticket,
                         quantity,
