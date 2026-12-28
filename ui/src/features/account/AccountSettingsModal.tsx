@@ -9,11 +9,12 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { AccountBasicDialog } from '@/features/account/AccountBasicDialog'
 import { AccountLeverageDialog } from '@/features/account/AccountLeverageDialog'
 import { AccountSymbolsDialog } from '@/features/account/AccountSymbolsDialog'
-import { accountSettingsUrl, notifyAccountSettingsSave, subscribeAccountSettingsSave, readAccountSettings, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
+import { accountSettingsUrl, subscribeAccountSettingsSave, readAccountSettings, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
 import { NOTIFICATION_STATUS_LABEL } from '@/features/account/notificationStatus'
 import { EditLoading } from '@/features/account/editUi'
 import { portfolioMarketDescriptor } from '@/features/portfolio/portfolioMarkets'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
+import type { Account } from '@/types/api'
 import { getAccount } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { SignalAccountDataPage } from '@/pages/SignalAccountDataPage'
@@ -26,7 +27,6 @@ import { AccountHoldingsSection } from '@/pages/AccountHoldingsPage'
 import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
-import type { Account } from '@/types/api'
 
 const categories = [
   { id: 'basic', label: '基本信息', Icon: UserRound },
@@ -85,15 +85,19 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   const [saving, setSaving] = useState(false)
   const [notificationTab, setNotificationTab] = useState('自定义执行通知')
   const notificationPanel = `notification-panel-${accountId}`
-  const data = account.data
+  // 确认结果先接替当前读数，下一次成功读回后以新数据为准。
+  const [confirmed, setConfirmed] = useState<{ previous: Account | null; saved: Account } | null>(null)
+  const data = confirmed && confirmed.previous === account.data ? confirmed.saved : account.data
   const signal = (data?.broker_type ?? cached?.broker_type) === SIGNAL_BROKER
   const broker = brokers?.find(c => c.broker_type === data?.broker_type)
   const market = signal && data && portfolioMarketDescriptor(brokers ?? [], data.market)
   const leverageBroker = signal ? (broker && market ? { ...broker, ui: market.ui } : undefined) : broker
   const refresh = account.refresh
-  useEffect(() => subscribeAccountSettingsSave(accountId, () => { void refresh() }), [accountId, refresh])
-  const onSaved = (updated: Account) => {
-    notifyAccountSettingsSave(accountId, updated)
+  useEffect(() => subscribeAccountSettingsSave(accountId, saved => {
+    setConfirmed({ previous: account.data, saved })
+    void refresh()
+  }), [accountId, account.data, refresh])
+  const onSaved = () => {
     useToastStore.getState().toast('设置已保存')
   }
   const available = categories.filter(({ id }) => data?.archived_at ? id === 'holdings'
@@ -110,15 +114,15 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       case 'basic': return <AccountBasicDialog accountId={accountId} name={data.name} remark={data.remark} notification={data} onSaved={onSaved} {...writes} />
       case 'parameters':
       case 'quotes': return <SignalAccountDataPage id={accountId} account={data} section={id} onSaved={onSaved} {...writes} />
-      case 'connection': return <AccountConnectionSettings account={data} onRefresh={account.refresh} {...writes} />
+      case 'connection': return <AccountConnectionSettings account={data} {...writes} />
       case 'leverage': return leverageBroker
         ? <AccountLeverageDialog accountId={accountId} account={data} broker={leverageBroker} onSaved={onSaved} {...writes} />
         : catalogError || brokers
           ? <ErrorNotice intent="read" title="杠杆和权重设置不可用" error={catalogError ?? new Error('尚未注册此账户的交易接口或市场')} onRetry={refreshBrokers} />
           : <EditLoading bare />
       case 'symbols': return <AccountSymbolsDialog accountId={accountId} account={data} onSaved={onSaved} {...writes} />
-      case 'algorithm': return <AccountAlgorithmSettings accountId={accountId} {...writes} />
-      case 'control': return <AccountControlSettings accountId={accountId} {...writes} />
+      case 'algorithm': return <AccountAlgorithmSettings account={data} {...writes} />
+      case 'control': return <AccountControlSettings account={data} {...writes} />
       case 'holdings': return <AccountHoldingsSection accountId={accountId} brokerType={data.broker_type} archived={Boolean(data.archived_at)} />
       case 'portfolio': return <AccountPortfolioSettings account={data} onSaved={onSaved} {...writes} />
       case 'notification': return <div className={signal ? 'flex h-full flex-col' : 'mx-auto w-full max-w-[720px]'}>
@@ -135,7 +139,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
             </section>}
         </div>
       </div>
-      case 'timer': return <AccountTimerSettings account={data} onRefresh={account.refresh} {...writes} />
+      case 'timer': return <AccountTimerSettings account={data} {...writes} />
     }
   }
   const fields: Partial<Record<AccountSettingsSection, string[]>> = {

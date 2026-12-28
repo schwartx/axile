@@ -10,15 +10,12 @@ import { Info } from 'lucide-react'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ReplayRecordingStatus } from '@/features/replay/ReplayRecordingStatus'
 import { replayRecordingPatch } from '@/features/replay/accountSetting'
-import { getAccount } from '@/lib/api/accounts'
-import { useRead } from '@/lib/hooks/useRead'
 import { useToastStore } from '@/stores/ui'
-import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useBrokerDescriptor } from '@/stores/brokers'
 import {
   writeAccountConfigSummary,
 } from '@/features/account/configSummary'
-import { algorithmTransitionSlot, readAlgorithmAccountPreview, writeAlgorithmAccountPreview } from '@/features/account/algorithmNameTransition'
+import { algorithmTransitionSlot, writeAlgorithmAccountPreview } from '@/features/account/algorithmNameTransition'
 import {
   algorithmRefOf,
   validateAlgorithmRef,
@@ -35,7 +32,6 @@ import { ExecutionTimeoutInput } from '@/features/account/ExecutionTimeoutInput'
 import { formatDuration } from '@/components/ui/duration'
 import { executionTimeoutError } from '@/features/account/executionTimeout'
 import {
-  EditError,
   EditLoading,
   EditSaveBar,
   Toggle,
@@ -51,40 +47,48 @@ function algoParamError(algo: AlgorithmRef | null): string | null {
   return validateAlgorithmRef(algo)
 }
 
-export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
-  accountId: number
+/** 未改动的字段随账户刷新。改回原值或延迟保存得到确认后，释放对应草稿。 */
+function useAlgorithmField<T>(saved: T, value: (item: T) => unknown = item => item) {
+  const [edit, setEdit] = useState<T>()
+  const changed = edit !== undefined && norm(value(edit)) !== norm(value(saved))
+  if (edit !== undefined && !changed) setEdit(undefined)
+  return [edit === undefined ? saved : edit, setEdit, changed] as const
+}
+
+/** 读回时按时段匹配上一份配置，保留编辑器身份。 */
+function useScheduleDraft<S, T>(source: S, build: (source: S, previous?: T) => T) {
+  const [saved, setSaved] = useState(() => ({ source, draft: build(source) }))
+  if (source === saved.source) return saved.draft
+  const draft = build(source, saved.draft)
+  setSaved({ source, draft })
+  return draft
+}
+
+export function AccountAlgorithmSettings({ account: acc, onSavingChange }: {
+  account: Account
   onSavingChange?: (saving: boolean) => void
 }) {
-  const accountPreview = readAlgorithmAccountPreview(accountId)
+  const accountId = acc.id!
   const activeSlot = algorithmTransitionSlot(accountId)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const toast = useToastStore((s) => s.toast)
-  const account = useRead(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
-    queryKey: `account:${accountId}`,
-  })
-  const [savedAccount, setSavedAccount] = useState<Account | null>(null)
-  const acc = savedAccount ?? account.data ?? accountPreview
-  const descriptor = useBrokerDescriptor(acc?.broker_type)
-
-  useEffect(() => {
-    if (acc && descriptor) {
-      writeAccountConfigSummary(accountId, acc, {
-        showShortLeverage: descriptor.ui.show_short_leverage,
-      })
-    }
-  }, [acc, descriptor, accountId])
-  const [ready, setReady] = useState(() => algorithmRefOf(accountPreview?.algorithm) !== null)
-  const [trade, setTrade] = useState<AlgorithmRef | null>(() => algorithmRefOf(accountPreview?.algorithm))
-  const [empty, setEmpty] = useState<AlgorithmRef | null>(() => algorithmRefOf(accountPreview?.empty_positions_algorithm))
-  const [schedule, setSchedule] = useState(() => algorithmScheduleDraft(accountPreview?.algorithm_schedule ?? []))
-  const [products, setProducts] = useState(() => productAlgorithmDraft(accountPreview?.product_algorithms))
+  const descriptor = useBrokerDescriptor(acc.broker_type)
+  const [trade, setTrade, tradeChanged] = useAlgorithmField(algorithmRefOf(acc.algorithm) ?? descriptor?.defaults.trade_algorithm ?? null)
+  const [empty, setEmpty, emptyChanged] = useAlgorithmField(algorithmRefOf(acc.empty_positions_algorithm))
+  const [schedule, setSchedule, scheduleChanged] = useAlgorithmField(
+    useScheduleDraft(acc.algorithm_schedule, algorithmScheduleDraft), algorithmScheduleValue,
+  )
+  const [products, setProducts, productsChanged] = useAlgorithmField(
+    useScheduleDraft(acc.product_algorithms, productAlgorithmDraft), productAlgorithmValue,
+  )
   const [scope, setScope] = useState('')
+  if (scope && !(scope in products)) setScope('')
   const [inputRevision, setInputRevision] = useState(0)
-  const [closePolicy, setClosePolicy] = useState(accountPreview?.futures_close_policy ?? defaultClosePolicy())
-  const [replayRecording, setReplayRecording] = useState(accountPreview?.replay_recording_enabled ?? false)
-  const [clearSeconds, setClearSeconds] = useState(() => String(accountPreview?.clear_timeout ?? ''))
-  const [executionTimeout, setExecutionTimeout] = useState(() => String(accountPreview?.execution_timeout ?? ''))
+  const [closePolicy, setClosePolicy, closeChanged] = useAlgorithmField(acc.futures_close_policy ?? defaultClosePolicy())
+  const [replayRecording, setReplayRecording] = useAlgorithmField(acc.replay_recording_enabled ?? false)
+  const [clearSeconds, setClearSeconds] = useAlgorithmField(String(acc.clear_timeout))
+  const [executionTimeout, setExecutionTimeout] = useAlgorithmField(String(acc.execution_timeout ?? ''))
   const [saving, setSaving] = useState(false)
   useLayoutEffect(() => { onSavingChange?.(saving) }, [saving, onSavingChange])
   const [editorErrors, setEditorErrors] = useState<Record<string, string | null>>({})
@@ -93,43 +97,22 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
   }, [])
   const [saveError, setSaveError] = useState<Error | null>(null)
 
-  /** 草稿重置为服务端当前设置；数据未就绪时返回 false（供首帧初始化门控）。 */
-  const resetAlgorithms = useCallback(() => {
-    if (!acc || !descriptor) return false
-    setTrade(structuredClone(algorithmRefOf(acc.algorithm) ?? descriptor.defaults.trade_algorithm))
-    setEmpty(structuredClone(algorithmRefOf(acc.empty_positions_algorithm)))
+  const resetAlgorithms = () => {
+    setTrade(undefined)
+    setEmpty(undefined)
+    setSchedule(undefined)
+    setProducts(undefined)
     setEditorErrors({})
-    setSchedule(previous => algorithmScheduleDraft(acc.algorithm_schedule ?? [], previous))
-    setProducts(previous => productAlgorithmDraft(acc.product_algorithms, previous))
-    setScope('')
-    setClosePolicy(acc.futures_close_policy ?? defaultClosePolicy())
-    setReplayRecording(acc.replay_recording_enabled ?? false)
-    setClearSeconds(String(acc.clear_timeout))
-    setExecutionTimeout(String(acc.execution_timeout ?? ''))
+    setClosePolicy(undefined)
+    setReplayRecording(undefined)
+    setClearSeconds(undefined)
+    setExecutionTimeout(undefined)
     setSaveError(null)
-    return true
-  }, [acc, descriptor])
+  }
 
-  useEffect(() => {
-    if (!ready && resetAlgorithms()) setReady(true)
-  }, [ready, resetAlgorithms])
-
-  if (account.error && !acc)
-    return <EditError error={account.error} onRetry={account.refresh} />
-
-  const isReady = !(!ready || !acc || !trade || !descriptor)
-  if (!isReady) return <EditLoading bare />
-
-  const origTrade = algorithmRefOf(acc.algorithm) ?? descriptor.defaults.trade_algorithm
-  const origEmpty = algorithmRefOf(acc.empty_positions_algorithm)
-
-  const tradeChanged = norm(trade) !== norm(origTrade)
-  const emptyChanged = norm(empty) !== norm(origEmpty)
+  if (!trade || !descriptor) return <EditLoading bare />
   const scheduleValue = algorithmScheduleValue(schedule)
-  const scheduleChanged = norm(scheduleValue) !== norm([...(acc.algorithm_schedule ?? [])].sort((a, b) => a.start.localeCompare(b.start)))
   const productsValue = productAlgorithmValue(products)
-  const productsChanged = norm(productsValue) !== norm(productAlgorithmValue(productAlgorithmDraft(acc.product_algorithms)))
-  const closeChanged = norm(closePolicy) !== norm(acc.futures_close_policy ?? defaultClosePolicy())
   const recordingPatch = replayRecordingPatch(replayRecording, acc.replay_recording_enabled)
   const recordingChanged = recordingPatch.replay_recording_enabled !== undefined
   const timeoutErr = executionTimeoutError(executionTimeout)
@@ -173,20 +156,9 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
     try {
       const updated = await updateAccount(accountId, patch)
       if (!updated) return
-      notifyAccountSettingsSave(accountId, updated)
       if (!alive.current) return
-      setSavedAccount(updated)
+      resetAlgorithms()
       writeAlgorithmAccountPreview(accountId, updated)
-      setTrade(algorithmRefOf(updated.algorithm) ?? descriptor.defaults.trade_algorithm)
-      setEmpty(algorithmRefOf(updated.empty_positions_algorithm))
-      setSchedule(previous => algorithmScheduleDraft(updated.algorithm_schedule ?? [], previous))
-      setProducts(previous => productAlgorithmDraft(updated.product_algorithms, previous))
-      setScope(previous => previous in (updated.product_algorithms ?? {}) ? previous : '')
-      setEditorErrors({})
-      setClosePolicy(updated.futures_close_policy ?? defaultClosePolicy())
-      setReplayRecording(updated.replay_recording_enabled ?? false)
-      setClearSeconds(String(updated.clear_timeout))
-      setExecutionTimeout(String(updated.execution_timeout ?? ''))
       // 保存响应直接写摘要缓存：返回详情时 hero「算法」值首帧即新值，FLIP 落地同文。
       writeAccountConfigSummary(accountId, updated, {
         showShortLeverage: descriptor.ui.show_short_leverage,
@@ -205,10 +177,10 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
 
   const updateProduct = (key: string, patch: Partial<ProductAlgorithmDraft>) => {
     setSaveError(null)
-    setProducts(previous => ({ ...previous, [key]: { ...previous[key], ...patch } }))
+    setProducts({ ...products, [key]: { ...products[key], ...patch } })
   }
   const saveBar = <EditSaveBar layout="inline" saveLabel="保存全部" changes={changes} blocked={Boolean(err)}
-    onCancel={() => { if (!saving) { resetAlgorithms(); setInputRevision(previous => previous + 1) } }} onSave={() => void save()}
+    onCancel={() => { if (!saving) { resetAlgorithms(); setScope(''); setInputRevision(previous => previous + 1) } }} onSave={() => void save()}
     saving={saving} error={saveError} />
 
   return (
@@ -252,15 +224,15 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
           <AlgorithmScopePicker key={inputRevision} broker_type={acc.broker_type} capability={descriptor.algorithm_scope} products={Object.keys(products)} value={scope}
             onChange={value => withViewTransition(() => setScope(value), 'algorithm-config')}
             onAdd={key => {
-              setProducts(previous => ({ ...previous, [key]: {
+              setProducts({ ...products, [key]: {
                 algorithm: structuredClone(trade), schedule: algorithmScheduleDraft(scheduleValue),
-              } }))
+              } })
               setScope(key); setSaveError(null)
             }} />
         </fieldset>
       </div>
 
-      <fieldset disabled={saving} className="min-h-0 min-w-0 overflow-hidden @min-[46rem]/algorithm:contents" inert={saving}>
+      <fieldset key={inputRevision} disabled={saving} className="min-h-0 min-w-0 overflow-hidden @min-[46rem]/algorithm:contents" inert={saving}>
         <div className="h-full min-h-0 @min-[46rem]/algorithm:contents">
           <div className={scope === '' ? 'h-full @min-[46rem]/algorithm:contents' : 'hidden'} inert={scope !== ''}>
             <AlgorithmWorkbench
@@ -275,7 +247,7 @@ export function AccountAlgorithmSettings({ accountId, onSavingChange }: {
             <AlgorithmWorkbench broker_type={acc.broker_type} trade={profile.algorithm} empty={null} schedule={profile.schedule}
               showEmpty={false} product={key}
               onRestoreDefault={() => withViewTransition(() => {
-                setProducts(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => name !== key)))
+                setProducts(Object.fromEntries(Object.entries(products).filter(([name]) => name !== key)))
                 setScope(''); setSaveError(null)
               }, 'algorithm-config', () => {
                 document.querySelector<HTMLButtonElement>('[aria-label="调仓算法范围"] button[aria-pressed="true"]')?.focus({ preventScroll: true })

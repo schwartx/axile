@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { AccountOverviewConfigButton, SymbolControlValue } from '@/features/account/AccountOverviewHero'
-import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { useToastStore } from '@/stores/ui'
 import { useSuggestionPosition } from '@/components/ui/useSuggestionPosition'
@@ -40,8 +39,7 @@ export function AccountSymbolsPopover({ accountId, account, loading, text, onTri
   const [saving, setSaving] = useState(false)
   useSuggestionPosition(trigger, panel, 384, 480)
   const close = () => panel.current?.hidePopover()
-  const saved = (updated: Account) => {
-    notifyAccountSettingsSave(accountId, updated)
+  const saved = () => {
     close()
     useToastStore.getState().toast('品种控制已保存')
   }

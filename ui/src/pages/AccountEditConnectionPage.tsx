@@ -2,7 +2,6 @@
 import { updateAccount } from '@/features/account/updateAccount'
 import { useState } from 'react'
 import { ConnectionValidation } from '@/features/account/connectionValidation/ConnectionValidation'
-import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 
 import { ConditionalReveal } from '@/components/ui/ConditionalReveal'
 import { ConnectionField } from '@/components/ui/ConnectionField'
@@ -18,7 +17,6 @@ import type { Account, BrokerAccountField, BrokerCapability } from '@/types/api'
 
 type ConnectionSettingsProps = {
   account: Account
-  onRefresh: () => void
   onSavingChange?: (saving: boolean) => void
 }
 
@@ -33,7 +31,7 @@ export function AccountConnectionSettings(props: ConnectionSettingsProps) {
   return <ConnectionSettingsForm {...props} broker={broker} />
 }
 
-function ConnectionSettingsForm({ account: acc, onRefresh, onSavingChange, broker }: ConnectionSettingsProps & { broker: BrokerCapability }) {
+function ConnectionSettingsForm({ account: acc, onSavingChange, broker }: ConnectionSettingsProps & { broker: BrokerCapability }) {
   const accountId = acc.id!
   const toast = useToastStore(state => state.toast)
   const fields = broker.account_form.fields
@@ -88,9 +86,7 @@ function ConnectionSettingsForm({ account: acc, onRefresh, onSavingChange, broke
     try {
       const updated = await updateAccount(accountId, { account_config: nextConfig })
       if (!updated) return
-      notifyAccountSettingsSave(accountId, updated)
       toast('连接设置已更新')
-      await onRefresh()
       setDraft(initialConnectionDraft({ connection_values: { ...nextConfig, ...updated.connection_values } }, fields))
     } catch (caught) {
       setSaveError(caught instanceof Error ? caught : new Error(String(caught)))

@@ -38,7 +38,7 @@ export function useTimerSave(accountId: number) {
   const toast = useToastStore((s) => s.toast)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<Error | null>(null)
-  const save = async (change: TimerSettingsChange, onSaved: (updated: Account) => void) => {
+  const save = async (change: TimerSettingsChange) => {
     if (saving) return
     setSaving(true)
     setError(null)
@@ -46,7 +46,6 @@ export function useTimerSave(accountId: number) {
       const updated = await updateAccount(accountId, change.patch)
       if (!updated) return
       toast(change.message)
-      onSaved(updated)
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     } finally {

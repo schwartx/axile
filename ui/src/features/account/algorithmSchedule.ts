@@ -12,7 +12,7 @@ export function algorithmStartChange(rule: AlgorithmRuleDraft, start: string): P
   return { start, end, autoEnd: true }
 }
 
-export function algorithmScheduleDraft(rules: AlgorithmTimeRule[], previous: AlgorithmRuleDraft[] = []): AlgorithmRuleDraft[] {
+export function algorithmScheduleDraft(rules: AlgorithmTimeRule[] = [], previous: AlgorithmRuleDraft[] = []): AlgorithmRuleDraft[] {
   return rules.toSorted((a, b) => a.start.localeCompare(b.start))
     .map(rule => ({ ...structuredClone(rule), key: previous.find(item => item.start === rule.start && item.end === rule.end)?.key ?? crypto.randomUUID() }))
 }

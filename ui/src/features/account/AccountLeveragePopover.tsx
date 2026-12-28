@@ -4,7 +4,6 @@ import { useId, useRef, useState } from 'react'
 import { useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { LeverageInput } from '@/features/account/LeverageInput'
 import { AccountOverviewConfigButton } from '@/features/account/AccountOverviewHero'
-import { notifyAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
 import { formatLeverage, leverageError, leverageValue } from '@/features/account/leverage'
 import { leverageSettingsPatch } from '@/features/account/leverageSettings'
 import { shortErrorReason } from '@/lib/errorInfo'
@@ -105,7 +104,6 @@ export function AccountLeveragePopover({ accountId, account, broker, value, onTr
       const updated = await updateAccount(accountId, patch)
       panel.current?.hidePopover()
       if (!updated) return
-      notifyAccountSettingsSave(accountId, updated)
       useToastStore.getState().toast('杠杆已保存')
     } catch (error) {
       useToastStore.getState().toast(`杠杆保存失败，${shortErrorReason(error)}`)
