@@ -55,7 +55,21 @@ pub fn session_end(start: u16, end: u16, now: u16) -> Option<u16> {
         .then_some(if now < end { end } else { stop })
 }
 
-pub type Deadlines = HashMap<String, Option<i64>>;
+/// 同一轮使用启动时的交易窗口，撤单后新增的持仓也按同一基准判断。
+pub struct Deadlines {
+    pub known: HashMap<String, Option<i64>>,
+    pub market: crate::market::MarketSession,
+    pub at: chrono::DateTime<chrono::FixedOffset>,
+}
+
+impl Deadlines {
+    pub fn session(&self, symbol: &str) -> Result<crate::market::ProductSession, String> {
+        match self.known.get(symbol) {
+            Some(end) => Ok(crate::market::ProductSession::Open(*end)),
+            None => self.market.product_session(symbol, self.at),
+        }
+    }
+}
 
 impl Targets {
     pub fn closed_symbols(&self) -> Vec<String> {
@@ -97,11 +111,7 @@ impl Targets {
                 symbol.to_owned(),
                 if risk { 0. } else { weight },
                 risk,
-                self.closed.contains(symbol)
-                    || self
-                        .deadlines
-                        .as_ref()
-                        .is_some_and(|d| !d.contains_key(symbol)),
+                self.closed.contains(symbol),
             ));
         };
         for (s, w) in &self.current {
@@ -124,12 +134,22 @@ impl Targets {
 impl Driver {
     pub(super) fn plan(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
         let opening = (self.stage == Stage::Reprice).then_some(self.jobs.as_slice());
-        let rows = self.targets.candidates(&book.held_symbols()?, |symbol| {
+        let mut rows = self.targets.candidates(&book.held_symbols()?, |symbol| {
             opening.is_none_or(|jobs| {
                 jobs.iter()
                     .any(|j| j.symbol == symbol && j.queue == Queue::Open)
             })
         });
+        if let Some(deadlines) = &self.targets.deadlines {
+            for (symbol, _, _, closed) in &mut rows {
+                if !*closed {
+                    *closed = matches!(
+                        deadlines.session(symbol).map_err(invalid)?,
+                        crate::market::ProductSession::Closed
+                    );
+                }
+            }
+        }
         if book.session.basis.as_ref().is_none_or(|b| b.degraded) {
             let issue = Failure::failed("账户起始持仓不可用，已阻断本次下单");
             self.rejections = rows

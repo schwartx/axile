@@ -52,6 +52,7 @@ impl CalendarStatus {
     }
 }
 
+#[derive(Clone)]
 pub struct MarketSession {
     pub schedule: MarketSchedule,
     pub day: NaiveDate,

@@ -352,6 +352,14 @@ impl Driver {
                 self.sweep.as_mut().unwrap().respond(reply.failure);
             }
             Action::Subscribe(_) => {}
+            Action::RefreshCash if self.stage == Stage::AfterSweep => {
+                if let Some(error) = reply.failure {
+                    self.fail_sweep(error);
+                } else {
+                    self.replan = true;
+                    self.stage = Stage::Replan;
+                }
+            }
             Action::RefreshCash => {
                 self.refresh_error = reply.failure;
                 self.stage = Stage::Settle;
@@ -566,8 +574,8 @@ impl Driver {
                 Stage::Sweep => self.sweep(book, &mut batch)?,
                 Stage::AfterSweep => {
                     if self.settle_cancel(book)? {
-                        self.replan = true;
-                        self.stage = Stage::Replan;
+                        // 撤单期间有成交，重新定量前先核对整户资金和持仓。
+                        self.issue(book, Action::RefreshCash, &mut batch);
                     } else {
                         self.stage = Stage::Reduce;
                     }
