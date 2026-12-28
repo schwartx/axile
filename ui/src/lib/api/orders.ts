@@ -19,6 +19,11 @@ export function cancelCurrentOrder(accountId: number, order: CurrentOrder, comma
 
 export function displayOrder(order: CurrentOrder): CurrentOrder {
   const attributes: NonNullable<CurrentOrder['attributes']> = {}
+  const native = order.nativeIdentity
+  for (const key of ['native_order_type', 'order_business', 'ord_rej_reason', 'time_condition', 'volume_condition']) {
+    if (native[key]) attributes[key] = native[key]
+  }
+  if (native.filled_amount?.trim() && Number.isFinite(Number(native.filled_amount))) attributes.filled_amount = Number(native.filled_amount)
   if (order.positionSide) attributes.position_side = order.positionSide
   if (order.nativeIdentity.trading_day) attributes.trading_day = order.nativeIdentity.trading_day
   return { ...order, attributes }

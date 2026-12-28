@@ -1041,7 +1041,10 @@ export interface SymbolReconciliation {
   moved: number | null
   /** 成交与实际变动之差，非零即滑点/费用/外部变动信号。 */
   drift: number | null
-  /** 到位度 `after / target`；`target≈0` 时无意义为 `null`。 */
+  /** 显式清仓时的双侧剩仓。 */
+  remaining_long?: number | null
+  remaining_short?: number | null
+  /** 非零目标显示仓位比例，清仓两侧归零时返回 1。 */
   attained_ratio: number | null
   /** 是否到位；`target` 缺失时为 `null`。 */
   reached: boolean | null

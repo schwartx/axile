@@ -118,6 +118,12 @@ def to_order(row: Mapping) -> _trading.Order:
     )
     return _trading.Order(
         order_id=row.get("order_id") or "",
+        native_identity={
+            f"display.{key}": value
+            for key in ("time_condition", "volume_condition")
+            if (value := native_text(row.get(key)))
+        }
+        or None,
         symbol=tq_to_axile(full_symbol),
         direction=row.get("direction"),
         order_type=OrderType.MARKET.value if price_type in ("ANY", "BEST", "FIVELEVEL") else price_type,

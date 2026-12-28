@@ -46,6 +46,7 @@ export interface SymbolChain {
   after: number | null
   observedBefore: number | null
   observedAfter: number | null
+  remaining?: { long: number; short: number }
   positionPending: boolean
   queriedAfter: number | null
   expectedAfter: number | null
@@ -56,6 +57,8 @@ export interface SymbolChain {
   side: 'buy' | 'sell' | 'none'
   /** 带号成交量（买正卖负）。 */
   filled: number
+  buyFilled: number
+  sellFilled: number
   /** 带号成交金额。 */
   filledValue: number | null
   valueCurrency?: string | null
@@ -413,7 +416,14 @@ function buildSymbolChain(
     reason = asStr(recon.outcome_reason) || skipReason || '非交易时段，已正常跳过'
   }
 
+  const long = asNum(recon.remaining_long), short = asNum(recon.remaining_short)
+  const remaining = reached === false && long != null && short != null ? { long, short } : undefined
+  if (remaining && /^(目标未完成，持仓|清仓未完成，剩余多仓)/.test(reason)) reason = ''
   const filled = asNum(recon.filled) ?? 0
+  const orderRows = Array.isArray(recon.orders) ? (recon.orders as ExecOrder[]) : []
+  const sideVolume = (side: 'buy' | 'sell') => orderRows.reduce((sum, row) =>
+    sum + (row.side === side ? Math.abs(row.filled_volume ?? 0) : 0), 0)
+  const buyFilled = sideVolume('buy'), sellFilled = sideVolume('sell')
   const terminalStatus = order?.terminalStatus ?? null
   const canceled = terminalStatus === '已撤销' || terminalStatus === '已拒绝'
   if (canceled && !reason) reason = terminalStatus ?? ''
@@ -430,6 +440,7 @@ function buildSymbolChain(
     after,
     observedBefore: before,
     observedAfter: after,
+    remaining,
     positionPending,
     queriedAfter: asNum(recon.position_observed),
     expectedAfter: asNum(recon.expected_volume),
@@ -437,7 +448,7 @@ function buildSymbolChain(
     algorithm: decision?.algorithm ?? null,
     ordersCount: decision?.ordersCount ?? null,
     side: order?.side ?? (filled > 0 ? 'buy' : filled < 0 ? 'sell' : 'none'),
-    filled,
+    filled, buyFilled, sellFilled,
     filledValue: asNum(recon.filled_value),
     valueCurrency: asStr(recon.value_currency) || null,
     priceCurrency: asStr(recon.native_currency) || null,
@@ -452,7 +463,7 @@ function buildSymbolChain(
     pnlBefore: pnlBefore.get(symbol) ?? null,
     pnlAfter: pnlAfter.get(symbol) ?? null,
     tca: (asDict(recon.tca) as SymbolTca | null) ?? null,
-    orders: Array.isArray(recon.orders) ? (recon.orders as ExecOrder[]) : [],
+    orders: orderRows,
     broken,
     reason,
     sizing,
@@ -890,6 +901,7 @@ export function buildExecutionDetail(
       row.filled = reconciled.reduce((sum, order) => sum + ({ buy: 1, sell: -1, none: 0 }[order.side]) * (order.filled_volume ?? 0), 0)
       row.avg_price = null
       row.filled_value = null
+      if (row.tca) row.tca = { ...asDict(row.tca), slippage_bps: null }
     }
     return buildSymbolChain(row, startedAt, orders, decisions, skips, pnlBefore, pnlAfter)
   })
@@ -900,7 +912,7 @@ export function buildExecutionDetail(
   let alreadyReachedCount = 0
   for (const s of symbols) {
     if (s.reached !== true) continue
-    if (Math.abs(s.filled) > 1e-9) tradedReachedCount++
+    if (s.buyFilled || s.sellFilled || s.filled || s.orders.some(o => o.trades?.length)) tradedReachedCount++
     else if (isQuantizedZero(s.sizing)) quantizedZeroCount++
     else alreadyReachedCount++
   }

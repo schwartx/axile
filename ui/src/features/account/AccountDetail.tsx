@@ -212,7 +212,8 @@ export function AccountDetail({
   const isActivelyExecuting = live?.status === 'running'
   const runKind = live?.kind ?? (runner.kind === 'clear' ? 'clear' : 'rebalance')
   const pausedWhileExecuting = !isStarted && isActivelyExecuting && !isTerminating
-  const activeExecutionName = runKind === 'clear_positions' || runKind === 'clear' ? '清仓' : '调仓'
+  const clearing = runKind === 'clear_positions' || runKind === 'clear'
+  const activeExecutionName = clearing ? '清仓' : '调仓'
   const pauseExecutionNotice = `自动执行已暂停，本次${activeExecutionName}仍会继续，仍可能下单和成交。`
   const latestRecord = recordList[0]
   const latestOutcome = latestRecord ? executionOutcome(latestRecord) : null
@@ -619,6 +620,8 @@ export function AccountDetail({
             positions={positions} observed={positionsObserved}
             observedAt={observedAt}
             forbidden={matchesControl(selectedSymbol ?? '', item, 'forbidden_symbols')}
+            clearSides={(isBusy && clearing) || matchesControl(selectedSymbol ?? '', item, 'risk_symbols')
+              || (!!weights.data?.execution_id && weights.data.execution_id === latestRecord?.execution_id && latestRecord?.execution_kind === 'clear_positions')}
             target={weights.data} orders={currentOrders} currency={item.currency} units={brokerDescriptor?.units}
             refreshing={refreshingAssets}
             dataStale={!latestAssets || !weights.data}

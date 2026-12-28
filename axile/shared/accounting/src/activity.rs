@@ -44,6 +44,8 @@ pub struct OrderInfo {
     pub exchange_id: String,
     pub offset: String,
     pub native_identity: Option<NativeIdentity>,
+    // 可变的柜台展示字段不参与委托身份比较、撤单或改量核验。
+    pub display_fields: BTreeMap<String, String>,
     pub avg_from_trades: bool,
     pub client_order_id: String,
     pub position_side: String,
@@ -163,6 +165,7 @@ pub const BUY: &str = "BUY";
 pub const SELL: &str = "SELL";
 pub const LIMIT_ORDER: &str = "LIMIT";
 pub const MARKET_ORDER: &str = "MARKET";
+pub const UNKNOWN_ORDER_TYPE: &str = "UNKNOWN";
 
 pub const PENDING: &str = "待成交";
 pub const SUBMITTED: &str = "已报";

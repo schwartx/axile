@@ -88,8 +88,29 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
     let order_type = match text(&r.order_type)? {
         "LIMIT" => a::LIMIT_ORDER,
         "MARKET" => a::MARKET_ORDER,
+        "UNKNOWN" => a::UNKNOWN_ORDER_TYPE,
         _ => return Err(Error::invalid("委托类型无效")),
     };
+    // Python 接口沿既有键值通道附带展示字段，不能把这些字段用于撤单。
+    let mut native_identity = identity(&r.identity)?;
+    let mut display_fields = std::collections::BTreeMap::new();
+    if let Some(map) = native_identity.as_mut() {
+        for key in [
+            "native_order_type",
+            "filled_amount",
+            "order_business",
+            "time_condition",
+            "volume_condition",
+            "ord_rej_reason",
+        ] {
+            if let Some(value) = map.remove(&format!("display.{key}")) {
+                display_fields.insert(key.to_owned(), value);
+            }
+        }
+        if map.is_empty() && !display_fields.is_empty() {
+            native_identity = None;
+        }
+    }
     let info = a::OrderInfo {
         native_symbol: text(&r.native_symbol)?.into(),
         last_msg: text(&r.message)?.into(),
@@ -101,7 +122,8 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
         client_order_id: text(&r.client_order_id)?.into(),
         exchange_time: optional(&r.exchange_time)?,
         exchange_order_id: text(&r.exchange_order_id)?.into(),
-        native_identity: identity(&r.identity)?,
+        native_identity,
+        display_fields,
         ..Default::default()
     };
     Ok((

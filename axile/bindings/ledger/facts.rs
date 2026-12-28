@@ -129,7 +129,7 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
         value_conversion: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         if !matches!(direction.as_str(), Self::BUY | Self::SELL)
-            || !matches!(order_type.as_str(), Self::LIMIT | Self::MARKET)
+            || !matches!(order_type.as_str(), Self::LIMIT | Self::MARKET | activity::UNKNOWN_ORDER_TYPE)
         {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "委托方向或类型无效",
@@ -156,6 +156,7 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
             exchange_id: exchange_id.into(),
             offset: offset.into(),
             native_identity,
+            display_fields: Default::default(),
             avg_from_trades,
             client_order_id: client_order_id.into(),
             position_side: position_side.into(),

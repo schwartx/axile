@@ -110,6 +110,8 @@ class TQBroker(Broker):
     def send_order(self, authorize, symbol, direction, order_type, volume, price, *, instrument, offset_flag, **kwargs):
         """使用交易计划的原生合约代码，在发送前确认授权。"""
         runtime = self._require_runtime()
+        if order_type not in (OrderType.LIMIT, OrderType.MARKET):
+            raise ValueError("不支持的委托类型")
         offset = _OFFSET_MAP.get(offset_flag)
         if offset is None:
             raise ValueError(f"TqSdk 不支持开平标志: {offset_flag}")

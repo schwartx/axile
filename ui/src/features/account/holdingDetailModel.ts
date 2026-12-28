@@ -177,16 +177,22 @@ export interface HoldingAction {
   quantity: number
 }
 
-export function holdingActions(book: HoldingBook, target: number | null): HoldingAction[] | null {
-  if (target == null || book.long.volume == null || book.short.volume == null) return null
-  const longDelta = Math.max(0, target) - book.long.volume
-  const shortDelta = Math.max(0, -target) - book.short.volume
+export function holdingActions(book: HoldingBook, target: number | null, clearSides = false): HoldingAction[] | null {
+  const long = book.long.volume, short = book.short.volume
+  if (target == null || long == null || short == null) return null
   const actions: HoldingAction[] = []
-  // 反向时先展示平仓，再展示开仓；仅解释数量差，不代替执行器的可执行计划。
-  if (longDelta < -EPS) actions.push({ kind: '卖平', quantity: -longDelta })
-  if (shortDelta < -EPS) actions.push({ kind: '买平', quantity: -shortDelta })
-  if (longDelta > EPS) actions.push({ kind: '买开', quantity: longDelta })
-  if (shortDelta > EPS) actions.push({ kind: '卖开', quantity: shortDelta })
+  if (clearSides && target === 0) {
+    if (long > 0) actions.push({ kind: '卖平', quantity: long })
+    if (short > 0) actions.push({ kind: '买平', quantity: short })
+    return actions
+  }
+  // 普通目标按净仓差调整。先减反向持仓，只开超出可平数量的部分。
+  const delta = target - (long - short)
+  const buy = delta > 0
+  const close = Math.min(Math.abs(delta), buy ? short : long)
+  const open = Math.abs(delta) - close
+  if (close > EPS) actions.push({ kind: buy ? '买平' : '卖平', quantity: close })
+  if (open > EPS) actions.push({ kind: buy ? '买开' : '卖开', quantity: open })
   return actions
 }
 
@@ -198,6 +204,7 @@ export interface HoldingProjection {
 }
 
 type ProjectionInput = {
+  clearSides?: boolean
   book: HoldingBook
   target: number | null
   orders: CurrentOrdersSnapshot | null
@@ -220,17 +227,13 @@ function observationIssue({ orders, receipts, observedAt, stale }: ProjectionInp
   return null
 }
 
-function projectionEffect(book: HoldingBook, projected: HoldingBook, target: number | null): HoldingProjection['effect'] {
-  const before = holdingActions(book, target)
-  const after = holdingActions(projected, target)
+function projectionEffect(book: HoldingBook, projected: HoldingBook, target: number | null, clearSides = false): HoldingProjection['effect'] {
+  const before = holdingActions(book, target, clearSides)
+  const after = holdingActions(projected, target, clearSides)
   if (!before || !after || target == null) return null
   if (!after.length) return 'aligned'
-  const crossed = (side: 'long' | 'short', goal: number) => {
-    const current = book[side].volume
-    const next = projected[side].volume
-    return current != null && next != null && (current - goal) * (next - goal) < -EPS
-  }
-  if (crossed('long', Math.max(0, target)) || crossed('short', Math.max(0, -target))) return 'overshoot'
+  const gap = (b: HoldingBook) => (b.long.volume ?? 0) - (b.short.volume ?? 0) - target
+  if (!clearSides && Math.sign(gap(book)) * gap(projected) < -EPS) return 'overshoot'
   const distance = (items: HoldingAction[]) => items.reduce((sum, item) => sum + item.quantity, 0)
   const difference = distance(after) - distance(before)
   if (difference > EPS) return 'farther'
@@ -254,7 +257,7 @@ function applyRemaining(book: HoldingBook, order: CurrentOrder): boolean {
 
 /** 没有同一时刻的观测证据时，宁可待确认，也不把已成交部分再次加回。 */
 export function projectHolding(input: ProjectionInput): HoldingProjection {
-  const { book, target, orders } = input
+  const { book, target, orders, clearSides } = input
   const unknown = (reason: string): HoldingProjection => ({ book: null, actions: null, reason, effect: null })
   if (book.long.volume == null || book.short.volume == null) return unknown('持仓数量尚未确认')
   const issue = observationIssue(input)
@@ -262,6 +265,6 @@ export function projectHolding(input: ProjectionInput): HoldingProjection {
   const projected: HoldingBook = { long: { ...book.long }, short: { ...book.short } }
   if (!orders.data.every(order => applyRemaining(projected, order))) return unknown('委托的买卖开平或剩余数量不完整')
   if ((projected.long.volume ?? 0) < -EPS || (projected.short.volume ?? 0) < -EPS) return unknown('在途平仓数量超过已观测持仓，需重新核对')
-  const actions = holdingActions(projected, target)
-  return { book: projected, actions, reason: null, effect: projectionEffect(book, projected, target) }
+  const actions = holdingActions(projected, target, clearSides)
+  return { book: projected, actions, reason: null, effect: projectionEffect(book, projected, target, clearSides) }
 }

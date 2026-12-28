@@ -25,6 +25,7 @@ interface HoldingDetailProps {
   currency?: string
   units?: BrokerCapability['units']
   forbidden?: boolean
+  clearSides?: boolean
   dataStale?: boolean
   refreshing?: boolean
   restoreFocus?: boolean
@@ -84,12 +85,12 @@ function scopedProjection(props: HoldingDetailProps, symbol: string, book: Holdi
   const { orders } = props
   const matches = (value: string) => sameHoldingSymbol(value, symbol)
   const snapshot = orders.query.data ? { ...orders.query.data, data: orders.query.data.data.filter(order => matches(order.symbol)) } : null
-  return projectHolding({ book, target: goal.quantity, orders: snapshot, receipts: orders.receipts.filter(receipt => matches(receipt.symbol)),
+  return projectHolding({ book, clearSides: props.clearSides, target: goal.quantity, orders: snapshot, receipts: orders.receipts.filter(receipt => matches(receipt.symbol)),
     observedAt: props.observedAt, stale: !!props.dataStale || orders.query.stale || !!orders.query.error })
 }
 
 function HoldingSummary({ props, book, goal, unit }: { props: HoldingDetailProps; book: HoldingBook; goal: HoldingTarget; unit: string }) {
-  const actions = holdingActions(book, goal.quantity)
+  const actions = holdingActions(book, goal.quantity, props.clearSides)
   return <dl className="flex min-w-0 flex-wrap items-baseline gap-x-8 gap-y-2">
     <Fact label="当前持仓" value={bookText(book, unit)} compact />
     <Fact label="目标持仓" value={goalText(goal, props.target, unit)} tone="target" compact />
