@@ -3,7 +3,6 @@ use super::*;
 pub type Candidate = (String, f64, bool, bool);
 pub type Input = (
     Vec<(String, f64)>,
-    Vec<String>,
     HashSet<String>,
     HashSet<String>,
     HashSet<String>,
@@ -13,7 +12,6 @@ pub type Input = (
 #[derive(Default)]
 pub struct Targets {
     current: Vec<(String, f64)>,
-    previous: Vec<String>,
     closed: HashSet<String>,
     forbidden: HashSet<String>,
     risk: HashSet<String>,
@@ -22,12 +20,11 @@ pub struct Targets {
 }
 
 impl From<Input> for Targets {
-    fn from((current, previous, closed, forbidden, risk, futures): Input) -> Self {
+    fn from((current, closed, forbidden, risk, futures): Input) -> Self {
         // 只有按交易所限定的品种（如 DCE.m）需要额外匹配整类合约。
         let product_controls = futures && forbidden.iter().chain(&risk).any(|s| s.contains('.'));
         Self {
             current,
-            previous,
             closed,
             forbidden,
             risk,
@@ -119,7 +116,7 @@ impl Targets {
         }
         let mut names: Vec<_> = held.iter().collect();
         names.sort_unstable();
-        for s in names.into_iter().chain(&self.previous) {
+        for s in names {
             append(s, 0.);
         }
         let mut closed: Vec<_> = self.closed.iter().collect();
