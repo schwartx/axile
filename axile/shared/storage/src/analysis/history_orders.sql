@@ -2,7 +2,7 @@
 WITH records AS (
     SELECT id,account_id,execution_id,input_id,broker_type,created_at_us,execution_kind,status
     FROM executerecord WHERE account_id=?1 AND result_staged=0 AND broker_type=?2
-      AND created_at_us>?3 AND created_at_us<=?4 AND id BETWEEN ?5 AND ?6
+      AND created_at_us>?3 AND created_at_us<=?4
 ), audited AS (
     SELECT r.id AS record_id,t.symbol,t.order_id,
            json_extract(s.details,'$.order.direction') AS direction,
@@ -11,7 +11,9 @@ WITH records AS (
            json_extract(t.details,'$.order.position_side') AS position_side,
            q.key AS price_currency,a.currency AS value_currency,
            1.0*json_extract(q.value,'$.index')/json_extract(b.value,'$.index') AS rate,
-           r.created_at_us,r.execution_kind,t.id AS ordinal
+           r.created_at_us,r.execution_kind,t.id AS ordinal,
+           min(s.ts_local_created_us,t.ts_local_created_us) AS started,
+           max(s.ts_local_created_us,t.ts_local_created_us) AS ended
     FROM records r
     JOIN execution_event t INDEXED BY ix_execution_event_execution_seq ON t.account_id=r.account_id AND t.execution_id=r.execution_id AND t.broker_type=r.broker_type
     JOIN execution_event s INDEXED BY ix_execution_event_execution_seq ON s.account_id=t.account_id AND s.execution_id=t.execution_id AND s.broker_type=t.broker_type
@@ -42,14 +44,23 @@ WITH records AS (
     SELECT o.record_id,o.symbol,CAST(json_extract(o.order_id,'$') AS TEXT) AS order_id,
            o.direction,o.filled_volume AS volume,o.avg_price AS price,NULL AS position_side,
            o.conversion_price_currency AS price_currency,o.conversion_value_currency AS value_currency,
-           o.conversion_rate AS rate,r.created_at_us,r.execution_kind,o.ordinal
+           o.conversion_rate AS rate,r.created_at_us,r.execution_kind,o.ordinal,
+           coalesce(nullif(o.create_time_us,0),
+               (SELECT min(e.ts_local_created_us) FROM execution_event e INDEXED BY ix_execution_event_execution_seq
+                WHERE e.account_id=r.account_id AND e.execution_id=r.execution_id AND e.broker_type=r.broker_type)) AS started,
+           nullif(o.update_time_us,0) AS ended
     FROM records r JOIN execution_order o ON o.record_id=r.id
     WHERE o.order_id_state='value' AND json_type(o.order_id) IN ('text','integer')
     UNION ALL SELECT * FROM audited
 )
 SELECT record_id,symbol,order_id,direction,volume,price,position_side,price_currency,value_currency,
-       rate,created_at_us,execution_kind
+       rate,created_at_us,execution_kind,started/1000 AS start_ms,ended/1000 AS end_ms,
+       count(*) OVER (PARTITION BY symbol,order_id) AS owners,
+       (SELECT json_group_array(json_object(
+           'id',CAST(json_extract(t.trade_id,'$') AS TEXT),'volume',t.trade_volume,'price',t.trade_price))
+        FROM account_trade t WHERE t.account_id=?1
+          AND t.execution_id=(SELECT execution_id FROM records WHERE id=o.record_id)
+          AND t.symbol=o.symbol AND CAST(json_extract(t.order_id,'$') AS TEXT)=o.order_id
+          AND t.supplement IS NULL) AS native
 FROM orders o WHERE volume>0 AND price>0 AND symbol IS NOT NULL AND direction IN ('BUY','SELL')
-  AND NOT EXISTS (SELECT 1 FROM account_trade t WHERE t.account_id=?1 AND t.execution_id=(SELECT execution_id FROM records WHERE id=o.record_id)
-     AND t.symbol=o.symbol AND CAST(json_extract(t.order_id,'$') AS TEXT)=o.order_id)
 ORDER BY created_at_us,ordinal

@@ -4,6 +4,7 @@ use crate::{error::AnalysisError, time_us};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Trade {
@@ -37,56 +38,109 @@ pub(crate) struct HistoryFill {
     pub rate: f64,
 }
 
-// 展示缺口与写入前复核使用相同证据，写事务只读取对应的执行。
+type OrderKey = (i64, String, String);
+
+#[derive(Clone, Copy, Serialize, PartialEq)]
+struct Fill {
+    volume: f64,
+    price: f64,
+}
+
+#[derive(Default)]
+struct Coverage {
+    fills: BTreeMap<String, Fill>,
+    conflict: bool,
+}
+
+impl Coverage {
+    fn add(&mut self, id: &str, volume: f64, price: f64) {
+        let fill = Fill { volume, price };
+        self.conflict |= id.trim().is_empty()
+            || volume <= 0.
+            || price <= 0.
+            || self
+                .fills
+                .insert(id.to_owned(), fill)
+                .is_some_and(|prev| prev != fill);
+    }
+
+    fn complete(&self, order: &Value) -> bool {
+        let mut volume = 0.;
+        let mut total = 0.;
+        for fill in self.fills.values() {
+            volume += fill.volume;
+            total += fill.volume * fill.price;
+        }
+        let price = order["price"].as_f64().unwrap();
+        !self.conflict
+            && volume > 0.
+            && volume.is_finite()
+            && (volume - order["volume"].as_f64().unwrap()).abs() <= volume * 1e-10
+            && (total / volume - price).abs() <= (price * 1e-9).max(1e-8)
+    }
+}
+
+// 原生成交优先。展示缺口和写事务各读取一次有效补录，按同一成交身份核对整单。
 fn history_orders(
     c: &Connection,
     s: &State,
-    record: Option<i64>,
-) -> Result<Vec<Value>, AnalysisError> {
-    super::rows(
+) -> Result<Vec<(OrderKey, Value, Coverage)>, AnalysisError> {
+    let (Some(start), Some(end)) = (s.baseline_time, s.last_time) else {
+        return Ok(Vec::new());
+    };
+    let orders = super::rows(
         c,
         include_str!("history_orders.sql"),
-        &[
-            &s.account_id,
-            &s.broker_type,
-            &s.baseline_time,
-            &s.last_time,
-            &record.unwrap_or(i64::MIN),
-            &record.unwrap_or(i64::MAX),
-        ],
-    )
-}
-
-pub(super) fn order_gaps(c: &Connection, s: &State) -> Result<Value, AnalysisError> {
-    let (Some(start), Some(end)) = (s.baseline_time, s.last_time) else {
-        return Ok(json!([]));
-    };
-    let orders = history_orders(c, s, None)?;
-    let saved = saved(c, s.account_id, start, end)?;
-    let mut by_order = std::collections::BTreeMap::new();
-    for t in &saved {
-        if let (Some(h), Some(id)) = (&t.history, t.order_sys_id.as_deref()) {
-            let (volume, ids) = by_order
-                .entry((h.record_id, t.symbol.as_str(), id))
-                .or_insert((0.0, Vec::new()));
-            *volume += t.volume;
-            ids.push(&h.trade_id);
+        &[&s.account_id, &s.broker_type, &start, &end],
+    )?;
+    let mut saved_by_order = BTreeMap::<_, Coverage>::new();
+    for t in saved(c, s.account_id, start, end)? {
+        if let (Some(h), Some(id)) = (t.history, t.order_sys_id) {
+            saved_by_order
+                .entry((h.record_id, t.symbol, id))
+                .or_default()
+                .add(&h.trade_id, t.volume, t.price);
         }
     }
     let mut gaps = Vec::new();
     for mut order in orders {
         let key = (
             order["record_id"].as_i64().unwrap(),
-            order["symbol"].as_str().unwrap(),
-            order["order_id"].as_str().unwrap(),
+            order["symbol"].as_str().unwrap().to_owned(),
+            order["order_id"].as_str().unwrap().to_owned(),
         );
-        let (volume, ids) = by_order.get(&key).cloned().unwrap_or_default();
-        if volume < order["volume"].as_f64().unwrap() * (1.0 - 1e-10) {
-            order["known"] = json!(ids);
-            gaps.push(order);
+        let mut coverage = saved_by_order.remove(&key).unwrap_or_default();
+        let fields = order.as_object_mut().unwrap();
+        coverage.conflict |= fields.remove("owners") != Some(json!(1));
+        let raw = fields.remove("native").unwrap();
+        let native: Vec<Value> = serde_json::from_str(raw.as_str().unwrap())
+            .map_err(|e| failure("ANALYSIS_FACTS", e.to_string()))?;
+        for fill in native {
+            coverage.add(
+                fill["id"].as_str().unwrap_or_default(),
+                fill["volume"].as_f64().unwrap_or_default(),
+                fill["price"].as_f64().unwrap_or_default(),
+            );
+        }
+        if !coverage.complete(&order) {
+            gaps.push((key, order, coverage));
         }
     }
-    Ok(Value::Array(gaps))
+    Ok(gaps)
+}
+
+pub(super) fn order_gaps(c: &Connection, s: &State) -> Result<Value, AnalysisError> {
+    Ok(Value::Array(
+        history_orders(c, s)?
+            .into_iter()
+            .map(|(_, mut order, coverage)| {
+                order["known"] = json!(coverage.fills.keys().collect::<Vec<_>>());
+                order["known_fills"] = json!(coverage.fills);
+                order["conflict"] = json!(coverage.conflict);
+                order
+            })
+            .collect(),
+    ))
 }
 
 const KNOWN: &str = "SELECT 1 FROM account_trade t
@@ -184,44 +238,61 @@ fn parse(state: &State, q: &Value) -> Result<Vec<Trade>, AnalysisError> {
     Ok(trades)
 }
 
-fn validate_history(
-    orders: &[Value],
-    state: &State,
-    t: &Trade,
-    h: &HistoryFill,
-    time: i64,
-) -> Result<(), AnalysisError> {
-    let in_window = matches!((state.baseline_time,state.last_time),(Some(start),Some(end)) if start<time && time<=end);
-    let positive = t.volume > 0.0 && t.price > 0.0 && t.multiplier > 0.0 && h.rate > 0.0;
-    let order = orders.iter().any(|o| {
-        o["symbol"] == t.symbol
-            && o["order_id"].as_str() == t.order_sys_id.as_deref()
-            && o["direction"] == t.direction
-            && o["rate"].as_f64() == Some(h.rate)
-            && o["price_currency"] == h.price_currency
-            && o["value_currency"] == h.value_currency
-            && o["volume"].as_f64().is_some_and(|q| t.volume <= q)
-    });
-    if !in_window || !positive || h.trade_id.is_empty() || !order {
-        return Err(failure("INVALID_REQUEST", "成交与历史委托不符"));
+fn validate_history(c: &Connection, state: &State, trades: &[Trade]) -> Result<(), AnalysisError> {
+    let mut pending = BTreeMap::<_, Vec<_>>::new();
+    for t in trades {
+        let Some(h) = &t.history else { continue };
+        let time = time_us::parse(&t.time).map_err(|e| failure("INVALID_REQUEST", e))?;
+        let in_window = matches!((state.baseline_time,state.last_time),(Some(start),Some(end)) if start<time && time<=end);
+        if !in_window || t.multiplier <= 0. || h.rate <= 0. {
+            return Err(failure("INVALID_REQUEST", "成交与历史委托不符"));
+        }
+        pending
+            .entry((
+                h.record_id,
+                t.symbol.clone(),
+                t.order_sys_id.clone().unwrap_or_default(),
+            ))
+            .or_default()
+            .push((t, h));
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    for (key, order, mut coverage) in history_orders(c, state)? {
+        let Some(rows) = pending.remove(&key) else {
+            continue;
+        };
+        for (t, h) in rows {
+            if order["direction"] != t.direction
+                || order["rate"].as_f64() != Some(h.rate)
+                || order["price_currency"] != h.price_currency
+                || order["value_currency"] != h.value_currency
+                || coverage.fills.contains_key(&h.trade_id)
+            {
+                return Err(failure("INVALID_REQUEST", "成交与历史委托不符"));
+            }
+            coverage.add(&h.trade_id, t.volume, t.price);
+        }
+        if !coverage.complete(&order) {
+            return Err(failure(
+                "INVALID_REQUEST",
+                "历史成交数量或均价未核平，请重新查询",
+            ));
+        }
+    }
+    if !pending.is_empty() {
+        return Err(failure("INVALID_REQUEST", "历史委托缺口已变化，请重新查询"));
     }
     Ok(())
 }
 
 pub(super) fn save(c: &Connection, state: &State, q: &Value) -> Result<(), AnalysisError> {
     let account = state.account_id;
-    // 补录不改变原委托证据，成交是否重复仍须逐笔查询。
-    let mut current_record = None;
-    let mut orders = Vec::new();
-    for t in parse(state, q)? {
+    let trades = parse(state, q)?;
+    validate_history(c, state, &trades)?;
+    for t in trades {
         let time = time_us::parse(&t.time).map_err(|e| failure("INVALID_REQUEST", e))?;
-        if let Some(h) = &t.history {
-            if current_record != Some(h.record_id) {
-                orders = history_orders(c, state, Some(h.record_id))?;
-                current_record = Some(h.record_id);
-            }
-            validate_history(&orders, state, &t, h, time)?;
-        }
         let inserted = !recorded(c, account, &t)?
             && c.execute(
                 "INSERT INTO account_trade(account_id,trade_key,trade_time_us,supplement,execution_id)
