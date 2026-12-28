@@ -20,6 +20,7 @@ fn limits(plan: &Plan, days: Option<u32>, now: i64) -> (i64, i64) {
 }
 
 const RECORD_TABLES: &[&str] = &[
+    "account_manual_fee",
     "business_asset_binding",
     "business_asset_snapshot",
     "execution_extension",
@@ -35,8 +36,11 @@ const RECORD_TABLES: &[&str] = &[
 ];
 
 pub(super) fn execution_digest(connection: &Connection, schema: &str, id: &str) -> Result<String> {
-    use rusqlite::types::ValueRef;
     let mut hash = Sha256::new();
+    let fee_versions = super::corrections::present(connection,schema)?.then_some((
+        "transfer_correction",
+        "table_name='account_manual_fee' AND json_extract(row_key,'$[0]') IN (SELECT id FROM owner)"
+    ));
     for (table, filter) in RECORD_TABLES
         .iter()
         .map(|table| (*table, "record_id IN (SELECT id FROM owner)"))
@@ -50,54 +54,106 @@ pub(super) fn execution_digest(connection: &Connection, schema: &str, id: &str) 
             ]
             .map(|table| (table, "execution_id=?1")),
         )
+        .chain(fee_versions)
         .chain([(
             "business_asset_position",
             "asset_id IN (SELECT asset_id FROM assets)",
         )])
     {
-        hash.update(table.as_bytes());
         let sql = format!("WITH owner AS (SELECT id FROM {schema}.executerecord WHERE execution_id=?1),
                            assets AS (SELECT asset_id FROM {schema}.business_asset_snapshot WHERE record_id IN (SELECT id FROM owner))
                            SELECT * FROM {schema}.{table} WHERE {filter}");
-        let statement = connection.prepare_cached(&sql).map_err(invalid)?;
-        let columns = statement.column_count();
-        drop(statement);
-        let order = (1..=columns)
-            .map(|column| column.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        let mut statement = connection
-            .prepare_cached(&format!("{sql} ORDER BY {order}"))
-            .map_err(invalid)?;
-        let mut rows = statement.query([id]).map_err(invalid)?;
-        while let Some(row) = rows.next().map_err(invalid)? {
-            for column in 0..columns {
-                match row.get_ref(column).map_err(invalid)? {
-                    ValueRef::Null => hash.update([0]),
-                    ValueRef::Integer(value) => {
-                        hash.update([1]);
-                        hash.update(value.to_le_bytes());
-                    }
-                    ValueRef::Real(value) => {
-                        hash.update([2]);
-                        hash.update(value.to_le_bytes());
-                    }
-                    value @ (ValueRef::Text(_) | ValueRef::Blob(_)) => {
-                        let bytes = value.as_bytes().map_err(invalid)?;
-                        hash.update([if matches!(value, ValueRef::Text(_)) {
-                            3
-                        } else {
-                            4
-                        }]);
-                        hash.update((bytes.len() as u64).to_le_bytes());
-                        hash.update(bytes);
-                    }
+        hash_rows(connection, &mut hash, table, &sql, [id])?;
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn hash_rows(
+    connection: &Connection,
+    hash: &mut Sha256,
+    table: &str,
+    sql: &str,
+    parameters: impl rusqlite::Params,
+) -> Result<bool> {
+    use rusqlite::types::ValueRef;
+    let statement = connection.prepare_cached(sql).map_err(invalid)?;
+    let columns = statement.column_count();
+    drop(statement);
+    let order = (1..=columns)
+        .map(|column| column.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut statement = connection
+        .prepare_cached(&format!("{sql} ORDER BY {order}"))
+        .map_err(invalid)?;
+    let mut rows = statement.query(parameters).map_err(invalid)?;
+    let mut any = false;
+    while let Some(row) = rows.next().map_err(invalid)? {
+        if !any {
+            hash.update(table.as_bytes());
+            any = true;
+        }
+        for column in 0..columns {
+            match row.get_ref(column).map_err(invalid)? {
+                ValueRef::Null => hash.update([0]),
+                ValueRef::Integer(value) => {
+                    hash.update([1]);
+                    hash.update(value.to_le_bytes());
+                }
+                ValueRef::Real(value) => {
+                    hash.update([2]);
+                    hash.update(value.to_le_bytes());
+                }
+                value @ (ValueRef::Text(_) | ValueRef::Blob(_)) => {
+                    let bytes = value.as_bytes().map_err(invalid)?;
+                    hash.update([if matches!(value, ValueRef::Text(_)) {
+                        3
+                    } else {
+                        4
+                    }]);
+                    hash.update((bytes.len() as u64).to_le_bytes());
+                    hash.update(bytes);
                 }
             }
         }
+    }
+    if any {
         hash.update([255]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(any)
+}
+
+// 仅对本次实际选中的账户事实计算摘要，不把执行所属费用算入独立账户版本。
+fn account_digest(c: &Connection) -> Result<Option<String>> {
+    let mut hash = Sha256::new();
+    let mut any = false;
+    for table in [
+        "account_cash_flow",
+        "account_cash_flow_revision",
+        "account_settlement_fee",
+        "account_settlement_equity",
+        "account_manual_quote",
+        "account_manual_asset",
+        "account_income_adjustment",
+    ] {
+        any |= hash_rows(
+            c,
+            &mut hash,
+            table,
+            &format!("SELECT * FROM main.{table}"),
+            [],
+        )?;
+    }
+    if super::corrections::present(c, "main")? {
+        any |= hash_rows(
+            c,
+            &mut hash,
+            "transfer_correction",
+            "SELECT * FROM main.transfer_correction WHERE table_name!='account_manual_fee'",
+            [],
+        )?;
+    }
+    Ok(any.then(|| format!("{:x}", hash.finalize())))
 }
 
 fn recordings(
@@ -169,6 +225,12 @@ fn recordings(
 // 条数控制摘要计算量，实际大小仍受内存数据库的 8192 页上限约束。
 const BATCH_SIZE: usize = 512;
 
+struct Payload {
+    data: Vec<u8>,
+    executions: BTreeMap<String, String>,
+    account: Option<String>,
+}
+
 fn payload(
     database: &str,
     start: i64,
@@ -176,7 +238,7 @@ fn payload(
     retention: bool,
     confirmed: &BTreeMap<String, BTreeSet<String>>,
     limit: usize,
-) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
+) -> Result<Payload> {
     let connection = Connection::open_in_memory().map_err(invalid)?;
     connection.set_prepared_statement_cache_capacity(64);
     connection
@@ -233,6 +295,12 @@ fn payload(
          INSERT OR IGNORE INTO inputs SELECT result_input_id FROM selected CROSS JOIN source.executerecord USING(id) WHERE result_input_id IS NOT NULL;
          INSERT OR IGNORE INTO inputs SELECT id FROM source.execution_input WHERE owner_execution_id IN (SELECT execution_id FROM selected)"
     ).map_err(invalid)?;
+    connection
+        .execute(
+            "CREATE TEMP TABLE window AS SELECT ?1 AS start_us, ?2 AS end_us",
+            params![start, end],
+        )
+        .map_err(invalid)?;
     let tables = super::tables(&connection, "source")?;
     for table in &tables {
         let schema: String = connection
@@ -247,6 +315,13 @@ fn payload(
     for table in tables {
         let filter = match table.as_str() {
             "account" | "account_settings" | "portfolio" | "account_change" => "1",
+            "account_cash_flow" | "account_income_adjustment" => "occurred_at_us>=(SELECT start_us FROM window) AND occurred_at_us<(SELECT end_us FROM window)",
+            "account_cash_flow_revision" => "cash_flow_id IN (SELECT id FROM main.account_cash_flow)",
+            "account_manual_quote" | "account_manual_asset" => "observed_at_us>=(SELECT start_us FROM window) AND observed_at_us<(SELECT end_us FROM window)",
+            "account_settlement_equity" => "cutoff_us>=(SELECT start_us FROM window) AND cutoff_us<(SELECT end_us FROM window)",
+            "account_settlement_fee" => "EXISTS(SELECT 1 FROM source.account_trade t
+                WHERE t.account_id=account_settlement_fee.account_id AND t.trade_key=account_settlement_fee.trade_key
+                AND (t.execution_id IN (SELECT execution_id FROM selected) OR (t.trade_time_us>=(SELECT start_us FROM window) AND t.trade_time_us<(SELECT end_us FROM window))))",
             "executerecord" => "id IN (SELECT id FROM selected)",
             "account_trade" | "execution_receipt" | "execution_event" | "execution_artifact" | "target_weight_snapshot" =>
                 "execution_id IN (SELECT execution_id FROM selected)",
@@ -269,7 +344,8 @@ fn payload(
         };
         let table = super::quote(&table);
         let sql = format!("INSERT INTO main.{table} SELECT * FROM source.{table} WHERE {filter}");
-        if let Err(error) = connection.execute_batch(&sql) {
+        let result = connection.execute(&sql, []);
+        if let Err(error) = result {
             // SQLITE_FULL 可回滚整笔事务，须重新读取一致快照，不能沿用旧摘要。
             if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
                 && revisions.len() > 1
@@ -287,6 +363,7 @@ fn payload(
             return Err(invalid(error));
         }
     }
+    super::corrections::copy_direct(&connection, start, end)?;
     connection.execute_batch("COMMIT").map_err(invalid)?;
     let missing: bool = connection
         .query_row(
@@ -302,7 +379,11 @@ fn payload(
         .serialize(DatabaseName::Main)
         .map_err(invalid)?
         .to_vec();
-    Ok((data, revisions))
+    Ok(Payload {
+        data,
+        executions: revisions,
+        account: account_digest(&connection)?,
+    })
 }
 
 pub(super) fn prepare(database: &str, request: &Value) -> Result<Value> {
@@ -314,12 +395,16 @@ pub(super) fn prepare(database: &str, request: &Value) -> Result<Value> {
     if !requester.is_empty() {
         files::identity(requester)?;
     }
-    let (confirmed_recordings, confirmed_executions) =
+    let (confirmed_recordings, confirmed_executions, confirmed_account) =
         super::state::confirmed_direct(database, source, requester, &plan)?;
     let (start, end) = limits(&plan, plan.replay_days, now);
     let (mut entries, recording_stamps) = recordings(&base, start, end, &confirmed_recordings)?;
     let (start, end) = limits(&plan, plan.execution_days, now);
-    let (data, execution_digests) = payload(
+    let Payload {
+        data,
+        executions: execution_digests,
+        account: account_digest,
+    } = payload(
         database,
         start,
         end,
@@ -327,7 +412,10 @@ pub(super) fn prepare(database: &str, request: &Value) -> Result<Value> {
         &confirmed_executions,
         BATCH_SIZE,
     )?;
-    if entries.is_empty() && execution_digests.is_empty() {
+    if entries.is_empty()
+        && execution_digests.is_empty()
+        && (account_digest.is_none() || account_digest == confirmed_account)
+    {
         return Ok(json!({"manifest":null}));
     }
     entries.insert(
@@ -348,6 +436,7 @@ pub(super) fn prepare(database: &str, request: &Value) -> Result<Value> {
             .to_rfc3339(),
         executions: execution_digests.keys().cloned().collect(),
         execution_digests,
+        account_digest,
         recording_stamps,
         requester: requester.to_owned(),
         files: entries

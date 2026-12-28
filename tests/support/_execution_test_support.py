@@ -55,8 +55,8 @@ def signal_account(path, *, opening=None, **overrides):
     )
 
 
-def stock_account(path):
-    """带 100 股手工冻结和证券静态资料的本地模拟账户。"""
+def stock_account(path, volume=200, available=100):
+    """带可卖数量和证券静态资料的本地模拟账户。"""
     from tests.support._business_facts_test_support import sql
 
     create_portfolio(path, "cn_stock", "")
@@ -65,8 +65,8 @@ def stock_account(path):
         "CREATE TABLE security_catalog AS SELECT '600000.SH' symbol, '浦发银行' sec_name, "
         "1 sec_type1, 1 board, 0.01 price_tick, 1 trade_n",
     )
-    shares = dict(symbol="600000.SH", direction="多头", volume=200, available_volume=100, market_value=None)
-    opening = dict(total_asset=10000, available_cash=8000, currency="CNY", positions=[shares])
+    shares = dict(symbol="600000.SH", direction="多头", volume=volume, available_volume=available, market_value=None)
+    opening = dict(total_asset=10000, available_cash=10000 - 10 * volume, currency="CNY", positions=[shares])
     signal_account(path, portfolio_id=1, market="cn_stock", opening=opening)
 
 

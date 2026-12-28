@@ -167,3 +167,10 @@ async def test_stock_sale_preserves_new_shares_and_prior_freeze_across_restart(s
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         (position,) = (await assets(stub)).positions
         assert (position.volume, position.available_volume) == (200, monday)
+
+
+@pytest.mark.anyio
+async def test_odd_lot_target_keeps_existing_shares(native_database, monkeypatch):
+    stock_account(native_database, volume=50, available=50)
+    monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", partial(quotes, ask=10.01))
+    assert await stock_target(native_database, 50, 1) == 50

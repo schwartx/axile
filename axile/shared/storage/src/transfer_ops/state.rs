@@ -81,12 +81,13 @@ pub(super) fn confirmed_direct(
     source: &str,
     requester: &str,
     plan: &Plan,
-) -> Result<(Confirmed, Confirmed)> {
+) -> Result<(Confirmed, Confirmed, Option<String>)> {
+    let mut last_account = None;
     let mut recordings = Confirmed::new();
     let mut executions = Confirmed::new();
     let outbox = files::root(database)?.join("outbox");
     if !outbox.exists() {
-        return Ok((recordings, executions));
+        return Ok((recordings, executions, None));
     }
     for entry in fs::read_dir(outbox).map_err(invalid)? {
         let directory = entry.map_err(invalid)?.path();
@@ -115,12 +116,21 @@ pub(super) fn confirmed_direct(
             }
         }
         if previous.execution_days == plan.execution_days {
+            // 同一接收方以最近确认的账户快照为准，允许修正值再次回到原值。
+            let observed = chrono::DateTime::parse_from_rfc3339(&manifest.end).map_err(invalid)?;
+            if last_account.as_ref().is_none_or(|(at, _)| observed > *at) {
+                last_account = Some((observed, manifest.account_digest));
+            }
             for (id, digest) in manifest.execution_digests {
                 executions.entry(id).or_default().insert(digest);
             }
         }
     }
-    Ok((recordings, executions))
+    Ok((
+        recordings,
+        executions,
+        last_account.and_then(|(_, digest)| digest),
+    ))
 }
 
 pub(super) fn acknowledge(database: &str, request: &Value) -> Result<Value> {
@@ -189,10 +199,9 @@ fn cleanup(database: &str, manifest: &Manifest, plan: &Plan) -> Result<Value> {
         let cutoff = now
             .checked_sub(i64::from(days) * 86_400_000_000)
             .ok_or_else(|| invalid("保留范围无效"))?;
-        let mut request = json!({"cutoff_us":cutoff,"executions":manifest.executions});
-        if manifest.format == 3 {
-            request["execution_digests"] = json!(manifest.execution_digests);
-        }
+        // 旧包没有版本证据，仍可确认接收，但保留执行记录。
+        let request = json!({"cutoff_us":cutoff,"executions":manifest.executions,
+            "execution_digests":manifest.execution_digests});
         removed["removed_executions"] =
             super::prune_history(database, &request)?["removed_executions"].clone();
     }

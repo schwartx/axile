@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+pub(crate) mod corrections;
 mod direct;
 mod files;
 mod package;
@@ -153,6 +154,7 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         .ok_or_else(|| err("缺少截止时间"))?;
     // 删除只发生于独立快照，运行中的源数据库不受影响。
     c.execute("DELETE FROM executerecord WHERE created_at_us<?1 OR created_at_us>=?2 OR execution_id IN (SELECT execution_id FROM execution_receipt WHERE outcome IS NULL)",params![start,end]).map_err(err)?;
+    corrections::limit_snapshot(&c, start, end)?;
     c.execute("DELETE FROM execution_receipt WHERE outcome IS NULL OR created_at_us<?1 OR created_at_us>=?2",params![start,end]).map_err(err)?;
     c.execute(
         "DELETE FROM supplement_group WHERE status IN ('active','cancelling')",
@@ -172,13 +174,14 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
 
 fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), AnalysisError> {
     let table = quote(t);
-    if !c
-        .query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM incoming.{table})"),
-            [],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(err)?
+    if !corrections::tracked(t)
+        && !c
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM incoming.{table})"),
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(err)?
     {
         return Ok(());
     }
@@ -234,13 +237,35 @@ fn merge_table(c: &Connection, t: &str, defer_asset_link: bool) -> Result<(), An
     if conflict {
         return Err(err(format!("接收端存在独立新增或修改的数据: {t}")));
     }
+    if corrections::tracked(t) {
+        corrections::apply(c, t, &row_key, &row_hash)?;
+    }
     let updates = cols
         .iter()
         .filter(|(_, pk)| *pk == 0)
         .map(|(n, _)| format!("{0}=excluded.{0}", quote(n)))
         .collect::<Vec<_>>()
         .join(",");
-    let conflict = if updates.is_empty() {
+    let conflict = if t == "account_cash_flow" {
+        let difference = cols
+            .iter()
+            .map(|(name, _)| format!("i.{0} IS NOT m.{0}", quote(name)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let ambiguous: bool = c
+            .query_row(
+                &format!(
+            "SELECT EXISTS(SELECT 1 FROM {matched} WHERE i.revision=m.revision AND ({difference}))"
+        ),
+                [],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if ambiguous {
+            return Err(err("同一版本的出入金内容冲突"));
+        }
+        format!("DO UPDATE SET {updates} WHERE excluded.revision > account_cash_flow.revision")
+    } else if updates.is_empty() {
         "DO NOTHING".to_owned()
     } else {
         format!("DO UPDATE SET {updates}")
@@ -502,6 +527,7 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     if collision {
         return Err(err("执行记录身份冲突，接收端不能与发送端独立生成重叠记录"));
     }
+    corrections::prepare(c)?;
     // Business triggers check owners immediately even when SQLite foreign keys are deferred.
     let parents = [
         "account",

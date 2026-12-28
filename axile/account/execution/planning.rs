@@ -19,9 +19,7 @@ pub(super) struct PreparedExecution {
 }
 
 pub(super) fn allows(deadlines: &engine::Deadlines, symbol: &str, now: f64) -> bool {
-    deadlines
-        .get(symbol)
-        .is_some_and(|end| end.is_none_or(|t| now < t as f64))
+    matches!(deadlines.session(symbol), Ok(ProductSession::Open(end)) if end.is_none_or(|t| now < t as f64))
 }
 
 pub struct Inputs {
@@ -48,7 +46,7 @@ pub(in crate::runtime) fn apply_session(
     market: &MarketSession,
     now: Local,
     rows: &mut [Candidate],
-) -> crate::runtime::Result<engine::Deadlines> {
+) -> crate::runtime::Result<HashMap<String, Option<i64>>> {
     let mut allowed = HashMap::new();
     for (symbol, _, _, closed) in rows {
         if *closed {
@@ -113,8 +111,12 @@ pub(super) fn prepare_plan(
 ) -> crate::runtime::Result<PreparedExecution> {
     let mut targets = targets(facts, futures, codes(facts, "portfolio_closed_symbols"))?;
     let mut rows = targets.candidates(held, |_| true);
-    let deadlines = Arc::new(apply_session(market, now, &mut rows)?);
-    let all_closed = !rows.is_empty() && deadlines.is_empty();
+    let deadlines = Arc::new(engine::Deadlines {
+        known: apply_session(market, now, &mut rows)?,
+        market: market.clone(),
+        at: now,
+    });
+    let all_closed = !rows.is_empty() && deadlines.known.is_empty();
     targets.restrict(deadlines.clone(), rows);
     Ok(PreparedExecution {
         start: engine::Start { targets, clearing },
@@ -130,8 +132,7 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
         "portfolio_closed_symbols": [], "forbidden_symbols": [], "risk_symbols": []
     });
     let now: Local = "2026-12-18T22:00:00+08:00".parse().unwrap();
-    let close: Local = "2026-12-19T02:30:00+08:00".parse().unwrap();
-    let close = close.timestamp();
+    let close = (now + chrono::Duration::minutes(270)).timestamp(); // 次日 02:30
     let schedule = axile_accounting::market::MarketSchedule::CnFutures;
     let market = schedule.market_session(now, &schedule.windows(|_| false));
     let held = HashSet::from(["IF2703".into()]);
