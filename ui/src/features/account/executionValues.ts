@@ -15,6 +15,9 @@ export function sideOf(value: unknown): 'buy' | 'sell' | 'none' {
 
 export function shanghaiTime(value: string): number {
   const iso = value.replace(' ', 'T')
-  return Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}+08:00`)
+  // 执行索引的 time_ms 含微秒尾数。日期解析只保留毫秒，补回余下三位。
+  const micros = iso.match(/\.[0-9]{3}([0-9]{1,3})/)?.[1]
+  const ms = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : `${iso}+08:00`)
+  return micros ? ms + Number(micros.padEnd(3, '0')) / 1000 : ms
 }
 
