@@ -508,7 +508,7 @@ pub fn public_account(mut account: Value, request: &Value) -> Result<Value, Anal
         }
     };
     let connection =
-        crate::connection_state::public_connection(&account, &request["live_sessions"], false)?;
+        crate::connection_state::public_connection(&account, &request["live_sessions"])?;
     let data = account.as_object_mut().unwrap();
     for name in ["account_config", "feishu_key", "connection_state"] {
         data.remove(name);
@@ -536,18 +536,6 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, AnalysisError> {
 
 pub fn account_public(_path: &str, request: &Value) -> Result<Value, AnalysisError> {
     public_account(request["account"].clone(), request)
-}
-
-pub fn account_connection_json(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {
-    let account_id = id(request)?;
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        let account = require_on(connection, account_id)?;
-        json_bytes(&crate::connection_state::public_connection(
-            &account,
-            &request["live_sessions"],
-            true,
-        )?)
-    })
 }
 
 pub fn account_create_replay(path: &str, request: &Value) -> Result<Value, AnalysisError> {

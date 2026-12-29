@@ -215,22 +215,10 @@ fn business_json_operation(
     request_json: &str,
     operation: fn(&str, &Value) -> Result<Value, AnalysisError>,
 ) -> PyResult<Py<PyBytes>> {
-    business_bytes_operation(py, path, stage, request_json, |path, request| {
-        operation(path, request).and_then(encode_json)
-    })
-}
-
-fn business_bytes_operation(
-    py: Python<'_>,
-    path: &str,
-    stage: &str,
-    request_json: &str,
-    operation: impl FnOnce(&str, &Value) -> Result<Vec<u8>, AnalysisError> + Send,
-) -> PyResult<Py<PyBytes>> {
     let result = py
         .detach(|| {
             let request = business_request(stage, request_json)?;
-            operation(path, &request)
+            operation(path, &request).and_then(encode_json)
         })
         .map_err(raise)?;
     Ok(PyBytes::new(py, &result).unbind())
@@ -259,31 +247,15 @@ business_operations! { register_business_operations, business_operation, PyAny;
     migration_check => crate::migrations::migration_check,
     migration_upgrade => crate::migrations::migration_upgrade,
     migration_downgrade => crate::migrations::migration_downgrade,
-    instrument_catalog_list => crate::instrument_catalog::list,
-    database_probe => crate::database_probe::probe,
     account_get => crate::accounts::account_get,
     account_public => crate::accounts::account_public,
     cash_flow_operation => crate::cash_flows::operation,
     account_create => crate::accounts::account_create,
-    account_create_replay => crate::accounts::account_create_replay,
-    account_copy => crate::accounts::account_copy,
-    account_update => crate::accounts::account_update,
     account_archive => crate::accounts::account_archive,
-    account_delete => crate::accounts::account_delete,
-    account_next_run_context => crate::accounts::account_next_run_context,
-    time_check_start => crate::time_check::start,
-    time_check_persist => crate::time_check::persist,
-    time_check_save => crate::time_check::save,
-    time_check_claim => crate::time_check::claim,
     connection_begin => crate::connection_state::connection_begin,
-    connection_observe => crate::connection_state::connection_observe,
-    connection_end => crate::connection_state::connection_end,
-    browser_notification_batch => crate::browser_feed::batch,
     notifications_pending => crate::notifications::pending,
     notifications_claim => crate::notifications::claim,
-    notifications_finish => crate::notifications::finish,
     notifications_recover => crate::notifications::recover,
-    notifications_preview => crate::notifications::preview,
     signal_records => crate::notifications::signal_records,
     execution_receipts => crate::receipts::open,
     recover_interrupted => crate::receipts::recover_interrupted,
@@ -294,7 +266,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     execution_cancel_requested => crate::receipts::cancel,
     supplement_create_group => crate::supplements::create_group,
     supplement_cancel_groups => crate::supplements::cancel_groups,
-    supplement_recover => crate::supplements::recover_supplements,
     resident_accounts => crate::schedule::resident_accounts,
     account_directory => crate::schedule::account_directory,
     account_returns => crate::analysis::account_returns,
@@ -307,38 +278,21 @@ business_operations! { register_business_operations, business_operation, PyAny;
     account_target_view => crate::target_ops::account_target_view,
     persist_execution_state => crate::execution_ops::persist_execution_state,
     asset_snapshot_write => crate::asset_ops::asset_snapshot_write,
-    asset_snapshot_latest => crate::asset_ops::asset_snapshot_latest,
     analysis_commit_confirmed => crate::analysis_ops::commit_confirmed,
-    settlement_fees => crate::analysis::settlement::save,
-    income_statement => crate::analysis::income::operation,
-    ctp_statements => crate::ctp_statements::operation,
     analysis_save_quotes => crate::analysis::manual_quotes::save,
     analysis_query => crate::analysis::query,
     analysis_update => crate::analysis::update,
     execution_read => crate::execution_reads::execution_read,
     control_monitor_recover => crate::control_monitor::control_monitor_recover,
-    save_call_limits => crate::control_monitor::save_call_limits,
-    order_execution_links => crate::execution_reads::order_execution_links,
     transfer_data => crate::transfer_ops::transfer,
     maintenance_replay_report => crate::maintenance_ops::replay_report,
     maintenance_replay_observe => crate::maintenance_ops::replay_observe,
-}
-
-business_operations! { register_bytes_operations, business_bytes_operation, PyBytes;
-    account_connection_json => crate::accounts::account_connection_json,
-    account_changes_json => crate::accounts::changes::list_json,
 }
 
 business_operations! { register_json_operations, business_json_operation, PyBytes;
     list_execution_events_json => crate::audit_ops::list_execution_events_json,
     list_execution_artifacts_json => crate::audit_ops::list_execution_artifacts_json,
     notifications_get_system_json => crate::notifications::get_system,
-    portfolio_query_json => crate::portfolio_ops::portfolio_query,
-    portfolio_operation_json => crate::portfolio_ops::portfolio_operation,
-    account_runtime_valid => crate::accounts::account_runtime_valid,
-    control_audit_summary_json => crate::control_audit::control_audit_summary,
-    control_audit_executions_json => crate::control_audit::control_audit_executions,
-    control_audit_events_json => crate::control_audit::control_audit_events,
 }
 
 macro_rules! store_operations {
@@ -503,7 +457,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_store_bytes(m)?;
     register_business_operations(m)?;
     register_json_operations(m)?;
-    register_bytes_operations(m)?;
     m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;
     m.add("NativeError", m.py().get_type::<NativeError>())?;

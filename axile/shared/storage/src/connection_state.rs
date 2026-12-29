@@ -79,11 +79,7 @@ fn public_failure(value: &Value) -> Result<Value, AnalysisError> {
 }
 
 /// 合并本进程会话快照与配置匹配的历史，不把历史当作连接存活证据。
-pub fn public_connection(
-    account: &Value,
-    live_sessions: &Value,
-    detail: bool,
-) -> Result<Value, AnalysisError> {
+pub fn public_connection(account: &Value, live_sessions: &Value) -> Result<Value, AnalysisError> {
     let id = account
         .get("id")
         .and_then(Value::as_i64)
@@ -104,27 +100,16 @@ pub fn public_connection(
             }
         }
     }
-    let mut failure = Value::Null;
     if let Some(state) = account
         .get("connection_state")
         .filter(|value| value["config_key"].as_str() == Some(key.as_str()))
     {
         current["last_success_at"] = state["last_success_at"].clone();
-        failure = public_failure(&state["last_failure"])?;
+        let failure = public_failure(&state["last_failure"])?;
         if !failure.is_null() {
             current["last_failure_at"] = failure["observed_at"].clone();
             current["last_failure_run_id"] = failure["run_id"].clone();
         }
-    }
-    if detail {
-        let active = current["status"] == "unavailable";
-        current["error"] = if active {
-            failure["error"].clone()
-        } else {
-            Value::Null
-        };
-        current["can_connect_account"] = json!(active && failure["can_connect_account"] == true);
-        current["last_failure"] = failure;
     }
     Ok(current)
 }
