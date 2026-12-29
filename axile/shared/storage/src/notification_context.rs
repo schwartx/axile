@@ -6,6 +6,7 @@ use crate::error::AnalysisError;
 use crate::json_codec::number_value;
 use axile_accounting::activity;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 pub fn build(request: &Value) -> Result<Value, AnalysisError> {
     let text = |field| {
@@ -309,6 +310,10 @@ fn decimal(value: &Value, places: usize, missing: &str) -> String {
         .unwrap_or_else(|| missing.into())
 }
 
+pub(crate) fn order_key(item: &Value) -> (&Value, &Value) {
+    (&item["symbol"], &item["order_id"])
+}
+
 fn legacy_variables(
     account: &Value,
     now: &str,
@@ -323,9 +328,16 @@ fn legacy_variables(
     let legacy_positions = positions.as_array().map(|positions| positions.iter().filter(|position| number(&position["market_value"]).map_or(true,|value| !(value<=0.0))).map(|position| {
         json!({"symbol":position["symbol"],"direction":position["direction"],"market_value":decimal(&position["market_value"],2,"暂无有效行情"),"volume":decimal(&position["volume"],4,"0.0000"),"target_volume":decimal(&position["target_volume"],4,"—"),"rate":match (number(&position["market_value"]),total) {(Some(value),Some(total)) if total>0.0=>format!("{}%",formatted_number(value/total*100.0,2)),_=>"—".into()}})
     }).collect::<Vec<_>>()).unwrap_or_else(|| vec![json!({"symbol":"未获取","direction":"—","market_value":"未获取","volume":"—","target_volume":"—","rate":"—"})]);
+    // 飞书原先从后往前找，同键取末单。
+    let mut directions = HashMap::new();
+    if !trades.is_empty() {
+        for order in orders {
+            directions.insert(order_key(order), &order["direction"]);
+        }
+    }
     let legacy_trades: Vec<_> = trades.iter().map(|trade| {
-        let order = orders.iter().rev().find(|order| order["symbol"]==trade["symbol"] && order["order_id"]==trade["order_id"]);
-        json!({"symbol":trade["symbol"],"dt":trade["trade_time"],"operate":order.map(|order| if order["direction"]=="BUY" {"买入"} else {"卖出"}).unwrap_or("-"),"volume":decimal(&trade["trade_volume"],4,"0.0000"),"price":decimal(&trade["trade_price"],4,"0.0000"),"order_id":trade["order_id"],"trade_id":trade["trade_id"]})
+        let direction = directions.get(&order_key(trade)).copied();
+        json!({"symbol":trade["symbol"],"dt":trade["trade_time"],"operate":direction.map(|direction| if direction=="BUY" {"买入"} else {"卖出"}).unwrap_or("-"),"volume":decimal(&trade["trade_volume"],4,"0.0000"),"price":decimal(&trade["trade_price"],4,"0.0000"),"order_id":trade["order_id"],"trade_id":trade["trade_id"]})
     }).collect();
     json!({"account_mark":account["name"],"dt":now.get(..19).unwrap_or("").replace('T'," "),"algorithm":inputs["algorithm"].get("method").cloned().unwrap_or(json!("Unknown")),"total_assets":decimal(&assets["total_assets"],2,"未获取"),"available_cash":decimal(&assets["available_cash"],2,"未获取"),"market_value":decimal(&assets["market_value"],2,if usable {"暂无有效行情"} else {"未获取"}),"positions":legacy_positions,"trades":legacy_trades})
 }
@@ -401,7 +413,7 @@ fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) ->
                 .iter()
                 .map(|order| projected_order(order, now)),
         );
-        let mut rates = std::collections::HashMap::new();
+        let mut rates = HashMap::new();
         for order in array(&result["orders"]) {
             if let Some(id) = order["order_id"].as_str().filter(|s| !s.is_empty()) {
                 rates

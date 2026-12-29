@@ -1,5 +1,6 @@
 //! Read-only, forward-only desktop notifications from already committed facts.
 use crate::error::AnalysisError;
+use crate::notification_context::order_key;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::{hash_map::Entry, HashMap};
@@ -45,6 +46,43 @@ SELECT n.sequence,n.account_id,n.created_at_us,
 FROM notification_event n JOIN account a ON a.id=n.account_id WHERE n.sequence>?1 AND n.sequence<=?2
 AND n.account_id IN (SELECT value FROM json_each(?3)) AND n.event_type='execution.finished' ORDER BY n.sequence LIMIT 128";
 
+fn project_trades(event: &mut Value) {
+    let fields = event.as_object_mut().unwrap();
+    let orders = fields.remove("orders").unwrap_or_default();
+    let symbols = fields.remove("symbols").unwrap_or_default();
+    let Some(trades) = event["trades"].as_array_mut().filter(|t| !t.is_empty()) else {
+        return;
+    };
+    // 浏览器按原顺序匹配，同键保留首单和首个品种的 sizing。
+    let mut order_index = HashMap::new();
+    for order in orders.as_array().into_iter().flatten() {
+        order_index.entry(order_key(order)).or_insert(order);
+    }
+    let mut sizings = HashMap::new();
+    for symbol in symbols.as_array().into_iter().flatten() {
+        sizings
+            .entry(&symbol["symbol"])
+            .or_insert(&symbol["sizing"]);
+    }
+    for trade in trades {
+        let order = order_index.get(&order_key(trade)).copied();
+        let sizing = sizings
+            .get(&trade["symbol"])
+            .copied()
+            .unwrap_or(&Value::Null);
+        let fallback = order
+            .map(|o| &o["value_conversion"])
+            .unwrap_or(&Value::Null);
+        let conversion = crate::execution_view::conversion(trade, sizing, fallback);
+        let value = crate::execution_view::trade_amount(trade, sizing, conversion);
+        *trade = json!({
+            "symbol":trade["symbol"],"price":trade["trade_price"],"volume":trade["trade_volume"],
+            "value":value,"direction":order.map(|o|&o["direction"]),
+            "price_currency":conversion["price_currency"],"value_currency":conversion["value_currency"]
+        });
+    }
+}
+
 fn read(db: &Connection, req: &Value) -> Result<Value, AnalysisError> {
     let mut output = json!({});
     for (kind, head_sql, select) in [
@@ -83,51 +121,12 @@ fn read(db: &Connection, req: &Value) -> Result<Value, AnalysisError> {
                 if kind == "execution" {
                     let change = match daily_returns.entry(account) {
                         Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => entry.insert(
-                            crate::analysis::returns_on(db, account, false)?["live_daily_return"]
-                                .take(),
-                        ),
+                        Entry::Vacant(entry) => {
+                            entry.insert(crate::analysis::live_daily_return(db, account)?)
+                        }
                     };
                     event["change"] = change.clone();
-                    let orders = event
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("orders")
-                        .unwrap_or_default();
-                    let symbols = event
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("symbols")
-                        .unwrap_or_default();
-                    if let Some(trades) = event["trades"].as_array_mut() {
-                        for trade in trades {
-                            let order = orders.as_array().and_then(|items| {
-                                items.iter().find(|o| {
-                                    o["order_id"] == trade["order_id"]
-                                        && o["symbol"] == trade["symbol"]
-                                })
-                            });
-                            let sizing = symbols
-                                .as_array()
-                                .and_then(|items| {
-                                    items.iter().find(|s| s["symbol"] == trade["symbol"])
-                                })
-                                .map(|s| &s["sizing"])
-                                .unwrap_or(&Value::Null);
-                            let fallback = order
-                                .map(|o| &o["value_conversion"])
-                                .unwrap_or(&Value::Null);
-                            let conversion =
-                                crate::execution_view::conversion(trade, sizing, fallback);
-                            let value =
-                                crate::execution_view::trade_amount(trade, sizing, conversion);
-                            *trade = json!({
-                                "symbol":trade["symbol"],"price":trade["trade_price"],"volume":trade["trade_volume"],
-                                "value":value,"direction":order.map(|o|&o["direction"]),
-                                "price_currency":conversion["price_currency"],"value_currency":conversion["value_currency"]
-                            });
-                        }
-                    }
+                    project_trades(&mut event);
                 }
                 event["seq"] = json!(seq);
                 event["id"] = json!(account);
