@@ -10,9 +10,35 @@ pub struct Order {
     pub quantity: i64,
     pub remaining: i64,
     pub filled_value: i64,
+    #[serde(skip)]
+    remainder: i64,
     pub status: String,
     pub created_at_us: i64,
     pub updated_at_us: i64,
+}
+
+impl Order {
+    /// 原始价量积，均价只在除以实际成交量时换算精度。
+    pub fn filled_product(&self) -> i128 {
+        i128::from(self.filled_value) * i128::from(SCALE) + i128::from(self.remainder)
+    }
+
+    // 现金和费用按订单累计结算。本次只记与上次的差额，冻结剩量也走同一计算。
+    fn settlement(&self, price: i64, quantity: i64, ppm: u32) -> Result<(i64, i64, i64)> {
+        let product = self.filled_product() + i128::from(price) * i128::from(quantity);
+        let total = i64::try_from(product / i128::from(SCALE)).context("订单金额溢出")?;
+        let fees = fee(total, ppm)? - fee(self.filled_value, ppm)?;
+        Ok((
+            total - self.filled_value,
+            fees,
+            (product % i128::from(SCALE)) as i64,
+        ))
+    }
+
+    fn reserve(&self, ppm: u32) -> Result<i128> {
+        let (amount, fees, _) = self.settlement(self.price, self.remaining, ppm)?;
+        Ok(i128::from(amount) + i128::from(fees))
+    }
 }
 
 pub struct Fill {
@@ -101,8 +127,7 @@ impl Exchange {
             .orders
             .values()
             .try_fold(0i128, |sum, o| -> Result<i128> {
-                let v = value(o.price, o.remaining)?;
-                Ok(sum + i128::from(v) + i128::from(fee(v, self.fee_ppm)?))
+                Ok(sum + o.reserve(self.fee_ppm)?)
             })?;
         Ok((i128::from(self.cash) - reserved).max(0) as i64)
     }
@@ -130,20 +155,18 @@ impl Exchange {
             quantity,
             remaining: quantity,
             filled_value: 0,
+            remainder: 0,
             status: "PENDING".into(),
             created_at_us: now,
             updated_at_us: now,
         };
-        let cost = value(price, quantity)?;
+        let cost = order.reserve(self.fee_ppm)?;
 
         let rejected = if !fresh || self.quote.is_none() {
             Some("报价缺失或过期")
         } else if self.side == Side::Sell && quantity > self.available_position() {
             Some("可平持仓不足")
-        } else if self.side == Side::Buy
-            && i128::from(cost) + i128::from(fee(cost, self.fee_ppm)?)
-                > i128::from(self.available_cash()?)
-        {
+        } else if self.side == Side::Buy && cost > i128::from(self.available_cash()?) {
             Some("可用现金不足")
         } else {
             None
@@ -192,43 +215,36 @@ impl Exchange {
             for (i, n) in plan {
                 let level = &mut levels[i];
                 let price = level[0];
-                let lots = if buy {
-                    affordable(price, n, self.step, self.fee_ppm, self.cash)?
-                } else {
-                    n
-                };
-                let quantity = lots * self.step;
+                // 报单时已足额冻结全部剩量，成交价不高于买入限价。
+                let quantity = n * self.step;
                 if quantity == 0 {
                     continue;
                 }
-                let amount = value(level[0], quantity)?;
-                ensure!(amount > 0, "成交金额低于现金精度");
-                let fees = fee(amount, self.fee_ppm)?;
-                self.cash = i64::try_from(if buy {
+                ensure!(value(price, quantity)? > 0, "成交金额低于现金精度");
+                let (amount, fees, remainder) = order.settlement(price, quantity, self.fee_ppm)?;
+                let cash = i64::try_from(if buy {
                     i128::from(self.cash) - i128::from(amount) - i128::from(fees)
                 } else {
                     i128::from(self.cash) + i128::from(amount) - i128::from(fees)
                 })?;
-                self.position = if buy {
+                let position = if buy {
                     self.position.checked_add(quantity)
                 } else {
                     self.position.checked_sub(quantity)
                 }
                 .context("持仓溢出")?;
                 ensure!(
-                    self.cash >= 0
-                        && self.position >= 0
-                        && self.cash <= 9_007_199_254_740_991
-                        && self.position <= 9_007_199_254_740_991,
+                    (0..=9_007_199_254_740_991).contains(&cash)
+                        && (0..=9_007_199_254_740_991).contains(&position),
                     "现金账户或安全整数约束失败"
                 );
+                self.cash = cash;
+                self.position = position;
                 level[1] -= quantity;
                 order.remaining -= quantity;
                 order.updated_at_us = now;
-                order.filled_value = order
-                    .filled_value
-                    .checked_add(amount)
-                    .context("订单金额溢出")?;
+                order.filled_value += amount;
+                order.remainder = remainder;
                 order.status = if order.remaining == 0 {
                     "FILLED"
                 } else {
@@ -254,21 +270,6 @@ impl Exchange {
         }
         Ok(fills)
     }
-}
-fn affordable(price: i64, lots: i64, step: i64, ppm: u32, cash_budget: i64) -> Result<i64> {
-    let mut low = 0;
-    let mut high = lots;
-    while low < high {
-        let middle = low + (high - low + 1) / 2;
-        let amount = value(price, middle * step)?;
-        if i128::from(amount) + i128::from(fee(amount, ppm)?) <= i128::from(cash_budget) {
-            low = middle;
-        } else {
-            high = middle - 1;
-        }
-    }
-
-    Ok(low)
 }
 pub(crate) fn value(price: i64, quantity: i64) -> Result<i64> {
     Ok(i64::try_from(

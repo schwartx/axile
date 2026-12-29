@@ -399,6 +399,14 @@ impl Driver {
         }
         Ok(())
     }
+    /// 已受理的本轮定量依据，保留重定价时的实际起始净仓。
+    pub fn planned_position(&self, symbol: &str) -> Option<(f64, f64)> {
+        if self.stop.is_some() {
+            return None;
+        }
+        let size = self.evidence.get(symbol)?.sizing.as_ref()?;
+        Some((size.values.3?, size.values.2?))
+    }
     pub fn respond(
         &mut self,
         book: &mut Resident,
