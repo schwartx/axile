@@ -74,10 +74,13 @@ pub(crate) fn advance(
     s: &mut State,
     points: &[Point],
     reset: bool,
-) -> Result<(), AnalysisError> {
+) -> Result<Option<Vec<usize>>, AnalysisError> {
     let Some(baseline) = s.baseline_time else {
-        return Ok(());
+        return Ok(None);
     };
+    // 仅滚动窗口重做归因时收集空仓下标。基准点是 0，日线从 1 开始。
+    let mut empty = Vec::new();
+    let mut complete = reset && s.anchor.is_some();
     let mut balances = BTreeMap::<String, Balance>::new();
     if !reset {
         for row in store::rows(
@@ -101,6 +104,9 @@ pub(crate) fn advance(
         s.contribution_currency = currency;
         s.initial_known = i64::from(positions.is_some());
         if let Some(positions) = positions {
+            if complete && s.contribution_currency.is_some() && positions.is_empty() {
+                empty.push(0);
+            }
             for (symbol, p) in positions {
                 let mut b = new_balance(s, &symbol, &p.product);
                 b.initial = p.value;
@@ -116,7 +122,7 @@ pub(crate) fn advance(
         s.contribution_day = None;
     }
     let mut query = source.prepare(contributions::FILLS).map_err(sql)?;
-    for point in points {
+    for (idx, point) in points.iter().enumerate() {
         let cutoff = point.observed_at;
         let after = s.contribution_time.unwrap_or(i64::MIN);
         if cutoff < after {
@@ -126,6 +132,8 @@ pub(crate) fn advance(
             ));
         }
         if cutoff == after && s.contribution_day.is_some() {
+            // 跳过的观测未核对持仓，图表仍需独立读取证据。
+            complete = false;
             continue;
         }
         let same_day = s.contribution_day.as_deref() == Some(point.date.as_str());
@@ -193,7 +201,10 @@ pub(crate) fn advance(
                 }
             }
         }
-        mark(source, stage, s, &mut balances, point)?;
+        let confirmed_empty = mark(source, stage, s, &mut balances, point)?;
+        if complete && s.initial_known == 1 && confirmed_empty {
+            empty.push(idx + 1);
+        }
         s.contribution_time = Some(cutoff);
         s.contribution_day = Some(point.date.clone());
     }
@@ -204,7 +215,7 @@ pub(crate) fn advance(
             &serde_json::to_value(b).map_err(|e| failure("ANALYSIS_STATE", e.to_string()))?,
         )?;
     }
-    Ok(())
+    Ok(complete.then_some(empty))
 }
 
 fn apply_fills(
@@ -269,7 +280,7 @@ fn mark(
     s: &mut State,
     balances: &mut BTreeMap<String, Balance>,
     point: &Point,
-) -> Result<(), AnalysisError> {
+) -> Result<bool, AnalysisError> {
     let (currency, current) = contributions::positions(
         source,
         s.account_id,
@@ -324,5 +335,7 @@ fn mark(
             &json!({"account_id":s.account_id,"range_key":s.range_key,"day":point.date,"symbol":b.symbol,"product":b.product,"currency":s.contribution_currency,"gross_pnl":gross,"fee":b.fee,"fee_missing":b.fee_missing,"issues":b.issues,"trades":b.trades}),
         )?;
     }
-    Ok(())
+    Ok(currency.is_some()
+        && currency == s.contribution_currency
+        && current.is_some_and(|positions| positions.is_empty()))
 }
