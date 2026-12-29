@@ -112,8 +112,8 @@ export function saveExecutionAlert(exeErrFeishuKey: string | null, mode: 'defaul
   })
 }
 
-/** 用样例异常运行系统通知函数草稿。 */
-export function testSystemNotificationFunction(code: string, key: string | null = null, eventType: SystemNotificationEvent = 'execution_error'): Promise<SystemNotificationTestResult> {
+/** 用告警样例运行系统通知函数草稿。 */
+export function testSystemNotificationFunction(code: string, key: string | null = null, eventType: SystemNotificationEvent = defaultSystemNotificationEvent): Promise<SystemNotificationTestResult> {
   return apiTrial<SystemNotificationTestResult>('/init/execution-alert/function/test', { code, key, event_type: eventType })
 }
 
@@ -135,11 +135,11 @@ export function initSavePayload(values: InitValues, isEdit: boolean) {
 }
 
 export const systemNotificationSamples = [
-  { value: 'execution_error', label: '执行异常' },
   { value: 'execution_timeout', label: '执行超时' },
   { value: 'account_control.warning', label: '额度预警' },
   { value: 'account_connection_failure', label: '账户连接故障' },
 ] as const
+export const defaultSystemNotificationEvent = systemNotificationSamples[0].value
 export type SystemNotificationEvent = typeof systemNotificationSamples[number]['value']
 
 export function systemNotificationLabel(event: string | null) {

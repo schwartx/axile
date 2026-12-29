@@ -37,7 +37,11 @@ uv run --extra ctp python -m axile.brokers.ctp.build /path/to/macOS_API_6.7.13
 
 ### 插件与账户的约定
 
-ABI v4 要求核心和插件一起重新编译。插件在 `AxBrokerApi` 中填入版本、函数表大小和宿主表、行情、钱包、委托、成交、撤单、身份结构体的本地 `sizeof` 值。加载器会拒绝 v1、v2 和布局大小不匹配的插件。
+ABI v5 要求核心和所有原生插件按同一版 `axile_broker.h` 重新编译并一起升级。加载器会检查版本、函数表大小和各结构体的本地 `sizeof`，拒绝旧版本或布局不匹配的插件。自定义插件还需同步调整以下请求。
+
+- `assets` 中的 `wallet[1]` 固定为 5 项，`snapshot[0][6]` 和 `liquidation[0][6]` 固定为 10 项。末项必须填写。可用资金已折算时填 `null`，真实零余额也按此处理。缺少汇率时保留 `[原币可用额, 币种]`，数值可用额填零，界面显示未折算。
+- `signal_quotes` 始终通过 `AxCall.quotes` 传行情，额外返回 `{"events": {}, "depth_ids": {}}` 两张按标的索引的表。没有标的也保留两张表。缺少历史时省略对应标的，确认没有事件时传空数组。仅在请求 `include_depth_ids=true` 且行情源有原生盘口编号时填入正整数编号，行情时间独立传递。
+- 声明 `metered_recent_trades=true` 的插件只用 `recent_trades` 查单品种，首笔由宿主计量。全账户走 `metered_recent_trades`，插件在发现品种后从首笔起逐次申请额度。两条路径补页都要单独计量，额度被拒时立即停止。未声明这项能力的插件沿用原查询范围。
 
 标记价和市场逐笔成交分别调用 `AxHost.mark` 和 `AxHost.market_trade`，不再发送同名 JSON 事件。前者使用事件时间，后者使用成交时间，单位都是 Unix 毫秒。`is_maker` 为 1 表示买方是挂单方。结构体和合约字符串只在回调期间有效，异步保留时需复制。账户自身的成交回报仍调用 `AxHost.trade`。
 

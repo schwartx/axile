@@ -1,7 +1,6 @@
 //! 只读快照、按执行提取的 Trace 与证据归档共享预算，响应持有临时文件直至下载结束。
 mod archive;
 mod bindings;
-mod logs;
 mod privacy;
 mod records;
 mod report;

@@ -198,30 +198,7 @@ impl Broker {
             "assets",
             json!({"refresh":refresh,"execution_id":execution}),
         )?;
-        let mut data = response.value;
-        // 旧柜台的资金元组没有末尾的未折算金额，保留已有数值的含义。
-        if let Some(fields) = data
-            .get_mut("wallet")
-            .and_then(|w| w.get_mut(1))
-            .and_then(Value::as_array_mut)
-        {
-            if fields.len() == 4 {
-                fields.push(Value::Null);
-            }
-        }
-        for kind in ["snapshot", "liquidation"] {
-            if let Some(fields) = data
-                .get_mut(kind)
-                .and_then(|v| v.get_mut(0))
-                .and_then(|h| h.get_mut(6))
-                .and_then(Value::as_array_mut)
-            {
-                if fields.len() == 9 {
-                    fields.push(Value::Null);
-                }
-            }
-        }
-        let assets = serde_json::from_value(data)?;
+        let assets = serde_json::from_value(response.value)?;
         let liquidated = matches!(assets, Assets::Liquidation(_));
         if liquidated && (refresh || a.plugin.manifest["signal"] != true) {
             return Err(Error::invalid("无效的模拟强平快照"));

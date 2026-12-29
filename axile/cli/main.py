@@ -48,23 +48,6 @@ def create_app(private_rules: dict | None = None) -> typer.Typer:
             if restart and os.environ.get("AXILE_EXTERNAL_RESTART") != "1":
                 os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
 
-    @app.command("logs")
-    def logs(
-        paths: Annotated[list[Path], typer.Argument(help="日志文件或 .gz 分片，可传入多个")],
-        tree: Annotated[bool, typer.Option("--tree", help="按过程树查看")] = False,
-        stats: Annotated[bool, typer.Option("--stats", help="显示各运行最后保存的累计丢弃计数")] = False,
-    ) -> None:
-        """只读查看旧版本的归档日志。当前运行记录使用 trace-reader 解码。"""
-        from axile.shared.log_files import LogDecodeError, format_logs
-
-        try:
-            mode = "stats" if stats else "tree" if tree else "timeline"
-            output = format_logs(paths, mode)
-            if output or mode != "timeline":
-                typer.echo(output)
-        except (OSError, LogDecodeError) as error:
-            raise typer.BadParameter(str(error)) from error
-
     return app
 
 

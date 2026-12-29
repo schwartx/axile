@@ -191,7 +191,7 @@ impl Account {
                 "event_id":format!("system:{key}:execution_timeout"),"event_type":"execution_timeout",
                 "execution_id":key,"occurred_at":at,"is_test":false,
                 "account":{"id":self.account_id,"name":self.config.lock().unwrap()["name"]},
-                "error":{"type":"RuntimeError","message":message,"traceback":""}
+                "error":{"type":"RuntimeError","message":message}
             });
         }
         self.commit(&request)?;

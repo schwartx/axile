@@ -221,7 +221,7 @@ impl Local {
             assets["currency"],
             [now.to_rfc3339(), now.timestamp_millis()],
             assets["source"],
-            ["", "", null, null, [], null, {}, null, true]
+            ["", "", null, null, [], null, {}, null, true, null]
         ]);
         let positions: Vec<_> = assets["positions"]
             .as_array()

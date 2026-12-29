@@ -122,7 +122,7 @@ def main() -> None:
     )
     wallet = _trading.StandaloneReports()
     wallet.prepare_execution("run")
-    funds = (1000, 900, ("1970-01-01T00:00:00Z", 0), None)
+    funds = (1000, 900, ("1970-01-01T00:00:00Z", 0), None, None)
     detail = (("A", False, -2, 100, "USDC"), 0, None, -200)
     indices = {
         asset: (asset, rate, None, None, None, "fixture", "", None) for asset, rate in (("USDT", 1), ("USDC", 1.25))

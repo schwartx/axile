@@ -9,7 +9,9 @@
 extern "C" {
 #endif
 
-#define AX_BROKER_ABI 4u
+/* v5 changes the assets, signal_quotes and metered trade contracts.
+   Rebuild the host and all brokers together. */
+#define AX_BROKER_ABI 5u
 
 /* Optional axile_broker_trace_link_v1 export, independent of the AxHost layout.
    The scope invokes body(data) exactly once, synchronously on the same thread.
@@ -225,8 +227,11 @@ typedef struct {
     int32_t (*quote)(void *, const AxQuote *);
     int32_t (*event)(void *, AxStr name, AxStr json);
     /* catalog {symbols} returns local instrument metadata. Simulated accounts
-       can read signal_parameters {symbols}, signal_quotes {symbols,starts}
-       and signal_contract {symbol,mark,rate,params}. signal_restore null
+       can read signal_parameters {symbols}, signal_quotes
+       {symbols,starts,include_depth_ids?} and signal_contract
+       {symbol,mark,rate,params}. The signal_quotes lookup returns a map
+       of symbol to quote with follow_events and, when requested and
+       provided by the source, depth_id. signal_restore null
        returns saved assets or null. signal_save accepts settled assets.
        The host binds all storage and sources to the current account.
        Supply result/error callbacks on the scoped call. */
@@ -261,6 +266,11 @@ typedef struct {
    assets {refresh?,execution_id?} -> one of
      {cash:{total,available,currency,trading_day,commission?}} with a separate
      positions request, {snapshot:BasisRow} or {wallet:[snapshot,funds,details]}.
+     A simulated liquidation may use {liquidation:BasisRow} outside refresh.
+     wallet funds has 5 fields. BasisRow[0][6] has 10 fields. The last field
+     in both is required: null for converted cash (including a real zero),
+     or [original_available,currency] if conversion is unavailable. In the
+     latter case the numeric available field must be zero.
      refresh allows a cash-only result. With a full snapshot send all trades
      for the trading day, including trades(ctx, NULL, 0) for a verified empty
      set. Omit trades only for synchronous matching without a fill snapshot.
@@ -271,17 +281,20 @@ typedef struct {
      are null. Only send public business fields, never account identifiers.
    order, open_orders, recent_orders {symbol,order_id} -> orders
    order_trades, recent_trades {symbol,order_id} -> trades
-     A null filter means all symbols or orders in the current session.
+     A null filter means all symbols or orders in the current session,
+     except recent_trades on brokers declaring metered_recent_trades: true.
+     For those brokers recent_trades requires one explicit symbol. The host
+     charges the first lookup. Meter each additional page before requesting it.
    metered_recent_trades null or discovery -> trades for all symbols
      A complete unfiltered recent_orders query may also return
      {trade_discovery: discovery} via result. During that same combined
      query the host passes this opaque value back to the same broker.
      Use one cutoff for both windows. With null, discover independently.
-     Optional for brokers declaring metered_recent_trades: true. The host
+     Required for brokers declaring metered_recent_trades: true. The host
      makes no initial charge. Call meter before each discovery request and
      before every trade lookup, including the first, with its actual symbol.
-     Stop when meter denies a request. Single-symbol and legacy callers use
-     recent_trades, for which the host already charges the first lookup.
+     Stop when meter denies a request. An empty discovery set is distinct
+     from null and must not repeat the order query.
    quotes, subscribe {symbols,contracts,timeout?,valuation?} -> quotes
      contracts maps symbols to {exchange,tick,multiplier}. timeout is in seconds.
      Public sessions must return quotes via AxCall.quotes. A trading session
@@ -322,9 +335,15 @@ typedef struct {
    signal_parameters {symbols,fee_bps,tiers} on a market-only session with
      independent_parameters. tiers maps a symbol or "*" to ordered rows
      {cap,rate,leverage}. Rates are fractions, caps are in quote units.
-   signal_quotes {symbols,starts} -> quotes via AxCall.quotes, plus a JSON
-     object {symbol:[[timestamp_ms,mark_price,funding_rate_or_null],...]}.
-     starts maps symbols to the first requested time in milliseconds.
+   signal_quotes {symbols,starts,include_depth_ids?} -> quotes via AxCall.quotes
+     and one result {"events":{...},"depth_ids":{...}}. Both maps are
+     required, even for an empty symbols list. starts maps symbols to the
+     exclusive start in milliseconds. events maps a symbol to a list of
+     [timestamp_ms,mark_price,funding_rate_or_null]. Omit the symbol if
+     history was not supplied. An empty list confirms no events.
+     Only fill depth_ids when include_depth_ids is true and native book
+     identifiers are available. Values are positive signed 64-bit integers,
+     independent of quote timestamps.
    signal_contract {symbol,mark,rate,params} -> simulation contract terms
 
    The API table lives for the library lifetime. Each handle owns one session.

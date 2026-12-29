@@ -258,7 +258,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "chrono-tz",
- "flate2",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",

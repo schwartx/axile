@@ -45,7 +45,7 @@ def verify_trading(module):
     if not module.StandaloneReports().on_assets(basis, None):
         raise RuntimeError('Incompatible account synchronization')
     wallet = module.StandaloneReports()
-    wallet.wallet_snapshot(({}, "USD", {}, {"USD": 1}, None, set()), (1, 1, ("1970-01-01T00:00:00Z", 0), None), [], wallet.revision, (None, False))
+    wallet.wallet_snapshot(({}, "USD", {}, {"USD": 1}, None, set()), (1, 1, ("1970-01-01T00:00:00Z", 0), None, None), [], wallet.revision, (None, False))
     if not wallet.basis_current:
         raise RuntimeError('Incompatible account ledger')
     valuation, session = module.mark_contracts({"wallet": 1, "legs": {}}, {}, False)

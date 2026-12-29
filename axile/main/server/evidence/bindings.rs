@@ -1,28 +1,7 @@
-//! 仅供离线检查历史日志和运行基准。HTTP 证据导出不再读取日志文件。
+//! 对独立材料使用与证据归档相同的脱敏规则。
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyBytes};
-use std::path::PathBuf;
 
-use super::{logs, privacy::Redactor, Budget};
-
-#[pyfunction]
-fn evidence_logs<'py>(
-    py: Python<'py>,
-    directory: PathBuf,
-    account_id: i64,
-    ids: Vec<String>,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let data = py.detach(move || {
-        let capture = logs::collect(
-            &directory,
-            account_id,
-            ids.into_iter().collect(),
-            &mut Budget::new(),
-        )
-        .map_err(|err| PyValueError::new_err(err.1.to_string()))?;
-        serde_json::to_vec(&capture).map_err(|err| PyValueError::new_err(err.to_string()))
-    })?;
-    Ok(PyBytes::new(py, &data))
-}
+use super::privacy::Redactor;
 
 #[pyfunction]
 fn evidence_redact<'py>(
@@ -45,7 +24,6 @@ fn evidence_redact<'py>(
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(evidence_logs, m)?)?;
     m.add_function(wrap_pyfunction!(evidence_redact, m)?)?;
     Ok(())
 }
