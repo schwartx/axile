@@ -1,7 +1,7 @@
 import type { TextEdit } from 'vscode-languageserver-protocol'
 import { ApiError, apiSend } from '@/lib/api/client'
 
-export const PYTHON_EDITOR_KINDS = ['portfolio', 'account_notification', 'system_notification', 'signal_quotes', 'signal_account'] as const
+export const PYTHON_EDITOR_KINDS = ['portfolio', 'account_notification', 'system_notification', 'signal_quotes'] as const
 export type PythonEditorKind = typeof PYTHON_EDITOR_KINDS[number]
 
 export interface ContractDiagnostic {

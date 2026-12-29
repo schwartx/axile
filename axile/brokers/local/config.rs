@@ -9,6 +9,8 @@ struct Settings {
     #[serde(default)]
     broker_type: Option<String>,
     manual_assets: Assets,
+    // 仍需识别旧账户中非空的取数函数并提示迁移。
+    #[serde(skip_serializing)]
     account_code: Option<String>,
     #[serde(default = "fee")]
     follow_fee_bps: f64,
