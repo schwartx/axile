@@ -123,7 +123,7 @@ export function QuickRepair(props: Props) {
     const reading = { quotes: '正在读取历史行情…', trades: '正在核对委托和成交…', income: '正在读取流水…' }[kind]
     progress(reading)
     try {
-      const ids = !selection ? null : kind === 'quotes' ? gaps.map(g => g.record_id)
+      const ids = !selection || kind === 'income' ? null : kind === 'quotes' ? gaps.map(g => g.record_id)
         : chart.execution_index.filter(r => inSelection(selection, r.time_ms, r.record_id)).map(r => r.record_id)
       const result = kind === 'income' ? await repairIncome(props, progress)
         : await repairHistory(accountId, chart, kind, ids, symbol, signal, value => {

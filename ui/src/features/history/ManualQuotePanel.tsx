@@ -39,6 +39,15 @@ const repairTypes = [
 ] as const
 const PAGE_SIZE = 80
 
+function tradeRow(t: RepairTrade, saved: boolean) {
+  const [date, time] = shanghaiLabel(t.time).split(' ')
+  return {
+    key: t.key, symbol: t.symbol, date: t.settlement_day ?? date, time: t.settlement_day ? '—' : time,
+    volume: t.volume, price: t.price, action: tradeAction(t), source: t.settlement_day ? '结算单' : t.history ? '历史成交' : '柜台',
+    saved, item: null, history: t.history, fee: t.settlement_fee,
+  }
+}
+
 function availableTypes(rows: RepairRow[], external: RepairTrade[] | null, income: boolean, historyTrades: boolean) {
   return repairTypes.filter(item => item.value === 'income' ? income : item.value === 'trade' ? historyTrades || external !== null : item.value === 'flow' ? external !== null : item.value !== 'fee' || external !== null || rows.some(row => row.fee_key))
 }
@@ -248,8 +257,11 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
   }), [rows, draft])
   const invalidEdit = edits.find(({ row, value }) => value !== null && invalid(row, value))
   const count = edits.length + add.length + remove.length + repair.checked.length
-  const selectedKeys = new Set(repair.progress.items.filter(i => repair.checked.includes(i.id)).map(i => i.key))
-  const conflict = [...add, ...remove].some(k => selectedKeys.has(k))
+  const selectedIds = new Set(repair.checked)
+  const addedKeys = new Set(add)
+  const removedKeys = new Set(remove)
+  const conflict = repair.progress.items.some(item =>
+    selectedIds.has(item.id) && (addedKeys.has(item.key) || removedKeys.has(item.key)))
   const canReload = stale && !!rows && !count
   const busy = saving || querying || repair.busy
   const canSave = !disabled && !updating && !stale && !conflict && !busy && count > 0 && !invalidEdit
@@ -271,7 +283,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
   const term = search.trim().toLowerCase()
   const matches = (text: string) => text.toLowerCase().includes(term)
   const statements = items.filter(item => matches(item.day + ' ' + item.key))
-  const savedTrades = historyTrades ? session?.trades?.filter(t => t.history && (!symbol || t.symbol === symbol)
+  const savedTrades = trades && historyTrades ? session?.trades?.filter(t => t.history && (!symbol || t.symbol === symbol)
     && inSelection(selection, Date.parse(t.time), t.history.record_id)) : external
   const fills = trades ? [
     ...items.map(item => ({
@@ -279,18 +291,14 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
       action: tradeAction({ direction: item.direction === '0' ? 'BUY' : 'SELL', offset: item.offset }),
       source: '结算单', saved: false, item, history: undefined, fee: item.amount,
     })),
-    ...[...(candidates ?? []), ...(savedTrades ?? [])].map(t => {
-      const [date, time] = shanghaiLabel(t.time).split(' ')
-      return { key: t.key, symbol: t.symbol, date: t.settlement_day ?? date, time: t.settlement_day ? '—' : time,
-        volume: t.volume, price: t.price, action: tradeAction(t), source: t.settlement_day ? '结算单' : t.history ? '历史成交' : '柜台',
-        saved: !!savedTrades?.includes(t), item: null, history: t.history, fee: t.settlement_fee }
-    }),
+    ...(candidates ?? []).map(t => tradeRow(t, false)),
+    ...(savedTrades ?? []).map(t => tradeRow(t, true)),
   ].filter(t => (tradeFilter === 'all' || t.saved === (tradeFilter === 'saved')) &&
     matches([t.key, t.date, t.time, t.action, t.source].join(' ')))
     .sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)) : []
   const hasAmounts = fills.some(t => t.fee != null)
   const pending = fills.filter(t => !t.saved)
-  const checked = (t: typeof fills[number]) => t.item ? repair.checked.includes(t.item.id) : add.includes(t.key)
+  const checked = (t: typeof fills[number]) => t.item ? selectedIds.has(t.item.id) : addedKeys.has(t.key)
   const selectedCount = pending.filter(checked).length
   const toggleFills = (list: typeof fills, select: boolean) => {
     repair.toggle(list.flatMap(t => t.item ? [t.item] : []), select)
@@ -301,7 +309,6 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
   const batch = visible.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
   const shown = trades ? fills.length : review ? statements.length : visible.length
   const title = repairTypes.find(t => t.value === kind)!.label
-  const selectedIds = new Set(repair.checked)
   const showBack = !quick && actions.length > 0
   const activity = saving ? `正在保存 ${count} 条修正…` : querying ? '正在查询成交…'
     : !rows && !error ? '正在读取修复数据…' : details === 'loading' ? '正在读取修复明细…'
@@ -400,7 +407,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
             [&_table]:whitespace-nowrap [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_thead]:bg-dialog [&_thead]:text-xs [&_thead]:text-ink-2
             [&_th]:h-10 [&_th]:px-2 [&_th]:font-normal [&_td]:h-11 [&_td]:px-2 [&_tr]:border-b [&_tr]:border-line [&_tbody_tr:hover]:bg-fill">
             {!shown ? <p className="py-12 text-center text-sm text-ink-3">{search ? '没有匹配记录' : flows ? '从结算单获取后，这里显示需核对的净出入金' : trades ? tradeFilter === 'pending' ? '暂无待补录成交' : '暂无成交记录' : filter === 'missing' ? '当前范围没有缺失记录' : '暂无记录'}</p>
-              : flows ? <FlowReview rows={statements} checked={statements.filter(i => repair.checked.includes(i.id))} busy={saving}
+              : flows ? <FlowReview rows={statements} checked={statements.filter(i => selectedIds.has(i.id))} busy={saving}
                   onChange={selected => { repair.toggle(statements, false); repair.toggle(selected, true) }} />
               : trades ? <table className="w-full text-left" aria-label="成交明细">
                 <thead><tr>
@@ -412,7 +419,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
                   {historyTrades && <th className="text-right">已实现盈亏</th>}<th>成交编号</th><th>来源</th><th className="text-right">操作</th>
                 </tr></thead>
                 <tbody>{fills.map(t => {
-                  const undo = remove.includes(t.key)
+                  const undo = removedKeys.has(t.key)
                   const id = t.key.split(':').at(-1)
                   return <tr key={t.item?.id ?? t.key}>
                     {pending.length > 0 && <td>{!t.saved && <Checkbox label={'补录 ' + t.source + ' ' + id} disabled={saving || querying} checked={checked(t)} toggle={() => toggleFills([t], !checked(t))} />}</td>}
