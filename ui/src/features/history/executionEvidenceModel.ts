@@ -1,4 +1,4 @@
-import { dict, number } from '@/features/account/executionJournal'
+import { dict, number } from '@/features/account/executionValues'
 import { isDegradedSnapshotSource } from '@/features/account/accountSnapshot'
 import type { BrokerCapability, ExecutionArtifact } from '@/types/api'
 

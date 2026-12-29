@@ -1,37 +1,23 @@
 import { executionOutcome, executionRecordSummary } from '@/features/account/executionOutcome'
-import type { ExecuteRecord } from '@/types/api'
 import type { AccountActivity } from '@/lib/api/accounts'
 import { buildRecentActivity, recentRowText } from '@/features/account/recent'
 import { dict } from '@/features/account/executionValues'
-import { combineCosts, summarizeCosts, shanghaiLabel, shanghaiTime, type CostTrade, type CostSummary } from '@/features/history/costs'
-export { activityWindowQuery, loadJournal, type TimeWindow } from '@/features/account/journalActivity'
-export { dict, number, sideOf } from '@/features/account/executionValues'
+import { combineCosts, shanghaiLabel, shanghaiTime, type CostSummary } from '@/features/history/costs'
 
 export type JournalRange = '7' | '30' | '90' | 'custom'
-export interface JournalTrade extends CostTrade { key: string; executionId: string | null; slippageBps: number | null }
-export interface Quality { value: number; nTrades: number; slippage: number | null; coverage: number; amountComplete: boolean }
 export interface JournalExecution {
-  record?: ExecuteRecord
   key: string; recordId: number | null; time: string; executionId: string | null
   status: string; warning: boolean; description: string; symbols: string[]
   repeatKey?: string | null
-  trades: JournalTrade[]; summary: CostSummary | null; durationSec: number | null
+  summary: CostSummary | null; durationSec: number | null
 }
-export interface JournalSymbol extends Quality { symbol: string; lastTime: number; trades: JournalTrade[]; summary: CostSummary }
-export const journalAmount = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-export const journalTime = (value: string) => value.replace('T', ' ').slice(0, 16)
+export interface JournalSymbol { symbol: string; lastTime: number; summary: CostSummary }
 
 /** 休市展示仍归入已有筛选分类，不落入执行失败。 */
 export function matchesJournalStatus(row: Pick<JournalExecution, 'status'>, filter: string): boolean {
   if (filter === '全部状态' || row.status === filter) return true
   if (filter === '已跳过' && row.status === '休市跳过') return true
   return filter === '执行不到位' && row.status === '部分品种休市 · 执行未全部完成'
-}
-
-export const journalTrade = (trade: CostTrade, key: string): JournalTrade => ({ ...trade, key, executionId: trade.execution_id ?? null, slippageBps: trade.lossBp })
-export function qualityOf(trades: JournalTrade[]): Quality {
-  const s = summarizeCosts(trades)
-  return { value: s.value ?? 0, nTrades: s.count, slippage: s.lossBp, coverage: s.coverage ?? 0, amountComplete: s.amountComplete }
 }
 
 /** 日历筛选固定上海时区，结束日包含全天。 */
@@ -176,21 +162,7 @@ export function journalExecutions(activity: AccountActivity[]): JournalExecution
       repeatKey: record ? journalRepeatKey(record, record.trade_count, record.summary)
         : a.kind === 'schedule_skip' && !warning && a.reason_code.startsWith('CALENDAR.') ? `skip:${a.reason_code}` : null,
       description: record ? executionRecordSummary(record, record.trade_count) : recentRowText(recent),
-      symbols, trades: [], summary: record ? record.summary : summarizeCosts([]), recordId: record?.id ?? null, durationSec: record?.duration_sec ?? null,
+      symbols, summary: record ? record.summary : combineCosts([]), recordId: record?.id ?? null, durationSec: record?.duration_sec ?? null,
     }
-  })
-}
-
-export function journalSymbols(executions: JournalExecution[], keyword: string): JournalSymbol[] {
-  const groups = new Map<string, JournalTrade[]>()
-  for (const execution of executions) for (const trade of execution.trades) {
-    if (!trade.symbol.toLowerCase().includes(keyword.trim().toLowerCase())) continue
-    const group = groups.get(trade.symbol) ?? []
-    group.push(trade)
-    groups.set(trade.symbol, group)
-  }
-  return [...groups].map(([symbol, trades]) => {
-    trades.sort((a, b) => b.time - a.time)
-    return { symbol, trades, lastTime: trades[0].time, summary: summarizeCosts(trades), ...qualityOf(trades) }
   })
 }

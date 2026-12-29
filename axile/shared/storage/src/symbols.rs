@@ -6,7 +6,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 
 use crate::cost_summary::Summary;
-use crate::journal::{historical_summary, time_predicate};
+use crate::journal::time_predicate;
 
 fn database(error: rusqlite::Error) -> String {
     format!("SYMBOLS_READ_ERROR: {error}")
@@ -77,18 +77,14 @@ pub fn query(
             *last = (*last).max(trade.time);
             summary.push(&trade);
             if symbol.is_some_and(|name| !name.is_empty()) {
-                fills.push(json!({"symbol":trade.symbol,"day":trade.day,"time":trade.time as f64 / 1000.0,
-                    "timeEstimated":trade.estimated,"side":trade.side,"quantity":trade.quantity,
-                    "price":trade.price,"reference":trade.reference,"referenceSource":trade.reference_source,
-                    "value":trade.value,"cost":trade.cost,"lossBp":trade.loss_bp,"fee":trade.fee,
-                    "feeCurrency":trade.fee_currency,"record_id":id,"execution_id":execution}));
+                fills.push(trade.cost_json(id, execution.as_deref()));
             }
         }
     }
     let data: Vec<_> = groups
         .into_iter()
         .map(|(name, last, summary, fills)| {
-            let summary = historical_summary(summary.output());
+            let summary = summary.output();
             json!({"symbol":name,"last_time":last.div_euclid(1000),"n_trades":summary["count"],
             "summary":summary,"trades":fills})
         })

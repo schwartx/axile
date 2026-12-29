@@ -497,9 +497,6 @@ pub(crate) fn chart(
         json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":reviews,"quote_gaps":gaps,"daily_costs":daily,"capital_usage":capital_usage(c,&s)?,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions,"contribution_currency":s.contribution_currency,"empty_positions":empty,"split_fees":split}),
     )
 }
-fn trade_json(t: &Trade, id: i64, index: usize, execution: &Value) -> Value {
-    json!({"record_id":id,"execution_id":execution,"trade_id":index,"symbol":t.symbol,"time":ms(t.time),"day":t.day,"timeEstimated":t.estimated,"side":t.side,"quantity":t.quantity,"price":t.price,"reference":t.reference,"referenceSource":t.reference_source,"value":t.value,"cost":t.cost,"lossBp":t.loss_bp,"fee":t.fee,"feeCurrency":t.fee_currency})
-}
 fn transaction_rows(c: &Connection, r: &Record) -> Result<Vec<Value>, AnalysisError> {
     crate::fact_transactions::TransactionReader::new(c)
         .map_err(sql)?
@@ -818,13 +815,12 @@ fn trade_costs(selected: &[(Record, Vec<Trade>)]) -> Vec<Value> {
     selected
         .iter()
         .flat_map(|(r, trades)| {
-            trades.iter().enumerate().map(move |(idx, t)| {
-                trade_json(
-                    t,
-                    r.head["id"].as_i64().unwrap(),
-                    idx,
-                    &r.head["execution_id"],
-                )
+            let id = r.head["id"].as_i64().unwrap();
+            let execution = r.head["execution_id"].as_str();
+            trades.iter().enumerate().map(move |(idx, trade)| {
+                let mut row = trade.cost_json(id, execution);
+                row["trade_id"] = json!(idx);
+                row
             })
         })
         .collect()

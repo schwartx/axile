@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::cost_summary::Summary;
@@ -145,7 +145,7 @@ pub fn page(
         for fill in fills {
             summary.push(&fill);
         }
-        summaries.insert(id, historical_summary(summary.output()));
+        summaries.insert(id, summary.output());
     }
 
     let mut totals = HashMap::new();
@@ -221,7 +221,7 @@ pub fn page(
         let mut record = json!({"id":id,"execution_id":row.get::<_, Option<String>>(1).map_err(database)?,
             "created_at":created,"is_success":row.get::<_, i64>(3).map_err(database)?,
             "symbol_results":symbol_results,"total_asset":totals.remove(&id).unwrap_or(Value::Null),
-            "summary":summaries.remove(&id).unwrap_or_else(empty_summary),
+            "summary":summaries.remove(&id).unwrap_or_else(|| Summary::empty().output()),
             "duration_sec":duration,"trade_count":trade_count});
         for (index, name) in [
             "status",
@@ -246,20 +246,42 @@ pub fn page(
     Ok(json!({"data":data,"count":count}))
 }
 
-fn empty_summary() -> Value {
-    json!({"value":null,"cost":null,"lossBp":null,"coverage":null,"covered":0,
-        "count":0,"amountComplete":true,"fees":{},"feeCovered":0})
-}
-
-pub(crate) fn historical_summary(mut summary: Value) -> Value {
-    let object = summary.as_object_mut().expect("summary object");
-    if object["coveredValue"].as_f64().unwrap_or(0.0) <= 0.0 {
-        object.insert("lossBp".into(), Value::Null);
+/// Read one published execution in the same units and shape as the activity by symbol.
+pub fn execution_trades(
+    connection: &Connection,
+    account_id: i64,
+    execution: &str,
+) -> Result<Value, String> {
+    let (id, created, complete) = connection
+        .query_row(
+            "SELECT id,created_at_us,facts_complete FROM executerecord
+             WHERE account_id=?1 AND execution_id=?2 AND result_staged=0",
+            params![account_id, execution],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(database)?
+        .ok_or_else(|| "RECORD_NOT_FOUND: execution record does not exist".to_owned())?;
+    if !complete {
+        return Err(format!("SOURCE_FACTS_INCOMPLETE: record {id}"));
     }
-    if object["value"].as_f64().unwrap_or(0.0) <= 0.0 {
-        object.insert("coverage".into(), Value::Null);
-    }
-    object.remove("coveredValue");
-    object.remove("estimated");
-    summary
+    let prices = crate::fact_ticks::TickReader::new(connection)
+        .map_err(database)?
+        .read(id)
+        .map_err(database)?;
+    let fills = crate::fact_trades::TradeReader::new(connection)
+        .map_err(database)?
+        .read(id, created, &prices)?;
+    Ok(Value::Array(
+        fills
+            .iter()
+            .map(|trade| trade.cost_json(id, Some(execution)))
+            .collect(),
+    ))
 }

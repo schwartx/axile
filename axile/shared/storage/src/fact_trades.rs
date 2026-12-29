@@ -27,6 +27,20 @@ pub(crate) struct Trade {
     pub fee_group: Option<axile_analysis_core::cost::GroupFee>,
 }
 
+impl Trade {
+    /// 实时日志与绩效快照共用逐笔字段，时间保留毫秒以下精度。
+    pub(crate) fn cost_json(&self, record_id: i64, execution: Option<&str>) -> serde_json::Value {
+        serde_json::json!({
+            "record_id": record_id, "execution_id": execution, "symbol": self.symbol,
+            "day": self.day, "time": self.time as f64 / 1000.0, "timeEstimated": self.estimated,
+            "side": self.side, "quantity": self.quantity, "price": self.price,
+            "reference": self.reference, "referenceSource": self.reference_source,
+            "value": self.value, "cost": self.cost, "lossBp": self.loss_bp,
+            "fee": self.fee, "feeCurrency": self.fee_currency,
+        })
+    }
+}
+
 fn timestamp(value: i64) -> Option<(i64, String)> {
     let time = crate::time_us::local_datetime(value).ok()?;
     Some((value, time.format("%Y-%m-%d").to_string()))

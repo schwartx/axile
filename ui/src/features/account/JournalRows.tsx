@@ -11,17 +11,17 @@ import { Segmented } from '@/components/ui/Segmented'
 import { Link } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useRead } from '@/lib/hooks/useRead'
-import { getActivitySymbols } from '@/lib/api/accounts'
+import { getActivitySymbols, getActivityTrades } from '@/lib/api/accounts'
 import { getPerformanceCosts, type CostPage, type CostQuery } from '@/lib/api/performance'
 import { getExecutionDetail, getExecutionArtifacts, getExecutionEvents } from '@/lib/api/executions'
 import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
 import { readEvidencePages } from '@/features/history/executionErrorAdapter'
 import { ExecutionEvidence } from '@/features/history/ExecutionEvidence'
 import { quantityUnit } from '@/features/history/executionEvidenceModel'
-import { buildExecutionDetail, type ExecutionDetailModel } from '@/features/account/executionDetail'
+import { buildExecutionDetail } from '@/features/account/executionDetail'
 import { amount, priceText, quantityText, shanghaiLabel, lossClass, coverageText, durationText, type CostSummary, type CostTrade } from '@/features/history/costs'
 import type { JournalExecution, JournalSymbol } from '@/features/account/executionJournal'
-import { tradesFromResult, type LiveWindow } from '@/features/account/journalActivity'
+import type { LiveWindow } from '@/features/account/journalActivity'
 import type { SnapshotScope } from '@/features/account/journalSource'
 import type { BrokerCapability } from '@/types/api'
 
@@ -48,7 +48,6 @@ function useJournalPanel(expansions: Expansions, key: string, exitMs: number) {
   }
   return { expansion, update, closing, toggle }
 }
-export type { LiveWindow }
 const tableClass = 'w-full whitespace-nowrap text-left text-xs [&_td]:px-3 [&_td]:py-2 [&_th]:px-3 [&_th]:py-2'
 export const JOURNAL_COLS = 'grid grid-cols-2 gap-x-4 gap-y-2 xl:grid-cols-[minmax(182px,1.1fr)_minmax(150px,1.45fr)_minmax(148px,1fr)_minmax(65px,.65fr)_minmax(80px,.7fr)_minmax(98px,.8fr)_minmax(10rem,.55fr)]'
 const rowLayout = `${JOURNAL_COLS} py-2.5 xl:min-h-7! xl:py-1`
@@ -94,15 +93,14 @@ function remember<K, V>(cache: Map<K, V>, key: K, value: V) {
   cache.set(key, value)
   if (cache.size > 200) cache.delete(cache.keys().next().value!)
 }
-function readEvidence(row: JournalExecution, accountId: number, signal: AbortSignal): Promise<{ model: ExecutionDetailModel; trades: CostTrade[]; eventsError: Error | null; artifactsError: Error | null }> {
-  const id = row.executionId!
-  const flight = Promise.all([readEvidencePages((skip, limit) => getExecutionEvents(id, signal, { skip, limit }), signal), readEvidencePages((skip, limit) => getExecutionArtifacts(id, signal, { skip, limit }), signal), getExecutionDetail(id, accountId, signal)])
-    .then(([events, artifacts, detail]) => ({
-      model: buildExecutionDetail(events.data, artifacts.data, null, detail),
-      eventsError: events.error, artifactsError: artifacts.error,
-      trades: tradesFromResult(detail, { id: row.recordId, execution_id: id, created_at: row.time }),
-    }))
-  return flight
+async function readEvidence(id: string, accountId: number, signal: AbortSignal) {
+  const [events, artifacts, detail] = await Promise.all([
+    readEvidencePages((skip, limit) => getExecutionEvents(id, signal, { skip, limit }), signal),
+    readEvidencePages((skip, limit) => getExecutionArtifacts(id, signal, { skip, limit }), signal),
+    getExecutionDetail(id, accountId, signal),
+  ])
+  return { model: buildExecutionDetail(events.data, artifacts.data, null, detail),
+    eventsError: events.error, artifactsError: artifacts.error }
 }
 
 // 成本接口的逐笔序号仅在本次执行内唯一，品种页会同时展示多次执行。
@@ -120,28 +118,47 @@ export function TradeTable({ trades, currency, units, detailLink, pending }: { p
   </tbody></JournalEvidenceTable></div>
 }
 
-function TradeList({ accountId, scope, trades, expansion, update, currency, units, detailLink, scoped, loading, knownCount }: {
-  accountId: number; scope?: SnapshotScope; trades: CostTrade[]; expansion: Expansion; update: (next: Expansion) => void
-  currency: string; units?: Units; detailLink?: DetailLink; scoped: boolean; loading?: boolean; knownCount?: number | null
+type LiveTrades = { executionId: string } | (LiveWindow & { symbol: string })
+type TradePage = Pick<CostPage<CostTrade>, 'data' | 'count' | 'next_cursor'>
+
+async function readTrades(accountId: number, query: CostQuery | LiveTrades, signal: AbortSignal): Promise<TradePage> {
+  if ('dimension' in query) {
+    const key = JSON.stringify([accountId, query])
+    const cached = tradePages.get(key)
+    if (cached) return cached
+    const page = await getPerformanceCosts<CostTrade>(accountId, query, signal)
+    if (page.version !== query.version) throw new Error('分析版本发生变化，请重新读取')
+    if (!signal.aborted) remember(tradePages, key, page)
+    return page
+  }
+  const data = 'executionId' in query
+    ? await getActivityTrades(accountId, query.executionId, signal)
+    : (await getActivitySymbols(accountId, query, signal)).data[0]?.trades ?? []
+  return { data, count: data.length, next_cursor: null }
+}
+
+function TradeList({ accountId, source, expansion, update, currency, units, detailLink, knownCount }: {
+  accountId: number; source: SnapshotScope | LiveTrades; expansion: Expansion; update: (next: Expansion) => void
+  currency: string; units?: Units; detailLink?: DetailLink; knownCount?: number | null
 }) {
   const cursors = expansion.cursors ?? [undefined]
   const side = expansion.side === 'buy' || expansion.side === 'sell' ? expansion.side : undefined
-  const query: CostQuery | null = scope ? { ...scope, dimension: 'trade', side, cursor: cursors.at(-1) } : null
+  // 快照按游标和方向分页；实时明细只读一次，切换方向在本地筛选。
+  const query: CostQuery | LiveTrades = 'version' in source
+    ? { ...source, dimension: 'trade', side, cursor: cursors.at(-1) } : source
+  const scope = 'dimension' in query ? query : null
+  const scoped = scope && (scope.start != null || !!scope.day)
   const key = JSON.stringify(query)
-  const poll = useRead(useCallback(async (signal: AbortSignal) => {
-    const cacheKey = `${accountId}:${key}`
-    const cached = tradePages.get(cacheKey)
-    if (cached) return cached
-    const page = await getPerformanceCosts<CostTrade>(accountId, JSON.parse(key), signal)
-    if (!signal.aborted) remember(tradePages, cacheKey, page)
-    return page
-  }, [accountId, key]), { queryKey: `journal-trades:${accountId}:${key}`, enabled: !!scope && expansion.open, retainDataWhenDisabled: true })
-  const local = trades.filter(t => !side || t.side === side).toSorted((a, b) => b.time - a.time)
-  const shown = scope ? poll.data?.data ?? [] : local.slice(0, expansion.count)
+  const poll = useRead(useCallback((signal: AbortSignal) => readTrades(accountId, JSON.parse(key), signal), [accountId, key]), {
+    queryKey: `journal-trades:${accountId}:${key}`, enabled: expansion.open, retainDataWhenDisabled: true,
+  })
+  const trades = poll.data?.data ?? []
+  const local = scope ? [] : trades.filter(t => !side || t.side === side).toSorted((a, b) => b.time - a.time)
+  const shown = scope ? trades : local.slice(0, expansion.count)
   const count = scope ? poll.data?.count ?? 0 : local.length
-  const pending = scope ? poll.loading : !!loading
+  const pending = poll.loading
   return <div className="py-3" data-testid="journal-trades">
-    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3"><span>{scoped ? '区间内成交' : '逐笔成交'} · {(scope && !poll.data) || pending ? (!side ? knownCount : null) ?? '—' : count} 笔</span>
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3"><span>{scoped ? '区间内成交' : '逐笔成交'} · {!poll.data ? (!side ? knownCount : null) ?? '—' : count} 笔</span>
       <Segmented className="[&_button]:min-h-6!" size="sm" ariaLabel="成交方向" value={expansion.side} options={SIDES} onChange={side => update({ ...expansion, side, count: 20, cursors: [undefined] })} /></div>
     <ErrorNotice intent="read" title="成交读取失败" hasData={poll.data != null} error={poll.error} onRetry={poll.refresh} />
     {pending && <p role="status" className="sr-only">成交读取中</p>}
@@ -154,10 +171,11 @@ function TradeList({ accountId, scope, trades, expansion, update, currency, unit
 
 function ExecutionExpansion({ row, accountId, scope, expansion, update, currency, units, detailLink }: RowProps) {
   const location = useLocation()
-  const evidence = useRead(useCallback((signal: AbortSignal) => readEvidence(row, accountId, signal), [row, accountId]), {
-    queryKey: `journal-evidence:${row.executionId}`, enabled: expansion.open && !!row.executionId,
+  const { executionId, recordId } = row
+  const evidence = useRead(useCallback((signal: AbortSignal) => readEvidence(executionId!, accountId, signal), [executionId, accountId]), {
+    queryKey: `journal-evidence:${accountId}:${executionId}`, enabled: expansion.open && !!executionId,
   })
-  const scoped = !!scope && (scope.start != null || !!scope.day)
+  const source = scope ? recordId != null && { ...scope, record_id: recordId } : executionId && { executionId }
   const model = evidence.data?.model
   const links = <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       {row.executionId && <Link to={`/accounts/${accountId}/executions/${row.executionId}/replay`} state={{ executionTime: shanghaiLabel(row.time), replayReturn: { to: `${location.pathname}${location.search}` } }} className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">查看回放 <ExternalLink size={13} aria-hidden /></Link>}
@@ -173,7 +191,8 @@ function ExecutionExpansion({ row, accountId, scope, expansion, update, currency
     <ErrorNotice intent="read" title="执行附件读取失败" error={evidence.data?.artifactsError} onRetry={evidence.refresh} />
     {evidence.loading && <p role="status" className="sr-only">执行证据读取中</p>}
     {(evidence.loading || evidence.data) && <ExecutionEvidence links={links} model={model ?? null} currency={currency} units={units} view={expansion.evidenceView ?? 'actions'} onViewChange={evidenceView => update({ ...expansion, evidenceView })} />}
-    <TradeList accountId={accountId} scope={scope && row.recordId != null ? { ...scope, record_id: row.recordId } : undefined} trades={scope ? row.trades : evidence.data?.trades ?? []} expansion={expansion} update={update} currency={currency} units={units} scoped={scoped} knownCount={row.summary?.count} loading={!scope && evidence.loading} />
+    {source && <TradeList accountId={accountId} source={source} expansion={expansion} update={update}
+      currency={currency} units={units} knownCount={row.summary?.count} />}
   </div>
 }
 interface RowProps { row: JournalExecution; accountId: number; scope?: SnapshotScope; expansion: Expansion; update: (next: Expansion) => void; currency: string; units?: Units; detailLink: DetailLink; liveWindow?: LiveWindow }
@@ -196,7 +215,7 @@ export const ExecutionGroup = memo(function ExecutionGroup({ expansions, grouped
   const { row, scope } = props
   const { expansion, update, closing, toggle } = useJournalPanel(expansions, row.key, 140)
   const panel = `execution-panel-${row.key}`
-  const expandable = row.recordId != null || !!row.executionId || row.trades.length > 0
+  const expandable = row.recordId != null || !!row.executionId
   return <JournalRecordRow recordId={row.recordId ?? undefined} rowLayout={grouped ? `${rowLayout} [&>span:first-child]:pl-5` : rowLayout} time={<JournalTime start={row.time} grouped={grouped} />} panelId={panel} open={expansion.open} panelDuration={expansion.open ? 180 : 140}
     label={`${expansion.open ? '收起' : '展开'}执行 ${row.recordId ?? row.key}`}
     onToggle={expandable ? toggle : undefined}
@@ -228,15 +247,10 @@ export function RepeatedExecutionGroup({ rows, folded, grouped, expansions, chil
 }
 
 function SymbolExpansion({ row, accountId, scope, expansion, update, detailLink, currency, units, liveWindow }: Omit<RowProps, 'row'> & { row: JournalSymbol }) {
-  const fills = useRead(useCallback((signal: AbortSignal) => getActivitySymbols(accountId, { ...liveWindow!, symbol: row.symbol }, signal), [accountId, liveWindow, row.symbol]), {
-    queryKey: `journal-symbol-trades:${accountId}:${row.symbol}:${liveWindow?.since}:${liveWindow?.until}`,
-    enabled: expansion.open && !scope && !!liveWindow,
-    retainDataWhenDisabled: true,
-  })
-  const trades = scope ? row.trades : fills.data?.data[0]?.trades ?? []
+  const selection = scope ?? liveWindow
   return <div className="border-t border-line bg-bg-subtle/50 px-3 xl:px-6">
-    <ErrorNotice intent="read" title="成交读取失败" hasData={fills.data != null} error={fills.error} onRetry={fills.refresh} />
-    <TradeList accountId={accountId} scope={scope ? { ...scope, symbol: row.symbol } : undefined} trades={trades} expansion={expansion} update={update} currency={currency} units={units} detailLink={detailLink} scoped={!!scope && (scope.start != null || !!scope.day)} loading={!scope && fills.loading} />
+    {selection && <TradeList accountId={accountId} source={{ ...selection, symbol: row.symbol }} expansion={expansion}
+      update={update} currency={currency} units={units} detailLink={detailLink} knownCount={row.summary.count} />}
   </div>
 }
 
