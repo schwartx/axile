@@ -563,7 +563,20 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     } else {
         Value::Null
     };
+    // 传送使用独立连接。附件没有账户列，按执行归属合并通知，提交失败时不发布。
+    let evidence = c
+        .prepare(
+            "SELECT account_id FROM incoming.execution_event
+             UNION SELECT r.account_id FROM incoming.execution_artifact a
+             CROSS JOIN main.executerecord r ON r.execution_id=a.execution_id",
+        )
+        .map_err(err)?
+        .query_map([], |row| Ok((row.get(0)?, "execution_event")))
+        .map_err(err)?
+        .collect::<Result<_, _>>()
+        .map_err(err)?;
     tx.commit().map_err(err)?;
+    crate::changes::publish_import(Path::new(path), evidence);
     Ok(result)
 }
 

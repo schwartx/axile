@@ -620,7 +620,9 @@ export function ExecutionDetailPage() {
   const running = useRunning(accountId)
   const isLive = running != null && running.executionId === executionId
   const journal = useAccountTopic(accountId, Topic.JOURNAL)
-  const revision = [journal?.journalEventId, item?.last_exec_at, isLive && running.status, isLive && running.phase].join()
+  // 历史事件和附件随日志通知重读。仅传送附件时最大事件 ID 可以不变。
+  const evidenceRevision = [journal?.instanceId, journal?.revision, journal?.journalEventId].join()
+  const revision = [evidenceRevision, item?.last_exec_at, isLive && running.status, isLive && running.phase].join()
   const status = useRead(statusFetcher, {
     queryKey: `execution:${executionId ?? 'missing'}:status`,
     revision,
@@ -630,12 +632,12 @@ export function ExecutionDetailPage() {
   const active = taskStatus == null || isActiveExecution(taskStatus)
   const events = useRead(eventsFetcher, {
     queryKey: `execution:${executionId ?? 'missing'}:events`,
-    revision,
+    revision: evidenceRevision,
     enabled: Boolean(executionId),
   })
   const artifacts = useRead(artifactsFetcher, {
     queryKey: `execution:${executionId ?? 'missing'}:artifacts`,
-    revision,
+    revision: evidenceRevision,
     enabled: Boolean(executionId),
   })
 
@@ -650,14 +652,14 @@ export function ExecutionDetailPage() {
   const model = hasAnyData ? buildExecutionDetail(rawEvents, artifacts.data?.data ?? [], status.data, detail.data, liveOrders) : null
   const sessionClosed = model?.conclusion.sessionScope === 'all'
   const eventPhase = executionEventPhase(rawEvents, sessionClosed)
-  const observedPhase = laterPhase(eventPhase, laterPhase(status.data?.progress?.phase, isLive && active ? running?.phase : null))
+  const observedPhase = laterPhase(eventPhase, isLive && active ? running.phase : null)
   const lastPhase = useRef({ executionId, phase: '' })
   if (lastPhase.current.executionId !== executionId) lastPhase.current = { executionId, phase: '' }
   lastPhase.current.phase = laterPhase(lastPhase.current.phase, observedPhase)
   const phase = sessionClosed ? eventPhase : lastPhase.current.phase
   const executionStreamConnected = useLiveExecStore(s => s.connected)
   const progressStale = isLive && executionStreamConnected
-    ? Boolean(running?.progressStale) : Boolean(status.data?.progress?.stale || status.stale)
+    ? Boolean(running.progressStale) : status.stale
   const liveStatus = isLive && executionStreamConnected ? running.status.toUpperCase() : undefined
   const progressStatus = active ? liveStatus ?? taskStatus : taskStatus
   const terminalEvent = rawEvents.some(e => ['execution_completed', 'execution_failed', 'execution_terminated'].includes(e.event_type))

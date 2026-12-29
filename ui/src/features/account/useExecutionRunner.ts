@@ -20,7 +20,7 @@ interface RunnerState {
 const initial: RunnerState = { running: false, kind: null, executionId: null, lastStatus: null, queryError: null, triggerError: null }
 
 /** 串行读取同一执行；查询失败不等于交易终态，也不解除重复执行约束。 */
-export function useExecutionRunner(accountId: number, onSettled?: () => void) {
+export function useExecutionRunner(accountId: number) {
   const toast = useToastStore((s) => s.toast)
   const [state, setState] = useState<RunnerState>(initial)
   const live = useRunning(accountId)
@@ -28,8 +28,6 @@ export function useExecutionRunner(accountId: number, onSettled?: () => void) {
   const [attempt, setAttempt] = useState(0)
   const runningRef = useRef(false)
   const generation = useRef(0)
-  const settledRef = useRef(onSettled)
-  settledRef.current = onSettled
   useEffect(() => {
     setState(initial)
     runningRef.current = false
@@ -51,7 +49,6 @@ export function useExecutionRunner(accountId: number, onSettled?: () => void) {
           runningRef.current = false
           const outcome = describeRunOutcome(kind, status)
           if (outcome.kind !== 'failed') toast(outcome.toast)
-          settledRef.current?.()
         }
       } catch (cause) {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, queryError: cause instanceof Error ? cause : new Error(String(cause)) }))
@@ -79,5 +76,5 @@ export function useExecutionRunner(accountId: number, onSettled?: () => void) {
   }, [accountId, toast])
 
   useReadRecovery(() => setAttempt(value => value + 1), state.running && state.executionId != null && state.queryError != null)
-  return { ...state, start, resumeQuery: () => setAttempt(value => value + 1) }
+  return { ...state, live, start, resumeQuery: () => setAttempt(value => value + 1) }
 }

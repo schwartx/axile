@@ -251,7 +251,8 @@ fn subscribe(account: Arc<Account>, request_id: u32, payload: prost::bytes::Byte
             if matches!(topic,Topic::Orders|Topic::Activity|Topic::Assets|Topic::Estimate)
                 && frame.generation!=account.generation.load(Ordering::Acquire) {rows=Rows::default();continue;}
             // 上一帧只存账户头。非空变化行自然不相等，清仓到空行也要发布重置。
-            if previous.as_ref() != Some(&frame) || (incremental && rows.reset) {
+            // 导入附件或补入旧事件时，最大事件 ID 不变，仍需发布新的日志版本。
+            if topic == Topic::Journal || previous.as_ref() != Some(&frame) || (incremental && rows.reset) {
                 let sampled = account.clock.ms();
                 let activity_time = frame.activity.as_ref().map(|_| account.clock.now()).unwrap_or_default();
                 stamp(&mut frame,sampled,sequence,account.watch.revision.fetch_add(1,Ordering::Relaxed)+1,previous.is_none(),activity_time);

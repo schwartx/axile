@@ -59,7 +59,6 @@ import {
   STATUS_TEXT_CLASS,
 } from '@/features/dashboard/display'
 import { phaseLabel, runVerb } from '@/features/dashboard/execProgress'
-import { executionJustSettled, useRunning } from '@/stores/liveExec'
 import { useDomainStore } from '@/stores/domain'
 import { algorithmRefOf, describeAlgorithmRef } from '@/features/setup/algorithms'
 import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
@@ -141,9 +140,10 @@ export function AccountDetail({
 
   const RECENT_LIMIT = 50
   const [compactEquity, setCompactEquity] = useState(true)
+  const activityRevision = [item.last_exec_at, item.next_run_time].join()
   const activity = useRead(
     useCallback((s: AbortSignal) => getAccountActivity(accountId, { limit: RECENT_LIMIT }, s), [accountId]),
-    { queryKey: `account:${accountId}:activity:${RECENT_LIMIT}`, revision: [item.last_exec_at, item.next_run_time].join() },
+    { queryKey: `account:${accountId}:activity:${RECENT_LIMIT}`, revision: activityRevision },
   )
   const nextRun = useRead(useCallback((s: AbortSignal) => getNextRun(accountId, s), [accountId]), {
     queryKey: `account:${accountId}:next-run`,
@@ -157,18 +157,26 @@ export function AccountDetail({
   const { weights, comparison } = useHoldingComparison(accountId, item, ledger?.assets)
   const refreshAccount = account.refresh
   const refreshActivity = activity.refresh
-  const refreshObservedState = useCallback(() => {
-    void refreshAccount()
-    refreshActivity()
-  }, [refreshAccount, refreshActivity])
-  const runner = useExecutionRunner(accountId, refreshObservedState)
-  // 服务端真源的在途执行（SSE/轮询汇入 liveExec store）：任何来源发起的执行都可见。
-  const live = useRunning(accountId)
-  const previousLiveRef = useRef(live)
+  const runner = useExecutionRunner(accountId)
+  const { live } = runner
+  const liveId = live?.executionId ?? null
+  const confirmedId = runner.running ? null : runner.executionId
+  const previous = useRef({ liveId, activityRevision })
+  const refreshedId = useRef<string | null>(null)
   useEffect(() => {
-    if (executionJustSettled(previousLiveRef.current, live)) refreshObservedState()
-    previousLiveRef.current = live
-  }, [live, refreshObservedState])
+    const endedId = previous.current.liveId !== liveId ? previous.current.liveId : null
+    const activityChanged = previous.current.activityRevision !== activityRevision
+    previous.current = { liveId, activityRevision }
+    const liveSettled = endedId && endedId !== refreshedId.current
+    const runnerSettled = confirmedId && confirmedId !== refreshedId.current
+    if (!liveSettled && !runnerSettled) return
+
+    // 订阅和本地确认谁先到都只刷新一次。等待确认时，接续的外部执行不能覆盖本地 ID。
+    if (runnerSettled) refreshedId.current = confirmedId
+    else if (!runner.executionId || endedId === runner.executionId) refreshedId.current = endedId
+    void refreshAccount()
+    if (!activityChanged) void refreshActivity()
+  }, [liveId, confirmedId, runner.executionId, activityRevision, refreshAccount, refreshActivity])
   // 当前在途执行 id：优先服务端真源，退回本地 runner（首帧前）。用于「一行可点跳详情」。
   const runningExecId = live?.executionId ?? (runner.running ? runner.executionId : null)
 
