@@ -12,5 +12,5 @@ const run = (cmd: string[]) => {
   }, stdout: 'inherit', stderr: 'inherit' })
   if (result.exitCode) process.exit(result.exitCode)
 }
-run(['cargo', 'build', '--manifest-path', 'axile/shared/trace/Cargo.toml', '-p', 'axile-trace-decoder', '--target', 'wasm32-unknown-unknown', '--release', '--locked'])
+run(['cargo', 'rustc', '--lib', '--crate-type', 'cdylib', '--manifest-path', 'axile/shared/trace/Cargo.toml', '-p', 'axile-trace-decoder', '--target', 'wasm32-unknown-unknown', '--release', '--locked'])
 run(['wasm-bindgen', resolve(target, 'wasm32-unknown-unknown/release/axile_trace_decoder.wasm'), '--target', 'web', '--out-dir', 'ui/src/features/diagnostics/wasm'])

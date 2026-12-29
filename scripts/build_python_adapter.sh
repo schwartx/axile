@@ -18,7 +18,8 @@ stage() {
 }
 
 stage python python
-stage local rebalance_signal
+# The broker needs axile-trading without Python. Keep its cdylib separate from the Python extension.
+CARGO_TARGET_DIR="$CARGO_TARGET_DIR/rebalance_signal" stage local rebalance_signal
 
 cargo build --locked --release -p axile-core --bin axile-validate
 worker=axile-validate
