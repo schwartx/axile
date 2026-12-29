@@ -368,7 +368,6 @@ pub fn prepare_creation(
     }
     let initial = data.remove("initial_deposit").unwrap_or_default();
     for (key, value) in [
-        ("backtest_weight_type", json!("cs")),
         ("backtest_fee_rate", json!(0.0)),
         ("broker_options", json!({})),
         ("algorithm_schedule", json!([])),

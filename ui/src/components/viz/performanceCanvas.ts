@@ -37,7 +37,6 @@ export interface ChartScene {
   returnRange?: { min: number; max: number } | null
   fixedAxis?: ReturnType<typeof niceReturnAxis>
   tickDomain?: Viewport
-  portfolioNames: Map<number, string>
   theme: CanvasTheme
   scale?: TimeScale
   /** 是否绘制执行事件针脚；缺省绘制。关闭后磁吸交互由组件侧一并失效。 */
@@ -108,18 +107,6 @@ export function chartAxis(scene: ChartScene) {
 
 export function returnY(value: number, axis: ReturnType<typeof niceReturnAxis>, layout = PLOT) {
   return valueY(value, axis, layout)
-}
-
-/** 将绑定区间映射到首个受其影响的收益观测点。 */
-export function bindingObservationSpan(data: AnalysisChart['result'], times: number[], index: number): { start: number; end: number } | null {
-  const binding = data.bindings[index]
-  if (!binding || !times.length) return null
-  const start = times.find(time => time >= shanghaiTime(binding.time))
-  if (start == null) return null
-  const next = data.bindings[index + 1]
-  const end = next ? (times.find(time => time >= shanghaiTime(next.time)) ?? times.at(-1)) : times.at(-1)
-  if (end == null || end <= start) return null
-  return { start, end }
 }
 
 /** 实盘与零轴之间的渐变，缺失观测处分别闭合，避免跨空档填色。 */
@@ -434,17 +421,6 @@ function drawCursorDate(ctx: CanvasRenderingContext2D, scene: ChartScene, x: num
   drawTimeAxis(ctx, scene, { left: labelX - 8, right: labelX + labelWidth + 8 })
   ctx.fillStyle = theme.ink; ctx.fillRect(labelX, layout.timeY - 14, labelWidth, 22)
   ctx.fillStyle = theme.bg; ctx.fillText(label, labelX + 6, layout.timeY + 1)
-}
-
-export function bindingAt(data: AnalysisChart['result'], time: number) {
-  const index = data.bindings.findLastIndex(b => shanghaiTime(b.time) <= time)
-  return index < 0 ? null : { binding: data.bindings[index], end: data.bindings[index + 1]?.time ?? data.end }
-}
-
-/** 绑定行按最近一次已发生的收益观测来解释鼠标位置。 */
-export function bindingAtObservation(data: AnalysisChart['result'], times: number[], time: number) {
-  const observed = times.findLast(value => value <= time)
-  return observed == null ? null : bindingAt(data, observed)
 }
 
 export function pointLabel(point: PerformancePoint): string {

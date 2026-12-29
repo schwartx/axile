@@ -25,7 +25,7 @@ import { Toggle } from '@/features/account/editUi'
 import { FeeControl } from '@/features/history/FeeControl'
 import { getAccount } from '@/lib/api/accounts'
 import { updateAccount } from '@/features/account/updateAccount'
-import { getPortfolios } from '@/lib/api/portfolios'
+import { getPortfolioNames } from '@/lib/api/portfolios'
 import { shanghaiLabel } from '@/features/history/costs'
 import { intervalSelection, pointTime, reconcileSelection, selectionLabel, type ChartSelection } from '@/features/history/chartModel'
 import { loadPerformanceView, performanceViewports, performanceViews, savePerformanceView, type BacktestMode } from '@/features/history/viewState'
@@ -228,8 +228,6 @@ function AccountHistory({ accountId }: { accountId: number }) {
     return () => cancelAnimationFrame(frame)
   }, [data])
   const selectionKey = JSON.stringify(selectionQuery(selection))
-  const portfolios = useRead(useCallback((s: AbortSignal) => getPortfolios(s, 'all'), []), { queryKey: 'performance-portfolios' })
-  const portfolioNames = useMemo(() => new Map(portfolios.data?.data.flatMap(p => p.id == null ? [] : [[p.id, p.name] as const]) ?? []), [portfolios.data])
   const settings = saved ?? account.data ?? data?.settings
   const fee = draft?.fee ?? String(Number(((settings?.backtest_fee_rate ?? 0) * 10000).toFixed(8)))
   const parsed = useMemo(() => settingsFromDraft(fee), [fee])
@@ -314,6 +312,12 @@ function AccountHistory({ accountId }: { accountId: number }) {
   }
   const trialMessage = costSymbol && parsed ? `品种回测按 ${fee} BP 试算` : trial.value?.preview_error ?? (analysisError || feeInputs.error || trial.error ? '试算不可用，当前显示正式曲线' : trial.value?.preview ? '图中回测曲线为本地试算；账户收益仍为正式记录' : '正在准备完整窗口，当前仍显示正式曲线')
   const chartData = useMemo(() => snapshot && dirty && parsed && trial.value?.preview ? previewPerformance(snapshot, trial.value.preview, parsed.backtest_fee_rate) : data, [snapshot, dirty, parsed, trial.value?.preview, data])
+  const portfolios = useRead(getPortfolioNames, {
+    queryKey: 'performance-portfolios',
+    enabled: !chartSymbol && !!chartData && chartData.observation_count >= 2 && chartData.points.length >= 2
+      && chartData.bindings.some(binding => binding.portfolio_id != null),
+  })
+  const portfolioNames = useMemo(() => new Map(portfolios.data?.data.flatMap(p => p.id == null ? [] : [[p.id, p.name] as const]) ?? []), [portfolios.data])
   const intervalCosts = useRead(useCallback((s: AbortSignal) => getPerformanceCosts(accountId, { version: snapshot!.version, range: displayedRange, dimension: 'summary', ...JSON.parse(selectionKey) }, s), [accountId, snapshot?.version, displayedRange, selectionKey]), {
     queryKey: `performance-summary:${accountId}:${snapshot?.version}:${displayedRange}:${selectionKey}`, enabled: !!snapshot?.version && selection?.kind === 'interval' && (!analysisReady || !!inputs.error || !!local.error),
   })

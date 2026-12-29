@@ -68,7 +68,8 @@ impl FromRequestParts<App> for PortfolioId {
 async fn list(State(app): State<App>, q: Params) -> Result<Json<Value>> {
     let request = json!({
         "op": "list", "archived": q.boolean("archived", false)?,
-        "include_archived": q.boolean("include_archived", false)?
+        "include_archived": q.boolean("include_archived", false)?,
+        "names_only": q.boolean("names_only", false)?
     });
     app.operation(portfolio_query, request).await.map(Json)
 }
