@@ -3,6 +3,7 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { useEffect, useLayoutEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
 import { ParameterNumberInput } from '@/components/ui/ParameterNumberInput'
+import { AlgorithmTemplates } from '@/features/setup/AlgorithmTemplates'
 import { Select } from '@/components/ui/Select'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { Toggle } from '@/features/account/editUi'
@@ -386,6 +387,7 @@ export interface AlgorithmEditorProps {
 }
 
 export function AlgorithmEditor({ slot, broker_type, value, onChange, allowClear, onValidationError, nameVtName, headerAction }: AlgorithmEditorProps) {
+  const [invalid, setInvalid] = useState(false)
   useReadRecovery(() => algorithmCatalog.load())
   const catalog = useSyncExternalStore(algorithmCatalog.subscribe, algorithmCatalog.getSnapshot, algorithmCatalog.getSnapshot)
   useEffect(() => {
@@ -425,6 +427,8 @@ export function AlgorithmEditor({ slot, broker_type, value, onChange, allowClear
                 <span style={nameVtName ? { viewTransitionName: nameVtName } : undefined}>{algoLabel(value.method)}</span>
                 <span className="text-ink-3"> · {value.method}</span>
               </span>} />
+            {info && currentAvailable && <AlgorithmTemplates key={JSON.stringify([broker_type, value.method])}
+              broker={broker_type} info={info} value={value} invalid={invalid} onChange={onChange} />}
             {story && <a href={story} target="_blank" rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded-chip text-sm text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">
               阅读图解<ArrowUpRight size={14} aria-hidden />
@@ -437,7 +441,7 @@ export function AlgorithmEditor({ slot, broker_type, value, onChange, allowClear
           </div>
           <MethodParamsStage method={value.method}>
             <p className="mb-3 max-w-[720px] whitespace-pre-line text-sm leading-relaxed text-ink-2">{info?.description || '说明暂不可用'}</p>
-            <SchemaEditor key={value.method} onValidationError={onValidationError} info={info} params={value.params} onChange={(params) => onChange({ method: value.method, params })} />
+            <SchemaEditor key={value.method} onValidationError={error => { setInvalid(!!error); onValidationError?.(error) }} info={info} params={value.params} onChange={(params) => onChange({ method: value.method, params })} />
           </MethodParamsStage>
         </>
       )}
