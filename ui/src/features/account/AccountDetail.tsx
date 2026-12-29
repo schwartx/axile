@@ -187,6 +187,7 @@ export function AccountDetail({
   const positionsObserved = !!latestAssets?.positionsKnown
   const positions = positionsObserved ? latestAssets.positions : []
   const connection = useAccountConnection(accountId)
+  const showConnection = item.broker_type !== 'rebalance_signal'
   const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.totalAsset ?? saved?.totalAsset ?? null)
   const holdingsCount = positionsObserved ? positions.length : null
   const comparisonLoading = weights.loading
@@ -332,7 +333,7 @@ export function AccountDetail({
   )
 
   return (
-    <AccountConnectionContext.Provider value={{ accountId, handled: !disconnected && !account.error && (connection?.status === 'unavailable') }}><section>
+    <AccountConnectionContext.Provider value={{ accountId, handled: showConnection && !disconnected && !account.error && (connection?.status === 'unavailable') }}><section>
       <ErrorNotice accountId={accountId} intent="mutation" evidence={accountEvidence} title="自动执行配置保存失败" error={toggleError} onRetry={onToggleStarted} contextKey={accountId} />
       <ErrorNotice accountId={accountId} intent="mutation" evidence={accountEvidence} title="执行请求失败" error={runner.triggerError} contextKey={accountId} />
       <ErrorNotice accountId={accountId} intent="uncertain" title="状态待确认：执行状态查询失败" error={runner.queryError} onRetry={runner.resumeQuery} contextKey={accountId}
@@ -342,7 +343,7 @@ export function AccountDetail({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />
           {gate.gate === 'paused' && <Chip>{gate.label}</Chip>}
-          <AccountConnectionStatus accountId={accountId} />
+          {showConnection && <AccountConnectionStatus accountId={accountId} />}
           <AccountChanges key={accountId} accountId={accountId} open={historyOpen} onClose={() => setHistoryOpen(false)} />
           <AccountActions
             onHistory={() => setHistoryOpen(true)}
