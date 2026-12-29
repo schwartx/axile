@@ -8,7 +8,7 @@ mod read;
 pub(crate) mod settlement;
 mod window;
 use crate::error::AnalysisError;
-pub(crate) use read::{chart, costs, detail, status};
+pub(crate) use read::{chart, costs, detail, live_daily_return, status};
 
 pub fn account_returns(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let id = request["account_id"]
@@ -19,7 +19,6 @@ pub fn account_returns(path: &str, request: &Value) -> Result<Value, AnalysisErr
     })
 }
 
-pub(crate) use read::account_returns as returns_on;
 use rusqlite::{types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

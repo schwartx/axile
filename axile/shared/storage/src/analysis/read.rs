@@ -133,11 +133,25 @@ fn display_points(mut points: Vec<Value>, s: &State) -> Result<Vec<Value>, Analy
     super::window::rebase(&mut points, s);
     Ok(points)
 }
+
+enum ReturnView {
+    Daily,
+    Account { follow: bool },
+}
+
+pub(crate) fn live_daily_return(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
+    returns(c, id, ReturnView::Daily)
+}
+
 pub(crate) fn account_returns(
     c: &Connection,
     id: i64,
     follow: bool,
 ) -> Result<Value, AnalysisError> {
+    returns(c, id, ReturnView::Account { follow })
+}
+
+fn returns(c: &Connection, id: i64, view: ReturnView) -> Result<Value, AnalysisError> {
     let (meta, state) = status_and_state(c, id)?;
     let mut points = state
         .as_ref()
@@ -147,7 +161,10 @@ pub(crate) fn account_returns(
     // 信号账本按原始流水时间判断，曲线与实时盈亏共用按结算日对齐的时间。
     let raw = cash_flows::load(c, id)?;
     let flows = cash_flows::for_points(&raw, &points)?;
-    cash_flows::adjust_points(&flows, &mut points)?;
+    // 实时盈亏只需要观测时间、日期和权益，只有账户曲线需要修正各点收益。
+    if matches!(view, ReturnView::Account { .. }) {
+        cash_flows::adjust_points(&flows, &mut points)?;
+    }
     let observation =
         crate::assets::latest(c, id, crate::assets::Scope::All).map_err(AnalysisError::from)?;
     let pnl = cash_flows::live_pnl(
@@ -156,13 +173,17 @@ pub(crate) fn account_returns(
         &observation,
         crate::calendar::futures_account(c, id).map_err(sql)?,
     )?;
+    let rate = pnl.as_ref().map(|p| p.rate());
+    let ReturnView::Account { follow } = view else {
+        return Ok(json!(rate));
+    };
     let last = points.last().unwrap_or(&Value::Null);
     let performance = json!({"version":meta["version"],"status":meta["status"],"computed_at":meta["computed_at"],
         "observed_at":last["observed_at"],"account_equity":last["account_equity"],
         "account_daily_return":last["account_daily_return"],"points":points});
     let mut output = json!({
         "performance":performance, "observation_id":observation["id"],
-        "live_daily_return":pnl.as_ref().map(|p| p.rate()), "live_daily_pnl":pnl,
+        "live_daily_return":rate, "live_daily_pnl":pnl,
         "signal_daily_pnl":null,
     });
     if follow
