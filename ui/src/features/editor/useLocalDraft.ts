@@ -7,7 +7,6 @@ const DRAFT_TITLE: Record<PythonEditorKind, string> = {
   account_notification: '账户通知函数',
   system_notification: '系统通知函数',
   signal_quotes: '行情函数',
-  signal_account: '账户函数',
 }
 
 export function useLocalDraft(kind: PythonEditorKind, code: string, baseline: string, onChange: (code: string) => void, keyOverride?: string) {
@@ -30,7 +29,8 @@ export function useLocalDraft(kind: PythonEditorKind, code: string, baseline: st
     setRecovery(null)
     void readDrafts(key).then(([stored]) => {
       if (!alive) return
-      const metadata = stored?.kind === kind ? { key, kind, path: stored.path, title: stored.title }
+      if (stored && stored.kind !== kind) throw new Error('草稿种类不一致，请在本地草稿页取回原文')
+      const metadata = stored ? { key, kind, path: stored.path, title: stored.title }
         : { key, kind, path, title: DRAFT_TITLE[kind] }
       setSession({ metadata, revision: stored?.revision ?? null, queue: Promise.resolve(), failed: false, saved: stored })
       if (stored && stored.code !== initial.code && stored.code !== stored.baseline) {

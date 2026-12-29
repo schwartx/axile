@@ -11,7 +11,7 @@ from msgspec import Meta
 from axile.main.adapters.input import parse_body
 from axile.shared.function_contract import has_generator_yield
 
-type EditorKind = Literal["portfolio", "account_notification", "system_notification", "signal_quotes", "signal_account"]
+type EditorKind = Literal["portfolio", "account_notification", "system_notification", "signal_quotes"]
 
 
 @dataclass(kw_only=True)
@@ -37,7 +37,6 @@ CONTRACTS: dict[EditorKind, EntryContract] = {
     "account_notification": EntryContract("notify", "axile.notifications.context", "AccountNotificationContext"),
     "system_notification": EntryContract("notify", "axile.notifications.context", "SystemNotificationContext"),
     "signal_quotes": EntryContract("fetch_quotes", None, "list[str]", "symbols"),
-    "signal_account": EntryContract("fetch_account", "axile.brokers.local", "SignalAccountContext"),
 }
 
 
@@ -120,7 +119,7 @@ def contract(payload: dict) -> dict[str, list[dict[str, object]]]:
         return {"diagnostics": diagnostics, "fixes": fixes}
     function = functions[-1]
     line = function.lineno - 1
-    if kind in {"portfolio", "signal_quotes", "signal_account"} and isinstance(function, ast.AsyncFunctionDef):
+    if kind in {"portfolio", "signal_quotes"} and isinstance(function, ast.AsyncFunctionDef):
         diagnostics.append(
             _diagnostic(
                 f"{entry.name} 必须是同步函数", line, function.col_offset, function.col_offset + len("async def")

@@ -4,7 +4,7 @@ import { PythonWorkbench } from '@/components/ui/PythonWorkbench'
 import { PythonWorkbenchPane } from '@/components/ui/PythonWorkbenchPane'
 import type { PythonEditorHandle } from '@/components/ui/PythonFunctionEditor'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { readDrafts, downloadCode, type EditorDraft } from '@/features/editor/drafts'
+import { readDrafts, downloadCode, type EditorDraft, type StoredDraft } from '@/features/editor/drafts'
 import { useOfflineEditor } from '@/features/editor/offline'
 
 function DraftWorkbench({ draft }: { draft: EditorDraft }) {
@@ -30,11 +30,22 @@ function DraftWorkbench({ draft }: { draft: EditorDraft }) {
   </PythonWorkbench>
 }
 
+function OpenDraft({ draft }: { draft: StoredDraft }) {
+  if (draft.kind !== 'signal_account') return <DraftWorkbench draft={draft} />
+  return <section className="mx-auto h-full max-w-3xl space-y-4 overflow-auto p-6">
+    <a href="/editor" className="text-accent">所有本地草稿</a>
+    <h1 className="text-[17px] font-semibold">{draft.title}</h1>
+    <p className="text-sm text-ink-2">账户函数已停用。这里保留本地原文，供查看和下载。</p>
+    <button type="button" className="text-accent" onClick={() => downloadCode(draft.code, 'fetch_account.py')}>下载原文</button>
+    <pre className="overflow-auto whitespace-pre-wrap break-words text-sm">{draft.code}</pre>
+  </section>
+}
+
 /** This route deliberately mounts outside account polling and the business event stream. */
 export function LocalEditorPage() {
   const [params] = useSearchParams()
   const requested = params.get('draft') ?? undefined
-  const [drafts, setDrafts] = useState<EditorDraft[] | null>(null)
+  const [drafts, setDrafts] = useState<StoredDraft[] | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const offline = useOfflineEditor()
   useEffect(() => {
@@ -49,7 +60,7 @@ export function LocalEditorPage() {
   }, [requested])
   const draft = drafts?.find(item => requested === undefined ? item.path === window.location.pathname : item.key === requested)
   return <main className="h-dvh bg-canvas text-ink-1">
-    {draft ? <DraftWorkbench key={draft.key} draft={draft} /> : <div className="mx-auto max-w-3xl space-y-5 p-6">
+    {draft ? <OpenDraft key={draft.key} draft={draft} /> : <div className="mx-auto max-w-3xl space-y-5 p-6">
       <h1 className="text-[22px] font-semibold">本地 Python 草稿</h1>
       <p role="status" className="text-[13px] text-ink-3">{offline}</p>
       <ErrorNotice intent="read" title="本地草稿读取失败" error={error} />

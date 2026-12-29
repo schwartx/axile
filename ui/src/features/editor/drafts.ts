@@ -11,6 +11,9 @@ export interface EditorDraft {
   updatedAt: number
 }
 
+// 旧账户函数只允许本地取回，不能作为新编辑器的输入。
+export type StoredDraft = EditorDraft | (Omit<EditorDraft, 'kind'> & { kind: 'signal_account' })
+
 export function draftKey(kind: PythonEditorKind, path: string) {
   return `${kind}:${path}`
 }
@@ -26,22 +29,22 @@ function openDatabase() {
   })
 }
 
-function validDraft(value: unknown): value is EditorDraft {
+function validDraft(value: unknown): value is StoredDraft {
   if (!value || typeof value !== 'object') return false
-  const draft = value as EditorDraft
-  return PYTHON_EDITOR_KINDS.includes(draft.kind)
+  const draft = value as StoredDraft
+  return (draft.kind === 'signal_account' || PYTHON_EDITOR_KINDS.includes(draft.kind))
     && ['key', 'path', 'title', 'code', 'baseline'].every(key => typeof draft[key as keyof EditorDraft] === 'string')
     && Number.isSafeInteger(draft.revision) && draft.revision > 0 && Number.isFinite(draft.updatedAt)
     && draft.path.startsWith('/') && !draft.path.startsWith('//')
 }
 
-export async function readDrafts(key?: string): Promise<EditorDraft[]> {
+export async function readDrafts(key?: string): Promise<StoredDraft[]> {
   const db = await openDatabase()
   return new Promise((resolve, reject) => {
     const request = db.transaction('drafts').objectStore('drafts').getAll(key)
     request.onsuccess = () => {
       if (!request.result.every(validDraft)) { reject(new Error('本地草稿数据损坏，未覆盖原记录')); return }
-      resolve(key === undefined ? request.result.sort((a: EditorDraft, b: EditorDraft) => b.updatedAt - a.updatedAt) : request.result)
+      resolve(key === undefined ? request.result.sort((a: StoredDraft, b: StoredDraft) => b.updatedAt - a.updatedAt) : request.result)
     }
     request.onerror = () => reject(request.error)
   })
@@ -49,6 +52,7 @@ export async function readDrafts(key?: string): Promise<EditorDraft[]> {
 
 /** Revision checks run inside one transaction, so another tab cannot silently replace a draft. */
 export async function writeDraft(draft: Omit<EditorDraft, 'revision' | 'updatedAt'>, expectedRevision: number | null): Promise<EditorDraft> {
+  if (!PYTHON_EDITOR_KINDS.includes(draft.kind)) throw new Error('该草稿类型已停用')
   if (new TextEncoder().encode(draft.code).length > 2 * 1024 * 1024) throw new Error('草稿超过 2 MiB，无法保存到本地')
   const db = await openDatabase()
   return new Promise((resolve, reject) => {
@@ -59,7 +63,9 @@ export async function writeDraft(draft: Omit<EditorDraft, 'revision' | 'updatedA
     let conflict: Error | null = null
     read.onsuccess = () => {
       const existing: unknown = read.result
-      if ((existing !== undefined && !validDraft(existing)) || (existing as EditorDraft | undefined)?.revision !== (expectedRevision ?? undefined)) {
+      const matches = existing === undefined ? expectedRevision === null
+        : validDraft(existing) && existing.kind === draft.kind && existing.revision === expectedRevision
+      if (!matches) {
         conflict = new Error('本地草稿已被其他页面修改；当前代码仍保留，可下载后再处理')
         transaction.abort()
         return
@@ -77,11 +83,11 @@ export function canRestoreDraft(draft: EditorDraft, baseline: string) {
   return draft.code !== draft.baseline && draft.baseline === baseline
 }
 
-export function downloadCode(code: string) {
+export function downloadCode(code: string, filename = 'portfolio.py') {
   const url = URL.createObjectURL(new Blob([code], { type: 'text/x-python;charset=utf-8' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = 'portfolio.py'
+  link.download = filename
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
