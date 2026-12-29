@@ -1,9 +1,10 @@
+import { formatObservedAt } from '@/lib/scheduleTime'
 import { memo, useId, useRef, type ReactNode, type Ref } from 'react'
 import { Check, Code2 } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { TargetChips } from '@/features/portfolio/TargetChips'
-import { formatTargetUpdatedAt, formatTargetWeight, targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
+import { formatTargetWeight, targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import type { PortfolioTargetFetch } from '@/features/portfolio/usePortfoliosTargets'
 import { useDomainStore } from '@/stores/domain'
@@ -83,7 +84,7 @@ export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRo
           className="relative z-2 inline-flex min-h-7 min-w-7 cursor-pointer items-center justify-center gap-1 justify-self-end rounded-md px-1.5 text-[13px] text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
           <Code2 size={15} aria-hidden /><span className="hidden @min-[23rem]:inline">代码</span>
         </button>}
-        time={calculated && <time dateTime={state.calculatedAt} title={`最近成功计算：${state.calculatedAt}`}>{formatTargetUpdatedAt(state.calculatedAt)}</time>}
+        time={calculated && <time dateTime={state.calculatedAt} title={`最近成功计算：${state.calculatedAt}`}>{formatObservedAt(state.calculatedAt)}</time>}
       />
       {target?.error && <ErrorNotice hasData={target.snapshot != null} intent="read" title={`${portfolio.name} 目标持仓读取失败`}
         error={target.error} evidence={[{ label: '组合 ID', value: String(portfolio.id) }]} variant={target.snapshot ? 'stale' : 'compact'}

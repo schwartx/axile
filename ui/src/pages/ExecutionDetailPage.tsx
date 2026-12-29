@@ -1,3 +1,5 @@
+import { useBeijingDay } from '@/lib/hooks/useBeijingDay'
+import { executionDate } from '@/lib/scheduleTime'
 import { isTerminalOrderStatus } from '@/features/account/recordOrders'
 import { journalLabels, useJournalBroker } from '@/features/account/useAccountNavigation'
 import { Check, Copy, Hash } from 'lucide-react'
@@ -105,6 +107,7 @@ function Header({
   errorDetails,
   identity,
   actions,
+  executionTime,
 }: {
   m: ExecutionDetailModel
   currency: string
@@ -113,17 +116,21 @@ function Header({
   errorDetails: ReactNode
   identity: ReactNode
   actions: ReactNode
+  executionTime?: string
 }) {
   const [fullAmounts, setFullAmounts] = useState(false)
   const v = executionHeadline(m)
   const h = m.header
   const b = m.bookends
-  const meta = [TRIGGER_LABEL[h.trigger] ?? h.trigger, KIND_LABEL[h.kind] ?? h.kind].filter(Boolean).join(' ')
+  const today = useBeijingDay()
+  const kind = KIND_LABEL[h.kind] ?? h.kind
+  const meta = [TRIGGER_LABEL[h.trigger] ?? h.trigger, v.text.startsWith(kind) ? '' : kind].filter(Boolean).join(' ')
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <div className="num flex flex-wrap items-baseline gap-x-2 text-[13px] text-ink-2">
           <span className={`text-[16px] font-semibold ${v.level === 'warn' ? 'text-warn' : 'text-ink-1'}`}>{v.text}</span>
+          {executionTime && <time className="whitespace-nowrap" title={executionTime}>· {executionDate(executionTime.slice(0, 10), today)} <span className="text-ink-1">{executionTime.slice(11)}</span></time>}
           {meta && <span>· {meta}</span>}
           {h.durationSec != null && <span>· 耗时 {formatDuration(h.durationSec, 1)}</span>}
           {b.timeoutSec != null && <span>{h.durationSec != null ? '/' : '·'} 时限 {formatDuration(b.timeoutSec)}</span>}
@@ -665,27 +672,28 @@ export function ExecutionDetailPage() {
     {model.failure && <p>{shortErrorReason(model.failure.human)}</p>}
   </div>
   const identity = executionId && <ExecutionIdentity key={executionId} accountId={accountId} executionId={executionId} />
+  const task = status.data?.account_id === accountId ? status.data : null
+  const executionTime = task ? shanghaiLabel(task.started_at ?? task.created_at) : undefined
   const actions = executionId && <div className="ml-auto flex flex-wrap items-center gap-2 whitespace-nowrap">
-    <Link viewTransition={false} to={`/accounts/${accountId}/executions/${executionId}/replay`} state={{ replayReturn: { to: location.pathname, state: fromPerformance ? { performanceReturn: performancePath } : { journalReturn, ...signalState } } }} className="inline-flex min-h-9 items-center justify-center rounded-lg border border-line px-3 py-1.5 text-[13px] text-accent hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">查看回放</Link>
+    <Link viewTransition={false} to={`/accounts/${accountId}/executions/${executionId}/replay`} state={{ executionTime, replayReturn: { to: location.pathname, state: fromPerformance ? { performanceReturn: performancePath } : { journalReturn, ...signalState } } }} className="inline-flex min-h-9 items-center justify-center rounded-lg border border-line px-3 py-1.5 text-[13px] text-accent hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">查看回放</Link>
     <EvidenceExportButton target={{ kind: 'execution', accountId, executionId }} accountName={item?.name}
       isRunning={isLive || ['RUNNING', 'TERMINATING'].includes(status.data?.status ?? '')}
       disabled={status.data != null && status.data.account_id !== accountId} />
   </div>
-  const task = status.data?.account_id === accountId ? status.data : null
 
   return (
     <section>
       <div className="flex min-w-0 flex-wrap items-center gap-3">
         <AccountPageTitle accountId={accountId} page="执行详情" name={item?.name}
           broker_type={item?.broker_type} market={item?.market} flip={false}
-          executionTime={task ? shanghaiLabel(task.started_at ?? task.created_at) : undefined}
+          executionTime={executionTime}
           back={{ to: fromPerformance ? performancePath : journalReturn, label: '返回' + (fromPerformance ? labels.performance : labels.records), state: signalState, viewTransition: fromPerformance }}
         />
       </div>
       <div>
         <ErrorNotice intent="uncertain" title="状态待确认：执行状态查询失败" error={status.error} contextKey={executionId} onRetry={status.refresh} />
       </div>
-      {model ? <Header m={model} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} actions={actions} identity={identity} errorDetails={errorDetails} />
+      {model ? <Header executionTime={executionTime} m={model} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} actions={actions} identity={identity} errorDetails={errorDetails} />
         : <><div className="flex">{actions}</div><div className="mt-1 flex">{identity}</div>{errorDetails}</>}
 
       {active && liveOrders.length > 0 && !orderSnapshot?.complete &&

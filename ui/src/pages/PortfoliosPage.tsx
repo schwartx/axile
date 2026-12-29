@@ -1,3 +1,4 @@
+import { formatObservedAt } from '@/lib/scheduleTime'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ListToolbar } from '@/components/ListToolbar'
@@ -31,7 +32,6 @@ import {
 import { deletePortfolio, refreshPortfolioTargetSnapshot, setPortfolioArchived } from '@/lib/api/portfolios'
 import {
   formatTargetWeight,
-  formatTargetUpdatedAt,
   targetDirectionClass,
   type PortfolioTargetState,
 } from '@/features/portfolio/portfolioCardSummary'
@@ -518,7 +518,7 @@ function TargetTimestamp({ state, snapshot }: {
   }
   return (
     <div className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-[12px] leading-relaxed text-ink-3">
-      <div>目标计算于 {formatTargetUpdatedAt(state.calculatedAt)}</div>
+      <div>目标计算于 {formatObservedAt(state.calculatedAt)}</div>
       <div className="[overflow-wrap:anywhere]">计算上下文：{context}</div>
     </div>
   )

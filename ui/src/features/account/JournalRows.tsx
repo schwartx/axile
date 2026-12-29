@@ -1,3 +1,5 @@
+import { useBeijingDay } from '@/lib/hooks/useBeijingDay'
+import { compactDate } from '@/lib/scheduleTime'
 import { displayCurrencyUnit } from '@/lib/format'
 import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useStore, type StoreApi } from 'zustand'
@@ -178,9 +180,8 @@ interface RowProps { row: JournalExecution; accountId: number; scope?: SnapshotS
 type ExpandableRowProps = Omit<RowProps, 'update' | 'expansion'> & { expansions: Expansions }
 function JournalTime({ start, end, grouped }: { start: string; end?: string; grouped: boolean }) {
   const first = shanghaiLabel(start), last = end ? shanghaiLabel(end) : ''
-  const currentYear = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 4)
-  const showYear = first.slice(0, 4) !== currentYear || (last && last.slice(0, 4) !== currentYear)
-  const dateTime = (value: string) => showYear ? value : value.slice(5)
+  const today = useBeijingDay()
+  const dateTime = (value: string) => compactDate(value, today)
   if (grouped) {
     const crossDay = last && first.slice(0, 10) !== last.slice(0, 10)
     return <span title={last ? `${first} 至 ${last}` : first}>{crossDay

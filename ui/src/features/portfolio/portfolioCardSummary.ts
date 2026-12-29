@@ -78,43 +78,6 @@ export function targetDirectionClass(weight: number): string {
   return weight > 0 ? 'text-up' : 'text-down'
 }
 
-const targetDateFormat = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Shanghai',
-  year: 'numeric',
-  month: 'numeric',
-  day: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-})
-
-/** 以北京时间显示卡片所需的紧凑自然日期。 */
-export function formatTargetUpdatedAt(iso: string, now = Date.now()): string {
-  const withZone = /(?:Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}+08:00`
-  const target = new Date(withZone)
-  const current = new Date(now)
-  if (Number.isNaN(target.getTime())) return '—'
-
-  const parts = (date: Date) => {
-    const values = Object.fromEntries(
-      targetDateFormat
-        .formatToParts(date)
-        .filter((part) => part.type !== 'literal')
-        .map((part) => [part.type, Number(part.value)]),
-    )
-    return values as Record<'year' | 'month' | 'day' | 'hour' | 'minute', number>
-  }
-  const targetParts = parts(target)
-  const currentParts = parts(current)
-  const day = (value: typeof targetParts) => Date.UTC(value.year, value.month - 1, value.day) / 86_400_000
-  const difference = day(currentParts) - day(targetParts)
-  const time = `${String(targetParts.hour).padStart(2, '0')}:${String(targetParts.minute).padStart(2, '0')}`
-  if (difference === 0) return `今天 ${time}`
-  if (difference === 1) return `昨天 ${time}`
-  const year = targetParts.year === currentParts.year ? '' : `${targetParts.year} 年 `
-  return `${year}${targetParts.month} 月 ${targetParts.day} 日 ${time}`
-}
-
 function sameControls(a: SymbolControls, b: SymbolControls) {
   const same = (x: string[], y: string[]) => {
     const expected = new Set(y)

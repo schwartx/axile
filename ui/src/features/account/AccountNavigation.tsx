@@ -1,3 +1,5 @@
+import { useBeijingDay } from '@/lib/hooks/useBeijingDay'
+import { executionDate } from '@/lib/scheduleTime'
 import { useContext, useEffect, useLayoutEffect, useState, type MouseEvent } from 'react'
 import { ChevronLeft, ChevronRight, CircleUserRound, X } from 'lucide-react'
 import { useLocation, useViewTransitionState } from 'react-router'
@@ -14,16 +16,6 @@ import { keepCurrentVisible } from '@/hooks/useScrollEdges'
 type Navigation = NonNullable<ReturnType<typeof useAccountNavigation>>
 type Page = Navigation['pages'][number] | ExecutionTab
 
-function executionLabel(tab: ExecutionTab, tabs: ExecutionTab[]) {
-  const id = tab.executionId.slice(0, 6)
-  if (!tab.time) return `${tab.label} ${id}`
-  const clock = tab.time.slice(11)
-  const sameClock = tabs.filter(other => other.label === tab.label && other.time?.slice(11) === clock)
-  if (sameClock.length === 1) return `${tab.label} ${clock}`
-  return sameClock.some(other => other !== tab && other.time === tab.time)
-    ? `${tab.label} ${clock} · ${id}` : `${tab.label} ${tab.time.slice(5)}`
-}
-
 // 重复点击当前页无需触发路由过渡，保留 Cmd/Ctrl 点击打开新标签页。
 function keepCurrentPage(event: MouseEvent<HTMLAnchorElement>) {
   if (isCurrentTabClick(event)) event.preventDefault()
@@ -31,6 +23,7 @@ function keepCurrentPage(event: MouseEvent<HTMLAnchorElement>) {
 
 export function AccountNavigation({ navigation }: { navigation: Navigation }) {
   const { account, current, pages, editor } = navigation
+  const today = useBeijingDay()
   const returnToSettings = useReturnToAccountSettings()
   // 直达账户时，交易接口目录可能晚于账户数据返回。
   useBrokerDescriptor(account.broker_type)
@@ -90,18 +83,26 @@ export function AccountNavigation({ navigation }: { navigation: Navigation }) {
     </Link>
     {(editor || tabs.length > 0) && <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3" />}
     {editor && <h1 aria-current="page" className="shrink-0 px-2 text-sm font-medium text-ink-1">{editor.label}</h1>}
-    <div className="flex min-w-0 gap-1 overflow-x-auto whitespace-nowrap">
+    <div className="@container/tabs flex min-w-0 flex-1 items-center gap-1 overflow-x-auto whitespace-nowrap">
       {tabs.map(page => {
         const active = page.value === current.value
-        const label = 'back' in page ? executionLabel(page, executions) : page.label
+        const time = 'back' in page ? page.time : undefined
+        const date = time && executionDate(time.slice(0, 10), today)
+        const duplicate = time && executions.some(other => other !== page && other.label === page.label && other.time === time)
+        const id = 'back' in page && (!time || duplicate) ? page.executionId.slice(0, 6) : ''
+        const label = [page.label, date, time?.slice(11), id].filter(Boolean).join(' ')
         return <div key={page.value} ref={active ? keepCurrentVisible : undefined}
-          className={`group/tab flex h-8 shrink-0 items-center rounded-lg pr-0.5 ${active ? 'bg-fill text-ink-1' : 'text-ink-2 hover:bg-bg-subtle'}`}>
+          className={`group/tab flex min-h-8 shrink-0 items-center rounded-lg pr-0.5 ${active ? 'bg-fill text-ink-1' : 'text-ink-2 hover:bg-bg-subtle'}`}>
           <Link workspaceSwitch to={url(page)} aria-current={active ? 'page' : undefined}
-            state={'state' in page ? page.state : undefined}
+            aria-label={time ? label : undefined} state={'state' in page ? page.state : undefined}
             title={'back' in page ? [page.time, page.executionId].filter(Boolean).join(' · ') : undefined}
             onClick={active ? keepCurrentPage : undefined}
-            className="peer flex h-full items-center rounded-lg pr-1 pl-2 text-sm font-medium hover:text-ink-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent sm:pl-2.5">
-            {label}
+            className="peer flex min-h-8 items-center rounded-lg pr-1 pl-2 text-sm font-medium hover:text-ink-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent sm:pl-2.5">
+            {time ? <span className="grid grid-cols-[auto_auto] gap-x-1 leading-tight @min-[18rem]/tabs:flex">
+              {page.label}
+              <span className="col-span-2 row-start-2 text-xs text-ink-2 @min-[18rem]/tabs:text-sm">{date}</span>
+              <span>{time.slice(11)}{id && ` · ${id}`}</span>
+            </span> : label}
           </Link>
           <button type="button" aria-label={`关闭${label}标签`} onClick={() => close(page)}
             className={`grid size-6 cursor-pointer place-items-center rounded-md text-ink-3 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent ${

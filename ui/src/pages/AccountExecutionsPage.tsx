@@ -1,3 +1,5 @@
+import { useBeijingDay } from '@/lib/hooks/useBeijingDay'
+import { calendarDate, weekdayLabel } from '@/lib/scheduleTime'
 import { journalLabels, useJournalBroker } from '@/features/account/useAccountNavigation'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { RebalanceJournal } from './SignalRecordsPage'
@@ -33,8 +35,6 @@ const STATUSES = ['全部状态', '已完成', '执行不到位', '执行失败'
 const SORTS = [{ value: 'time', label: '时间从近到远' }, { value: 'value', label: '成交额从高到低' }, { value: 'slippage', label: '滑点损耗优先' }, { value: 'cost', label: '滑点成本从高到低' }]
 interface Visit { collapsed: Set<string>; revealed: Set<string>; expanded: Record<string, Expansion>; count: number; scroll: number }
 const visits = new Map<string, Visit>()
-const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short', timeZone: 'Asia/Shanghai' })
-const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 
 function QuietToggle({ counts, open, toggle, dayFooter }: { dayFooter: boolean; counts: QuietCounts; open: boolean; toggle: () => void }) {
   const label = [counts.noop && `无需调仓 ${counts.noop} 次`, counts.closed && `休市跳过 ${counts.closed} 次`].filter(Boolean).join(' · ')
@@ -70,8 +70,7 @@ function DayRecords({ open, children }: { open: boolean; children: ReactNode }) 
   </div>
 }
 
-function JournalDay({ day, showYear, open, toggle }: { day: string; showYear: boolean; open: boolean; toggle: () => void }) {
-  const [year, month, date] = day.split('-')
+function JournalDay({ day, today, open, toggle }: { day: string; today: string; open: boolean; toggle: () => void }) {
   return <h3 className="col-span-2 min-w-0 xl:col-span-1">
     <button type="button" aria-expanded={open} onClick={event => {
       const section = event.currentTarget.closest('[data-journal-day]')
@@ -83,8 +82,8 @@ function JournalDay({ day, showYear, open, toggle }: { day: string; showYear: bo
       toggle()
     }} className="flex w-full items-center gap-2 text-left text-sm font-semibold text-ink-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
       <ChevronRight size={15} aria-hidden className={`transition-transform duration-150 motion-reduce:transition-none ${open ? 'rotate-90' : ''}`} />
-      <time className="num whitespace-nowrap" dateTime={day}>{showYear && `${year} 年 `}{Number(month)} 月 {Number(date)} 日</time>
-      <span className="shrink-0 text-xs font-normal text-ink-2">{weekday.format(new Date(`${day}T00:00:00+08:00`))}</span>
+      <time className="num whitespace-nowrap" dateTime={day}>{calendarDate(day, today)}</time>
+      <span className="shrink-0 text-xs font-normal text-ink-2">{weekdayLabel(day)}</span>
     </button>
   </h3>
 }
@@ -119,7 +118,8 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
   const currency = item?.currency ?? ''
   const view = params.get('view') === 'symbols' ? 'symbols' : 'executions'
   const range = (RANGES.find(r => r.value === params.get('range'))?.value ?? '30')
-  const from = params.get('from') ?? today(), to = params.get('to') ?? today()
+  const today = useBeijingDay()
+  const from = params.get('from') ?? today, to = params.get('to') ?? today
   const keyword = params.get('symbol') ?? ''
   const status = STATUSES.find(s => s.value === params.get('status'))?.value ?? '全部状态'
   const sort = SORTS.find(s => s.value === params.get('sort'))?.value ?? (view === 'executions' ? 'time' : 'value')
@@ -161,8 +161,6 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
     : groupJournalExecutions(filtered, (poll.data?.executions ?? []).toSorted((a, b) => compareJournal(a, b, 'time')))), [quiet, fold, filtered, poll.data])
   const [count, setCount] = useState(initial.current?.count ?? 50)
   const daySummaries = useMemo(() => journalDaySummaries(filtered), [filtered])
-  const currentYear = today().slice(0, 4)
-  const showYear = Array.from(daySummaries.keys()).some(day => day && !day.startsWith(currentYear))
   const days = useMemo(() => journalDaySections(groups, sort === 'time', count, collapsed), [groups, sort, count, collapsed])
   const symbols = useMemo(() => (poll.data?.symbols ?? []).filter(row => scope || row.symbol.toLowerCase().includes(keyword.trim().toLowerCase())).toSorted((a, b) => compareJournal(a, b, sort)), [poll.data, scope, keyword, sort])
   const summary = useMemo(() => journalTotals(view === 'executions' ? filtered : symbols), [view, filtered, symbols])
@@ -313,7 +311,7 @@ function ExecutionJournal({ accountId }: { accountId: number }) {
                 event.currentTarget.querySelector<HTMLButtonElement>('h3 button')?.click()
               }
             }}>
-            <JournalDay day={day} showYear={showYear} open={!collapsed.has(day)} toggle={() => toggleDay(day)} />
+            <JournalDay day={day} today={today} open={!collapsed.has(day)} toggle={() => toggleDay(day)} />
             <div className="col-span-2 flex flex-wrap items-center gap-x-3">
               <span className="flex flex-wrap items-baseline gap-x-3 text-xs font-normal text-ink-2">
                 {daily.closed === daily.records ? <span>休市跳过 {daily.closed} 次</span> : <>
