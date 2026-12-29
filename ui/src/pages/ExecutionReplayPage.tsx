@@ -14,6 +14,7 @@ import { InkRewrite } from '@/components/ui/InkRewrite'
 import { getReplayManifest, readReplayExecution } from '@/lib/api/replay'
 import { currentReplayQuote } from '@/features/replay/chartGeometry'
 import { replayExecutionAt, replayExecutionScene } from '@/features/replay/executionScene'
+import { orderKey } from '@/features/replay/model'
 import { replayTradeKey } from '@/features/replay/chartInteraction'
 import { ReplayChart } from '@/features/replay/ReplayChart'
 import { appliedEventIndex, playbackCursor } from '@/features/replay/playback'
@@ -193,15 +194,15 @@ function OriginalExecutionReplayPage({ back }: { back: BackLinkProps }) {
   const target = projection?.targetsByExecution[executionId]?.[symbol]
   const ownQuantity = projection?.executionSymbolComplete[executionId]?.[symbol] ? projection.executionTotals[executionId]?.[symbol] ?? 0 : null
   const visibleOrders = Object.values(projection?.orders ?? {}).filter(order => order.symbol === symbol && scene?.orders[order.key])
-  const activeOrder = selectedOrder && scene?.orders[selectedOrder] ? selectedOrder : visibleOrders.find(order => order.key === selectedOrder)?.key
-    ?? visibleOrders.find(order => replayOwnership(order, executionId).kind === 'current')?.key ?? visibleOrders[0]?.key ?? null
+  const activeOrder = selectedOrder && scene?.orders[selectedOrder] ? selectedOrder : selectedTrade ? null
+    : visibleOrders.find(order => replayOwnership(order, executionId).kind === 'current')?.key ?? visibleOrders[0]?.key ?? null
   const inspect = () => setPlaying(false)
   const inspectOrder = (orderKey: string) => { inspect(); setSelectedOrder(orderKey); setSelectedTrade(null); setDetailTab('orders') }
   const inspectTrade = (tradeKey: string) => {
     inspect(); setSelectedTrade(tradeKey); setDetailTab('trades')
     const trade = scene?.ownTrades.find(value => replayTradeKey(value) === tradeKey)
-    const order = Object.values(scene?.orders ?? {}).find(value => trade?.order_id != null && value.order_id === trade.order_id)
-    if (order) setSelectedOrder(order.key)
+    const key = trade?.order_id ? orderKey(trade.symbol, trade.order_id) : null
+    setSelectedOrder(key && scene?.orders[key] ? key : null)
   }
   const firstQuote = scene?.quoteHistory.find(quote => quote.symbol === symbol && currentReplayQuote(quote, quote.time_us, windowData?.gaps ?? []))
   const stateLabel = !readReady ? '' : active.length > 1 ? '录制重叠，状态未知' : active.length === 0 ? '当前时刻未录制' : ''
