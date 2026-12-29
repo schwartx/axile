@@ -189,15 +189,10 @@ impl Account {
 
     fn target(&self) -> Result<Value> {
         let portfolio = self.config.lock().unwrap()["portfolio_id"].clone();
-        let snapshot = if portfolio.is_null() {
-            Value::Null
-        } else {
-            db::target_operation(
-                &self.path,
-                &json!({"op":"latest_account","account_id":self.account_id,"portfolio_id":portfolio}),
-            )?
-        };
-        let mut target = self.project(&portfolio, &snapshot)?;
+        let (snapshot, mut target) = db::latest_account_target(
+            &self.path,
+            &json!({"account_id":self.account_id,"portfolio_id":portfolio,"broker_type":self.plugin.id()}),
+        )?;
         target["portfolio_id"] = portfolio.clone();
         if snapshot.is_null() {
             return Ok(target);
