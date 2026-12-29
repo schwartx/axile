@@ -79,8 +79,8 @@ export function snapshotExecution(row: CostExecutionRow): JournalExecution {
   const view = executionRecordView(row.record)
   return { key: `execution:${row.record.id}`, recordId: row.record.id, executionId: row.record.execution_id,
     time: row.record.created_at, status: view.title, warning: view.warning,
-    repeatKey: journalRepeatKey(row.record, row.tradeCount ?? view.tradeCount, row.summary),
-    description: executionRecordSummary(row.record, row.tradeCount ?? (view.tradeCount || row.summary.count)),
+    repeatKey: journalRepeatKey(row.record, view, row.tradeCount ?? view.tradeCount, row.summary),
+    description: executionRecordSummary(row.record, view, row.tradeCount ?? (view.tradeCount || row.summary.count)),
     symbols: row.symbols ?? [], summary: row.summary, durationSec: row.durationSec ?? null }
 }
 export async function loadSnapshotJournal(accountId: number, scope: SnapshotScope, view: string, keyword: string, signal: AbortSignal): Promise<JournalData> {

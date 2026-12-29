@@ -140,10 +140,9 @@ export function executionTermination(task: ExecutionStatus | null | undefined, v
 }
 
 /** 摘要描述执行规模；结论单独由状态列显示。 */
-export function executionRecordSummary(value: unknown, recordedTradeCount?: number | null): string {
+export function executionRecordSummary(value: unknown, view: OutcomeView, recordedTradeCount?: number | null): string {
   const record = dict(value)
   const raw = resultOf(record)
-  const view = executionRecordView(value)
   const tradeCount = recordedTradeCount === undefined ? view.tradeCount : recordedTradeCount
   return [
     fieldOf(record, raw, 'execution_kind') === 'clear_positions' ? '清仓' : '调仓',

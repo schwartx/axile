@@ -9,8 +9,12 @@ import { executionOutcome, symbolPreview } from '@/features/account/executionOut
  * - 成交（fill）逐条保留；
  * - 整体限量到 cap 行，其余交给「完整回看」。
  */
-import type { AccountActivity, ActivityExecutionRecord } from '@/lib/api/accounts'
+import type { AccountActivity, ActivityExecutionRecord, ScheduleSkipActivity } from '@/lib/api/accounts'
 import { executionReasonText } from '@/features/account/executionReason'
+
+export function scheduleSkipView({ reason_code }: ScheduleSkipActivity) {
+  return { reason: executionReasonText(reason_code, '排程已跳过'), warning: reason_code === 'CALENDAR.UNAVAILABLE' }
+}
 
 type Kind = 'fill' | 'clear' | 'noop' | 'fail' | 'partial' | 'terminated' | 'blocked' | 'legacy' | 'unknown'
 
@@ -155,8 +159,7 @@ export function buildRecentActivity(
         key: `s${current.id}`,
         time: current.occurred_at,
         count: j - i,
-        reason: executionReasonText(current.reason_code, '排程已跳过'),
-        warning: current.reason_code === 'CALENDAR.UNAVAILABLE',
+        ...scheduleSkipView(current),
       })
       i = j
       continue

@@ -1,6 +1,6 @@
-import { executionOutcome, executionRecordSummary } from '@/features/account/executionOutcome'
+import { executionOutcome, executionRecordSummary, type OutcomeView } from '@/features/account/executionOutcome'
 import type { AccountActivity } from '@/lib/api/accounts'
-import { buildRecentActivity, recentRowText } from '@/features/account/recent'
+import { scheduleSkipView } from '@/features/account/recent'
 import { dict } from '@/features/account/executionValues'
 import { combineCosts, shanghaiLabel, shanghaiTime, type CostSummary } from '@/features/history/costs'
 
@@ -33,8 +33,7 @@ export function journalWindow(range: JournalRange, from: string, to: string, now
 }
 
 /** 仅明确无成交的正常 NOOP 可折叠；异常、委托和未知成交保持逐条可见。 */
-export function journalRepeatKey(record: unknown, tradeCount: number | null, summary: CostSummary | null): string | null {
-  const view = executionOutcome(record)
+export function journalRepeatKey(record: unknown, view: OutcomeView, tradeCount: number | null, summary: CostSummary | null): string | null {
   const head = dict(record), raw = dict(head.raw_result ?? head.result ?? record)
   const results = Object.values(dict(raw.symbol_results)).map(dict)
   if (view.state !== 'NOOP' || view.warning || tradeCount !== 0 || summary?.count !== 0 || view.sessionScope === 'partial'
@@ -149,20 +148,23 @@ export function quietJournal(rows: JournalExecution[], byDay: boolean, revealed:
 /** 每次执行保留原始身份；重复段仅在展示层折叠。 */
 export function journalExecutions(activity: AccountActivity[]): JournalExecution[] {
   return activity.map((a) => {
-    const recent = buildRecentActivity([a], { fetchLimit: 2 }).rows[0]
-    const record = a.kind === 'execution' ? a.record : null
-    const view = record ? executionOutcome(record) : null
-    const warning = view?.warning ?? (recent.type === 'skip' && recent.warning)
-    const status = view?.title ?? '已跳过'
-    const symbols = record ? Object.keys(dict(record.symbol_results)) : []
+    if (a.kind === 'schedule_skip') {
+      const { reason, warning } = scheduleSkipView(a)
+      return {
+        key: `skip:${a.id}`, time: a.occurred_at, executionId: null, status: '已跳过', warning,
+        repeatKey: !warning && a.reason_code.startsWith('CALENDAR.') ? `skip:${a.reason_code}` : null,
+        description: reason, symbols: [], summary: combineCosts([]), recordId: null, durationSec: null,
+      }
+    }
+    const record = a.record
+    const view = executionOutcome(record)
     return {
-      key: a.kind === 'execution' ? `execution:${record?.id ?? record?.execution_id}` : `skip:${a.id}`,
-      time: a.occurred_at, executionId: record?.execution_id ?? null, status,
-      warning,
-      repeatKey: record ? journalRepeatKey(record, record.trade_count, record.summary)
-        : a.kind === 'schedule_skip' && !warning && a.reason_code.startsWith('CALENDAR.') ? `skip:${a.reason_code}` : null,
-      description: record ? executionRecordSummary(record, record.trade_count) : recentRowText(recent),
-      symbols, summary: record ? record.summary : combineCosts([]), recordId: record?.id ?? null, durationSec: record?.duration_sec ?? null,
+      key: `execution:${record.id ?? record.execution_id}`, time: a.occurred_at, executionId: record.execution_id ?? null,
+      status: view.title, warning: view.warning,
+      repeatKey: journalRepeatKey(record, view, record.trade_count, record.summary),
+      description: executionRecordSummary(record, view, record.trade_count),
+      symbols: Object.keys(dict(record.symbol_results)), summary: record.summary,
+      recordId: record.id ?? null, durationSec: record.duration_sec ?? null,
     }
   })
 }
