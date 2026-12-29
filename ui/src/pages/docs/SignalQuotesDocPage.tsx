@@ -7,6 +7,7 @@ const SECTIONS = [['contract', '函数契约'], ['fields', '行情字段'], ['ex
 const CONTRACT = [
   '定义同步函数 `fetch_quotes(symbols: list[str]) -> dict[str, PriceData]`。`symbols` 是本次要查询的标的列表。',
   '用请求中的标的代码作为字典键，大小写保持一致。每个值是 `axile.PriceData` 的实例，`symbol` 填同一个标的代码。',
+  '旧脚本请将 `extra` 里的交易日和事件改为直接传入 `PriceData(..., trading_day=day, follow_events=events)`。已保存的函数不会自动修改。',
   '组合调用 `context.get_price(symbol)` 或 `context.get_quote(symbol)` 时按需取价，分别读取最新成交价和整份快照。正式计算缺少所请求的行情时会报错。',
 ]
 const FIELDS = [
@@ -15,7 +16,9 @@ const FIELDS = [
   ['`bids` / `asks`', '每档用 `(价格, 数量)` 表示。买盘按价格从高到低，卖盘从低到高，买一和卖一放在各自列表首位。没有对应盘口数据时用空列表。'],
   ['`volume`', '成交量。'],
   ['`timestamp` / `update_time`', '行情源的更新时间，分别用 Unix 毫秒整数和 ISO 8601 字符串表示。'],
-  ['`turnover` / `extra`', '可选。分别为成交额和行情源补充字段。'],
+  ['`turnover`', '可选的成交额。'],
+  ['`trading_day`', '合约模拟使用的交易日，格式为 YYYYMMDD。'],
+  ['`follow_events`', '按时间递增的资金费三元组或结算、交割事件对象列表。省略时可通过 `fetch_follow_events(symbol, start, end)` 补查持仓区间内的事件。空列表表示确认没有事件。'],
 ]
 const EXAMPLE_INTRO = '示例为每个请求标的返回固定价格和盘口，用于验证函数接入。正式使用时，将示例的价格、盘口、成交量和时间替换为行情源实际返回的数据。'
 const EXAMPLE = initialSignalDraft.quoteCode.trimEnd()

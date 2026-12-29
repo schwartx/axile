@@ -43,7 +43,7 @@ def calculate_portfolio(context):
 | --- | --- |
 | 账户资产 | `total_asset`、`available_cash`、`market_value`、`positions`、`currency`、`source`、`update_time` |
 | 持仓 | `symbol`、`volume`、`available_volume`、`direction`、`market_value`、`avg_price` |
-| 行情 | `symbol`、`last_price`、`bid_price`、`ask_price`、`timestamp`、`extra` |
+| 行情 | `symbol`、`last_price`、`bids`、`asks`、`timestamp`、`trading_day`、`follow_events` |
 | 订单 | `order_id`、`symbol`、`direction`、`volume`、`filled_volume`、`status` |
 | 成交 | `trade_id`、`order_id`、`symbol`、`trade_volume`、`trade_price`、`trade_value` |
 
@@ -58,9 +58,9 @@ quote = context.get_quote("rb2705")
 
 ## 缓存范围
 
-账户资产和已查询的行情只在本次函数调用内缓存，同一品种的行情会复用。下一次计算会创建新的 Context。行情 `extra` 里的交易接口字段取决于所选账户的交易接口。
+账户资产和已查询的行情只在本次函数调用内缓存，同一品种的行情会复用。下一次计算会创建新的 Context。行情快照的可用字段取决于所选账户的交易接口。
 
-已连接的 CTP 账户在手动重算目标或运行并保存组合时直接读取参考价，试跑可用 `allow_stale=True` 读取参考价。参考价优先取最近有效报价，缓存缺价时限时查询柜台快照。返回值保留行情时间，并设置 `extra["valuation_reference"] = True`。正式调仓使用交易接口的默认取价规则。
+已连接的 CTP 账户在手动重算目标或运行并保存组合时直接读取参考价，试跑可用 `allow_stale=True` 读取参考价。参考价优先取最近有效报价，缓存缺价时限时查询柜台快照。返回值保留行情时间，并设置 `valuation_reference = True`。正式调仓使用交易接口的默认取价规则。
 
 ## 查询边界
 
