@@ -15,16 +15,6 @@ from axile.trace import bind as bind_trace
 trace = bind_trace(__file__)
 
 
-def source_function(code: str, name: str) -> Callable[[object], object]:
-    """加载用户配置的同步单参数函数。"""
-    namespace: dict[str, object] = {}
-    exec(compile(code, f"<{name}>", "exec"), namespace)  # noqa: S102 - 用户显式配置 Python 函数
-    function = namespace.get(name)
-    if not accepts_context(function):
-        raise ValueError(f"请定义同步单参数函数 {name}")
-    return cast(Callable[[object], object], function)
-
-
 def _custom_quotes(
     fetch: Callable[[list[str]], object], symbols: list[str], *, allow_partial: bool = False
 ) -> dict[str, PriceData]:
@@ -51,8 +41,21 @@ def _custom_quotes(
     return quotes
 
 
-def _read_quote_test(code: str, symbols: list[str]) -> dict[str, PriceData]:
-    return _custom_quotes(source_function(code, "fetch_quotes"), symbols, allow_partial=True)
+def _read_quote_test(code: str, symbols: list[str], starts: dict[str, int] | None) -> dict[str, PriceData]:
+    namespace: dict = {}
+    exec(compile(code, "<fetch_quotes>", "exec"), namespace)  # noqa: S102 - 用户显式配置 Python 函数
+    fetch = namespace.get("fetch_quotes")
+    if not accepts_context(fetch):
+        raise ValueError("请定义同步单参数函数 fetch_quotes")
+    quotes = _custom_quotes(fetch, symbols, allow_partial=True)
+    history = namespace.get("fetch_follow_events")
+    if history is not None and starts:
+        for symbol, quote in quotes.items():
+            start = starts.get(symbol)
+            if start and start < quote.timestamp and quote.follow_events is None:
+                events = history(symbol, start, quote.timestamp)
+                quotes[symbol] = PriceData(**{**quote._snapshot(), "follow_events": events})
+    return quotes
 
 
 def _run_test_child(pipe: Connection, read: Callable[[], object]) -> None:
@@ -64,9 +67,9 @@ def _run_test_child(pipe: Connection, read: Callable[[], object]) -> None:
         pipe.close()
 
 
-def read_custom_quotes(code: str, symbols: list[str]) -> dict[str, PriceData]:
+def read_custom_quotes(code: str, symbols: list[str], starts: dict[str, int] | None = None) -> dict[str, PriceData]:
     """行情测试与实际取价共用进程隔离和超时回收。"""
-    read = partial(_read_quote_test, code, symbols)
+    read = partial(_read_quote_test, code, symbols, starts)
     try:
         quotes = cast(dict[str, PriceData], run_portfolio_child(_run_test_child, (read,), QUOTE_TIMEOUT))
         # @trace 行情函数已返回
@@ -80,11 +83,12 @@ def read_custom_quotes(code: str, symbols: list[str]) -> dict[str, PriceData]:
         raise ValueError("行情函数进程异常退出") from error
 
 
-def custom_quote_payload(code: str, symbols: list[str]) -> dict:
+def custom_quote_payload(code: str, symbols: list[str], starts: dict[str, int] | None = None) -> dict:
     """仅在用户选择自定义 Python 行情源时执行。"""
     from axile.shared.serialization import to_payload
 
-    return {key: to_payload(row, mode="json") for key, row in read_custom_quotes(code, symbols).items()}
+    quotes = read_custom_quotes(code, symbols, starts)
+    return {key: to_payload(row, mode="json") for key, row in quotes.items()}
 
 
 def test_custom_quotes(code: str, symbols: list[str]) -> dict:

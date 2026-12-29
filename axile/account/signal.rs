@@ -193,7 +193,11 @@ impl Account {
                 .forms
                 .as_ref()
                 .ok_or_else(|| Error::unsupported("自定义行情需要 Python 入口"))?;
-            return (hooks.custom_quotes)(source["code"].as_str().unwrap_or_default(), symbols);
+            return (hooks.custom_quotes)(
+                source["code"].as_str().unwrap_or_default(),
+                symbols,
+                &args["starts"],
+            );
         }
         let (_, plugin, market) = signal_market(&self.path, source, follow)?;
         let operation = if kind == "broker" {

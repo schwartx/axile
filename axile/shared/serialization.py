@@ -44,7 +44,9 @@ def _snapshot_from_payload(cls: type, value: Any) -> Any:
         for side in ("bids", "asks"):
             data[side] = [tuple(level) for level in data[side]]
         if data.get("follow_events") is not None:
-            data["follow_events"] = [tuple(event) for event in data["follow_events"]]
+            data["follow_events"] = [
+                event if isinstance(event, Mapping) else tuple(event) for event in data["follow_events"]
+            ]
     for name, target in (
         ("positions", list[Position]),
         ("closed_position_fees", list[PositionFee]),

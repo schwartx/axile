@@ -38,7 +38,7 @@ pub struct Strategy {
 pub type Portfolio = dyn Fn(&Account, &str, Option<&str>, &Value) -> Result<Value> + Send + Sync;
 
 pub struct Forms {
-    pub custom_quotes: Box<dyn Fn(&str, Vec<String>) -> Result<Value> + Send + Sync>,
+    pub custom_quotes: Box<dyn Fn(&str, Vec<String>, &Value) -> Result<Value> + Send + Sync>,
     pub algorithms: Box<dyn Fn(&Value) -> Result<()> + Send + Sync>,
     pub notification: Box<dyn Fn(&str) -> Result<()> + Send + Sync>,
     pub default_notification: String,

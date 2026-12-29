@@ -166,9 +166,11 @@ impl AccountWorker {
                 }),
                 forms: Some(Forms {
                     default_notification: settings.default_notification,
-                    custom_quotes: Box::new(move |code, symbols| {
+                    custom_quotes: Box::new(move |code, symbols, starts| {
                         Python::attach(|py| {
-                            let rows = settings.custom_quotes.call1(py, (code, symbols))?;
+                            let rows = settings
+                                .custom_quotes
+                                .call1(py, (code, symbols, json_to_py(py, starts)?))?;
                             codec::payload(rows.bind(py))
                         })
                         .map_err(from_py)
@@ -316,14 +318,14 @@ impl StrategyAccount {
             })
             .map_err(to_py)?
             .into_iter()
-            .map(|(key, q)| (key, PriceData(q)))
+            .map(|(key, q)| (key, PriceData::from(q)))
             .collect())
     }
     fn reference_quote(&self, py: Python<'_>, symbol: &str) -> PyResult<PriceData> {
         let a = self.owner()?;
         let b = a.broker().map_err(to_py)?;
         py.detach(|| b.reference_quote(symbol))
-            .map(PriceData)
+            .map(PriceData::from)
             .map_err(to_py)
     }
     fn portfolio_orders(
@@ -527,6 +529,6 @@ fn quote_map(response: super::broker::Response) -> HashMap<String, PriceData> {
     response
         .quotes
         .into_iter()
-        .map(|q| (q.row.0.clone(), PriceData(q)))
+        .map(|q| (q.row.0.clone(), PriceData::from(q)))
         .collect()
 }

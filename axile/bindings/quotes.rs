@@ -25,12 +25,12 @@ impl Quotes {
         let mut rows = self.lock();
         let row = rows.entry(quote.row.0.clone()).or_default();
         row.update(&mut quote.0, false);
-        PriceData(row.book.clone().unwrap())
+        PriceData::from(row.book.clone().unwrap())
     }
 
     fn __getitem__(&self, symbol: &str) -> PyResult<PriceData> {
         self.get(symbol)
-            .map(PriceData)
+            .map(PriceData::from)
             .ok_or_else(|| PyKeyError::new_err(symbol.to_owned()))
     }
     fn __contains__(&self, symbol: &str) -> bool {
@@ -44,7 +44,7 @@ impl Quotes {
                 rows.get(&s)?
                     .book
                     .clone()
-                    .map(|quote| (s, PriceData(quote)))
+                    .map(|quote| (s, PriceData::from(quote)))
             })
             .collect()
     }
@@ -63,10 +63,10 @@ impl Quotes {
     }
     #[pyo3(name = "get")]
     fn py_get(&self, symbol: &str) -> Option<PriceData> {
-        self.get(symbol).map(PriceData)
+        self.get(symbol).map(PriceData::from)
     }
     #[pyo3(name = "last")]
     fn py_last(&self, symbol: &str) -> Option<PriceData> {
-        self.last(symbol).map(PriceData)
+        self.last(symbol).map(PriceData::from)
     }
 }

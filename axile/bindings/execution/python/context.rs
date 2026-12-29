@@ -239,7 +239,7 @@ impl Leg {
         if let Some(error) = checks.error(&self.symbol, data.as_ref(), "sizing") {
             return self.market_unavailable(py, error);
         }
-        Ok(data.map(PriceData))
+        Ok(data.map(PriceData::from))
     }
     #[getter]
     fn market_volume(&self, py: Python<'_>) -> PyResult<f64> {
@@ -319,7 +319,7 @@ impl Leg {
         self.feed.lock().unwrap().close_stream(id)
     }
     fn _pop_quote(&self, id: u64) -> Option<PriceData> {
-        self.feed.lock().unwrap().pop_quote(id).map(PriceData)
+        self.feed.lock().unwrap().pop_quote(id).map(PriceData::from)
     }
     fn _pop_trade(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         let trade = self.feed.lock().unwrap().pop_trade();

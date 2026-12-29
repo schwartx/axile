@@ -17,7 +17,7 @@ from tests.support._execution_test_support import create_portfolio, signal_accou
 from tests.workflows.test_account_rpc import account_rpc, when_idle
 
 
-def quotes(code, symbols, *, ask=10.0):
+def quotes(code, symbols, starts=None, *, ask=10.0):
     return {
         s: PriceData(
             symbol=s,

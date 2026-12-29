@@ -4,7 +4,13 @@ use std::sync::Arc;
 pub mod validation;
 #[derive(Clone, PartialEq)]
 #[pyclass(frozen, from_py_object, module = "axile.shared._native._trading")]
-pub struct PriceData(pub Quote);
+// 自定义结算事件只走隔离行情进程到模拟柜台的 JSON 通道。
+pub struct PriceData(pub Quote, Option<serde_json::Value>);
+impl From<Quote> for PriceData {
+    fn from(row: Quote) -> Self {
+        Self(row, None)
+    }
+}
 impl std::ops::Deref for PriceData {
     type Target = Quote;
     fn deref(&self) -> &Quote {
@@ -16,8 +22,48 @@ use pyo3::{
     prelude::*,
     types::PyDict,
 };
+fn custom_history<'py>(
+    trading_day: &str,
+    follow_events: Option<&Bound<'py, PyAny>>,
+    extra: Option<&Bound<'py, PyDict>>,
+) -> PyResult<(String, Option<Vec<MarkEvent>>, Option<serde_json::Value>)> {
+    let mut day = trading_day.to_string();
+    let mut history = follow_events.cloned();
+    if let Some(extra) = extra {
+        for (key, value) in extra.iter() {
+            match key.extract::<String>()?.as_str() {
+                "trading_day" if day.is_empty() => day = value.extract()?,
+                "follow_events" if history.is_none() => history = Some(value),
+                name => {
+                    return Err(PyValueError::new_err(format!(
+                        "重复或不支持的行情字段 {name}"
+                    )))
+                }
+            }
+        }
+    }
+    let (follow_events, structured) = match history {
+        Some(value) if !value.is_none() => match value.extract::<Vec<MarkEvent>>() {
+            Ok(rows) => (Some(rows), None),
+            Err(_) => {
+                let rows = super::codec::payload(&value)?;
+                if !rows
+                    .as_array()
+                    .is_some_and(|a| a.iter().all(|e| e.is_object()))
+                {
+                    return Err(PyValueError::new_err(
+                        "行情事件应为三元组列表或事件对象列表",
+                    ));
+                }
+                (None, Some(rows))
+            }
+        },
+        _ => (None, None),
+    };
+    Ok((day, follow_events, structured))
+}
 macro_rules! price_snapshot {
-    ($($name:ident $(: $kind:ident)?),*; $($methods:tt)*) => {
+    (follow_events: events, $($name:ident $(: $kind:ident)?),*; $($methods:tt)*) => {
         snapshot! { PriceData {
             symbol: str = (0),
             last_price: f64 = (1),
@@ -25,7 +71,14 @@ macro_rules! price_snapshot {
             asks: Levels = (3),
             volume: f64 = (4),
             turnover: f64 = (5),
-        } [$($name),*] |_price, _py| {}
+        } [$($name),*] |price, py| {follow_events:price.follow_events(py)?,}
+            #[getter]
+            fn follow_events(&self,py:Python<'_>)->PyResult<Py<PyAny>> {
+                if let Some(events)=&self.1 {
+                    return axile_storage::python::json_to_py(py,events);
+                }
+                pyo3::IntoPyObjectExt::into_py_any(&self.0.follow_events,py)
+            }
             $(
                 #[getter]
                 fn $name(&self,py:Python<'_>)->PyResult<Py<PyAny>>{pyo3::IntoPyObjectExt::into_py_any(&self.$name,py)}
@@ -46,7 +99,7 @@ axile_core::price_fields! { price_snapshot
         event_time_reason="", raw_trading_day="", normalized_date="", price_basis="",
         last_trade_price=None, mark_price=None, quote_to_base_rate=None, follow_events=None,
         sim_time_us=None, sim_seq=None, valid_until_us=None, field_quality=None,
-        error=None))]
+        error=None, extra=None))]
     fn new(
         symbol: String,
         last_price: f64,
@@ -83,14 +136,16 @@ axile_core::price_fields! { price_snapshot
         last_trade_price: Option<f64>,
         mark_price: Option<f64>,
         quote_to_base_rate: Option<f64>,
-        follow_events: Option<Vec<MarkEvent>>,
+        follow_events: Option<&Bound<'_,PyAny>>,
         sim_time_us: Option<i64>,
         sim_seq: Option<i64>,
         valid_until_us: Option<i64>,
         field_quality: Option<std::collections::HashMap<String, String>>,
         error: Option<String>,
-    ) -> Self {
-        Self(Quote {
+        extra: Option<&Bound<'_,PyDict>>,
+    ) -> PyResult<Self> {
+        let (day, follow_events, structured) = custom_history(trading_day, follow_events, extra)?;
+        Ok(Self(Quote {
             row: Arc::new((symbol, last_price, bids, asks, volume, turnover)),
             timestamp,
             update_time,
@@ -100,7 +155,7 @@ axile_core::price_fields! { price_snapshot
             time_basis: time_basis.into(),
             native_symbol: native_symbol.into(),
             exchange_id: exchange_id.into(),
-            trading_day: trading_day.into(),
+            trading_day: day,
             received_at,
             lower_limit_price,
             upper_limit_price,
@@ -127,7 +182,7 @@ axile_core::price_fields! { price_snapshot
             valid_until_us,
             field_quality,
             error,
-        })
+        },structured))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -180,7 +235,7 @@ axile_core::price_fields! { price_snapshot
             raw_trading_day: raw_trading_day.unwrap_or_else(|| self.raw_trading_day.clone()),
             normalized_date: normalized_date.unwrap_or_else(|| self.normalized_date.clone()),
             ..self.0.clone()
-        })
+        },self.1.clone())
     }
 
     #[staticmethod]

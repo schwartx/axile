@@ -171,7 +171,7 @@ pub(in crate::bindings) fn size_weights<'py>(
         for symbol in pending {
             if let Some(mut tick) = fresh.remove(symbol) {
                 tick.valuation_reference = reference;
-                cache.set_item((symbol, reference), PriceData(tick.clone()))?;
+                cache.set_item((symbol, reference), PriceData::from(tick.clone()))?;
                 data.insert(symbol.to_owned(), tick);
             } else {
                 cache.set_item((symbol, reference), py.None())?;
