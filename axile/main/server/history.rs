@@ -161,9 +161,8 @@ async fn detail(
     let id = q
         .optional_int("account_id", i64::MIN, i64::MAX)?
         .ok_or_else(|| Error::invalid("缺少 account_id"))?;
-    let request = json!({"op":"detail", "execution_id":execution, "account_id":id});
-    let mut record = app.operation(execution_read, request).await?;
-    Ok(Json(record["view"].take()))
+    let request = json!({"op":"view", "execution_id":execution, "account_id":id});
+    app.operation(execution_read, request).await.map(Json)
 }
 
 async fn events(

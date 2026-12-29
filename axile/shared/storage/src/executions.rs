@@ -55,7 +55,7 @@ fn database(error: rusqlite::Error) -> String {
     format!("EXECUTION_READ_ERROR: {error}")
 }
 
-fn account_exists(connection: &Connection, account_id: i64) -> Result<(), String> {
+pub(crate) fn account_exists(connection: &Connection, account_id: i64) -> Result<(), String> {
     let exists: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM account WHERE id=?1)",
@@ -65,6 +65,15 @@ fn account_exists(connection: &Connection, account_id: i64) -> Result<(), String
         .map_err(database)?;
     if !exists {
         return Err("ACCOUNT_NOT_FOUND: account does not exist".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn require_complete(id: i64, complete: bool) -> Result<(), String> {
+    if !complete {
+        return Err(format!(
+            "SOURCE_FACTS_INCOMPLETE: record {id}: incomplete business facts"
+        ));
     }
     Ok(())
 }
@@ -182,11 +191,7 @@ fn records(
                 json!(row.get::<_, Option<bool>>(name).map_err(database)?),
             );
         }
-        if !row.get::<_, bool>("facts_complete").map_err(database)? {
-            return Err(format!(
-                "SOURCE_FACTS_INCOMPLETE: record {id}: incomplete business facts"
-            ));
-        }
+        require_complete(id, row.get("facts_complete").map_err(database)?)?;
         let symbol_results = if row.get::<_, bool>("has_symbol_results").map_err(database)? {
             Value::Object(symbols.remove(&id).unwrap_or_default())
         } else {

@@ -43,12 +43,9 @@ export function ExecutionReplayPage() {
   const requestedReturn = (location.state as { replayReturn?: { to?: string; state?: { journalReturn?: string; performanceReturn?: string; signalVisit?: unknown } } } | null)?.replayReturn
   const fromJournal = typeof requestedReturn?.to === 'string' && (requestedReturn.to === journalPath || requestedReturn.to.startsWith(`${journalPath}?`))
   const detailState = requestedReturn?.to === detailPath ? requestedReturn.state : undefined
-  const returnPath = detailState?.journalReturn
-  const journalReturn = typeof returnPath === 'string' && [journalPath, `/accounts/${accountId}/signals`]
-    .some(path => returnPath === path || returnPath.startsWith(`${path}?`)) ? returnPath : undefined
-  const performanceReturn = detailState?.performanceReturn === `/accounts/${accountId}/history` ? detailState.performanceReturn : undefined
+  const { journalReturn, performanceReturn, signalVisit } = detailState ?? {}
   const back: BackLinkProps = fromJournal ? { to: requestedReturn!.to!, label: '返回' + labels.records, viewTransition: false }
-    : { to: detailPath, label: '返回执行详情', viewTransition: false, state: detailState ? { journalReturn, performanceReturn, signalVisit: detailState.signalVisit } : undefined }
+    : { to: detailPath, label: '返回执行详情', viewTransition: false, state: detailState ? { journalReturn, performanceReturn, signalVisit } : undefined }
   return <ReplayRuntimeGate back={back}><OriginalExecutionReplayPage back={back} /></ReplayRuntimeGate>
 }
 
