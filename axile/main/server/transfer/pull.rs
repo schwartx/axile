@@ -115,12 +115,7 @@ pub(super) async fn manual(
 
 fn direct(value: &Value) -> Result<storage::Manifest> {
     let manifest = storage::Manifest::parse(value)?;
-    if manifest.format != 3
-        || manifest
-            .files
-            .keys()
-            .any(|key| key != "database.sqlite3" && !key.starts_with("replay/"))
-    {
+    if manifest.format != 3 {
         return Err(incomplete());
     }
     Ok(manifest)
@@ -315,6 +310,7 @@ async fn receive_batch(app: &App, plan: &Plan, scheduled: bool, client: &Client)
     };
     if delivery.get("receipt").is_none() {
         let manifest = direct(&delivery["manifest"])?;
+        let roots = json!(manifest.algorithm_directories(&local.root));
         let receipt_path = local.root.join(format!("receipt-{}.json", manifest.batch));
         let receipt = if receipt_path.is_file() {
             storage::read_json(&receipt_path)?
@@ -327,10 +323,15 @@ async fn receive_batch(app: &App, plan: &Plan, scheduled: bool, client: &Client)
                 if scheduled && !quiet(app).await {
                     return Ok(json!({"deferred":true}));
                 }
-                let url = endpoint(source, &format!("move/{}/{name}", manifest.batch));
+                let mut url =
+                    reqwest::Url::parse(&endpoint(source, &format!("move/{}", manifest.batch)))
+                        .map_err(|_| incomplete())?;
+                url.path_segments_mut()
+                    .map_err(|_| incomplete())?
+                    .extend(name.split('/'));
                 tokio::select! {
                     _ = app.stop.cancelled() => return Err(incomplete()),
-                    result = recording(client, url, dir.join(name), entry.size) => result?,
+                    result = recording(client, url.into(), dir.join(name), entry.size) => result?,
                 }
             }
             if scheduled && !quiet(app).await {
@@ -338,6 +339,7 @@ async fn receive_batch(app: &App, plan: &Plan, scheduled: bool, client: &Client)
             }
             install(app, &dir, &delivery["manifest"]).await?
         };
+        super::register_code(app, &manifest.source_id, roots).await?;
         delivery["receipt"] = receipt;
         storage::write_json(&state, &delivery)?;
     }

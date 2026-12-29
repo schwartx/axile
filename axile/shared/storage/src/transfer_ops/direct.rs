@@ -396,12 +396,22 @@ pub(super) fn prepare(database: &str, request: &Value) -> Result<Value> {
         executions: execution_digests,
         account: account_digest,
     } = payload(database, start, end, &confirmed_executions, BATCH_SIZE)?;
+    let (code, _) = package::entries(&package::algorithms(request)?)?;
+    let account_digest = if code.is_empty() {
+        account_digest
+    } else {
+        Some(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(&account_digest, &code)).map_err(invalid)?)
+        ))
+    };
     if entries.is_empty()
         && execution_digests.is_empty()
         && (account_digest.is_none() || account_digest == confirmed_account)
     {
         return Ok(json!({"manifest":null}));
     }
+    entries.extend(code);
     entries.insert(
         "database.sqlite3".to_owned(),
         Entry {
@@ -425,6 +435,7 @@ pub(super) fn prepare(database: &str, request: &Value) -> Result<Value> {
         requester: requester.to_owned(),
         files: entries
     });
+    Manifest::parse(&manifest)?;
     let directory = files::root(database)?.join("outbox").join(batch);
     files::mkdir(&directory)?;
     files::write_json(&directory.join("manifest.json"), &manifest)?;
@@ -443,13 +454,20 @@ pub(super) fn file(database: &str, request: &Value) -> Result<Value> {
             .join("manifest.json"),
     )?;
     let manifest = Manifest::parse(&value)?;
-    if manifest.format != 3 || !name.starts_with("replay/") || !manifest.files.contains_key(name) {
-        return Err(invalid("录制未列在迁移清单"));
+    if manifest.format != 3 || name == "database.sqlite3" || !manifest.files.contains_key(name) {
+        return Err(invalid("文件未列在迁移清单"));
     }
-    let path = files::base(database)?.join(name);
+    let path = if name.starts_with("code/") {
+        package::algorithm_path(request, name)?
+    } else {
+        files::base(database)?.join(name)
+    };
     files::reject_links(&path)?;
     if path.metadata().map_err(invalid)?.len() != manifest.files[name].size {
-        return Err(invalid("源录制大小已变化"));
+        return Err(invalid("源文件大小已变化"));
+    }
+    if name.starts_with("code/") && files::digest(&path)? != manifest.files[name].sha256 {
+        return Err(invalid("源算法文件内容已变化"));
     }
     Ok(json!({"path":path}))
 }
@@ -457,12 +475,7 @@ pub(super) fn file(database: &str, request: &Value) -> Result<Value> {
 pub(super) fn receive(database: &str, request: &Value) -> Result<Value> {
     let value = request["manifest"].clone();
     let manifest = Manifest::parse(&value)?;
-    if manifest.format != 3
-        || manifest
-            .files
-            .keys()
-            .any(|name| name != "database.sqlite3" && !name.starts_with("replay/"))
-    {
+    if manifest.format != 3 {
         return Err(invalid("无效在线迁移格式"));
     }
     let staging = Path::new(super::text(request, "staging")?);
@@ -472,7 +485,7 @@ pub(super) fn receive(database: &str, request: &Value) -> Result<Value> {
         if path.metadata().map_err(invalid)?.len() != entry.size
             || files::digest(&path)? != entry.sha256
         {
-            if name.starts_with("replay/") {
+            if name != "database.sqlite3" {
                 return Ok(json!({"corrupt_recording":name}));
             }
             return Err(invalid("迁移文件校验失败"));
@@ -482,12 +495,11 @@ pub(super) fn receive(database: &str, request: &Value) -> Result<Value> {
             .map_err(invalid)?;
         files::sync_directory(path.parent().unwrap())?;
     }
-    if request["rebuild"] == true {
-        return package::install(database, staging, value, manifest);
-    }
-    if !super::raw::install_direct(database, &files::base(database)?, staging, &manifest)? {
-        return Ok(json!({"rebuild_required":true}));
-    }
-    let receipt = package::record_receipt(&files::root(database)?, &value, &manifest)?;
-    Ok(json!({"receipt":receipt}))
+    package::install(
+        database,
+        staging,
+        value,
+        manifest,
+        request["rebuild"] == true,
+    )
 }
