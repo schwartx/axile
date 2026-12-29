@@ -37,8 +37,7 @@ import type { RangeTarget } from '@/features/history/rangeZoom'
 import { useDomainStore } from '@/stores/domain'
 import { useToastStore } from '@/stores/ui'
 import { type RangeKey } from '@/features/history/derive'
-import { settingsFromDraft } from '@/features/history/performance'
-import type { PerformanceSettings } from '@/types/api'
+import { settingsFromDraft, type FeeSettings } from '@/features/history/performance'
 import type { TimeScaleMode } from '@/features/history/timeScale'
 import { useWasmResource } from '@/lib/wasmResources'
 
@@ -150,7 +149,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
   const [markers, setMarkers] = useState(() => performanceViews.get(accountId)?.markers ?? loadPerformanceView(accountId).markers ?? false)
   const [backtestMode, setBacktestMode] = useState<BacktestMode>(() => performanceViews.get(accountId)?.backtestMode ?? loadPerformanceView(accountId).backtestMode ?? 'sized')
   const [draft, setDraft] = useState<{ fee: string } | null>(null)
-  const [saved, setSaved] = useState<PerformanceSettings | null>(null)
+  const [saved, setSaved] = useState<FeeSettings | null>(null)
   const [saving, setSaving] = useState(false)
   const [editingFee, setEditingFee] = useState(false)
   const [saveError, setSaveError] = useState<Error | null>(null)
@@ -335,7 +334,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
         void account.refresh()
         void refresh()
       }
-      if (await updateAccount(accountId, { backtest_fee_rate: parsed.backtest_fee_rate }, apply)) apply()
+      if (await updateAccount(accountId, parsed, apply)) apply()
     } catch (error) {
       if (mounted.current) setSaveError(error instanceof Error ? error : new Error(String(error)))
     } finally {

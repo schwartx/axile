@@ -116,7 +116,6 @@ fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -
             "write_empty_record" | "portfolio_id" => value.is_null() || value.is_i64(),
             "trade_rules" => value.is_null() || value.is_object(),
             "backtest_fee_rate" => value.as_f64().is_some_and(|n| (0.0..1.0).contains(&n)),
-            "backtest_weight_type" => value == "cs",
             "weight_precision" => {
                 axile_storage::account::validate_weight_precision(value).map_err(Error::invalid)?;
                 continue;
