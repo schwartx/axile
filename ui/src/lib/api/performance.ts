@@ -112,6 +112,14 @@ export interface AnalysisChartResponse extends AnalysisChart {
   account_id: number
 }
 
+export interface CapitalPoint {
+  time: string
+  equity: number | null
+  available: number | null
+  currency: string | null
+  percent: number | null
+}
+
 /** A complete lightweight chart. It contains no execution details or holdings. */
 export interface AnalysisChart {
   quote_gaps?: QuoteGap[]
@@ -125,6 +133,7 @@ export interface AnalysisChart {
   computed_at: string | null
   data_until: string | null
   result: Omit<AccountPerformance, 'executions'>
+  capital_usage: CapitalPoint[]
   daily_costs: Record<string, CostSummary>
   events: { time: string; tag: string; text: string; executionId: string | null }[]
   event_count: number

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 import axile.trace as trace_context
 from axile.algorithms.exceptions import AlgorithmParamsError, OrderInputValidationError
 from axile.shared._native import _trading
+from axile.shared.market_data import MarketDataUnavailableError
 from axile.trace import bind as bind_trace
 
 trace = bind_trace(__file__)
@@ -233,23 +234,47 @@ class OrderHandle:
     ) -> Self:
         """仅补可替换余量。定价函数在撤单核清后读取新盘口，返回 None 就不补报。"""
         deadline = self._ctx.now + timeout
+        cancelled = False
         if callable(price):
             # 动态改价会先撤单，必须在旧单仍有效时拦下已知无效的数量。
             if quantity is not None and (isinstance(quantity, bool) or not isfinite(quantity) or quantity <= 0):
                 raise OrderInputValidationError("改价数量必须为正数")
+            started = self._ctx.now
             status = await self._cancel_until(deadline, for_replace=True)
-            trace(self._handle, status, deadline)
-            if status != "cancelled" or self._ctx.now >= deadline:
+            cancel_seconds = self._ctx.now - started
+            trace(self._handle, status, deadline, cancel_seconds)
+            if status != "cancelled":
                 return self
-            price = price(self._ctx.quote)
+            cancelled = True
+            if self._ctx.now >= deadline:
+                raise self._replace_blocked("COMMON.EXECUTION.TIMEOUT", "撤单核清时已到改价截止时间")
+            try:
+                price = price(self._ctx.quote)
+            except MarketDataUnavailableError as exc:
+                raise self._replace_blocked(exc.reason_code, f"重新取价失败，{exc}") from exc
+            except ExecutionError as exc:
+                if exc.code != MarketDataUnavailableError.reason_code:
+                    raise
+                raise self._replace_blocked(exc.code, f"重新取价失败，{exc}") from exc
             trace(self._handle, price, market)
             if price is None:
                 return self
         price, quote = self._ctx._order_price(quantity, price, market)
         request = (quantity, price, market, False)
         trace(self._handle, quantity, price, market, deadline)
-        await self._ctx._receipt(self._ctx._replace(self._handle, request, quote, deadline))
+        try:
+            await self._ctx._receipt(self._ctx._replace(self._handle, request, quote, deadline))
+        except ExecutionError as exc:
+            if not cancelled or exc.code != MarketDataUnavailableError.reason_code:
+                raise
+            raise self._replace_blocked(exc.code, str(exc)) from exc
         return self
+
+    def _replace_blocked(self, code: str, reason: str) -> ExecutionError:
+        """仅在旧单撤销已核清且重挂被明确阻断时补充委托组余量。"""
+        state = self.snapshot()
+        remaining = max(0.0, state.quantity - state.filled_quantity)
+        return ExecutionError(code, f"撤单后重挂失败，委托组剩余 {remaining:g} 未成交，{reason}", True)
 
 
 # 实盘从原生执行腿获得这些成员，仿真由自己的虚拟时钟和账本提供。

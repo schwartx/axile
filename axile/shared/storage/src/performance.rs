@@ -206,7 +206,7 @@ fn can_reanchor(item: &Observation) -> bool {
         })
 }
 
-fn rolling_cutoff(last: i64, range: &str) -> Result<i64, String> {
+pub(crate) fn rolling_cutoff(last: i64, range: &str) -> Result<i64, String> {
     let days = range.parse::<i64>().map_err(|e| e.to_string())?;
     Ok(canonical_time(parse_time(last)? - Duration::days(days)))
 }

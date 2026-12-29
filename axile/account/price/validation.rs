@@ -115,16 +115,22 @@ impl PriceData {
             trace!(symbol, self.received_at);
             return Some("行情接收时间无效");
         }
-        if quote_time_error(self.timestamp, now, MAX_AGE, FUTURE).is_some() {
-            return Some("交易所行情时间过期或超前");
+        if let Some(reason) = quote_time_error(self.timestamp, now, MAX_AGE, FUTURE) {
+            return Some(reason);
         }
-        (self.received_at <= 0. || !(0. ..=MAX_AGE).contains(&(now - self.received_at))).then(
-            || {
-                // @trace 行情接收时间过期或超前
-                trace!(symbol, self.received_at, now, MAX_AGE);
-                "行情接收时间过期或超前"
-            },
-        )
+        let age = now - self.received_at;
+        if self.received_at <= 0. || !(0. ..=MAX_AGE).contains(&age) {
+            // @trace 行情接收时间校验失败
+            trace!(symbol, self.received_at, now, age, MAX_AGE);
+            return Some(if self.received_at <= 0. {
+                "行情接收时间无效"
+            } else if age < 0. {
+                "行情接收时间超前"
+            } else {
+                "行情接收时间已过期"
+            });
+        }
+        None
     }
 }
 

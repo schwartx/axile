@@ -16,6 +16,7 @@ import { StatementProgress } from '@/components/ui/StatementProgress'
 import { Segmented } from '@/components/ui/Segmented'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
+import { CapitalUsage } from '@/features/history/CapitalUsage'
 import { PerformanceChart } from '@/components/viz/PerformanceChart'
 import { PerformanceChartPlaceholder } from '@/features/history/PerformanceChartPlaceholder'
 import { ObservationEndpointPicker } from '@/features/history/ObservationEndpointPicker'
@@ -523,6 +524,7 @@ function AccountHistory({ accountId }: { accountId: number }) {
       <p role="status" className="text-xs leading-5 text-ink-2">{costSymbol === chartSymbol && contributionQuery && !replay.error && !feeInputs.error
         && (replay.value?.length === 0 ? '区间内无有效回测观测' : !replay.value && analysisReady ? '正在读取品种回测' : '')}</p>
     </div>
+    {snapshot && <CapitalUsage key={accountId + ':' + snapshot.version + ':' + displayedRange} points={snapshot.capital_usage ?? []} selection={selection} />}
     {snapshot && <ContributionPanel key={accountId} chart={snapshot} selection={selection} scaleMode={scale} />}
   </section>
 }
