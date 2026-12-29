@@ -7,7 +7,7 @@ import { CenteredModal } from '@/components/ui/CenteredModal'
 import { InkRewrite } from '@/components/ui/InkRewrite'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { CurrentOrdersContent } from '@/features/account/CurrentOrders'
-import { holdingActions, holdingBook, holdingTarget, projectHolding, sameHoldingSymbol, type HoldingAction, type HoldingBook, type HoldingProjection, type HoldingTarget } from '@/features/account/holdingDetailModel'
+import { holdingActions, holdingBook, holdingTarget, projectHolding, sameHoldingSymbol, symbolEntry, type HoldingAction, type HoldingBook, type HoldingProjection, type HoldingTarget } from '@/features/account/holdingDetailModel'
 import { executableTargetFallbackText, quantityText, sizingAvailabilityText, sizingFormulas, sizingNumber, sizingReasonText, weightText } from '@/features/account/sizingEvidenceModel'
 import type { OrdersState } from '@/features/account/useCurrentOrders'
 import { displayCurrencyUnit } from '@/lib/format'
@@ -129,8 +129,8 @@ function CalculationMetadata({ target, observedAt }: { target: TargetWeightSnaps
 function TargetInputFields({ target, symbol, goal, unit }: { target: TargetWeightSnapshot | null; symbol: string; goal: HoldingTarget; unit: string }) {
   const evidence = goal.evidence
   const direct = target?.target_mode === 'quantity' || evidence?.sizing_mode === 'quantity'
-  const rawQuantity = Object.entries(target?.raw_targets ?? {}).find(([key]) => sameHoldingSymbol(key, symbol))?.[1]
-  const strategy = direct ? rawQuantity : evidence?.strategy_weight ?? Object.entries(target?.strategy_weights ?? {}).find(([key]) => sameHoldingSymbol(key, symbol))?.[1]
+  const rawQuantity = direct ? symbolEntry(target?.raw_targets, symbol) : undefined
+  const strategy = direct ? rawQuantity : evidence?.strategy_weight ?? symbolEntry(target?.strategy_weights, symbol)
   return <dl className="grid gap-x-6 sm:grid-cols-2">
     <Field label={direct ? '策略数量目标' : '策略目标权重'} value={direct ? quantityText(strategy, unit) : weightText(strategy)} />
     <Field label={direct ? '直接数量目标' : '账户目标权重'} value={direct ? quantityText(evidence?.raw_quantity ?? rawQuantity, unit) : weightText(goal.weight)} />
