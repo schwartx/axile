@@ -84,11 +84,6 @@ pub(super) struct Setup {
     system_execution_notification_code: Option<String>,
     #[serde(default)]
     environment: Environment,
-    // Accept existing TOML and old clients without publishing retired options.
-    #[serde(default, rename = "app_log_dir", skip_serializing)]
-    _legacy_directory: Option<String>,
-    #[serde(default, rename = "axile_log_rotation", skip_serializing)]
-    _legacy_rotation: Option<String>,
     #[serde(default)]
     algorithm_modules: Vec<String>,
     #[serde(default)]
@@ -104,6 +99,11 @@ pub(crate) struct Settings {
     startup: PathBuf,
     #[serde(flatten)]
     setup: Setup,
+    // 只在加载旧 TOML 时识别已停用的日志项，向导不再接受或写出。
+    #[serde(default, rename = "app_log_dir", skip_serializing)]
+    _legacy_directory: Option<String>,
+    #[serde(default, rename = "axile_log_rotation", skip_serializing)]
+    _legacy_rotation: Option<String>,
     #[serde(default)]
     #[pyo3(get)]
     browser_title: String,

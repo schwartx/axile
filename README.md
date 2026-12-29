@@ -40,6 +40,8 @@ CTP 和掘金分别安装 `axile[ctp]`、`axile[gm]`，平台限制与账户模�
 
 升级前停服并备份数据库，先用副本验证。降包不能恢复旧库；恢复旧备份会丢失之后的新增记录。见[升级与回退](docs/performance/business-facts.md#升级与回退)。
 
+旧配置中的 `app_log_dir` 和 `axile_log_rotation` 已停用。启动时仍可读取旧文件，向导提交时请省略这两个字段。若要手工清理，请先备份配置，只删除对应的两个顶层键，保留其他设置和注释。诊断目录遵循 [Trace 配置](docs/architecture/trace-production.md)。
+
 ### 从源码运行
 
 源码构建需要 Rust、C 编译环境和 [Bun](https://bun.sh/)，步骤见[安装与启动](https://schwartx.github.io/axile/guide/install.html)。发布包已包含原生扩展与 Web 界面，无需自行构建。算法行为见[执行算法](https://schwartx.github.io/axile/reference/algorithms.html)，结果核对见[查看执行结果](https://schwartx.github.io/axile/guide/results.html)。

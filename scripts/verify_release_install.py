@@ -17,11 +17,7 @@ from pathlib import Path, PurePath
 def runtime_config(runtime: PurePath) -> str:
     """使用 TOML 兼容的转义保留 Windows 路径。"""
     database_uri = f"sqlite+aiosqlite:///{(runtime / 'axile.db').as_posix()}"
-    return (
-        f"sqlalchemy_database_uri = {json.dumps(database_uri)}\n"
-        f"app_log_dir = {json.dumps(str(runtime / 'logs'))}\n"
-        'environment = "local"\n'
-    )
+    return f'sqlalchemy_database_uri = {json.dumps(database_uri)}\nenvironment = "local"\n'
 
 
 async def verify_server(runtime: Path, static: Path) -> None:

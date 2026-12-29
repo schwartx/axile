@@ -25,7 +25,7 @@ def observe(args, root, directory, *, worker_script, phase_names):
     (directory / "working.db").chmod(0o600)
     config = directory / "config.toml"
     config.write_text(
-        f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{directory}/working.db"\napp_log_dir = "{directory}/logs"\nenvironment = "local"\n'
+        f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{directory}/working.db"\nenvironment = "local"\n'
     )
     config.chmod(0o600)
     environment = dict(
