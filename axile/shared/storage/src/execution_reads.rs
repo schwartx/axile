@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::business_facts_ops::{find_execution_input, result_symbols, summary_refs};
-use crate::{business_detail, error::AnalysisError, storage_connection};
+use crate::{business_detail, error::AnalysisError, executions, storage_connection};
 
 fn invalid(message: impl Into<String>) -> AnalysisError {
     AnalysisError::new("EXECUTION_READ_ERROR", message.into())
@@ -296,32 +296,34 @@ pub(crate) fn target_sizing_on(
 
 fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     match text(request, "op")? {
-        "detail" => {
-            let Some(record) = record_on(
-                connection,
-                text(request, "execution_id")?,
-                Some(integer(request, "account_id")?),
-            )?
-            else {
+        op @ ("detail" | "view") => {
+            let execution_id = text(request, "execution_id")?;
+            let account_id = integer(request, "account_id")?;
+            let Some(record) = record_on(connection, execution_id, Some(account_id))? else {
                 return Ok(Value::Null);
             };
-            let mut detail = crate::executions::detail(
-                connection,
-                integer(request, "account_id")?,
-                record["id"]
-                    .as_i64()
-                    .ok_or_else(|| invalid("invalid record id"))?,
-            )
+            let id = record["id"]
+                .as_i64()
+                .ok_or_else(|| invalid("invalid record id"))?;
+            let mut detail = if op == "view" {
+                // 视图只需冻结事实，完整记录的品种、成交摘要留给 detail。
+                executions::account_exists(connection, account_id).map_err(invalid)?;
+                executions::require_complete(id, record["facts_complete"] == true)
+                    .map_err(invalid)?;
+                business_detail::read(connection, account_id, id)
+            } else {
+                executions::detail(connection, account_id, id)
+            }
             .map_err(invalid)?;
-            let artifact = connection.query_row("SELECT content FROM execution_artifact WHERE execution_id=?1 AND upper(artifact_type)='ACCOUNT_SNAPSHOT_BEFORE'", [text(request,"execution_id")?], |r| r.get::<_,String>(0)).optional().map_err(sql)?;
+            let artifact = connection.query_row("SELECT content FROM execution_artifact WHERE execution_id=?1 AND upper(artifact_type)='ACCOUNT_SNAPSHOT_BEFORE'", [execution_id], |r| r.get::<_,String>(0)).optional().map_err(sql)?;
             if let Some(content) = artifact {
                 let content: Value =
                     serde_json::from_str(&content).map_err(|e| invalid(e.to_string()))?;
-                let artifact = json!({"execution_id":request["execution_id"],"artifact_type":"account_snapshot_before","content":content});
+                let artifact = json!({"execution_id":execution_id,"artifact_type":"account_snapshot_before","content":content});
                 detail["before_account_assets"] = summary_refs::resolve_artifact_content(
                     connection,
                     &artifact,
-                    Some(integer(request, "account_id")?),
+                    Some(account_id),
                 )?["account_assets"]
                     .clone();
             } else if let Some(input) = record["input_id"].as_str() {
@@ -336,22 +338,26 @@ fn read_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisEr
                     detail["before_account_assets"] = before["account_assets"].clone();
                 }
             }
-            detail["view"] = crate::execution_view::from_facts(
+            let mut view = crate::execution_view::from_facts(
                 &detail["result"],
                 &detail["before_account_assets"],
                 &detail["input"],
             );
             // 终止回执可以没有事件，也可能晚于执行器的品种结果。只在任务已终止时补充终态证据。
-            if detail["task_status"] == "TERMINATED" {
-                detail["view"]["task_status"] = json!("TERMINATED");
-                detail["view"]["termination"] = json!({
-                    "reason": detail["termination_reason"],
-                    "trigger": detail["termination_trigger"],
-                    "mode": detail["termination_mode"],
-                    "forced": detail["termination_forced"],
-                    "cancel_unconfirmed": detail["termination_cancel_unconfirmed"],
+            if record["task_status"] == "TERMINATED" {
+                view["task_status"] = json!("TERMINATED");
+                view["termination"] = json!({
+                    "reason": record["termination_reason"],
+                    "trigger": record["termination_trigger"],
+                    "mode": record["termination_mode"],
+                    "forced": record["termination_forced"],
+                    "cancel_unconfirmed": record["termination_cancel_unconfirmed"],
                 });
             }
+            if op == "view" {
+                return Ok(view);
+            }
+            detail["view"] = view;
             Ok(detail)
         }
         "status" => persisted_status(connection, request),
