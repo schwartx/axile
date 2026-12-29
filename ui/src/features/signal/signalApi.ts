@@ -1,7 +1,7 @@
 import type { Operation } from '@/lib/api/operation'
 import { apiGet, apiTrial } from '@/lib/api/client'
 import type { SignalDailyPnl } from '@/types/api'
-import type { SignalQuoteSource, SignalConfig } from '@/features/signal/signalData'
+import type { SignalQuoteSource, SignalSettings } from '@/features/signal/signalData'
 
 export interface SignalQuoteTestResult {
   operation?: Operation
@@ -21,7 +21,7 @@ export function testSignalQuote(body: {
 }
 
 export function getSignalConfig(accountId: number, signal?: AbortSignal) {
-  return apiGet<{ account_config: SignalConfig }>(`/account/${accountId}/signal-config`, signal)
+  return apiGet<{ account_config: SignalSettings }>(`/account/${accountId}/signal-config`, signal)
 }
 
 export type SignalRecordStatus = 'SUCCEEDED' | 'FAILED' | 'TERMINATED'

@@ -11,7 +11,7 @@ import { SignalSources } from '@/features/signal/SignalSources'
 import { getSignalConfig } from '@/features/signal/signalApi'
 import {
   signalSettingsDraft, parameterConfig, parameterError,
-  signalQuoteConfig, signalQuoteErrors, type SignalConfig,
+  signalQuoteConfig, signalQuoteErrors, type SignalSettings,
 } from '@/features/signal/signalData'
 import { getAccount, UnconfirmedConfig } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
@@ -46,7 +46,7 @@ export function SignalAccountDataPage(props: SignalDataProps) {
 
 function SignalDataEditor({ onExitEditor, id, account, section, market, initial, onSaved, onSavingChange }: SignalDataProps & {
   market: BrokerCapability
-  initial: SignalConfig
+  initial: SignalSettings
 }) {
   const diff = useSavedCodeDiff()
   const parameters = section === 'parameters'
