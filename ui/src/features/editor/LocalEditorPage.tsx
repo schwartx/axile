@@ -4,8 +4,8 @@ import { PythonWorkbench } from '@/components/ui/PythonWorkbench'
 import { PythonWorkbenchPane } from '@/components/ui/PythonWorkbenchPane'
 import type { PythonEditorHandle } from '@/components/ui/PythonFunctionEditor'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { readDrafts, downloadCode, type EditorDraft } from './drafts'
-import { useOfflineEditor } from './offline'
+import { readDrafts, downloadCode, type EditorDraft } from '@/features/editor/drafts'
+import { useOfflineEditor } from '@/features/editor/offline'
 
 function DraftWorkbench({ draft }: { draft: EditorDraft }) {
   const [code, setCode] = useState(draft.code)
@@ -33,12 +33,21 @@ function DraftWorkbench({ draft }: { draft: EditorDraft }) {
 /** This route deliberately mounts outside account polling and the business event stream. */
 export function LocalEditorPage() {
   const [params] = useSearchParams()
+  const requested = params.get('draft') ?? undefined
   const [drafts, setDrafts] = useState<EditorDraft[] | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const offline = useOfflineEditor()
-  useEffect(() => { void readDrafts().then(setDrafts).catch(cause => setError(cause instanceof Error ? cause : new Error(String(cause)))) }, [])
-  const selected = params.get('draft') ?? drafts?.find(item => item.path === window.location.pathname)?.key
-  const draft = drafts?.find(item => item.key === selected)
+  useEffect(() => {
+    let active = true
+    setDrafts(null)
+    setError(null)
+    void readDrafts(requested)
+      .then(rows => requested !== undefined && !rows.length ? readDrafts() : rows)
+      .then(rows => { if (active) setDrafts(rows) })
+      .catch(cause => { if (active) setError(cause instanceof Error ? cause : new Error(String(cause))) })
+    return () => { active = false }
+  }, [requested])
+  const draft = drafts?.find(item => requested === undefined ? item.path === window.location.pathname : item.key === requested)
   return <main className="h-dvh bg-canvas text-ink-1">
     {draft ? <DraftWorkbench key={draft.key} draft={draft} /> : <div className="mx-auto max-w-3xl space-y-5 p-6">
       <h1 className="text-[22px] font-semibold">本地 Python 草稿</h1>
@@ -46,7 +55,7 @@ export function LocalEditorPage() {
       <ErrorNotice intent="read" title="本地草稿读取失败" error={error} />
       {drafts === null && !error && <p>读取草稿…</p>}
       {drafts?.length === 0 && <p>在线打开组合或通知编辑器后，代码会保存到这里。</p>}
-      {selected && drafts && !draft && <p role="alert" className="text-warn">此浏览器中没有对应的草稿。</p>}
+      {requested && drafts && !draft && <p role="alert" className="text-warn">此浏览器中没有对应的草稿。</p>}
       <ul className="divide-y divide-line">{drafts?.map(item => <li key={item.key} className="py-3">
         <a href={`/editor?draft=${encodeURIComponent(item.key)}`} className="text-accent">{item.title} · {item.path}</a>
         <p className="mt-1 text-[12px] text-ink-3">{new Date(item.updatedAt).toLocaleString()}</p>

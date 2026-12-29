@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PythonEditorKind } from '@/components/ui/pythonEditorContract'
-import { canRestoreDraft, draftKey, readDrafts, writeDraft, type EditorDraft } from './drafts'
+import { canRestoreDraft, draftKey, readDrafts, writeDraft, type EditorDraft } from '@/features/editor/drafts'
 
 const DRAFT_TITLE: Record<PythonEditorKind, string> = {
   portfolio: '组合函数',
@@ -28,9 +28,8 @@ export function useLocalDraft(kind: PythonEditorKind, code: string, baseline: st
     setSession(null)
     setError(null)
     setRecovery(null)
-    void readDrafts().then(drafts => {
+    void readDrafts(key).then(([stored]) => {
       if (!alive) return
-      const stored = drafts.find(draft => draft.key === key)
       const metadata = stored?.kind === kind ? { key, kind, path: stored.path, title: stored.title }
         : { key, kind, path, title: DRAFT_TITLE[kind] }
       setSession({ metadata, revision: stored?.revision ?? null, queue: Promise.resolve(), failed: false, saved: stored })

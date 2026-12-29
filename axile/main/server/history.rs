@@ -234,14 +234,20 @@ async fn signal_account(app: &App, id: i64) -> Result<Value> {
     Ok(account["account_config"].take())
 }
 
-// 只返回编辑页的字段。旧配置缺少可选项时补默认值，显式 null 和空列表分别保留。
-fn signal_fields(saved: &mut Value, defaults: &Value, required: &[&str]) -> Result<()> {
+fn signal_required(saved: &Value, required: &[&str]) -> Result<()> {
     let fields = saved
-        .as_object_mut()
+        .as_object()
         .ok_or_else(|| Error::internal("调仓信号配置无效"))?;
     if let Some(key) = required.iter().find(|key| !fields.contains_key(**key)) {
         return Err(Error::internal(format!("调仓信号配置缺少 {key}")));
     }
+    Ok(())
+}
+
+// 只返回编辑页的字段。旧配置缺少可选项时补默认值，显式 null 和空列表分别保留。
+fn signal_fields(saved: &mut Value, defaults: &Value, required: &[&str]) -> Result<()> {
+    signal_required(saved, required)?;
+    let fields = saved.as_object_mut().unwrap();
     let defaults = defaults.as_object().unwrap();
     fields.retain(|key, _| required.contains(&key.as_str()) || defaults.contains_key(key));
     for (key, value) in defaults {
@@ -280,29 +286,26 @@ async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Js
             }
         }
     }
-    signal_assets(&mut config["manual_assets"])?;
+    let assets = &config["manual_assets"];
+    check_signal_assets(assets)?;
+    config["manual_assets"] = json!({"currency":assets["currency"]});
     let mut response = json!({});
     response["account_config"] = config;
     Ok(Json(response))
 }
 
-fn signal_assets(assets: &mut Value) -> Result<()> {
-    signal_fields(
-        assets,
-        &json!({"positions":null}),
-        &["total_asset", "available_cash", "currency"],
-    )?;
+// 保留已存资料的结构检查。编辑页只读币种，不生成持仓、费用的账本快照。
+fn check_signal_assets(assets: &Value) -> Result<()> {
+    signal_required(assets, &["total_asset", "available_cash", "currency"])?;
     if assets["positions"].is_null() {
         return Ok(());
     }
     let positions = assets["positions"]
-        .as_array_mut()
+        .as_array()
         .ok_or_else(|| Error::internal("调仓信号期初持仓无效"))?;
-    let (position, fee) = crate::runtime::ledger::snapshot::position_defaults();
     for row in positions {
-        signal_fields(
+        signal_required(
             row,
-            &position,
             &[
                 "symbol",
                 "direction",
@@ -311,11 +314,14 @@ fn signal_assets(assets: &mut Value) -> Result<()> {
                 "market_value",
             ],
         )?;
-        let fees = row["fee_rows"]
-            .as_array_mut()
-            .ok_or_else(|| Error::internal("调仓信号持仓费用无效"))?;
-        for item in fees {
-            signal_fields(item, &fee, &["symbol", "direction", "volume_multiple"])?;
+        let Some(fees) = row.get("fee_rows") else {
+            continue;
+        };
+        for item in fees
+            .as_array()
+            .ok_or_else(|| Error::internal("调仓信号持仓费用无效"))?
+        {
+            signal_required(item, &["symbol", "direction", "volume_multiple"])?;
         }
     }
     Ok(())

@@ -35,13 +35,13 @@ function validDraft(value: unknown): value is EditorDraft {
     && draft.path.startsWith('/') && !draft.path.startsWith('//')
 }
 
-export async function readDrafts(): Promise<EditorDraft[]> {
+export async function readDrafts(key?: string): Promise<EditorDraft[]> {
   const db = await openDatabase()
   return new Promise((resolve, reject) => {
-    const request = db.transaction('drafts').objectStore('drafts').getAll()
+    const request = db.transaction('drafts').objectStore('drafts').getAll(key)
     request.onsuccess = () => {
       if (!request.result.every(validDraft)) { reject(new Error('本地草稿数据损坏，未覆盖原记录')); return }
-      resolve(request.result.sort((a: EditorDraft, b: EditorDraft) => b.updatedAt - a.updatedAt))
+      resolve(key === undefined ? request.result.sort((a: EditorDraft, b: EditorDraft) => b.updatedAt - a.updatedAt) : request.result)
     }
     request.onerror = () => reject(request.error)
   })

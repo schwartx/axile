@@ -54,9 +54,9 @@ interface ContractRules { broker_type: string; fee_bps: number; tiers: Record<st
 export interface TierDraft { symbol: string; cap: string; percent: string; leverage: string }
 export const emptyTier: TierDraft = { symbol: '*', cap: '', percent: '', leverage: '' }
 
-export interface SignalConfig {
+export interface SignalSettings {
   contract_rules?: ContractRules | null
-  manual_assets: SignalAssetSnapshot | null
+  manual_assets: Pick<SignalAssetSnapshot, 'currency'> | null
   account_code: string | null
   follow_fee_bps?: number
   follow_hedge?: boolean
@@ -66,6 +66,10 @@ export interface SignalConfig {
   follow_today_first?: boolean
   follow_single_margin?: boolean
   quote_source: SignalQuoteSource
+}
+
+export interface SignalConfig extends SignalSettings {
+  manual_assets: SignalAssetSnapshot | null
 }
 
 export interface PositionDraft {
@@ -156,7 +160,7 @@ def fetch_quotes(symbols: list[str]) -> dict[str, PriceData]:
 }
 
 // 设置只编辑行情和合约参数，期初资产与持仓表单仅在开户时使用。
-export function signalSettingsDraft(config: SignalConfig, currency = initialSignalDraft.currency): SignalDraft {
+export function signalSettingsDraft(config: SignalSettings, currency = initialSignalDraft.currency): SignalDraft {
   const quotes = config.quote_source
   return {
     ...initialSignalDraft,
