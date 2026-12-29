@@ -290,17 +290,11 @@ impl StandaloneReports {
         &self,
         py: Python<'_>,
         wallet: WalletSnapshot,
-        funds: &Bound<'_, PyAny>,
+        funds: WalletFunds,
         details: Vec<WalletDetail>,
         revision: u64,
         scope: (Option<String>, bool),
     ) -> PyResult<Option<PyAssets>> {
-        let funds = if funds.len()? == 4 {
-            let (total, cash, time, version) = funds.extract()?;
-            (total, cash, time, version, None)
-        } else {
-            funds.extract::<WalletFunds>()?
-        };
         let view = {
             let mut book = self.ledger.lock();
             if !book
