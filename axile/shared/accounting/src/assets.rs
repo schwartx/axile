@@ -159,6 +159,16 @@ impl Basis {
         header
     }
 
+    pub fn reference_price(&self, symbol: &str) -> Option<(f64, &'static str)> {
+        let row = &self.rows[*self.symbols.get(symbol)?.first()?];
+        let source = match row.8 .6 .2.as_deref()? {
+            "ctp_day_close" => "ctp_day_close",
+            "ctp_pre_settlement" => "ctp_pre_settlement",
+            _ => return None,
+        };
+        Some((row.6?, source))
+    }
+
     pub fn snapshot_price(&self, symbol: &str) -> Option<f64> {
         self.rows[*self.symbols.get(symbol)?.first()?].6
     }

@@ -1,3 +1,4 @@
+import { referencePriceLabel } from '@/features/account/positionRecordsModel'
 import { memo, useMemo } from 'react'
 import { NumberTicker } from '@/components/ui/NumberTicker'
 import { holdingPnl, holdingWeightPercent, type Estimate, type EstimatedPosition } from '@/features/account/equityStream'
@@ -58,7 +59,7 @@ const HoldingRow = memo(function HoldingRow({ pos, showSymbol, basis, base, toda
   return <tr className="border-t border-line">
     {showSymbol && <td className="text-left">{pos.symbol}</td>}
     <td className={long ? 'text-up' : 'text-down'}>{long ? '多' : '空'} {pos.volume}{shares ? ' 股' : !mark && ' 手'}</td>
-    <td title={pos.quoteTime ? formatObservedAt(pos.quoteTime, today, 'second') : undefined}>{pos.price ?? '—'}{pos.closed && <span className="ml-1 text-xs text-ink-3">休市</span>}</td>
+    <td title={pos.quoteTime ? formatObservedAt(pos.quoteTime, today, 'second') : undefined}>{pos.price ?? '—'}{pos.closed && <span className="ml-1 text-xs text-ink-3">{referencePriceLabel(pos.valuationSource) ?? '休市'}</span>}</td>
     <td>{positionDecimalText(pos.marketValue)}</td>
     <td>{weight}</td>
     <td><EstimatePnl value={holdingPnl(pos)} /></td>

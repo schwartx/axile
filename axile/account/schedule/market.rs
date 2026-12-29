@@ -18,6 +18,21 @@ pub(in crate::runtime) fn trading_day(local: Local) -> Result<String> {
         .ok_or_else(|| Error::unavailable("交易日历不可用，无法确认交易日"))
 }
 
+/// 仅无夜盘品种在上个日盘收盘至本交易日开盘之间可用参考货值。
+pub(in crate::runtime) fn reference_day(
+    now: Local,
+    day: NaiveDate,
+    windows: axile_accounting::china_futures::Windows,
+) -> Option<NaiveDate> {
+    let open = windows.first()?.0;
+    if open >= NIGHT.0 || calendar::is_trading_day(day) != Some(true) {
+        return None;
+    }
+    let previous = calendar::previous_trading_day(day)?;
+    let current = (now.date_naive(), time(now));
+    (current >= (previous, windows.last()?.1) && current < (day, open)).then_some(previous)
+}
+
 /// 休市可以沿用同交易日的成交价，跨结算日则必须更新持仓基准。
 pub(in crate::runtime) fn futures_valuation_window(
     now: Local,

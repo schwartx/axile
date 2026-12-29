@@ -13,7 +13,7 @@ use axile_accounting::market::{midnight, time, MarketSchedule, MarketSession};
 use chrono::Duration;
 pub use cron::Cron;
 use market::{contains, minute};
-pub(super) use market::{futures_valuation_window, trading_day};
+pub(super) use market::{futures_valuation_window, reference_day, trading_day};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;

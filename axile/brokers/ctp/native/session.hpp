@@ -2,6 +2,7 @@
 #include "fields.hpp"
 #include "trace.hpp"
 #include <chrono>
+#include <cstring>
 #include <condition_variable>
 #include <filesystem>
 #include <map>
@@ -249,6 +250,14 @@ struct Connection {
             throw rejected(removed, "UnSubscribeMarketData");
     }
 
+    // 收盘字段可以在相同时间戳下修订，独立于盘口推送。
+    void report_close(const Depth &r, const Contract &spec) {
+        double close = price(r.ClosePrice), previous = price(r.PreClosePrice);
+        if (close || previous)
+            event("day_close", {{"symbol", spec.key}, {"day", field(r.TradingDay)},
+                                {"close", close}, {"previous", previous}});
+    }
+
     int price_data(const Depth &r, const Contract &spec, const AxCall *reply = nullptr) {
         AxLevel bids[5], asks[5];
         AxQuote q{};
@@ -284,6 +293,7 @@ struct Connection {
         q.time_basis = view("exchange");
         q.price_basis = view("last");
         if (reply) {
+            report_close(r, spec);
             reply->quotes(reply->ctx, &q, 1);
             return 0;
         }
@@ -377,15 +387,20 @@ struct MdSpi final : CThostFtdcMdSpi {
             return;
         c.receive([&] {
             Contract spec;
+            bool changed;
             {
                 std::lock_guard lock(c.mutex);
                 auto it = c.subscriptions.find(field(p->InstrumentID));
                 if (!c.market_up || it == c.subscriptions.end() || !it->second.error.empty())
                     return 0;
                 spec = it->second.spec;
+                const auto &old = it->second.book;
+                changed = !old || old->PreClosePrice != p->PreClosePrice || old->ClosePrice != p->ClosePrice ||
+                          std::memcmp(old->TradingDay, p->TradingDay, sizeof(p->TradingDay)) != 0;
                 it->second.book = *p;
             }
             c.updated.notify_all();
+            if (changed) c.report_close(*p, spec);
             return c.price_data(*p, spec);
         });
     }

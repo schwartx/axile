@@ -106,6 +106,7 @@ impl Prices {
             &Basis,
             &str,
             Option<&PriceData>,
+            &crate::runtime::quotes::Cache,
         ) -> Option<(Market, Option<String>, Option<f64>)>,
     ) -> bool {
         let Sample {
@@ -138,6 +139,7 @@ impl Prices {
                 }
             }
             let rows = &mut *cache;
+            let mut pending = rows.changes.take().unwrap_or_default();
             let mut update = |key: std::borrow::Cow<'_, str>| {
                 let symbol = key.as_ref();
                 let old = self.values.get_mut(symbol);
@@ -151,7 +153,7 @@ impl Prices {
                         r.last.as_ref()
                     }
                 });
-                let (market, stamp, expires) = select(basis, symbol, q)?;
+                let (market, stamp, expires) = select(basis, symbol, q, rows)?;
                 if let Some(end) = expires {
                     self.until = Some(self.until.map_or(end, |v| v.min(end)));
                 }
@@ -169,7 +171,6 @@ impl Prices {
                 }
                 Some(())
             };
-            let pending = rows.changes.get_or_insert_with(HashSet::new);
             let ok = if refresh {
                 pending.clear();
                 book.symbols()
@@ -178,6 +179,7 @@ impl Prices {
             } else {
                 pending.drain().all(|s| update(s.into()).is_some())
             };
+            rows.changes = Some(pending);
             if !ok {
                 self.layout = None;
                 book.reset_marks();
@@ -198,7 +200,12 @@ fn positions(
     prices: &mut Prices,
     reader: &mut Rows,
     sample: Sample<'_>,
-    select: impl Fn(&Basis, &str, Option<&PriceData>) -> Option<(Market, Option<String>, Option<f64>)>,
+    select: impl Fn(
+        &Basis,
+        &str,
+        Option<&PriceData>,
+        &crate::runtime::quotes::Cache,
+    ) -> Option<(Market, Option<String>, Option<f64>)>,
 ) -> Result<Estimate> {
     let Sample {
         ledger,
@@ -241,7 +248,10 @@ fn positions(
             if !stock && !row.5 {
                 return position(row, None, None, stock);
             }
-            position(row, market.price, stamp.as_deref(), stock)
+            let mut result = position(row, market.price, stamp.as_deref(), stock);
+            result.valuation_source = market.reference.map(str::to_owned);
+            result.valuation_reference = market.reference.map(|_| true);
+            result
         })
         .collect();
     Ok((
@@ -330,7 +340,7 @@ impl Account {
                 revision: None,
                 until: Some(end as f64),
             },
-            |basis, symbol, q| {
+            |basis, symbol, q, _| {
                 let mut market = Market {
                     price: basis.snapshot_price(symbol),
                     closed,
@@ -391,7 +401,7 @@ impl Account {
                 revision: Some(revision),
                 until: None,
             },
-            |basis, symbol, q| {
+            |basis, symbol, q, cache| {
                 let (_, _, windows) = axile_accounting::china_futures::scope(symbol)?;
                 let (closed, valid, next) =
                     crate::runtime::schedule::futures_valuation_window(point, date, windows);
@@ -399,8 +409,25 @@ impl Account {
                     unit: None,
                     closed,
                     valid: valid && basis.matches_day(&day),
+                    reference: None,
                     price: None,
                 };
+                if market.valid && self.plugin.id() == "ctp" {
+                    if let Some(previous) =
+                        crate::runtime::schedule::reference_day(point, date, windows)
+                    {
+                        market.closed = true;
+                        if let Some((price, source)) = cache
+                            .close(symbol, previous)
+                            .map(|p| (p, "ctp_day_close"))
+                            .or_else(|| basis.reference_price(symbol))
+                        {
+                            market.price = Some(price);
+                            market.reference = Some(source);
+                        }
+                        return Some((market, None, next));
+                    }
+                }
                 let Some(q) = q.filter(|q| {
                     market.valid
                         && q.timestamp > 0

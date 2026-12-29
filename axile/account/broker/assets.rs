@@ -361,6 +361,8 @@ impl Broker {
         symbol: &str,
         specs: &crate::instrument::Rows,
         cache_only: bool,
+        trading_day: &str,
+        settlement: Option<f64>,
     ) -> (Option<f64>, assets::Observation) {
         let missing = |reason: &str| {
             (
@@ -381,9 +383,34 @@ impl Broker {
         {
             let result = self.request_quotes(&[symbol], QuoteUse::Snapshot, specs);
             quote = cache.last(symbol);
-            if result.is_err() && quote.is_none() {
+            if result.is_err() && quote.is_none() && a.plugin.id() != "ctp" {
                 return missing("quote_query_failed");
             }
+        }
+        if a.plugin.id() == "ctp" {
+            let day = chrono::NaiveDate::parse_from_str(trading_day, "%Y%m%d").ok();
+            let previous = day
+                .zip(axile_accounting::china_futures::scope(symbol))
+                .and_then(|(day, (_, _, windows))| {
+                    crate::runtime::schedule::reference_day(a.clock.shanghai(), day, windows)
+                });
+            if let Some(previous) = previous {
+                let close = cache.lock().close(symbol, previous);
+                let source = if close.is_some() {
+                    "ctp_day_close"
+                } else {
+                    "ctp_pre_settlement"
+                };
+                return match close.or(settlement) {
+                    Some(price) => (
+                        Some(price),
+                        (None, None, Some(source.into()), true, None, None, None),
+                    ),
+                    None => missing("missing_quote"),
+                };
+            }
+            quote = quote
+                .filter(|q| q.trading_day == trading_day && q.timestamp as f64 <= now() * 1000.);
         }
         let Some(q) = quote else {
             return missing("missing_quote");
@@ -442,6 +469,16 @@ impl Broker {
         let mut details = Vec::<Detail>::new();
         let mut closed = Vec::new();
         let mut totals = Vec::new();
+        // 多空、投保分行时，同合约只能使用一致的昨结。
+        let mut settlements = std::collections::HashMap::new();
+        for p in groups.values().flatten().filter(|p| p.volume > 0.) {
+            if let Some(price) = p.previous_settlement_price.filter(|v| *v > 0.) {
+                let agreed = settlements.entry(p.symbol.clone()).or_insert(Some(price));
+                if *agreed != Some(price) {
+                    *agreed = None;
+                }
+            }
+        }
         let mut observations = std::collections::HashMap::new();
         for ((symbol, long), group) in groups {
             let unit = specs.get(&symbol).map(|s| s.multiplier);
@@ -503,7 +540,16 @@ impl Broker {
             let profit: Option<f64> = fees.iter().map(|fee| fee.2 .2).sum();
             let (price, observation) = observations
                 .entry(symbol.clone())
-                .or_insert_with(|| self.position_quote(a, &symbol, &specs, cache_only))
+                .or_insert_with(|| {
+                    self.position_quote(
+                        a,
+                        &symbol,
+                        &specs,
+                        cache_only,
+                        &cash.trading_day,
+                        settlements.get(&symbol).copied().flatten(),
+                    )
+                })
                 .clone();
             let (value, average) = valuation::value(volume, unit.unwrap_or_default(), cost, price);
             let data = (

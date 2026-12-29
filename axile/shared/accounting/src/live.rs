@@ -32,6 +32,7 @@ pub struct Market {
     pub unit: Option<f64>,
     pub closed: bool,
     pub valid: bool,
+    pub reference: Option<&'static str>,
 }
 
 impl Default for Market {
@@ -41,6 +42,7 @@ impl Default for Market {
             unit: None,
             closed: false,
             valid: true,
+            reference: None,
         }
     }
 }
@@ -276,7 +278,13 @@ impl LiveLedger {
                 if let Some(asset) = &leg.data.wallet_asset {
                     quote.wallet_rate = Some(self.wallet.rates.contribution(asset));
                 }
-                leg.mark(quote)
+                let mut mark = leg.mark(quote);
+                // 休市参考价只解释货值，不能重复计入柜台已结算的盈亏。
+                if m.reference.is_some() && mark.closed && leg.position.qty > 0. {
+                    mark.change = mark.value.map(|_| 0.);
+                    mark.daily = leg.data.profit;
+                }
+                mark
             });
             expired |= !mark.valid;
             projected |= leg.data.frozen_change != 0.;
@@ -300,6 +308,36 @@ impl LiveLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_reference_changes_notional_only() {
+        let mut ledger = LiveLedger::new(AccountLedger::new(1000., vec![]), 1000., Some(0.));
+        ledger.apply("A", 1, 1., 100., Offset::Open { today: true }, Some(10.));
+        let mut cursor = MarkCursor::default();
+        let reference = Market {
+            price: Some(101.),
+            closed: true,
+            reference: Some("ctp_day_close"),
+            ..Market::default()
+        };
+        let result = ledger.mark_with(
+            &mut cursor,
+            |_| reference,
+            |_, _, mark| {
+                assert_eq!(mark.value, Some(1010.));
+            },
+        );
+        assert_eq!(result.0, Some(1000.));
+        ledger.quote_changed("A", true);
+        let open = Market {
+            price: Some(101.),
+            ..Market::default()
+        };
+        assert_eq!(
+            ledger.mark_with(&mut cursor, |_| open, |_, _, _| {}).0,
+            Some(1010.)
+        );
+    }
 
     // 价格未变的平仓也必须撤下旧行，已实现价差不能随行消失或在下一次更新重复计入。
     #[test]

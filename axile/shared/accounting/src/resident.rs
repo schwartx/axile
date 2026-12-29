@@ -119,7 +119,13 @@ fn snapshot(basis: &mut BasisRow, day: &str) -> LedgerResult<AccountLedger> {
                 today: today.unwrap_or_default(),
                 cost,
                 previous_settlement,
-                price,
+                // 休市货值不作为日盘恢复后的权益基准，基准来自柜台成本和持仓盈亏。
+                price: price.filter(|_| {
+                    !matches!(
+                        detail.8 .6 .2.as_deref(),
+                        Some("ctp_day_close" | "ctp_pre_settlement")
+                    )
+                }),
                 profit,
             },
             unit,

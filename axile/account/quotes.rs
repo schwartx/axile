@@ -59,11 +59,33 @@ pub struct Quotes(Arc<Mutex<Cache>>);
 #[derive(Default)]
 pub struct Cache {
     pub rows: HashMap<String, Entry>,
+    // 按所对应的日盘日期缓存正式收盘价，不进入盘口、成交或下单参考价。
+    closes: HashMap<String, (chrono::NaiveDate, f64)>,
     // 与行情写入共用一把锁。仅账户估值消费变化，订阅者独立读取账本行版本。
     pub changes: Option<HashSet<String>>,
 }
 
 impl Cache {
+    pub fn record_close(&mut self, symbol: &str, day: chrono::NaiveDate, price: f64) -> bool {
+        if self
+            .closes
+            .get(symbol)
+            .is_some_and(|&(old, value)| old > day || (old == day && value == price))
+        {
+            return false;
+        }
+        self.closes.insert(symbol.into(), (day, price));
+        self.changed(symbol);
+        true
+    }
+
+    pub fn close(&self, symbol: &str, day: chrono::NaiveDate) -> Option<f64> {
+        self.closes
+            .get(symbol)
+            .filter(|(date, _)| *date == day)
+            .map(|(_, p)| *p)
+    }
+
     pub fn apply(&mut self, quote: &mut PriceData, strict: bool) -> bool {
         let updated = self
             .rows

@@ -180,3 +180,9 @@ export function positionDetails(position: Position, broker_type?: string): { key
 export function positionValueLabel(broker_type?: string, positions: Position[] = []): string {
   return broker_type === 'ctp' || broker_type === 'tq' ? '货值' : !columns[broker_type ?? ''] && positions.some(position => Object.hasOwn(positionAttributes(position), 'native_notional')) ? '名义价值' : '市值'
 }
+
+export function referencePriceLabel(source: unknown) {
+  if (source === 'ctp_day_close') return '日盘收盘价'
+  if (source === 'ctp_pre_settlement') return '昨结价'
+  return null
+}

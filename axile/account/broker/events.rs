@@ -342,6 +342,34 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
         match text(&name)? {
             "observation" => a.observe(data),
             "read_only_orders" => host.set_read_only_orders(a, data)?,
+            "day_close" => {
+                use axile_accounting::{calendar, china_futures};
+                let symbol = string("symbol")?;
+                let Ok(day) = chrono::NaiveDate::parse_from_str(string("day")?, "%Y%m%d") else {
+                    return Ok(());
+                };
+                if !china_futures::scope(symbol)
+                    .is_some_and(|(_, _, windows)| windows[0].0 < china_futures::NIGHT.0)
+                {
+                    return Ok(());
+                }
+                let mut prices = host.quotes.lock();
+                let mut changed = false;
+                for (key, date) in [
+                    ("previous", calendar::previous_trading_day(day)),
+                    ("close", Some(day)),
+                ] {
+                    if let (Some(date), Some(price)) =
+                        (date, data[key].as_f64().filter(|p| *p > 0.))
+                    {
+                        changed |= prices.record_close(symbol, date, price);
+                    }
+                }
+                drop(prices);
+                if changed {
+                    a.notify(Topic::Estimate);
+                }
+            }
             "market_changed" => {
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);

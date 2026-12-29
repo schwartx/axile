@@ -5,7 +5,7 @@ import { useRecordDetails } from '@/features/account/useRecordDetails'
 import { ChevronDown } from 'lucide-react'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { RECORD_ROW, RecordTable, type RecordColumn } from '@/features/account/RecordTable'
-import { positionAttributes, positionEvidence, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject } from '@/features/account/positionRecordsModel'
+import { referencePriceLabel, positionAttributes, positionEvidence, positionColumns, positionColumnText, positionCommonNumber, positionCurrencyUnit, positionDecimalText, positionDetails, positionDirection, positionNumber, positionText, positionValueLabel, recordObject } from '@/features/account/positionRecordsModel'
 import type { PositionColumn, Position } from '@/features/account/positionRecordsModel'
 import { isLivePosition, type savedSignalObservation } from '@/lib/derive'
 import type { BrokerCapability } from '@/types/api'
@@ -33,7 +33,7 @@ function PositionPanel({ position, broker_type }: { position: Position; broker_t
     ['原生品种代码', detail.nativeSymbol || extra.gm_symbol || extra.tq_symbol], ['计价币种', positionCurrencyUnit(detail.quoteAsset ?? extra.quote_asset)],
     ['组合持仓来源', detail.combinationOrigin ?? extra.combination_origin],
     ['估值价格', detail.lastPrice != null ? positionDecimalText(detail.lastPrice) : extra.valuation_status === 'priced' ? positionDecimalText(extra.last_price) : provenance.source === 'tq_last_price' ? positionDecimalText(provenance.price) : null], ['合约乘数', detail.volumeMultiple ?? extra.volume_multiple ?? provenance.multiplier],
-    ['行情时间', detail.quoteUpdateTime ?? extra.quote_update_time ?? provenance.quote_time], ['估值来源', detail.valuationSource ?? extra.valuation_source ?? provenance.source],
+    ['行情时间', detail.quoteUpdateTime ?? extra.quote_update_time ?? provenance.quote_time], ['估值来源', referencePriceLabel(detail.valuationSource ?? extra.valuation_source) ?? detail.valuationSource ?? extra.valuation_source ?? provenance.source],
     ['估值状态', extra.valuation_status], ['估值缺失原因', detail.valuationReason ?? extra.valuation_reason ?? provenance.reason],
   ].filter(([, value]) => value != null && value !== '')
   return <div className="@container pb-4 text-xs text-ink-2">
@@ -55,13 +55,14 @@ const PositionRow = memo(function PositionRow({ position, label, broker_type, un
   }
   const value = positionDecimalText(positionCommonNumber(position, 'market_value', broker_type))
   const currencyUnit = positionCurrencyUnit(currency)
+  const source = referencePriceLabel(isLivePosition(position) ? position.valuationSource : position.valuation_source ?? positionEvidence(position).valuation_source)
   return <tbody className="border-b border-line" data-activity-record>
     <tr className={RECORD_ROW} data-activity-row>
       <td className="font-medium"><OverflowText text={label} className="w-full" /></td>
       <td>{positionDirection(position)}</td>
       <td className="num text-right" data-numeric><OverflowText text={quantity('volume')} /></td>
       <td className="num text-right" data-numeric><OverflowText text={quantity('available_volume')} /></td>
-      <td className="num text-right" data-numeric><OverflowText text={value !== '—' && currencyUnit ? `${value} ${currencyUnit}` : value} /></td>
+      <td className="num text-right" data-numeric><OverflowText text={value !== '—' && currencyUnit ? `${value} ${currencyUnit}` : value} />{source && <span className="block text-xs text-ink-3">{source}</span>}</td>
       {columns.map(column => {
         const pnl = column.pnl ? positionNumber(attrs[column.key]) : null
         return <td key={column.key} data-numeric className={`num text-right ${pnl == null || pnl === 0 ? '' : pnl > 0 ? 'text-up' : 'text-down'}`}><OverflowText text={positionColumnText(position, column, broker_type)} /></td>
