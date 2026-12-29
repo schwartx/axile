@@ -1,5 +1,5 @@
-import { ChevronDown, CircleHelp } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { DatePicker } from '@/components/ui/DatePicker'
 import { formatDay, parseDay } from '@/components/ui/datePickerModel'
@@ -57,14 +57,14 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     request.current = controller
     // 交易日输入框即将禁用，键盘提交时把焦点移到查询按钮；点击其他入口则保留原焦点。
     if (document.activeElement instanceof HTMLInputElement) submitButton.current?.focus()
-    setDay(day)
-    setDocuments(null)
+    if (!local.includes(day)) setDocuments(null)
     setError('')
     setBusy(true)
     setConfirm(false)
     try {
       const result = await getSettlementStatement(accountId, day, controller.signal, refresh)
       if (!controller.signal.aborted) {
+        setDay(day)
         setDocuments(result.documents)
         setCached(!!result.local)
         const doc = result.documents[0]
@@ -81,6 +81,10 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     }
   }
 
+  const dates = useMemo(() => local.toSorted(), [local])
+  const earlier = day ? dates.findLast(d => d < day) : dates.at(-1)
+  const later = day && dates.find(d => d > day)
+  const stepStyle = "grid size-7 place-items-center rounded-md hover:bg-fill disabled:pointer-events-none disabled:opacity-30"
   const version = documents?.[0]?.downloaded_at_us
   async function remove(version: number) {
     setBusy(true)
@@ -96,9 +100,13 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
   return <>
     <form onSubmit={event => { event.preventDefault(); void query() }} className="ml-auto flex w-fit flex-wrap items-center gap-2 text-sm">
       <span className="text-ink-2">交易日</span>
+      <button type="button" aria-label="上一份本地结算单" disabled={busy || !earlier} className={stepStyle}
+        onClick={() => void query(false, earlier)}><ChevronLeft size={16} /></button>
       <DatePicker ariaLabel="交易日" markedDays={local} describedBy={dateHintId} value={day} max={today} disabled={busy} className="flex-[1_1_8.5rem]"
         shortcut={{ label: '上一交易日', day: previousDay }}
         onChange={value => { setDay(value); setConfirm(false); setDocuments(null); setError('') }} />
+      <button type="button" aria-label="下一份本地结算单" disabled={busy || !later} className={stepStyle}
+        onClick={() => void query(false, later)}><ChevronRight size={16} /></button>
       <button type="submit" ref={submitButton} aria-disabled={busy}
         className="cursor-pointer rounded-md border border-line px-2.5 py-1 hover:bg-fill aria-disabled:cursor-not-allowed aria-disabled:opacity-45">
         {busy ? '查询中…' : '查询结算单'}
@@ -131,9 +139,9 @@ export function SettlementStatement({ accountId, open }: AccountToolProps) {
     {error && <p role="alert" className="mt-3 break-words text-sm text-warn">{error}</p>}
     {documents?.length === 0 && <p role="status" className="mt-3 text-sm text-ink-2">柜台未返回结算单。</p>}
     {documents?.map((document, index) => (
-      <section key={`${document.trading_day}-${document.settlement_id}-${document.currency}-${index}`} className="tool-enter mt-3 w-[min(54rem,100vw-3rem)] max-w-full text-xs tabular-nums">
+      <section key={`${document.currency}-${index}`} className="tool-enter mt-3 w-[min(54rem,100vw-3rem)] max-w-full text-xs tabular-nums">
         <h3 className="text-sm font-medium">{document.trading_day.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')}{document.currency && ` · ${document.currency === 'CNY' ? '人民币' : document.currency}`} · {cached ? '本地' : document.downloaded_at_us ? '已下载' : '未归档'}</h3>
-        <SettlementDetails content={document.content} />
+        <SettlementDetails key={`${document.trading_day}-${document.settlement_id}`} content={document.content} />
         <details className="mt-2"><summary className="cursor-pointer text-ink-2">查看原文</summary>
           <pre className="mt-2 overflow-auto">{document.content}</pre></details>
       </section>
@@ -211,7 +219,11 @@ function statementCell(column: string, text: string) {
     const tone = text === '买' ? 'bg-up/15 text-up' : text === '卖' ? 'bg-down/15 text-down' : ''
     return <span className={`rounded-chip px-1.5 py-0.5 ${tone}`}>{text}</span>
   }
-  if (column === '开平' && text) return <span className="rounded-chip bg-fill px-1.5 py-0.5">{text}</span>
+  if (column === '开平' && text) {
+    const tone = /^开仓?$/.test(text) ? 'text-position-increase bg-position-increase/10'
+      : /^平[仓今昨]?$/.test(text) ? 'text-position-reduce bg-position-reduce/10' : 'bg-fill text-ink-2'
+    return <span className={'rounded-chip px-1.5 py-0.5 ' + tone}>{text}</span>
+  }
   if (column === '合约') return <strong className="font-semibold">{text}</strong>
   if (column === '品种') return <span className="text-ink-2">{text}</span>
   if (/盈亏|手续费|金额|成交额|权利金|保证金/.test(column) && /^[+-]?[\d,]+(\.\d+)?$/.test(text)) {
@@ -219,6 +231,27 @@ function statementCell(column: string, text: string) {
     return <span className={column.includes('盈亏') ? pnlTone(value) : column.includes('手续费') ? 'text-ink-2' : ''}>{formatMoney(value, 2)}</span>
   }
   return text
+}
+
+type Sort = { column: number; reverse: boolean }
+const fixedColumns = new Set(['成交日期', '交易所', '投资单元', '交易编码', '品种', '合约', '买/卖'])
+const numericOrder = new Intl.Collator('zh-CN', { numeric: true })
+
+function orderedRows(rows: string[][], sort?: Sort) {
+  if (!sort) return rows
+  const items = rows.filter(row => !total.test(row[0])).map(row => {
+    const text = row[sort.column]?.trim() ?? ''
+    const value = Number(text.replaceAll(',', '').replace(/%$/, ''))
+    return { row, text, missing: !text || /^[-—–]+$/.test(text), value }
+  })
+  items.sort((a, b) => {
+    if (a.missing || b.missing) return Number(a.missing) - Number(b.missing)
+    const delta = Math.max(Math.abs(a.value), Math.abs(b.value)) <= Number.MAX_SAFE_INTEGER
+      ? a.value - b.value : numericOrder.compare(a.text, b.text)
+    return sort.reverse ? -delta : delta
+  })
+  let i = 0
+  return rows.map(row => total.test(row[0]) ? row : items[i++].row)
 }
 
 function StatementTables({ tables }: { tables: DetailTable[] }) {
@@ -230,6 +263,29 @@ function StatementTables({ tables }: { tables: DetailTable[] }) {
     badge: <span className="text-ink-2">{rows.filter(row => !total.test(row[0])).length}</span>,
   }))
   const { columns, rows } = tables[Number(index)]
+  const [sorts, setSorts] = useState<Record<string, Sort | undefined>>({})
+  const sort = sorts[index]
+  const ordered = useMemo(() => orderedRows(rows, sort), [rows, sort])
+  const keys = useMemo(() => new Map(rows.map((row, i) => [row, i])), [rows])
+  const body = useRef<HTMLTableSectionElement>(null)
+  const offsets = useRef(new Map<Element, number>())
+  function sortColumn(column: number) {
+    const descending = /价|额|盈亏|费|权利金|保证金|手数|数量|量|持仓|时间|日期|交易日|利息|市值|余额|汇率/.test(columns[column])
+    const active = sort?.column === column
+    if (body.current && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      for (const row of body.current.rows) offsets.current.set(row, row.getBoundingClientRect().top)
+    }
+    const next = active && sort.reverse !== descending ? undefined : { column, reverse: active ? !descending : descending }
+    setSorts({ ...sorts, [index]: next })
+  }
+  useLayoutEffect(() => {
+    offsets.current.forEach((top, row) => {
+      row.getAnimations().forEach(a => a.cancel())
+      const dy = top - row.getBoundingClientRect().top
+      if (dy) row.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], { duration: 190, easing: 'ease-out' })
+    })
+    offsets.current.clear()
+  }, [sort])
   const visible = columns.map((label, i) => ({ label, i })).filter(({ label }) => expanded || !secondary.test(label))
   return <div className="mt-3 border-t border-line pt-2">
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -237,17 +293,29 @@ function StatementTables({ tables }: { tables: DetailTable[] }) {
         <Segmented size="sm" highlight="accent" ariaLabel="结算明细" options={options} value={index} onChange={setIndex} panelId={panelId} />
       </div>
       {columns.some(label => secondary.test(label)) && <button type="button" className="cursor-pointer text-ink-2 hover:text-ink-1"
-        aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '精简列' : '全部列'}</button>}
+        aria-expanded={expanded} onClick={() => {
+          if (expanded && sort && secondary.test(columns[sort.column])) setSorts({ ...sorts, [index]: undefined })
+          setExpanded(!expanded)
+        }}>{expanded ? '精简列' : '全部列'}</button>}
     </div>
     <div key={index} role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${index}`} className="mt-2 max-h-[42dvh] overflow-auto">
       <table className="w-full whitespace-nowrap text-right text-xs">
-        <thead className="sticky top-0 bg-popover text-ink-2"><tr>
-          {visible.map(({ label, i }) => <th key={i} scope="col" className="px-1.5 py-1.5 font-normal">{label}</th>)}
+        <thead className="sticky top-0 z-1 bg-popover text-ink-2"><tr>
+          {visible.map(({ label, i }) => {
+            const active = sort?.column === i
+            return <th key={i} scope="col" className="px-1.5 py-1.5 font-normal"
+              aria-sort={active ? sort.reverse ? 'descending' : 'ascending' : undefined}>
+              {fixedColumns.has(label) ? label : <button type="button" onClick={() => sortColumn(i)}
+                className={active ? 'text-accent' : 'hover:text-ink-1'}>
+                {label} <span aria-hidden>{active ? sort.reverse ? '↓' : '↑' : '↕'}</span>
+              </button>}
+            </th>
+          })}
         </tr></thead>
-        <tbody>
-          {rows.map((row, r) => {
+        <tbody ref={body}>
+          {ordered.map(row => {
             const summary = total.test(row[0])
-            return <tr key={r} className={`border-t border-line ${summary ? 'bg-fill font-semibold' : 'hover:bg-fill'}`}>
+            return <tr key={keys.get(row)} className={`border-t border-line ${summary ? 'bg-fill font-semibold' : 'hover:bg-fill'}`}>
               {visible.map(({ label, i }, j) => <td key={i} className="px-1.5 py-2">
                 {summary && !j ? row[0] : statementCell(label, row[i] ?? '')}
               </td>)}
