@@ -345,6 +345,13 @@ export function PythonFunctionEditor({
         const line = view.state.doc.line(Math.min(Math.max(lineNo, 1), view.state.doc.lines))
         view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
         view.focus()
+        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          requestAnimationFrame(() => {
+            view.contentDOM.querySelector('.cm-activeLine')?.animate(
+              [{ backgroundColor: 'var(--color-code-selection)' }, {}], { duration: 650, easing: 'ease-out' },
+            )
+          })
+        }
       },
       replaceCode,
     }),

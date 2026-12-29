@@ -9,6 +9,24 @@ export function diagnosticParts(item: Diagnostic | ContractDiagnostic) {
   return { summary, details: details.join('\n\n') }
 }
 
+export type CodeProblem = ReturnType<typeof codeProblems>[number]
+
+export function codeProblems(checks: PythonChecks, previous: { key: string; open: boolean }[]) {
+  const expanded = new Set(previous.filter(problem => problem.open).map(problem => problem.key))
+  // 在错误上方增删代码会改变行号，同一文档内的重复诊断按出现顺序区分。
+  const occurrences = new Map<string, number>()
+  return [...checks.lsp.diagnostics, ...checks.contract.diagnostics].map(item => {
+    const { summary, details } = diagnosticParts(item)
+    const line = item.range.start.line + 1
+    const source = item.source ?? 'ty'
+    const identity = `${source}:${item.code}:${summary}`
+    const occurrence = occurrences.get(identity) ?? 0
+    occurrences.set(identity, occurrence + 1)
+    const key = `${identity}:${occurrence}`
+    return { key, line, source, summary, details: details.replace(/^info:[ \t]*/gm, ''), open: !!details && expanded.has(key) }
+  })
+}
+
 export interface PythonCheckSource {
   status: 'disabled' | 'checking' | 'succeeded' | 'failed'
   diagnostics: (Diagnostic | ContractDiagnostic)[]

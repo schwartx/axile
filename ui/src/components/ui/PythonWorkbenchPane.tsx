@@ -1,13 +1,14 @@
 import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { PythonCheckStatus } from '@/components/ui/PythonCheckStatus'
-import { diagnosticParts, type PythonChecks } from '@/components/ui/pythonChecks'
+import { codeProblems, type CodeProblem, type PythonChecks } from '@/components/ui/pythonChecks'
 import { useErrorPresentation } from '@/lib/errorPresentation'
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { PythonFunctionEditor, PythonRunResultBody, type PythonEditorHandle, type PythonValidationState } from '@/components/ui/PythonFunctionEditor'
+import { CopyProblems, ProblemRow } from '@/components/ui/PythonProblems'
 import { PythonRunPanel } from '@/components/ui/PythonRunPanel'
 import { Segmented } from '@/components/ui/Segmented'
-import { CircleX, TriangleAlert } from 'lucide-react'
+import { TriangleAlert } from 'lucide-react'
 import type { PythonEditorKind } from '@/components/ui/pythonEditorContract'
 
 const DEFAULT_SPLIT = 0.35
@@ -52,6 +53,7 @@ export function PythonWorkbenchPane({
 }) {
   const [problemsOpen, setProblemsOpen] = useState(false)
   const [checks, setChecks] = useState<PythonChecks | null>(null)
+  const [problems, setProblems] = useState<CodeProblem[]>([])
   const [activeTab, setActiveTab] = useState<OutputTab>('problems')
   const [savedSplit] = useState(() => storedSplit(storageKey))
   const [split, setSplit] = useState(savedSplit ?? DEFAULT_SPLIT)
@@ -79,7 +81,24 @@ export function PythonWorkbenchPane({
 
   const waitingForCode = skipEmptyChecks && !code.trim()
   const currentChecks = !waitingForCode && checks?.document === code ? checks : null
-  const staticProblems = [...(currentChecks?.lsp.diagnostics ?? []), ...(currentChecks?.contract.diagnostics ?? [])]
+  const checking = !currentChecks || currentChecks.lsp.status === 'checking' || currentChecks.contract.status === 'checking'
+  const listRef = useRef<HTMLDivElement>(null)
+  const previousHeight = useRef(0)
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list) { previousHeight.current = 0; return }
+    if (checking) {
+      previousHeight.current = list.offsetHeight
+      return
+    }
+    const height = list.offsetHeight
+    const from = previousHeight.current
+    previousHeight.current = 0
+    if (height < from && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const run = list.animate([{ height: `${from}px` }, { height: `${height}px` }], { duration: 200, easing: 'ease-out' })
+      return () => run.cancel()
+    }
+  }, [checking, activeTab])
   const lspFailure = useErrorPresentation(currentChecks?.lsp.error)
   const contractFailure = useErrorPresentation(currentChecks?.contract.error)
   const checkFailed = (currentChecks?.lsp.status === 'failed' && lspFailure.local)
@@ -93,7 +112,7 @@ export function PythonWorkbenchPane({
     {
       value: 'problems' as const,
       label: '代码问题',
-      badge: staticProblems.length > 0 || checkFailed || quickFixFailed ? <span className="rounded-full bg-warn/15 px-1.5 text-[10px] tabular-nums text-warn">{staticProblems.length || '!'}</span> : undefined,
+      badge: problems.length > 0 || checkFailed || quickFixFailed ? <span className="rounded-full bg-warn/15 px-1.5 text-[10px] tabular-nums text-warn">{problems.length || '!'}</span> : undefined,
     },
     { value: 'result' as const, label: '试跑结果' },
     ...(supportsOutput ? [{ value: 'output' as const, label: '输出' }] : []),
@@ -147,7 +166,14 @@ export function PythonWorkbenchPane({
           headerTarget={header}
           statusTarget={statusTarget}
           compactStatus={compactStatus}
-          onChecks={(next) => { setChecks(next); onChecks?.(next) }}
+          onChecks={(next) => {
+            setChecks(next)
+            // 两路检查分别返回。等本轮结束再替换列表，避免输入时反复折叠详情。
+            if (next.lsp.status !== 'checking' && next.contract.status !== 'checking') {
+              setProblems(previous => codeProblems(next, previous))
+            }
+            onChecks?.(next)
+          }}
           layout="workbench"
           fill
           code={code}
@@ -183,7 +209,8 @@ export function PythonWorkbenchPane({
         headerExtra={showOutputTabs && <Segmented size="sm" className="my-auto" value={activeTab} options={outputTabs} onChange={(tab) => { setActiveTab(tab); setProblemsOpen(true) }} />}
         statusOverride={inputError && !problemsOpen ? <span className="ml-auto self-center px-3 text-[12px] text-warn">请配置函数</span>
           : activeTab !== 'problems' ? <span className="ml-auto self-center px-3 text-[12px] text-ink-3">{running ? '试跑中…' : stale ? '上次试跑结果' : result ? (result.valid ? '试跑通过' : '试跑失败') : '尚未试跑'}</span>
-          : <span className="ml-auto self-center px-3 text-[12px] text-ink-3">{localOnly ? '代码辅助需连接 Axile' : checkFailed ? '检查失败' : checkUnavailable ? '检查暂不可用' : quickFixFailed ? '快速修复暂不可用' : (currentChecks?.lsp.status === 'succeeded' || currentChecks?.lsp.status === 'disabled') && currentChecks?.contract.status === 'succeeded' ? '检查完成' : '检查中…'}</span>}
+          : <><span className="ml-auto min-w-0 truncate self-center px-3 text-[12px] text-ink-3">{localOnly ? '代码辅助需连接 Axile' : checkFailed ? '检查失败' : checkUnavailable ? '检查暂不可用' : quickFixFailed ? '快速修复暂不可用' : (currentChecks?.lsp.status === 'succeeded' || currentChecks?.lsp.status === 'disabled') && currentChecks?.contract.status === 'succeeded' ? '检查完成' : '检查中…'}</span>
+            {problems.length > 0 && <CopyProblems problems={problems} disabled={checking} />}</>}
         contentOverride={(
           activeTab === 'problems' ? (
             <div className="-mx-3.5 -my-3 divide-y divide-line/60">
@@ -191,22 +218,15 @@ export function PythonWorkbenchPane({
                 <TriangleAlert size={15} className="mt-0.5 flex-none" aria-hidden />
                 {inputError}
               </p>}
-              <PythonCheckStatus checks={currentChecks} onRetry={() => internalEditorRef.current?.check()} onQuickFixRetry={() => internalEditorRef.current?.retryQuickFix()} />
-              {staticProblems.map((problem, index) => {
-                const line = problem.range.start.line + 1
-                const { summary, details } = diagnosticParts(problem)
-                return <div key={`${index}-${line}-${summary}`} className="relative">
-                  <button type="button" className={`flex w-full cursor-pointer items-start gap-2.5 py-2 pl-3.5 text-left transition-colors hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2 motion-reduce:transition-none ${details ? 'pr-16' : 'pr-3.5'}`} onClick={() => internalEditorRef.current?.revealLine(line)}>
-                    <CircleX size={15} className="mt-0.5 flex-none text-warn" aria-hidden />
-                    <span className="min-w-0 flex-1 wrap-anywhere text-[13px] leading-5 text-ink-1">{summary}</span>
-                    <span className="flex-none whitespace-nowrap text-[11px] leading-5 text-ink-3">第 {line} 行</span>
-                  </button>
-                  {details && <details className="text-[12px] text-ink-3">
-                    <summary tabIndex={0} className="absolute top-0 right-0 cursor-pointer py-2 pr-3.5 leading-5" aria-label={`第 ${line} 行诊断详情`}>详情</summary>
-                    <div className="whitespace-pre-wrap wrap-anywhere pb-2 pl-10 pr-3.5">{details}</div>
-                  </details>}
-                </div>
-              })}
+              <div ref={listRef} className="divide-y divide-line/60" aria-busy={checking}>
+                {(!checking || !problems.length) && <PythonCheckStatus checks={currentChecks} onRetry={() => internalEditorRef.current?.check()} onQuickFixRetry={() => internalEditorRef.current?.retryQuickFix()} />}
+                {problems.map(problem => (
+                  <div key={problem.key} inert={checking}>
+                    <ProblemRow problem={problem} reveal={() => internalEditorRef.current?.revealLine(problem.line)}
+                      toggle={() => setProblems(items => items.map(item => item.key === problem.key ? { ...item, open: !item.open } : item))} />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="space-y-3">
