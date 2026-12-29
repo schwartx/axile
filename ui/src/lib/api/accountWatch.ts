@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { type AccountReturns, type AssetIndex, type Observation, type SizingRow, type TargetSnapshot, WatchRequest_Topic as Topic, type AccountUpdate } from './runtime/account_pb'
-import { connectionRun } from './connectionProgress'
-import { subscribeAccount } from './runtime'
+import { type AccountReturns, type AssetIndex, type Observation, type SizingRow, type TargetSnapshot, WatchRequest_Topic as Topic, type AccountUpdate } from '@/lib/api/runtime/account_pb'
+import { connectionRun } from '@/lib/api/connectionProgress'
+import { subscribeAccount } from '@/lib/api/runtime'
+import { useConnectionOperations } from '@/stores/connectionOperations'
 import { useLiveConnection } from '@/stores/liveConnection'
 import { useLiveExecStore } from '@/stores/liveExec'
 import { useDomainStore } from '@/stores/domain'
@@ -206,9 +207,11 @@ function acquire(id: number, publish: (row: AccountOverview | null) => void) {
       .map(topic => subscribeAccount(id, { topic }, update => receive(topic, update))),
     subscribeAccount(id, { topic: Topic.EXECUTION }, update => execution(id, update)),
     subscribeAccount(id, { topic: Topic.CONNECTION }, update => {
+      const frame = update?.connection ? { ...detail(update.connection), instanceId: update.instanceId } : null
+      if (frame?.status === 'ready') useConnectionOperations.getState().onReady(id)
       useLiveConnection.setState(s => {
         const frames = { ...s.frames }
-        if (update?.connection) frames[id] = { ...detail(update.connection), instanceId: update.instanceId }
+        if (frame) frames[id] = frame
         else delete frames[id]
         return { frames }
       })
