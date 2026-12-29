@@ -50,7 +50,7 @@ export function SystemEditNotificationPage() {
         <ErrorNotice intent="read" hasData title="系统告警配置读取失败" error={state.loadError} onRetry={state.reload} />
         <ErrorNotice intent="read" hasData title="系统告警模板读取失败" error={templateError} onRetry={loadTemplate} />
         <div className="flex items-center gap-3">
-          <BackLink to="/settings" label="返回系统告警" />
+          <BackLink to="/?settings=alert" label="返回系统告警" />
           <h1 className="text-[18px] font-semibold">系统告警函数</h1>
         </div>
         <p className="mt-2 text-[13px] text-ink-3">{systemAlertLabel(baseline, state.configured)}</p>

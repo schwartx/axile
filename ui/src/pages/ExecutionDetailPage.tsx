@@ -587,9 +587,7 @@ export function ExecutionDetailPage() {
   const performancePath = `/accounts/${Number(id)}/history`
   const fromPerformance = (location.state as { performanceReturn?: string } | null)?.performanceReturn === performancePath
   const requestedReturn = typeof location.state?.journalReturn === 'string' ? location.state.journalReturn : journalPath
-  const signalPath = `/accounts/${Number(id)}/signals`
-  const fromSignals = requestedReturn === signalPath || requestedReturn.startsWith(`${signalPath}?`)
-  const journalReturn = fromSignals || requestedReturn === journalPath || requestedReturn.startsWith(`${journalPath}?`) ? requestedReturn : journalPath
+  const journalReturn = requestedReturn === journalPath || requestedReturn.startsWith(`${journalPath}?`) ? requestedReturn : journalPath
   const labels = journalLabels(useJournalBroker(Number(id)))
   const signalState = location.state?.signalVisit && !fromPerformance ? { signalVisit: location.state?.signalVisit } : undefined
   const accountId = Number(id)
