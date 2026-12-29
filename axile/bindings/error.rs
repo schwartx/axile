@@ -113,12 +113,22 @@ pub(crate) fn to_py(error: Error) -> PyErr {
         })
         .unwrap_or_else(|e| e);
     }
-    match error.code {
+    let exc = match error.code {
         Code::Aborted => Busy::new_err(error.message),
         Code::DeadlineExceeded => PyTimeoutError::new_err(error.message),
         Code::FailedPrecondition => PyConnectionError::new_err(error.message),
+        Code::NotFound => PyLookupError::new_err(error.message),
         Code::InvalidArgument => PyValueError::new_err(error.message),
         Code::Unimplemented => PyNotImplementedError::new_err(error.message),
         _ => PyRuntimeError::new_err(error.message),
+    };
+    if let Some(reason) = error.details["code"]
+        .as_str()
+        .filter(|s| s.starts_with("CATALOG."))
+    {
+        if let Err(err) = Python::attach(|py| exc.value(py).setattr("reason_code", reason)) {
+            return err;
+        }
     }
+    exc
 }

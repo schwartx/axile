@@ -72,6 +72,14 @@ impl Error {
 
     pub fn status(self) -> Status {
         let message = match self.code {
+            Code::NotFound if self.reason() == Some("CATALOG.NOT_FOUND") => "合约资料不存在",
+            Code::InvalidArgument if self.reason() == Some("CATALOG.AMBIGUOUS") => {
+                "合约代码存在交易所歧义"
+            }
+            Code::DeadlineExceeded if self.reason() == Some("CATALOG.TIMEOUT") => {
+                "合约资料查询超时"
+            }
+            Code::Unavailable if self.reason() == Some("CATALOG.UNAVAILABLE") => "合约资料不可用",
             Code::FailedPrecondition if self.details["not_initialized"] == true => "柜台尚未初始化",
             Code::FailedPrecondition => "账户会话或合约来源不可用",
             Code::DeadlineExceeded => "交易接口操作超时",

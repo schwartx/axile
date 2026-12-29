@@ -6,9 +6,15 @@ use super::{
 use crate::instrument::{self, Rows};
 use axile_accounting::market::MarketSchedule;
 use std::{collections::HashSet, sync::Arc, time::Duration};
+use tonic::Code;
 
 fn failure(code: &str, message: impl Into<String>) -> Error {
-    let mut e = Error::unavailable(message);
+    let mut e = match code {
+        "CATALOG.NOT_FOUND" => Error::missing(message),
+        "CATALOG.AMBIGUOUS" => Error::invalid(message),
+        "CATALOG.TIMEOUT" => Error::new(Code::DeadlineExceeded, message),
+        _ => Error::new(Code::Unavailable, message),
+    };
     e.details["code"] = code.into();
     e
 }
@@ -36,10 +42,26 @@ impl Account {
 
     fn download(&self, keys: Vec<String>, products: bool) -> Result<Vec<Instrument>> {
         let broker = self.broker()?;
-        let rows = broker.query_json(
-            "instruments",
-            serde_json::json!({"keys":keys, "by_product":products}),
-        )?;
+        let rows = broker
+            .query_json(
+                "instruments",
+                serde_json::json!({"keys":keys, "by_product":products}),
+            )
+            .map_err(|e| {
+                // 按品种下载沿用原错误，按合约补查也不能覆盖明确的断线或执行终止。
+                if products
+                    || e.interrupts_execution()
+                    || e.details["error_scope"] == "account_connection"
+                    || e.details["trader_disconnected"] == true
+                    || e.details["not_initialized"] == true
+                {
+                    e
+                } else if e.code == Code::DeadlineExceeded {
+                    failure("CATALOG.TIMEOUT", "合约资料查询超时")
+                } else {
+                    failure("CATALOG.UNAVAILABLE", "柜台合约查询未完成")
+                }
+            })?;
         if !Arc::ptr_eq(&broker, &self.broker()?) {
             return Err(Error::unavailable("合约查询会话已失效"));
         }
@@ -151,7 +173,7 @@ impl Account {
 
     fn fetch(self: &Arc<Self>, keys: Vec<String>) -> Result<Vec<Instrument>> {
         let session = self.risk.primary();
-        let result = self.runtime.block_on(async {
+        self.runtime.block_on(async {
             let task = self.blocking(move |a| a.download(keys, false));
             tokio::pin!(task);
             loop {
@@ -160,16 +182,9 @@ impl Account {
                     guard.checkpoint()?;
                 }
                 tokio::select! {
-                    result = &mut task => return Ok::<_, Error>(result),
+                    result = &mut task => return result,
                     _ = tokio::time::sleep(Duration::from_millis(100)) => ()
                 }
-            }
-        })?;
-        result.map_err(|e| {
-            if e.code == tonic::Code::DeadlineExceeded {
-                failure("CATALOG.TIMEOUT", "合约资料查询超时")
-            } else {
-                failure("CATALOG.UNAVAILABLE", "柜台合约查询未完成")
             }
         })
     }
