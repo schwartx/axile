@@ -457,26 +457,13 @@ impl Job {
             None => quantity,
         };
         if self.rules.stock {
-            if let Some(max) = self.rules.limit.1 {
-                qty = qty.min(max as f64);
-            }
-            // 零股只允许卖清可用的全部多仓。科创板够起点后按一股递增。
-            if !self.leg.buy && qty == position.1 && qty == position.3 {
-                return Ok(qty);
-            }
-            if let Some((minimum, step)) = self.rules.stock_lot {
-                return Ok(if qty >= f64::from(minimum) {
-                    qty - qty % f64::from(step)
-                } else {
-                    0.
-                });
-            }
-            if self.symbol.ends_with(".SH")
-                && (self.symbol.starts_with("688") || self.symbol.starts_with("689"))
-            {
-                return Ok(if qty >= 200. { qty } else { 0. });
-            }
-            qty -= qty % 100.;
+            qty = stock_order_quantity(
+                &self.symbol,
+                qty,
+                !self.leg.buy && qty == position.1 && qty == position.3,
+                self.rules.stock_lot,
+                self.rules.limit.1,
+            );
         }
         Ok(qty)
     }
@@ -569,6 +556,32 @@ impl Job {
 }
 
 // 交易所的整手上限可能无法覆盖最后一手。给尾单留足最小量，永不凑大委托。
+/// 试算与发送共用股票单笔上限和零股卖清规则。
+pub fn stock_order_quantity(
+    symbol: &str,
+    requested: f64,
+    sell_all: bool,
+    lot: Option<(u32, u32)>,
+    cap: Option<u64>,
+) -> f64 {
+    let qty = cap.map_or(requested, |n| requested.min(n as f64));
+    if sell_all && qty == requested {
+        return qty;
+    }
+    let (minimum, step) = lot.unwrap_or_else(|| {
+        if symbol.ends_with(".SH") && (symbol.starts_with("688") || symbol.starts_with("689")) {
+            (200, 1)
+        } else {
+            (100, 100)
+        }
+    });
+    if qty >= f64::from(minimum) {
+        qty - qty % f64::from(step)
+    } else {
+        0.
+    }
+}
+
 fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Vec<f64>, Failure> {
     if minimum.is_none() && maximum.is_none() {
         return Ok(vec![qty]);

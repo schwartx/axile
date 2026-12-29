@@ -222,10 +222,14 @@ impl Book {
     }
 
     /// 股票撮合只试算本次可成交量。持久化成功后由柜台记入已用深度。
-    pub fn stock_fill(mut self, buy: bool, used: f64, requested: f64) -> (f64, f64) {
+    pub fn stock_orders(mut self, buy: bool, used: f64) -> impl FnMut(f64) -> (f64, f64) {
         self.restore(buy, used, 1.);
-        let plan = self.plan(buy, requested, 1., true);
-        self.average(buy, &plan, 1.)
+        move |requested| {
+            let plan = self.plan(buy, requested, 1., true);
+            let fill = self.average(buy, &plan, 1.);
+            self.consume(buy, plan, 1.);
+            fill
+        }
     }
 
     pub(crate) fn average(&self, buy: bool, plan: &[(usize, i64)], step: f64) -> (f64, f64) {
