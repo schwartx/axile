@@ -26,6 +26,7 @@ import type {
   ExecutionEvent,
   ExecutionReconciliation,
   ExecutionStatus,
+  SymbolReconciliation,
   SymbolTca,
   TargetSizingRow,
   Position,
@@ -736,7 +737,10 @@ function buildSpine(
 }
 
 /** 结果摘要尚未生成时，用已有目标、订单和事件建立逐只过程行。 */
-function provisionalRows(events: ExecutionEvent[], artifacts: ExecutionArtifact[], liveOrders: CurrentOrder[], before: Dict | null, checkpoints: Map<string, Dict>): Dict[] {
+function provisionalRows(
+  events: ExecutionEvent[], artifacts: ExecutionArtifact[], liveOrders: CurrentOrder[],
+  checkpoints: Map<string, Dict>, before: Dict | null, knownBefore: Set<string>,
+): Map<string, Dict> {
   const input = asDict(artifactContent(artifacts, AT.standardInput)?.input)
   const target = artifactContent(artifacts, AT.target)
   const targets = asDict(target?.curr_target) ?? asDict(input?.curr_target) ?? {}
@@ -783,7 +787,7 @@ function provisionalRows(events: ExecutionEvent[], artifacts: ExecutionArtifact[
       price: order.price, avg_price: order.avgPrice, volume: order.volume, filled_volume: order.filledVolume, status: order.status,
     })
   }
-  const positions = (Array.isArray(before?.positions) ? before.positions : []).filter(position => asDict(position) != null) as Position[]
+  let positions: Position[] | undefined
   const grouped = new Map<string, Dict[]>()
   for (const order of orders.values()) {
     const symbol = asStr(order.symbol)
@@ -793,12 +797,15 @@ function provisionalRows(events: ExecutionEvent[], artifacts: ExecutionArtifact[
   }
   for (const [symbol, row] of rows) {
     const own = grouped.get(symbol) ?? []
-    const book = holdingBook(positions, symbol, Array.isArray(before?.positions))
-    row.before = book.long.volume == null || book.short.volume == null ? null : book.long.volume - book.short.volume
+    if (!knownBefore.has(symbol) && Array.isArray(before?.positions)) {
+      positions ??= before.positions.filter(position => asDict(position) != null) as Position[]
+      const book = holdingBook(positions, symbol, true)
+      row.before = book.long.volume == null || book.short.volume == null ? null : book.long.volume - book.short.volume
+    }
     row.orders = recordOrders({ orders: own })
     row.filled = own.reduce((sum, order) => sum + ({ buy: 1, sell: -1, none: 0 }[orderSide(asStr(order.direction))]) * (asNum(order.filled_volume) ?? 0), 0)
   }
-  return [...rows.values()]
+  return rows
 }
 
 /**
@@ -831,9 +838,15 @@ export function buildExecutionDetail(
   const pnlAfter = pnlBySymbol(afterAssets)
 
   const recordedSymbols = asDict(summary?.symbol_results)
+  const evidenceBySymbol = new Map<string, SymbolReconciliation>()
+  if (recordedSymbols) {
+    for (const row of recon?.symbols ?? []) {
+      if (!evidenceBySymbol.has(row.symbol)) evidenceBySymbol.set(row.symbol, row)
+    }
+  }
   const recordedRows = recordedSymbols ? Object.entries(recordedSymbols).map(([symbol, value]) => {
     const result = asDict(value) ?? {}
-    const evidence = recon?.symbols.find(row => row.symbol === symbol)
+    const evidence = evidenceBySymbol.get(symbol)
     const row = { ...evidence, ...result, symbol, target: result.target_volume ?? evidence?.target,
       orders: recordOrders({ ...result, symbol }, evidence?.orders) }
     // 核对行已从冻结输入补齐权重和乘数。旧记录缺少核对依据时仍取原始结果。
@@ -841,9 +854,10 @@ export function buildExecutionDetail(
     return row
   }) : recon?.symbols ?? []
   const checkpoints = checkpointOrders(events)
-  const bySymbol = new Map<string, Dict>(
-    provisionalRows(events, artifacts, liveOrders, beforeAssets, checkpoints).map(row => [String(row.symbol), row]),
-  )
+  // 只看本次会合并的记录。已确认的 0 与明确缺失的 null 都不能被临时估算覆盖。
+  const knownBefore = new Set(recordedRows.filter(row => 'before' in row).map(row => row.symbol))
+  const degraded = isDegradedSnapshotSource(srcBefore)
+  const bySymbol = provisionalRows(events, artifacts, liveOrders, checkpoints, degraded ? null : beforeAssets, knownBefore)
   for (const row of recordedRows) {
     const provisional = bySymbol.get(row.symbol)
     const recorded = row.orders ?? []
@@ -855,7 +869,7 @@ export function buildExecutionDetail(
   const settlements = orderSettlementEvents(events)
   const symbols: SymbolChain[] = [...bySymbol.values()].map((s) => {
     const row = { ...s, inProgress: s.inProgress === true && isActiveExecution(task?.status) } as Record<string, unknown>
-    if (isDegradedSnapshotSource(srcBefore)) row.before = null
+    if (degraded) row.before = null
     // 减仓未完成时，后续开仓可能只有未核清原因码。查询值不能作为确认仓位。
     if (row.position_confirmed === false || row.reason_code === 'COMMON.POSITION.UNCONFIRMED') {
       row.position_confirmed = false

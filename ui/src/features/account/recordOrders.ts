@@ -9,12 +9,11 @@ export function isTerminalOrderStatus(status: unknown): boolean {
 }
 
 function rawTrade(trade: Record<string, unknown>, sizing: Record<string, unknown>, fallback: unknown): ExecTrade {
-  const legacy = dict(trade.extra)
-  const asset = trade.commission_asset ?? legacy.commission_asset
+  const asset = trade.commission_asset
   const fx = trade.value_conversion ?? sizing.value_conversion ?? fallback
   const conversion = dict(fx)
   const rate = num(conversion.rate)
-  const multiple = num(sizing.unit_multiplier ?? legacy.multiplier)
+  const multiple = num(sizing.unit_multiplier ?? dict(trade.extra).multiplier)
   const price = num(trade.trade_price), volume = num(trade.trade_volume)
   const native = price != null && price > 0 && volume != null && volume > 0 && multiple != null && multiple > 0
     ? num(price * volume * multiple) : null
@@ -24,7 +23,7 @@ function rawTrade(trade: Record<string, unknown>, sizing: Record<string, unknown
     value, native_value: native, time: typeof trade.trade_time === 'string' ? trade.trade_time : null,
     price_currency: typeof conversion.price_currency === 'string' ? conversion.price_currency : null,
     value_currency: typeof conversion.value_currency === 'string' ? conversion.value_currency : null,
-    fee: num(trade.commission ?? legacy.commission), fee_asset: typeof asset === 'string' ? asset : null }
+    fee: num(trade.commission), fee_asset: typeof asset === 'string' ? asset : null }
 }
 
 /** 把结果中的原始订单和成交关联为详情证据，不推断未知订单状态。 */
@@ -39,20 +38,20 @@ export function recordOrders(result: Record<string, unknown>, evidence: ExecOrde
     if (id) confirmed.set(id, confirmed.has(id) ? null : row)
   }
   const orders = result.orders.map(dict)
-  const seen = new Map<string, unknown>()
+  const seen = new Set<string>()
   const ambiguous = new Set<string>()
   for (const order of orders) {
     const id = identifier(order.order_id)
     if (seen.has(id)) ambiguous.add(id)
-    seen.set(id, order.value_conversion)
+    seen.add(id)
   }
-  const trades = new Map<string, ExecTrade[]>()
+  const trades = new Map<string, Record<string, unknown>[]>()
   for (const trade of Array.isArray(result.trades) ? result.trades.map(dict) : []) {
     const id = identifier(trade.order_id)
     if (!id || ambiguous.has(id) || !seen.has(id)) continue
     if (result.symbol && trade.symbol && trade.symbol !== result.symbol) continue
     const list = trades.get(id) ?? []
-    list.push(rawTrade(trade, dict(result.sizing), seen.get(id)))
+    list.push(trade)
     trades.set(id, list)
   }
   return orders.map(order => {
@@ -62,15 +61,16 @@ export function recordOrders(result: Record<string, unknown>, evidence: ExecOrde
       .find((v): v is string => typeof v === 'string' && !!v.trim()) ?? null
     const direction = String(order.direction ?? '').split('.').at(-1)
     const side = direction === '买入' || direction === 'BUY' ? 'buy' : direction === '卖出' || direction === 'SELL' ? 'sell' : 'none'
+    const raw = trades.get(id) ?? []
     const row = !ambiguous.has(id) && confirmed.get(id)
     const originalFill = num(order.filled_volume)
     if (row && (!clientId || !row.client_order_id || row.client_order_id === clientId)
       && row.side === side && row.volume === num(order.volume)
       && (!isTerminalOrderStatus(order.status) || row.status === order.status)
-      && (row.trades?.length ?? 0) >= (trades.get(id)?.length ?? 0)
+      && (row.trades?.length ?? 0) >= raw.length
       && (originalFill == null || row.filled_volume != null && row.filled_volume >= originalFill)) {
       return { ...row, client_order_id: clientId ?? row.client_order_id,
-        trades: Array.isArray(row.trades) ? row.trades : trades.get(id) ?? [],
+        trades: Array.isArray(row.trades) ? row.trades : [],
         snapshot_filled_volume: originalFill != null && row.filled_volume !== originalFill ? originalFill : null }
     }
     return {
@@ -78,7 +78,7 @@ export function recordOrders(result: Record<string, unknown>, evidence: ExecOrde
       order_type: String(order.order_type ?? ''), price: num(order.price), avg_price: num(order.avg_price),
       volume: num(order.volume), filled_volume: originalFill, status: String(order.status ?? ''),
       client_order_id: clientId,
-      trades: trades.get(id) ?? [],
+      trades: raw.map(trade => rawTrade(trade, dict(result.sizing), order.value_conversion)),
     }
   })
 }
