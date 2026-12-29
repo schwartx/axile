@@ -1,7 +1,7 @@
 use crate::{schema::TYPES, wire::invalid};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Write,
     io,
 };
@@ -50,6 +50,9 @@ pub struct Record {
     pub summary: bool,
     #[serde(default)]
     pub recovered: bool,
+    /// None until a matching map confirms the disclosure policy.
+    #[serde(skip)]
+    pub python_exception: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +95,8 @@ fn unique_sites<'de, D: serde::Deserializer<'de>>(
 struct Site {
     types: String,
     #[serde(default)]
+    python_exception: bool,
+    #[serde(default)]
     rules: Vec<Rule>,
     #[serde(default)]
     source: String,
@@ -128,6 +133,9 @@ impl Module {
                 present
             }) && shape == 1
         })
+    }
+    pub fn python_exception(&self, site: u32) -> bool {
+        self.sites.get(&site).is_some_and(|s| s.python_exception)
     }
     pub fn has_summary(&self, site: u32) -> bool {
         self.sites
@@ -168,6 +176,9 @@ fn compatible(tag: u8, ty: &str) -> bool {
 
 impl Site {
     fn valid(&self) -> bool {
+        if self.python_exception {
+            return self.types == "3336" && self.rules.is_empty();
+        }
         self.types.len() <= crate::MAX_FIELDS
             && self
                 .types
@@ -214,6 +225,7 @@ impl Report {
             row.source.clear();
             row.summary = false;
             row.recovered = false;
+            row.python_exception = None;
             let Some(Some(module)) = known.get(row.build.as_str()) else {
                 self.gaps
                     .insert(format!("缺少匹配映射或版本冲突 {}", row.build));
@@ -229,6 +241,7 @@ impl Report {
                     .insert(format!("字段布局不匹配 {}/{}", row.build, row.site));
                 continue;
             }
+            row.python_exception = Some(site.python_exception);
             row.source.clone_from(&site.source);
             if row.fields.iter().any(|f| f.0 == "omitted") {
                 self.gaps
@@ -254,6 +267,41 @@ impl Report {
                 }
             }
         }
+    }
+
+    /// Never splice different processes or present a partial traceback as complete.
+    pub fn python_tracebacks(&mut self) -> Vec<String> {
+        let mut groups = BTreeMap::new();
+        for row in &self.records {
+            if row.python_exception != Some(true) || row.fields.iter().any(|f| f.0 == "omitted") {
+                continue;
+            }
+            let [id, index, total, fragment] = row.fields.as_slice() else {
+                continue;
+            };
+            groups
+                .entry((&row.scope, &id.1))
+                .or_insert_with(Vec::new)
+                .push((
+                    index.1.parse::<usize>().ok(),
+                    total.1.parse::<usize>().ok(),
+                    fragment.1.as_str(),
+                ));
+        }
+        let mut traces = Vec::new();
+        for mut parts in groups.into_values() {
+            parts.sort_unstable_by_key(|p| p.0);
+            if parts
+                .iter()
+                .enumerate()
+                .all(|(i, p)| p.0 == Some(i) && p.1 == Some(parts.len()))
+            {
+                traces.push(parts.into_iter().map(|p| p.2).collect());
+            } else {
+                self.gaps.insert("Python 异常回溯不完整".into());
+            }
+        }
+        traces
     }
 
     pub fn summaries(&self) -> Vec<(&str, bool)> {

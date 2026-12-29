@@ -49,7 +49,7 @@ fn interpret(args: &[std::ffi::OsString]) -> io::Result<()> {
             maps.push(serde_json::from_slice(&std::fs::read(path)?)?);
         }
     }
-    let report = if mode == "--share" {
+    let mut report = if mode == "--share" {
         let [file] = files else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
@@ -69,7 +69,11 @@ fn interpret(args: &[std::ffi::OsString]) -> io::Result<()> {
         }
         decoder.finish("", &maps)
     };
+    let tracebacks = report.python_tracebacks();
     print!("{}", report.text());
+    for traceback in tracebacks {
+        eprint!("{traceback}");
+    }
     if mode == "--share" {
         for (i, row) in report.records.iter().enumerate() {
             let source = if row.source.is_empty() {

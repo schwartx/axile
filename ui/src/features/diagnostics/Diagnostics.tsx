@@ -6,6 +6,7 @@ import { useLocation } from 'react-router'
 import type { Operation } from '@/lib/api/operation'
 import { useDiagnostic } from './diagnostics'
 
+const plainText = 'max-h-[40dvh] select-text overflow-auto rounded-lg bg-fill p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-ink-1 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-accent'
 const link = 'inline-flex min-h-7 cursor-pointer items-center gap-1 rounded text-[13px] text-accent underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-accent'
 const button = 'inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-line px-3 text-[13px] text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent'
 
@@ -30,12 +31,18 @@ function download(text: string, runId: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+// Python puts the exception and the innermost frame at the end.
+function showError(node: HTMLPreElement | null) {
+  if (node) node.scrollTop = node.scrollHeight
+}
+
 function Snapshot({ target, onClose }: { target: Operation; onClose: () => void }) {
   const [refresh, setRefresh] = useState(0)
   const [feedback, setFeedback] = useState('')
   const { report, error } = useDiagnostic(target, false, refresh)
-  const text = report?.text
-  const retry = () => { setFeedback(''); setRefresh(value => value + 1) }
+  const [includePython, setIncludePython] = useState(false)
+  const text = includePython ? report?.fullText : report?.text
+  const retry = () => { setIncludePython(false); setFeedback(''); setRefresh(value => value + 1) }
   const copy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value)
@@ -60,6 +67,11 @@ function Snapshot({ target, onClose }: { target: Operation; onClose: () => void 
       {report && <>
         <p className="text-ink-3">操作 <span className="font-mono select-all">{target.runId}</span> · {report.count.toLocaleString('zh-CN')} 条记录</p>
         {!!report.gaps.length && <ul className="space-y-1 text-warn" aria-label="记录缺口">{report.gaps.map(reason => <li key={reason}>{reason}</li>)}</ul>}
+        {!!report.tracebacks.length && <section>
+          <h3 className="font-medium text-ink-1">Python 异常</h3>
+          {report.tracebacks.map((traceback, i) => <pre key={i} ref={showError} tabIndex={0} dir="ltr"
+            aria-label="Python 异常回溯" className={plainText + ' mt-1'}>{traceback}</pre>)}
+        </section>}
         {!!report.messages.length && <section>
           <h3 className="font-medium text-ink-1">操作过程</h3>
           <ol className="mt-1 max-h-40 list-decimal space-y-1 overflow-y-auto pl-6 marker:text-ink-3">
@@ -68,9 +80,15 @@ function Snapshot({ target, onClose }: { target: Operation; onClose: () => void 
         </section>}
         <section>
           <h3 className="font-medium text-ink-1">分享预览</h3>
+          {report.fullText && <label className="mt-1 flex min-h-7 w-fit cursor-pointer items-center gap-2 text-ink-1">
+            <input type="checkbox" className="size-4 cursor-pointer accent-accent" checked={includePython}
+              onChange={event => { setIncludePython(event.target.checked); setFeedback('') }} />
+            在分享中包含 Python 异常原文和回溯中的代码行
+          </label>}
+          {includePython && <p className="text-warn">异常和代码行可能包含密钥或其他敏感信息。</p>}
           <p className="mt-1 mb-2">下方是复制或保存的全部内容，可能包含真实账号、持仓和委托数据。请核对后再分享。</p>
           <pre aria-label="诊断信息全文" dir="ltr" tabIndex={0}
-            className="max-h-[40dvh] select-text overflow-auto rounded-lg bg-fill p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-ink-1 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-accent">{text}</pre>
+            className={plainText}>{text}</pre>
         </section>
       </>}
     </div>

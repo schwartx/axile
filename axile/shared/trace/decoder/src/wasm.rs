@@ -29,10 +29,21 @@ impl Reader {
         include_text: bool,
     ) -> Result<String, JsError> {
         let modules: Vec<Module> = serde_json::from_str(maps)?;
-        let report = self.0.finish(operation, &modules);
+        let mut report = self.0.finish(operation, &modules);
+        // A map fetch can fail after the server already sent the data.
+        report.records.retain(|r| r.python_exception.is_some());
+        let tracebacks = report.python_tracebacks();
+        let full = (include_text && !tracebacks.is_empty()).then(|| report.text());
+        for row in &mut report.records {
+            if row.python_exception == Some(true) {
+                row.fields[3] = super::Field("omitted".into(), "未分享 Python 异常原文".into());
+            }
+        }
         Ok(serde_json::to_string(&serde_json::json!({
             "messages":if include_text {report.messages()} else {report.summaries()},
             "gaps":report.gaps,
+            "tracebacks": tracebacks,
+            "fullText": full,
             "text":include_text.then(|| report.text()),
             "count":report.records.len(),
         }))?)

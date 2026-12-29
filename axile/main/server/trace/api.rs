@@ -108,14 +108,16 @@ fn load_map(dirs: &[PathBuf], build: &str) -> Option<(Module, Vec<u8>)> {
 /// A short-lived, per-read catalog. No map is opened by a writer or collector.
 pub(in crate::supervisor::server) struct Catalog {
     paths: Vec<PathBuf>,
+    include_python: bool,
     known: HashMap<u128, Option<Module>>,
     pub(in crate::supervisor::server) omitted: usize,
 }
 
 impl Catalog {
-    pub(in crate::supervisor::server) fn new(app: &App) -> Self {
+    pub(in crate::supervisor::server) fn new(app: &App, include_python: bool) -> Self {
         Self {
             paths: maps(app),
+            include_python,
             known: HashMap::new(),
             omitted: 0,
         }
@@ -127,7 +129,10 @@ impl Catalog {
                 load_map(&self.paths, &format!("{:032x}", spec.build)).map(|m| m.0)
             });
             match module.as_ref() {
-                Some(m) if m.accepts(spec.site, spec.shape) => !summary || m.has_summary(spec.site),
+                Some(m) if m.accepts(spec.site, spec.shape) => {
+                    (self.include_python || !m.python_exception(spec.site))
+                        && (!summary || m.has_summary(spec.site))
+                }
                 _ => {
                     self.omitted += 1;
                     false
@@ -293,7 +298,7 @@ async fn page(
         account: authorize(&app, &q, Some(&run)).await?,
         run,
         root: root(&app)?,
-        catalog: Catalog::new(&app),
+        catalog: Catalog::new(&app, true),
         start: q.int("start", 0, 0, MAX_BLOCKS as i64)? as usize,
         revision: q.get("revision").map(str::to_owned),
         summary: q.boolean("summary", false)?,

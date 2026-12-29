@@ -14,6 +14,7 @@ from typing import Any
 from axile.main.adapters.input import AdapterError
 from axile.notifications.function import compile_notification, validate_notification_function
 from axile.shared.function_contract import FunctionInputError, accepts_context
+from axile.shared.python_exception import record_exception
 from axile.shared.python_output import TrialStream
 from axile.trace import bind as bind_trace
 
@@ -175,6 +176,7 @@ async def run(code: str, context: dict, account_id: int | None, key: str | None,
             _idle[scope] = (code, key, function, tasks)
         response: dict[str, Any] = {"ok": True}
     except BaseException as exc:
+        record_exception(exc, code, "<notification>", secret=key)
         response = _failure(exc)
     finally:
         for task in tasks:

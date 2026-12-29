@@ -370,6 +370,10 @@ def _python_sites(path: Path, name: str) -> dict[int, Site]:
             raise ValueError(f"{name}:{node.lineno} unsafe Trace argument")
         site = {"types": "*" * len(node.args), "source": f"{name}:{node.lineno}:{node.col_offset} trace({args})"}
         comment = lines[node.lineno - 2].strip() if node.lineno > 1 else ""
+        if comment == "# @traceback":
+            if fields != ["exception_id", "index", "total", "fragment"]:
+                raise ValueError(f"{name}:{node.lineno} invalid Python traceback layout")
+            site.update(types="3336", python_exception=True)
         if node.lineno - 1 in notes:
             notes.remove(node.lineno - 1)
             _annotate(site, fields, comment, groups, used)
@@ -394,7 +398,10 @@ class Maps:
         if self.only is not None and build not in self.only:
             return
         if not self.source:
-            sites = {key: {k: v for k, v in site.items() if k in {"types", "rules"}} for key, site in sites.items()}
+            sites = {
+                key: {k: v for k, v in site.items() if k in {"types", "rules", "python_exception"}}
+                for key, site in sites.items()
+            }
         data = {"version": 1, "build": build, "sites": sites}
         self.directory.mkdir(parents=True, exist_ok=True)
         path = self.directory / f"{build}.json"

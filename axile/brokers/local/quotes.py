@@ -1,7 +1,6 @@
 """虚拟柜台行情，用户提供的函数在独立进程运行。"""
 
 from collections.abc import Callable
-from functools import partial
 from multiprocessing.connection import Connection
 from typing import cast
 
@@ -10,6 +9,7 @@ from axile.portfolio.runner import run_portfolio_child, send_result
 from axile.shared._native._trading import PriceData
 from axile.shared.function_contract import accepts_context
 from axile.shared.market_data import QUOTE_TIMEOUT
+from axile.shared.python_exception import record_exception
 from axile.trace import bind as bind_trace
 
 trace = bind_trace(__file__)
@@ -47,7 +47,7 @@ def _read_quote_test(code: str, symbols: list[str], starts: dict[str, int] | Non
     fetch = namespace.get("fetch_quotes")
     if not accepts_context(fetch):
         raise ValueError("请定义同步单参数函数 fetch_quotes")
-    quotes = _custom_quotes(fetch, symbols, allow_partial=True)
+    quotes = _custom_quotes(cast(Callable[[list[str]], object], fetch), symbols, allow_partial=True)
     history = namespace.get("fetch_follow_events")
     if history is not None and starts:
         for symbol, quote in quotes.items():
@@ -58,20 +58,24 @@ def _read_quote_test(code: str, symbols: list[str], starts: dict[str, int] | Non
     return quotes
 
 
-def _run_test_child(pipe: Connection, read: Callable[[], object]) -> None:
+def _run_test_child(pipe: Connection, code: str, symbols: list[str], starts: dict[str, int] | None) -> None:
     try:
-        send_result(pipe, read())
+        send_result(pipe, _read_quote_test(code, symbols, starts))
     except BaseException as error:  # noqa: BLE001 - 子进程负责回传用户函数错误
-        send_result(pipe, error if isinstance(error, PortfolioFunctionError) else _error_from_exception(error))
+        record_exception(error, code, "<fetch_quotes>")
+        if not isinstance(error, PortfolioFunctionError):
+            error = _error_from_exception(error, "<fetch_quotes>")
+        send_result(pipe, error)
     finally:
         pipe.close()
 
 
 def read_custom_quotes(code: str, symbols: list[str], starts: dict[str, int] | None = None) -> dict[str, PriceData]:
     """行情测试与实际取价共用进程隔离和超时回收。"""
-    read = partial(_read_quote_test, code, symbols, starts)
     try:
-        quotes = cast(dict[str, PriceData], run_portfolio_child(_run_test_child, (read,), QUOTE_TIMEOUT))
+        quotes = cast(
+            dict[str, PriceData], run_portfolio_child(_run_test_child, (code, symbols, starts), QUOTE_TIMEOUT)
+        )
         # @trace 行情函数已返回
         trace(len(symbols), len(quotes))
         return quotes

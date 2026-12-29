@@ -9,6 +9,8 @@ export interface Report {
   messages: [string, boolean][]
   gaps: string[]
   text: string | null
+  tracebacks: string[]
+  fullText: string | null
 }
 
 type Result = { report?: Report; error?: string }

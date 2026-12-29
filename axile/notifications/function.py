@@ -7,6 +7,7 @@ from functools import lru_cache
 from types import CodeType
 
 from axile.shared.function_contract import FunctionInputError, has_generator_yield
+from axile.shared.python_exception import record_exception
 
 _REQUIREMENTS = frozenset({"daily_return", "supplement_history"})
 
@@ -21,6 +22,7 @@ def compile_notification(code: str) -> tuple[CodeType, tuple[str, ...]]:
         requirements = _validate(tree)
         return compile(tree, "<notification>", "exec"), requirements
     except SyntaxError as exc:
+        record_exception(exc, code, "<notification>")
         raise FunctionInputError(f"第 {exc.lineno} 行语法错误") from exc
 
 

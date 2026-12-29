@@ -1,4 +1,4 @@
-"""AXTRACE4 结构化埋点。只传业务标量，不传异常、配置和凭证。"""
+"""AXTRACE4 结构化埋点。常规站点只传业务标量。用户脚本回溯由 shared.python_exception 单独处理。"""
 
 from __future__ import annotations
 

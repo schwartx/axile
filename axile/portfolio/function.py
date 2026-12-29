@@ -11,6 +11,7 @@ from axile.portfolio.errors import editor_error
 from axile.portfolio.target import PortfolioTarget
 from axile.shared.connection_state import connection_error_scope
 from axile.shared.function_contract import accepts_context
+from axile.shared.python_exception import record_exception
 from axile.shared.termination import ExecutionTerminated
 from axile.trace import bind as bind_trace
 
@@ -46,13 +47,13 @@ class PortfolioFunctionError(ValueError):
         }
 
 
-def _error_from_exception(exc: BaseException) -> PortfolioFunctionError:
+def _error_from_exception(exc: BaseException, filename: str = "<portfolio>") -> PortfolioFunctionError:
     """把编译或运行异常转换为可展示的结构化错误."""
     line = exc.lineno if isinstance(exc, SyntaxError) else None
     offset = exc.offset if isinstance(exc, SyntaxError) else None
     if line is None:
         for frame, location in traceback.walk_tb(exc.__traceback__):
-            if frame.f_code.co_filename == "<portfolio>":
+            if frame.f_code.co_filename == filename:
                 line = location
     error_type, message = editor_error(exc)
     scope = connection_error_scope(exc)
@@ -108,6 +109,7 @@ def calculate_portfolio_target(
     except BaseException as exc:  # noqa: BLE001 - 用户函数错误需结构化返回
         if bool(getattr(exc, "requires_session_recovery", False)):
             raise
+        record_exception(exc, code, "<portfolio>")
         raise _error_from_exception(exc) from exc
 
 
