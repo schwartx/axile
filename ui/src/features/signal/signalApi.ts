@@ -1,7 +1,7 @@
 import type { Operation } from '@/lib/api/operation'
 import { apiGet, apiTrial } from '@/lib/api/client'
 import type { SignalDailyPnl } from '@/types/api'
-import type { SignalQuoteSource, SignalConfig } from './signalData'
+import type { SignalQuoteSource, SignalConfig } from '@/features/signal/signalData'
 
 export interface SignalQuoteTestResult {
   operation?: Operation
@@ -12,8 +12,12 @@ export interface SignalQuoteTestResult {
   }>
 }
 
-export function testSignalQuote(quoteSource: SignalQuoteSource, symbols: string[], signal: AbortSignal, accountId?: number | null) {
-  return apiTrial<SignalQuoteTestResult>('/account/signal/quote-test', { quote_source: quoteSource, symbols, follow_account_id: accountId }, signal)
+export function testSignalQuote(body: {
+  quote_source: SignalQuoteSource
+  symbols: string[]
+  follow_account_id: number | null
+}, signal: AbortSignal) {
+  return apiTrial<SignalQuoteTestResult>('/account/signal/quote-test', body, signal)
 }
 
 export function getSignalConfig(accountId: number, signal?: AbortSignal) {

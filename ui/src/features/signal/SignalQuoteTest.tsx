@@ -8,8 +8,8 @@ import { ValidationCardHeader } from '@/features/account/connectionValidation/Va
 import { ctpMarketLoginHint } from '@/features/account/failureReason'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { withCurrency } from '@/lib/format'
-import { testSignalQuote, type SignalQuoteTestResult } from './signalApi'
-import { signalQuoteConfig, type SignalDraft } from './signalData'
+import { testSignalQuote, type SignalQuoteTestResult } from '@/features/signal/signalApi'
+import { signalQuoteConfig, type SignalDraft } from '@/features/signal/signalData'
 
 const MAX_SYMBOLS = 10
 const MAX_DEPTH_LEVELS = 5
@@ -77,6 +77,16 @@ export function QuoteDetails({ quote, error, currency }: SignalQuoteTestResult['
   </div>
 }
 
+function quoteTestBody(draft: SignalDraft, symbols: string[]) {
+  try {
+    const source = signalQuoteConfig(draft)
+    return { quote_source: source, symbols, follow_account_id: source.kind === 'broker' ? draft.followAccountId : null }
+  } catch (cause) {
+    // 编辑中的草稿可能尚未通过校验，留到用户提交时再显示原因。
+    return cause instanceof Error ? cause : new Error(String(cause))
+  }
+}
+
 export function SignalQuoteTest({ draft, examples, onValidate, onReveal, onFrontHint }: {
   onFrontHint?: (hint: string | null) => void
   onReveal: (line: number) => void
@@ -101,18 +111,8 @@ export function SignalQuoteTest({ draft, examples, onValidate, onReveal, onFront
   useEffect(() => () => request.current?.abort(), [])
 
   // 连接草稿只在内存中比较，避免把令牌写入 DOM 或持久化。
-  const target = draft.gmMode === 'service' ? draft.gmAddress.trim() : draft.gmTerminalPath?.trim()
-  const accountId = draft.quoteKind === 'broker' ? draft.followAccountId : null
-  const config = {
-    gm: [draft.gmToken.trim(), draft.gmMode, target],
-    tushare: [draft.tushareToken.trim(), draft.tushareUrl.trim()],
-    ctp: draft.quoteAccountId ?? draft.md_front.trim(),
-    broker: [draft.quoteBroker, accountId],
-    tq: [draft.tq_username, draft.tq_password],
-    custom: draft.quoteCode,
-    '': null,
-  }[draft.quoteKind]
-  const version = JSON.stringify([config, symbols])
+  const body = quoteTestBody(draft, symbols)
+  const version = body instanceof Error ? null : JSON.stringify(body)
   const stale = testedVersion !== null && testedVersion !== version
   const rows = result?.items ?? []
   const returned = rows.filter((row) => row.quote !== null).length
@@ -128,7 +128,8 @@ export function SignalQuoteTest({ draft, examples, onValidate, onReveal, onFront
     setTestedVersion(version)
     setRunning(true)
     try {
-      const result = await testSignalQuote(signalQuoteConfig(draft), symbols, controller.signal, accountId)
+      if (body instanceof Error) throw body
+      const result = await testSignalQuote(body, controller.signal)
       if (!controller.signal.aborted) setResult(result)
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause : new Error(String(cause)))

@@ -10,7 +10,7 @@ import { SignalParameterFields } from '@/features/signal/SignalContractRules'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { getSignalConfig } from '@/features/signal/signalApi'
 import {
-  configToSignalDraft, parameterConfig, parameterError,
+  signalSettingsDraft, parameterConfig, parameterError,
   signalQuoteConfig, signalQuoteErrors, type SignalConfig,
 } from '@/features/signal/signalData'
 import { getAccount, UnconfirmedConfig } from '@/lib/api/accounts'
@@ -52,7 +52,7 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
   const parameters = section === 'parameters'
   const domestic = account.market === 'cn_futures'
   const [baseline, setBaseline] = useState(() => ({
-    ...configToSignalDraft(initial), currency: initial.manual_assets?.currency ?? market.currency,
+    ...signalSettingsDraft(initial, market.currency),
     quoteBroker: domestic ? 'ctp' : initial.contract_rules?.broker_type ?? market.broker_type,
     independentParameters: Boolean(market.independent_parameters), executionTimeout: String(account.execution_timeout),
   }))
@@ -84,7 +84,7 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
         // 参数变更会切换账户进程，旧进程可能在回执送达前退出。只核对，不重复提交。
         if (!parameters || !(cause instanceof UnconfirmedConfig)) throw cause
         const { account_config: current } = await getSignalConfig(id)
-        const actual = parameterConfig(configToSignalDraft(current), domestic)
+        const actual = parameterConfig(signalSettingsDraft(current), domestic)
         if (JSON.stringify(actual) !== JSON.stringify(account_config)) throw cause
         const confirmed = await getAccount(id)
         notifyAccountSettingsSave(id, confirmed)

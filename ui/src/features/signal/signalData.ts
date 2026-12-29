@@ -86,7 +86,6 @@ export function positionVolumePatch(row: PositionDraft, volume: string): Partial
 export interface SignalDraft {
   equity: string
   cash: string
-  cashFromEquity?: boolean
   currency: string
   positionsKnown: boolean
   followFeeBps: string
@@ -113,12 +112,6 @@ export interface SignalDraft {
   tq_username: string
   tq_password: string
   quoteCode: string
-}
-
-export function signalEquityPatch(draft: SignalDraft, equity: string): Partial<SignalDraft> {
-  return !draft.cash || draft.cashFromEquity
-    ? { equity, cash: equity, cashFromEquity: true }
-    : { equity }
 }
 
 export const initialSignalDraft: SignalDraft = {
@@ -162,8 +155,8 @@ def fetch_quotes(symbols: list[str]) -> dict[str, PriceData]:
 `,
 }
 
-export function configToSignalDraft(config: SignalConfig): SignalDraft {
-  const manual = config.manual_assets
+// 设置只编辑行情和合约参数，期初资产与持仓表单仅在开户时使用。
+export function signalSettingsDraft(config: SignalConfig, currency = initialSignalDraft.currency): SignalDraft {
   const quotes = config.quote_source
   return {
     ...initialSignalDraft,
@@ -177,17 +170,7 @@ export function configToSignalDraft(config: SignalConfig): SignalDraft {
     followTodayFirst: config.follow_today_first ?? false,
     followSingleMargin: config.follow_single_margin ?? false,
     followFeeBps: String(config.contract_rules?.fee_bps ?? config.follow_fee_bps ?? initialSignalDraft.followFeeBps),
-    equity: manual ? String(manual.total_asset) : '',
-    cash: manual ? String(manual.available_cash) : '',
-    currency: manual?.currency ?? 'CNY',
-    positionsKnown: manual?.positions != null,
-    positions: (manual?.positions ?? []).map((position) => ({
-      id: crypto.randomUUID(),
-      symbol: position.symbol ?? '',
-      direction: position.direction === '空头' ? '空头' : '多头',
-      volume: String(position.volume ?? 0),
-      available: String(position.available_volume ?? 0),
-    })),
+    currency: config.manual_assets?.currency ?? currency,
     quoteKind: quotes.kind,
     ...(quotes.kind === 'gm' ? {
       gmToken: quotes.token, gmMode: quotes.connection_mode,
