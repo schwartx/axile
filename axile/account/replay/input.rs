@@ -316,7 +316,7 @@ impl Snapshot<'_> {
             positions,
             scope_complete: true,
             assets: Funds {
-                available_cash: Some(header.1),
+                available_cash: header.6 .9.is_none().then_some(header.1),
             },
             details: Balances {
                 total_asset: Some(header.0),

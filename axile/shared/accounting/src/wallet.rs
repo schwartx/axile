@@ -416,7 +416,7 @@ pub type WalletSnapshot = (
     Option<HashSet<String>>,
     HashSet<String>,
 );
-pub type WalletFunds = (f64, f64, (String, f64), Option<u64>);
+pub type WalletFunds = (f64, f64, (String, f64), Option<u64>, Option<(f64, String)>);
 pub type BalanceUpdate = (String, f64);
 // 原生持仓、浮盈、持仓更新时间、名义金额、展示字段。
 pub type WalletDetail = (WalletRow, f64, Option<i64>, f64);
@@ -425,7 +425,7 @@ impl Resident {
     pub fn wallet_snapshot(
         &mut self,
         (mut wallet, currency, indices, display, contributing, incremental): WalletSnapshot,
-        (equity, available, observed, generation): WalletFunds,
+        (equity, available, observed, generation, native): WalletFunds,
         details: Vec<WalletDetail>,
         revision: u64,
         (execution, refresh): (Option<String>, bool),
@@ -452,7 +452,12 @@ impl Resident {
             incremental,
         };
         rates.validate(&currency)?;
-        if !equity.is_finite() || !available.is_finite() {
+        if !equity.is_finite()
+            || !available.is_finite()
+            || native.as_ref().is_some_and(|(amount, unit)| {
+                !amount.is_finite() || unit.is_empty() || available != 0.
+            })
+        {
             return Err(invalid("钱包资金无效"));
         }
         let cash = (equity, available);
@@ -543,6 +548,7 @@ impl Resident {
                 indices,
                 generation,
                 true,
+                native,
             ),
         );
         let basis = (header, positions);

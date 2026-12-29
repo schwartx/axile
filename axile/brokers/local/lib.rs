@@ -259,6 +259,10 @@ impl Local {
                     }
                 }
             }
+            "stock_budget" if self.stock() => {
+                self.check_stock_budget(&book, serde_json::from_value(args.clone())?)?;
+                reply(c, json!(true));
+            }
             "instrument_rules" => reply(
                 c,
                 self.rules(&mut book, serde_json::from_value(args.clone())?)?,

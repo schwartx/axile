@@ -3,6 +3,7 @@ use axile_trading::{settle_stock_fills, Request};
 use chrono::Datelike;
 use std::{collections::BTreeMap, sync::Arc};
 
+type StockBudget = BTreeMap<String, (f64, [Option<f64>; 2], Option<(u32, u32)>, Option<u64>)>;
 type Targets = BTreeMap<String, f64>;
 
 struct Settlement {
@@ -452,26 +453,108 @@ impl Local {
         })
     }
 
+    fn stock_depth(
+        book: &Book,
+        symbol: &str,
+        buy: bool,
+        limit: Option<f64>,
+    ) -> Result<(axile_trading::OrderBook, Value, &'static str, f64)> {
+        let quote = book
+            .quotes
+            .get(symbol)
+            .with_context(|| format!("缺少行情：{symbol}"))?;
+        let side = if buy { "bought" } else { "sold" };
+        let mut used = book.assets["stock_depth"][symbol].clone();
+        let depth: axile_trading::OrderBook = serde_json::from_value(json!({
+            "bids":quote["bids"],"asks":quote["asks"],"order_limit":limit,"depth_id":quote["depth_id"]
+        }))?;
+        let previous = used["key"].as_i64();
+        let key = depth.checked_depth_key(
+            quote["timestamp"].as_i64().context("缺少股票行情时间")?,
+            previous,
+        )?;
+        if previous != Some(key) {
+            used = json!({"key":key});
+        }
+        let prior = used[side].as_f64().unwrap_or_default();
+        Ok((depth, used, side, prior))
+    }
+
+    pub(super) fn check_stock_budget(&self, book: &Book, targets: StockBudget) -> Result<()> {
+        let held: BTreeMap<_, _> = book
+            .positions()
+            .filter_map(|p| Some((p["symbol"].as_str()?, p)))
+            .collect();
+        let mut fills = Vec::new();
+        for (symbol, (target, limits, lot, cap)) in targets {
+            let position = held.get(symbol.as_str()).copied().unwrap_or(&Value::Null);
+            let volume = position["volume"].as_f64().unwrap_or_default();
+            let delta = target - volume;
+            let buy = delta > 0.;
+            let requested = if buy {
+                delta
+            } else {
+                (-delta).min(position["available_volume"].as_f64().unwrap_or_default())
+            };
+            if requested <= 0. {
+                continue;
+            }
+            let limit = limits[usize::from(!buy)];
+            let (depth, _, _, prior) = Self::stock_depth(book, &symbol, buy, limit)?;
+            let mut take = depth.stock_orders(buy, prior);
+            let mut held = volume;
+            let mut left = requested;
+            while left > 0. {
+                let part = axile_accounting::engine::stock_order_quantity(
+                    &symbol,
+                    left,
+                    !buy && requested == volume,
+                    lot,
+                    cap,
+                );
+                if part <= 0. {
+                    break;
+                }
+                ensure!(fills.len() < 10000, "模拟拆单数量过多");
+                left -= part;
+                let (qty, price) = take(part);
+                if qty <= 0. {
+                    break;
+                }
+                let after = if buy { held + qty } else { held - qty };
+                fills.push((held, after, price, price));
+                held = after;
+                if qty < part {
+                    break;
+                }
+            }
+        }
+        // 先卖后买，手续费按每笔成交分别取整，与实际结转一致。
+        fills.sort_by_key(|(before, after, ..)| after > before);
+        let equity = book.assets["total_asset"].as_f64().context("缺少总资产")?;
+        let mut cash = book.assets["available_cash"]
+            .as_f64()
+            .context("缺少可用资金")?;
+        let fee = self.config["follow_fee_bps"].as_f64().unwrap_or(5.);
+        for fill in fills {
+            let (status, _, balance, ..) =
+                settle_stock_fills(equity, cash, fee, vec![fill]).map_err(anyhow::Error::msg)?;
+            ensure!(
+                status == "settled",
+                "模拟调仓资金不足，计入手续费后无法完成本轮交易"
+            );
+            cash = balance;
+        }
+        Ok(())
+    }
+
     pub(super) fn settle(&self, book: &mut Book, row: &Record) -> Result<(Fill, Vec<Arc<Record>>)> {
         if self.stock() {
             book.release_stock_purchases(self.now()?)?;
-            let quote = &book.quotes[&row.symbol];
             let buy = row.direction == "BUY";
-            let side = if buy { "bought" } else { "sold" };
-            let mut used = book.assets["stock_depth"][&row.symbol].clone();
-            let depth: axile_trading::OrderBook = serde_json::from_value(json!({
-                "bids":quote["bids"],"asks":quote["asks"],"order_limit":row.limit(),"depth_id":quote["depth_id"]
-            }))?;
-            let previous = used["key"].as_i64();
-            let key = depth.checked_depth_key(
-                quote["timestamp"].as_i64().context("缺少股票行情时间")?,
-                previous,
-            )?;
-            if previous != Some(key) {
-                used = json!({"key":key});
-            }
-            let prior = used[side].as_f64().unwrap_or_default();
-            let (qty, price) = depth.stock_fill(buy, prior, row.volume);
+            let (depth, mut used, side, prior) =
+                Self::stock_depth(book, &row.symbol, buy, row.limit())?;
+            let (qty, price) = depth.stock_orders(buy, prior)(row.volume);
             if qty == 0. {
                 return Ok((Fill::default(), vec![]));
             }

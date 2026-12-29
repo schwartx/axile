@@ -441,7 +441,8 @@ async fn repairs(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
     let descriptor = &app.plugins().await?["brokers"][broker];
     let currency = supports_history(descriptor, "income")
         .then(|| descriptor["currency"].as_str().unwrap().to_owned());
-    let mut data = if view == "initial" && currency.is_some() {
+    let archived = !account["archived_at"].is_null();
+    let mut data = if !archived && view == "initial" && currency.is_some() {
         json!({"rows":[],"trades":null,"deferred":true})
     } else {
         query(&app, id, "repairs", window.clone()).await?
@@ -451,6 +452,10 @@ async fn repairs(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
     let start = fields.remove("settlement_start");
     data["settlement_days"] = json!([]);
     if descriptor.is_null() || data["trades"].is_null() && currency.is_none() {
+        return Ok(Json(data));
+    }
+    if archived {
+        data["statement_requires_restore"] = json!(true);
         return Ok(Json(data));
     }
     let key = config_key(&account)?;

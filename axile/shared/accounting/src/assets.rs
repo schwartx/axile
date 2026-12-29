@@ -38,6 +38,7 @@ pub type Funds = (
     HashMap<String, Index>,
     Option<u64>,
     bool,
+    Option<(f64, String)>, // 无法折算时保留柜台原始可用额和币种
 );
 pub type Header = (f64, f64, Option<f64>, String, (String, f64), String, Funds);
 pub type Observation = (
@@ -147,6 +148,7 @@ impl Basis {
         funds.3 = currency;
         funds.4.clear();
         funds.5 = balance;
+        funds.9 = None;
     }
 
     pub fn header(&self) -> Header {

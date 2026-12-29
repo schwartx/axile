@@ -275,6 +275,7 @@ fn asset_context(result: &Value, inputs: &Value, target: &Value) -> (Value, Valu
     for (target, source) in [
         ("total_assets", "total_asset"),
         ("available_cash", "available_cash"),
+        ("unconverted_cash", "unconverted_cash"),
         ("market_value", "market_value"),
         ("currency", "currency"),
         ("update_time", "update_time"),
@@ -375,7 +376,7 @@ fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) ->
     let asset = &result["account_assets"];
     let mut metadata = result_metadata(result);
     if number(&asset["total_asset"]).is_none()
-        || number(&asset["available_cash"]).is_none()
+        || (number(&asset["available_cash"]).is_none() && !asset["unconverted_cash"].is_object())
         || !asset
             .get("market_value")
             .is_some_and(|value| value.is_null() || number(value).is_some())

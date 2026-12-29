@@ -258,6 +258,7 @@ export interface StatementScope {
   settlement_days: string[]
   local_days?: string[]
   income_statement?: boolean
+  statement_requires_restore?: boolean
   remote_start?: string
 }
 

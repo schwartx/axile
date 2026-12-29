@@ -15,7 +15,11 @@ impl Local {
             .into_iter()
             .flat_map(|m| m.values())
         {
-            starts[leg["symbol"].as_str().context("缺少持仓标的")?] = leg["time"].clone();
+            let symbol = leg["symbol"].as_str().context("缺少持仓标的")?;
+            let time = leg["time"].as_i64().context("缺少持仓时间")?;
+            if starts[symbol].as_i64().is_none_or(|old| time < old) {
+                starts[symbol] = time.into();
+            }
         }
         let mut rows = if kind == "tushare" {
             tushare::read(source, symbols)?
@@ -155,7 +159,11 @@ impl Local {
                 "upper":bound.map_or_else(||number(q,"upper_limit_price"),|b|mark*(1.+b))});
             if let Some(leg) = book.assets["contract_state"]["legs"]
                 .as_object()
-                .and_then(|m| m.values().find(|v| v["symbol"] == s.as_str()))
+                .and_then(|m| {
+                    m.values()
+                        .filter(|v| v["symbol"] == s.as_str())
+                        .min_by_key(|v| v["time"].as_i64())
+                })
             {
                 events(s, leg, q, &mut c, history)?;
             }
@@ -219,18 +227,42 @@ fn events(s: &str, leg: &Value, q: &Value, c: &mut Value, history: bool) -> Resu
         return Ok(());
     }
     if let Some(events) = q["follow_events"].as_array() {
-        c["events"] = Value::Array(
-            events
-                .iter()
-                .map(|e| {
-                    let mut row = json!({"time":e[0],"mark":e[1]});
-                    if !e[2].is_null() {
-                        row["funding"] = e[2].clone();
-                    }
-                    row
-                })
-                .collect(),
-        );
+        let events: Vec<Value> = events
+            .iter()
+            .map(|e| {
+                if e.is_object() {
+                    return e.clone();
+                }
+                let mut row = json!({"time":e[0],"mark":e[1]});
+                if !e[2].is_null() {
+                    row["funding"] = e[2].clone();
+                }
+                row
+            })
+            .collect();
+        if let Some(day) = leg["day"].as_str().filter(|d| !d.is_empty()) {
+            let mut next = NaiveDate::parse_from_str(day, "%Y%m%d")?;
+            let end =
+                NaiveDate::parse_from_str(c["day"].as_str().context("缺少交易日")?, "%Y%m%d")?;
+            for event in &events {
+                ensure!(
+                    event["time"].as_i64().is_some_and(|t| t > start),
+                    "{s} 结算事件不在持仓区间"
+                );
+                if event["delivery"] == true {
+                    next = end;
+                    break;
+                }
+                if event["settlement"] == true {
+                    next = calendar::next_trading_day(next).context("交易日历不足")?;
+                }
+            }
+            ensure!(
+                next == end,
+                "{s} 缺少交易日的结算记录，请逐日补充 follow_events"
+            );
+        }
+        c["events"] = Value::Array(events);
     } else if history {
         bail!("{s} 缺少持仓区间的资金费和标记价事件");
     } else if let Some(day) = leg["day"]

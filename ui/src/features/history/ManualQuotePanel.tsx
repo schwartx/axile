@@ -352,7 +352,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
               </button>
             })}
           </nav>
-          {(external !== null || repair.income) && <StatementToolbar repair={repair} disabled={saving || querying || (stale && !repair.running)} />}
+          {repair.scope.statement_requires_restore ? <p role="status" className="text-xs text-ink-2">恢复账户后可核对结算单或损益流水。</p> : (external !== null || repair.income) && <StatementToolbar repair={repair} disabled={saving || querying || (stale && !repair.running)} />}
         </aside>
         {kind === 'income' ? <IncomeReview repair={repair} saving={saving} /> :
         trades && historyTrades && !session?.trades ? <p role="status" className="flex-1 py-8 text-center text-sm text-ink-2">{stale ? '绩效已更新，请重新读取' : '正在读取成交…'}</p> :

@@ -133,14 +133,14 @@ macro_rules! price_snapshot {
 macro_rules! price_fields {
     ($emit:ident $($methods:tt)*) => {
         $emit! {
-            timestamp, update_time, volume_known, volume_is_cumulative,
+            follow_events: events, timestamp, update_time, volume_known, volume_is_cumulative,
             source, time_basis, native_symbol, exchange_id,
             trading_day, received_at: number, lower_limit_price: number, upper_limit_price: number,
             pre_settlement_price: optional, volume_multiple: optional, price_tick: optional, valuation_reference,
             valuation_source, event_date, event_clock, event_millisec,
             event_time_source, event_time_status, event_time_reason, raw_trading_day,
             normalized_date, price_basis, last_trade_price: optional, mark_price: optional,
-            quote_to_base_rate: optional, follow_events: events, sim_time_us, sim_seq,
+            quote_to_base_rate: optional, sim_time_us, sim_seq,
             valid_until_us, field_quality, error;
             $($methods)*
         }
