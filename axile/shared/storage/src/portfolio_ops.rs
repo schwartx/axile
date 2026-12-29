@@ -301,21 +301,21 @@ pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisErr
     connection.execute_batch("BEGIN DEFERRED;").map_err(sql)?;
     match text(request, "op")? {
         "list" => {
+            let filter = if request["include_archived"] == true {
+                ""
+            } else if request["archived"] == true {
+                " WHERE archived_at_us IS NOT NULL"
+            } else {
+                " WHERE archived_at_us IS NULL"
+            };
             let mut statement = connection
-                .prepare(&format!("SELECT {COLUMNS} FROM portfolio"))
+                .prepare(&format!("SELECT {COLUMNS} FROM portfolio{filter}"))
                 .map_err(sql)?;
             let data = statement
                 .query_map([], portfolio_row)
                 .map_err(sql)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(sql)?;
-            let data: Vec<_> = data
-                .into_iter()
-                .filter(|p| {
-                    request["include_archived"] == true
-                        || p["archived_at"].is_null() == (request["archived"] != true)
-                })
-                .collect();
             Ok(json!({"data": data}))
         }
         "get" => public_portfolio(
