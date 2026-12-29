@@ -7,7 +7,7 @@ import traceback
 from collections.abc import Callable
 
 from axile.portfolio.context import Context
-from axile.portfolio.errors import editor_error
+from axile.portfolio.errors import editor_error, trial_error
 from axile.portfolio.target import PortfolioTarget
 from axile.shared.connection_state import connection_error_scope
 from axile.shared.function_contract import accepts_context
@@ -29,17 +29,20 @@ class PortfolioFunctionError(ValueError):
         error_offset: int | None = None,
         error_type: str | None = None,
         error_scope: str | None = None,
+        error_code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.error_line: int | None = error_line
         self.error_offset: int | None = error_offset
         self.error_type: str | None = error_type
         self.error_scope = error_scope
+        self.error_code = error_code
 
     def result(self) -> dict[str, object]:
         """编辑器使用出错位置和类别，不读取额外异常属性。"""
         return {
             "message": str(self),
+            "error_code": self.error_code,
             "error_line": self.error_line,
             "error_offset": self.error_offset,
             "error_type": self.error_type,
@@ -47,7 +50,9 @@ class PortfolioFunctionError(ValueError):
         }
 
 
-def _error_from_exception(exc: BaseException, filename: str = "<portfolio>") -> PortfolioFunctionError:
+def _error_from_exception(
+    exc: BaseException, filename: str = "<portfolio>", *, trial: bool = False
+) -> PortfolioFunctionError:
     """把编译或运行异常转换为可展示的结构化错误."""
     line = exc.lineno if isinstance(exc, SyntaxError) else None
     offset = exc.offset if isinstance(exc, SyntaxError) else None
@@ -61,8 +66,13 @@ def _error_from_exception(exc: BaseException, filename: str = "<portfolio>") -> 
         message = "请先检查账户连接"
     # @trace $用户函数中止
     trace(line, offset, error_type, scope is not None)
+    code = None
+    if trial and line is not None and not scope:
+        code, message = trial_error(exc, message)
+        error_type = type(exc).__name__
     return PortfolioFunctionError(
         message,
+        error_code=code,
         error_line=line,
         error_offset=offset,
         error_type=error_type,
@@ -77,6 +87,7 @@ def calculate_portfolio_target(
     checkpoint: Callable[[], None] | None = None,
     cache_prefix: str | None = None,
     output: dict[str, str] | None = None,
+    trial: bool = False,
 ) -> PortfolioTarget:
     """在当前 Python 运行环境执行 ``calculate_portfolio(context)``."""
     try:
@@ -110,7 +121,7 @@ def calculate_portfolio_target(
         if bool(getattr(exc, "requires_session_recovery", False)):
             raise
         record_exception(exc, code, "<portfolio>")
-        raise _error_from_exception(exc) from exc
+        raise _error_from_exception(exc, trial=trial) from exc
 
 
 def _evaluate(code: str, context: Context, namespace: dict[str, object]) -> PortfolioTarget:

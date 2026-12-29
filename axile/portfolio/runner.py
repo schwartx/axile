@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, cast
 
 from axile.algorithms.utils.clock import clock_monotonic
 from axile.portfolio.context import Context, ContextSettings
+from axile.portfolio.errors import catalog_code
 from axile.portfolio.function import (
     PortfolioFunctionError,
     _error_from_exception,
@@ -96,7 +97,7 @@ def _run_sample_portfolio_child(
         else:
             context = Context(settings=settings)
         with capture_python_output(output):
-            payload = calculate_portfolio_target(code, context, cache_prefix=cache_prefix, output=output)
+            payload = calculate_portfolio_target(code, context, cache_prefix=cache_prefix, output=output, trial=True)
     except BaseException as exc:  # noqa: BLE001 - 子进程边界统一回传结构化错误
         payload = exc if isinstance(exc, PortfolioFunctionError) else _error_from_exception(exc)
     try:
@@ -147,7 +148,9 @@ def _quote_reply(request: _QuoteRequest, read_quotes: QuoteReader | None) -> dic
         return read_quotes(list(dict.fromkeys(symbols)))
     except (MarketDataUnavailable, ValueError, TimeoutError) as exc:
         return exc
-    except Exception:  # noqa: BLE001 - IPC 只回传可展示的交易接口错误
+    except Exception as exc:  # noqa: BLE001 - IPC 只回传可展示的交易接口错误
+        if catalog_code(exc):
+            return exc
         return MarketDataUnavailable("独立行情查询失败")
 
 
@@ -287,7 +290,12 @@ def run_account_portfolio(owner: StrategyAccount, code, key, options):
             checkpoint()
             with capture_python_output(output):
                 target = calculate_portfolio_target(
-                    code, context, checkpoint=checkpoint, cache_prefix=cache_prefix, output=output
+                    code,
+                    context,
+                    checkpoint=checkpoint,
+                    cache_prefix=cache_prefix,
+                    output=output,
+                    trial=not key and options.get("trial", False),
                 )
     except PortfolioFunctionError as exc:
         if key:

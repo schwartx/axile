@@ -45,6 +45,7 @@ const toolbarActionClass = 'flex-none rounded px-2 py-1 cursor-pointer transitio
 
 export interface PythonValidationState {
   valid: boolean
+  businessError?: boolean
   errorLine?: number | null
   errorType?: string | null
   errorMessage?: string | null
@@ -96,16 +97,24 @@ export function PythonRunResultBody({
   stale: boolean
   resultContent?: ReactNode
 }) {
+  const message = result.errorMessage || '执行出错'
   return (
     <div className={stale ? 'opacity-55' : undefined}>
       {result.valid ? (
         <>{resultContent ?? <p className="text-[14px] text-ink-2">函数执行成功。</p>}<DiagnosticButton target={result.operation} /></>
+      ) : result.businessError || (result.errorType && result.errorLine != null) ? (
+        <div role="alert" className="my-2 border-l-2 border-warn py-2 pl-2.5 text-[14px] select-text wrap-anywhere">
+          <div className="flex items-start gap-2 font-medium text-warn">
+            <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden />
+            {result.businessError ? message : result.errorType}
+          </div>
+          {!result.businessError && <p className="mt-0.5 pl-6 whitespace-pre-wrap text-ink-2">{message}</p>}
+          <DiagnosticButton target={result.operation} failure={{ title: 'Python 试跑失败', message }}
+            editor={stale || result.businessError ? undefined : editor} />
+        </div>
       ) : (
-        <>
-          <ErrorNotice intent="mutation" title="Python 试跑失败" diagnosticEditor={stale ? undefined : editor} error={result.error ?? {
-            message: result.errorMessage || '执行出错', operation: result.operation,
-          }} />
-        </>
+        <ErrorNotice intent="mutation" title="Python 试跑失败" diagnosticEditor={stale ? undefined : editor}
+          error={result.error ?? { message, operation: result.operation }} />
       )}
     </div>
   )

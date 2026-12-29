@@ -668,6 +668,8 @@ export interface ValidateCustomCalcResult {
   target: LatestWeights | null
   /** 失败时的错误摘要。 */
   error: string | null
+  /** 业务错误直接展示原因，无需定位用户代码。 */
+  business_error?: boolean
   operation?: Operation
   /** 出错的用户代码行号（1 基）；无法定位到用户代码时为 null。 */
   error_line: number | null

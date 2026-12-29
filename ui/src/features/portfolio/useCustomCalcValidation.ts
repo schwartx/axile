@@ -129,7 +129,7 @@ export function useCustomCalcValidation(
       return { valid: false, target: null, error: message, operation: errorOperation(error), error_line: null,
         error_offset: null, error_type: null }
     },
-    toEditorResult: (result) => ({ valid: result.valid, errorLine: result.error_line,
+    toEditorResult: (result) => ({ valid: result.valid, businessError: result.business_error, errorLine: result.error_line,
       errorType: result.error_type, errorMessage: result.error, operation: result.operation, output: result.output }),
   })
   const { running: validating, result, editorResult, stale, run } = trial

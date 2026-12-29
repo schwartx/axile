@@ -1,8 +1,10 @@
-"""组合函数对外错误类别和编辑器提示。只翻译已知异常，保留未知类别为空。"""
+"""组合函数的通用错误摘要和交互试跑提示。"""
 
 from __future__ import annotations
 
-# API 在禁用 Trace 时也要提供编辑器提示。禁止从异常内容或用户自定义类名拼接。
+from axile.shared.market_data import MarketDataUnavailableError
+
+# 非试跑场景和 Trace 事件只使用固定类别与摘要。
 _MESSAGES: dict[type[BaseException], str] = {
     SyntaxError: "组合函数存在语法错误",
     IndentationError: "请检查组合函数的缩进",
@@ -31,12 +33,27 @@ _CATALOG_MESSAGES = {
 }
 
 
+def catalog_code(exc: BaseException) -> str | None:
+    """只识别原生合约查询标明的业务错误。"""
+    reason = getattr(exc, "reason_code", None)
+    return reason if type(reason) is str and reason in _CATALOG_MESSAGES else None
+
+
 def editor_error(exc: BaseException) -> tuple[str | None, str]:
     """只接受 Python 内建类型本身，用户声明的同名类型也按未知处理。"""
     kind = type(exc)
     if type(kind) is type and kind in _MESSAGES:
-        reason = getattr(exc, "reason_code", None)
-        if type(reason) is str and reason in _CATALOG_MESSAGES:
+        if reason := catalog_code(exc):
             return kind.__name__, _CATALOG_MESSAGES[reason]
         return kind.__name__, _MESSAGES[kind]
     return None, "组合函数未完成"
+
+
+def trial_error(exc: BaseException, fallback: str) -> tuple[str | None, str]:
+    """仅试跑返回用户代码的异常消息，业务错误无需定位代码。"""
+    code = exc.reason_code if isinstance(exc, MarketDataUnavailableError) else catalog_code(exc)
+    try:
+        message = exc.msg if isinstance(exc, SyntaxError) else str(exc)
+    except BaseException:  # noqa: BLE001 - 自定义异常的 __str__ 不能覆盖原错误
+        message = None
+    return code, message or fallback

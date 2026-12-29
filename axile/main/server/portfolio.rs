@@ -415,7 +415,7 @@ fn rpc_error(status: tonic::Status) -> Value {
         tonic::Code::FailedPrecondition if data["code"].is_null() => "AccountConnectionUnavailable",
         _ => "AccountRPCError",
     };
-    json!({"message":msg,"error_type":kind, "error_scope":data["error_scope"]})
+    json!({"message":msg,"error_type":kind,"error_scope":data["error_scope"],"error_code":data["code"]})
 }
 
 #[derive(Deserialize)]
@@ -821,12 +821,15 @@ fn trial_result(result: &Value, preview: Value, cache_enabled: bool) -> Json<Val
         line = error["error_line"].as_u64(),
         offset = error["error_offset"].as_u64()
     );
+    let business = !error["error_code"].is_null() || !error["error_scope"].is_null();
     let mut data = json!({
         "valid":error.is_null(), "target":result["targets"],
         "target_mode":if error.is_null() { result["mode"].as_str().unwrap_or("weight") } else { "weight" },
         "error":error["message"],
-        "error_line":error["error_line"],"error_offset":error["error_offset"],
-        "error_type":error["error_type"],
+        "business_error":business,
+        "error_line":(!business).then_some(&error["error_line"]),
+        "error_offset":(!business).then_some(&error["error_offset"]),
+        "error_type":(!business).then_some(&error["error_type"]),
         "output":result["output"],
     });
     if let Some(output) = data["output"].as_object_mut().filter(|_| cache_enabled) {
