@@ -241,7 +241,9 @@ export function PythonWorkbenchPane({
               ) : (
                 <>
                   {!stale && result.errorLine != null && <button type="button" className="text-[12px] text-accent" onClick={() => internalEditorRef.current?.revealLine(result.errorLine!)}>定位到第 {result.errorLine} 行</button>}
-                  <PythonRunResultBody result={result} stale={stale} />
+                  <PythonRunResultBody result={result} stale={stale}
+                    editor={{ script: kind === 'portfolio' ? 'portfolio' : 'notification', errorLine: result.errorLine,
+                      revealLine: line => internalEditorRef.current?.revealLine(line) }} />
                 </>
               )}
             </div>

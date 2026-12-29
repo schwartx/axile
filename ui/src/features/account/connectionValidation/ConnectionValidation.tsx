@@ -108,7 +108,10 @@ export function ConnectionValidation({ descriptor, config, accountId, embedded =
         source={shownJob ? { kind: 'validation', validationId: shownJob.validation_id } : undefined} />
       {diagnostic && shownJob?.status !== 'cancelled' &&
         <DiagnosticSummary target={diagnostic} failed={shownJob?.status === 'failed'} />}
-      <DiagnosticButton target={diagnostic} />
+      <DiagnosticButton target={diagnostic} failure={shownJob?.status === 'failed' ? {
+        title: summary(shownJob, false),
+        message: steps.filter(step => step.status === 'failed').map(step => step.label + '未通过').join('。') || '请检查账户连接设置。',
+      } : undefined} />
       <ErrorNotice intent={shownJob ? "uncertain" : "mutation"} title="连接验证请求失败" error={shownError} contextKey={`${accountId}:${configVersion}`}
         onRetry={shownError instanceof ApiError && shownError.status === 404 || !shownJob ? start : () => { setError(null); void session.current?.refresh() }} />
       {shownError instanceof ApiError && shownError.status === 404 && <p className="text-[12px] text-warn">验证任务已过期，请重新验证。</p>}

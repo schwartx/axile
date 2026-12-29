@@ -1,7 +1,8 @@
 import { signalFunctions } from '@/features/account/useAccountNavigation'
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
 import { ConnectionField } from '@/components/ui/ConnectionField'
+import type { PythonEditorHandle } from '@/components/ui/PythonFunctionEditor'
 import { PythonWorkbenchPane } from '@/components/ui/PythonWorkbenchPane'
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
 import { useBrokerCatalogStore } from '@/stores/brokers'
@@ -49,6 +50,7 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
   onValidateQuotes?: () => boolean
 }) {
   const [skeletonKind, setSkeletonKind] = useState<SignalDraft['quoteKind']>('')
+  const quoteEditor = useRef<PythonEditorHandle>(null)
   const [quoteEditorStatus, setQuoteEditorStatus] = useState<HTMLDivElement | null>(null)
   const brokers = useBrokerCatalogStore((state) => state.brokers)
   const sourceErrorId = useId()
@@ -73,7 +75,7 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
         <div className="grid min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-[8px] border border-line">
           <PythonWorkbenchPane docHref={signalFunctions.quotes.docs} kind="signal_quotes" title="行情函数" code={value.quoteCode} savedCode={savedQuoteCode}
             draftKey={`${identity}:quotes`} storageKey="axile.signalQuotes.editorSplit"
-            onChange={(quoteCode) => update({ quoteCode })} editorRef={null} statusTarget={quoteEditorStatus} compactStatus={false}
+            onChange={(quoteCode) => update({ quoteCode })} editorRef={quoteEditor} statusTarget={quoteEditorStatus} compactStatus={false}
             running={false} stale={false} result={null} inputError={quoteErrors?.quoteCode} />
           <div ref={setQuoteEditorStatus} />
         </div>
@@ -99,7 +101,8 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
       </div>
     </div>}
     {custom && functionEntry ? functionEntry : <SignalSetupColumns footer={quoteFooter} sidebar={value.quoteKind && (
-      <SignalQuoteTest key={value.quoteKind} draft={value} examples={exampleSymbols} onValidate={onValidateQuotes} />
+      <SignalQuoteTest key={value.quoteKind} draft={value} examples={exampleSymbols} onValidate={onValidateQuotes}
+        onReveal={line => quoteEditor.current?.revealLine(line)} />
     )}>{quoteFields}</SignalSetupColumns>}
   </div>
 }

@@ -1,4 +1,5 @@
-import { Check, Download, Info, Minus, Square } from 'lucide-react'
+import { Download, Info, Square } from 'lucide-react'
+import { Checkbox } from '@/components/ui/Checkbox'
 import { StatementProgress } from '@/components/ui/StatementProgress'
 import { DatePicker } from '@/components/ui/DatePicker'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -8,18 +9,6 @@ import { tradeAction } from './externalTrades'
 import type { useSettlementRepair } from './useSettlementRepair'
 
 type Repair = ReturnType<typeof useSettlementRepair>
-
-export function TradeCheck({ checked, label, disabled, toggle }: {
-  checked: boolean | 'mixed'; label: string; disabled: boolean; toggle: () => void
-}) {
-  const Icon = checked === 'mixed' ? Minus : Check
-  return <button type="button" role="checkbox" aria-checked={checked} aria-label={label} disabled={disabled}
-    className="grid size-8 place-items-center rounded-md hover:bg-fill focus-visible:outline-accent disabled:opacity-45" onClick={toggle}>
-    <span aria-hidden className={`grid size-4 place-items-center rounded-[3px] border ${checked ? 'border-accent bg-accent-soft text-accent' : 'border-ink-3'}`}>
-      {checked && <Icon size={12} strokeWidth={2.5} />}
-    </span>
-  </button>
-}
 
 export function StatementToolbar({ repair, disabled }: { repair: Repair; disabled: boolean }) {
   const { ready, day, total, dates, available, complete, running, pending, progress: { done, missing, skipped, conflicts, excluded }, error } = repair
@@ -39,10 +28,8 @@ export function StatementToolbar({ repair, disabled }: { repair: Repair; disable
       <DatePicker ariaLabel="结算单结束日期" value={dates.to} min={dates.from} availableDays={available}
         disabled={disabled || started} onChange={to => repair.setDates({ ...dates, to })} />
     </div>}
-    {repair.income && ready && !started && repair.localCount > 0 && <label className="-ml-2 flex min-h-8 cursor-pointer items-center">
-      <TradeCheck label="重新获取可查日期" disabled={disabled} checked={repair.refresh} toggle={() => repair.setRefresh(!repair.refresh)} />
-      重新获取可查日期
-    </label>}
+    {repair.income && ready && !started && repair.localCount > 0 && <Checkbox showLabel label="重新获取可查日期"
+      disabled={disabled} checked={repair.refresh} toggle={() => repair.setRefresh(!repair.refresh)} />}
     <div role="status" className="flex justify-between tabular-nums">
       {started ? <><span>{label}</span><span>{done} / {total}</span></> : repair.rangeCount ? `本地 ${repair.localCount} / ${repair.rangeCount} 天` : '无可用交易日'}
     </div>
@@ -74,14 +61,14 @@ export function StatementItems({ items, repair, saving }: { items: SettlementIte
   const assets = items[0].kind === 'asset'
   return <table aria-label="结算单待核对" className="w-full text-left">
     <thead><tr>
-      <th className="w-10"><TradeCheck label="全选当前核对项" checked={!n ? false : n === items.length ? true : 'mixed'}
+      <th className="w-10"><Checkbox label="全选当前核对项" checked={!n ? false : n === items.length ? true : 'mixed'}
         disabled={saving} toggle={() => repair.toggle(items, n !== items.length)} /></th>
       <th>交易日</th>
       {!assets && <><th>合约</th><th>方向</th><th className="text-right">手数</th><th className="text-right">成交价</th><th>成交编号</th></>}
       <th className="text-right">上次结算值</th><th className="text-right">{assets ? '日终权益' : '逐笔手续费'}（元）</th><th className="text-right">差值</th>
     </tr></thead>
     <tbody>{items.map(item => <tr key={item.id}>
-      <td><TradeCheck label={`采用 ${item.day} ${item.key}`} checked={checked.has(item.id)} disabled={saving}
+      <td><Checkbox label={`采用 ${item.day} ${item.key}`} checked={checked.has(item.id)} disabled={saving}
         toggle={() => repair.toggle([item], !checked.has(item.id))} /></td>
       <td>{item.day}</td>
       {!assets && <><td className="font-medium">{item.key.split(':')[2]}</td>

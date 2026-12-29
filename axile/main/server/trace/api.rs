@@ -12,7 +12,10 @@ use axum::{
 };
 use rusqlite::params;
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 const MAX_BLOCKS: usize = 32_768;
 const PAGE_SIZE: usize = 1024 * 1024;
@@ -21,7 +24,6 @@ pub(in crate::supervisor::server) fn routes() -> Router<App> {
     Router::new()
         .route("/diagnostics", get(recent))
         .route("/diagnostics/{run}", get(page))
-        .route("/diagnostics/maps/{build}", get(map))
 }
 
 fn no_store(mut response: Response) -> Response {
@@ -73,10 +75,8 @@ fn maps(app: &App) -> Vec<PathBuf> {
     paths
 }
 
-fn load_map(dirs: &[PathBuf], build: &str) -> Option<(Module, Vec<u8>)> {
-    if build.len() != 32 || !build.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
+fn load_map(dirs: &[PathBuf], build: u128) -> Option<Module> {
+    let build = format!("{build:032x}");
     let filename = format!("{build}.json");
     let mut found: Option<(Module, Vec<u8>)> = None;
     for dir in dirs {
@@ -97,62 +97,78 @@ fn load_map(dirs: &[PathBuf], build: &str) -> Option<(Module, Vec<u8>)> {
             continue;
         }
         let module: Module = serde_json::from_slice(&bytes).ok()?;
-        if !module.production(build) {
+        if !module.production(&build) {
             return None;
         }
         found = Some((module, bytes));
     }
-    found
+    found.map(|(module, _)| module)
+}
+
+enum View {
+    Summary,
+    Detail,
+    Full,
+    Evidence,
 }
 
 /// A short-lived, per-read catalog. No map is opened by a writer or collector.
 pub(in crate::supervisor::server) struct Catalog {
     paths: Vec<PathBuf>,
-    include_python: bool,
+    view: View,
     known: HashMap<u128, Option<Module>>,
+    used: HashMap<u128, HashSet<u32>>,
     pub(in crate::supervisor::server) omitted: usize,
 }
 
 impl Catalog {
-    pub(in crate::supervisor::server) fn new(app: &App, include_python: bool) -> Self {
+    pub(in crate::supervisor::server) fn evidence(app: &App) -> Self {
+        Self::new(app, View::Evidence)
+    }
+
+    fn new(app: &App, view: View) -> Self {
         Self {
             paths: maps(app),
-            include_python,
+            view,
             known: HashMap::new(),
+            used: HashMap::new(),
             omitted: 0,
         }
     }
 
-    pub(super) fn project(&mut self, data: &[u8], summary: bool) -> std::io::Result<Vec<u8>> {
+    pub(super) fn project(&mut self, data: &[u8]) -> std::io::Result<Vec<u8>> {
         decoder::project(data, |spec| {
-            let module = self.known.entry(spec.build).or_insert_with(|| {
-                load_map(&self.paths, &format!("{:032x}", spec.build)).map(|m| m.0)
-            });
-            match module.as_ref() {
-                Some(m) if m.accepts(spec.site, spec.shape) => {
-                    (self.include_python || !m.python_exception(spec.site))
-                        && (!summary || m.has_summary(spec.site))
-                }
-                _ => {
-                    self.omitted += 1;
-                    false
-                }
+            let module = self
+                .known
+                .entry(spec.build)
+                .or_insert_with(|| load_map(&self.paths, spec.build));
+            let Some(m) = module.as_ref().filter(|m| m.accepts(spec.site, spec.shape)) else {
+                self.omitted += 1;
+                return false;
+            };
+            let keep = match self.view {
+                View::Summary => m.has_summary(spec.site),
+                View::Detail => m.has_message(spec.site) || m.python_exception(spec.site),
+                View::Full => true,
+                View::Evidence => return !m.python_exception(spec.site),
+            };
+            if keep {
+                self.used.entry(spec.build).or_default().insert(spec.site);
             }
+            keep
         })
     }
-}
 
-async fn map(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(build): Path<String>,
-) -> Result<Response> {
-    origin(&headers)?;
-    let dir = maps(&app);
-    let (_, data) = tokio::task::spawn_blocking(move || load_map(&dir, &build))
-        .await?
-        .ok_or_else(|| Error::new(404, "没有对应版本的生产映射"))?;
-    Ok(no_store(super::super::raw_json(data)))
+    fn into_maps(mut self) -> Vec<Module> {
+        self.used
+            .into_iter()
+            .filter_map(|(build, sites)| {
+                let mut module = self.known.remove(&build)??;
+                module.retain_sites(&sites);
+                Some(module)
+            })
+            .collect()
+    }
 }
 
 async fn recent(State(app): State<App>, headers: HeaderMap, q: Params) -> Result<Response> {
@@ -190,7 +206,6 @@ async fn recent(State(app): State<App>, headers: HeaderMap, q: Params) -> Result
 struct Page {
     data: Vec<u8>,
     flags: Vec<&'static str>,
-    prefix: String,
     revision: String,
     next: Option<usize>,
 }
@@ -202,7 +217,6 @@ struct Read {
     catalog: Catalog,
     start: usize,
     revision: Option<String>,
-    summary: bool,
 }
 
 impl Read {
@@ -236,29 +250,24 @@ impl Read {
         {
             return Ok(None);
         }
-        let mut data = axile_trace::MAGIC4.to_vec();
+        let mut header = decoder::PageHeader::default();
+        let mut frames = Vec::new();
         let mut missing = selection.missing;
         for (i, (stream, pos)) in selection.chunks.iter().enumerate().skip(self.start) {
             let Some(instance) = index::instance(stream) else {
                 missing += 1;
                 continue;
             };
-            if reply.prefix.is_empty() {
-                reply.prefix = instance.to_owned()
-            }
-            if instance != reply.prefix || data.len() >= PAGE_SIZE || i - self.start >= 32 {
+            if frames.len() >= PAGE_SIZE || i - self.start >= 32 {
                 reply.next = Some(i);
                 break;
             }
-            match selection.extract(
-                &db,
-                stream,
-                *pos,
-                &mut missing,
-                &mut self.catalog,
-                self.summary,
-            ) {
-                Ok(part) => data.extend_from_slice(&part[axile_trace::MAGIC4.len()..]),
+            match selection.extract(&db, stream, *pos, &mut missing, &mut self.catalog) {
+                Ok(part) if part.len() > axile_trace::MAGIC4.len() => {
+                    header.streams.push((instance.to_owned(), part.len()));
+                    frames.extend_from_slice(&part);
+                }
+                Ok(_) => (),
                 Err(_) => missing += 1,
             }
         }
@@ -269,11 +278,8 @@ impl Read {
         if self.catalog.omitted != 0 {
             reply.flags.push("map")
         }
-        reply.data = if data.len() > 256 {
-            axile_trace::compress(&data)?
-        } else {
-            data
-        };
+        header.maps = self.catalog.into_maps();
+        reply.data = axile_trace::compress(&header.encode(&frames)?)?;
         Ok(Some(reply))
     }
 }
@@ -285,7 +291,7 @@ async fn page(
     q: Params,
 ) -> Result<Response> {
     origin(&headers)?;
-    q.only(&["account_id", "start", "revision", "summary"])?;
+    q.only(&["account_id", "start", "revision", "view"])?;
     if run.is_empty()
         || run.len() > 160
         || !run
@@ -294,14 +300,19 @@ async fn page(
     {
         return Err(Error::invalid("无效的操作编号"));
     }
+    let view = match q.required("view")? {
+        "summary" => View::Summary,
+        "detail" => View::Detail,
+        "full" => View::Full,
+        _ => return Err(Error::invalid("无效的诊断视图")),
+    };
     let read = Read {
         account: authorize(&app, &q, Some(&run)).await?,
         run,
         root: root(&app)?,
-        catalog: Catalog::new(&app, true),
+        catalog: Catalog::new(&app, view),
         start: q.int("start", 0, 0, MAX_BLOCKS as i64)? as usize,
         revision: q.get("revision").map(str::to_owned),
-        summary: q.boolean("summary", false)?,
     };
     let page = tokio::task::spawn_blocking(move || read.load())
         .await?
@@ -311,7 +322,6 @@ async fn page(
         (
             [
                 ("content-type", "application/octet-stream".to_owned()),
-                ("x-axile-instance", page.prefix),
                 ("x-axile-revision", page.revision),
                 (
                     "x-axile-next",

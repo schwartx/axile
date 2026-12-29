@@ -88,7 +88,9 @@ export function AccountConnectionDetailModal({ selection, onClose }: {
   const last = selection?.detail.last_failure_run_id
   const history = selection && last && last !== current?.runId ? { accountId: selection.accountId, runId: last } : undefined
   const footerActions = <>
-    <DiagnosticButton target={failedRequest ?? current} />
+    <DiagnosticButton target={failedRequest ?? current}
+      failure={!failedRequest && tradeWarning && progress?.status === 'failed' && view
+        ? { title: view.title, message: view.summary } : undefined} />
     <button type="button" aria-label="关闭详情" onClick={onClose} className="cursor-pointer rounded-lg border border-line px-3 py-2 text-[13px] text-ink-2">关闭</button>
   </>
   return <CenteredModal open={selection !== null} title={selection?.detail.status === 'unavailable' ? '账户连接告警' : '账户连接详情'} onClose={onClose}

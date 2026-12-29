@@ -141,7 +141,7 @@ impl Writer<'_> {
                 format!("{prefix}/trace.bin")
             };
             let chunks = blocks.into_iter().map(|(stream, pos)| {
-                match selection.extract(db, stream, pos, &mut missing, catalog, false) {
+                match selection.extract(db, stream, pos, &mut missing, catalog) {
                     Ok(mut part) => {
                         part.drain(..axile_trace::MAGIC4.len());
                         Ok(part)

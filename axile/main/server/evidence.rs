@@ -209,7 +209,7 @@ async fn download(
             snapshot,
             internal,
             &app.config["version"],
-            internal.then(|| super::trace::Catalog::new(&app, false)),
+            internal.then(|| super::trace::Catalog::evidence(&app)),
             app.config["trace_root"].as_str().map(std::path::Path::new),
             &mut budget,
         )?;

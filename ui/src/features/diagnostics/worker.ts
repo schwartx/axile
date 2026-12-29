@@ -16,13 +16,13 @@ const refreshed = Symbol('revision')
 const pending = Symbol('pending')
 
 async function load(request: ReadRequest, canWait: boolean): Promise<Report> {
-  const { accountId, runId, summary } = request
-  const query = new URLSearchParams({ account_id: String(accountId) })
-  if (summary) query.set('summary', '1')
+  const { accountId, runId, view } = request
+  const query = new URLSearchParams({ account_id: String(accountId), view })
+  const fetchPage = () => fetch(base + encodeURIComponent(runId) + '?' + query, options)
+  let [res] = await Promise.all([fetchPage(), init()])
   const reader = new Reader()
   try {
     for (;;) {
-      const res = await fetch(base + encodeURIComponent(runId) + '?' + query, options)
       if (res.status === 409) throw refreshed
       if (res.status === 404) throw Error('此操作已过期或不再可用')
       if (!res.ok) throw Error('暂时无法读取本次诊断记录')
@@ -30,25 +30,16 @@ async function load(request: ReadRequest, canWait: boolean): Promise<Report> {
       if (canWait && flags.some(key => key === 'unavailable' || key === 'incomplete')) throw pending
       for (const flag of flags) reader.gap(gaps[flag] ?? '本次记录不完整')
       const bytes = new Uint8Array(await res.arrayBuffer())
-      const instance = res.headers.get('x-axile-instance')
-      if (bytes.length) {
-        // Rust rolls back the failed page and records the omission in the report.
-        try { reader.push(bytes, instance ? instance + '/' : '') } catch { break }
-      }
+      if (bytes.length && !reader.push(bytes)) break
       const next = res.headers.get('x-axile-next')
       if (!next) break
       const revision = res.headers.get('x-axile-revision')
       if (!revision || !Number.isSafeInteger(Number(next)) || Number(next) <= Number(query.get('start'))) throw refreshed
       query.set('start', next)
       query.set('revision', revision)
+      res = await fetchPage()
     }
-    const modules: unknown[] = []
-    for (const id of reader.builds().split(',').filter(Boolean)) {
-      const response = await fetch(base + 'maps/' + encodeURIComponent(id), options).catch(() => null)
-      if (response?.ok) modules.push(await response.json())
-      else reader.gap('没有对应的生产映射 ' + id)
-    }
-    return JSON.parse(reader.finish(runId, JSON.stringify(modules), !summary))
+    return JSON.parse(reader.finish(runId, view))
   } catch (cause) {
     // finish consumes the reader. A failed request is discarded as a whole.
     if (cause === refreshed || cause === pending) reader.free()
@@ -57,11 +48,10 @@ async function load(request: ReadRequest, canWait: boolean): Promise<Report> {
 }
 
 async function read(request: ReadRequest) {
-  await init()
   // A completed session may precede the collector. Retry only a requested
   // summary. A preview is a single frozen observation, including its gaps.
   let restarted = false
-  let waits = request.summary ? [350, 1000] : []
+  const waits = request.view === 'summary' ? [350, 1000] : []
   for (;;) {
     try {
       return await load(request, waits.length !== 0)

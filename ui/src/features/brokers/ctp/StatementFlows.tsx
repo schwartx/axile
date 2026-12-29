@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { TradeCheck } from '@/features/history/SettlementRepair'
+import { Checkbox } from '@/components/ui/Checkbox'
 import { signedAmount } from '@/features/history/performanceAmounts'
 import { applyStatementFlows, type StatementFlow } from './accountToolsApi'
 import { StatementRange } from './StatementRange'
@@ -33,12 +33,12 @@ export function FlowReview<T extends StatementFlow>({ rows, checked, busy, onCha
     <div className="max-h-72 overflow-auto">
       <table className="w-full whitespace-nowrap text-left tabular-nums">
         <thead><tr className="text-ink-2">
-          <th><TradeCheck label="全选可计入日期" disabled={busy || !eligible.length}
+          <th><Checkbox label="全选可计入日期" disabled={busy || !eligible.length}
             checked={all || (checked.length ? 'mixed' : false)} toggle={() => onChange(all ? [] : eligible)} /></th>
           <th>交易日</th><th className="text-right">已有净额（元）</th><th className="text-right">结算单净额（元）</th><th className="pl-4">状态</th>
         </tr></thead>
         <tbody>{rows.map(row => <tr key={row.day} className="h-9 border-b border-line">
-          <td><TradeCheck label={`采用 ${row.day} 净出入金`} disabled={busy || !!row.conflict}
+          <td><Checkbox label={`采用 ${row.day} 净出入金`} disabled={busy || !!row.conflict}
             checked={checked.includes(row)} toggle={() => onChange(checked.includes(row) ? checked.filter(r => r !== row) : [...checked, row])} /></td>
           <td>{row.day}</td><td className="text-right">{signedAmount(row.previous)}</td><td className="text-right">{signedAmount(row.amount)}</td>
           <td className={`pl-4 ${row.conflict ? 'text-warn' : 'text-ink-2'}`}>{row.conflict ? '已有流水待核对' : '可计入'}</td>

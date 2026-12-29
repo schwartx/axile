@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Segmented } from '@/components/ui/Segmented'
 import type { IncomeItem } from '@/lib/api/performance'
 import { quantityText, shanghaiLabel } from './costs'
-import { TradeCheck } from './SettlementRepair'
+import { Checkbox } from '@/components/ui/Checkbox'
 import type { useSettlementRepair } from './useSettlementRepair'
 
 const labels = { fee: '手续费', realized: '已实现盈亏', funding: '资金费', rebate: '返佣', flow: '出入金' }
@@ -48,14 +48,14 @@ export function IncomeReview({ repair, saving }: { repair: ReturnType<typeof use
       {!rows.length ? <p role="status" className="py-12 text-center">{!repair.available.length ? '当前绩效区间内没有可核对的日期' : repair.progress.done ? '没有匹配的流水' : repair.busy ? '正在核对流水…' : '选择左侧日期，点击「开始获取」核对损益流水'}</p> :
         <table aria-label="损益流水明细" className="w-full whitespace-nowrap text-left text-[13px] tabular-nums [&_td]:h-11 [&_td]:px-2 [&_th]:h-10 [&_th]:px-2 [&_th]:font-normal [&_tr]:border-b [&_tr]:border-line">
           <thead className="sticky top-0 bg-dialog text-xs"><tr>
-            <th className="w-10">{filter !== 'undo' && <TradeCheck label="全选筛选后的可采用流水" disabled={saving || repair.busy || !eligible.length}
+            <th className="w-10">{filter !== 'undo' && <Checkbox label="全选筛选后的可采用流水" disabled={saving || repair.busy || !eligible.length}
               checked={!count ? false : count === eligible.length ? true : 'mixed'} toggle={() => repair.toggle(eligible, count !== eligible.length)} />}</th>
             <th>时间（上海）</th><th>类型</th><th>合约 / 成交编号</th><th className="text-right">本地金额</th>
             <th className="text-right">流水金额</th><th>币种</th><th>状态</th>
           </tr></thead>
           <tbody>{rows.slice(page * size, (page + 1) * size).map(i =>
             <tr key={i.id} className="hover:bg-fill">
-              <td>{(i.selectable || i.undo) && <TradeCheck label={`${i.undo ? '撤销' : '采用'}${label(i)} ${i.key}`} disabled={saving} checked={checked.has(i.id)} toggle={() => repair.toggle([i], !checked.has(i.id))} />}</td>
+              <td>{(i.selectable || i.undo) && <Checkbox label={`${i.undo ? '撤销' : '采用'}${label(i)} ${i.key}`} disabled={saving} checked={checked.has(i.id)} toggle={() => repair.toggle([i], !checked.has(i.id))} />}</td>
               <td>{shanghaiLabel(i.occurred_at)}</td><td title={i.key}>{label(i)}</td>
               <td>{i.symbol || '—'}{i.trade_id && <div className="text-xs text-ink-3">{i.trade_id}</div>}
                 {i.saved_trade_id && <div className="text-xs text-warn">原关联 {i.saved_trade_id}</div>}</td>

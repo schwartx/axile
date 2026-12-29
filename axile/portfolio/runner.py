@@ -219,7 +219,7 @@ def run_portfolio_child(
                 payload, captured = cast("tuple[object, dict[str, str]]", payload)
                 output.update(captured)
             if isinstance(payload, PortfolioFunctionError):
-                # @trace 子进程返回用户函数错误
+                # 函数出错处已说明原因，进程间转发只保留原始记录。
                 trace(payload.error_line, payload.error_offset)
                 raise payload
             return payload

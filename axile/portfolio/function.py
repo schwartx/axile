@@ -114,7 +114,7 @@ def calculate_portfolio_target(
 
 
 def _evaluate(code: str, context: Context, namespace: dict[str, object]) -> PortfolioTarget:
-    # @trace 开始计算组合目标
+    # @trace 计算目标持仓
     trace()
     exec(compile(code, "<portfolio>", "exec"), namespace)  # noqa: S102 - 用户明确提供 Python 函数
     function = namespace.get("calculate_portfolio")
