@@ -206,7 +206,10 @@ fn current_quote(
 ) -> Result<PriceData> {
     let quote = run.engine.quotes.get(symbol);
     if let Some(reason) = checks.error(symbol, quote.as_ref(), purpose) {
-        return Err(Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", reason));
+        return Err(Error::blocked(
+            "COMMON.MARKET_DATA.UNAVAILABLE",
+            format!("最新行情校验失败，{reason}"),
+        ));
     }
     Ok(quote.unwrap())
 }
@@ -340,7 +343,10 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
         "order"
     };
     if let Some(reason) = validation.error(symbol, Some(&quote), purpose) {
-        return Err(Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", reason));
+        return Err(Error::blocked(
+            "COMMON.MARKET_DATA.UNAVAILABLE",
+            format!("发送前决策报价校验失败，{reason}"),
+        ));
     }
     // 决策时的报价不能代替排队后的盘口，断流清空行情后尤其如此。
     let limits = a.plugin.manifest["daily_limits"] == true;
@@ -411,9 +417,18 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         execution_id: S::borrow(&run.key),
     };
     let ticket = Some(cmd.ticket);
+    let clock = &run.control.clock;
+    let queued = clock.monotonic();
     let charge = Meter::new(&run.session).acquire("place_order", Some(symbol), None, ticket)?;
+    let admitted = clock.monotonic();
     let mut authorized = false;
     let mut before = |id: &str| {
+        // @trace 报单前流控及发送等待时间（秒）
+        trace!(
+            symbol,
+            control_seconds = admitted - queued,
+            send_wait_seconds = clock.monotonic() - admitted
+        );
         check_order(run, cmd, sub, &a, request.tick)?;
         let mut book = ledger.lock();
         book.sending(symbol, cmd.ticket, id, multiplier)?;
