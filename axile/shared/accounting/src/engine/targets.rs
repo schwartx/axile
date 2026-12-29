@@ -11,6 +11,7 @@ pub type Input = (
 
 #[derive(Default)]
 pub struct Targets {
+    sides: Option<std::collections::BTreeMap<String, [f64; 2]>>,
     current: Vec<(String, f64)>,
     closed: HashSet<String>,
     forbidden: HashSet<String>,
@@ -24,6 +25,7 @@ impl From<Input> for Targets {
         // 只有按交易所限定的品种（如 DCE.m）需要额外匹配整类合约。
         let product_controls = futures && forbidden.iter().chain(&risk).any(|s| s.contains('.'));
         Self {
+            sides: None,
             current,
             closed,
             forbidden,
@@ -69,6 +71,27 @@ impl Deadlines {
 }
 
 impl Targets {
+    pub fn set_sides(&mut self, pairs: std::collections::BTreeMap<String, [f64; 2]>) {
+        // 每个合约只请求一次行情。两侧都需按相同规格各自定量，不以净额判断是否需要行情。
+        self.current = pairs
+            .iter()
+            .map(|(s, [l, r])| (s.clone(), l.max(*r)))
+            .collect();
+        self.sides = Some(pairs);
+    }
+
+    pub fn sides(&self, symbol: &str) -> Option<[f64; 2]> {
+        self.sides.as_ref().map(|pairs| {
+            if self.matches(symbol, &self.risk) {
+                [0.; 2]
+            } else {
+                pairs.get(symbol).copied().unwrap_or_default()
+            }
+        })
+    }
+    pub fn symbols(&self) -> impl Iterator<Item = &String> {
+        self.current.iter().map(|(s, _)| s)
+    }
     pub fn closed_symbols(&self) -> Vec<String> {
         let mut symbols: Vec<_> = self.closed.iter().cloned().collect();
         symbols.sort();

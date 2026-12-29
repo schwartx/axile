@@ -117,7 +117,10 @@ impl Driver {
                     .ok_or_else(|| invalid("重算结果不属于待开仓任务"))?;
                 // 权益变化只更新本轮尚未执行的开仓目标，整轮成交基准不重置。
                 let current = position.net();
-                if !job.rules.managed() && current * (target - current) < 0. {
+                if rules.side_targets.map_or_else(
+                    || !rules.managed() && current * (target - current) < 0.,
+                    |(l, s)| l + 1e-9 < position.long || s + 1e-9 < position.short,
+                ) {
                     job.fail(Failure::blocked(
                         "COMMON.POSITION.CHANGED",
                         "重算后不再是增仓方向",
@@ -126,7 +129,8 @@ impl Driver {
                 }
                 job.opening = Some(target);
                 job.rules = rules;
-                if same(current, target) && !job.rules.managed() {
+                if job.rules.side_targets.is_none() && same(current, target) && !job.rules.managed()
+                {
                     job.queue = Queue::Finished;
                     job.opening = None;
                     job.plan.begin_phase(target);
@@ -145,12 +149,17 @@ impl Driver {
                 resting: false,
                 opening: None,
             };
-            match job.plan.dispatch(
-                &job.symbol,
-                target,
-                position,
-                job.rules.clear && (job.rules.dual || job.rules.offset),
-            ) {
+            let dispatch = if let Some(goal) = job.rules.side_targets {
+                Ok(job.plan.dispatch_sides(&position, goal))
+            } else {
+                job.plan.dispatch(
+                    &job.symbol,
+                    target,
+                    position,
+                    job.rules.clear && (job.rules.dual || job.rules.offset),
+                )
+            };
+            match dispatch {
                 Ok((reduction, open, noop)) => {
                     if option {
                         job.opening = Some(target);
@@ -263,7 +272,21 @@ impl Driver {
                     let rules = &mut plan.rules;
                     rules.clear = self.clearing || *risk;
                     let position = planning.position(&plan.symbol, !opening && rules.managed())?;
-                    let sizing = position.size_target(&plan.symbol, *weight, &plan.pricing)?;
+                    let sizing = if let Some(weights) = self.targets.sides(&plan.symbol) {
+                        if !rules.dual {
+                            return Err(invalid("双向目标要求支持持仓方向的账户"));
+                        }
+                        let [long, short] =
+                            position.size_sides(&plan.symbol, weights, &plan.pricing)?;
+                        rules.side_targets = long.values.2.zip(short.values.2);
+                        if short.values.2.is_none() {
+                            short
+                        } else {
+                            long
+                        }
+                    } else {
+                        position.size_target(&plan.symbol, *weight, &plan.pricing)?
+                    };
                     let evidence = sizing.values;
                     let (_, unrounded, quantity, _, step, _, _, _, reason) = evidence;
                     let (_, _, price, ..) = &plan.pricing;
@@ -280,7 +303,8 @@ impl Driver {
                     // 重定价替换本轮数量依据，已准备过的策略仍用于解释减仓结果。
                     let record = self.evidence.entry(plan.symbol.clone()).or_default();
                     record.strategy = true;
-                    record.sizing = Some(sizing);
+                    record.sizing = rules.side_targets.is_none().then_some(sizing);
+                    let quantity = rules.side_targets.map(|(l, s)| l - s).or(quantity);
                     let Some(target) = quantity else {
                         rejected.push((
                             plan.symbol,
@@ -304,6 +328,8 @@ impl Driver {
                     }
                     rules.step = if rules.offset || rules.stock {
                         Some(1.)
+                    } else if rules.side_targets.is_some() {
+                        plan.pricing.4.or(step)
                     } else {
                         step
                     };
@@ -525,7 +551,7 @@ impl Driver {
             if job.progress(book, now, batch)? {
                 let next_leg = if job.error.is_some() || job.resting {
                     false
-                } else if job.rules.managed() {
+                } else if job.rules.managed() || job.rules.side_targets.is_some() {
                     match job.plan.futures_step(book, &job.symbol, true) {
                         Ok(next) => next,
                         Err(e) => {
@@ -635,9 +661,14 @@ impl Job {
             self.plan.target()
         }
         .ok_or_else(|| runtime("缺少阶段目标"))?;
-        if self.rules.managed() {
-            self.plan
-                .start_futures(book, symbol, target, self.rules.clear)?;
+        if self.rules.managed() || self.rules.side_targets.is_some() {
+            if let Some(goal) = self.rules.side_targets {
+                self.plan
+                    .start_sides(book, symbol, goal, self.queue == Queue::Open)?;
+            } else {
+                self.plan
+                    .start_futures(book, symbol, target, self.rules.clear)?;
+            }
             if !self.plan.futures_step(book, symbol, false)? {
                 self.queue = Queue::Finished;
             }
@@ -676,7 +707,9 @@ impl Job {
             }
         };
         let id = book.ticket();
-        let target = if self.rules.dual && self.rules.clear && short > 0. {
+        let close_short =
+            self.rules.side_targets.is_none() && self.rules.dual && self.rules.clear && short > 0.;
+        let target = if close_short {
             long
         } else {
             self.plan.target().unwrap()
@@ -686,7 +719,7 @@ impl Job {
             start,
             started: now,
             buy: target > start,
-            side_goal: (self.rules.dual && self.rules.clear && short > 0.).then_some(long),
+            side_goal: close_short.then_some(long),
             ..Default::default()
         };
         batch.commands.push(Command {

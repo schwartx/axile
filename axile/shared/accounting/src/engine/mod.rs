@@ -63,6 +63,7 @@ pub struct OrderLots {
 pub struct Rules {
     pub offset: bool,
     pub dual: bool,
+    pub side_targets: Option<(f64, f64)>,
     pub stock: bool,
     pub stock_lot: Option<(u32, u32)>,
     pub lots: Option<[OrderLots; 2]>,

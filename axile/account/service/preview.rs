@@ -11,6 +11,10 @@ use rust_decimal::{prelude::ToPrimitive, Decimal};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+fn side_keys(symbol: &str) -> [String; 2] {
+    [format!("{symbol}:LONG"), format!("{symbol}:SHORT")]
+}
+
 fn delta(row: &mut Value, stock: bool) {
     let current = row["current_quantity"].as_f64();
     let target = row["target_quantity"].as_f64();
@@ -116,6 +120,7 @@ impl Account {
             reply.planning_error = "请连接账户后预览调仓".into();
             return Ok(reply);
         }
+        let hedge = self.signal_hedge(&config);
         let weights = match normalize(
             &raw,
             long,
@@ -124,6 +129,7 @@ impl Account {
                 .as_f64()
                 .ok_or_else(|| Error::invalid("缺少账户权重精度"))?,
             self.uses_catalog(),
+            hedge,
         ) {
             Ok(weights) => weights,
             Err(error) if !plan => return Err(error),
@@ -150,7 +156,7 @@ impl Account {
         }
         let selection = self.select_algorithm(&config)?;
         let facts = json!({"strategy_target":raw["targets"],"weight_precision":config["weight_precision"],
-            "curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
+            "signal_hedge":hedge,"curr_target":weights,"last_target":{},"portfolio_closed_symbols":raw["closed_symbols"],
             "target_mode":raw["mode"],"forbidden_symbols":config["forbidden_symbols"],"risk_symbols":config["risk_symbols"],
             "algorithm":selection["algorithm"],"product_algorithms":selection["product_algorithms"],"trade_rules":config["trade_rules"]});
         match self.with_query(|broker| self.preview_rows(broker, &facts)) {
@@ -167,19 +173,13 @@ impl Account {
         let held = self.ledger.read(|book| book.held_symbols())?;
         let closed = planning::codes(facts, "portfolio_closed_symbols");
         let futures = self.market_schedule == MarketSchedule::CnFutures;
+        let plan = planning::targets(facts, self.uses_catalog(), closed.clone())?;
         let mut others: BTreeSet<_> = held
             .iter()
-            .chain(
-                facts["curr_target"]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .filter_map(|(s, w)| (w.as_f64() != Some(0.)).then_some(s)),
-            )
+            .chain(plan.symbols())
             .chain(&closed)
             .cloned()
             .collect();
-        let plan = planning::targets(facts, self.uses_catalog(), closed.clone())?;
         let mut candidates = plan.candidates(&held, |_| true);
         if futures {
             let now = self.clock.shanghai();
@@ -191,6 +191,16 @@ impl Account {
         self.ledger.read(|book| -> Result<()> {
             let planning = book.planning(inputs.iter().map(|(s, ..)| s.as_str()));
             for (symbol, weight, spec, conversion) in &inputs {
+                if let Some(weights) = plan.sides(symbol) {
+                    let sizes = planning.preview_sides(symbol, weights, spec)?;
+                    for (key, size) in side_keys(symbol).into_iter().zip(sizes) {
+                        decisions.insert(
+                            key.clone(),
+                            sizing_row(&key, &size, conversion.as_deref(), self.plugin.id()),
+                        );
+                    }
+                    continue;
+                }
                 let size = planning.preview(symbol, *weight, spec)?;
                 decisions.insert(
                     symbol.clone(),
@@ -205,23 +215,33 @@ impl Account {
         let mut rows = Vec::new();
         for (symbol, _, _, paused) in candidates {
             others.remove(&symbol);
-            let mut row = if paused {
-                json!({"symbol":symbol,"reason_code":conclusion::CLOSED,"error":"休市，保留原仓"})
+            let keys = if plan.sides(&symbol).is_some() {
+                side_keys(&symbol).to_vec()
             } else {
-                decisions
-                    .remove(&symbol)
-                    .ok_or_else(|| Error::invalid("定量结果缺失"))?
+                vec![symbol.clone()]
             };
-            if row["sizing_mode"].is_string() {
-                db::sizing_weights(
-                    &mut row,
-                    facts["strategy_target"].get(&symbol),
-                    facts["curr_target"].get(&symbol),
-                    &facts["weight_precision"],
-                );
+            let error = if paused {
+                Some(json!({"reason_code":conclusion::CLOSED,"error":"休市，保留原仓"}))
+            } else {
+                decisions.remove(&symbol)
+            };
+            for symbol in keys {
+                let mut row = decisions
+                    .remove(&symbol)
+                    .or_else(|| error.clone())
+                    .ok_or_else(|| Error::invalid("定量结果缺失"))?;
+                row["symbol"] = json!(symbol);
+                if row["sizing_mode"].is_string() {
+                    db::sizing_weights(
+                        &mut row,
+                        facts["strategy_target"].get(&symbol),
+                        facts["curr_target"].get(&symbol),
+                        &facts["weight_precision"],
+                    );
+                }
+                delta(&mut row, self.market_schedule == MarketSchedule::CnStock);
+                rows.push(row);
             }
-            delta(&mut row, self.market_schedule == MarketSchedule::CnStock);
-            rows.push(row);
         }
         for symbol in others {
             let reason = if closed.contains(&symbol) {

@@ -247,7 +247,8 @@ impl<'a> Trade<'a> {
         self.checkpoint()?;
         let mode = &raw["mode"];
         let precision = config["weight_precision"].as_f64().unwrap();
-        let normalized = normalize(&raw, long, short, precision, account.uses_catalog())?;
+        let hedge = account.signal_hedge(config);
+        let normalized = normalize(&raw, long, short, precision, account.uses_catalog(), hedge)?;
         let previous = db::execution_read(
             &account.path,
             &json!({"op":"last_target","account_id":account.account_id,"target_mode":mode}),
@@ -262,6 +263,7 @@ impl<'a> Trade<'a> {
         self.facts["strategy_target"] = raw["targets"].clone();
         self.facts["target_mode"] = mode.clone();
         self.facts["curr_target"] = normalized;
+        self.facts["signal_hedge"] = json!(hedge);
         self.facts["sizing_context"] =
             json!({"long_leverage":long,"short_leverage":short,"weight_precision":precision});
         self.facts["require_portfolio_positions"] = json!(true);
@@ -386,6 +388,7 @@ pub fn normalize(
     short: f64,
     precision: f64,
     local_symbols: bool,
+    hedge: bool,
 ) -> Result<Value> {
     let mut targets = raw["targets"].clone();
     // 交易目标与持仓必须共用本地键，否则同一合约会同时生成建仓和清仓两条指令。
@@ -408,10 +411,22 @@ pub fn normalize(
             }
         }
     }
-    if raw["mode"] == "weight" {
-        for value in targets.as_object_mut().unwrap().values_mut() {
-            let weight = value.as_f64().unwrap();
-            let scaled = weight * if weight > 0. { long } else { short };
+    for (symbol, value) in targets.as_object_mut().unwrap() {
+        let weight = value
+            .as_f64()
+            .ok_or_else(|| Error::invalid("目标数量无效"))?;
+        let is_short = match planning::side(symbol) {
+            Some((_, short)) if hedge && weight >= 0. => short,
+            _ if hedge => {
+                return Err(Error::invalid(format!(
+                    "{symbol} 双向目标须使用 :LONG 或 :SHORT 后缀和非负数量"
+                )))
+            }
+            Some(_) => return Err(Error::invalid("单向目标请使用带符号的数量或权重")),
+            None => weight < 0.,
+        };
+        if raw["mode"] == "weight" {
+            let scaled = weight * if is_short { short } else { long };
             // 兼容 Python 的 round(round(scaled / precision) * precision, 6)。
             // 内层 round 返回整数，负权重舍入到零时不保留负号。
             let steps = (scaled / precision).round_ties_even();
@@ -423,6 +438,12 @@ pub fn normalize(
 }
 
 impl Account {
+    pub(in crate::runtime) fn signal_hedge(&self, config: &Value) -> bool {
+        self.plugin.manifest["signal"] == true
+            && self.instrument_kind() != "stock"
+            && config["account_config"]["follow_hedge"] == true
+    }
+
     pub(in crate::runtime) fn leverages(&self, config: &Value) -> (f64, f64) {
         let defaults = &self.plugin.descriptor()["defaults"];
         let leverage = |field: &str| {

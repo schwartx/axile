@@ -213,6 +213,16 @@ impl Planning<'_> {
         Ok(position)
     }
 
+    pub fn preview_sides(
+        &self,
+        symbol: &str,
+        weights: [f64; 2],
+        spec: &Specification,
+    ) -> LedgerResult<[Sizing; 2]> {
+        self.position(symbol, false)?
+            .size_sides(symbol, weights, spec)
+    }
+
     pub fn preview(&self, symbol: &str, weight: f64, spec: &Specification) -> LedgerResult<Sizing> {
         self.position(symbol, false)?
             .size_target(symbol, weight, spec)
@@ -251,6 +261,30 @@ impl Planning<'_> {
 }
 
 impl PlanPosition {
+    pub(crate) fn size_sides(
+        &self,
+        symbol: &str,
+        weights: [f64; 2],
+        spec: &Specification,
+    ) -> LedgerResult<[Sizing; 2]> {
+        let size = |held, weight: f64| {
+            if spec.0 == "linear" && spec.1 == "quantity" && weight != 0. {
+                let step = spec.4.ok_or_else(|| invalid("缺少数量步长"))?;
+                if (quantize(weight, step)? - weight).abs() > step * 1e-9 {
+                    return Err(invalid(format!("{symbol} 显式目标数量不符合合约步长")));
+                }
+            }
+            Self {
+                equity: self.equity,
+                long: held,
+                short: 0.,
+                futures: None,
+            }
+            .size_target(symbol, weight, spec)
+        };
+        Ok([size(self.long, weights[0])?, size(self.short, weights[1])?])
+    }
+
     pub(crate) fn size_target(
         &self,
         symbol: &str,
