@@ -1,23 +1,21 @@
 import { updateAccount } from '@/features/account/updateAccount'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { Settings } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Chip } from '@/components/ui/Card'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { Select } from '@/components/ui/Select'
 import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
 import { AccountSymbolsPopover, type SymbolDraft } from '@/features/account/AccountSymbolsDialog'
-import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
-import { useRead } from '@/lib/hooks/useRead'
+import { useAccountConfig } from '@/features/account/useAccountConfig'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
-import { describeLeverage, describeSymbolControl, writeAccountConfigSummary } from '@/features/account/configSummary'
+import { describeLeverage, describeSymbolControl } from '@/features/account/configSummary'
 import { connectionLabel } from '@/features/account/connectionProblem'
 import { useConnectionFeedback } from '@/features/account/useConnectionFeedback'
 import { brokerLabel } from '@/features/dashboard/display'
 import { usePythonSave } from '@/components/ui/pythonWorkbenchState'
 import type { TrialSymbolControls } from '@/lib/api/portfolios'
-import { getAccount } from '@/lib/api/accounts'
 import { useBrokerCatalogStore, useBrokerDescriptor } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { useSimulationAccounts } from '@/stores/simulationAccounts'
@@ -42,8 +40,9 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
   const market = useBrokerCatalogStore(state => signal ? portfolioMarketDescriptor(state.brokers ?? [], account.market) : undefined)
   const descriptor = signal ? broker && market && { ...broker, ui: market.ui } : broker
   const showShort = descriptor?.ui.show_short_leverage ?? !signal
-  const { data, loading, error, refresh } = useRead(useCallback((abort: AbortSignal) => getAccount(id, abort), [id]), {
-    queryKey: `trial-account:${id}`, revision: account.updated_at,
+  const readback = useRef<Promise<void> | null>(null)
+  const { data, loading, error, refresh } = useAccountConfig(id, account.updated_at, (_, pending) => {
+    readback.current = pending
   })
   const [revision, setRevision] = useState(0)
   const [leverageDraft, setLeverageDraft] = useState<{
@@ -53,7 +52,6 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
   } | null>(null)
   const overrides = leverageDraft?.overrides
   const saveState = usePythonSave()
-  const readback = useRef<Promise<void> | null>(null)
   const apply = (next: TrialLeverageOverrides | null, invalid: boolean, changes: TrialLeverageOverrides) => {
     setLeverageDraft(next || invalid ? { overrides: next, invalid, changes } : null)
     onLeverageChange(id, next, invalid)
@@ -72,15 +70,9 @@ function TrialAccountConfig({ account, disabled, onLeverageChange, onControlsCha
     reset()
   })
   useEffect(() => () => onLeverageChange(id, null, false), [id, onLeverageChange])
-  useEffect(() => subscribeAccountSettingsSave(id, updated => {
-    writeAccountConfigSummary(id, updated, { showShortLeverage: showShort })
-    useDomainStore.setState(state => ({ accounts: state.accounts?.map(item => item.account_id === id
-      ? { ...item, long_leverage: updated.long_leverage, short_leverage: updated.short_leverage } : item) ?? null }))
-    readback.current = refresh()
-  }), [id, refresh, showShort])
   const leverage = describeLeverage(
-    overrides?.long_leverage ?? account.long_leverage ?? data?.long_leverage ?? broker?.defaults.long_leverage ?? null,
-    overrides?.short_leverage ?? account.short_leverage ?? data?.short_leverage ?? broker?.defaults.short_leverage ?? null,
+    overrides?.long_leverage ?? (data ?? account).long_leverage ?? broker?.defaults.long_leverage ?? null,
+    overrides?.short_leverage ?? (data ?? account).short_leverage ?? broker?.defaults.short_leverage ?? null,
     showShort,
   )
   const preview = data && { ...data, ...symbols?.patch }

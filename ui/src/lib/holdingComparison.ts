@@ -5,7 +5,7 @@ const EPS = 1e-9
 
 export type SymbolControls = Pick<Account, 'broker_type'> & Partial<Pick<Account, 'forbidden_symbols' | 'risk_symbols'>>
 
-export function matchesControl(symbol: string, controls: SymbolControls | null | undefined, key: 'forbidden_symbols' | 'risk_symbols') {
+function matchesControl(symbol: string, controls: SymbolControls | null | undefined, key: 'forbidden_symbols' | 'risk_symbols') {
   const codes = controls?.[key]
   if (!controls || !codes?.length) return false
   if (codes.includes(symbol)) return true
@@ -17,6 +17,11 @@ export function matchesControl(symbol: string, controls: SymbolControls | null |
     const [market, name] = code.split('.')
     return (!exchange || market === exchange.toUpperCase()) && name?.toLowerCase() === product.toLowerCase()
   })
+}
+
+export function holdingControl(symbol: string, controls: SymbolControls | null | undefined) {
+  if (matchesControl(symbol, controls, 'forbidden_symbols')) return '禁投'
+  return matchesControl(symbol, controls, 'risk_symbols') ? '风险' : null
 }
 
 export function displayTarget(target: TargetWeightSnapshot, positions?: Position[] | null) {

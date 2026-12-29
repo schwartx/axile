@@ -19,9 +19,21 @@ export function readAccountSettings(search: string) {
   return Number.isSafeInteger(accountId) && accountId > 0 && section ? { accountId, section } : null
 }
 
+// 返回详情时仅供首帧展示，持仓判断必须等待本次读取或保存确认。
+const previews = new Map<number, Account>()
+
+export function readAccountPreview(accountId: number) {
+  return previews.get(accountId) ?? null
+}
+
+export function rememberAccountPreview(accountId: number, account: Account) {
+  previews.set(accountId, account)
+}
+
 const saves = new EventTarget()
 
 export function notifyAccountSettingsSave(accountId: number, account: Account) {
+  rememberAccountPreview(accountId, account)
   saves.dispatchEvent(new CustomEvent(String(accountId), { detail: account }))
 }
 

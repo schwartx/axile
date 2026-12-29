@@ -1,4 +1,4 @@
-import { matchesControl } from '@/lib/holdingComparison'
+import { holdingControl } from '@/lib/holdingComparison'
 import { journalLabels } from '@/features/account/useAccountNavigation'
 import { AccountChanges } from '@/features/account/AccountChanges'
 import { updateAccount } from '@/features/account/updateAccount'
@@ -6,7 +6,8 @@ import { command, Fact } from '@/lib/api/runtime'
 import { AccountSymbolsPopover } from '@/features/account/AccountSymbolsDialog'
 import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopover'
 import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
-import { subscribeAccountSettingsSave } from '@/features/account/accountSettingsNavigation'
+import { useAccountConfig } from '@/features/account/useAccountConfig'
+import { readAccountPreview } from '@/features/account/accountSettingsNavigation'
 import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { algorithmScheduleSummary } from '@/features/account/algorithmSchedule'
@@ -62,15 +63,9 @@ import { executionJustSettled, useRunning } from '@/stores/liveExec'
 import { useDomainStore } from '@/stores/domain'
 import { algorithmRefOf, describeAlgorithmRef } from '@/features/setup/algorithms'
 import { algorithmCatalog } from '@/features/setup/algorithmCatalog'
-import { selectAlgorithmTransitionSlot, readAlgorithmAccountPreview, writeAlgorithmAccountPreview } from '@/features/account/algorithmNameTransition'
+import { selectAlgorithmTransitionSlot } from '@/features/account/algorithmNameTransition'
+import { describeLeverage, describeSymbolControl } from '@/features/account/configSummary'
 import {
-  describeLeverage,
-  describeSymbolControl,
-  readAccountConfigSummary,
-  writeAccountConfigSummary,
-} from '@/features/account/configSummary'
-import {
-  getAccount,
   getAccountActivity,
   getNextRun,
   deleteAccount,
@@ -83,7 +78,7 @@ import { displayCurrencyUnit } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
 import { useToastStore } from '@/stores/ui'
 import { useBrokerDescriptor, useMarket } from '@/stores/brokers'
-import type { Account, AccountOverview } from '@/types/api'
+import type { AccountOverview } from '@/types/api'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
 import { portfolioTargetSummary } from '@/features/portfolio/portfolioCardSummary'
 
@@ -122,7 +117,6 @@ export function AccountDetail({
     return () => { toggleGeneration.current += 1; assetRequest.generation += 1 }
   }, [accountId])
   const [refreshingAssets, setRefreshingAssets] = useState(false)
-  const [savedConfig, setSavedConfig] = useState<{ account: Account; time: number } | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
   // 启停乐观态：确认后立刻翻转，驱动按钮/状态句日记式换字；与 item 对齐后清除。
@@ -145,10 +139,6 @@ export function AccountDetail({
     }
   }, [item.is_started, startedOverride])
 
-  const account = useRead(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
-    queryKey: `account:${accountId}`,
-    revision: item.updated_at,
-  })
   const RECENT_LIMIT = 50
   const [compactEquity, setCompactEquity] = useState(true)
   const activity = useRead(
@@ -158,6 +148,10 @@ export function AccountDetail({
   const nextRun = useRead(useCallback((s: AbortSignal) => getNextRun(accountId, s), [accountId]), {
     queryKey: `account:${accountId}:next-run`,
     revision: [item.updated_at, item.next_run_time, item.is_started].join(),
+  })
+  const account = useAccountConfig(accountId, item.updated_at, updated => {
+    setStartedOverride(updated.is_started)
+    void nextRun.refresh()
   })
   const portfolioId = account.data?.portfolio_id ?? item.portfolio_id ?? null
   const { weights, comparison } = useHoldingComparison(accountId, item, ledger?.assets)
@@ -240,51 +234,30 @@ export function AccountDetail({
 
   // Hero 配置带（杠杆 / 品种控制 / 算法）：取自本组件已在轮询的账户详情，零新增请求。
   // 配置事实而非盈亏或偏离：中性色、零动效；每项兼作对应编辑分区的入口。
-  const acc = account.data ?? readAlgorithmAccountPreview(accountId)
+  const configAccount = account.data
+  const acc = configAccount ?? readAccountPreview(accountId)
+  const symbolControls = configAccount ?? item
+  const control = holdingControl(selectedSymbol ?? '', symbolControls)
+  const explicitClear = (isBusy && clearing) || (!!weights.data?.execution_id
+    && weights.data.execution_id === latestRecord?.execution_id && latestRecord?.execution_kind === 'clear_positions')
   const catalog = useSyncExternalStore(algorithmCatalog.subscribe, algorithmCatalog.getSnapshot, algorithmCatalog.getSnapshot)
   useEffect(() => {
     if (!catalog.data && !catalog.error) void algorithmCatalog.load()
   }, [catalog.data, catalog.error])
   const showShortLeverage = brokerDescriptor?.ui.show_short_leverage ?? true
   const positionValueLabel = positionValueLabelOf(brokerDescriptor?.ui)
-  // 真源到位即写缓存：编辑页首帧同步读出，FLIP 落点不断档。
-  useEffect(() => {
-    if (acc) {
-      writeAccountConfigSummary(accountId, acc, { showShortLeverage })
-      writeAlgorithmAccountPreview(accountId, acc)
-    }
-  }, [acc, accountId, showShortLeverage, catalog.data])
-  const cachedConfig = acc ? null : readAccountConfigSummary(accountId)
-  /** 配置带常挂：详情未加载且缓存未命中时值位骨架占位（null）。 */
-  const configLoading = acc == null && account.loading && cachedConfig == null
+  const configLoading = acc == null && account.loading
   const portfolioName =
     portfolioId != null ? (portfolios?.find((p) => p.id === portfolioId)?.name ?? null) : null
-  // 保存响应先更新摘要，下一次成功读回后恢复使用轮询数据。
-  const configAccount = savedConfig && (account.updatedAt ?? 0) <= savedConfig.time
-    ? savedConfig.account
-    : account.data
-  const displayConfig = configAccount ?? acc
-  const leverageText = displayConfig
-    ? describeLeverage(displayConfig.long_leverage, displayConfig.short_leverage, showShortLeverage)
-    : (cachedConfig?.leverage ?? null)
-  const symbolsText = displayConfig
-    ? describeSymbolControl(displayConfig.forbidden_symbols, displayConfig.risk_symbols)
-    : (cachedConfig?.symbols ?? null)
-  const refreshNextRun = nextRun.refresh
-  useEffect(() => subscribeAccountSettingsSave(accountId, updated => {
-    setStartedOverride(updated.is_started)
-    void refreshNextRun()
-    setSavedConfig({ account: updated, time: Date.now() })
-    writeAccountConfigSummary(accountId, updated, { showShortLeverage })
-    void refreshAccount()
-  }), [accountId, showShortLeverage, refreshAccount, refreshNextRun])
+  const leverageText = acc ? describeLeverage(acc.long_leverage, acc.short_leverage, showShortLeverage) : null
+  const symbolsText = acc ? describeSymbolControl(acc.forbidden_symbols, acc.risk_symbols) : null
   // 算法摘要不收短：SINGLE-MAKER 等直接给完整参数句，配置带里整项分组 + 截断兜底。
   const algorithmText = acc
     ? algorithmScheduleSummary(algorithmRefOf(acc.algorithm), acc.algorithm_schedule?.length ?? 0, Object.keys(acc.product_algorithms ?? {}).length)
-    : (cachedConfig?.algorithm ?? null)
+    : null
   const emptyAlgorithmText = acc
     ? describeAlgorithmRef(algorithmRefOf(acc.empty_positions_algorithm))
-    : (cachedConfig?.emptyAlgorithm ?? null)
+    : null
   const onToggleStarted = async () => {
     if (togglingRef.current) return
     togglingRef.current = true
@@ -602,7 +575,7 @@ export function AccountDetail({
               )}
             </>}
             table={!saved && (comparisonLoading || showComparisonPanel) ? {
-              symbolControls: displayConfig,
+              symbolControls,
               holdings: comparisonLoading ? null : currentHoldings,
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
               observed: positionsObserved,
@@ -621,9 +594,8 @@ export function AccountDetail({
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
             observedAt={observedAt}
-            forbidden={matchesControl(selectedSymbol ?? '', item, 'forbidden_symbols')}
-            clearSides={(isBusy && clearing) || matchesControl(selectedSymbol ?? '', item, 'risk_symbols')
-              || (!!weights.data?.execution_id && weights.data.execution_id === latestRecord?.execution_id && latestRecord?.execution_kind === 'clear_positions')}
+            forbidden={control === '禁投'}
+            clearSides={explicitClear || (configAccount ? control === '风险' : null)}
             target={weights.data} orders={currentOrders} currency={item.currency} units={brokerDescriptor?.units}
             refreshing={refreshingAssets}
             dataStale={!latestAssets || !weights.data}
