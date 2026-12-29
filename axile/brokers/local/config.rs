@@ -236,12 +236,7 @@ pub fn quote_source(data: Value) -> Result<Value> {
 }
 
 pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
-    // 旧账户可能存有模拟开关。只在读取时兼容，规范化后的配置不再包含它。
-    let mut config = config.clone();
-    if let Some(fields) = config.as_object_mut() {
-        fields.remove("follow_target");
-    }
-    let mut data: Settings = serde_json::from_value(config)?;
+    let mut data: Settings = serde_json::from_value(config.clone())?;
     if data
         .broker_type
         .as_deref()
