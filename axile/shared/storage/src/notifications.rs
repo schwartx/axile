@@ -358,19 +358,6 @@ pub fn pending(path: &str, _: &Value) -> Result<Value, AnalysisError> {
     })
 }
 
-pub fn scripts(path: &str) -> Result<Vec<String>, AnalysisError> {
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        let mut query = connection
-            .prepare(
-                "SELECT DISTINCT json_extract(notification,'$.execution_notification_code') AS code
-             FROM account_settings WHERE instr(code,'NOTIFICATION_REQUIRES') > 0",
-            )
-            .map_err(database)?;
-        let rows = query.query_map([], |row| row.get(0)).map_err(database)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(database)
-    })
-}
-
 pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let finished = crate::time_us::parse(text(request, "finished_at")?).map_err(invalid)?;
     let connection = open_writer(Path::new(path))?;

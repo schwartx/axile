@@ -6,7 +6,7 @@ use std::{collections::HashMap, net::Ipv4Addr, time::Duration};
 
 use axile_storage::server::{
     notification_claim, notification_context_data, notification_finish, notification_is_system,
-    notification_preview, notification_recover, notification_scripts,
+    notification_preview, notification_recover,
 };
 use axum::{
     extract::{Path, State},
@@ -55,21 +55,6 @@ pub(super) async fn start(app: &App, mut rx: UnboundedReceiver<i64>) -> Result<J
     }
     let app = app.clone();
     Ok(tokio::spawn(async move {
-        // 在派发前准备旧配置，不在启动或交易路径等待 Python。
-        match app.db(notification_scripts).await {
-            Ok(scripts) => {
-                for code in scripts {
-                    if requirements(&app, &code, false).await.is_err() {
-                        // @trace 准备通知声明失败
-                        trace!();
-                    }
-                }
-            }
-            Err(_) => {
-                // @trace 读取通知声明失败
-                trace!()
-            }
-        }
         let mut running = HashMap::new();
         let mut tasks = FuturesUnordered::new();
         loop {
