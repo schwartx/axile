@@ -68,7 +68,7 @@ export function SymbolSideSelect({ result, symbol, side, onChange }: {
 export function SymbolSlippage({ result, symbol, side, currency }: {
   result: CostView | null; symbol: string; side: string; currency?: string | null
 }) {
-  const summary = result?.detail?.symbol === symbol && result.detail.side === side ? result.detail.result.summary : null
+  const summary = result?.detail?.symbol === symbol && result.detail.side === side ? result.detail.summary : null
   const coverage = !summary ? '—' : summary.coverage == null ? `${summary.covered}/${summary.count} 笔` : `${amount(summary.coverage * 100)}%（成交额）`
   return (
     <section aria-label={`${symbol}成交滑点摘要`} className="flex min-h-7 min-w-0 max-w-full flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-3 tabular-nums">
