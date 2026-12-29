@@ -140,8 +140,6 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
                 "execution_id": execution_id, "account_id": record["account_id"], "record_id": record["id"],
                 "status": status, "error": record["display_error"], "finished_at": finished, "now": finished,
                 "notification": request.get("notification"),
-                "server_notification": request["notification"].is_object() || request["server_notification"] == true || request["raw_result"]["server_notification_context"].is_object()
-                    || request["raw_result"]["extra"]["server_notification_context"].is_object(),
             }),
         )?;
         if status == "TERMINATED" && record["termination_trigger"] == "timeout" {
