@@ -161,7 +161,12 @@ def main() -> None:
         assert re.fullmatch(r"[a-f0-9]{32}\.json", asset.name)
         manifest = json.loads((maps / asset.name).read_bytes())
         assert manifest["version"] == 1 and manifest["build"] == asset.stem and manifest["sites"]
-        assert all(set(site) <= {"types", "rules"} for site in manifest["sites"].values())
+        for site in manifest["sites"].values():
+            if site.get("python_exception") is True:
+                # 回溯分片仅记录异常编号、序号、总数和内容的类型，不含源码位置和规则。
+                assert site == {"types": "3336", "python_exception": True}
+            else:
+                assert set(site) <= {"types", "rules"}
     from axile.trace import _module
 
     for script in package.rglob("*.py"):
