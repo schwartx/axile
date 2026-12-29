@@ -25,7 +25,8 @@ interface HoldingDetailProps {
   currency?: string
   units?: BrokerCapability['units']
   forbidden?: boolean
-  clearSides?: boolean
+  /** null 表示尚未取得风险设置，零目标不能按普通净仓推断。 */
+  clearSides: boolean | null
   dataStale?: boolean
   refreshing?: boolean
   restoreFocus?: boolean

@@ -12,10 +12,7 @@ import { ReplayRecordingStatus } from '@/features/replay/ReplayRecordingStatus'
 import { replayRecordingPatch } from '@/features/replay/accountSetting'
 import { useToastStore } from '@/stores/ui'
 import { useBrokerDescriptor } from '@/stores/brokers'
-import {
-  writeAccountConfigSummary,
-} from '@/features/account/configSummary'
-import { algorithmTransitionSlot, writeAlgorithmAccountPreview } from '@/features/account/algorithmNameTransition'
+import { algorithmTransitionSlot } from '@/features/account/algorithmNameTransition'
 import {
   algorithmRefOf,
   validateAlgorithmRef,
@@ -158,11 +155,6 @@ export function AccountAlgorithmSettings({ account: acc, onSavingChange }: {
       if (!updated) return
       if (!alive.current) return
       resetAlgorithms()
-      writeAlgorithmAccountPreview(accountId, updated)
-      // 保存响应直接写摘要缓存：返回详情时 hero「算法」值首帧即新值，FLIP 落地同文。
-      writeAccountConfigSummary(accountId, updated, {
-        showShortLeverage: descriptor.ui.show_short_leverage,
-      })
       toast(tradeChanged || emptyChanged || closeChanged || scheduleChanged || timeoutChanged || clearChanged || productsChanged
         ? '已保存，下次执行生效。'
         : '录制设置已保存，实际状态请看录制开关旁的提示。')
