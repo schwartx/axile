@@ -92,7 +92,7 @@ export function TargetChips({ entries, compact = false, expandable = false, quan
     : compact ? 'h-6 min-w-0 flex-1 items-center overflow-hidden'
     : pending ? 'invisible mt-3 flex-col items-start' : 'mt-3 flex-wrap items-center'
   return (
-    <div ref={rowRef} className={`relative flex gap-1.5 ${layout}`}>
+    <div ref={rowRef} className={`target-chips relative flex gap-1.5 ${layout}`}>
       {/* 测量层：保持布局但不显示，读到的即各 chip 的固有宽度。 */}
       {needsMeasure && <div ref={measureRef} className="invisible absolute inset-x-0 top-0 flex items-center gap-1.5 overflow-hidden" aria-hidden="true">
         {candidates.map((entry) => (

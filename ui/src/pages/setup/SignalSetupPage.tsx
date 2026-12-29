@@ -208,7 +208,7 @@ export function SignalSetupPage() {
                 {descriptor && <NoPortfolioButton selected={portfolioId == null} onSelect={() => setPortfolioId(null)} />}
               </div>
               <div className={`signal-portfolios ${fadePortfolios ? 'motion-safe:[&>div]:animate-[panel-fade-in_150ms_ease-out]' : ''}`}>
-                {descriptor ? <PortfolioChoiceList key={market} market={market} selectedId={portfolioId}
+                {descriptor ? <PortfolioChoiceList key={market} market={market} selectedId={portfolioId} showTargetSkeleton
                   emptyMessage="该市场暂无组合，可以继续。"
                   onSelect={setPortfolioId} />
                   : <p className="text-[13px] text-ink-3">先选择市场，再查看同市场的组合。</p>}

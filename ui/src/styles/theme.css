@@ -682,11 +682,29 @@
     object-position: left top;
     animation-duration: 220ms;
   }
-  .signal-portfolios .portfolio-target > * { animation: panel-fade-in 150ms ease-out; }
-  .signal-portfolios .portfolio-target > [aria-busy="true"] {
-    animation-delay: 150ms;
-    animation-fill-mode: backwards;
+  .signal-portfolios :is(.portfolio-target-summary, time, .portfolio-target > span) {
+    animation: panel-fade-in 220ms ease-out;
   }
+  @keyframes target-chip-in {
+    from { opacity: 0; translate: 0 3px; }
+  }
+  /* 测宽后 +N 的序号会变，动画延迟跟随最终位置，整行在 360ms 内到位。 */
+  .signal-portfolios .target-chips > span {
+    animation: target-chip-in 220ms ease-out backwards;
+    &:nth-of-type(2) { animation-delay: 30ms; }
+    &:nth-of-type(3) { animation-delay: 60ms; }
+    &:nth-of-type(4) { animation-delay: 90ms; }
+    &:nth-of-type(5) { animation-delay: 120ms; }
+    &:nth-of-type(n+6) { animation-delay: 140ms; }
+  }
+}
+
+/* 快请求跳过占位；减少动态效果时也保留等待时间，直接显隐。 */
+.signal-portfolios .portfolio-target-skeleton {
+  transition: opacity 0s, display 0s allow-discrete;
+  &:not(.hidden) { transition-delay: 150ms; }
+  @starting-style { opacity: 0; }
+  @media (prefers-reduced-motion: no-preference) { transition-duration: 100ms; }
 }
 
 /* 品种明细切换只捕获左卡与选中线，让右侧实时链路继续更新。 */

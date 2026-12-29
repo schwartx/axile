@@ -3,6 +3,7 @@ import { memo, useId, useRef, type ReactNode, type Ref } from 'react'
 import { Check, Code2 } from 'lucide-react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { OverflowText } from '@/components/ui/OverflowText'
+import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton'
 import { TargetChips } from '@/features/portfolio/TargetChips'
 import { formatTargetWeight, targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
@@ -36,14 +37,15 @@ export function PortfolioChoiceOption({ compactRows = false, groupName, inputRef
       {compactRows && selected && <Check size={15} aria-hidden className="shrink-0 text-accent" />}
     </div>
     {action}
-    {details && <div className={`portfolio-target mt-1 flex min-w-0 items-center ${compactRows ? 'col-start-1 min-h-5' : 'col-start-2 h-6'}`}>{details}</div>}
+    {details && <div className={`portfolio-target relative mt-1 flex min-w-0 items-center ${compactRows ? 'col-start-1 min-h-5' : 'col-start-2 h-6'}`}>{details}</div>}
     {time && <label htmlFor={id} className={`relative z-2 mt-1 cursor-pointer justify-self-end whitespace-nowrap text-xs tabular-nums text-ink-3 ${compactRows ? 'self-start leading-[22px]' : ''}`}>{time}</label>}
   </div>
 }
 
 /** 选择与代码预览独立；只读快照，不在向导里执行策略。 */
-export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRows = false, groupName, portfolio, selected, target, onRetry, onSelect, onPreview }: {
+export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRows = false, showTargetSkeleton, groupName, portfolio, selected, target, onRetry, onSelect, onPreview }: {
   compactRows?: boolean
+  showTargetSkeleton?: boolean
   groupName: string
   portfolio: PortfolioLite
   selected: boolean
@@ -61,7 +63,7 @@ export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRo
   const calculated = state.kind === 'ready' || state.kind === 'empty'
   const summary = state.kind === 'ready' ? state.summary : null
   const holdings = state.kind === 'empty' ? '目标为空仓'
-    : state.kind === 'loading' ? '加载目标持仓…'
+    : state.kind === 'loading' ? (showTargetSkeleton ? null : '加载目标持仓…')
     : state.kind === 'unavailable' ? '目标持仓暂不可用'
     : '尚无目标持仓'
 
@@ -70,7 +72,7 @@ export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRo
       <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} inputRef={choice} title={portfolio.name} selected={selected} disabled={portfolio.id == null} onSelect={() => onSelect(portfolio.id)}
         meta={<>
           <span className="shrink-0 rounded-md bg-fill px-1.5 py-0.5 text-xs text-ink-2">{marketLabel(portfolio.market)}</span>
-          {summary && <span className="hidden shrink-0 items-center gap-2 text-xs text-ink-3 @min-[24rem]:inline-flex">
+          {summary && <span className="portfolio-target-summary hidden shrink-0 items-center gap-2 text-xs text-ink-3 @min-[24rem]:inline-flex">
             <span>{summary.activeCount} 个品种</span>
             {summary.mode !== 'quantity' && <span className="hidden gap-2 @min-[38rem]:inline-flex">
               <span>总敞口 {formatTargetWeight(summary.grossExposure, false)}</span>
@@ -79,7 +81,17 @@ export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRo
           </span>}
           {portfolio.description && <OverflowText text={portfolio.description} className="hidden min-w-0 flex-1 text-xs text-ink-3 @min-[38rem]:block" />}
         </>}
-        details={summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} expandable={compactRows} compact /> : <span aria-busy={state.kind === 'loading'} className="truncate text-[13px] text-ink-3">{holdings}</span>}
+        details={<>
+          {showTargetSkeleton && <SkeletonGroup label="加载目标持仓"
+            className={`portfolio-target-skeleton absolute inset-0 flex-wrap content-start gap-1.5 overflow-hidden pt-px ${state.kind === 'loading' ? 'flex' : 'hidden opacity-0'}`}>
+            <Skeleton className="h-[22px] w-24" />
+            <Skeleton className="h-[22px] w-20" />
+            <Skeleton className="h-[22px] w-28" />
+            <Skeleton className="h-[22px] w-24" />
+          </SkeletonGroup>}
+          {summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} expandable={compactRows} compact />
+            : holdings && <span aria-busy={state.kind === 'loading'} className="truncate text-[13px] text-ink-3">{holdings}</span>}
+        </>}
         action={<button type="button" aria-label={`预览代码：${portfolio.name}`} onClick={() => onPreview(portfolio)}
           className="relative z-2 inline-flex min-h-7 min-w-7 cursor-pointer items-center justify-center gap-1 justify-self-end rounded-md px-1.5 text-[13px] text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
           <Code2 size={15} aria-hidden /><span className="hidden @min-[23rem]:inline">代码</span>

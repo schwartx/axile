@@ -19,13 +19,14 @@ export function NoPortfolioButton({ selected, onSelect, disabled }: {
 }
 
 /** 开户与改绑共用组合列表；选择只更新调用方草稿，预览只读。 */
-export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage, compactRows = false, includeUnbound = false }: {
+export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage, compactRows = false, includeUnbound = false, showTargetSkeleton = false }: {
   selectedId: number | null
   onSelect: (id: number | null) => void
   market?: string
   emptyMessage?: string
   compactRows?: boolean
   includeUnbound?: boolean
+  showTargetSkeleton?: boolean
 }) {
   const allPortfolios = useDomainStore((s) => s.portfolios)
   const portfolios = market === undefined ? allPortfolios : allPortfolios?.filter(item => item.market === market)
@@ -47,7 +48,7 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
         {includeUnbound && <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} title="不绑定组合" selected={selectedId == null}
           disabled={portfolios == null} onSelect={() => onSelect(null)} />}
         {portfolios?.map((p) => (
-          <PortfolioChoiceCard compactRows={compactRows} key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
+          <PortfolioChoiceCard compactRows={compactRows} showTargetSkeleton={showTargetSkeleton} key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
             target={p.id == null ? undefined : states[p.id]} onRetry={retryTarget} onSelect={onSelect} onPreview={setPreview} />
         ))}
         {preview && <PortfolioCodePreview portfolio={preview} selected={selectedId === preview.id && preview.id != null}
