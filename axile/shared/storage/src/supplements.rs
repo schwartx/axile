@@ -523,6 +523,7 @@ fn enqueue_execution_finished(
             connection,
             account_id,
             integer(request, "record_id")?,
+            &request["notification"],
         )?)
     } else {
         None
@@ -570,7 +571,7 @@ pub(crate) fn finish_supplement_execution(
 ) -> Result<(), AnalysisError> {
     let execution_id = text(row, "execution_id")?;
     let steps = linked_steps(connection, execution_id)?;
-    if steps.is_empty() && request["server_notification"] != true {
+    if steps.is_empty() && !request["notification"].is_object() {
         return Ok(());
     }
     let account_id = integer(row, "account_id")?;

@@ -487,6 +487,11 @@ fn result_context(now: &str, account: &Value, result: &Value, inputs: &Value) ->
     Some(context)
 }
 
+/// 有本次账户标记时，通知使用同时捕获的资产和输入。
+pub(crate) fn notification_mark(notification: &Value) -> Option<&str> {
+    notification["account_mark"].as_str()
+}
+
 pub(crate) fn execution_context(
     row: &Value,
     account: &Value,
@@ -507,7 +512,7 @@ pub(crate) fn execution_context(
         .or_else(|| {
             detail.as_mut().and_then(|detail| {
                 // 通知在入队事务内读取成交，执行扩展不再存储成交副本。
-                if let Some(mark) = notification["account_mark"].as_str() {
+                if let Some(mark) = notification_mark(notification) {
                     detail["result"]["account_assets"] = notification["assets"].clone();
                     return result_context(
                         notification["now"].as_str().unwrap_or(now),

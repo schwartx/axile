@@ -383,12 +383,14 @@ pub(crate) fn execution_detail(
     connection: &Connection,
     account_id: i64,
     record_id: i64,
+    notification: &Value,
 ) -> Result<Value, AnalysisError> {
     let mut result = crate::business_detail::read_result(connection, account_id, record_id)
         .map_err(AnalysisError::from)?;
-    let needs_input = !result["extra"]["server_notification_context"]
-        .as_object()
-        .is_some_and(|context| !context.is_empty())
+    let needs_input = crate::notification_context::notification_mark(notification).is_none()
+        && !result["extra"]["server_notification_context"]
+            .as_object()
+            .is_some_and(|context| !context.is_empty())
         && result.get("inputs").is_none();
     let failed = result["task_status"] == "FAILED";
     let input = if needs_input || failed {
@@ -703,7 +705,12 @@ pub fn preview(path: &str, request: &Value) -> Result<Value, AnalysisError> {
                 }
             }
         }
-        let detail = execution_detail(connection, account_id, record["id"].as_i64().unwrap())?;
+        let detail = execution_detail(
+            connection,
+            account_id,
+            record["id"].as_i64().unwrap(),
+            &Value::Null,
+        )?;
         let account_name: String = connection
             .query_row(
                 "SELECT name FROM account WHERE id=?1",
