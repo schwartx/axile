@@ -353,6 +353,44 @@ fn split_fees(c: &Connection, s: &State, times: &[i64]) -> Result<Vec<Value>, An
     Ok(out)
 }
 
+// 资金读数按真实资产快照取样，不能从收益观测或逐笔成交推断可用余额。
+fn capital_usage(c: &Connection, state: &State) -> Result<Vec<Value>, AnalysisError> {
+    let end = state.last_time.unwrap_or(state.computed_at);
+    let start = if state.range_key == "all" {
+        i64::MIN
+    } else {
+        crate::performance::rolling_cutoff(end, &state.range_key)
+            .map_err(|e| failure("ANALYSIS_TIME", e))?
+    };
+    let mut rows = store::rows(
+        c,
+        &format!(
+            "SELECT s.created_at_us AS time, a.currency,
+             CASE WHEN a.equity_state='value' THEN a.total_asset END AS equity,
+             CASE WHEN a.cash_state='value' THEN a.available_cash END AS available
+         FROM account_asset_snapshot s JOIN business_asset_snapshot a ON a.asset_id=s.asset_fact_id
+         WHERE s.account_id=?1 AND s.created_at_us BETWEEN ?2 AND ?3
+           AND a.observation_valid=1 AND ({})
+         ORDER BY s.created_at_us,s.id",
+            crate::assets::OWNER_VALID
+        ),
+        &[&state.account_id, &start, &end],
+    )?;
+    for row in &mut rows {
+        row["time"] = json!(iso(row["time"]
+            .as_i64()
+            .ok_or_else(|| failure("ANALYSIS_TIME", "资产快照时间无效"))?)?);
+        let percent = row["equity"]
+            .as_f64()
+            .filter(|&equity| equity > 0.)
+            .zip(row["available"].as_f64())
+            .map(|(equity, cash)| (equity - cash) / equity * 100.)
+            .filter(|value| value.is_finite());
+        row["percent"] = json!(percent);
+    }
+    Ok(rows)
+}
+
 pub(crate) fn chart(
     c: &Connection,
     id: i64,
@@ -456,7 +494,7 @@ pub(crate) fn chart(
         }
     }
     Ok(
-        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":reviews,"quote_gaps":gaps,"daily_costs":daily,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions,"contribution_currency":s.contribution_currency,"empty_positions":empty,"split_fees":split}),
+        json!({"schema_version":1,"account_id":id,"version":version,"range":key,"computed_at":iso(s.computed_at)?,"data_until":optional_iso(s.last_time)?,"result":result,"target_reviews":reviews,"quote_gaps":gaps,"daily_costs":daily,"capital_usage":capital_usage(c,&s)?,"events":events,"event_count":count,"execution_index":records.iter().map(execution_summary).collect::<Vec<_>>(),"external_trades":external_trades,"contributions":contributions,"contribution_currency":s.contribution_currency,"empty_positions":empty,"split_fees":split}),
     )
 }
 fn trade_json(t: &Trade, id: i64, index: usize, execution: &Value) -> Value {
