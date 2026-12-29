@@ -8,21 +8,28 @@ import type { AccountRebalancePlanRow, TargetSizingRow, TargetWeightSnapshot } f
 const EPS = 1e-9
 const CN_EXCHANGES = new Set(['SHFE', 'DCE', 'CZCE', 'CFFEX', 'INE', 'GFEX'])
 
-/** 只接受已知国内交易所的限定别名；两个不同交易所绝不合并。 */
-export function sameHoldingSymbol(left: string, right: string): boolean {
-  if (left === right) return true
-  const qualified = (symbol: string) => {
-    const [exchange, ...rest] = symbol.split('.')
-    return CN_EXCHANGES.has(exchange) && rest.length === 1 ? rest[0] : null
-  }
-  return (!left.includes('.') && qualified(right) === left)
-    || (!right.includes('.') && qualified(left) === right)
+function localCode(symbol: string): string | null {
+  const [exchange, code, extra] = symbol.split('.', 3)
+  return CN_EXCHANGES.has(exchange) && code !== undefined && extra === undefined ? code : null
 }
 
-function symbolEntry<T>(values: Record<string, T> | null | undefined, symbol: string): T | undefined {
+/** 只接受已知国内交易所的限定别名；两个不同交易所绝不合并。 */
+export function sameHoldingSymbol(left: string, right: string): boolean {
+  return left === right || (!left.includes('.') && localCode(right) === left)
+    || (!right.includes('.') && localCode(left) === right)
+}
+
+function aliases(symbol: string): string[] {
+  if (!symbol.includes('.')) return Array.from(CN_EXCHANGES, exchange => `${exchange}.${symbol}`)
+  const code = localCode(symbol)
+  return code === null ? [] : [code]
+}
+
+/** 同名裸码不能在多个交易所之间代选。精确键即使为零也优先。 */
+export function symbolEntry<T>(values: Record<string, T> | null | undefined, symbol: string): T | undefined {
   if (!values) return undefined
   if (Object.hasOwn(values, symbol)) return values[symbol]
-  const matches = Object.keys(values).filter(key => sameHoldingSymbol(key, symbol))
+  const matches = aliases(symbol).filter(key => Object.hasOwn(values, key))
   return matches.length === 1 ? values[matches[0]] : undefined
 }
 
@@ -44,7 +51,7 @@ export interface HoldingPreviewRow extends CurrentHoldingPreview {
 /** 已有持仓保留多空分行，追加尚未持有的非零目标，排序沿用持仓货值。 */
 export function holdingPreviewRows(
   positions: Position[], equity: number, target: TargetWeightSnapshot | null, observed: boolean,
-  quantityPlan?: AccountRebalancePlanRow[], projected = false,
+  quantityPlan?: AccountRebalancePlanRow[],
 ): HoldingPreviewRow[] {
   const rows: HoldingPreviewRow[] = currentHoldingPreview(positions, equity)
   if (quantityPlan) {
@@ -58,9 +65,7 @@ export function holdingPreviewRows(
     }
     for (const quantityTarget of quantityPlan) {
       if (matched.has(quantityTarget)) continue
-      const { symbol, target_quantity: wanted } = quantityTarget
-      const current = projected ? 0 : quantityTarget.current_quantity
-      if (projected && wanted === 0) continue
+      const { symbol, target_quantity: wanted, current_quantity: current } = quantityTarget
       rows.push({ key: `${symbol}:target`, symbol, direction: (current || wanted || 0) < 0 ? 'short' : 'long',
         weight: null, volume: current == null ? null : Math.abs(current), availableVolume: current === 0 ? 0 : null,
         value: null, quantityTarget })
@@ -82,22 +87,17 @@ export function holdingPreviewRows(
 function appendTargetOnlyRows(
   rows: HoldingPreviewRow[], targets: Record<string, number>, observed: boolean, minimum: number,
 ) {
-  for (const [symbol, value] of Object.entries(targets)) {
-    if (!Number.isFinite(value) || Math.abs(value) <= minimum || rows.some(row => sameHoldingSymbol(row.symbol, symbol))) continue
+  const entries = Object.entries(targets)
+  if (!entries.length) return
+  const symbols = new Set(rows.map(row => row.symbol))
+  for (const [symbol, value] of entries) {
+    if (!Number.isFinite(value) || Math.abs(value) <= minimum) continue
+    if (symbols.has(symbol) || aliases(symbol).some(key => symbols.has(key))) continue
+    symbols.add(symbol)
     rows.push({ key: `${symbol}:target`, symbol, direction: value < 0 ? 'short' : 'long',
       weight: observed ? 0 : null, volume: observed ? 0 : null, availableVolume: observed ? 0 : null,
       value: null, targetOnly: true })
   }
-}
-
-/** 调仓信号展示保存的数量快照，当前持仓与目标按各自的观测时间展示。 */
-export function signalHoldingPreviewRows(
-  positions: Position[] | undefined, equity: number, quantities: Record<string, number> | null,
-): HoldingPreviewRow[] {
-  const rows: HoldingPreviewRow[] = currentHoldingPreview(positions ?? [], equity)
-  if (!quantities) return rows
-  appendTargetOnlyRows(rows, quantities, positions !== undefined, 0)
-  return rows.map(row => ({ ...row, snapshotQuantity: symbolEntry(quantities, row.symbol) ?? 0 }))
 }
 
 export interface SideHolding {

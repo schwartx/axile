@@ -202,10 +202,6 @@ export function AccountDetail({
   const targetCount = weights.data ? portfolioTargetSummary(weights.data).activeCount : 0
   const closedTargetCount = weights.data?.portfolio_closed_symbols?.length ?? 0
   const closedComparison = closedComparisonText(comparison)
-  const currentHoldings = holdingPreviewRows(
-    positions, observedTotalAsset(latestAssets, null),
-    weights.data, positionsObserved, quantityComparison?.rows, false,
-  )
   const state = stateVerdict({ ...item, is_started: isStarted }, false)
   const gate = gateOf({ ...item, is_started: isStarted })
   // 执行态：服务端 live 优先，runner 仅首帧前乐观。
@@ -584,7 +580,10 @@ export function AccountDetail({
             </>}
             table={!saved && (comparisonLoading || showComparisonPanel) ? {
               symbolControls,
-              holdings: comparisonLoading ? null : currentHoldings,
+              holdings: comparisonLoading ? null : holdingPreviewRows(
+                positions, observedTotalAsset(latestAssets, null),
+                weights.data, positionsObserved, quantityComparison?.rows,
+              ),
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
               observed: positionsObserved,
               estimate,
