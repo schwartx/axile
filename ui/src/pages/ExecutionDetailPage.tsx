@@ -30,6 +30,9 @@ import { Topic, useAccountTopic } from '@/lib/api/accountWatch'
 import { useRead } from '@/lib/hooks/useRead'
 import { getExecutionDetail, getExecutionArtifacts, getExecutionEvents, getExecutionStatus } from '@/lib/api/executions'
 import { shortErrorReason } from '@/lib/errorInfo'
+import { ctpMarketLoginHint } from '@/features/account/failureReason'
+import { useAccountSettingsLink } from '@/features/account/useAccountSettingsLink'
+import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { currencyOf } from '@/lib/derive'
 import { fmtBps, fmtMoney, fmtTradePrice, withCurrency } from '@/lib/format'
 import {
@@ -590,6 +593,7 @@ export function ExecutionDetailPage() {
   const labels = journalLabels(useJournalBroker(Number(id)))
   const signalState = location.state?.signalVisit && !fromPerformance ? { signalVisit: location.state?.signalVisit } : undefined
   const accountId = Number(id)
+  const settingsLink = useAccountSettingsLink()
   const accounts = useDomainStore((s) => s.accounts)
   const item = accounts?.find((a) => a.account_id === accountId) ?? null
   const currency = currencyOf(item?.currency)
@@ -664,12 +668,17 @@ export function ExecutionDetailPage() {
       {progressStale ? `进度更新中断 · ${phaseLabel(phase)}` : knownPhase ? `当前阶段 · ${phaseLabel(phase)}` : '进度待同步'}
     </SpineRow>
   )
+  const frontHint = model?.failure && ctpMarketLoginHint(model.failure.raw)
   const errorDetails = model?.conclusion.warning && <div className="mt-2 space-y-1 text-[13px] text-warn">
     {rawEvents.map(event => {
       const item = catalogEvidence(event)
       return item && <p key={event.id ?? event.seq}>{item.label.split(' · ')[0]} {shortErrorReason(item.value)}</p>
     })}
     {model.failure && <p>{shortErrorReason(model.failure.human)}</p>}
+    {frontHint && <p>{frontHint}
+      {item?.broker_type === SIGNAL_BROKER && <Link {...settingsLink(accountId, 'quotes')}
+        className="ml-2 inline-block text-accent hover:underline">修改行情配置</Link>}
+    </p>}
   </div>
   const identity = executionId && <ExecutionIdentity key={executionId} accountId={accountId} executionId={executionId} />
   const task = status.data?.account_id === accountId ? status.data : null

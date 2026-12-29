@@ -1,7 +1,8 @@
 import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
-import { holdingPnl, type Estimate, type EstimatedPosition } from '@/features/account/equityStream'
+import { holdingPnl, holdingWeightPercent, type Estimate, type EstimatedPosition } from '@/features/account/equityStream'
 import { EstimatePnl } from '@/features/account/EstimatedHoldings'
-import { positionDecimalText } from '@/features/account/positionRecordsModel'
+import { AmountColumnLabel } from '@/features/account/AmountColumnLabel'
+import { columnAmount } from '@/features/account/recordNumbers'
 import { EdgeScrollHints } from '@/components/ui/EdgeScrollHint'
 import { OverflowText } from '@/components/ui/OverflowText'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
@@ -10,7 +11,7 @@ import { formatHoldingQuantity } from '@/features/account/holdingPreview'
 import type { HoldingPreviewRow } from '@/features/account/holdingDetailModel'
 import { quantityText, targetQuantityText } from '@/features/account/sizingEvidenceModel'
 import { targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
-import { fmtMoney, withCurrency } from '@/lib/format'
+import { withCurrency } from '@/lib/format'
 import { formatBeijingTimestamp } from '@/lib/scheduleTime'
 import { matchesControl, type SymbolControls } from '@/lib/holdingComparison'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -72,16 +73,23 @@ export function HoldingsPreviewTable({
   const securityLabel = useSecurityNames(holdings?.map(row => row.symbol) ?? [])
   const viewport = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLTableElement>(null)
+  const [compactValue, setCompactValue] = useState(true)
   const headerRow = useRef<HTMLTableRowElement>(null)
   const [guide, setGuide] = useState<{ left: number; top: number; height: number } | null>(null)
   const [columns, setColumns] = useState<{ width: number; min: number; fit: number }[]>([])
   const canResize = !!holdings?.length && !!onNumericWidthsChange
   const volumeLabel = showAvailableVolume ? '持仓/可用' : '持仓'
   const headers = ['品种', quantityMode ? volumeLabel : '仓位', quantityMode ? (strategyQuantity ? '策略目标' : '目标') : volumeLabel]
+  const valueColumn = headers.length
   if (positionValueLabel) headers.push(positionValueLabel)
   if (showWeight) headers.push('仓位 %')
   if (estimateEnabled) headers.push(!estimate ? '持仓盈亏' : estimate.priceBasis ? '浮动盈亏' : '当日持仓盈亏')
-  const widths = canResize && numericWidths?.length === headers.length - 1 ? numericWidths : null
+  let widths = canResize && numericWidths?.length === headers.length - 1 ? numericWidths : null
+  // 完整金额可能超过手动贴合的简写列宽，只临时撑开金额列。
+  const valueFit = columns[valueColumn]?.fit
+  if (widths && positionValueLabel && !compactValue && valueFit > widths[valueColumn - 1]) {
+    widths = widths.with(valueColumn - 1, valueFit)
+  }
   const numberTextClass = widths ? 'block truncate' : undefined
 
   useLayoutEffect(() => {
@@ -115,7 +123,7 @@ export function HoldingsPreviewTable({
     measure()
     for (const cell of row.cells) observer.observe(cell, { box: 'border-box' })
     return () => observer.disconnect()
-  }, [canResize, currency, holdings, quantityMode, strategyQuantity, quantityLabel, volumeLabel, positionValueLabel, showWeight, estimate, estimateEnabled])
+  }, [canResize, currency, holdings, quantityMode, strategyQuantity, quantityLabel, volumeLabel, positionValueLabel, compactValue, showWeight, estimate, estimateEnabled])
 
   const moveBoundary = (index: number, width: number) => {
     if (width === columns[index].width) return
@@ -143,9 +151,12 @@ export function HoldingsPreviewTable({
       positions.set(pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos)
     }
     return holdings.map((holding) => {
+      const position = positions.get(holding.key)
+      const marketValue = estimate ? position?.marketValue : holding.value
+      const percent = estimate ? holdingWeightPercent(position, estimate.equity) : holding.weight
       const dir = holding.direction === 'short' ? '空' : '多'
       const weight = holding.targetOnly ? (observed ? '空仓' : '未查询')
-        : holding.weight == null ? `${dir}—` : `${dir}${Math.abs(holding.weight).toFixed(1)}%`
+        : percent == null ? `${dir}—` : `${dir}${Math.abs(percent).toFixed(1)}%`
       const signedVolume = holding.direction === 'short' && holding.volume != null ? -holding.volume : holding.volume
       const volume = quantityMode ? quantityText(signedVolume) : formatHoldingQuantity(holding.volume)
       const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
@@ -160,15 +171,14 @@ export function HoldingsPreviewTable({
           {showAvailableVolume && `/${availableVolume}`}
         </span>
       </td>
-      const position = positions.get(holding.key)
-      const weightValue = holding.weight == null ? '—' : holding.weight.toFixed(2)
-      const value = holding.value == null ? '—' : withCurrency(estimate ? positionDecimalText(Math.abs(holding.value)) : fmtMoney(holding.value), currency)
+      const weightValue = percent == null ? '—' : percent.toFixed(2)
+      const value = marketValue == null ? '—' : withCurrency(columnAmount(Math.abs(marketValue), compactValue), currency)
       const targetQuantity = holding.quantityTarget?.target_quantity ?? holding.snapshotQuantity
       const keep = forbidden && quantityMode && !strategyQuantity
       const targetValue = keep ? '保留原仓' : quantityMode ? quantityText(targetQuantity, quantityLabel) : weight
       const referenceTime = holding.quantityTarget?.reference_quote_time
       const referenceLabel = referenceTime ? `参考价 ${formatBeijingTimestamp(referenceTime)}` : undefined
-      const directionValue = quantityMode ? targetQuantity : holding.weight
+      const directionValue = quantityMode ? targetQuantity : percent
       const targetTone = !keep && directionValue ? targetDirectionClass(directionValue) : undefined
       return (
         <tr key={holding.key} onClick={onSelect ? () => onSelect(holding.symbol, false) : undefined}
@@ -200,7 +210,7 @@ export function HoldingsPreviewTable({
       )
     })
   }, [holdings, securityLabel, symbolControls, estimate, observed, quantityMode, strategyQuantity, quantityLabel, showAvailableVolume, currency, positionValueLabel,
-    showWeight, estimateEnabled, numberTextClass, onSelect])
+    compactValue, showWeight, estimateEnabled, numberTextClass, onSelect])
 
   return (
     <div className="relative min-w-0">
@@ -231,7 +241,9 @@ export function HoldingsPreviewTable({
                 return <th key={label} scope="col"
                   style={index === 0 ? { minWidth: SYMBOL_MIN_WIDTH } : undefined}
                   className={`relative h-8 whitespace-nowrap border-b border-line align-middle font-medium ${cellClass}`}>
-                  <span className={numberTextClass}>{label}</span>
+                  {positionValueLabel && index === valueColumn
+                    ? <AmountColumnLabel label={label} compact={compactValue} onToggle={() => setCompactValue(value => !value)} />
+                    : <span className={numberTextClass}>{label}</span>}
                   {canResize && index > 0 && <ResizeHandle
                     aria-label={`调整${resizeLabel}列宽`} orientation="vertical" showGrip={false}
                     value={currentWidth} min={min} max={max} step={8}

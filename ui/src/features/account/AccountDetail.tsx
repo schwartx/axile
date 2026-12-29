@@ -23,12 +23,14 @@ import { CurrentOrdersButton, CurrentOrdersDialog } from '@/features/account/Cur
 import { useCurrentOrders } from '@/features/account/useCurrentOrders'
 import { HoldingsComparison } from '@/features/account/HoldingsComparison'
 import { HoldingDetailDialog } from '@/features/account/HoldingDetailDialog'
+import { AmountColumnLabel } from '@/features/account/AmountColumnLabel'
+import { columnAmount } from '@/features/account/recordNumbers'
 import { holdingPreviewRows } from '@/features/account/holdingDetailModel'
 import { NotificationIndicator } from '@/features/account/NotificationIndicator'
 import { executionOutcome } from '@/features/account/executionOutcome'
 import { formatRecentExecution } from '@/lib/scheduleTime'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronRight, Hash, Video, VideoOff } from 'lucide-react'
+import { ChevronRight, Video, VideoOff } from 'lucide-react'
 import { PerformanceStatus, TodayPnl } from '@/features/dashboard/PerformanceStatus'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { Card, Chip } from '@/components/ui/Card'
@@ -75,9 +77,9 @@ import {
 } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
-import { stateVerdict, gateOf, observedTotalAsset, savedSignalObservation, rebalanceSummary, formatMoney, type StatusLevel } from '@/lib/derive'
+import { stateVerdict, gateOf, observedTotalAsset, savedSignalObservation, rebalanceSummary, type StatusLevel } from '@/lib/derive'
 import { shortErrorReason } from '@/lib/errorInfo'
-import { displayCurrencyUnit, fmtMoney } from '@/lib/format'
+import { displayCurrencyUnit } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
 import { useToastStore } from '@/stores/ui'
 import { useBrokerDescriptor, useMarket } from '@/stores/brokers'
@@ -691,14 +693,8 @@ export function AccountDetail({
                       <span aria-hidden className="invisible col-start-1 row-start-1 font-normal">
                         <RecentAmount amount={10_000_000} currency={item.currency} />
                       </span>
-                      <span className="col-start-1 row-start-1 inline-flex items-center gap-1 whitespace-nowrap">
-                        <button type="button" aria-label="简写账户权益" aria-pressed={compactEquity}
-                          title={compactEquity ? '显示完整账户权益' : '简写账户权益'}
-                          className="inline-flex size-6 shrink-0 items-center justify-center rounded text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent aria-pressed:text-accent"
-                          onClick={() => setCompactEquity(value => !value)}>
-                          <Hash size={15} aria-hidden />
-                        </button>
-                        账户权益
+                      <span className="col-start-1 row-start-1">
+                        <AmountColumnLabel label="账户权益" compact={compactEquity} onToggle={() => setCompactEquity(value => !value)} />
                       </span>
                     </span>
                     <span>执行结果</span>
@@ -759,12 +755,9 @@ export function AccountDetail({
 function RecentAmount({ amount, currency, compact = false }: { amount: number | null; currency: string; compact?: boolean }) {
   if (amount == null) return null
   const unit = displayCurrencyUnit(currency)
-  const label = compact && Math.abs(amount) >= 10_000
-    ? `${amount < 0 ? '-' : ''}${fmtMoney(amount)}`
-    : formatMoney(amount, 2)
   return (
     <span className="num whitespace-nowrap text-[14px] text-ink-2">
-      {label}
+      {columnAmount(amount, compact)}
       {unit ? <span className="ml-1 font-medium text-ink-3">{unit}</span> : null}
     </span>
   )

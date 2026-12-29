@@ -118,10 +118,18 @@ void Broker::connect(const AxCall &call, bool market_only) {
     }
     {
         std::unique_lock guard(mutex);
-        if (!updated.wait_for(guard, 15s, [&] { return market_up || lost || !market_error.empty(); }))
+        if (!updated.wait_for(guard, 15s, [&] { return market_up || lost || market_error.ErrorID; }))
             throw Error::timeout("CTP 行情登录超时");
-        if (!market_up || lost)
-            throw Error("CTP 行情登录失败 " + market_error);
+        if (market_error.ErrorID) {
+            const auto error_msg = utf8(field(market_error.ErrorMsg));
+            // @trace CTP 行情登录失败（{ErrorID}）{error_msg}
+            AX_TRACE(market_error.ErrorID, error_msg);
+            Error error("CTP 行情登录失败 " + std::to_string(market_error.ErrorID) + " " + error_msg);
+            error.data["error_id"] = market_error.ErrorID;
+            throw error;
+        }
+        if (lost)
+            throw Error("CTP 行情登录时会话中断");
     }
     step("market_login", "passed");
     ready = true;

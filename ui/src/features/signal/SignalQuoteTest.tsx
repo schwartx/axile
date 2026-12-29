@@ -5,6 +5,7 @@ import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
 import { errorOperation } from '@/lib/api/operation'
 import { SymbolTagInput } from '@/components/ui/SymbolTagInput'
 import { ValidationCardHeader } from '@/features/account/connectionValidation/ValidationCardHeader'
+import { ctpMarketLoginHint } from '@/features/account/failureReason'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { withCurrency } from '@/lib/format'
 import { testSignalQuote, type SignalQuoteTestResult } from './signalApi'
@@ -76,7 +77,8 @@ export function QuoteDetails({ quote, error, currency }: SignalQuoteTestResult['
   </div>
 }
 
-export function SignalQuoteTest({ draft, examples, onValidate, onReveal }: {
+export function SignalQuoteTest({ draft, examples, onValidate, onReveal, onFrontHint }: {
+  onFrontHint?: (hint: string | null) => void
   onReveal: (line: number) => void
   draft: SignalDraft
   examples: string[]
@@ -141,13 +143,18 @@ export function SignalQuoteTest({ draft, examples, onValidate, onReveal }: {
     ? '正在读取…'
     : rows.length ? `${resultContext}${returned} / ${rows.length} 有报价` : error ? '测试失败' : '尚未测试'
   const reason = error ? shortErrorReason(error) : ''
+  const hint = !stale && draft.quoteKind === 'ctp' ? ctpMarketLoginHint(reason) : null
+  useEffect(() => {
+    onFrontHint?.(hint ? `行情登录失败。${hint}` : null)
+    return () => onFrontHint?.(null)
+  }, [hint, onFrontHint])
 
   return (
     <aside aria-label="行情测试" className="min-w-0">
       <Card className="p-3.5">
         <form className="grid gap-1.5" onSubmit={(event) => { event.preventDefault(); void run() }}>
           <div className="border-b border-line pb-[7px]">
-            <ValidationCardHeader title="行情测试" status={status} statusBadge action={running ? '测试中…' : '测试行情'}
+            <ValidationCardHeader title="行情测试" status={status} statusBadge action={running ? '测试中…' : error ? '重新测试' : '测试行情'}
               disabled={running || !symbols.length || tooMany} loading={running} />
           </div>
           <div className="grid gap-1">
@@ -187,7 +194,9 @@ export function SignalQuoteTest({ draft, examples, onValidate, onReveal }: {
         </div>}
         {error && <div className="mt-2.5 flex items-center gap-1.5 border-t border-line pt-2.5 text-xs">
           <TriangleAlert className="shrink-0 text-warn" size={14} aria-hidden />
-          <p role="alert" className="min-w-0 flex-1 break-words text-warn">{stale ? '上次：' : ''}{reason}</p>
+          <p role="alert" className="min-w-0 flex-1 break-words text-warn">{stale ? '上次：' : ''}{reason}
+            {hint && !onFrontHint && <span className="mt-1 block">{hint}</span>}
+          </p>
         </div>}
         <DiagnosticButton target={result?.operation ?? errorOperation(error)}
           failure={error ? { title: '行情测试失败', message: reason } : undefined}

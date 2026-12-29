@@ -1,6 +1,6 @@
 import { memo, useMemo } from 'react'
 import { NumberTicker } from '@/components/ui/NumberTicker'
-import { holdingPnl, type Estimate, type EstimatedPosition } from '@/features/account/equityStream'
+import { holdingPnl, holdingWeightPercent, type Estimate, type EstimatedPosition } from '@/features/account/equityStream'
 import { sameHoldingSymbol } from '@/features/account/holdingDetailModel'
 import { positionDecimalText, positionNumber } from '@/features/account/positionRecordsModel'
 import { returnColor } from '@/features/history/performance'
@@ -91,10 +91,9 @@ export function EstimatedHoldings({ estimate, symbol, currency }: { estimate: Es
         <tbody>{!estimate ? <tr className="border-t border-line text-ink-3">
           <td colSpan={symbol ? 6 : 7} className="text-center">等待实时估值</td>
         </tr> : rows.map(pos => {
-          const long = pos.direction === '多头'
-          const signed = pos.marketValue == null ? null : long ? pos.marketValue : -pos.marketValue
           // 权益是所有行的分母。每帧重新计算显示值，舍入后相同的行可复用。
-          const weight = signed != null && estimate.equity != null && estimate.equity > 0 ? (100 * signed / estimate.equity).toFixed(2) + '%' : '—'
+          const percent = holdingWeightPercent(pos, estimate.equity)
+          const weight = percent == null ? '—' : percent.toFixed(2) + '%'
           return <HoldingRow key={pos.symbol + pos.direction} pos={pos} showSymbol={!symbol}
             basis={estimate.priceBasis} base={estimate.base} today={today} weight={weight} />
         })}</tbody>

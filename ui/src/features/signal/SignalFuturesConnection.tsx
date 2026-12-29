@@ -35,7 +35,7 @@ export function SignalFuturesConnection({ broker_type, draft, errors, onChange }
         constraints={field.constraints} clipboard={field.clipboard}
         placeholder={field.placeholder} fillablePlaceholder={field.fillable_placeholder}
         help={broker_type === 'ctp'
-          ? '权重目标需要共享合约目录中的乘数。启用定时执行前，请用此账户试跑组合，检查能否换算手数。'
+          ? '请填写行情前置（MD）的地址和端口，可用「测试行情」验证。权重目标需要共享合约目录中的乘数，启用定时执行前请试跑组合。'
           : field.help}
         value={draft[name]} error={errors?.[name]}
         onChange={(value) => onChange({ [name]: value })} />

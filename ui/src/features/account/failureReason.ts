@@ -9,3 +9,10 @@ export function describeFailureText(text: string, targetMismatchLabel?: string):
     raw: text,
   }
 }
+
+// 行情测试和历史执行回执只有错误文本。仅补充排查提示，64 也可能有其他认证原因。
+export function ctpMarketLoginHint(message: string) {
+  return /^CTP 行情登录失败 64(?:\s|$)/.test(message)
+    ? '请核对行情前置（MD）的地址和端口，确认没有填成交易前置（TD）。'
+    : null
+}

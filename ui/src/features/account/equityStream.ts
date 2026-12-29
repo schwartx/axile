@@ -6,6 +6,12 @@ export function holdingPnl(position: Position) {
   return position.unrealizedPnl ?? position.dailyHoldingPnl
 }
 
+export function holdingWeightPercent(position: Position | undefined, equity: Estimate['equity']) {
+  if (position?.marketValue == null || equity == null || equity <= 0) return null
+  const signed = position.direction === '多头' ? position.marketValue : -position.marketValue
+  return 100 * signed / equity
+}
+
 export function valuationNotice(estimate: Estimate): string | null {
   if (estimate.expired) return '交易日已切换 · 估值不完整'
   const { positions } = estimate

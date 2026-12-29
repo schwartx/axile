@@ -92,7 +92,7 @@ struct Connection {
     std::map<string, Subscription> subscriptions;
     bool trader_front = false;
     int md_login = 0;
-    string market_error;
+    Info market_error{};
 
     Connection(const AxHost &h, Json c) : host(h), config(std::move(c)) {}
     ~Connection() {
@@ -302,7 +302,7 @@ struct MdSpi final : CThostFtdcMdSpi {
             {
                 std::lock_guard lock(c.mutex);
                 c.md_login = id;
-                c.market_error.clear();
+                c.market_error = {};
             }
             return c.market->ReqUserLogin(&req, id);
         });
@@ -330,8 +330,8 @@ struct MdSpi final : CThostFtdcMdSpi {
                 if (!c.md_login || (id != 0 && id != c.md_login))
                     return 0;
                 c.md_login = 0;
-                c.market_error = c.message(e);
-                c.market_up = c.market_error.empty();
+                c.market_error = e ? *e : Info{};
+                c.market_up = !c.market_error.ErrorID;
                 for (const auto &[symbol, sub] : c.subscriptions)
                     if (sub.error.empty())
                         symbols.push_back(symbol);
@@ -347,7 +347,7 @@ struct MdSpi final : CThostFtdcMdSpi {
         c.receive([&] {
             std::lock_guard lock(c.mutex);
             if (!c.market_up)
-                c.market_error = c.message(e);
+                c.market_error = e ? *e : Info{};
             else
                 for (auto &[_, sub] : c.subscriptions)
                     if (!sub.book)

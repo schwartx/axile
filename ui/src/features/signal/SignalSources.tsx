@@ -50,6 +50,7 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
   onValidateQuotes?: () => boolean
 }) {
   const [skeletonKind, setSkeletonKind] = useState<SignalDraft['quoteKind']>('')
+  const [frontHint, setFrontHint] = useState<string | null>(null)
   const quoteEditor = useRef<PythonEditorHandle>(null)
   const [quoteEditorStatus, setQuoteEditorStatus] = useState<HTMLDivElement | null>(null)
   const brokers = useBrokerCatalogStore((state) => state.brokers)
@@ -64,7 +65,8 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
         <p className="text-sm text-ink-2">自动读取最新价、标记价和盘口。持仓期间自动补取资金费。选择来源账户时沿用该账户的网络和代理。</p>
       </div>}
       {(value.quoteKind === 'ctp' || value.quoteKind === 'tq') && <SignalFuturesConnection
-        broker_type={value.quoteKind} draft={value} errors={quoteErrors} onChange={update} />}
+        broker_type={value.quoteKind} draft={value} onChange={update}
+        errors={{ ...quoteErrors, md_front: quoteErrors?.md_front ?? frontHint }} />}
       {value.quoteKind === 'tushare' && <div className="grid min-w-0 gap-3">
         <ConnectionField label="Tushare Token" kind="secret" required error={quoteErrors?.tushareToken}
           value={value.tushareToken} onChange={(tushareToken) => update({ tushareToken })} />
@@ -102,6 +104,7 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
     </div>}
     {custom && functionEntry ? functionEntry : <SignalSetupColumns footer={quoteFooter} sidebar={value.quoteKind && (
       <SignalQuoteTest key={value.quoteKind} draft={value} examples={exampleSymbols} onValidate={onValidateQuotes}
+        onFrontHint={value.quoteKind === 'ctp' && value.quoteAccountId == null ? setFrontHint : undefined}
         onReveal={line => quoteEditor.current?.revealLine(line)} />
     )}>{quoteFields}</SignalSetupColumns>}
   </div>
