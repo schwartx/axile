@@ -12,7 +12,7 @@ import { executionSelection, hoverExecution } from './executionSelection'
 import { timeLabel } from '@/features/history/chartModel'
 import { useAnalysisExecutionDetail } from '@/features/history/useAnalysisExecutionDetail'
 import { checkPerformance } from '@/features/history/performanceCache'
-import type { DetailTransaction, ExecutionEvidence } from '@/features/history/analysisExecutionDetail'
+import type { DetailPosition, DetailTransaction, ExecutionEvidence } from '@/features/history/analysisExecutionDetail'
 import type { AnalysisExecutionSummary, PerformanceRange } from '@/lib/api/performance'
 import { ApiError } from '@/lib/api/client'
 import type { BrokerCapability } from '@/types/api'
@@ -50,15 +50,28 @@ function PositionList({ detail, units, currency }: { detail: ExecutionEvidence; 
   </div>
 }
 
-function afterPosition(trade: DetailTransaction, detail: ExecutionEvidence, qty: (value: number | null) => string): string {
+function positionsBySymbol(positions: DetailPosition[]) {
+  const groups = new Map<string | null, DetailPosition[]>()
+  for (const position of positions) {
+    const { symbol } = position
+    const group = groups.get(symbol)
+    if (group) group.push(position)
+    else groups.set(symbol, [position])
+  }
+  return groups
+}
+
+function afterPosition(positions: DetailPosition[] | undefined, detail: ExecutionEvidence, qty: (value: number | null) => string): string {
   if (detail.positions == null) return '未知'
   if (!detail.positionsComplete) return '持仓明细尚未加载完整'
-  const positions = detail.positions.filter(position => position.symbol === trade.symbol)
-  if (!positions.length) return qty(0)
+  if (!positions?.length) return qty(0)
   return positions.map(position => `${positionDirection(position.direction, position.quantity)} ${qty(position.quantity == null ? null : Math.abs(position.quantity))}`).join(' / ')
 }
 
-function Transaction({ trade, detail, currency, units }: { trade: DetailTransaction; detail: ExecutionEvidence; currency: string; units?: BrokerCapability['units'] }) {
+function Transaction({ trade, detail, positions, currency, units }: {
+  trade: DetailTransaction; detail: ExecutionEvidence; positions?: DetailPosition[]
+  currency: string; units?: BrokerCapability['units']
+}) {
   const qty = (value: number | null) => `${quantityText(value)} ${trade.symbol == null ? '' : quantityUnit(units, trade.symbol, currency)}`
   const loss = trade.summary.lossBp
   const side = trade.side === 'buy' ? '买入' : trade.side === 'sell' ? '卖出' : '方向未知'
@@ -67,7 +80,7 @@ function Transaction({ trade, detail, currency, units }: { trade: DetailTransact
   return <div className="border-t border-line py-2">
     <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 font-medium"><span>{trade.symbol ?? '品种未知'}</span><span>{side} {qty(trade.quantity)}</span></div>
     <div className="mt-1 flex flex-wrap justify-between gap-x-3 text-ink-2"><span>均价 {fmtTradePrice(trade.price)}</span><span className={loss == null || loss === 0 ? 'text-ink-3' : loss > 0 ? 'text-warn' : 'text-accent'}>{loss == null ? '滑点未知' : `${loss > 0 ? '不利' : loss < 0 ? '有利' : '持平'} ${amount(Math.abs(loss))} BP`} · {partial ? '已知成本 ' : '成本 '}{amount(trade.summary.cost)} {displayCurrencyUnit(currency)}</span></div>
-    <div className="mt-1 space-y-1 text-ink-3"><p>原持仓 {qty(trade.before)} → 执行后 {afterPosition(trade, detail, qty)}</p><p>目标持仓 {qty(trade.target)} · {reference} {fmtTradePrice(trade.reference)}</p><p>{nullableTime(trade.time)}{trade.endTime != null && trade.endTime !== trade.time ? ` → ${nullableTime(trade.endTime)}` : ''}{trade.timeEstimated ? '（成交时间缺失，使用执行时间）' : ''}</p><p>手续费 {feeText(trade.summary)}</p>{partial && <p>滑点仅覆盖 {trade.summary.covered}/{trade.summary.count} 笔成交</p>}</div>
+    <div className="mt-1 space-y-1 text-ink-3"><p>原持仓 {qty(trade.before)} → 执行后 {afterPosition(positions, detail, qty)}</p><p>目标持仓 {qty(trade.target)} · {reference} {fmtTradePrice(trade.reference)}</p><p>{nullableTime(trade.time)}{trade.endTime != null && trade.endTime !== trade.time ? ` → ${nullableTime(trade.endTime)}` : ''}{trade.timeEstimated ? '（成交时间缺失，使用执行时间）' : ''}</p><p>手续费 {feeText(trade.summary)}</p>{partial && <p>滑点仅覆盖 {trade.summary.covered}/{trade.summary.count} 笔成交</p>}</div>
   </div>
 }
 
@@ -112,6 +125,8 @@ export function ChartTradingOverlay({ groups, plotTop, plotBottom, external, wid
   const details = useAnalysisExecutionDetail(accountId, snapshotId, pinned?.record_id ?? null)
   const detail = details.data
   const transactions = symbol ? detail?.transactions.filter(trade => trade.symbol === symbol) : detail?.transactions
+  const positions = transactions?.length && detail?.positionsComplete && detail.positions
+    ? positionsBySymbol(detail.positions) : null
   const cardRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
@@ -188,7 +203,7 @@ export function ChartTradingOverlay({ groups, plotTop, plotBottom, external, wid
         {detail && transactions && <>
           {!symbol && detail.reason && detail.reason !== row?.reason && <p className="mt-2 text-warn">{detail.reason}</p>}
           {!symbol && detail.attempts.map(attempt => <div key={attempt.idx} className="mt-2 border-t border-line pt-2"><div>{attempt.symbol ?? '品种未知'} · 计划净交易 {quantityText(attempt.planned)} / 实际净成交 {quantityText(attempt.filled)} {attempt.symbol == null ? '' : quantityUnit(units, attempt.symbol, currency)}</div>{attempt.reason && <p className="mt-1 text-warn">{attempt.reason}</p>}</div>)}
-          {transactions.map(trade => <Transaction key={trade.idx} trade={trade} detail={detail} currency={currency} units={units} />)}
+          {transactions.map(trade => <Transaction key={trade.idx} trade={trade} detail={detail} positions={positions?.get(trade.symbol)} currency={currency} units={units} />)}
           {transactions.length === 0 && (!symbol || detail.nextOffset == null) && <p className="mt-2 text-ink-3">{pinned.noop ? '本次无需交易' : '无可用成交明细'}</p>}
           {!symbol && <p className="mt-2 text-ink-3">已加载 {transactions.length}/{detail.transactionTotal} 项成交明细{detail.nextOffset != null ? ' · 还有明细未加载' : ''}</p>}
           {detail.nextOffset != null && !details.expired && <button type="button" disabled={details.loading} className={`min-h-9 text-accent disabled:text-ink-3 ${focusClass}`} onClick={() => void details.loadMore()}>加载更多明细</button>}

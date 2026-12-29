@@ -171,7 +171,7 @@ export function loadExecutionDetail(entry: DetailEntry, more = false, retry = fa
       detailNextOffset(page, offset)
       const payload = mergeExecutionDetail(more ? entry.payload : null, page)
       const data = decodeExecutionDetail(payload)
-      entry.payload = payload
+      entry.payload = data.nextOffset == null ? null : payload
       notify(entry, { data, loading: false, error: null, expired: false })
     } catch (error) {
       if (!controller.signal.aborted) notify(entry, { ...entry.state, loading: false, error: error instanceof Error ? error : new Error(String(error)), expired: error instanceof ApiError && error.status === 409 })
