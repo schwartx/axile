@@ -193,7 +193,6 @@ async fn download(
         "attachment; filename=\"axile-account-evidence.zip\""
     };
     let internal = profile == "internal";
-    query.boolean("include_logs", false)?; // Legacy clients may still send this option.
     let mut budget = Budget::new();
     let cancel = CancelOnDrop(budget.cancelled.clone());
     let worker = app.jobs.in_flight.clone().spawn_blocking(move || {
