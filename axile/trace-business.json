@@ -59,7 +59,7 @@
   },
   "账户操作": {
     "method=CalculatePortfolio": "开始计算组合目标",
-    "method=PlanRebalance": "开始预览调仓",
+    "method=PlanRebalance": "预览调仓方案",
     "method=Sync": "开始同步账户数据",
     "method=GetAssets": "开始刷新资产",
     "method=GetSettlementInfo": "开始查询结算单",
@@ -96,7 +96,7 @@
   },
   "服务操作": {
     "kind=market": "开始测试行情",
-    "kind=trial": "开始试跑组合函数",
+    "kind=trial": "试跑组合函数",
     "kind=portfolio": "开始处理组合",
     "kind=transfer": "开始传输数据",
     "kind=notification": "开始处理通知",
@@ -115,8 +115,8 @@
     "*": "Python 调用未完成"
   },
   "试跑结果": {
-    "passed=true": "组合试跑已完成",
-    "passed=false": "组合试跑未通过"
+    "passed=true": "试跑通过",
+    "passed=false": "试跑未通过"
   },
   "检查系统时间": {
     "reason=first": "启动时检查系统时间",

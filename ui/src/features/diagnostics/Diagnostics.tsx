@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowUpRight, Copy, Download, FileText, RotateCw, Share2, TriangleAlert } from 'lucide-react'
+import { ArrowUpRight, CircleAlert, Copy, Download, FileText, RotateCw, Share2, TriangleAlert } from 'lucide-react'
 import { create } from 'zustand'
 import { useLocation } from 'react-router'
 import { CenteredModal } from '@/components/ui/CenteredModal'
@@ -70,31 +70,35 @@ function Timeline({ report, failure, exceptions, loading }: {
   // A matching line highlights a step without turning it into a business conclusion.
   const locations = exceptions.flatMap(({ frame }) => frame ? ['第 ' + frame.line + ' 行'] : [])
   const title = failure?.title ?? (exceptions.length ? 'Python 异常' : undefined)
-  return <aside className="quiet-scrollbar min-h-0 min-w-0 border-t border-line bg-bg p-4 md:overflow-y-auto md:overscroll-contain md:border-t-0 md:border-r md:p-5">
+  return <aside className="quiet-scrollbar min-h-0 min-w-0 border-t border-line bg-bg-subtle p-4 md:overflow-y-auto md:overscroll-contain md:border-t-0 md:border-r md:p-5 dark:bg-bg">
     {title && <h3 className="mb-5 flex items-start gap-2 text-sm font-semibold text-warn">
       <TriangleAlert className="mt-0.5 shrink-0" size={16} aria-hidden />{title}
     </h3>}
     <h3 className="font-medium text-ink-1">操作过程</h3>
-    {loading && <SkeletonGroup label="正在加载操作过程" className="mt-3 space-y-4">
+    {loading && <SkeletonGroup label="正在加载操作过程" className="mt-3 space-y-3">
       {['w-3/5', 'w-1/2', 'w-2/3', 'w-1/2'].map((width, i) => (
-        <div key={i} className="flex h-[21px] items-center gap-3">
-          <Skeleton className="ml-px size-[9px] rounded-full" />
+        <div key={i} className="flex h-5 items-center gap-2">
+          <Skeleton className="mx-[5px] size-[5px] rounded-full" />
           <Skeleton className={'h-3.5 ' + width} />
         </div>
       ))}
     </SkeletonGroup>}
-    {report && <ol className="mt-3 motion-safe:animate-[panel-fade-in_150ms_ease-out]">
+    {!!report?.messages.length && <ol className="mt-3 leading-5 motion-safe:animate-[panel-fade-in_150ms_ease-out]">
       {report.messages.map(([message, failed], i) => {
         const highlight = failed || locations.some(location => message.includes(location))
         return (
-          <li key={i} className="relative flex gap-3 pb-4 last:pb-0 before:absolute before:top-3 before:bottom-0 before:left-[5px] before:w-px before:bg-line last:before:hidden">
-            <span aria-hidden className={'z-10 mt-1.5 ml-px size-[9px] shrink-0 rounded-full border ring-[3px] ring-bg ' + (highlight ? 'border-warn bg-warn' : 'border-ink-3 bg-bg')} />
-            <span className={highlight ? 'font-medium text-warn' : ''}>{message}</span>
+          <li key={i} className="relative flex gap-2 pb-3 last:pb-0 before:absolute before:top-2.5 before:-bottom-2.5 before:left-[7px] before:w-px before:bg-ink-3/30 last:before:hidden">
+            <span aria-hidden className="relative grid h-5 w-[15px] shrink-0 place-items-center">
+              {highlight
+                ? <CircleAlert size={15} className="rounded-full bg-bg-subtle text-warn dark:bg-bg" />
+                : <span className="size-[5px] rounded-full bg-ink-3" />}
+            </span>
+            <span className={highlight ? 'font-semibold text-warn' : ''}>{message}</span>
           </li>
         )
       })}
     </ol>}
-    {report && !report.messages.length && <p className="text-ink-3">暂无可显示的操作步骤</p>}
+    {report && !report.messages.length && <p className="mt-3 text-ink-2">暂无可显示的操作步骤</p>}
   </aside>
 }
 
