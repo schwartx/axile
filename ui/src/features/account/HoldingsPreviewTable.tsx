@@ -1,5 +1,5 @@
 import { useSecurityNames } from '@/features/instrumentCatalog/useSecurityNames'
-import { holdingPnl, type Estimate } from '@/features/account/equityStream'
+import { holdingPnl, type Estimate, type EstimatedPosition } from '@/features/account/equityStream'
 import { EstimatePnl } from '@/features/account/EstimatedHoldings'
 import { positionDecimalText } from '@/features/account/positionRecordsModel'
 import { EdgeScrollHints } from '@/components/ui/EdgeScrollHint'
@@ -138,7 +138,10 @@ export function HoldingsPreviewTable({
   // 拖动辅助线、调整表高或列宽时复用表体。进入固定列宽模式后才需要为数值加省略和提示。
   const holdingRows = useMemo(() => {
     if (!holdings?.length) return null
-    const positions = new Map(estimate?.positions.map(pos => [pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos]))
+    const positions = new Map<string, EstimatedPosition>()
+    for (const pos of estimate?.positions ?? []) {
+      positions.set(pos.symbol + ':' + (pos.direction === '多头' ? 'long' : 'short'), pos)
+    }
     return holdings.map((holding) => {
       const dir = holding.direction === 'short' ? '空' : '多'
       const weight = holding.targetOnly ? (observed ? '空仓' : '未查询')
