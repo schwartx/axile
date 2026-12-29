@@ -371,6 +371,10 @@ impl Ledger {
 
     pub fn assets_snapshot(&self) -> Result<pb::AccountAssets> {
         let (header, rows) = self.assets(None, None)?;
+        Self::wire_assets(header, rows)
+    }
+
+    pub(crate) fn wire_assets(header: Header, rows: Vec<Detail>) -> Result<pb::AccountAssets> {
         let positions = rows
             .into_iter()
             .map(|row| {

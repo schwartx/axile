@@ -1123,6 +1123,13 @@ impl Resident {
             .collect())
     }
     pub fn positions(&self, symbol: Option<&str>) -> Option<Vec<PositionRow<'_>>> {
+        Some(self.position_rows(symbol)?.collect())
+    }
+
+    pub fn position_rows(
+        &self,
+        symbol: Option<&str>,
+    ) -> Option<impl Iterator<Item = PositionRow<'_>>> {
         Some(
             self.account
                 .readable_legs(symbol)?
@@ -1141,22 +1148,45 @@ impl Resident {
                         leg.position.average(leg.data.unit),
                         leg.data.unit,
                     )
-                })
-                .collect(),
+                }),
         )
     }
 
-    pub fn mark_updates(&mut self, market: impl Fn(&str) -> Market) -> LedgerResult<Updates<'_>> {
+    pub fn has_symbol(&self, symbol: &str) -> bool {
+        self.account
+            .valid_live()
+            .is_some_and(|live| !live.indices(symbol).is_empty())
+    }
+
+    pub fn reset_marks(&mut self) {
+        if let Some(live) = &mut self.account.live {
+            live.reset_marks();
+        }
+    }
+
+    pub fn layout(&self) -> Option<u64> {
+        self.account.valid_live().map(|live| live.layout)
+    }
+
+    pub fn quote_changed(&mut self, symbol: &str, reprice: bool) {
+        if let Some(live) = &mut self.account.live {
+            live.quote_changed(symbol, reprice);
+        }
+    }
+
+    pub fn mark_updates(
+        &mut self,
+        cursor: &mut crate::MarkCursor,
+        market: impl Fn(&str) -> Market,
+    ) -> LedgerResult<Updates<'_>> {
         let live = self
             .account
             .live
             .as_mut()
             .ok_or_else(|| invalid("账户持仓尚未初始化"))?;
-        let mut rows = Vec::with_capacity(live.book.legs.len());
-        let (equity, expired, projected) = live.mark_with(true, market, |index, leg, mark| {
-            if leg.position.qty > 0. {
-                rows.push((index, marked(leg, mark)));
-            }
+        let mut rows = Vec::new();
+        let (equity, expired, projected) = live.mark_with(cursor, market, |index, leg, mark| {
+            rows.push((index, marked(leg, mark)));
         });
         Ok((equity, rows, expired, projected))
     }

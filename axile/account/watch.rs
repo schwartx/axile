@@ -1,4 +1,5 @@
-//! 每个读者保留上一份业务快照，比较时排除推送时间与序号。取消订阅直接丢弃该编号的旧读者和迟到帧。
+//! 增量订阅只保留账户头和自己的读取进度，断订时一起释放。
+mod assets;
 mod estimate;
 mod frames;
 use super::{
@@ -24,7 +25,7 @@ pub(super) struct Topics {
     revision: AtomicU64,
     pending: Mutex<BTreeSet<&'static str>>,
     committed: Notify,
-    equity_revision: Mutex<Option<u64>>,
+    selection: Mutex<estimate::Selection>,
 }
 
 impl Default for Topics {
@@ -34,7 +35,7 @@ impl Default for Topics {
             revision: AtomicU64::new(0),
             pending: Mutex::default(),
             committed: Notify::new(),
-            equity_revision: Mutex::default(),
+            selection: Mutex::default(),
         }
     }
 }
@@ -104,7 +105,7 @@ impl Drop for Reader {
         {
             let account = self.account.clone();
             tokio::task::spawn_blocking(move || {
-                let _ = account.estimate();
+                let _ = account.estimate(&mut Rows::default());
             });
         }
     }
@@ -175,53 +176,52 @@ fn positions(frame: &mut AccountUpdate) -> Option<&mut Vec<Position>> {
     Some(&mut frame.equity.as_mut()?.estimate.as_mut()?.positions)
 }
 
-// 只在同一连接代次、行数不变时按下标替换。行内容包括方向和品种，不依赖品种唯一。
-fn encode_positions(
-    request_id: u32,
-    frame: &mut AccountUpdate,
-    previous: Option<&mut AccountUpdate>,
-    base_revision: u64,
-) -> Vec<u8> {
-    let prior =
-        previous.filter(|p| p.generation == frame.generation && p.instance_id == frame.instance_id);
-    let (Some(rows), Some(old)) = (positions(frame), prior.and_then(positions)) else {
-        return packet(request_id, frame);
-    };
-    if rows.len() != old.len() || rows.is_empty() {
-        return packet(request_id, frame);
+// 每个读者只推进自己的游标。估值行使用账本版本，资产观测共享不可变的原始明细。
+#[derive(Default)]
+struct Rows {
+    mark: axile_accounting::MarkCursor,
+    assets: assets::Source,
+    reset: bool,
+    indices: Option<Vec<u32>>,
+    generation: Option<u64>,
+}
+
+impl Rows {
+    fn begin(&mut self, previous: axile_accounting::MarkCursor) {
+        self.reset = !self.mark.continues(previous);
+        self.indices = (!self.reset).then(Vec::new);
     }
-    let mut delta = PositionDelta {
-        base_revision,
-        indices: Vec::new(),
-    };
-    let mut saved = 0;
-    for (i, (row, before)) in rows.iter().zip(old.iter()).enumerate() {
-        if row == before {
-            // 只计可确定省下的字节，避免为比较大小遍历每行的嵌套字段。
-            saved += 2 + row.symbol.len() + row.direction.len();
-        } else {
-            delta.indices.push(i as u32);
+
+    fn index(&mut self, i: usize) {
+        if let Some(indices) = &mut self.indices {
+            indices.push(i as u32);
         }
     }
-    if saved <= prost::encoding::message::encoded_len(36, &delta) {
-        return packet(request_id, frame);
+
+    fn finish(&mut self, frame: &mut AccountUpdate, base_revision: u64) {
+        if positions(frame).is_none()
+            || frame
+                .equity
+                .as_ref()
+                .and_then(|e| e.estimate.as_ref())
+                .is_some_and(|e| e.status != "ok")
+        {
+            *self = Self::default();
+        } else if let Some(indices) = self.indices.take() {
+            // 所有行都变了时直接发全量，省下整列下标。
+            let count = if frame.assets.is_some() {
+                self.assets.len()
+            } else {
+                self.mark.visible()
+            };
+            if indices.len() < count {
+                frame.position_delta = Some(PositionDelta {
+                    base_revision,
+                    indices,
+                });
+            }
+        }
     }
-    // 移动变更行，编码后原位还原供下一帧比较，避免克隆字符串和扩展字段。
-    let mut complete = std::mem::take(rows);
-    *rows = delta
-        .indices
-        .iter()
-        .map(|&i| std::mem::take(&mut complete[i as usize]))
-        .collect();
-    frame.position_delta = Some(delta);
-    let bytes = packet(request_id, frame);
-    let delta = frame.position_delta.take().unwrap();
-    let rows = positions(frame).unwrap();
-    for (i, row) in delta.indices.into_iter().zip(rows.drain(..)) {
-        complete[i as usize] = row;
-    }
-    *rows = complete;
-    bytes
 }
 
 fn subscribe(account: Arc<Account>, request_id: u32, payload: prost::bytes::Bytes) -> Replies {
@@ -237,22 +237,30 @@ fn subscribe(account: Arc<Account>, request_id: u32, payload: prost::bytes::Byte
         let mut reader=Reader{changed:Some(account.watch.channels[topic as usize].subscribe()),topic,account:account.clone()};
         let mut previous: Option<AccountUpdate> = None;
         let mut base_revision = 0;
+        let mut rows=Rows::default();
+        let incremental=request.position_deltas && matches!(topic,Topic::Assets|Topic::Estimate);
         while account.active() {
             let changed=reader.changed.as_mut().unwrap();
             changed.borrow_and_update();
             let args=request.clone();
-            let (mut frame,sequence,expiry)=account.blocking(move|a|a.frame(args)).await.map_err(Error::status)?;
+            let ((mut frame,sequence,expiry),next)=account.blocking(move|a|{
+                let frame=a.frame(args,&mut rows)?;
+                Ok((frame,rows))
+            }).await.map_err(Error::status)?;
+            rows=next;
             if matches!(topic,Topic::Orders|Topic::Activity|Topic::Assets|Topic::Estimate)
-                && frame.generation!=account.generation.load(Ordering::Acquire) {continue;}
-            if previous.as_ref() != Some(&frame) {
+                && frame.generation!=account.generation.load(Ordering::Acquire) {rows=Rows::default();continue;}
+            // 上一帧只存账户头。非空变化行自然不相等，清仓到空行也要发布重置。
+            if previous.as_ref() != Some(&frame) || (incremental && rows.reset) {
                 let sampled = account.clock.ms();
                 let activity_time = frame.activity.as_ref().map(|_| account.clock.now()).unwrap_or_default();
                 stamp(&mut frame,sampled,sequence,account.watch.revision.fetch_add(1,Ordering::Relaxed)+1,previous.is_none(),activity_time);
-                let bytes = if request.position_deltas {
-                    encode_positions(request_id, &mut frame, previous.as_mut(), base_revision)
-                } else {
-                    packet(request_id, &frame)
-                };
+                if incremental {rows.finish(&mut frame,base_revision);}
+                let bytes=packet(request_id,&frame);
+                if incremental {
+                    frame.position_delta=None;
+                    if let Some(p)=positions(&mut frame){*p=Vec::new();}
+                }
                 base_revision = frame.revision;
                 stamp(&mut frame,0,0,0,false,String::new());
                 previous = Some(frame);

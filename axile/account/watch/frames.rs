@@ -1,3 +1,4 @@
+use super::Rows;
 use crate::runtime::{db, pb, Account, Result, Topic};
 use serde_json::from_value;
 use serde_json::{json, Value};
@@ -15,7 +16,7 @@ impl Account {
             .unwrap_or_default()
     }
 
-    pub(super) fn frame(&self, request: pb::WatchRequest) -> Result<Frame> {
+    pub(super) fn frame(&self, request: pb::WatchRequest, rows: &mut Rows) -> Result<Frame> {
         let topic = request.topic();
         let mut frame = pb::AccountUpdate {
             account_id: self.account_id,
@@ -28,6 +29,12 @@ impl Account {
         ) {
             frame.generation = self.generation.load(Ordering::Acquire);
         }
+        if !request.position_deltas || rows.generation != Some(frame.generation) {
+            *rows = Rows::default();
+        }
+        rows.generation = Some(frame.generation);
+        rows.indices = None;
+        rows.reset = false;
         let mut expires = None;
         let mut sequence = 0;
         let args = || json!({"account_id":self.account_id});
@@ -45,7 +52,7 @@ impl Account {
                 frame.execution = Some(self.execution_frame());
             }
             Topic::Estimate => {
-                let (value, until) = self.estimate()?;
+                let (value, until) = self.estimate(rows)?;
                 expires = until.map(|end| (end * 1e6).round() as i64 + 1000);
                 let estimate = if value.is_some() && self.ready()? {
                     value
@@ -59,7 +66,11 @@ impl Account {
             }
             Topic::Assets | Topic::Activity | Topic::Orders if !self.ready()? => (),
             Topic::Assets => {
-                frame.assets = self.ledger.assets_snapshot().ok();
+                frame.assets = if request.position_deltas {
+                    rows.assets(&self.ledger).ok()
+                } else {
+                    self.ledger.assets_snapshot().ok()
+                };
             }
             Topic::Orders => frame.current_orders = Some(self.current_orders()?),
             Topic::Activity => {

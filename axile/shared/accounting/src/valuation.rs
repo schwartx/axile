@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 // 原生均价、行情与浮盈保留计价币，市值和展示浮盈用同一基准折算。
 type WalletPosition<'a> = (
+    usize,
     &'a str,
     bool,
     f64,
@@ -23,6 +24,7 @@ pub type WalletView<'a> = (
 impl Resident {
     pub fn estimate_wallet(
         &mut self,
+        cursor: &mut crate::MarkCursor,
         marks: &HashMap<String, (f64, i64)>,
         now: i64,
         age: u64,
@@ -38,21 +40,24 @@ impl Resident {
         let basis = self.session.basis.as_ref()?;
         let (base, observed) = basis.observation();
         let cash = (base, live.cash.1, observed);
+        let mut changes = Vec::new();
         let (equity, _, projected) = live.mark_with(
-            true,
+            cursor,
             |s| crate::Market {
                 price: Some(marks[s].0),
                 ..Default::default()
             },
-            |_, _, _| {},
+            |i, _, mark| changes.push((i, mark)),
         );
-        let mut rows = Vec::with_capacity(live.book.legs.len());
-        for (leg, cached) in live.book.legs.iter().zip(&live.cache) {
+        let mut rows = Vec::with_capacity(changes.len());
+        for (i, mark) in changes {
+            let leg = &live.book.legs[i];
             let asset = leg.data.wallet_asset.as_ref()?;
             let rate = live.wallet.rates.display[asset];
-            let mark = cached.mark.unwrap();
+
             let (symbol, long, qty, amounts, ..) = crate::resident::marked(leg, mark);
             rows.push((
+                i,
                 symbol,
                 long,
                 qty.0,
