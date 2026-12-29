@@ -410,7 +410,7 @@ pub(crate) fn restore_stock(
     let mut book = latest(connection, account_id, Scope::StockDepth)?;
     if book.is_null() {
         // 旧账本没有盘口标识，沿用原有的冻结批次恢复条件。
-        if snapshot["source"] != "execution" || !rows.values().any(|&(qty, free, _)| free < qty) {
+        if !rows.values().any(|&(qty, free, _)| free < qty) {
             return Ok(());
         }
         book = latest(connection, account_id, Scope::StockSettlement)?;
@@ -434,7 +434,7 @@ pub(crate) fn restore_stock(
             if let Some(depth) = saved.get("stock_depth") {
                 snapshot["assets"]["stock_depth"] = depth.clone();
             }
-            // 执行观测只携带可卖数量。恢复本地账本的待解锁批次，保留最新估值。
+            // 执行和手工刷新只携带可卖数量。恢复本地账本的待解锁批次，保留最新估值。
             let unlocks: HashMap<_, _> = saved["positions"]
                 .as_array()
                 .into_iter()
@@ -502,7 +502,11 @@ fn read_page(
         Scope::Follow | Scope::StockSettlement | Scope::StockDepth | Scope::ContractSettlement => "AND EXISTS (SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id AND a.source='signal_follow')",
     };
     let settlement = match scope {
-        Scope::StockSettlement => "AND s.source='manual'",
+        Scope::StockSettlement => {
+            "AND s.source='manual' AND EXISTS (
+            SELECT 1 FROM business_asset_position p WHERE p.asset_id=s.asset_fact_id
+              AND json_type(p.extra,'$.stock_unlocks')='object')"
+        }
         Scope::StockDepth => {
             "AND s.source='manual' AND EXISTS (
            SELECT 1 FROM business_asset_snapshot a WHERE a.asset_id=s.asset_fact_id
