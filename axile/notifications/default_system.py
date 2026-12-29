@@ -9,13 +9,13 @@ from axile.notifications.quota_warning_card import build_quota_warning_card
 
 
 def notify(context: SystemNotificationContext) -> None:
-    """将执行异常、超时或额度预警发送到飞书。"""
+    """将账户连接故障、执行超时或额度预警发送到飞书。"""
     key = os.environ.get("AXILE_SYSTEM_FEISHU_KEY", "")
     if not key:
         raise ValueError("请先配置系统飞书 Webhook")
     account = context["account"]
     name = account["name"] if account else "未指定"
-    title = "系统告警试跑" if context["is_test"] else "系统执行告警"
+    title = "系统告警试跑" if context["is_test"] else "系统告警"
     if context["event_type"] == "account_control.warning":
         card = build_quota_warning_card(context)
     else:

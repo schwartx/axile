@@ -28,7 +28,7 @@ export function SystemAlertPage() {
   return (
     <section>
       <ErrorNotice intent="read" hasData title="系统告警配置读取失败" error={state.loadError} onRetry={state.reload} />
-      <p className="mt-1 text-sm text-ink-2">账户执行异常、执行总超时或达到额度预警线时发送通知。</p>
+      <p className="mt-1 text-sm text-ink-2">账户连接故障、执行超时或达到额度预警线时发送通知。</p>
 
       <BrowserNotificationSetting scope="system" />
       <section data-setting="通知配置" className="mt-6">

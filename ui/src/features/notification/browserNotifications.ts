@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { SystemNotificationResult } from '@/lib/api/init'
+import { systemNotificationLabel, type SystemNotificationResult } from '@/lib/api/init'
 import { orderDirection } from '@/features/account/currentOrdersModel'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { useBrokerCatalogStore } from '@/stores/brokers'
@@ -74,7 +74,7 @@ export function tradeLine(trade: Fill, unit: string) {
 }
 export interface SystemAlert { id: string; kind: string; summary?: string; time: string; account?: string; account_id?: number; execution_id?: string }
 export function alertNotification(alert: SystemAlert) {
-  const title = alert.kind === 'account_control.warning' ? '额度预警' : alert.kind === 'execution_timeout' ? '执行超时' : alert.kind === 'account_connection_failure' ? '账户连接故障' : '执行异常'
+  const title = systemNotificationLabel(alert.kind)
   const path = alert.account_id && alert.execution_id ? `/accounts/${alert.account_id}/executions/${encodeURIComponent(alert.execution_id)}` : '/?settings=alert'
   void show('system', alert.id, '🔴 ' + title, [alert.account ?? '系统告警', new Date(alert.time).toLocaleString('zh-CN')].join(' · ') + (alert.summary ? '\n' + alert.summary : ''), path).catch(console.error)
 }

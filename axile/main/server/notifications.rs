@@ -5,8 +5,8 @@ mod signal;
 use std::{collections::HashMap, net::Ipv4Addr, time::Duration};
 
 use axile_storage::server::{
-    notification_claim, notification_context_data, notification_finish, notification_preview,
-    notification_record_system, notification_recover, notification_scripts,
+    notification_claim, notification_context_data, notification_finish, notification_is_system,
+    notification_preview, notification_recover, notification_scripts,
 };
 use axum::{
     extract::{Path, State},
@@ -124,11 +124,11 @@ async fn send_next(app: &App, id: i64) -> Result<bool> {
     }
     // @trace 已领取通知
     trace!(sequence = event["sequence"].as_i64());
-    let result = match event["event_type"].as_str() {
-        Some("account_control.warning" | "account_connection_failure" | "execution_timeout") => {
-            Some(system(app, &event["context"]).await)
-        }
-        _ => account(app, &mut event).await,
+    let (result, mode) = if notification_is_system(&event) {
+        let (delivery, mode) = system(app, &event["context"]).await;
+        (Some(delivery), mode)
+    } else {
+        (account(app, &mut event).await, Value::Null)
     };
     let attempted = result.is_some();
     // @trace $派发通知
@@ -139,7 +139,7 @@ async fn send_next(app: &App, id: i64) -> Result<bool> {
             notification_finish,
             json!({
                 "sequence":event["sequence"],"finished_at":now(),"ok":error.is_none(),
-                "error":error,"record_summary":attempted
+                "error":error,"record_summary":attempted,"mode":mode
             }),
         )
         .await?;
@@ -150,7 +150,7 @@ async fn send_next(app: &App, id: i64) -> Result<bool> {
     Ok(true)
 }
 
-async fn system(app: &App, context: &Value) -> Delivery {
+async fn system(app: &App, context: &Value) -> (Delivery, Value) {
     let config = super::init::system_notification(app).await;
     let delivery = send_system(app, &config, context);
     let result = if config["mode"] != "function" && context["event_type"] == "execution_timeout" {
@@ -160,20 +160,7 @@ async fn system(app: &App, context: &Value) -> Delivery {
     } else {
         delivery.await
     };
-    let summary = json!({
-        "finished_at":now(), "mode":config["mode"], "event_type":context["event_type"],
-        "execution_id":context["execution_id"], "account_id":context["account"]["id"],
-        "ok":result.is_ok(), "error":result.as_ref().err()
-    });
-    if app
-        .operation(notification_record_system, summary)
-        .await
-        .is_err()
-    {
-        // @trace 保存系统告警失败
-        trace!();
-    }
-    result
+    (result, config["mode"].clone())
 }
 
 async fn send_system(app: &App, config: &Value, context: &Value) -> Delivery {
@@ -194,7 +181,10 @@ async fn send_system(app: &App, config: &Value, context: &Value) -> Delivery {
         return Err("未配置系统飞书 Webhook，系统告警未发送".into());
     }
     let ip = if context["event_type"] == "execution_timeout" {
-        external_ip().await
+        // 公网地址只作补充，所有候选地址共用这段时间，留出发送卡片的时间。
+        timeout(Duration::from_millis(500), external_ip())
+            .await
+            .unwrap_or_default()
     } else {
         String::new()
     };

@@ -11,7 +11,7 @@ import { NotificationWorkbench } from '@/features/notification/NotificationWorkb
 import { SystemAlertFields } from '@/features/system/SystemAlertFields'
 import { useSystemAlert } from '@/features/system/useSystemAlert'
 import { systemAlertKey, systemAlertLabel } from '@/features/system/systemAlertDraft'
-import { getDefaultSystemNotification, testSystemNotificationFunction, type SystemNotificationEvent, type SystemNotificationTestResult } from '@/lib/api/init'
+import { getDefaultSystemNotification, systemNotificationSamples, testSystemNotificationFunction, type SystemNotificationEvent, type SystemNotificationTestResult } from '@/lib/api/init'
 
 export function SystemEditNotificationPage() {
   const initialized = useRef(false)
@@ -57,8 +57,12 @@ export function SystemEditNotificationPage() {
       </>}
       controls={<div className="mt-4 space-y-4">
         <SystemAlertFields compact draft={draft} configured={state.configured} onChange={(patch) => { state.set(patch); state.saveState.clearError() }} disabled={busy} />
-        <div><p className="mb-2 text-[13px] text-ink-2">试跑样例</p><Segmented size="sm" value={sample} options={[{ value: 'execution_error', label: '执行异常', disabled: busy }, { value: 'execution_timeout', label: '执行超时', disabled: busy }, { value: 'account_control.warning', label: '额度预警', disabled: busy }]} onChange={setSample} /></div>
-        <p className="text-[12px] text-ink-3">试跑当前函数草稿，不保存配置；默认模式下保存的函数仅留存备用。要启用函数，请选择自定义。</p>
+        <div>
+          <p className="mb-2 text-[13px] text-ink-2">试跑样例</p>
+          <Segmented size="sm" ariaLabel="试跑样例" value={sample} className="max-w-full"
+            options={systemNotificationSamples.map(option => ({ ...option, disabled: busy }))} onChange={setSample} />
+        </div>
+        <p className="text-[12px] text-ink-3">执行异常为兼容样例。试跑当前草稿不会保存配置。默认模式下仅保存函数，切换到自定义后才会启用。</p>
       </div>}
       runDisabled={loading} code={draft.code} onChange={changeCode} defaultCode={defaultCode} onReset={() => changeCode(defaultCode)}
       running={trial.running} result={trial.editorResult} message={trial.result?.message} stale={trial.stale}

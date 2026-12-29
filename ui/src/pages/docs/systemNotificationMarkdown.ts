@@ -1,11 +1,11 @@
 export const SYSTEM_NOTIFICATION_FIELDS = [
   ['event_id', 'str', '系统事件标识。'],
-  ['event_type', 'str', 'execution_error（执行异常）、execution_timeout（总超时）或 account_control.warning（额度预警）。'],
-  ['execution_id', 'str | None', '关联执行 ID；试跑时为 None。'],
+  ['event_type', 'str', 'execution_timeout（执行超时）、account_control.warning（额度预警）或 account_connection_failure（账户连接故障）。兼容样例与历史记录还可能使用 execution_error（执行异常）。'],
+  ['execution_id', 'str | None', '关联执行 ID。账户连接故障和试跑时为 None。'],
   ['occurred_at', 'str', '服务本地时间的 ISO 字符串。'],
   ['account', 'dict | None', '关联账户的 id、name；没有账户时为 None。'],
   ['error', 'dict | None', '异常事件的错误信息；额度预警为 None。'],
-  ['error.type', 'str', '异常类型。'],
+  ['error.type', 'str', '异常类型。账户连接故障为 AccountConnectionFailure。'],
   ['error.message', 'str', '异常消息。'],
   ['error.traceback', 'str', '为兼容旧函数保留，固定为空字符串。'],
   ['quota', 'dict（仅额度预警）', '触发时的账户级每日额度快照；其他事件不提供此字段。'],
@@ -24,7 +24,7 @@ export const SYSTEM_NOTIFICATION_RULES = [
   '报单、撤单的账户级每日额度可在执行流控页设置预警比例，保存后下次执行生效。达到预警线只提醒，排队和阻断仍由原额度规则决定；无限额或额度为 0 时预警暂停。',
   '管理页面在达到预警线和额度用尽时分别自动显示浮窗，首次进入时补弹未提醒的状态；同一浏览器内按账户、操作、统计时区和日期去重。关闭浮窗不清除页面额度状态，额度用尽的页面提醒不依赖预警比例开关。',
   '已有自定义函数需要增加 account_control.warning 分支，不能假设每种事件都提供 error 字典。用户保存的源码不会自动改写；可先用额度预警样例试跑。',
-  '试跑使用当前草稿与当前凭据选择，可选执行异常、超时或额度预警样例。试跑可能真实发送消息，但不保存配置、不覆盖最近真实告警结果。',
+  '试跑使用当前草稿与当前凭据选择，可选执行超时、额度预警、账户连接故障或旧版执行异常样例。试跑可能真实发送消息，但不保存配置、不覆盖最近真实告警结果。',
   '预警复用持久化通知队列；失败或调用结果未知的消息不会自动重发。最近系统告警结果可用于检查发送情况。',
   'Webhook 输入留空保留服务端已保存凭据；清除 Webhook 后保存才会删除。默认模式无 Webhook 时不发送。',
 ]
@@ -43,7 +43,7 @@ def notify(context: SystemNotificationContext) -> None:
         return
     error = context["error"]
     assert error is not None
-    title = "系统告警试跑" if context["is_test"] else "系统执行告警"
+    title = "系统告警试跑" if context["is_test"] else "系统告警"
     push_feishu_card({
         "header": {"title": {"tag": "plain_text", "content": title}},
         "elements": [{"tag": "markdown", "content": error["message"]}],
