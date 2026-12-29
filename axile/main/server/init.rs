@@ -199,7 +199,6 @@ async fn default_notification(State(app): State<App>) -> Json<Value> {
 #[serde(rename_all = "snake_case")]
 enum Sample {
     #[default]
-    ExecutionError,
     ExecutionTimeout,
     AccountConnectionFailure,
     #[serde(rename = "account_control.warning")]
@@ -225,25 +224,22 @@ fn sample_context(event: Sample) -> Value {
         "is_test":true,
         "error":null,
     });
-    if matches!(event, Sample::Quota) {
-        context["quota"] = json!({
-            "operation":"place_order","control_date":now.date_naive().to_string(),
-            "timezone":"Asia/Shanghai","used":400,"limit":500,"warning_percent":80,
-            "threshold_count":400,"remaining":100,"source":"axile_local_allowed"
-        });
-    } else if matches!(event, Sample::AccountConnectionFailure) {
-        context["error"] = json!({
-            "type":"AccountConnectionFailure","message":"样例账户连接不可用","traceback":""
-        });
-    } else {
-        let message = if matches!(event, Sample::ExecutionTimeout) {
-            "样例执行超时"
-        } else {
-            "样例执行异常"
-        };
-        context["error"] = json!({
-            "type":"RuntimeError","message":message,"traceback":""
-        });
+    match event {
+        Sample::ExecutionTimeout => {
+            context["error"] = json!({"type":"RuntimeError","message":"样例执行超时"});
+        }
+        Sample::AccountConnectionFailure => {
+            context["error"] = json!({
+                "type":"AccountConnectionFailure","message":"样例账户连接不可用"
+            });
+        }
+        Sample::Quota => {
+            context["quota"] = json!({
+                "operation":"place_order","control_date":now.date_naive().to_string(),
+                "timezone":"Asia/Shanghai","used":400,"limit":500,"warning_percent":80,
+                "threshold_count":400,"remaining":100,"source":"axile_local_allowed"
+            });
+        }
     }
     context
 }

@@ -219,7 +219,7 @@ fn enqueue_connection_failure_on(
                 "event_id": event_id, "event_type": event_type, "execution_id": null,
                 "occurred_at": failure["observed_at"],
                 "account": {"id": account_id, "name": name},
-                "error": {"type": "AccountConnectionFailure", "message": message, "traceback": ""},
+                "error": {"type": "AccountConnectionFailure", "message": message},
                 "is_test": false,
             },
         }),

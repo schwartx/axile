@@ -100,11 +100,10 @@ class AccountNotificationContext(TypedDict):
 
 
 class SystemNotificationError(TypedDict):
-    """系统级执行错误内容。"""
+    """系统告警中的执行超时或账户连接故障。"""
 
     type: str
     message: str
-    traceback: str
 
 
 class SystemNotificationAccount(TypedDict):
@@ -129,10 +128,10 @@ class SystemNotificationQuota(TypedDict):
 
 
 class SystemNotificationContext(TypedDict):
-    """系统执行错误、连接故障或额度预警交给 ``notify`` 的上下文。"""
+    """执行超时、连接故障或额度预警交给 ``notify`` 的上下文。"""
 
     event_id: str
-    event_type: str
+    event_type: Literal["execution_timeout", "account_connection_failure", "account_control.warning"]
     execution_id: str | None
     occurred_at: str
     account: SystemNotificationAccount | None

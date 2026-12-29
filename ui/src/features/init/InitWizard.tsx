@@ -522,7 +522,7 @@ export function InitWizard({
                     }}
                     keyActions={<button type="button" className="cursor-pointer rounded-[9px] border border-line px-4 py-2 text-[14px] disabled:opacity-45" onClick={() => void runFeishuTest()} disabled={clearAlertKey || (!draft.exe_err_feishu_key.trim() && !initial.exe_err_feishu_configured) || saving || functionTrial.running || feishuTest === 'busy'}>{feishuTest === 'busy' ? '测试中…' : '测试推送'}</button>}
                     custom={<div className="mt-3">
-                      <p className="mb-2 text-[13px] text-ink-3">同步或异步 notify(context) 接收系统告警。此处试跑使用执行异常兼容样例，不会保存配置。</p>
+                      <p className="mb-2 text-[13px] text-ink-3">同步或异步 notify(context) 接收系统告警。试跑使用执行超时样例，可能发送消息，不会保存配置。</p>
                       <PythonFunctionEditor kind="system_notification" code={draft.system_execution_notification_code} onChange={(code) => set({ system_execution_notification_code: code })} running={functionTrial.running} runDisabled={saving || feishuTest === 'busy'} result={functionTrial.editorResult} resultContent={functionTrial.result ? <p className="text-[14px] text-ink-2">{functionTrial.result.message}</p> : undefined} stale={functionTrial.stale} onRun={() => void functionTrial.run()} saveAction={isEdit ? { dirty: alertDirty, saving, error: saveError, disabled: functionTrial.running || feishuTest === 'busy', onSave, onRestore: restoreAlert } : undefined} workbenchTitle="系统告警函数" docHref="/docs/system-notification" height="320px" />
                     </div>}
                   />

@@ -11,7 +11,7 @@ import { NotificationWorkbench } from '@/features/notification/NotificationWorkb
 import { SystemAlertFields } from '@/features/system/SystemAlertFields'
 import { useSystemAlert } from '@/features/system/useSystemAlert'
 import { systemAlertKey, systemAlertLabel } from '@/features/system/systemAlertDraft'
-import { getDefaultSystemNotification, systemNotificationSamples, testSystemNotificationFunction, type SystemNotificationEvent, type SystemNotificationTestResult } from '@/lib/api/init'
+import { defaultSystemNotificationEvent, getDefaultSystemNotification, systemNotificationSamples, testSystemNotificationFunction, type SystemNotificationEvent, type SystemNotificationTestResult } from '@/lib/api/init'
 
 export function SystemEditNotificationPage() {
   const initialized = useRef(false)
@@ -22,7 +22,7 @@ export function SystemEditNotificationPage() {
   const defaultCode = template.data
   const templateError = template.error
   const loadTemplate = template.refresh
-  const [sample, setSample] = useState<SystemNotificationEvent>('execution_error')
+  const [sample, setSample] = useState<SystemNotificationEvent>(defaultSystemNotificationEvent)
   // 模板只是初始草稿；进入工作台不会启用或保存通知。
   useEffect(() => {
     if (!initialized.current && !loading && draft && baseline && defaultCode !== null) {
@@ -62,7 +62,7 @@ export function SystemEditNotificationPage() {
           <Segmented size="sm" ariaLabel="试跑样例" value={sample} className="max-w-full"
             options={systemNotificationSamples.map(option => ({ ...option, disabled: busy }))} onChange={setSample} />
         </div>
-        <p className="text-[12px] text-ink-3">执行异常为兼容样例。试跑当前草稿不会保存配置。默认模式下仅保存函数，切换到自定义后才会启用。</p>
+        <p className="text-[12px] text-ink-3">试跑可能发送消息，不会保存配置或覆盖最近的正式告警结果。默认模式下仅保存函数，切换到自定义后才会启用。</p>
       </div>}
       runDisabled={loading} code={draft.code} onChange={changeCode} defaultCode={defaultCode} onReset={() => changeCode(defaultCode)}
       running={trial.running} result={trial.editorResult} message={trial.result?.message} stale={trial.stale}
