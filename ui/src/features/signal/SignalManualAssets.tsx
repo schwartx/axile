@@ -8,8 +8,8 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { amountMagnitude } from '@/components/ui/amountMagnitude'
 import { isDecimalDraft, normalizeMoneyValue } from '@/components/ui/connectionFieldValue'
 import { MOTION_LAYOUT } from '@/lib/viewTransition'
-import { positionVolumePatch, signalEquityPatch, type PositionDraft, type SignalAccountErrors, type SignalDraft, type SignalPositionErrors } from './signalData'
-import { SignalContractRules } from './SignalContractRules'
+import { positionVolumePatch, type PositionDraft, type SignalAccountErrors, type SignalDraft, type SignalPositionErrors } from '@/features/signal/signalData'
+import { SignalContractRules } from '@/features/signal/SignalContractRules'
 
 const directions = [{ value: '多头' as const, label: '多头' }, { value: '空头' as const, label: '空头' }]
 
@@ -92,9 +92,9 @@ export function SignalManualAssets({ value, errors, onChange, isStock, domestic 
           ? '@min-[34rem]:grid-cols-[minmax(0,1fr)_8rem_8rem]'
           : '@min-[34rem]:grid-cols-[1fr_8rem]'}`}>
           {!isStock && <ConnectionField kind="money" appearance="flat" label="期初权益" placeholder="输入金额" required value={value.equity} error={errors?.equity}
-            valueHint={magnitudeHint(value.equity)} onChange={(equity) => onChange(signalEquityPatch(value, equity))} />}
+            valueHint={magnitudeHint(value.equity)} onChange={(equity) => onChange({ equity })} />}
           {isStock && <ConnectionField kind="money" appearance="flat" label={'期初可用资金'} placeholder="输入金额" required value={value.cash} error={errors?.cash}
-            valueHint={magnitudeHint(value.cash)} onChange={(cash) => onChange({ cash, cashFromEquity: false })} />}
+            valueHint={magnitudeHint(value.cash)} onChange={(cash) => onChange({ cash })} />}
           {isStock && <div className="grid min-w-0 max-w-40 gap-1.5">
             <span className="text-[13px] leading-4 text-ink-2">手续费率（bp）</span>
             <CellInput label="手续费率（bp）" value={value.followFeeBps} large numeric showMagnitude={false}

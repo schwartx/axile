@@ -380,8 +380,9 @@ async fn signals(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Resu
         "since":since, "status":q.get("status"), "result":q.get("result"), "trigger_source":q.get("trigger_source"),
         "symbol":symbol.map(str::trim).filter(|s| !s.is_empty()), "include_daily_pnl":q.boolean("include_daily_pnl",true)?,
     });
-    signal_account(&app, id).await?;
-    let mut page = app.operation(history::signal_records, request).await?;
+    let mut page = app
+        .operation(history::account_signal_records, request)
+        .await?;
     if let Some(records) = page["items"].as_array_mut() {
         for record in records {
             order_amounts(record)?;

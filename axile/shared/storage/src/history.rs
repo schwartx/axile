@@ -9,7 +9,7 @@ pub use crate::audit_ops::{list_execution_artifacts_json, list_execution_events_
 pub use crate::control_audit::{
     control_audit_events, control_audit_executions, control_audit_summary,
 };
-pub use crate::notifications::signal_records;
+pub use crate::notifications::{account_signal_records, signal_records};
 
 pub fn changes(path: &str, request: &Value) -> Result<Vec<u8>, AnalysisError> {
     crate::accounts::changes::list_json(path, request)

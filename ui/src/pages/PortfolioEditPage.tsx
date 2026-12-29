@@ -146,6 +146,8 @@ export function PortfolioEditPage() {
     `portfolio:${portfolioId}:target-snapshot`,
   )
 
+  const effectiveSummary = useMemo(() => weights.data ? portfolioTargetSummary(weights.data) : null, [weights.data])
+
   // 试跑状态机（与初始化向导共用）：上下文选择、结果、stale、Ctrl+Enter 的回调目标。
   const calc = useCustomCalcValidation(code, head?.market, portfolioId, sourceId ?? activeAccountId)
   const trialControls = calc.result?.trialAccountId === calc.accountId && controls?.accountId === calc.accountId ? controls : null
@@ -271,8 +273,7 @@ export function PortfolioEditPage() {
     (weights.loading && weights.data == null) ||
     weights.error != null ||
     weights.recalculateError != null ||
-    (weights.data?.calculated_at != null &&
-      portfolioTargetSummary(weights.data).entries.length > 0)
+    (weights.data?.calculated_at != null && (effectiveSummary?.activeCount ?? 0) > 0)
   const trialContentful = Boolean(calc.result?.valid && calc.result?.target)
   const resultContentful = effectiveContentful || trialContentful
   const resultFr = resultOpen && resultContentful
@@ -341,7 +342,11 @@ export function PortfolioEditPage() {
     )
   }
 
-  if (pf?.archived_at) return <ArchivedPortfolioDetail portfolio={pf} onChanged={async () => { await refreshPortfolios(); await portfolio.refresh() }} />
+  if (pf?.archived_at) {
+    const { data, loading, error, refresh } = weights
+    return <ArchivedPortfolioDetail portfolio={pf} snapshot={{ data, loading, error, refresh }}
+      onChanged={async () => { await refreshPortfolios(); await portfolio.refresh() }} />
+  }
 
   return (
     <>
@@ -497,7 +502,8 @@ export function PortfolioEditPage() {
               </div>
             )}
             statusOverride={targetTab === 'effective' ? snapshotStatus : undefined}
-            contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
+            contentOverride={targetTab === 'effective' ? <SnapshotResult contextKey={portfolioId} weights={weights}
+              summary={effectiveSummary} quantityUnit={quantityUnitForAccount(weights.data?.context_account_id)} /> : undefined}
             resultContent={calc.result?.valid && calc.result.target ? <><WeightResult
               target={calc.result.target} mode={calc.result.target_mode}
               controls={trialControls}

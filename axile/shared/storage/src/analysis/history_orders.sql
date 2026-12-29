@@ -52,15 +52,24 @@ WITH records AS (
     FROM records r JOIN execution_order o ON o.record_id=r.id
     WHERE o.order_id_state='value' AND json_type(o.order_id) IN ('text','integer')
     UNION ALL SELECT * FROM audited
+), owned AS (
+    -- 归属冲突按整个区间判定。筛选只影响随后展开的成交明细。
+    SELECT *,count(*) OVER (PARTITION BY symbol,order_id) AS owners
+    FROM orders WHERE volume>0 AND price>0 AND symbol IS NOT NULL AND direction IN ('BUY','SELL')
 )
 SELECT record_id,symbol,order_id,direction,volume,price,position_side,price_currency,value_currency,
        rate,created_at_us,execution_kind,started/1000 AS start_ms,ended/1000 AS end_ms,
-       count(*) OVER (PARTITION BY symbol,order_id) AS owners,
+       owners,
        (SELECT json_group_array(json_object(
            'id',CAST(json_extract(t.trade_id,'$') AS TEXT),'volume',t.trade_volume,'price',t.trade_price))
         FROM account_trade t WHERE t.account_id=?1
           AND t.execution_id=(SELECT execution_id FROM records WHERE id=o.record_id)
           AND t.symbol=o.symbol AND CAST(json_extract(t.order_id,'$') AS TEXT)=o.order_id
           AND t.supplement IS NULL) AS native
-FROM orders o WHERE volume>0 AND price>0 AND symbol IS NOT NULL AND direction IN ('BUY','SELL')
+FROM owned o
+WHERE (?5 IS NULL OR record_id IN (SELECT value FROM json_each(?5)))
+  AND (?6 IS NULL OR symbol=?6)
+  AND (?7 IS NULL OR (record_id,symbol,order_id) IN (
+      SELECT value->>0,value->>1,value->>2 FROM json_each(?7)
+  ))
 ORDER BY created_at_us,ordinal

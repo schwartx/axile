@@ -118,7 +118,9 @@ pub mod account {
     pub use crate::receipts::{accept, cancel, lookup, open, start};
     pub use crate::schedule::record_schedule_skip;
     pub use crate::supplements::{cancel_groups, create_group, fingerprint, recover_supplements};
-    pub use crate::target_ops::{account_target_view, target_operation};
+    pub use crate::target_ops::{
+        account_target_view, append_account_target, latest_account_target, target_operation,
+    };
     pub use crate::target_view::{sizing_config, sizing_weights};
 }
 #[cfg(feature = "python")]
@@ -161,6 +163,7 @@ pub mod server {
         finish as notification_finish, get_system as system_notification,
         preview as notification_preview, record_system as notification_record_system,
         recover as notification_recover, scripts as notification_scripts,
+        system_event as notification_is_system,
     };
     pub use crate::receipts::{lock_supervisor, recover_on_startup};
     pub use crate::time_check::{

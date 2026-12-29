@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use axile_accounting::engine::Targets;
 use axile_storage::account::{
-    account_target_view, config_key, portfolio_operation, portfolio_query, target_operation,
+    account_target_view, append_account_target, config_key, portfolio_operation, portfolio_query,
+    target_operation,
 };
 use axum::{
     extract::{FromRequestParts, Path, State},
@@ -393,7 +394,12 @@ async fn calculate(
     if !result.reference_quotes.is_empty() {
         fields["reference_quotes"] = json!(result.reference_quotes);
     }
-    app.operation(target_operation, fields).await
+    let append = if by_account {
+        append_account_target
+    } else {
+        target_operation
+    };
+    app.operation(append, fields).await
 }
 
 fn calculation_error(error: &Value) -> Error {

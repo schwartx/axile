@@ -201,6 +201,7 @@ enum Sample {
     #[default]
     ExecutionError,
     ExecutionTimeout,
+    AccountConnectionFailure,
     #[serde(rename = "account_control.warning")]
     Quota,
 }
@@ -229,6 +230,10 @@ fn sample_context(event: Sample) -> Value {
             "operation":"place_order","control_date":now.date_naive().to_string(),
             "timezone":"Asia/Shanghai","used":400,"limit":500,"warning_percent":80,
             "threshold_count":400,"remaining":100,"source":"axile_local_allowed"
+        });
+    } else if matches!(event, Sample::AccountConnectionFailure) {
+        context["error"] = json!({
+            "type":"AccountConnectionFailure","message":"样例账户连接不可用","traceback":""
         });
     } else {
         let message = if matches!(event, Sample::ExecutionTimeout) {

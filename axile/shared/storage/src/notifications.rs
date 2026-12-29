@@ -115,11 +115,11 @@ pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         let next = connection
             .query_row(
                 "SELECT n.sequence,a.name,s.notification FROM notification_event n \
-             JOIN account a ON a.id=n.account_id LEFT JOIN account_settings s ON s.account_id=a.id \
+             JOIN account a ON a.id=n.account_id LEFT JOIN account_settings s ON s.account_id=a.id AND n.event_type NOT IN (?2,?3,?4) \
              WHERE n.account_id=?1 AND n.status='pending' AND NOT EXISTS \
              (SELECT 1 FROM notification_event c WHERE c.account_id=?1 AND c.status='calling') \
              ORDER BY n.sequence LIMIT 1",
-                [account_id],
+                params![account_id, CONTROL_WARNING, CONNECTION_FAILURE, EXECUTION_TIMEOUT],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -272,7 +272,7 @@ fn result_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     )
 }
 
-fn system_event(event: &Value) -> bool {
+pub fn system_event(event: &Value) -> bool {
     matches!(
         event["event_type"].as_str(),
         Some(CONTROL_WARNING | CONNECTION_FAILURE | EXECUTION_TIMEOUT)
@@ -296,6 +296,31 @@ fn execution_id(connection: &Connection, event: &Value) -> Result<Option<String>
         .map(Option::flatten)
 }
 
+// 回执已独立提交。正常完成与重启恢复都只从被接受的事件生成摘要。
+fn write_summary(
+    connection: &Connection,
+    event: &Value,
+    mode: &Value,
+) -> Result<Value, AnalysisError> {
+    let execution = execution_id(connection, event)?;
+    if !system_event(event) {
+        return record_account_in_connection(connection, event, execution.as_deref());
+    }
+    let ok = match event["status"].as_str() {
+        Some("succeeded") => Some(true),
+        Some("failed") => Some(false),
+        _ => None,
+    };
+    record_system_in_connection(
+        connection,
+        &json!({
+            "account_id": event["account_id"], "event_type": event["event_type"],
+            "execution_id": execution, "finished_at": event["finished_at"], "mode": mode,
+            "ok": ok, "error": event["error"],
+        }),
+    )
+}
+
 pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let record_summary = match &request["record_summary"] {
         Value::Null => true,
@@ -307,10 +332,9 @@ pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         return Ok(json!({"updated":false}));
     };
     let mut result = json!({"updated":true,"status":event["status"],"finished_at":event["finished_at"],"summary_error":null});
-    if record_summary && !system_event(&event) {
+    if record_summary {
         if let Err(error) = immediate(&connection, || {
-            let execution_id = execution_id(&connection, &event)?;
-            record_account_in_connection(&connection, &event, execution_id.as_deref())
+            write_summary(&connection, &event, &request["mode"])
         }) {
             result["summary_error"] = json!(error.error);
         }
@@ -364,15 +388,9 @@ pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     })?;
     let mut summary_errors = Vec::new();
     unknown.sort_unstable_by_key(|event| event["sequence"].as_i64());
-    for mut event in unknown {
+    for event in unknown {
         let result = immediate(&connection, || {
-            let execution_id = execution_id(&connection, &event)?;
-            if system_event(&event) {
-                event["execution_id"] = json!(execution_id);
-                record_system_in_connection(&connection, &event)
-            } else {
-                record_account_in_connection(&connection, &event, execution_id.as_deref())
-            }
+            write_summary(&connection, &event, &Value::Null)
         });
         if let Err(error) = result {
             summary_errors.push(error.error);
@@ -616,17 +634,68 @@ fn supplement_history(
     Ok(history.into_values().collect())
 }
 
+// 行情、组合等准备阶段失败时，明细尚未写入柜台类型。日志、排重和试跑都以回执为准。
+const PUBLISHED_SIMULATION: &str = "r.result_staged=0 AND e.broker_type='rebalance_signal'
+    AND e.kind IN ('rebalance','clear_positions')";
+
+fn signal_account_on(
+    connection: &Connection,
+    account_id: i64,
+) -> Result<Option<bool>, AnalysisError> {
+    connection
+        .query_row(
+            "SELECT broker_type=?2 FROM account WHERE id=?1",
+            params![account_id, crate::accounts::SIGNAL_BROKER],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database)
+}
+
+fn preview_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id":row.get::<_,i64>(0)?,"execution_id":row.get::<_,Option<String>>(1)?,
+        "created_at":crate::time_us::read(row, 2)?
+    }))
+}
+
 pub fn preview(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = id(request, "account_id")?;
     crate::with_read_snapshot(Path::new(path), |connection| {
-        if let Some(signal) = connection.query_row(
-            "SELECT context FROM notification_event WHERE account_id=?1 AND event_type='signal.calculated' ORDER BY sequence DESC LIMIT 1",
-            [account_id], |row| row.get::<_, String>(0),
-        ).optional().map_err(database)? {
-            let context: Value = crate::json_codec::parse(&signal).map_err(invalid)?;
-            return Ok(json!({"record":null,"context":context}));
+        let signal_account = signal_account_on(connection, account_id)? == Some(true);
+        let simulation = if signal_account {
+            connection.query_row(
+                &format!("SELECT r.id,r.execution_id,r.created_at_us FROM executerecord r
+                    JOIN execution_receipt e ON e.account_id=r.account_id AND e.execution_id=r.execution_id
+                    WHERE r.account_id=?1 AND {PUBLISHED_SIMULATION} ORDER BY r.id DESC LIMIT 1"),
+                [account_id], preview_record,
+            ).optional().map_err(database)?
+        } else {
+            None
+        };
+        if simulation.is_none() {
+            // 旧通知只作兼容回退，不能覆盖已发布的模拟调仓或清仓。
+            if let Some(signal) = connection.query_row(
+                "SELECT context FROM notification_event WHERE account_id=?1 AND event_type='signal.calculated' ORDER BY sequence DESC LIMIT 1",
+                [account_id], |row| row.get::<_, String>(0),
+            ).optional().map_err(database)? {
+                let context: Value = crate::json_codec::parse(&signal).map_err(invalid)?;
+                return Ok(json!({"record":null,"context":context}));
+            }
         }
-        let record = connection.query_row("SELECT id,execution_id,created_at_us FROM executerecord WHERE account_id=?1 AND result_staged=0 ORDER BY id DESC LIMIT 1",[account_id],|row| Ok(json!({"id":row.get::<_,i64>(0)?,"execution_id":row.get::<_,Option<String>>(1)?,"created_at":crate::time_us::read(row, 2)?}))).optional().map_err(database)?;
+        let record = if signal_account {
+            simulation
+        } else {
+            connection
+                .query_row(
+                    "SELECT id,execution_id,created_at_us FROM executerecord
+                 WHERE account_id=?1 AND result_staged=0 ORDER BY id DESC LIMIT 1",
+                    [account_id],
+                    preview_record,
+                )
+                .optional()
+                .map_err(database)?
+        };
         let Some(record) = record else {
             return Ok(Value::Null);
         };
@@ -714,9 +783,7 @@ fn simulation_records(
             ON e.account_id=r.account_id AND e.execution_id=r.execution_id
           LEFT JOIN target_weight_snapshot t ON t.execution_id=r.execution_id
             AND t.account_id=r.account_id AND t.source='execution' AND t.raw_weights_kind='mapping'
-          WHERE r.account_id=?1 AND r.id<?2 AND r.result_staged=0
-            -- 行情、组合等准备阶段失败时，明细尚未写入柜台类型。
-            AND e.broker_type='rebalance_signal' AND e.kind IN ('rebalance','clear_positions')
+          WHERE r.account_id=?1 AND r.id<?2 AND {PUBLISHED_SIMULATION}
             AND (?3 IS NULL OR r.created_at_us>=?3) AND (?4 IS NULL OR receipt_status=?4)
             AND (?5 IS NULL OR EXISTS (SELECT 1 FROM execution_symbol_result s
                 WHERE s.record_id=r.id AND instr(lower(s.map_key),lower(?5))>0
@@ -817,7 +884,27 @@ fn simulation_records(
     Ok((records, cursor, false))
 }
 
+/// 日志页允许归档账户读取历史，不依赖当前连接或通知配置。
+pub fn account_signal_records(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    let account_id = request["account_id"]
+        .as_i64()
+        .ok_or_else(|| invalid("缺少账户 ID"))?;
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        match signal_account_on(connection, account_id)? {
+            None => Err(AnalysisError::new("ACCOUNT_NOT_FOUND", "账户不存在")),
+            Some(false) => Err(AnalysisError::new("NOT_FOUND", "该账户不是调仓信号账户")),
+            Some(true) => signal_records_on(connection, request),
+        }
+    })
+}
+
 pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        signal_records_on(connection, request)
+    })
+}
+
+fn signal_records_on(connection: &Connection, request: &Value) -> Result<Value, AnalysisError> {
     let account_id = id(request, "account_id")?;
     let limit = id(request, "limit")?.min(100) as usize;
     let before = request["before"].as_i64();
@@ -832,87 +919,95 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
     let followed = request["followed"].as_bool().unwrap_or(false);
     let ledger = request["ledger"].as_bool().unwrap_or(false);
     let include_daily_pnl = request["include_daily_pnl"] == true;
-    crate::with_read_snapshot(Path::new(path), |connection| {
-        let (mut records, mut cursor, more) = if request["include_simulation"] == true {
-            simulation_records(connection, request, since, limit)?
-        } else {
-            (Vec::new(), Value::Null, false)
-        };
-        if more {
-            return Ok(json!({"items":records, "next_cursor":cursor}));
-        }
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT {EVENT_COLUMNS} FROM notification_event
-                WHERE account_id=?1 AND event_type='signal.calculated'
-                AND (?2 IS NULL OR sequence<?2) AND (?3 IS NULL OR created_at_us>=?3)
-                AND (?4 IS NULL OR json_extract(context,'$.execution.status')=?4)
-                AND (?11 IS NULL OR json_extract(context,'$.execution.status')=?11)
-                -- 同一次调仓若同时存在旧通知与模拟回执，始终以可追溯的执行记录为准。
-                AND (NOT ?12 OR NOT EXISTS (
-                    SELECT 1 FROM execution_receipt e JOIN executerecord r
-                      ON r.execution_id=e.execution_id AND r.account_id=e.account_id
-                    WHERE e.account_id=?1 AND e.execution_id=json_extract(notification_event.context,'$.execution.id')
-                      AND e.broker_type='rebalance_signal' AND e.kind IN ('rebalance','clear_positions')
-                      AND r.result_staged=0
-                ))
-                AND (?5 IS NULL OR EXISTS (
-                    SELECT 1 FROM json_each(context,'$.targets.target_volume')
-                    WHERE instr(lower(key),lower(?5))>0
-                    UNION ALL SELECT 1 FROM json_each(context,'$.node_change.changes')
-                    WHERE instr(lower(key),lower(?5))>0
-                    UNION ALL SELECT 1 FROM json_each(context,'$.adjustment.changes')
-                    WHERE instr(lower(key),lower(?5))>0
-                ))
-                AND (?7 IS NULL OR json_extract(context,'$.execution.trigger_source')=?7)
-                AND (?8 IS NULL OR json_extract(context,'$.scheduled_at')<?8)
-                AND (NOT ?9 OR json_extract(context,'$.followed_target')=1)
-                AND (NOT ?10 OR json_type(context,'$.follow_ledger')='object')
-                ORDER BY CASE WHEN ?8 IS NOT NULL
-                    THEN json_extract(context,'$.scheduled_at') END DESC, sequence DESC LIMIT ?6"
+    let (mut records, mut cursor, more) = if request["include_simulation"] == true {
+        simulation_records(connection, request, since, limit)?
+    } else {
+        (Vec::new(), Value::Null, false)
+    };
+    if more {
+        return Ok(json!({"items":records, "next_cursor":cursor}));
+    }
+    // 普通翻页直接沿通知序号倒序取够一页。只有计划时点查询需要额外排序。
+    let bound = if before.is_some() {
+        "AND sequence<?2"
+    } else {
+        ""
+    };
+    let order = if scheduled_before.is_some() {
+        "json_extract(context,'$.scheduled_at') DESC, sequence DESC"
+    } else {
+        "sequence DESC"
+    };
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM notification_event
+            WHERE account_id=?1 AND event_type='signal.calculated'
+            {bound} AND (?3 IS NULL OR created_at_us>=?3)
+            AND (?4 IS NULL OR json_extract(context,'$.execution.status')=?4)
+            AND (?11 IS NULL OR json_extract(context,'$.execution.status')=?11)
+            -- 同一次调仓若同时存在旧通知与模拟回执，始终以可追溯的执行记录为准。
+            AND (NOT ?12 OR NOT EXISTS (
+                SELECT 1 FROM execution_receipt e JOIN executerecord r
+                  ON r.execution_id=e.execution_id AND r.account_id=e.account_id
+                WHERE e.account_id=?1 AND e.execution_id=json_extract(notification_event.context,'$.execution.id')
+                  AND {PUBLISHED_SIMULATION}
             ))
-            .map_err(database)?;
-        let mut rows = statement
-            .query(params![
-                account_id,
-                before,
-                since,
-                status,
-                symbol,
-                limit + 1,
-                trigger_source,
-                scheduled_before,
-                followed,
-                ledger,
-                optional_text(request, "result")?,
-                request["include_simulation"] == true,
-            ])
-            .map_err(database)?;
-        let mut daily_pnl = None;
-        let mut has_more = false;
-        while let Some(row) = rows.next().map_err(database)? {
-            if records.len() == limit {
-                has_more = true;
-                break;
-            }
-            let event = event_row(row).map_err(database)?;
-            let context = &event["context"];
-            cursor = event["sequence"].clone();
-            let mut pnl = Value::Null;
-            if let (true, Some(at), Some(equity)) = (
-                include_daily_pnl,
-                event["created_at"].as_str(),
-                context["follow_ledger"]["equity"].as_f64(),
-            ) {
-                let calculator = match &mut daily_pnl {
-                    Some(calculator) => calculator,
-                    None => daily_pnl.insert(crate::cash_flows::SignalDailyPnl::new(
-                        connection, account_id,
-                    )?),
-                };
-                pnl = calculator.evaluate(at, equity)?;
-            }
-            records.push(json!({
+            AND (?5 IS NULL OR EXISTS (
+                SELECT 1 FROM json_each(context,'$.targets.target_volume')
+                WHERE instr(lower(key),lower(?5))>0
+                UNION ALL SELECT 1 FROM json_each(context,'$.node_change.changes')
+                WHERE instr(lower(key),lower(?5))>0
+                UNION ALL SELECT 1 FROM json_each(context,'$.adjustment.changes')
+                WHERE instr(lower(key),lower(?5))>0
+            ))
+            AND (?7 IS NULL OR json_extract(context,'$.execution.trigger_source')=?7)
+            AND (?8 IS NULL OR json_extract(context,'$.scheduled_at')<?8)
+            AND (NOT ?9 OR json_extract(context,'$.followed_target')=1)
+            AND (NOT ?10 OR json_type(context,'$.follow_ledger')='object')
+            ORDER BY {order} LIMIT ?6"
+        ))
+        .map_err(database)?;
+    let mut rows = statement
+        .query(params![
+            account_id,
+            before,
+            since,
+            status,
+            symbol,
+            limit + 1,
+            trigger_source,
+            scheduled_before,
+            followed,
+            ledger,
+            optional_text(request, "result")?,
+            request["include_simulation"] == true,
+        ])
+        .map_err(database)?;
+    let mut daily_pnl = None;
+    let mut has_more = false;
+    while let Some(row) = rows.next().map_err(database)? {
+        if records.len() == limit {
+            has_more = true;
+            break;
+        }
+        let event = event_row(row).map_err(database)?;
+        let context = &event["context"];
+        cursor = event["sequence"].clone();
+        let mut pnl = Value::Null;
+        if let (true, Some(at), Some(equity)) = (
+            include_daily_pnl,
+            event["created_at"].as_str(),
+            context["follow_ledger"]["equity"].as_f64(),
+        ) {
+            let calculator = match &mut daily_pnl {
+                Some(calculator) => calculator,
+                None => daily_pnl.insert(crate::cash_flows::SignalDailyPnl::new(
+                    connection, account_id,
+                )?),
+            };
+            pnl = calculator.evaluate(at, equity)?;
+        }
+        records.push(json!({
                 "id": event["id"], "created_at": event["created_at"],
                 "trigger_source": context["execution"]["trigger_source"],
                 "status": context["execution"]["status"], "error": context["execution"]["error"],
@@ -926,7 +1021,6 @@ pub fn signal_records(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 "sizing_prices": context["sizing_prices"], "settlement_prices": context["settlement_prices"],
                 "notification_status": event["status"], "notification_error": event["error"],
             }));
-        }
-        Ok(json!({"items": records, "next_cursor": if has_more { cursor } else { Value::Null }}))
-    })
+    }
+    Ok(json!({"items": records, "next_cursor": if has_more { cursor } else { Value::Null }}))
 }

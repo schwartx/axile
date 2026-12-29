@@ -14,11 +14,11 @@ export function decodeAnalysisTable<T extends object = Row>(table: AnalysisTable
   })
 }
 
-function contributionRows(table: AnalysisTable | undefined, pointCount: number) {
-  if (!table) return undefined
-  const rows = decodeAnalysisTable<ContributionObservation>(table, ['idx', 'symbol', 'product', 'currency', 'gross_pnl', 'fee', 'fee_missing', 'issues', 'trades'])
+function validateContributions(rows: ContributionObservation[], pointCount: number) {
+  if (!Array.isArray(rows)) throw new Error('品种贡献数据无效')
   const seen = new Set<string>()
   for (const row of rows) {
+    if (!row || typeof row !== 'object') throw new Error('品种贡献数据无效')
     const key = `${row.idx}:${row.symbol}`
     if (!Number.isInteger(row.idx) || row.idx < 0 || row.idx >= pointCount
       || typeof row.symbol !== 'string' || !row.symbol || typeof row.product !== 'string' || !row.product
@@ -29,7 +29,6 @@ function contributionRows(table: AnalysisTable | undefined, pointCount: number) 
       || seen.has(key)) throw new Error('品种贡献数据无效')
     seen.add(key)
   }
-  return rows
 }
 
 /** Native analysis already returns the display model; reject malformed numerical results. */
@@ -41,6 +40,6 @@ export function decodeAnalysisChart(response: AnalysisChartResponse): AnalysisCh
       return value != null && (typeof value !== 'number' || !Number.isFinite(value))
     })) throw new Error('绩效曲线数值无效')
   }
-  if (response.contributions) contributionRows({ columns: ['idx', 'symbol', 'product', 'currency', 'gross_pnl', 'fee', 'fee_missing', 'issues', 'trades'], rows: response.contributions.map(row => [row.idx, row.symbol, row.product, row.currency, row.gross_pnl, row.fee, row.fee_missing, row.issues, row.trades]) }, response.result.points.length)
+  if (response.contributions != null) validateContributions(response.contributions, response.result.points.length)
   return response
 }
