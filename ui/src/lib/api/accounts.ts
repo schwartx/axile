@@ -20,7 +20,7 @@ import type {
 } from '@/types/api'
 
 /** 账户写入载荷；凭证只能从表单写入，绝不会存在于读取模型中。 */
-export type AccountUpdatePayload = Partial<Account> & {
+export type AccountUpdatePayload = Partial<Omit<Account, 'backtest_weight_type'>> & {
   account_config?: Record<string, unknown>
   feishu_key?: string | null
 }

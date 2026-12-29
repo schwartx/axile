@@ -39,11 +39,13 @@ export function timeTicks(points: PerformancePoint[], x: (i: number) => number) 
   }))
 }
 
-export function settingsFromDraft(feeBp: string): PerformanceSettings | null {
+export type FeeSettings = Pick<PerformanceSettings, 'backtest_fee_rate'>
+
+export function settingsFromDraft(feeBp: string): FeeSettings | null {
   if (!feeBp.trim()) return null
   const fee = Number(feeBp)
   if (!Number.isFinite(fee) || fee < 0 || fee >= 10000) return null
-  return { backtest_weight_type: 'cs', backtest_fee_rate: fee / 10000 }
+  return { backtest_fee_rate: fee / 10000 }
 }
 
 export function returnText(value: number | null | undefined, unit = '%'): string {

@@ -93,7 +93,7 @@ pub(crate) mod receipts;
 #[cfg(feature = "runtime")]
 pub mod account {
     pub use crate::accounts::{
-        account_get, account_runtime_valid, account_update, last_execution,
+        account_get, account_runtime_valid, account_update, editable_connection, last_execution,
         latest_cash_flow_change, latest_execution_event, validate_weight_precision,
     };
     pub use crate::analysis::settlement::save as settlement_fees;

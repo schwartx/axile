@@ -116,7 +116,6 @@ fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -
             "write_empty_record" | "portfolio_id" => value.is_null() || value.is_i64(),
             "trade_rules" => value.is_null() || value.is_object(),
             "backtest_fee_rate" => value.as_f64().is_some_and(|n| (0.0..1.0).contains(&n)),
-            "backtest_weight_type" => value == "cs",
             "weight_precision" => {
                 axile_storage::account::validate_weight_precision(value).map_err(Error::invalid)?;
                 continue;
@@ -188,7 +187,7 @@ fn prepare_plugins(current: &Value, data: &mut Map<String, Value>) -> Result<Opt
     let market = field("market");
     if changed || data.contains_key("account_config") {
         let mut config = if current["broker_type"] == broker {
-            current["account_config"].clone()
+            axile_storage::account::editable_connection(current)
         } else {
             json!({})
         };
@@ -301,9 +300,6 @@ pub(super) fn prepare(
         ]
         .iter()
         .any(|k| data.contains_key(*k));
-    if data.get("portfolio_id") == Some(&json!(-1)) {
-        data.insert("portfolio_id".into(), Value::Null);
-    }
     if has_plugins {
         if let Some(input) = prepare_plugins(current, data)? {
             let forms = forms.ok_or_else(|| Error::unsupported("算法校验需要管理服务"))?;
