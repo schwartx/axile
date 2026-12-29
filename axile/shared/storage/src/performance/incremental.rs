@@ -126,6 +126,7 @@ fn hydrate(
         asset: s.baseline_asset,
     });
     let mut days = BTreeMap::new();
+    let mut fallback_days = BTreeSet::new();
     if let Some(day) = &s.current_day {
         let sample = analysis::rows(
             c,
@@ -136,6 +137,9 @@ fn hydrate(
         .map(point)
         .transpose()?
         .ok_or_else(|| error("missing current day"))?;
+        if sample.sizing_fallback {
+            fallback_days.insert(day.clone());
+        }
         let sample = Sample {
             time: sample.observed_at,
             id: sample.record_id,
@@ -158,7 +162,21 @@ fn hydrate(
             },
         );
     }
-    Ok(RangeState{key:s.range_key.clone(),start:s.start.clone(),count:s.observations as usize,invalid_assets:s.invalid_assets as usize,end:s.last_time.clone(),baseline,days,executable:participants(c,s,"executable")?,target:participants(c,s,"target")?,fallback_days:analysis::rows(c,"SELECT day FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day=?3 AND sizing_fallback=1",&[&s.account_id,&s.range_key,&s.current_day])?.iter().filter_map(|p|p["day"].as_str().map(str::to_owned)).collect(),fallback_count:s.fallback_count as usize,fallback_ranges:Vec::new(),in_fallback:false})
+    Ok(RangeState {
+        key: s.range_key.clone(),
+        start: s.start.clone(),
+        count: s.observations as usize,
+        invalid_assets: s.invalid_assets as usize,
+        end: s.last_time.clone(),
+        baseline,
+        days,
+        executable: participants(c, s, "executable")?,
+        target: participants(c, s, "target")?,
+        fallback_days,
+        fallback_count: s.fallback_count as usize,
+        fallback_ranges: Vec::new(),
+        in_fallback: false,
+    })
 }
 
 const BATCH: usize = 500;
@@ -249,8 +267,12 @@ pub(crate) fn compute(
         crate::fact_observation::ObservationReader::new(source).map_err(analysis::sql)?;
     let mut reset = needs_replay(source, old.as_ref(), dirty, fee, &broker_type)?;
     let mut after = old.as_ref().and_then(|s| s.last_time).unwrap_or(i64::MIN);
-    let mut pending = batch(source, account, after)?;
-    if let Some(s) = old.as_ref().filter(|_| !reset && !pending.is_empty()) {
+    let mut pending = if reset {
+        Vec::new()
+    } else {
+        batch(source, account, after)?
+    };
+    if let Some(s) = old.as_ref().filter(|_| !pending.is_empty()) {
         let confirmed = s
             .baseline_id
             .map(|id| reader.read(account, id).map_err(error))
