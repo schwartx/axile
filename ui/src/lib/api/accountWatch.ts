@@ -240,10 +240,18 @@ export function useAccountWatches(ids: number[] | null) {
       if (id && row) unavailable.current.delete(id)
       useDomainStore.setState(state => {
         const current = state.accountIds ?? []
-        const items = current.flatMap(key => {
-          const item = id === key ? row : state.accounts?.find(a => a.account_id === key)
-          return item ? [item] : []
-        })
+        const previous = state.accounts
+        const items: AccountOverview[] = []
+        let byId: Map<number, AccountOverview> | undefined
+        for (const [index, key] of current.entries()) {
+          let item = id === key ? row : previous?.[index]
+          // 正常更新沿用同一位置。缺帧或重排才为本次发布建立索引。
+          if (key !== id && previous && item?.account_id !== key) {
+            byId ??= new Map(previous.map(account => [account.account_id, account]))
+            item = byId.get(key)
+          }
+          if (item) items.push(item)
+        }
         return {
           accounts: items.length || !current.length ? items : null,
           accountsError: unavailable.current.size ? new Error('账户订阅暂不可用，正在恢复') : null,

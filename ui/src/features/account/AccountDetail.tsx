@@ -331,7 +331,7 @@ export function AccountDetail({
       disabled={!ledger?.ready || isBusy || portfolioId == null}
       disabledReason={!ledger?.ready ? '连接账户后可重新计算' : isBusy ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
       variant="compact"
-      onRecalculate={() => weights.recalculate().then(() => account.refresh())}
+      onRecalculate={weights.recalculate}
     />
   )
 
