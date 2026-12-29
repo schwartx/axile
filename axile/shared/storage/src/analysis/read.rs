@@ -200,6 +200,26 @@ struct Record<P = usize> {
     noop: bool,
     time: i64,
 }
+
+fn has_order_fill(c: &Connection, id: i64) -> Result<bool, AnalysisError> {
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_order WHERE record_id=?1 AND filled_volume>0)",
+        [id],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
+fn all_symbols_noop(c: &Connection, id: i64) -> Result<bool, AnalysisError> {
+    c.query_row(
+        "SELECT count(*)>0 AND count(*) FILTER(WHERE status IS NOT 'NOOP')=0
+         FROM execution_symbol_result WHERE record_id=?1",
+        [id],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
 // 列表只保留有效持仓数。单条详情保留同一次校验得到的明细。
 fn records<P>(
     c: &Connection,
@@ -225,12 +245,10 @@ fn records<P>(
             .read(id)
             .map_err(|e| failure("ANALYSIS_FACTS", e))?
             .map(&project_positions);
-        let has_fills:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM execution_order WHERE record_id=?1 AND filled_volume>0)",[id],|r|r.get(0)).map_err(sql)?;
-        let (has_symbols,non_noop):(bool,bool)=c.query_row("SELECT count(*)>0,COALESCE(sum(status IS NOT 'NOOP'),0)>0 FROM execution_symbol_result WHERE record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(sql)?;
         let noop = head["is_success"] == 1
             && trades.is_empty()
-            && !has_fills
-            && (head["display_status"] == "NOOP" || has_symbols && !non_noop);
+            && !has_order_fill(c, id)?
+            && (head["display_status"] == "NOOP" || all_symbols_noop(c, id)?);
         let time = when;
         head["created_at"] = json!(iso(when)?);
         head["execution_time"] = json!(head["execution_time_us"]
