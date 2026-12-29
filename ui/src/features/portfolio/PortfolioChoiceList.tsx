@@ -1,4 +1,3 @@
-import { Check } from 'lucide-react'
 import { useId, useState } from 'react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { usePortfoliosTargets } from '@/features/portfolio/usePortfoliosTargets'
@@ -13,8 +12,13 @@ export function NoPortfolioButton({ selected, onSelect, disabled }: {
   disabled?: boolean
 }) {
   return <button type="button" aria-pressed={selected} disabled={disabled} onClick={onSelect}
-    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[13px] text-ink-2 hover:bg-fill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-45">
-    {selected && <Check size={14} aria-hidden />}不绑定组合
+    className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-[13px] transition-colors duration-200 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-45 ${selected
+      ? 'border-accent bg-accent-soft font-semibold text-ink-1'
+      : 'border-transparent text-ink-2 hover:bg-fill'}`}>
+    <span aria-hidden className={`grid size-4 place-items-center rounded-full border transition-colors duration-200 motion-reduce:transition-none ${selected ? 'border-accent' : 'border-ink-2'}`}>
+      <span className={`size-2 rounded-full border-4 border-accent transition-transform duration-200 motion-reduce:transition-none ${selected ? 'scale-100' : 'scale-0'}`} />
+    </span>
+    不绑定组合
   </button>
 }
 
