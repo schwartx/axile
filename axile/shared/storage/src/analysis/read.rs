@@ -30,6 +30,7 @@ pub(super) fn account(c: &Connection, id: i64) -> Result<(), AnalysisError> {
         Err(failure("ACCOUNT_NOT_FOUND", "账户不存在"))
     }
 }
+// 只校验版本、定位区间。需要区间观测和跳过数的调用方使用 guard_with_stats。
 pub(super) fn guard(
     c: &Connection,
     id: i64,
@@ -58,6 +59,18 @@ pub(super) fn guard(
     }
     super::window::project(c, state, key)
 }
+
+pub(super) fn guard_with_stats(
+    c: &Connection,
+    id: i64,
+    version: &str,
+    key: &str,
+) -> Result<State, AnalysisError> {
+    let mut state = guard(c, id, version, key)?;
+    super::window::stats(c, &mut state)?;
+    Ok(state)
+}
+
 pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     account(c, id)?;
     let s = store::state(c, id, "all")?;
@@ -423,7 +436,7 @@ pub(crate) fn chart(
     key: &str,
     markets: &Value,
 ) -> Result<Value, AnalysisError> {
-    let mut s = guard(c, id, version, key)?;
+    let mut s = guard_with_stats(c, id, version, key)?;
     let mut points = point_rows(c, &s)?;
     let cash_flow_adjustment = crate::cash_flows::adjust(c, id, &mut points)?;
     let mut income = store::rows(

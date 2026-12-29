@@ -345,13 +345,14 @@ struct Change {
     value: Option<f64>,
 }
 
-fn changes(c: &Connection, state: &State, q: &Value) -> Result<Vec<Change>, AnalysisError> {
+fn changes(c: &Connection, state: &mut State, q: &Value) -> Result<Vec<Change>, AnalysisError> {
     if !["quotes", "assets"]
         .iter()
         .any(|k| q[*k].as_array().is_some_and(|edits| !edits.is_empty()))
     {
         return Ok(Vec::new());
     }
+    super::window::stats(c, state)?;
     let mut allowed = if q["automatic"] == true {
         gaps(c, state)?
             .into_iter()
@@ -431,8 +432,8 @@ pub fn save(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     let version = q["version"].as_str().unwrap_or("");
     // Validate the historical scan outside the writer lock, then recheck the revision.
     let (edits, fees) = crate::with_read_snapshot(Path::new(path), |c| {
-        let state = read::guard(c, account, version, range)?;
-        Ok((changes(c, &state, q)?, fee_changes(c, &state, q)?))
+        let mut state = read::guard(c, account, version, range)?;
+        Ok((changes(c, &mut state, q)?, fee_changes(c, &state, q)?))
     })?;
     let trade_edits = ["trades", "remove_trades"]
         .iter()
