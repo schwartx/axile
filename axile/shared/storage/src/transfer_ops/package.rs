@@ -215,15 +215,19 @@ fn collect(
     Ok(files)
 }
 
-fn algorithm_root(value: &Value, number: usize) -> Result<(String, PathBuf)> {
+fn algorithm_root(value: &Value, number: usize) -> Result<Option<(String, PathBuf)>> {
     let path = Path::new(value.as_str().ok_or_else(|| invalid("算法目录无效"))?);
     files::reject_links(path)?;
+    // 默认算法目录在用户首次保存脚本前可能尚未创建。
+    if !path.try_exists().map_err(invalid)? {
+        return Ok(None);
+    }
     let path = path.canonicalize().map_err(invalid)?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| invalid("算法目录无效"))?;
-    Ok((format!("pkg-{number}/{name}"), path))
+    Ok(Some((format!("pkg-{number}/{name}"), path)))
 }
 
 pub(super) fn algorithms(request: &Value) -> Result<BTreeMap<String, PathBuf>> {
@@ -234,8 +238,9 @@ pub(super) fn algorithms(request: &Value) -> Result<BTreeMap<String, PathBuf>> {
     {
         let directories = value.as_array().ok_or_else(|| invalid("算法目录无效"))?;
         for (number, value) in directories.iter().enumerate() {
-            let (prefix, root) = algorithm_root(value, number)?;
-            code_files(&root, &root, &prefix, &mut files)?;
+            if let Some((prefix, root)) = algorithm_root(value, number)? {
+                code_files(&root, &root, &prefix, &mut files)?;
+            }
         }
     }
     Ok(files)
@@ -249,7 +254,8 @@ pub(super) fn algorithm_path(request: &Value, name: &str) -> Result<PathBuf> {
         .and_then(|s| s.split_once('/'))
         .and_then(|(n, _)| n.parse().ok())
         .ok_or_else(error)?;
-    let (prefix, root) = algorithm_root(&request["algorithm_directories"][number], number)?;
+    let (prefix, root) =
+        algorithm_root(&request["algorithm_directories"][number], number)?.ok_or_else(error)?;
     Ok(root.join(
         relative
             .strip_prefix(&prefix)
