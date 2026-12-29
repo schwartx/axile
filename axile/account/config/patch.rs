@@ -301,9 +301,6 @@ pub(super) fn prepare(
         ]
         .iter()
         .any(|k| data.contains_key(*k));
-    if data.get("portfolio_id") == Some(&json!(-1)) {
-        data.insert("portfolio_id".into(), Value::Null);
-    }
     if has_plugins {
         if let Some(input) = prepare_plugins(current, data)? {
             let forms = forms.ok_or_else(|| Error::unsupported("算法校验需要管理服务"))?;
