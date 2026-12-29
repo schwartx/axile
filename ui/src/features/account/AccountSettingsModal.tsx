@@ -75,13 +75,14 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
   onSelect: (section: AccountSettingsSection) => void
   onClose: () => void
 }) {
+  const cached = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const account = useRead(useCallback((signal: AbortSignal) => getAccount(accountId, signal), [accountId]), {
-    queryKey: 'account-settings:' + accountId, enabled: requested !== null, retainDataWhenDisabled: true,
+    queryKey: 'account-settings:' + accountId, revision: cached?.updated_at,
+    enabled: requested !== null, retainDataWhenDisabled: true,
   })
   const brokers = useBrokerCatalogStore(s => s.brokers)
   const catalogError = useBrokerCatalogStore(s => s.error)
   const refreshBrokers = useBrokerCatalogStore(s => s.refresh)
-  const cached = useDomainStore(s => s.accounts?.find(a => a.account_id === accountId))
   const [saving, setSaving] = useState(false)
   const [notificationTab, setNotificationTab] = useState('自定义执行通知')
   const notificationPanel = `notification-panel-${accountId}`
@@ -123,7 +124,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       case 'symbols': return <AccountSymbolsDialog accountId={accountId} account={data} onSaved={onSaved} {...writes} />
       case 'algorithm': return <AccountAlgorithmSettings account={data} {...writes} />
       case 'control': return <AccountControlSettings account={data} {...writes} />
-      case 'holdings': return <AccountHoldingsSection accountId={accountId} brokerType={data.broker_type} archived={Boolean(data.archived_at)} />
+      case 'holdings': return <AccountHoldingsSection accountId={accountId} account={data} error={account.error} onRetry={account.refresh} />
       case 'portfolio': return <AccountPortfolioSettings account={data} onSaved={onSaved} {...writes} />
       case 'notification': return <div className={signal ? 'flex h-full flex-col' : 'mx-auto w-full max-w-[720px]'}>
         <div className="mb-5 border-b border-line py-3">

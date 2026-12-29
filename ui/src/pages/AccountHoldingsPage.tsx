@@ -9,14 +9,14 @@ import { AccountConnectionStatus } from '@/features/account/AccountConnectionSta
 import { AccountConnectionContext } from '@/lib/accountConnection'
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import type { BrokerType } from '@/types/api'
+import type { Account, BrokerType } from '@/types/api'
 import { formatObservedAt } from '@/lib/scheduleTime'
 import { PositionRecordsTable, SavedSignalHoldings } from '@/features/account/PositionRecordsTable'
 import { HoldingsView } from '@/features/account/HoldingsView'
 import { closedComparisonText } from '@/features/account/holdingPreview'
 import { accountAssetTerms } from '@/features/dashboard/display'
 import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotControl'
-import { getAccount, getAccountAssetSnapshots } from '@/lib/api/accounts'
+import { getAccountAssetSnapshots } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
 import { currencyOf, observedTotalAsset, positionsOfAssets, savedSignalObservation } from '@/lib/derive'
@@ -48,25 +48,31 @@ function ArchivedHoldings({ accountId, brokerType }: { accountId: number; broker
   </section>
 }
 
-export function AccountHoldingsSection({ accountId, archived, brokerType }: { accountId: number; archived: boolean; brokerType: BrokerType }) {
-  return archived ? <ArchivedHoldings accountId={accountId} brokerType={brokerType} /> : <ActiveHoldings key={accountId} accountId={accountId} />
+interface HoldingsProps {
+  accountId: number
+  account: Account
+  error: Error | null
+  onRetry: () => Promise<void>
+}
+
+export function AccountHoldingsSection(props: HoldingsProps) {
+  const { accountId, account } = props
+  return account.archived_at
+    ? <ArchivedHoldings accountId={accountId} brokerType={account.broker_type} />
+    : <ActiveHoldings key={accountId} {...props} />
 }
 
 /** 持仓、目标及调仓对照始终读取同一账户的执行器口径。 */
-function ActiveHoldings({ accountId }: { accountId: number }) {
+function ActiveHoldings({ accountId, account, error, onRetry }: HoldingsProps) {
   const connection = useAccountConnection(accountId)
   const disconnected = useServiceDisconnected()
   const accounts = useDomainStore((s) => s.accounts)
   const item = accounts?.find((a) => a.account_id === accountId) ?? null
-  const accountEvidence = [{ label: '账户', value: `${item?.name ?? ''} (#${accountId})` }]
-  const assetTerms = accountAssetTerms(item?.broker_type)
+  const accountEvidence = [{ label: '账户', value: `${item?.name ?? account.name} (#${accountId})` }]
   const running = useRunning(accountId)
 
-  const account = useRead(useCallback((s: AbortSignal) => getAccount(accountId, s), [accountId]), {
-    queryKey: `account:${accountId}`,
-    revision: item?.updated_at,
-  })
-  const brokerType = item?.broker_type ?? account.data?.broker_type
+  const brokerType = item?.broker_type ?? account.broker_type
+  const assetTerms = accountAssetTerms(brokerType)
   const descriptor = useBrokerDescriptor(brokerType)
   const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready')
   const latestAssets = item?.ledger?.assets
@@ -74,13 +80,13 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
   const { weights, comparison } = useHoldingComparison(accountId, item, latestAssets)
   const target = weights.data?.weights ?? {}
   const equity = observedTotalAsset(latestAssets, item?.total_asset)
-  const connectedAssets = useConnectedAssets(accountId, brokerType, account.refresh)
-  const portfolioId = item?.portfolio_id ?? account.data?.portfolio_id ?? null
+  const syncError = useConnectedAssets(accountId, connection.status === 'ready' && brokerType !== 'ctp')
+  const portfolioId = item ? item.portfolio_id : account.portfolio_id
   const holdingsStale = latestAssets?.positionsKnown === false || !Array.isArray(latestAssets?.positions)
   const closedComparison = closedComparisonText(comparison)
 
   return (
-    <AccountConnectionContext.Provider value={{ accountId, handled: !disconnected && !account.error && connection.status === 'unavailable' }}><section>
+    <AccountConnectionContext.Provider value={{ accountId, handled: !disconnected && !error && connection.status === 'unavailable' }}><section>
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="text-[15px] font-semibold text-ink-1">持仓明细</h3>
         <AccountConnectionStatus accountId={accountId} />
@@ -102,7 +108,7 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
             error={weights.recalculateError}
             disabled={connection.status !== 'ready' || isExecutingStatus(running?.status) || portfolioId == null}
             disabledReason={connection.status !== 'ready' ? '连接账户后可重新计算' : isExecutingStatus(running?.status) ? '账户正在执行，结束后可重新计算' : portfolioId == null ? '账户未绑定组合' : undefined}
-            onRecalculate={() => void weights.recalculate().then(() => account.refresh())}
+            onRecalculate={weights.recalculate}
           />
         </div>
         {weights.loading ? (
@@ -136,8 +142,8 @@ function ActiveHoldings({ accountId }: { accountId: number }) {
             quantityLabel={descriptor?.units.quantity_label ?? ''}
           /></>
         )}
-        <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="账户详情读取失败" error={account.error} hasData={account.data != null} onRetry={account.refresh} contextKey={accountId} />
-        <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="连接后的资产更新未完成" error={connectedAssets.error} contextKey={accountId} />
+        <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="账户详情读取失败" error={error} hasData onRetry={onRetry} contextKey={accountId} />
+        <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="连接后的资产更新未完成" error={syncError} contextKey={accountId} />
       </div>
     </section></AccountConnectionContext.Provider>
   )
