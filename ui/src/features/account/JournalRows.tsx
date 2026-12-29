@@ -158,7 +158,7 @@ function ExecutionExpansion({ row, accountId, scope, expansion, update, currency
   const scoped = !!scope && (scope.start != null || !!scope.day)
   const model = evidence.data?.model
   const links = <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-      {row.executionId && <Link to={`/accounts/${accountId}/executions/${row.executionId}/replay`} state={{ replayReturn: { to: `${location.pathname}${location.search}` } }} className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">查看回放 <ExternalLink size={13} aria-hidden /></Link>}
+      {row.executionId && <Link to={`/accounts/${accountId}/executions/${row.executionId}/replay`} state={{ executionTime: shanghaiLabel(row.time), replayReturn: { to: `${location.pathname}${location.search}` } }} className="inline-flex min-h-9 items-center gap-1 text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent">查看回放 <ExternalLink size={13} aria-hidden /></Link>}
       {detailLink(row.executionId)}
       {row.executionId && <DiagnosticButton target={{ accountId, runId: row.executionId }} />}
       {scope && <span className="text-ink-3">完整执行持仓变化</span>}

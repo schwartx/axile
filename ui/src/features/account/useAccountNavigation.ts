@@ -1,4 +1,6 @@
+import { createContext, type Dispatch, type SetStateAction } from 'react'
 import { useMatch } from 'react-router'
+import type { BackLinkProps } from '@/components/ui/BackLink'
 import { useDomainStore } from '@/stores/domain'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
 
@@ -29,7 +31,17 @@ function accountPages(broker_type: string) {
   return broker_type === SIGNAL_BROKER ? signalPages : tradingPages
 }
 
-/** 仅接管有对应侧栏入口的账户页面，深层详情继续使用原来的返回路径。 */
+export interface ExecutionTab {
+  value: string
+  label: string
+  executionId: string
+  time?: string
+  state: unknown
+  back: BackLinkProps
+}
+
+export const ExecutionTabs = createContext<[ExecutionTab[], Dispatch<SetStateAction<ExecutionTab[]>>] | null>(null)
+
 export function useAccountNavigation() {
   const match = useMatch('/accounts/:id/*')
   const accounts = useDomainStore(s => s.accounts)
@@ -43,6 +55,9 @@ export function useAccountNavigation() {
   const pages = section === notification.value
     ? [overview, notification]
     : accountPages(account.broker_type)
-  const current = pages.find(page => page.value === section)
+  const execution = /^executions\/([^/]+)(\/replay)?$/.exec(section)
+  const current = execution
+    ? { value: section, label: execution[2] ? '回放' : '详情', executionId: execution[1] }
+    : pages.find(page => page.value === section)
   return current && { account, pages, current, editor }
 }

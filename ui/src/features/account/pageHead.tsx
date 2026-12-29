@@ -10,8 +10,9 @@
  *   像「晃」——故同槽互切不挂名，名字随工作区同轨淡换。
  * - 页名前缀是内容真变，不挂名，随工作区 180ms 交叉淡（同槽换字，诚实）。
  */
-import { useAccountNavigation } from '@/features/account/useAccountNavigation'
-import { useViewTransitionState } from 'react-router'
+import { useContext, useEffectEvent, useLayoutEffect } from 'react'
+import { ExecutionTabs, useAccountNavigation } from '@/features/account/useAccountNavigation'
+import { useLocation, useViewTransitionState } from 'react-router'
 import { Chip } from '@/components/ui/Card'
 import { BackLink, type BackLinkProps } from '@/components/ui/BackLink'
 import { Link } from '@/components/ui/nav'
@@ -53,6 +54,7 @@ export function AccountPageTitle({
   market,
   flip = true,
   back,
+  executionTime,
 }: {
   accountId: number
   page: string
@@ -61,10 +63,27 @@ export function AccountPageTitle({
   market?: string
   flip?: boolean
   back?: BackLinkProps
+  executionTime?: string
 }) {
   const transitioning = useAccountNameVt(accountId)
   const navigation = useAccountNavigation()
-  if (navigation && !back) return <h1 className="account-page-title sr-only">{page} · {name}</h1>
+  const current = navigation?.current
+  const { key, state } = useLocation()
+  const setTabs = useContext(ExecutionTabs)?.[1]
+  const openTab = useEffectEvent(() => {
+    if (!current || !('executionId' in current) || !back) return
+    setTabs?.(tabs => {
+      const previous = tabs.find(tab => tab.value === current.value)
+      const time = executionTime || tabs.find(tab => tab.executionId === current.executionId && tab.time)?.time
+        || (typeof state?.executionTime === 'string' ? state.executionTime : undefined)
+      if (previous && previous.time === time && previous.state === state) return tabs
+      const next = { ...current, time, state, back }
+      return previous ? tabs.map(tab => tab === previous ? next : tab) : [...tabs, next]
+    })
+  })
+  // 关闭后旧页面还会渲染，只有进入页面或拿到执行时间时才登记标签。
+  useLayoutEffect(() => openTab(), [current?.value, key, executionTime])
+  if (navigation) return <h1 className="account-page-title sr-only">{page} · {name}</h1>
   const nameVt = flip && transitioning && name != null
   return (
     <>

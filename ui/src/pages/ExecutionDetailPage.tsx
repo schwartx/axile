@@ -104,6 +104,7 @@ function Header({
   positionValueLabel,
   errorDetails,
   identity,
+  actions,
 }: {
   m: ExecutionDetailModel
   currency: string
@@ -111,6 +112,7 @@ function Header({
   positionValueLabel: string
   errorDetails: ReactNode
   identity: ReactNode
+  actions: ReactNode
 }) {
   const [fullAmounts, setFullAmounts] = useState(false)
   const v = executionHeadline(m)
@@ -118,15 +120,15 @@ function Header({
   const b = m.bookends
   const meta = [TRIGGER_LABEL[h.trigger] ?? h.trigger, KIND_LABEL[h.kind] ?? h.kind].filter(Boolean).join(' ')
   return (
-    <div className="mt-3">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <div className="num flex flex-wrap items-baseline gap-x-2 text-[13px] text-ink-2">
           <span className={`text-[16px] font-semibold ${v.level === 'warn' ? 'text-warn' : 'text-ink-1'}`}>{v.text}</span>
           {meta && <span>· {meta}</span>}
           {h.durationSec != null && <span>· 耗时 {formatDuration(h.durationSec, 1)}</span>}
           {b.timeoutSec != null && <span>{h.durationSec != null ? '/' : '·'} 时限 {formatDuration(b.timeoutSec)}</span>}
         </div>
-        {identity}
+        {actions}
       </div>
       <div className="num mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[14px] text-ink-2 [&>span]:whitespace-nowrap">
         <span className="inline-flex items-center gap-1">
@@ -142,6 +144,7 @@ function Header({
         <BookendRow fullAmounts={fullAmounts} label={b.mvBeforeReference || b.mvAfterReference ? `${positionValueLabel} · 执行初始报价参考` : positionValueLabel}
           before={b.mvBefore} after={b.mvAfter} currency={currency} />
         {(h.exposureBefore != null || h.exposureAfter != null) && <span>敞口 {expPct(h.exposureBefore)} <ChangeArrow before={h.exposureBefore} after={h.exposureAfter} /> {expPct(h.exposureAfter)}</span>}
+        {identity}
       </div>
       <SnapshotNote m={m} assetLabel={assetLabel} />
       {m.terminationDescription && <p className="mt-2 text-[13px] text-ink-2">{m.terminationDescription}</p>}
@@ -545,7 +548,7 @@ function ExecutionIdentity({ executionId, accountId }: {
   const icon = feedback?.ok
     ? <Check size={14} aria-hidden="true" className="text-accent" /> : <Copy size={14} aria-hidden="true" />
   const buttonClass = 'inline-flex min-h-6 items-center justify-center gap-1 rounded-sm px-1 text-ink-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40'
-  return <div className="flex flex-wrap items-center gap-x-3 text-[12px] text-ink-3">
+  return <div className="ml-auto flex flex-wrap items-center gap-x-3 text-[12px] text-ink-3">
     <span className="inline-flex items-center gap-0.5">
       <Tooltip content={<span className="font-mono select-text break-all">{executionId}</span>}>
         <span tabIndex={0} aria-label={`执行 ID：${executionId}`} className="rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
@@ -662,34 +665,28 @@ export function ExecutionDetailPage() {
     {model.failure && <p>{shortErrorReason(model.failure.human)}</p>}
   </div>
   const identity = executionId && <ExecutionIdentity key={executionId} accountId={accountId} executionId={executionId} />
+  const actions = executionId && <div className="ml-auto flex flex-wrap items-center gap-2 whitespace-nowrap">
+    <Link viewTransition={false} to={`/accounts/${accountId}/executions/${executionId}/replay`} state={{ replayReturn: { to: location.pathname, state: fromPerformance ? { performanceReturn: performancePath } : { journalReturn, ...signalState } } }} className="inline-flex min-h-9 items-center justify-center rounded-lg border border-line px-3 py-1.5 text-[13px] text-accent hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">查看回放</Link>
+    <EvidenceExportButton target={{ kind: 'execution', accountId, executionId }} accountName={item?.name}
+      isRunning={isLive || ['RUNNING', 'TERMINATING'].includes(status.data?.status ?? '')}
+      disabled={status.data != null && status.data.account_id !== accountId} />
+  </div>
+  const task = status.data?.account_id === accountId ? status.data : null
 
   return (
     <section>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-3">
-          {/* 执行详情路径含动态段、无法纳入账户名 FLIP 门控（flip=false），结构仍与全域统一。 */}
-          <AccountPageTitle
-            accountId={accountId}
-            page="执行详情"
-            name={item?.name}
-            broker_type={item?.broker_type}
-            market={item?.market}
-            flip={false}
-            back={{ to: fromPerformance ? performancePath : journalReturn, label: '返回' + (fromPerformance ? labels.performance : labels.records), state: signalState, viewTransition: fromPerformance }}
-          />
-        </div>
-        {executionId && <div className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap">
-          <Link viewTransition={false} to={`/accounts/${accountId}/executions/${executionId}/replay`} state={{ replayReturn: { to: location.pathname, state: fromPerformance ? { performanceReturn: performancePath } : { journalReturn, ...signalState } } }} className="inline-flex min-h-9 items-center justify-center rounded-lg border border-line px-3 py-1.5 text-[13px] text-accent hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">查看回放</Link>
-          <EvidenceExportButton target={{ kind: 'execution', accountId, executionId }} accountName={item?.name}
-            isRunning={isLive || ['RUNNING', 'TERMINATING'].includes(status.data?.status ?? '')}
-            disabled={status.data != null && status.data.account_id !== accountId} />
-        </div>}
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <AccountPageTitle accountId={accountId} page="执行详情" name={item?.name}
+          broker_type={item?.broker_type} market={item?.market} flip={false}
+          executionTime={task ? shanghaiLabel(task.started_at ?? task.created_at) : undefined}
+          back={{ to: fromPerformance ? performancePath : journalReturn, label: '返回' + (fromPerformance ? labels.performance : labels.records), state: signalState, viewTransition: fromPerformance }}
+        />
       </div>
       <div>
         <ErrorNotice intent="uncertain" title="状态待确认：执行状态查询失败" error={status.error} contextKey={executionId} onRetry={status.refresh} />
       </div>
-      {model ? <Header m={model} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} identity={identity} errorDetails={errorDetails} />
-        : <><div className="mt-3 flex justify-end">{identity}</div>{errorDetails}</>}
+      {model ? <Header m={model} currency={currency} assetLabel={assetTerms.shortLabel} positionValueLabel={positionValueLabel} actions={actions} identity={identity} errorDetails={errorDetails} />
+        : <><div className="flex">{actions}</div><div className="mt-1 flex">{identity}</div>{errorDetails}</>}
 
       {active && liveOrders.length > 0 && !orderSnapshot?.complete &&
         <p role="status" className="mt-2 text-[13px] text-ink-3">委托更新中断，显示最后确认的委托。</p>}

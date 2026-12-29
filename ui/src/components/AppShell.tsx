@@ -6,6 +6,7 @@ import { Outlet, useLocation, useMatches, useNavigate } from 'react-router'
 import { SidebarModal } from '@/components/ui/SidebarModal'
 import { SystemConfigPage } from '@/pages/SystemConfigPage'
 import { AccountSettingsModal } from '@/features/account/AccountSettingsModal'
+import { ExecutionTabs, type ExecutionTab } from '@/features/account/useAccountNavigation'
 import { AppSidebar } from '@/components/AppSidebar'
 import { TopBar } from '@/components/TopBar'
 import { Toast } from '@/components/Toast'
@@ -42,6 +43,7 @@ export function AppShell() {
     saveLayoutPreference(SIDEBAR_COLLAPSED_KEY, collapsed)
   }
   const [pageHeader, setPageHeader] = useState<HTMLDivElement | null>(null)
+  const executionTabs = useState<ExecutionTab[]>([])
   const navigationTriggerRef = useRef<HTMLButtonElement>(null)
   const closeNavigation = useCallback(() => setNavigationOpen(false), [])
   const location = useLocation()
@@ -70,14 +72,16 @@ export function AppShell() {
         onClose={closeNavigation}
       />
       <div inert={navigationOpen} className="flex min-w-0 flex-1 flex-col bg-bg md:rounded-tl-xl">
-        <TopBar pageHeaderRef={setPageHeader} navigationTriggerRef={navigationTriggerRef} onOpenNavigation={() => setNavigationOpen(true)}
-          sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
-        {/* 内容列在导航栏右侧的余量里居中；不设全局最小宽，窄视口（高 zoom）下
-            内容自然收缩，只留纵向滚动。 */}
-        {/* 同一账户的设置子页共用工作区和账户读取，仍由路由工作区管理各页滚动位置。 */}
-        <RouteWorkspace key={accountSettings?.pathname.replace(/\/$/, '') ?? location.pathname} fullBleed={fullBleed}>
-          <Outlet context={pageHeader} />
-        </RouteWorkspace>
+        <ExecutionTabs.Provider value={executionTabs}>
+          <TopBar pageHeaderRef={setPageHeader} navigationTriggerRef={navigationTriggerRef} onOpenNavigation={() => setNavigationOpen(true)}
+            sidebarCollapsed={sidebarCollapsed} onToggleSidebar={toggleSidebar} />
+          {/* 内容列在导航栏右侧的余量里居中；不设全局最小宽，窄视口（高 zoom）下
+              内容自然收缩，只留纵向滚动。 */}
+          {/* 同一账户的设置子页共用工作区和账户读取，仍由路由工作区管理各页滚动位置。 */}
+          <RouteWorkspace key={accountSettings?.pathname.replace(/\/$/, '') ?? location.pathname} fullBleed={fullBleed}>
+            <Outlet context={pageHeader} />
+          </RouteWorkspace>
+        </ExecutionTabs.Provider>
       </div>
       <Toast />
       <SidebarModal title="系统设置" sections={settingsSections} active={activeSection} onClose={closeSettings}

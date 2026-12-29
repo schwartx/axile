@@ -2,9 +2,11 @@ import { journalLabels, useJournalBroker } from '@/features/account/useAccountNa
 import type { BackLinkProps } from '@/components/ui/BackLink'
 import { ReplayRuntimeGate } from '@/features/replay/ReplayRuntimeGate'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useParams } from 'react-router'
-import { Circle, Crosshair, Info, Maximize, Minimize, Minus, Pause, Play, RefreshCw, RotateCcw, SkipBack, SkipForward } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { useLocation, useOutletContext, useParams } from 'react-router'
+import { Circle, Crosshair, Info, Maximize, Minimize, Minus, Pause, Play, RotateCcw, SkipBack, SkipForward } from 'lucide-react'
 import { AccountPageTitle } from '@/features/account/pageHead'
+import { JournalRefresh } from '@/components/ui/JournalRecord'
 import { useDomainStore } from '@/stores/domain'
 import { Select } from '@/components/ui/Select'
 import { Segmented } from '@/components/ui/Segmented'
@@ -52,6 +54,7 @@ export function ExecutionReplayPage() {
 
 function OriginalExecutionReplayPage({ back }: { back: BackLinkProps }) {
   const { id, executionId = '' } = useParams(), accountId = Number(id)
+  const pageHeader = useOutletContext<HTMLDivElement | null>()
   const [fullscreen, setFullscreen] = useState(false)
   const [fullscreenError, setFullscreenError] = useState(false)
   const ownsFullscreen = useRef(false)
@@ -221,10 +224,12 @@ function OriginalExecutionReplayPage({ back }: { back: BackLinkProps }) {
     <span className="replay-target num text-xs text-ink-2">目标 {replayNumber(target, unit?.quantity_decimals)} / 本次成交 {replayNumber(ownQuantity, unit?.quantity_decimals)} {unit?.quantity_label}</span>
   </div>
 
+  const refresh = <JournalRefresh label="重新读取已封口记录" disabled={manifestLoading || loaded.loading} refreshing={manifestLoading} onRefresh={() => setRevision(value => value + 1)} />
   return <section className={`replay-workbench${fullscreen ? ' replay-workbench-fullscreen' : ''}`} aria-label="执行回放">
-    <header className="replay-desk-header">
-      <div className="flex min-w-0 flex-wrap items-center gap-3"><AccountPageTitle accountId={accountId} page="执行回放" name={item?.name} broker_type={item?.broker_type ?? context?.broker_type} market={item?.market} flip={false} back={back} /></div>
-      <div className="replay-header-actions"><button type="button" onClick={() => setRevision(value => value + 1)} className={buttonClass} aria-label="重新读取已封口记录" disabled={manifestLoading || loaded.loading}><RefreshCw size={14} aria-hidden /></button></div>
+    <header className={item && pageHeader ? 'contents' : 'replay-desk-header'}>
+      <AccountPageTitle accountId={accountId} page="执行回放" name={item?.name} broker_type={item?.broker_type ?? context?.broker_type} market={item?.market} flip={false} back={back}
+        executionTime={manifest?.execution_start_us != null ? replayTime(manifest.execution_start_us, true, false) : undefined} />
+      {item && pageHeader ? createPortal(refresh, pageHeader) : <div className="replay-header-actions">{refresh}</div>}
     </header>
     {fullscreenError && <p role="alert" className="text-xs text-warn">无法切换全屏，请重试或检查浏览器权限。</p>}
     <div className="replay-read-errors" hidden={!manifestError && !loaded.error && !overview.error && !projectionResult.error}>

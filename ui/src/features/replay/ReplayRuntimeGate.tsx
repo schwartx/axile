@@ -1,21 +1,24 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useState, type ReactNode } from 'react'
 import { useParams } from 'react-router'
 import type { BackLinkProps } from '@/components/ui/BackLink'
 import { useNavigate } from '@/components/ui/nav'
 import { ConfirmModal } from '@/components/ui/ConfirmModal'
 import { WasmDownloadProgress, downloadSize } from '@/components/ui/WasmDownloadProgress'
 import { AccountPageTitle } from '@/features/account/pageHead'
+import { ExecutionTabs } from '@/features/account/useAccountNavigation'
 import { useWasmResource } from '@/lib/wasmResources'
 import { closeRawDisplay } from '@/features/replay/rawDisplay'
 
 export function ReplayRuntimeGate({ children, back }: { children: ReactNode; back: BackLinkProps }) {
   const { id, executionId = '' } = useParams()
   const navigate = useNavigate()
+  const setTabs = useContext(ExecutionTabs)?.[1]
   const raw = useWasmResource('raw'), heat = useWasmResource('analysis')
   const [prompt, setPrompt] = useState(true)
   const cancel = () => {
     raw.resource.cancel()
     heat.resource.cancel()
+    setTabs?.(tabs => tabs.filter(tab => tab.value !== `executions/${executionId}/replay`))
     void navigate(back.to, { replace: true, state: back.state, viewTransition: back.viewTransition })
   }
   useEffect(() => {
