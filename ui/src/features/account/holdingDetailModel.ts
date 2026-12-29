@@ -177,9 +177,9 @@ export interface HoldingAction {
   quantity: number
 }
 
-export function holdingActions(book: HoldingBook, target: number | null, clearSides = false): HoldingAction[] | null {
+export function holdingActions(book: HoldingBook, target: number | null, clearSides: boolean | null = false): HoldingAction[] | null {
   const long = book.long.volume, short = book.short.volume
-  if (target == null || long == null || short == null) return null
+  if (target == null || long == null || short == null || (target === 0 && clearSides === null)) return null
   const actions: HoldingAction[] = []
   if (clearSides && target === 0) {
     if (long > 0) actions.push({ kind: '卖平', quantity: long })
@@ -204,7 +204,7 @@ export interface HoldingProjection {
 }
 
 type ProjectionInput = {
-  clearSides?: boolean
+  clearSides?: boolean | null
   book: HoldingBook
   target: number | null
   orders: CurrentOrdersSnapshot | null
@@ -227,7 +227,7 @@ function observationIssue({ orders, receipts, observedAt, stale }: ProjectionInp
   return null
 }
 
-function projectionEffect(book: HoldingBook, projected: HoldingBook, target: number | null, clearSides = false): HoldingProjection['effect'] {
+function projectionEffect(book: HoldingBook, projected: HoldingBook, target: number | null, clearSides: boolean | null = false): HoldingProjection['effect'] {
   const before = holdingActions(book, target, clearSides)
   const after = holdingActions(projected, target, clearSides)
   if (!before || !after || target == null) return null

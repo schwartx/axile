@@ -13,7 +13,7 @@ import { quantityText, targetQuantityText } from '@/features/account/sizingEvide
 import { targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { withCurrency } from '@/lib/format'
 import { formatBeijingTimestamp } from '@/lib/scheduleTime'
-import { matchesControl, type SymbolControls } from '@/lib/holdingComparison'
+import { holdingControl, type SymbolControls } from '@/lib/holdingComparison'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 /**
@@ -160,8 +160,8 @@ export function HoldingsPreviewTable({
       const signedVolume = holding.direction === 'short' && holding.volume != null ? -holding.volume : holding.volume
       const volume = quantityMode ? quantityText(signedVolume) : formatHoldingQuantity(holding.volume)
       const availableVolume = quantityMode ? targetQuantityText(holding.availableVolume) : formatHoldingQuantity(holding.availableVolume)
-      const forbidden = holding.quantityTarget?.action === 'forbidden' || matchesControl(holding.symbol, symbolControls, 'forbidden_symbols')
-      const label = forbidden ? '禁投' : matchesControl(holding.symbol, symbolControls, 'risk_symbols') ? '风险' : null
+      const label = holdingControl(holding.symbol, symbolControls)
+      const forbidden = label === '禁投'
       const needsAdjustment = !forbidden && quantityMode && !estimate?.projected && holding.quantityTarget?.aligned === false
       const quantities = showAvailableVolume ? `${volume}/${availableVolume}` : volume
       const positionTone = quantityMode && signedVolume ? targetDirectionClass(signedVolume) : undefined
