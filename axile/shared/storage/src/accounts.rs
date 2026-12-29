@@ -508,7 +508,7 @@ pub fn public_account(mut account: Value, request: &Value) -> Result<Value, Anal
         }
     };
     let connection =
-        crate::connection_state::public_connection(&account, &request["live_sessions"])?;
+        crate::connection_state::public_connection(&account, request["live_config_key"].as_str())?;
     let data = account.as_object_mut().unwrap();
     for name in ["account_config", "feishu_key", "connection_state"] {
         data.remove(name);

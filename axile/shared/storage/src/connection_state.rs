@@ -58,10 +58,10 @@ pub fn config_key(broker_type: &str, config: &Value) -> Result<String, AnalysisE
     Ok(format!("{:x}", Sha256::digest(wire.as_bytes())))
 }
 
-fn public_failure(value: &Value) -> Result<Value, AnalysisError> {
+fn checked_failure(value: &Value) -> Result<Option<&Value>, AnalysisError> {
     match value {
-        Value::Null => return Ok(Value::Null),
-        Value::Object(values) if values.is_empty() => return Ok(Value::Null),
+        Value::Null => return Ok(None),
+        Value::Object(values) if values.is_empty() => return Ok(None),
         Value::Object(_) => (),
         _ => return Err(invalid("last_failure must be an object or null")),
     }
@@ -69,44 +69,35 @@ fn public_failure(value: &Value) -> Result<Value, AnalysisError> {
     if !error.is_null() && !error.is_object() {
         return Err(invalid("last_failure.error must be an object or null"));
     }
-    Ok(json!({
-        "observed_at": text(value,"observed_at")?, "run_id":optional_text(value,"run_id")?,
-        "message": optional_text(value,"message")?,
-        "label": optional_text(value,"label")?,
-        "error": error,
-        "can_connect_account": value["can_connect_account"] == true,
-    }))
+    text(value, "observed_at")?;
+    for field in ["run_id", "message", "label"] {
+        optional_text(value, field)?;
+    }
+    Ok(Some(value))
 }
 
-/// 合并本进程会话快照与配置匹配的历史，不把历史当作连接存活证据。
-pub fn public_connection(account: &Value, live_sessions: &Value) -> Result<Value, AnalysisError> {
-    let id = account
+/// 仅配置匹配的当前进程可标记为存活。就绪状态由账户订阅提供。
+pub fn public_connection(
+    account: &Value,
+    live_config_key: Option<&str>,
+) -> Result<Value, AnalysisError> {
+    account
         .get("id")
         .and_then(Value::as_i64)
         .ok_or_else(|| invalid("account id is required"))?;
     let key = config_key(text(account, "broker_type")?, &account["account_config"])?;
+    let alive = live_config_key == Some(key.as_str());
     let mut current = json!({
-        "progress":null,"status":"uninitialized","observed_at":null,"message":null,"label":null,
-        "market_status":null,"worker_alive":false,"sampled_at":null,"last_success_at":null,"last_failure_at":null,
+        "progress":null,"status":if alive { "unknown" } else { "uninitialized" },"observed_at":null,"message":null,"label":null,
+        "market_status":null,"worker_alive":alive,"sampled_at":null,"last_success_at":null,"last_failure_at":null,
         "retry_after_seconds":0,
     });
-    if let Some(live) = live_sessions
-        .get(id.to_string())
-        .filter(|value| value["config_key"].as_str() == Some(key.as_str()))
-    {
-        for (name, value) in current.as_object_mut().unwrap() {
-            if let Some(saved) = live["connection"].get(name.as_str()) {
-                *value = saved.clone();
-            }
-        }
-    }
     if let Some(state) = account
         .get("connection_state")
         .filter(|value| value["config_key"].as_str() == Some(key.as_str()))
     {
         current["last_success_at"] = state["last_success_at"].clone();
-        let failure = public_failure(&state["last_failure"])?;
-        if !failure.is_null() {
+        if let Some(failure) = checked_failure(&state["last_failure"])? {
             current["last_failure_at"] = failure["observed_at"].clone();
             current["last_failure_run_id"] = failure["run_id"].clone();
         }
