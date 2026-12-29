@@ -162,8 +162,7 @@ pub mod server {
         claim as notification_claim, context_data as notification_context_data,
         finish as notification_finish, get_system as system_notification,
         preview as notification_preview, record_system as notification_record_system,
-        recover as notification_recover, scripts as notification_scripts,
-        system_event as notification_is_system,
+        recover as notification_recover, system_event as notification_is_system,
     };
     pub use crate::receipts::{lock_supervisor, recover_on_startup};
     pub use crate::time_check::{
