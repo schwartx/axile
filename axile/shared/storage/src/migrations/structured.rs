@@ -162,7 +162,7 @@ pub(super) fn check_analysis_dependencies(
     for column in rows(connection, "PRAGMA table_xinfo(account_analysis)", [])? {
         let name = text(&column, "name")?;
         if !known_columns.contains(&name)
-            && !(source_revision >= super::PUBLIC_HEAD_NUMBER && name == "running_dirty")
+            && !(source_revision >= super::ANALYSIS_SAMPLE_REVISION && name == "running_dirty")
         {
             return Err(error(format!(
                 "Cannot rebuild account_analysis: custom column {name}; preserve or remove it before migrating"
