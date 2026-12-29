@@ -11,7 +11,7 @@ const number = (value: unknown): number | null => typeof value === 'number' && N
 const integer = (value: unknown): number | null => Number.isSafeInteger(value) ? value as number : null
 const rows = (value: unknown): unknown[] => Array.isArray(value) ? value : Object.values(replayObject(value))
 const symbolOf = (data: ReplayData, topic = '') => text(data.symbol) ?? (topic.includes('/') ? text(topic.slice(topic.indexOf('/') + 1)) : null)
-const orderKey = (symbol: string, id: string) => JSON.stringify([symbol, id])
+export const orderKey = (symbol: string, id: string) => JSON.stringify([symbol, id])
 const positionKey = (symbol: string, side: string | null) => JSON.stringify([symbol, side])
 const terminalStates = new Set(['filled', 'canceled', 'cancelled', 'rejected', 'expired'])
 const pendingCancelPhases = new Set(['request', 'returned', 'result', 'native_request', 'native_return', 'native_returned'])
