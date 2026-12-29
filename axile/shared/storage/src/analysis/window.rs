@@ -66,6 +66,14 @@ pub(super) fn project(c: &Connection, mut s: State, range: &str) -> Result<State
         .map_err(sql)?
         .unwrap_or_default(),
     );
+    Ok(s)
+}
+
+// 只有区间起点移动后，图表和缺口判断才需要重新汇总样本。
+pub(super) fn stats(c: &Connection, s: &mut State) -> Result<(), AnalysisError> {
+    if s.anchor.is_none() {
+        return Ok(());
+    }
     let stats = "SELECT count(*),count(*) FILTER(WHERE asset IS NULL),
         coalesce(sum(used),0),coalesce(sum(target_used),0),coalesce(sum(fallback),0),
         coalesce(sum(missing_target),0),coalesce(sum(missing_price),0),
@@ -77,7 +85,7 @@ pub(super) fn project(c: &Connection, mut s: State, range: &str) -> Result<State
         min(observed_at_us) FILTER(WHERE target_missing_target OR target_missing_price),
         max(observed_at_us) FILTER(WHERE target_missing_target OR target_missing_price)
         FROM analysis_sample WHERE account_id=?1 AND observed_at_us>=?2";
-    c.query_row(stats, params![s.account_id, at], |r| {
+    c.query_row(stats, params![s.account_id, s.start], |r| {
         s.observations = r.get(0)?;
         s.invalid_assets = r.get(1)?;
         s.used = r.get(2)?;
@@ -95,8 +103,7 @@ pub(super) fn project(c: &Connection, mut s: State, range: &str) -> Result<State
         s.target_skip_last = r.get(14)?;
         Ok(())
     })
-    .map_err(sql)?;
-    Ok(s)
+    .map_err(sql)
 }
 
 pub(super) fn rebase(points: &mut [Value], s: &State) {

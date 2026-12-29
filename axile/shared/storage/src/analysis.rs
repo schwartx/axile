@@ -189,6 +189,50 @@ pub(crate) fn state(
     .transpose()
 }
 
+// 暂存库与业务库按列名对齐。只借用当前行，每张非空表复用一条写入语句。
+fn copy_staged(stage: &Connection, writer: &Connection, table: &str) -> Result<(), AnalysisError> {
+    use rusqlite::types::{ToSqlOutput, ValueRef};
+
+    let mut select = stage
+        .prepare(&format!("SELECT * FROM {table}"))
+        .map_err(sql)?;
+    let mut rows = select.query([]).map_err(sql)?;
+    let mut current = rows.next().map_err(sql)?;
+    let Some(first) = current else {
+        return Ok(());
+    };
+    let names = first.as_ref().column_names();
+    let count = names.len();
+    let mut insert = writer
+        .prepare(&format!(
+            r#"INSERT OR REPLACE INTO {table}("{}") VALUES({})"#,
+            names.join(r#"",""#),
+            vec!["?"; count].join(",")
+        ))
+        .map_err(sql)?;
+    while let Some(row) = current {
+        for i in 0..count {
+            let value = match row.get_ref(i).map_err(sql)? {
+                ValueRef::Blob(_) => return Err(failure("ANALYSIS_STATE", "unexpected blob")),
+                ValueRef::Text(bytes) => {
+                    std::str::from_utf8(bytes)
+                        .map_err(|_| failure("ANALYSIS_STATE", "invalid UTF-8"))?;
+                    ValueRef::Text(bytes)
+                }
+                // 保留原 JSON 中转时非有限浮点数写成 NULL 的行为。
+                ValueRef::Real(v) if !v.is_finite() => ValueRef::Null,
+                value => value,
+            };
+            insert
+                .raw_bind_parameter(i + 1, ToSqlOutput::Borrowed(value))
+                .map_err(sql)?;
+        }
+        insert.raw_execute().map_err(sql)?;
+        current = rows.next().map_err(sql)?;
+    }
+    Ok(())
+}
+
 /// Calculate in an independent scratch database, then atomically compare and apply only changed days.
 pub fn update(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let account = request["account_id"]
@@ -273,9 +317,7 @@ pub fn update(path: &str, request: &Value) -> Result<Value, AnalysisError> {
             }
         }
         for table in TABLES.into_iter().chain(["analysis_sample"]) {
-            for row in rows(&stage, &format!("SELECT * FROM {table}"), &[])? {
-                put(&writer, table, &row)?;
-            }
+            copy_staged(&stage, &writer, table)?;
         }
         // 计算期间的新事实保留自己的脏标记。已完成的游标可以续用，明细仍由版本校验隔离。
         writer.execute("UPDATE account_analysis SET
@@ -308,10 +350,10 @@ pub fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
     crate::with_read_snapshot(Path::new(path), |c| match command {
         "status" => status(c, id),
         "chart" => chart(c, id, version, key, &q["markets"]),
-        "repairs" => manual_quotes::repairs(c, &read::guard(c, id, version, key)?),
+        "repairs" => manual_quotes::repairs(c, &read::guard_with_stats(c, id, version, key)?),
         "quote_gaps" => Ok(json!(manual_quotes::gaps(
             c,
-            &read::guard(c, id, version, key)?
+            &read::guard_with_stats(c, id, version, key)?
         )?)),
         "order_gaps" => external::order_gaps(c, &read::guard(c, id, version, key)?, q),
         "settlement_preview" => settlement::preview(c, &read::guard(c, id, version, key)?, q),
