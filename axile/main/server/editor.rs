@@ -352,6 +352,7 @@ fn prepare(
                     "unresolved-import":"error",
                     "missing-module-member":"error",
                     "unresolved-reference":"error",
+                    "unresolved-attribute":"error",
                     "missing-argument":"error",
                     "too-many-positional-arguments":"error",
                     "unknown-argument":"error",
