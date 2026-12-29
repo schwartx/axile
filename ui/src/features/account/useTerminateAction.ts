@@ -34,7 +34,7 @@ export function useTerminateAction(accountId: number, isRunning: boolean, onRequ
   const [terminating, setTerminating] = useState(false)
   // 防连点：乐观态已进 terminating 时忽略后续点击（state 闭包会旧，用 ref 立即挡）。
   const pendingRef = useRef(false)
-  // 回调用 ref 存最新引用，避免其身份变化重建 terminate（同 useExecutionRunner.settledRef）。
+  // 回调用 ref 存最新引用，避免其身份变化重建 terminate。
   const requestedRef = useRef(onRequested)
   requestedRef.current = onRequested
 

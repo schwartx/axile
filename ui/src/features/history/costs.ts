@@ -1,6 +1,5 @@
 import { displayCurrencyUnit } from '@/lib/format'
-import type { ExecuteRecord } from '@/types/api'
-import { dict, number, sideOf, shanghaiTime } from '@/features/account/executionValues'
+import { shanghaiTime } from '@/features/account/executionValues'
 export { shanghaiTime } from '@/features/account/executionValues'
 
 const amountFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
@@ -66,61 +65,6 @@ export interface CostSummary {
   estimated?: number
 }
 
-const positive = (value: unknown) => { const n = number(value); return n != null && n > 0 ? n : null }
-
-type CostRecord = Pick<ExecuteRecord, 'id' | 'execution_id' | 'created_at' | 'result'>
-
-export function costTrades(record: CostRecord): CostTrade[] {
-  return Object.entries(dict(dict(record.result).symbol_results)).flatMap(([symbol, raw]) => {
-    const result = dict(raw)
-    const tick = dict(result.first_tick)
-    const bid = positive(Array.isArray(tick.bids) ? tick.bids[0]?.[0] : undefined), ask = positive(Array.isArray(tick.asks) ? tick.asks[0]?.[0] : undefined)
-    const mid = bid != null && ask != null && ask >= bid ? (bid + ask) / 2 : null
-    const reference = mid ?? positive(tick.last_price)
-    const unitMultiplier = positive(dict(result.sizing).unit_multiplier)
-    const orders = new Map((Array.isArray(result.orders) ? result.orders : []).map(rawOrder => {
-      const order = dict(rawOrder)
-      return [String(order.order_id), sideOf(order.direction)]
-    }))
-    return (Array.isArray(result.trades) ? result.trades : []).map(rawTrade => {
-      const trade = dict(rawTrade), extra = dict(trade.extra)
-      const price = positive(trade.trade_price), quantity = positive(trade.trade_volume)
-      // 反向开仓的两个阶段可能使用不同汇率，按成交逐笔换算。
-      const rate = trade.value_conversion == null ? 1 : positive(dict(trade.value_conversion).rate)
-      const multiplier = unitMultiplier != null && rate != null ? unitMultiplier * rate : null
-      const orderSide = orders.get(String(trade.order_id))
-      const side = orderSide && orderSide !== 'none' ? orderSide : sideOf(extra.direction)
-      const value = price != null && quantity != null && multiplier != null ? price * quantity * multiplier : null
-      const cost = value != null && reference != null && side !== 'none'
-        ? (side === 'buy' ? 1 : -1) * (price! - reference) * quantity! * multiplier! : null
-      const actualTime = typeof trade.trade_time === 'string' && trade.trade_time.trim() ? shanghaiTime(trade.trade_time) : NaN
-      const timeEstimated = !Number.isFinite(actualTime)
-      const time = timeEstimated ? shanghaiTime(record.created_at) : actualTime
-      return { record_id: record.id ?? undefined, execution_id: record.execution_id, symbol, day: new Date(time + 8 * 3600000).toISOString().slice(0, 10), time, timeEstimated,
-        side, quantity, price, reference, referenceSource: mid != null ? 'mid' as const : reference != null ? 'last' as const : null,
-        value, cost, lossBp: reference != null && price != null && side !== 'none' ? (price - reference) / reference * 1e4 * (side === 'buy' ? 1 : -1) : null,
-        fee: number(extra.commission), feeCurrency: typeof extra.commission_asset === 'string' && extra.commission_asset.trim() ? extra.commission_asset : null }
-    })
-  })
-}
-
-export function summarizeCosts(trades: CostTrade[]): CostSummary {
-  const valued = trades.filter(t => t.value != null)
-  const valid = trades.filter(t => t.cost != null && t.value != null)
-  const value = valued.reduce((sum, t) => sum + t.value!, 0)
-  const coveredValue = valid.reduce((sum, t) => sum + t.value!, 0)
-  const fees: Record<string, number> = {}
-  let feeCovered = 0
-  for (const trade of trades) if (trade.fee != null && trade.feeCurrency) {
-    fees[trade.feeCurrency] = (fees[trade.feeCurrency] ?? 0) + trade.fee
-    feeCovered++
-  }
-  return { value: valued.length ? value : null, cost: valid.length ? valid.reduce((sum, t) => sum + t.cost!, 0) : null,
-    lossBp: coveredValue > 0 ? valid.reduce((sum, t) => sum + t.lossBp! * t.value!, 0) / coveredValue : null,
-    coverage: valued.length === trades.length && value > 0 ? coveredValue / value : null,
-    coveredValue, estimated: trades.filter(t => t.timeEstimated).length, covered: valid.length, count: trades.length, amountComplete: valued.length === trades.length, fees, feeCovered }
-}
-
 /** 完整执行耗时；缺失或非法值不显示为零。 */
 export function durationText(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—'
@@ -129,19 +73,37 @@ export function durationText(seconds: number | null | undefined): string {
   return `${Math.floor(rounded / 60)}m${rounded % 60}s`
 }
 
-/** 合并互不重叠的分组；有效成交额独立于完整度，不能从未知覆盖率反推。 */
+// 旧活动摘要可能只含覆盖率。只有能确定权重时才参与合并。
+function coveredAmount(summary: CostSummary) {
+  if (summary.coveredValue != null) return summary.coveredValue
+  if (summary.covered === 0) return 0
+  if (summary.coverage != null && summary.value != null) return summary.coverage * summary.value
+  return undefined
+}
+
+/** 有效成交额不依赖总金额是否完整。未知权重不能当作零，否则会偏向其他组。 */
 export function combineCosts(groups: CostSummary[]): CostSummary {
   const sum = (key: 'count' | 'covered' | 'feeCovered') => groups.reduce((total, s) => total + s[key], 0)
   const nullableSum = (key: 'value' | 'cost') => groups.some(s => s[key] != null) ? groups.reduce((total, s) => total + (s[key] ?? 0), 0) : null
-  const coveredValue = groups.reduce((total, s) => total + (s.coveredValue ?? (s.coverage != null && s.value != null ? s.coverage * s.value : 0)), 0)
   const value = nullableSum('value')
   const complete = groups.every(s => s.amountComplete)
   const fees: Record<string, number> = {}
-  for (const s of groups) for (const [currency, fee] of Object.entries(s.fees)) fees[currency] = (fees[currency] ?? 0) + fee
+  let coveredValue: number | undefined = 0
+  let weightedLoss: number | null = 0
+  let estimated: number | undefined = 0
+  for (const group of groups) {
+    const weight = coveredAmount(group)
+    if (weight == null) coveredValue = undefined
+    else if (coveredValue != null) coveredValue += weight
+    if (weight && weightedLoss != null) weightedLoss = group.lossBp == null ? null : weightedLoss + group.lossBp * weight
+    if (group.estimated == null && group.count > 0) estimated = undefined
+    else if (estimated != null) estimated += group.estimated ?? 0
+    for (const [currency, fee] of Object.entries(group.fees)) fees[currency] = (fees[currency] ?? 0) + fee
+  }
   return { value, cost: nullableSum('cost'), count: sum('count'), covered: sum('covered'), coveredValue,
-    lossBp: coveredValue > 0 ? groups.reduce((total, s) => total + (s.lossBp ?? 0) * (s.coveredValue ?? ((s.coverage ?? 0) * (s.value ?? 0))), 0) / coveredValue : null,
-    coverage: complete && value != null && value > 0 ? coveredValue / value : null,
-    amountComplete: complete, fees, feeCovered: sum('feeCovered'), estimated: groups.reduce((total, s) => total + (s.estimated ?? 0), 0) }
+    lossBp: coveredValue && weightedLoss != null ? weightedLoss / coveredValue : null,
+    coverage: complete && value != null && value > 0 && coveredValue != null ? coveredValue / value : null,
+    amountComplete: complete, fees, feeCovered: sum('feeCovered'), estimated }
 }
 
 export const lossClass = (loss: number | null | undefined) => loss == null || loss === 0 ? 'text-ink-3' : loss > 0 ? 'text-warn' : 'text-accent'

@@ -235,6 +235,11 @@ export function getAccountActivity(
   return apiGet<AccountActivityList>(`/account/${id}/activity${queryString(params)}`, signal)
 }
 
+/** 单次执行的原生成交，和按品种展开使用相同的成本字段。 */
+export function getActivityTrades(id: number, executionId: string, signal: AbortSignal): Promise<CostTrade[]> {
+  return apiGet(`/account/${id}/activity/executions/${encodeURIComponent(executionId)}/trades`, signal)
+}
+
 /** 实时按品种汇总。 */
 export function getActivitySymbols(
   id: number,

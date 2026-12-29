@@ -9,12 +9,6 @@ export function number(value: unknown): number | null {
   const n = Number(value)
   return Number.isFinite(n) ? n : null
 }
-function string(value: unknown): string { return typeof value === 'string' ? value : '' }
-export function sideOf(value: unknown): 'buy' | 'sell' | 'none' {
-  const side = string(value).toLowerCase()
-  return side === 'buy' || side === 'sell' ? side : 'none'
-}
-
 export function shanghaiTime(value: string): number {
   // 执行索引的 time_ms 含微秒尾数。日期解析只保留毫秒，补回余下三位。
   const micros = value.match(/\.[0-9]{3}([0-9]{1,3})/)?.[1]

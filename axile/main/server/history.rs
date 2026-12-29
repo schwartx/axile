@@ -20,6 +20,10 @@ pub(super) fn routes() -> Router<App> {
             "/account/{account_id}/activity/symbols",
             get(activity_symbols),
         )
+        .route(
+            "/account/{account_id}/activity/executions/{execution_id}/trades",
+            get(execution_trades),
+        )
         .route("/account/execute_records/{account_id}", get(records))
         .route(
             "/account/execute_records/{account_id}/{record_id}",
@@ -95,6 +99,15 @@ async fn activity_symbols(
     })
     .await
     .map(raw_json)
+}
+
+async fn execution_trades(
+    State(app): State<App>,
+    Path((id, execution)): Path<(i64, String)>,
+) -> Result<Response> {
+    app.db(move |path| history::snapshot(path, |c| journal::execution_trades(c, id, &execution)))
+        .await
+        .map(raw_json)
 }
 
 async fn records(State(app): State<App>, Path(id): Path<i64>, q: Params) -> Result<Response> {
