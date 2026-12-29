@@ -5,7 +5,7 @@ use std::time::Duration;
 use axile_storage::python::json_to_py;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::future_into_py;
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::{sync::watch, task::JoinSet};
 use tonic::Status;
 
@@ -23,15 +23,9 @@ impl Manager {
             .ok_or_else(|| Status::failed_precondition("账户尚未连接或会话未就绪，请先连接账户"))
     }
 
-    pub(super) fn sessions(&self) -> Value {
-        let mut sessions = json!({});
-        for (id, process) in self.running() {
-            sessions[id.to_string()] = json!({
-                "config_key":process.identity.config_key,
-                "connection":{"worker_alive":true,"status":"unknown"}
-            });
-        }
-        sessions
+    pub(super) fn live_config_key(&self, id: i64) -> Option<String> {
+        self.current(id)
+            .map(|process| process.identity.config_key.clone())
     }
 
     pub(super) async fn schedule_idle(&self) -> Result<bool> {

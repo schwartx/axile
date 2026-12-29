@@ -82,19 +82,20 @@ impl Service {
     }
 
     async fn public_account(&self, account: Value) -> Result<Json<Value>> {
-        let sessions = self.manager()?.sessions();
+        let id = account["id"].as_i64().unwrap();
+        let live_config_key = self.manager()?.live_config_key(id);
         let hash = crate::notification_hash(
             self.config["default_account_notification_code"]
                 .as_str()
                 .unwrap(),
         );
         tokio::task::spawn_blocking(move || {
-            let id = account["broker_type"].as_str().unwrap();
-            let fields = crate::broker_registry::account_fields(id)
+            let broker_type = account["broker_type"].as_str().unwrap();
+            let fields = crate::broker_registry::account_fields(broker_type)
                 .map_err(|e| Error::invalid(*e.details))?;
             let request = json!({
-                "live_sessions": sessions, "default_notification_hash": hash,
-                "broker_fields": {id: fields},
+                "live_config_key": live_config_key, "default_notification_hash": hash,
+                "broker_fields": {broker_type: fields},
             });
             Ok(Json(db::public_account(account, &request)?))
         })
