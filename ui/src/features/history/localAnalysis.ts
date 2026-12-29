@@ -65,7 +65,7 @@ export interface CostView {
   summary: LocalResult['summary']
   unknown: number
   rows: { symbol: string; buy?: CostSummary; sell?: CostSummary; hasUnknownSide: boolean }[]
-  detail: { symbol: string; side: string; result: LocalResult } | null
+  detail: { symbol: string; side: string; summary: CostSummary } | null
 }
 export interface FeeResult {
   preview: { sized: PreviewMode; target: PreviewMode } | null
