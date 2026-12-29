@@ -34,7 +34,7 @@ impl SymbolExecution {
         } else {
             self.futures
                 .as_ref()
-                .is_none_or(|p| (long, short) == p.target)
+                .is_none_or(|p| same(long, p.target.0) && same(short, p.target.1))
         }
     }
 
@@ -268,7 +268,7 @@ impl SymbolExecution {
             parent: order.parent.clone(),
             target,
             clear_sides: self.clear_sides,
-            protect: self.futures.as_ref().map(|p| p.protect),
+            protect: self.futures.as_ref().and_then(|p| p.protect),
             token,
             buy: order.buy,
             qty: order.quantity,
@@ -411,12 +411,70 @@ impl Resident {
 
 #[derive(Default)]
 pub struct FuturesRun {
-    protect: bool,
+    protect: Option<bool>,
     pub(crate) target: (f64, f64),
     legs: std::collections::VecDeque<crate::futures::TargetLeg>,
 }
 
 impl SymbolExecution {
+    pub(crate) fn dispatch_sides(
+        &mut self,
+        position: &crate::sizing::PlanPosition,
+        goal: (f64, f64),
+    ) -> Dispatch {
+        self.baseline = Some(position.net());
+        let reduced = (position.long.min(goal.0), position.short.min(goal.1));
+        let close = !same(position.long, reduced.0) || !same(position.short, reduced.1);
+        let open = !same(goal.0, reduced.0) || !same(goal.1, reduced.1);
+        // 即使净仓不变，也须在开仓前和最终结算核对两侧持仓。
+        self.futures = Some(FuturesRun {
+            target: reduced,
+            ..Default::default()
+        });
+        (
+            close.then_some(reduced.0 - reduced.1),
+            open,
+            !close && !open,
+        )
+    }
+
+    pub(crate) fn start_sides(
+        &mut self,
+        book: &Resident,
+        symbol: &str,
+        goal: (f64, f64),
+        opening: bool,
+    ) -> LedgerResult<()> {
+        let (_, long, short, ..) = book.position_quantities(symbol)?;
+        let target = if opening {
+            goal
+        } else {
+            self.futures
+                .as_ref()
+                .ok_or_else(|| runtime("缺少减仓目标"))?
+                .target
+        };
+        let mut run = FuturesRun {
+            target,
+            ..Default::default()
+        };
+        let offset = if opening { "open" } else { "close" };
+        if !same(long, target.0) {
+            if (target.0 > long) != opening {
+                return Err(runtime("多头持仓变化，需重新规划"));
+            }
+            run.legs.push_back((opening, offset, (target.0, short)));
+        }
+        if !same(short, target.1) {
+            if (target.1 > short) != opening {
+                return Err(runtime("空头持仓变化，需重新规划"));
+            }
+            run.legs.push_back((!opening, offset, target));
+        }
+        self.futures = Some(run);
+        Ok(())
+    }
+
     pub(crate) fn start_futures(
         &mut self,
         book: &Resident,
@@ -428,7 +486,7 @@ impl SymbolExecution {
         self.phase_target = None;
         self.futures = Some(FuturesRun {
             // 只有清仓和保护今仓的调仓进入分腿计划。
-            protect: !clear,
+            protect: Some(!clear),
             target: goal,
             legs: legs.into(),
         });
@@ -458,7 +516,10 @@ impl SymbolExecution {
             .ok_or_else(|| runtime("期货执行上下文已结束"))?;
         if advance {
             if book.session.execution.reservations.contains_key(symbol)
-                || !plan.legs.front().is_some_and(|leg| leg.2 == position)
+                || !plan
+                    .legs
+                    .front()
+                    .is_some_and(|leg| same(leg.2 .0, position.0) && same(leg.2 .1, position.1))
             {
                 return Err(runtime("开平持仓尚未确认，停止后续下单"));
             }
@@ -467,13 +528,15 @@ impl SymbolExecution {
         let Some(&(buy, offset, (next_long, next_short))) = plan.legs.front() else {
             return Ok(false);
         };
-        book.validate_futures_order(
-            symbol,
-            !buy,
-            ((next_long - next_short) - (long - short)).abs(),
-            offset != "open",
-            plan.protect,
-        )?;
+        if let Some(protect) = plan.protect {
+            book.validate_futures_order(
+                symbol,
+                !buy,
+                ((next_long - next_short) - (long - short)).abs(),
+                offset != "open",
+                protect,
+            )?;
+        }
         Ok(true)
     }
 }

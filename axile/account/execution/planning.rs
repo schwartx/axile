@@ -70,8 +70,28 @@ pub(in crate::runtime) fn codes(fields: &Value, name: &str) -> HashSet<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|v| v.as_str().unwrap().to_owned())
+        .map(|v| {
+            let code = v.as_str().unwrap();
+            if fields["signal_hedge"] == true {
+                side(code).map_or(code, |(symbol, _)| symbol)
+            } else {
+                code
+            }
+            .to_owned()
+        })
         .collect()
+}
+
+pub(super) fn side(symbol: &str) -> Option<(&str, bool)> {
+    let (base, suffix) = symbol.split_once(':')?;
+    if base.is_empty() || base.trim() != base {
+        return None;
+    }
+    match suffix {
+        "LONG" => Some((base, false)),
+        "SHORT" => Some((base, true)),
+        _ => None,
+    }
 }
 
 pub(in crate::runtime) fn targets(
@@ -80,22 +100,32 @@ pub(in crate::runtime) fn targets(
     closed: HashSet<String>,
 ) -> crate::runtime::Result<engine::Targets> {
     let mut current = Vec::new();
+    let mut sides = (facts["signal_hedge"] == true).then(std::collections::BTreeMap::new);
     for (symbol, value) in facts["curr_target"].as_object().unwrap() {
         let weight = value
             .as_f64()
             .ok_or_else(|| crate::runtime::Error::invalid("目标数量无效"))?;
         // 历史目标仅用于展示。实际持仓在每次规划时单独补零，含撤单期间新增的持仓。
         if weight != 0. {
-            current.push((symbol.clone(), weight));
+            if let Some(pairs) = sides.as_mut() {
+                let (base, short) = side(symbol).ok_or_else(|| Error::invalid("目标缺少方向"))?;
+                pairs.entry(base.to_owned()).or_insert([0_f64; 2])[usize::from(short)] = weight;
+            } else {
+                current.push((symbol.clone(), weight));
+            }
         }
     }
-    Ok(engine::Targets::from((
+    let mut targets = engine::Targets::from((
         current,
         closed,
         codes(facts, "forbidden_symbols"),
         codes(facts, "risk_symbols"),
         futures,
-    )))
+    ));
+    if let Some(pairs) = sides {
+        targets.set_sides(pairs);
+    }
+    Ok(targets)
 }
 
 pub(super) fn prepare_plan(

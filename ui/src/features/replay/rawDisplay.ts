@@ -12,7 +12,7 @@ export async function rawDisplayManifest(executionId: string, signal?: AbortSign
   closeRawDisplay(executionId)
   const [wasm] = await (await import('@/lib/wasmResources')).wasmResource('raw').read()
   signal?.throwIfAborted()
-  const reader = new RawReader(executionId, () => {}, () => {}, wasm)
+  const reader = new RawReader(executionId, wasm)
   const canceled = () => reader.close()
   signal?.addEventListener('abort', canceled, { once: true })
   try {

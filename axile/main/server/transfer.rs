@@ -413,17 +413,21 @@ async fn install_package(app: App, dir: tempfile::TempDir) -> Result<Value> {
         )
     })
     .await??;
-    let roots = &report["algorithm_directories"];
-    if roots.as_array().is_some_and(|dirs| !dirs.is_empty()) {
-        let source_root = app
-            .transfer
-            .local()?
-            .root
-            .join("algorithms")
-            .join(report["source_id"].as_str().unwrap());
-        super::init::register_algorithms(&app, source_root, roots.clone()).await?;
-    }
+    register_code(
+        &app,
+        report["source_id"].as_str().unwrap(),
+        report["algorithm_directories"].clone(),
+    )
+    .await?;
     Ok(report["receipt"].clone())
+}
+
+async fn register_code(app: &App, source: &str, roots: Value) -> Result<()> {
+    if roots.as_array().is_some_and(|dirs| !dirs.is_empty()) {
+        let source_root = app.transfer.local()?.root.join("algorithms").join(source);
+        super::init::register_algorithms(app, source_root, roots).await?;
+    }
+    Ok(())
 }
 
 async fn acknowledge(State(app): State<App>, Input(body): Input<Value>) -> Result<Json<Value>> {
@@ -452,7 +456,10 @@ async fn prepare_move(
     let requester = q.get("requester").unwrap_or_default().to_owned();
     write(app, move |local| {
         let report = local
-            .run("prepare_direct", json!({"plan":plan,"requester":requester}))
+            .run(
+                "prepare_direct",
+                json!({"plan":plan,"requester":requester,"algorithm_directories":local.algorithms}),
+            )
             .map_err(|_| Error::new(409, "无法创建在线迁移清单"))?;
         Ok(super::raw_json(serde_json::to_vec(&report)?))
     })
@@ -467,10 +474,10 @@ async fn recording(
     let report = app
         .operation(
             storage::run,
-            json!({"action":"direct_file","batch":batch,"name":name}),
+            json!({"action":"direct_file","batch":batch,"name":name,"algorithm_directories":app.config["algorithm_directories"]}),
         )
         .await
-        .map_err(|_| Error::new(404, "迁移录制不可用"))?;
+        .map_err(|_| Error::new(404, "迁移文件不可用"))?;
     serve(
         PathBuf::from(report["path"].as_str().unwrap()),
         headers,
