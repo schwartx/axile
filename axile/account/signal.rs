@@ -146,9 +146,26 @@ impl Account {
         };
         let source = &config["quote_source"];
         let follow = config["follow_account_id"].as_i64();
-        if op == "signal_contract" {
+        if matches!(op, "signal_contracts" | "signal_contract") {
+            // 仅本次换算共用校验后的来源，下一批重新核对账户及市场。
             let plugin = parameter_plugin(&self.path, &config, &market)?;
-            return Ok(public::read(&plugin, &Value::Null, "signal_contract", &args)?.value);
+            let convert = |input: &Value| {
+                public::read(&plugin, &Value::Null, "signal_contract", input).map(|r| r.value)
+            };
+            if op == "signal_contract" {
+                return convert(&args);
+            }
+            let mut contracts = json!({});
+            for input in args
+                .as_array()
+                .ok_or_else(|| Error::invalid("缺少模拟合约参数"))?
+            {
+                let symbol = input["symbol"]
+                    .as_str()
+                    .ok_or_else(|| Error::invalid("缺少模拟合约品种"))?;
+                contracts[symbol] = convert(input)?;
+            }
+            return Ok(contracts);
         }
         let symbols: Vec<String> = serde::Deserialize::deserialize(&args["symbols"])?;
         if op == "signal_securities" {

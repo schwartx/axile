@@ -233,22 +233,24 @@ fn load(
             trades.push(trade);
         }
     }
-    exclude_known(c, account, &mut trades)?;
-    Ok(trades)
+    let known = native_matches(c, account, &trades)?;
+    Ok(trades
+        .into_iter()
+        .zip(known)
+        .filter_map(|(trade, found)| (!found).then_some(trade))
+        .collect())
 }
 
 // 只保留本批待查身份。原生成交可能在补录窗口之外，按账户和品种读取。
-fn exclude_known(
+fn native_matches(
     c: &Connection,
     account: i64,
-    trades: &mut Vec<Trade>,
-) -> Result<(), AnalysisError> {
-    if let [t] = trades.as_slice() {
-        if known(c, account, t)? {
-            trades.clear();
-        }
-        return Ok(());
+    trades: &[Trade],
+) -> Result<Vec<bool>, AnalysisError> {
+    if let [t] = trades {
+        return Ok(vec![known(c, account, t)?]);
     }
+    let mut found = vec![false; trades.len()];
     for history in [true, false] {
         let identity = |t: &Trade| (t.symbol.clone(), candidate_id(t));
         let mut pending = BTreeSet::new();
@@ -277,9 +279,13 @@ fn exclude_known(
                 }
             }
         }
-        trades.retain(|t| t.history.is_some() != history || pending.contains(&identity(t)));
+        for (t, matched) in trades.iter().zip(&mut found) {
+            if t.history.is_some() == history {
+                *matched = !pending.contains(&identity(t));
+            }
+        }
     }
-    Ok(())
+    Ok(found)
 }
 
 pub(super) fn effective(
@@ -307,19 +313,47 @@ fn known(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError>
     .map_err(sql)
 }
 
-fn recorded(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError> {
-    Ok(known(c,account,t)? || c.prepare_cached("SELECT 1 FROM account_trade WHERE account_id=?1 AND ctp_trade_key(json_extract(supplement,'$.key'))=?2")
-        .map_err(sql)?.exists(params![account,trade_key(&t.key)]).map_err(sql)?)
+// 预览和保存分别在各自事务内核对。只保留本次请求中尚未补录的规范化键。
+fn checked_trades(
+    c: &Connection,
+    account: i64,
+    trades: Vec<Trade>,
+) -> Result<impl Iterator<Item = (Trade, bool)>, AnalysisError> {
+    let native = native_matches(c, account, &trades)?;
+    let mut pending = BTreeSet::new();
+    for (t, matched) in trades.iter().zip(&native) {
+        if !matched {
+            pending.insert(trade_key(&t.key));
+        }
+    }
+    if !pending.is_empty() {
+        let mut statement = c
+            .prepare_cached(
+                "SELECT ctp_trade_key(json_extract(supplement,'$.key')) FROM account_trade
+             WHERE account_id=?1 AND supplement IS NOT NULL",
+            )
+            .map_err(sql)?;
+        let mut rows = statement.query([account]).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            if let Some(key) = row.get::<_, Option<String>>(0).map_err(sql)? {
+                pending.remove(&key);
+                if pending.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    // 首次出现即消费该键。预览忽略后续重复，保存按输入顺序遇到冲突就回滚。
+    Ok(trades.into_iter().zip(native).map(move |(trade, matched)| {
+        let first = pending.remove(&trade_key(&trade.key));
+        (trade, first && !matched)
+    }))
 }
 
 pub(super) fn candidates(c: &Connection, state: &State, q: &Value) -> Result<Value, AnalysisError> {
-    let mut missing = Vec::new();
-    let mut seen = BTreeSet::new();
-    for t in parse(state, q)? {
-        if seen.insert(trade_key(&t.key)) && !recorded(c, state.account_id, &t)? {
-            missing.push(t);
-        }
-    }
+    let missing: Vec<_> = checked_trades(c, state.account_id, parse(state, q)?)?
+        .filter_map(|(trade, available)| available.then_some(trade))
+        .collect();
     Ok(json!({"trades":missing}))
 }
 
@@ -390,9 +424,9 @@ pub(super) fn save(c: &Connection, state: &State, q: &Value) -> Result<(), Analy
     let account = state.account_id;
     let trades = parse(state, q)?;
     validate_history(c, state, &trades)?;
-    for t in trades {
+    for (t, available) in checked_trades(c, account, trades)? {
         let time = time_us::parse(&t.time).map_err(|e| failure("INVALID_REQUEST", e))?;
-        let inserted = !recorded(c, account, &t)?
+        let inserted = available
             && c.execute(
                 "INSERT INTO account_trade(account_id,trade_key,trade_time_us,supplement,execution_id)
              VALUES(?1,'supplement:'||?2,?3,?4,(SELECT execution_id FROM executerecord WHERE account_id=?1 AND id=json_extract(?4,'$.history.record_id'))) ON CONFLICT DO NOTHING",
