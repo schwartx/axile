@@ -70,7 +70,7 @@ required = (
     'persist_execution_state', 'freeze_execution_input', 'freeze_execution_after_assets',
     'queue_next_retry', 'queue_enqueue', 'queue_recover', 'queue_claim', 'queue_fail', 'queue_release',
     'migration_current', 'migration_check', 'migration_upgrade', 'migration_downgrade',
-    'execution_notification_context', 'execution_result_view',
+    'execution_notification_context',
     'list_execution_events_json', 'list_execution_artifacts_json',
     'account_public', 'cash_flow_operation', 'account_archive', 'execution_read', 'supplement_create_group',
     'resident_accounts', 'notifications_get_system_json',

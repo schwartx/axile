@@ -157,22 +157,6 @@ fn business_request(stage: &str, request_json: &str) -> Result<Value, AnalysisEr
 }
 
 #[pyfunction]
-fn execution_result_view(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAny>> {
-    let result = py
-        .detach(|| {
-            let request = crate::json_codec::parse(request_json)
-                .map_err(|error| AnalysisError::new("INVALID_REQUEST", error))?;
-            Ok(crate::execution_view::from_facts(
-                &request["result"],
-                &request["before_account_assets"],
-                &request["input"],
-            ))
-        })
-        .map_err(raise)?;
-    json_to_py(py, &result)
-}
-
-#[pyfunction]
 fn execution_notification_context(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAny>> {
     let result = py
         .detach(|| {
@@ -522,7 +506,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_bytes_operations(m)?;
     m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;
-    m.add_function(wrap_pyfunction!(execution_result_view, m)?)?;
     m.add("NativeError", m.py().get_type::<NativeError>())?;
     Ok(())
 }

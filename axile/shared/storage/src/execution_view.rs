@@ -741,6 +741,16 @@ fn remaining(assets: &Value) -> Option<Remaining<'_>> {
 }
 
 fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value {
+    let before = if before.is_null() {
+        &result["before_account_assets"]
+    } else {
+        before
+    };
+    let before = if before.as_object().is_some_and(|o| o.is_empty()) {
+        &Value::Null
+    } else {
+        before
+    };
     let after = &result["account_assets"];
     let before_positions = positions(before);
     let after_positions = positions(after);
@@ -806,7 +816,19 @@ pub(crate) fn from_facts(result: &Value, before: &Value, input: &Value) -> Value
             "forced": stop["forced"].as_bool(),
         });
     }
-    if let Some(symbols) = view["reconciliation"]["symbols"].as_array_mut() {
+    sizing_weights(&mut view["reconciliation"], input);
+    view
+}
+
+#[cfg(feature = "python")]
+pub fn evidence_reconciliation(result: &Value, before: &Value, input: &Value) -> Value {
+    let mut report = reconciliation(result, before, OrderPrices::Confirmed);
+    sizing_weights(&mut report, input);
+    report
+}
+
+fn sizing_weights(report: &mut Value, input: &Value) {
+    if let Some(symbols) = report["symbols"].as_array_mut() {
         for row in symbols {
             let Some(symbol) = row["symbol"].as_str() else {
                 continue;
@@ -823,22 +845,12 @@ pub(crate) fn from_facts(result: &Value, before: &Value, input: &Value) -> Value
             }
         }
     }
-    view
 }
 
 pub(crate) fn build(result: &Value, before: &Value, prices: OrderPrices) -> Value {
-    let before = if before.is_null() {
-        &result["before_account_assets"]
-    } else {
-        before
-    };
-    let before = if before.as_object().is_some_and(|o| o.is_empty()) {
-        &Value::Null
-    } else {
-        before
-    };
     let mut view = json!({"success":result["success"],"execution_time":result["execution_time"],
-        "summary":{},"outcome_symbols":[],"reconciliation":reconciliation(result,before,prices)});
+        "summary":{},"outcome_symbols":[]});
+    view["reconciliation"] = reconciliation(result, before, prices);
     for key in [
         "status",
         "error",
