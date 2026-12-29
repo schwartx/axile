@@ -1,10 +1,9 @@
 import { DiagnosticHost } from '@/features/diagnostics/Diagnostics'
 import { SignalSetupPage } from '@/pages/setup/SignalSetupPage'
-import { accountSettingsSections, accountSettingsUrl, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
 import { AccountEditGuard } from '@/features/account/AccountEditGuard'
 import { LocalEditorPage } from '@/features/editor/LocalEditorPage'
 import { useEffect, useState } from 'react'
-import { createBrowserRouter, matchPath, Navigate, useParams, useLocation, Outlet, ScrollRestoration } from 'react-router'
+import { createBrowserRouter, matchPath, Navigate, Outlet, ScrollRestoration } from 'react-router'
 import { RouterProvider } from 'react-router/dom'
 import { AccountConnectionAlerts } from '@/features/account/AccountConnectionAlerts'
 import { AppShell } from '@/components/AppShell'
@@ -44,17 +43,6 @@ import {
 } from '@/pages/setup/AccountSteps'
 
 const offlineEditorPath = /^(\/|\/portfolios\/[^/]+\/edit|\/accounts\/[^/]+\/edit\/notification|\/settings\/notification)$/
-
-// 旧收藏和已打开的详情页仍可带筛选、分页和展开位置返回。
-function LegacySignalJournal() {
-  const { id } = useParams()
-  const { pathname, search, hash, state } = useLocation()
-  const path = `/accounts/${id}/executions`
-  const visit = state?.signalVisit
-  const next = visit?.path === pathname + search
-    ? { ...state, signalVisit: { ...visit, path: path + search } } : state
-  return <Navigate replace to={{ pathname: path, search, hash }} state={next} />
-}
 
 /** 已完成初始化后的正常应用：单点驱动共享领域状态轮询 + 执行实时态 SSE + 滚动复位/恢复。跨两个布局分支。 */
 function ConfiguredApp() {
@@ -117,12 +105,6 @@ function Application() {
   return <ConfiguredApp />
 }
 
-function LegacyAccountSettings({ section }: { section: AccountSettingsSection }) {
-  const { id } = useParams()
-  const location = useLocation()
-  return <Navigate replace to={accountSettingsUrl({ ...location, pathname: '/accounts/' + id }, Number(id), section)} />
-}
-
 const router = createBrowserRouter([
   { path: 'editor', element: <LocalEditorPage /> },
   {
@@ -139,20 +121,13 @@ const router = createBrowserRouter([
           { path: 'quotes/function', element: <SignalFunctionPage section="quotes" />, handle: { fullBleed: true } },
           { path: 'notification', element: <AccountEditNotificationPage />, handle: { fullBleed: true } },
           ] },
-          ...accountSettingsSections.filter(section => section !== 'holdings' && section !== 'notification').map(section => ({
-            path: 'accounts/:id/edit/' + section, element: <LegacyAccountSettings section={section} />,
-          })),
-          { path: 'accounts/:id/holdings', element: <LegacyAccountSettings section="holdings" /> },
           { path: 'accounts/:id/history', element: <AccountHistoryPage /> },
-          { path: 'accounts/:id/signals', element: <LegacySignalJournal /> },
           { path: 'accounts/:id/executions', element: <AccountExecutionsPage /> },
           { path: 'accounts/:id/executions/:executionId', element: <ExecutionDetailPage /> },
           { path: 'accounts/:id/executions/:executionId/replay', element: <ExecutionReplayPage />, handle: { fullBleed: true } },
           { path: 'portfolios', element: <PortfoliosPage /> },
           { path: 'portfolios/:id/edit', element: <PortfolioEditPage />, handle: { fullBleed: true } },
           { path: 'settings/notification', element: <SystemEditNotificationPage />, handle: { fullBleed: true } },
-          { path: 'settings', element: <Navigate to="/?settings=alert" replace /> },
-          { path: 'settings/advanced', element: <Navigate to="/?settings=advanced" replace /> },
           { path: '*', element: <Placeholder title="页面不存在" milestone="—" /> },
         ],
       },
