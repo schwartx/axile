@@ -7,7 +7,14 @@ fn finite(v: Option<f64>) -> Option<f64> {
     v.filter(|v| v.is_finite())
 }
 use rusqlite::{Connection, Statement};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
+
+pub(crate) struct TransactionPage {
+    pub total: usize,
+    pub transactions: Value,
+    pub fees: Value,
+}
 
 pub(crate) struct TransactionReader<'a> {
     sizing: Statement<'a>,
@@ -22,7 +29,9 @@ impl<'a> TransactionReader<'a> {
         &mut self,
         record: i64,
         fills: &[Trade],
-    ) -> Result<Vec<serde_json::Value>, AnalysisError> {
+        offset: usize,
+        limit: usize,
+    ) -> Result<TransactionPage, AnalysisError> {
         let sizing: BTreeMap<String, (Option<f64>, Option<f64>)> = self
             .sizing
             .query_map([record], |row| {
@@ -42,8 +51,12 @@ impl<'a> TransactionReader<'a> {
                 groups.push((&trade.symbol, &trade.side, vec![trade]));
             }
         }
-        let mut output = Vec::new();
-        for (symbol, side, trades) in groups {
+        // 分组后才分页，同组的所有成交共同决定均价、费用和时间范围。
+        let total = groups.len();
+        let mut rows = Vec::new();
+        let mut fees = Vec::new();
+        for (idx, (symbol, side, trades)) in groups.into_iter().enumerate().skip(offset).take(limit)
+        {
             let quantity: f64 = trades.iter().map(|trade| trade.quantity.unwrap()).sum();
             let price = trades.iter().all(|trade| trade.price.is_some()).then(|| {
                 trades
@@ -72,8 +85,40 @@ impl<'a> TransactionReader<'a> {
                 summary.push(*trade);
             }
             let (before, target_quantity) = sizing.get(symbol).copied().unwrap_or_default();
-            output.push(serde_json::json!({"symbol":symbol,"side":side,"quantity":quantity,"price":finite(price),"reference":finite(reference),"referenceSource":trades[0].reference_source,"time":time as f64 / 1000.0,"endTime":end as f64 / 1000.0,"timeEstimated":trades.iter().any(|t|t.estimated),"before":before,"target":target_quantity,"summary":summary.output()}));
+            rows.push(json!([
+                idx,
+                symbol,
+                side,
+                quantity,
+                finite(price),
+                finite(reference),
+                trades[0].reference_source,
+                time as f64 / 1000.0,
+                end as f64 / 1000.0,
+                trades.iter().any(|t| t.estimated),
+                before,
+                target_quantity,
+                summary.value,
+                summary.cost,
+                summary.loss_bp(),
+                summary.coverage(),
+                summary.covered,
+                summary.count,
+                summary.amount_complete(),
+                summary.fee_count
+            ]));
+            for (currency, (amount, _)) in summary.fees {
+                fees.push(json!([idx, currency, amount]));
+            }
         }
-        Ok(output)
+        Ok(TransactionPage {
+            total,
+            transactions: json!({"columns":[
+                "idx","symbol","side","quantity","price","reference","reference_source",
+                "time","end_time","time_estimated","before","target","value","cost","loss_bp",
+                "coverage","covered","count","amount_complete","fee_covered"
+            ],"rows":rows}),
+            fees: json!({"columns":["transaction_idx","currency","value"],"rows":fees}),
+        })
     }
 }

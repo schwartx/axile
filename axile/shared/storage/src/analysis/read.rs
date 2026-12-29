@@ -628,39 +628,13 @@ pub(crate) fn detail(
     let attempts = crate::fact_attempts::AttemptReader::new(c)
         .map_err(sql)?
         .read(record)?;
-    let rows = crate::fact_transactions::TransactionReader::new(c)
+    let trades = crate::fact_transactions::TransactionReader::new(c)
         .map_err(sql)?
-        .read(record, &r.trades)?;
-    let mut transactions = Vec::new();
-    let mut fees = Vec::new();
-    for (idx, t) in rows.iter().enumerate() {
-        let mut value = t.clone();
-        value["idx"] = json!(idx);
-        value["reference_source"] = t["referenceSource"].clone();
-        value["end_time"] = t["endTime"].clone();
-        value["time_estimated"] = t["timeEstimated"].clone();
-        for (snake, camel) in [
-            ("value", "value"),
-            ("cost", "cost"),
-            ("loss_bp", "lossBp"),
-            ("coverage", "coverage"),
-            ("covered", "covered"),
-            ("count", "count"),
-            ("amount_complete", "amountComplete"),
-            ("fee_covered", "feeCovered"),
-        ] {
-            value[snake] = t["summary"][camel].clone();
-        }
-        for (currency, amount) in t["summary"]["fees"].as_object().unwrap() {
-            if idx >= offset && idx < offset + limit {
-                fees.push(json!({"transaction_idx":idx,"currency":currency,"value":amount}));
-            }
-        }
-        transactions.push(value);
-    }
+        .read(record, &r.trades, offset, limit)?;
     let mut next = serde_json::Map::new();
     let mut tables = serde_json::Map::new();
-    let next_offset = |len| (len > offset + limit).then_some(offset + limit);
+    let end = offset.saturating_add(limit);
+    let next_offset = |len| (len > end).then_some(end);
     next.insert("positions".into(), json!(next_offset(positions.len())));
     let page = positions
         .into_iter()
@@ -673,7 +647,6 @@ pub(crate) fn detail(
         "positions".into(),
         json!({"columns":["idx","symbol","quantity","direction"], "rows":page}),
     );
-    let total = transactions.len();
     for (name, values, columns) in [
         (
             "attempts",
@@ -695,32 +668,6 @@ pub(crate) fn detail(
                 "memory_reason_code",
             ],
         ),
-        (
-            "transactions",
-            transactions,
-            vec![
-                "idx",
-                "symbol",
-                "side",
-                "quantity",
-                "price",
-                "reference",
-                "reference_source",
-                "time",
-                "end_time",
-                "time_estimated",
-                "before",
-                "target",
-                "value",
-                "cost",
-                "loss_bp",
-                "coverage",
-                "covered",
-                "count",
-                "amount_complete",
-                "fee_covered",
-            ],
-        ),
     ] {
         next.insert(name.into(), json!(next_offset(values.len())));
         let values = values
@@ -735,10 +682,10 @@ pub(crate) fn detail(
             .collect::<Vec<_>>();
         tables.insert(name.into(), table(&values, &columns));
     }
-    tables.insert(
-        "transaction_fees".into(),
-        table(&fees, &["transaction_idx", "currency", "value"]),
-    );
+    let total = trades.total;
+    next.insert("transactions".into(), json!(next_offset(total)));
+    tables.insert("transactions".into(), trades.transactions);
+    tables.insert("transaction_fees".into(), trades.fees);
     let more = next.values().filter_map(Value::as_u64).min();
     Ok(
         json!({"schema_version":1,"version":version,"record_id":record,"header":header,"summary":snake_summary(&summary(&r.trades)),"tables":tables,"next_offsets":next,"next_offset":more,"total":total}),
