@@ -712,37 +712,39 @@ fn symbol_row(
 }
 
 // 显式清仓核对实际剩仓。净仓为零仍可能同时持有多空两侧。
-fn remaining(assets: &Value, symbol: &str) -> Option<(f64, f64)> {
+type Remaining<'a> = HashMap<&'a str, Option<(f64, f64)>>;
+
+fn remaining(assets: &Value) -> Option<Remaining<'_>> {
     if degraded(assets) || assets["positions_known"] == false {
         return None;
     }
-    let (mut long, mut short) = (0., 0.);
+    let mut positions = Remaining::new();
     for p in assets["positions"].as_array()? {
-        if p["symbol"].as_str()?.is_empty() {
-            return None;
-        }
-        if p["symbol"] != symbol {
-            continue;
-        }
-        let qty = number(&p["volume"])?;
-        if qty == 0. {
-            continue;
-        }
-        match text(&p["direction"]).to_uppercase().as_str() {
-            "空头" | "SHORT" => short += qty.abs(),
-            "多头" | "LONG" => long += qty.abs(),
-            "净" | "NET" if qty < 0. => short -= qty,
-            "净" | "NET" => long += qty,
-            _ => return None,
-        }
+        // 缺少品种会使整份快照不可信。已知品种的异常只影响该品种。
+        let symbol = p["symbol"].as_str().filter(|s| !s.is_empty())?;
+        let entry = positions.entry(symbol).or_insert(Some((0., 0.)));
+        *entry = entry.and_then(|(mut long, mut short)| {
+            let qty = number(&p["volume"])?;
+            if qty != 0. {
+                match text(&p["direction"]).to_uppercase().as_str() {
+                    "空头" | "SHORT" => short += qty.abs(),
+                    "多头" | "LONG" => long += qty.abs(),
+                    "净" | "NET" if qty < 0. => short -= qty,
+                    "净" | "NET" => long += qty,
+                    _ => return None,
+                }
+            }
+            Some((long, short))
+        });
     }
-    Some((long, short))
+    Some(positions)
 }
 
 fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value {
     let after = &result["account_assets"];
     let before_positions = positions(before);
     let after_positions = positions(after);
+    let balances = std::cell::LazyCell::new(|| remaining(after));
     let mut symbols = Vec::new();
     if let Some(results) = result["symbol_results"].as_object() {
         for (symbol, value) in results.iter().filter(|(_, v)| v.is_object()) {
@@ -769,7 +771,12 @@ fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value 
                 let legs = if pending {
                     None
                 } else {
-                    remaining(after, symbol)
+                    balances.as_ref().and_then(|values| {
+                        values
+                            .get(symbol.as_str())
+                            .copied()
+                            .unwrap_or(Some((0., 0.)))
+                    })
                 };
                 let reached = legs.map(|(long, short)| long == 0. && short == 0.);
                 row["reached"] = json!(reached);
