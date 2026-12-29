@@ -199,6 +199,9 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
     let (_, header) = run.engine.ledger.lock().asset_basis(Some(&run.key))?;
     let account = broker.account()?;
     let candidates = tradable(targets);
+    let stock_simulation = account.plugin.id() == "rebalance_signal"
+        && account.instrument_kind() == "stock"
+        && candidates.clone().any(|(_, weight)| weight > 0.);
     let keys: Vec<_> = candidates.clone().map(|(s, _)| s.to_owned()).collect();
     let mut instruments = broker.specs(&keys)?;
     let mut required = Vec::new();
@@ -221,7 +224,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
                 _ => false,
             };
             // 零目标无需换算。真正需要平仓的品种在执行前统一订阅。
-            if weight != 0. && !unchanged {
+            if (weight != 0. || stock_simulation) && !unchanged {
                 required.push(symbol);
             }
             rows.push((symbol, weight, rule, unchanged));
@@ -230,6 +233,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
     let mut quotes = broker.request_quotes(&required, QuoteUse::Snapshot, &instruments)?;
     let pricing = pricing::Pricing::new(&account, &header, candidates, &quotes)?;
     let mut plans = Vec::new();
+    let mut stock_weights = Vec::new();
     let mut errors = Vec::new();
     for (symbol, weight, rule, unchanged) in rows {
         let instrument = instruments.remove(symbol);
@@ -323,12 +327,34 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             strategy.tick = rules.tick;
             strategy.instrument = instrument.map(|row| (row, cap));
         }
+        if stock_simulation {
+            stock_weights.push(weight);
+        }
         plans.push(Plan {
             symbol: symbol.into(),
             pricing: spec,
             option,
             rules,
         });
+    }
+    // 和预览使用相同的目标换算。先释放账本锁，再由模拟柜台按本轮盘口核算资金。
+    if stock_simulation {
+        let quantities = {
+            let book = run.engine.ledger.lock();
+            let planning = book.planning(plans.iter().map(|p| p.symbol.as_str()));
+            let mut quantities = serde_json::Map::new();
+            for (plan, weight) in plans.iter().zip(stock_weights) {
+                if let Some(target) = planning
+                    .preview(&plan.symbol, weight, &plan.pricing)?
+                    .values
+                    .2
+                {
+                    quantities.insert(plan.symbol.clone(), target.into());
+                }
+            }
+            quantities
+        };
+        broker.query("stock_budget", Value::Object(quantities))?;
     }
     Ok(engine::Reply {
         plans: Some(plans),
