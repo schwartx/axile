@@ -127,13 +127,12 @@ impl Local {
             return Ok(rows);
         }
         let mut parameters = self.lookup("signal_parameters", &json!({"symbols":symbols}))?;
-        for s in symbols {
-            let q = &book.quotes[s];
-            let mut params = parameters[s].take();
-            ensure!(params.is_object(), "{s} 缺少保证金和费率参数");
-            let mut c = if self.market == "cn_futures" {
-                self.futures(s, q, params)?
-            } else {
+        if self.market != "cn_futures" {
+            let mut batch = Vec::with_capacity(symbols.len());
+            for s in symbols {
+                let q = &book.quotes[s];
+                let mut params = parameters[s].take();
+                ensure!(params.is_object(), "{s} 缺少保证金和费率参数");
                 if let Some(mode) = self.config["follow_margin_mode"]
                     .as_str()
                     .filter(|m| *m != "account")
@@ -143,8 +142,17 @@ impl Local {
                 if !self.config["follow_leverage"].is_null() {
                     params["leverage"] = self.config["follow_leverage"].clone();
                 }
-                self.lookup("signal_contract",&json!({"symbol":s,"mark":q["mark_price"],"rate":q["quote_to_base_rate"],"params":params}))?
-            };
+                batch.push(json!({"symbol":s,"mark":q["mark_price"],"rate":q["quote_to_base_rate"],"params":params}));
+            }
+            parameters = self.lookup("signal_contracts", &Value::Array(batch))?;
+        }
+        for s in symbols {
+            let q = &book.quotes[s];
+            let mut c = parameters[s].take();
+            if self.market == "cn_futures" {
+                ensure!(c.is_object(), "{s} 缺少保证金和费率参数");
+                c = self.futures(s, q, c)?;
+            }
             let fields = c.as_object_mut().context("模拟合约无效")?;
             let history = fields.remove("history_required") == Some(Value::Bool(true));
             let bound = fields.remove("price_bound").and_then(|b| b.as_f64());
