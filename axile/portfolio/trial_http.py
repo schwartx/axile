@@ -72,7 +72,8 @@ def _read(path, request, session):
 
 
 def _write(path, response, now):
-    meta = dict(at=now, headers=dict(response.headers), encoding=response.encoding, reason=response.reason)
+    headers = {k: response.headers[k] for k in ("Content-Type", "Content-Language") if k in response.headers}
+    meta = dict(at=now, headers=headers, encoding=response.encoding, reason=response.reason)
     with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as f:
         f.write(json.dumps(meta).encode() + b"\n")
         f.write(response.content)
@@ -80,7 +81,7 @@ def _write(path, response, now):
         os.replace(f.name, path)
 
 
-def _requests_view(prefix: str, output: dict[str, str]) -> ModuleType:
+def _requests_view(prefix: str, output: dict[str, str], namespace: dict[str, object]) -> ModuleType:
     import requests
 
     class TrialSession(requests.Session):
@@ -97,9 +98,13 @@ def _requests_view(prefix: str, output: dict[str, str]) -> ModuleType:
                 self._sending = False
 
         def _send_trial(self, request, **kwargs):
+            # 仅按脚本声明的完整 URL 复用只读 POST，不能消费文件或流式请求体。
+            declared = namespace.get("TRIAL_READ_ONLY_POSTS")
+            cacheable = request.method == "GET" and request.body is None
+            if request.method == "POST" and isinstance(declared, (list, tuple, set, frozenset)):
+                cacheable = request.url in declared and isinstance(request.body, (bytes, str, type(None)))
             if (
-                request.method != "GET"
-                or request.body is not None
+                not cacheable
                 or kwargs.get("stream", self.stream)
                 or kwargs.get("cert", self.cert)
                 or request.hooks.get("response")
@@ -108,8 +113,11 @@ def _requests_view(prefix: str, output: dict[str, str]) -> ModuleType:
                 or "no-store" in str(request.headers.get("Cache-Control", "")).lower()
             ):
                 return super().send(request, **kwargs)
+            body = request.body.encode() if isinstance(request.body, str) else request.body
             identity = [
+                request.method,
                 request.url,
+                sha256(body).hexdigest() if body is not None else None,
                 sorted(request.headers.items()),
                 kwargs.get("verify", self.verify),
                 kwargs.get("proxies"),
@@ -143,8 +151,11 @@ def _requests_view(prefix: str, output: dict[str, str]) -> ModuleType:
     def get(url, params=None, **kwargs):
         return request("GET", url, params=params, **kwargs)
 
+    def post(url, data=None, json=None, **kwargs):
+        return request("POST", url, data=data, json=json, **kwargs)
+
     view = ModuleType("requests")
-    vars(view).update(vars(requests), Session=TrialSession, session=TrialSession, get=get, request=request)
+    vars(view).update(vars(requests), Session=TrialSession, session=TrialSession, get=get, post=post, request=request)
     return view
 
 
@@ -157,8 +168,9 @@ def trial_namespace(prefix: str, output: dict[str, str]) -> dict[str, object]:
         module = builtins.__import__(name, globals, locals, fromlist, level)
         if level == 0 and module.__name__ == "requests" and name.split(".")[0] == "requests":
             if view is None:
-                view = _requests_view(prefix, output)
+                view = _requests_view(prefix, output, namespace)
             return view
         return module
 
-    return {"__builtins__": {**vars(builtins), "__import__": load}}
+    namespace = {"__builtins__": {**vars(builtins), "__import__": load}}
+    return namespace

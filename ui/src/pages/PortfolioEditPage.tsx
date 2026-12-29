@@ -431,7 +431,7 @@ export function PortfolioEditPage() {
                     </button>
                     <Tooltip arrow content={<>
                       {calc.cacheEnabled && calc.cacheStatus && <div className="mb-1 font-medium">{calc.cacheStatus}</div>}
-                      仅试跑时复用相同 GET 请求的结果，最长 24 小时。刷新会重新取数，关闭会清空缓存。正式调仓不受影响。
+                      试跑可复用 GET 和脚本通过 TRIAL_READ_ONLY_POSTS 声明的只读 POST 请求。完整网址和请求内容须一致，最长 24 小时。刷新会重新取数，关闭会清空缓存。正式调仓不受影响。
                     </>}>
                       <button type="button" aria-label="试跑缓存说明" onClick={event => event.currentTarget.focus()}
                         className="grid size-6 cursor-help place-items-center rounded text-ink-3 hover:text-ink-1 focus-visible:outline-accent">
@@ -452,15 +452,15 @@ export function PortfolioEditPage() {
                       textClassName="text-surface"
                     />
                   </button>
-                  {calc.cacheEnabled && (
+                  <div inert={!calc.cacheEnabled} className={`overflow-hidden transition-[width,opacity,margin] duration-200 motion-reduce:transition-none ${calc.cacheEnabled ? 'w-8 opacity-100' : '-ml-2 w-0 opacity-0'}`}>
                     <Tooltip arrow content="重新获取数据并试跑">
                       <button type="button" aria-label="重新获取数据并试跑" onClick={calc.refreshCache}
                         disabled={!calc.canRun || saving}
                         className={`${TRIAL_BUTTON} w-8 px-0! bg-fill text-ink-2 hover:text-accent`}>
-                        <RefreshCw size={14} className="shrink-0" />
+                        <RefreshCw size={14} className={calc.refreshingCache ? "motion-safe:animate-spin" : undefined} />
                       </button>
                     </Tooltip>
-                  )}
+                  </div>
                   <span role="status" className="sr-only">{calc.cacheStatus}</span>
                 </div>
                 {calc.blockedReason && <p className="text-xs text-ink-3">{calc.blockedReason}</p>}

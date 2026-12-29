@@ -29,6 +29,7 @@ export interface CustomCalcValidation {
   cacheEnabled: boolean
   toggleCache: () => void
   refreshCache: () => void
+  refreshingCache: boolean
   cacheStatus: string
   validating: boolean
   /** 原始校验结果（含 target 权重），供结果区渲染。 */
@@ -134,6 +135,7 @@ export function useCustomCalcValidation(
   })
   const { running: validating, result, editorResult, stale, run } = trial
 
+  const [refreshingCache, setRefreshingCache] = useState(false)
   const info = token && result?.cacheToken === token && result.trialAccountId === contextAccountId ? result.http_cache : null
   const at = info?.hit ?? info?.saved
   const label = info?.hit ? (info.saved ? '部分使用缓存' : '使用缓存') : '已获取新数据'
@@ -142,7 +144,11 @@ export function useCustomCalcValidation(
   return {
     cacheEnabled: !!token,
     toggleCache: () => changeCache(!token),
-    refreshCache: () => { void run(draft => execute(draft, changeCache(true))) },
+    refreshingCache,
+    refreshCache: () => {
+      setRefreshingCache(true)
+      void run(draft => execute(draft, changeCache(true))).finally(() => setRefreshingCache(false))
+    },
     cacheStatus,
     validating,
     result,
