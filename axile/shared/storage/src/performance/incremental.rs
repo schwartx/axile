@@ -2,6 +2,9 @@
 use super::*;
 use crate::analysis::{self, State};
 use crate::error::AnalysisError;
+use crate::replay::ENGINE_VERSION;
+use serde_json::{json, Value};
+
 fn error(e: impl ToString) -> AnalysisError {
     analysis::failure("ANALYSIS_COMPUTE", e.to_string())
 }
@@ -15,7 +18,7 @@ fn advance(
     let a = counters(&runtime.executable);
     let b = counters(&runtime.target);
     let fallback = runtime.fallback_count;
-    runtime.push(item, item.time, true)?;
+    runtime.push(item)?;
     let delta = |p: &Participants, prev: [usize; 3]| {
         let [used, mt, mp] = counters(p);
         let balance = p
@@ -37,8 +40,6 @@ fn advance(
 
 pub(crate) fn point(value: Value) -> Result<Point, AnalysisError> {
     let mut v = value;
-    v["date"] = v["day"].clone();
-    v["observed_at"] = v["observed_at_us"].clone();
     v["sizing_fallback"] = json!(v["sizing_fallback"] == 1);
     serde_json::from_value(v).map_err(error)
 }
@@ -163,7 +164,6 @@ fn hydrate(
         );
     }
     Ok(RangeState {
-        key: s.range_key.clone(),
         start: s.start.clone(),
         count: s.observations as usize,
         invalid_assets: s.invalid_assets as usize,
@@ -174,8 +174,6 @@ fn hydrate(
         target: participants(c, s, "target")?,
         fallback_days,
         fallback_count: s.fallback_count as usize,
-        fallback_ranges: Vec::new(),
-        in_fallback: false,
     })
 }
 
@@ -205,13 +203,10 @@ fn initial(
     fee: f64,
     reader: &mut crate::fact_observation::ObservationReader<'_>,
 ) -> Result<RangeState, AnalysisError> {
-    let start = bounds(c, account).map_err(analysis::sql)?.0.unwrap_or(0);
-    let mut seed = RangeBaseline {
-        key: "all",
-        cutoff: start,
-        candidate: None,
-        fallback_equity: None,
-    };
+    let start = first_observation(c, account)
+        .map_err(analysis::sql)?
+        .unwrap_or(0);
+    let mut fallback_equity = None;
     let mut q=c.prepare("SELECT max(id) FROM executerecord WHERE account_id=?1 AND result_staged=0 GROUP BY created_at_us ORDER BY created_at_us").map_err(analysis::sql)?;
     for id in q
         .query_map([account], |r| r.get(0))
@@ -220,15 +215,14 @@ fn initial(
         let item = reader
             .read(account, id.map_err(analysis::sql)?)
             .map_err(error)?;
-        seed.push(&item);
-        if seed.candidate.is_some() {
-            break;
+        if baseline_eligible(&item) {
+            return RangeState::new(item.time, item.asset, fee).map_err(error);
+        }
+        if fallback_equity.is_none() && item.time >= start {
+            fallback_equity = item.asset.filter(|asset| *asset > 0.0);
         }
     }
-    let (time, equity) = seed
-        .candidate
-        .map_or((start, seed.fallback_equity), |(t, v)| (t, Some(v)));
-    RangeState::new("all", time, equity, fee, true).map_err(error)
+    RangeState::new(start, fallback_equity, fee).map_err(error)
 }
 
 pub(crate) fn compute(
@@ -337,25 +331,12 @@ pub(crate) fn compute(
     } else {
         analysis::rows(source,"SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?2 AND day<?3 ORDER BY day DESC LIMIT 1",&[&account,&key,&first])?.pop().map(point).transpose()?
     };
-    let result = runtime
-        .finish(
-            &json!({"backtest_weight_type":"cs","backtest_fee_rate":fee}),
-            0,
-            true,
-            seed.as_ref(),
-        )
-        .map_err(error)?;
-    let points = result.points.into_iter().skip(1).collect::<Vec<_>>();
+    let points = runtime.finish(seed.as_ref()).map_err(error)?;
     for p in &points {
         let mut body = serde_json::to_value(p).map_err(error)?;
-        let body = body.as_object_mut().unwrap();
-        let day = body.remove("date").unwrap();
-        body.insert("day".into(), day);
-        body.remove("observed_at");
-        body.insert("observed_at_us".into(), json!(p.observed_at));
-        body.insert("account_id".into(), json!(account));
-        body.insert("range_key".into(), json!(key));
-        analysis::put(stage, "analysis_day", &Value::Object(body.clone()))?;
+        body["account_id"] = json!(account);
+        body["range_key"] = json!(key);
+        analysis::put(stage, "analysis_day", &body)?;
     }
     crate::analysis::contribution::advance(source, stage, &mut saved, &points, reset)?;
     analysis::put(

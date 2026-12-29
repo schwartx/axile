@@ -85,7 +85,7 @@ pub(crate) mod maintenance_ops;
 pub(crate) mod migrations;
 pub(crate) mod notification_context;
 pub(crate) mod notifications;
-pub mod performance;
+mod performance;
 pub(crate) mod portfolio_ops;
 #[cfg(feature = "python")]
 pub mod python;
@@ -161,8 +161,8 @@ pub mod server {
     pub use crate::notifications::{
         claim as notification_claim, context_data as notification_context_data,
         finish as notification_finish, get_system as system_notification,
-        preview as notification_preview, record_system as notification_record_system,
-        recover as notification_recover, system_event as notification_is_system,
+        preview as notification_preview, recover as notification_recover,
+        system_event as notification_is_system,
     };
     pub use crate::receipts::{lock_supervisor, recover_on_startup};
     pub use crate::time_check::{

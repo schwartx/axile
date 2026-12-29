@@ -314,6 +314,9 @@ typedef struct {
    and query_exercise(order_ref). Both exercise requests return {order_ref,status}.
    income_start null -> earliest date, income day -> Income[] (account.proto)
    history_trades [orders] -> fills
+     Each order carries known_fills keyed by trade ID with {volume,price}.
+     Verify all known fills against the complete order, then return only
+     missing fills. Do not supplement an order with conflicting evidence.
    history_prices {symbol,closes,currency?} -> {close_ms:price}, closes in ms
    signal_parameters [symbols] -> {symbol:parameters} on a trading session
    signal_parameters {symbols,fee_bps,tiers} on a market-only session with

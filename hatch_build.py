@@ -65,7 +65,7 @@ if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
 required = (
     'AccountWorker', 'broker_manifests', 'AccountClock', 'Store', 'cash_flow_operation', 'close_database', 'journal', 'activity_symbols', 'execution_records',
     'execution_record_detail', 'asset_snapshots',
-    'account_performance', 'analysis_query', 'analysis_save_quotes', 'analysis_update', 'account_returns', 'latest_execution_event', 'latest_cash_flow_change', 'last_execution', 'account_directory',
+    'analysis_query', 'analysis_save_quotes', 'analysis_update', 'account_returns', 'latest_execution_event', 'latest_cash_flow_change', 'last_execution', 'account_directory',
     'analysis_commit_confirmed',
     'persist_execution_state', 'freeze_execution_input', 'freeze_execution_after_assets',
     'queue_next_retry', 'queue_enqueue', 'queue_recover', 'queue_claim', 'queue_fail', 'queue_release',
