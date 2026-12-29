@@ -42,7 +42,9 @@ export function AlgorithmTemplates({ broker, info, value, invalid, onChange }: {
   const templates = useMemo(() => parse(raw), [raw])
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const [undo, setUndo] = useState<{ name: string; before: AlgorithmRef; applied: AlgorithmRef } | null>(null)
+  const [undo, setUndo] = useState<{ name: string; before: AlgorithmRef; applied: string } | null>(null)
+  // 账户页会将与已保存配置相同的草稿替换为原对象。后续改动参数才取消撤销。
+  if (undo && JSON.stringify(value.params) !== undo.applied) setUndo(null)
   const input = useRef<HTMLInputElement>(null)
   const compatible = (templates ?? []).filter(row => !validateAlgorithmParams({ ...info.default_params, ...row.params }, info))
   const close = () => { setDraft(null); setError('') }
@@ -66,11 +68,11 @@ export function AlgorithmTemplates({ broker, info, value, invalid, onChange }: {
         const template = compatible[choice]
         if (!template) return
         const applied = { method: value.method, params: structuredClone(template.params) }
-        setUndo({ name: template.name, before: structuredClone(value), applied })
+        setUndo({ name: template.name, before: structuredClone(value), applied: JSON.stringify(applied.params) })
         onChange(applied)
       }} />
     {!templates && <span role="alert" className="text-sm text-warn">无法读取本地模板</span>}
-    {undo && value === undo.applied && <span role="status" className="flex min-w-0 items-center gap-2 text-sm text-ink-2">
+    {undo && <span role="status" className="flex min-w-0 items-center gap-2 text-sm text-ink-2">
       <span className="truncate">已套用「{undo.name}」</span>
       <button type="button" className="shrink-0 text-accent hover:underline" onClick={() => { onChange(undo.before); setUndo(null) }}>撤销</button>
     </span>}
