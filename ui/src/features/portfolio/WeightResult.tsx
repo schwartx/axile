@@ -4,7 +4,7 @@ import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { previewSymbolControls, type TrialSymbolControls } from '@/lib/api/portfolios'
 import { useRead } from '@/lib/hooks/useRead'
 import { WeightBars } from '@/components/viz/WeightBars'
-import { formatTargetWeight, targetDirectionClass, targetWeightSummary } from './portfolioCardSummary'
+import { formatTargetWeight, targetDirectionClass, targetWeightSummary } from '@/features/portfolio/portfolioCardSummary'
 
 /** 试跑通过的返回权重清单；结果带 / panel 已提供分层，内容不套卡片壳。 */
 export function WeightResult({ controls, target, mode = 'weight', quantityUnit = '' }: {
@@ -21,7 +21,6 @@ export function WeightResult({ controls, target, mode = 'weight', quantityUnit =
   const effective = data ?? target
   const changes = data ? targetWeightSummary(target, mode).entries.filter(({ symbol }) => !effective[symbol]) : []
   const summary = targetWeightSummary(effective, mode)
-  const entries = summary.entries.map(({ symbol, weight }) => [symbol, weight] as [string, number])
   return (
     <div>
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 text-[14px]">
@@ -43,10 +42,10 @@ export function WeightResult({ controls, target, mode = 'weight', quantityUnit =
           </div></>}
         </dl>
       </div>
-      {entries.length === 0 ? (
+      {summary.activeCount === 0 ? (
         changes.length === 0 && <p className="text-[14px] text-ink-3">返回空仓 {'{}'}</p>
       ) : (
-        <WeightBars weights={entries} format={mode === 'quantity' ? 'quantity' : 'raw'} quantityUnit={quantityUnit} />
+        <WeightBars rows={summary.entries} format={mode === 'quantity' ? 'quantity' : 'raw'} quantityUnit={quantityUnit} />
       )}
       {changes.length > 0 && <ul className="mt-2 border-t border-line pt-2 text-[13px]">
         {changes.map(({ symbol, weight }) => {

@@ -2,7 +2,7 @@ import { WeightBars } from '@/components/viz/WeightBars'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { SkeletonLines } from '@/components/ui/Skeleton'
 import type { useTargetSnapshot } from '@/lib/hooks/useTargetSnapshot'
-import { formatTargetWeight, targetDirectionClass, portfolioTargetSummary } from './portfolioCardSummary'
+import { formatTargetWeight, targetDirectionClass, type PortfolioTargetSummary } from '@/features/portfolio/portfolioCardSummary'
 
 type TargetSnapshotState = ReturnType<typeof useTargetSnapshot>
 
@@ -11,12 +11,11 @@ type TargetSnapshotState = ReturnType<typeof useTargetSnapshot>
  * 排版与试跑结果（WeightResult）同构（摘要行 + WeightBars），来源由面板头部的
  * 生效/试跑分段显式命名；快照特有的加载 / 错误 / 空态在这里收口。
  */
-export function SnapshotResult({ weights, contextKey, blockedReason, quantityUnit = '' }: {
+export function SnapshotResult({ weights, summary, contextKey, blockedReason, quantityUnit = '' }: {
+  summary: PortfolioTargetSummary | null
   weights: TargetSnapshotState; contextKey?: string | number; blockedReason?: string; quantityUnit?: string
 }) {
   const mode = weights.data?.target_mode
-  const summary = portfolioTargetSummary(weights.data ?? { weights: {}, calculated_at: null, source: null, execution_id: null, context_account_id: null })
-  const entries = summary.entries.map(({ symbol, weight }) => [symbol, weight] as [string, number])
 
   return (
     <div>
@@ -37,10 +36,10 @@ export function SnapshotResult({ weights, contextKey, blockedReason, quantityUni
       {!weights.loading && !weights.error && !weights.data?.calculated_at && (
         <p className="text-[13.5px] text-ink-3">{blockedReason ?? '尚无目标持仓，点击右上角刷新按钮计算。'}</p>
       )}
-      {!weights.loading && !weights.error && weights.data?.calculated_at && entries.length === 0 && (
+      {!weights.loading && !weights.error && weights.data?.calculated_at && summary?.activeCount === 0 && (
         <p className="text-[13.5px] text-ink-3">当前目标为空仓。</p>
       )}
-      {entries.length > 0 && (
+      {summary && summary.activeCount > 0 && (
         <>
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 text-[14px]">
             {mode === 'quantity' && <span className="font-[550] text-ink-2">目标持仓</span>}
@@ -61,7 +60,7 @@ export function SnapshotResult({ weights, contextKey, blockedReason, quantityUni
               </div></>}
             </dl>
           </div>
-          <WeightBars weights={entries} format={mode === 'quantity' ? 'quantity' : 'raw'} quantityUnit={quantityUnit} />
+          <WeightBars rows={summary.entries} format={mode === 'quantity' ? 'quantity' : 'raw'} quantityUnit={quantityUnit} />
         </>
       )}
     </div>
