@@ -12,8 +12,8 @@
 import { OverflowText } from '@/components/ui/OverflowText'
 
 interface WeightBarsProps {
-  /** 品种 → 权重。组件内统一过滤零权重并按 |w| 降序，调用方无需预处理。 */
-  weights: Record<string, number> | Array<readonly [string, number]>
+  /** 已过滤且按绝对值降序排列的目标摘要。 */
+  rows: readonly { readonly symbol: string; readonly weight: number }[]
   /** 数值格式：百分比、原始权重或带方向的目标持仓。 */
   format?: 'percent' | 'raw' | 'quantity'
   /** 数量模式的交易接口单位；未知时留空。 */
@@ -21,15 +21,12 @@ interface WeightBarsProps {
   className?: string
 }
 
-export function WeightBars({ weights, format = 'percent', quantityUnit = '', className = '' }: WeightBarsProps) {
-  const rows = (Array.isArray(weights) ? weights.slice() : Object.entries(weights))
-    .filter(([, w]) => Number.isFinite(w) && Math.abs(w) > (format === 'quantity' ? 0 : 1e-9))
-    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+export function WeightBars({ rows, format = 'percent', quantityUnit = '', className = '' }: WeightBarsProps) {
   if (rows.length === 0) return null
-  const max = Math.abs(rows[0][1])
+  const max = Math.abs(rows[0].weight)
   return (
     <div className={`grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)_max-content] gap-x-3 ${className}`} role="list" aria-label={format === 'quantity' ? '目标持仓' : '品种权重'}>
-      {rows.map(([sym, w]) => (
+      {rows.map(({ symbol: sym, weight: w }) => (
         <div key={sym} role="listitem" className="col-span-3 grid grid-cols-subgrid items-center py-1.5 text-[14.5px]">
           <OverflowText className="font-[520] text-ink-1" text={sym} />
           <div aria-hidden className="h-1.5 min-w-0">

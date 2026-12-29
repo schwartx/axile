@@ -1,22 +1,18 @@
 import { marketLabel } from '@/stores/brokers'
-import { useCallback } from 'react'
 import { BackLink } from '@/components/ui/BackLink'
 import { Card, Chip } from '@/components/ui/Card'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { shanghaiLabel } from '@/features/history/costs'
-import { getPortfolioTargetSnapshot } from '@/lib/api/portfolios'
-import { useRead } from '@/lib/hooks/useRead'
-import type { Portfolio } from '@/types/api'
+import type { ReadState } from '@/lib/hooks/useRead'
+import type { Portfolio, TargetWeightSnapshot } from '@/types/api'
 
 /** 保存的源码和目标始终可读，归档详情没有试跑及保存入口。 */
-export function ArchivedPortfolioDetail({ portfolio, onChanged }: {
+export function ArchivedPortfolioDetail({ portfolio, snapshot, onChanged }: {
   portfolio: Portfolio
+  snapshot: Pick<ReadState<TargetWeightSnapshot>, 'data' | 'loading' | 'error' | 'refresh'>
   onChanged: () => void | Promise<void>
 }) {
-  const snapshot = useRead(useCallback((signal: AbortSignal) => getPortfolioTargetSnapshot(portfolio.id!, signal), [portfolio.id]), {
-    queryKey: `archived-portfolio:${portfolio.id}:snapshot`,
-  })
   return <section className="space-y-4 p-5">
     <BackLink to="/portfolios?archived=1" label="返回已归档组合" />
     <Card className="space-y-4 p-6">
