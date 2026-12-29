@@ -564,6 +564,7 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         Value::Null
     };
     // 传送使用独立连接。附件没有账户列，按执行归属合并通知，提交失败时不发布。
+    #[cfg(feature = "runtime")]
     let evidence = c
         .prepare(
             "SELECT account_id FROM incoming.execution_event
@@ -576,6 +577,7 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         .collect::<Result<_, _>>()
         .map_err(err)?;
     tx.commit().map_err(err)?;
+    #[cfg(feature = "runtime")]
     crate::changes::publish_import(Path::new(path), evidence);
     Ok(result)
 }
