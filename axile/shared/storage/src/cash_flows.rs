@@ -281,8 +281,25 @@ pub(crate) fn sync_one(
         c.execute("UPDATE account_cash_flow SET direction=?2,amount=?3,occurred_at_us=?4,status='pending',revision=revision+1,updated_at_us=?5 WHERE id=?1",params![before["id"].as_i64(),direction,amount,time,now]).map_err(analysis::sql)?;
         return Ok(true);
     }
-    let duplicate: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND source='manual' AND status='active' AND direction=?2 AND amount=?3)",params![account,direction,amount],|row|row.get(0)).map_err(analysis::sql)?;
-    c.execute("INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,external_id,status,note,created_at_us,updated_at_us) VALUES(?1,?2,?3,?4,'broker',?5,?6,?7,?8,?8)",params![account,direction,amount,time,external,if cancelled {"void"} else if duplicate || statement_active(c,account,time)? {"pending"} else {"active"},note,now]).map_err(analysis::sql)?;
+    let status = if cancelled {
+        "void"
+    } else {
+        let duplicate: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM account_cash_flow WHERE account_id=?1 AND source='manual' AND status='active' AND direction=?2 AND amount=?3)",
+            params![account, direction, amount],
+            |row| row.get(0),
+        ).map_err(analysis::sql)?;
+        if duplicate || statement_active(c, account, time)? {
+            "pending"
+        } else {
+            "active"
+        }
+    };
+    c.execute(
+        "INSERT INTO account_cash_flow(account_id,direction,amount,occurred_at_us,source,external_id,status,note,created_at_us,updated_at_us)
+         VALUES(?1,?2,?3,?4,'broker',?5,?6,?7,?8,?8)",
+        params![account, direction, amount, time, external, status, note, now],
+    ).map_err(analysis::sql)?;
     Ok(true)
 }
 fn write(c: &Connection, account: i64, r: &Value) -> Result<Value, AnalysisError> {
@@ -340,7 +357,7 @@ pub fn operation(path: &str, r: &Value) -> Result<Value, AnalysisError> {
                 if r["status"] == "pending" && r["source"] == "broker" {
                     let direction = r["direction"].as_str().unwrap();
                     let amount = r["amount"].as_f64().unwrap();
-                    let mut candidates=analysis::rows(c,"SELECT id,revision,occurred_at_us FROM account_cash_flow WHERE account_id=?1 AND source='manual' AND status='active' AND direction=?2 AND amount=?3 ORDER BY occurred_at_us DESC LIMIT 100",&[&account,&direction,&amount])?;
+                    let mut candidates=analysis::rows(c,"SELECT id,revision,occurred_at_us FROM account_cash_flow WHERE account_id=?1 AND source='manual' AND status='active' AND direction=?2 AND amount=?3 ORDER BY occurred_at_us DESC,id DESC LIMIT 100",&[&account,&direction,&amount])?;
                     for candidate in &mut candidates {
                         candidate["occurred_at"] = json!(time_us::format(
                             candidate["occurred_at_us"].as_i64().unwrap()
