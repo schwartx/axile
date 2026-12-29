@@ -1,3 +1,4 @@
+import type { DiagnosticEditor } from '@/features/diagnostics/pythonException'
 import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
 import { useEffect, useMemo, useState } from 'react'
 import { RefreshCw, TriangleAlert } from 'lucide-react'
@@ -11,6 +12,7 @@ import { useErrorPresentation, type ErrorIntent } from '@/lib/errorPresentation'
 export type ErrorNoticeVariant = 'section' | 'compact' | 'mutation' | 'stale'
 
 interface ErrorNoticeProps {
+  diagnosticEditor?: DiagnosticEditor
   title: string
   error: unknown | null
   networkFeedback?: 'default' | 'global-only'
@@ -28,6 +30,7 @@ interface ErrorNoticeProps {
 /** 常挂错误槽：出现/收起只走 grid-fr 布局流，不额外叠加淡入或位移动效。 */
 export function ErrorNotice({
   title,
+  diagnosticEditor,
   error,
   intent,
   networkFeedback,
@@ -91,7 +94,7 @@ export function ErrorNotice({
           </div>
           {hasError && current && <div className={embedded ? 'mt-1' : undefined}>
             {evidence.length > 0 && <div className="mt-1 text-xs text-ink-3">{evidence.map(item => item.label + ' · ' + item.value).join('　')}</div>}
-            <DiagnosticButton target={current.operation} />
+            <DiagnosticButton target={current.operation} failure={{ title, message: current.message }} editor={diagnosticEditor} />
           </div>}
 
         </div>

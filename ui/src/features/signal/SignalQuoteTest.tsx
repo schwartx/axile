@@ -76,7 +76,8 @@ export function QuoteDetails({ quote, error, currency }: SignalQuoteTestResult['
   </div>
 }
 
-export function SignalQuoteTest({ draft, examples, onValidate }: {
+export function SignalQuoteTest({ draft, examples, onValidate, onReveal }: {
+  onReveal: (line: number) => void
   draft: SignalDraft
   examples: string[]
   onValidate?: () => boolean
@@ -188,7 +189,9 @@ export function SignalQuoteTest({ draft, examples, onValidate }: {
           <TriangleAlert className="shrink-0 text-warn" size={14} aria-hidden />
           <p role="alert" className="min-w-0 flex-1 break-words text-warn">{stale ? '上次：' : ''}{reason}</p>
         </div>}
-        <DiagnosticButton target={result?.operation ?? errorOperation(error)} />
+        <DiagnosticButton target={result?.operation ?? errorOperation(error)}
+          failure={error ? { title: '行情测试失败', message: reason } : undefined}
+          editor={custom && !stale ? { script: 'fetch_quotes', revealLine: onReveal } : undefined} />
       </Card>
     </aside>
   )

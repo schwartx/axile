@@ -1,14 +1,26 @@
-import { useEffect, useState } from 'react'
-import { Copy, Download, RotateCw } from 'lucide-react'
-import { CenteredModal } from '@/components/ui/CenteredModal'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, Copy, Download, FileText, RotateCw, Share2, TriangleAlert } from 'lucide-react'
 import { create } from 'zustand'
 import { useLocation } from 'react-router'
+import { CenteredModal } from '@/components/ui/CenteredModal'
+import { Segmented } from '@/components/ui/Segmented'
 import type { Operation } from '@/lib/api/operation'
-import { useDiagnostic } from './diagnostics'
+import { useDiagnostic, type Report } from './diagnostics'
+import { pythonException, type DiagnosticEditor } from './pythonException'
 
-const plainText = 'max-h-[40dvh] select-text overflow-auto rounded-lg bg-fill p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-ink-1 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-accent'
+const PythonErrorLine = lazy(() => import('./PythonErrorLine'))
+const plainText = 'min-w-0 select-text wrap-anywhere whitespace-pre-wrap font-mono text-xs leading-relaxed text-ink-2'
 const link = 'inline-flex min-h-7 cursor-pointer items-center gap-1 rounded text-[13px] text-accent underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-accent'
 const button = 'inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-line px-3 text-[13px] text-ink-2 hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent'
+
+interface Selection {
+  target: Operation
+  failure?: { title: string; message: string }
+  editor?: DiagnosticEditor
+}
+
+type Tab = 'details' | 'share'
+type ExceptionDetail = ReturnType<typeof pythonException>
 
 /** Show confirmed decisions only. The original progress remains authoritative
  * even if the matching decoder or the last block has not arrived yet. */
@@ -31,88 +43,178 @@ function download(text: string, runId: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-// Python puts the exception and the innermost frame at the end.
-function showError(node: HTMLPreElement | null) {
-  if (node) node.scrollTop = node.scrollHeight
+function Timeline({ report, failure, exceptions }: {
+  report: Report; failure?: Selection['failure']; exceptions: ExceptionDetail[]
+}) {
+  // A matching line highlights a step without turning it into a business conclusion.
+  const locations = exceptions.flatMap(({ frame }) => frame ? ['第 ' + frame.line + ' 行'] : [])
+  const title = failure?.title ?? (exceptions.length ? 'Python 异常' : undefined)
+  return <aside className="quiet-scrollbar min-h-0 min-w-0 border-t border-line bg-bg p-4 md:overflow-y-auto md:overscroll-contain md:border-t-0 md:border-r md:p-5">
+    {title && <h3 className="mb-5 flex items-start gap-2 text-sm font-semibold text-warn">
+      <TriangleAlert className="mt-0.5 shrink-0" size={16} aria-hidden />{title}
+    </h3>}
+    <h3 className="font-medium text-ink-1">操作过程</h3>
+    <ol className="mt-3">
+      {report.messages.map(([message, failed], i) => {
+        const highlight = failed || locations.some(location => message.includes(location))
+        return (
+          <li key={i} className="relative flex gap-3 pb-4 last:pb-0 before:absolute before:top-3 before:bottom-0 before:left-[5px] before:w-px before:bg-line last:before:hidden">
+            <span aria-hidden className={'z-10 mt-1.5 ml-px size-[9px] shrink-0 rounded-full border ring-[3px] ring-bg ' + (highlight ? 'border-warn bg-warn' : 'border-ink-3 bg-bg')} />
+            <span className={highlight ? 'font-medium text-warn' : ''}>{message}</span>
+          </li>
+        )
+      })}
+    </ol>
+    {!report.messages.length && <p className="text-ink-3">暂无可显示的操作步骤</p>}
+  </aside>
 }
 
-function Snapshot({ target, onClose }: { target: Operation; onClose: () => void }) {
+function PythonDetails({ detail, editor }: { detail: ExceptionDetail; editor?: DiagnosticEditor }) {
+  const { type, message, frame, traceback } = detail
+  const canReveal = frame && editor && editor.script === frame.script && (editor.errorLine == null || editor.errorLine === frame.line)
+  return <section className="space-y-4">
+    <div>
+      <h3 className="font-mono text-base font-semibold text-warn">{type}</h3>
+      {message && <p className="mt-1 font-mono text-sm whitespace-pre-wrap text-ink-1">{message}</p>}
+    </div>
+    {frame && <div>
+      <div className="mb-1 flex min-h-7 flex-wrap items-center justify-between gap-x-2">
+        <span className="font-medium text-ink-1">{frame.label} · 第 {frame.line} 行</span>
+        {canReveal && <button type="button" className={link} onClick={() => {
+          closeDiagnostic()
+          requestAnimationFrame(() => editor.revealLine(frame.line))
+        }}>定位到代码<ArrowUpRight size={14} aria-hidden /></button>}
+      </div>
+      {frame.code && <div className="overflow-hidden rounded-r-md border-l-2 border-warn bg-code-bg px-2 py-1.5">
+        <Suspense fallback={<pre className={plainText}>{frame.code}</pre>}><PythonErrorLine code={frame.code} /></Suspense>
+      </div>}
+    </div>}
+    <div className="border-t border-line pt-4">
+      <h4 className="mb-2 font-medium text-ink-1">完整 Python 回溯</h4>
+      <pre aria-label="Python 异常回溯" dir="ltr" className={plainText}>{traceback}</pre>
+    </div>
+  </section>
+}
+
+function Details({ report, selection, exceptions }: { report: Report; selection: Selection; exceptions: ExceptionDetail[] }) {
+  const { failure, editor } = selection
+  if (exceptions.length) return <div className="divide-y divide-line space-y-6">
+    {exceptions.map((detail, i) => <PythonDetails key={i} detail={detail} editor={editor} />)}
+  </div>
+  const reasons = [...new Set(report.messages.filter(([, failed]) => failed).map(([message]) => message))]
+  return <section className="space-y-3">
+    {failure && <p className="text-sm text-ink-1">{failure.message}</p>}
+    {reasons.map(reason => <p key={reason} className="text-sm text-warn">{reason}</p>)}
+    {!failure && !reasons.length && <p>本次操作没有单独的诊断结论。可在操作过程中查看已记录的步骤。</p>}
+  </section>
+}
+
+function Snapshot({ initial }: { initial: Selection }) {
+  // The modal keeps its body mounted through the exit animation.
+  const [selection] = useState(initial)
+  const { target, failure } = selection
+  const panelId = useId()
+  const body = useRef<HTMLDivElement>(null)
   const [refresh, setRefresh] = useState(0)
   const [feedback, setFeedback] = useState('')
-  const { report, error } = useDiagnostic(target, false, refresh)
+  const [tab, setTab] = useState<Tab>('details')
   const [includePython, setIncludePython] = useState(false)
+  const { report, error } = useDiagnostic(target, false, refresh)
   const text = includePython ? report?.fullText : report?.text
+  const sharing = tab === 'share'
+  const exceptions = useMemo(() => report?.tracebacks.map(pythonException) ?? [], [report])
+  const python = exceptions.length > 0
+  const changeTab = (next: Tab) => {
+    setFeedback('')
+    setTab(next)
+    body.current?.scrollTo({ top: 0 })
+  }
   const retry = () => { setIncludePython(false); setFeedback(''); setRefresh(value => value + 1) }
-  const copy = async (value: string) => {
+  const copy = async (value: string, success: string) => {
     try {
       await navigator.clipboard.writeText(value)
-      setFeedback('已复制预览中的全部文字')
+      setFeedback(success)
     } catch {
-      setFeedback('无法写入剪贴板，请保存文本或手动复制。')
+      setFeedback('无法写入剪贴板，请手动复制。')
     }
   }
 
-  return <CenteredModal open onClose={onClose} title="诊断信息" widthClassName="w-[820px]"
-    footer={<div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-[22px] py-3">
-      <span className="mr-auto text-[12px] text-ink-2" role="status">{feedback}</span>
+  return <>
+    {!report && <p role="status" className="flex-1 p-5 text-sm text-ink-2">{error ?? '正在读取本次操作…'}</p>}
+    {report && <div ref={body} className="quiet-scrollbar grid min-h-0 flex-1 auto-rows-max overflow-y-auto overscroll-contain text-[13px] leading-relaxed wrap-anywhere text-ink-2 md:auto-rows-auto md:grid-cols-[min(30%,300px)_minmax(0,1fr)] md:grid-rows-1 md:overflow-hidden">
+      <Timeline report={report} failure={failure} exceptions={exceptions} />
+      <section className="row-start-1 flex min-h-0 min-w-0 flex-col gap-4 p-4 md:col-start-2 md:p-5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+          <Segmented<Tab> ariaLabel="诊断视图" panelId={panelId} value={tab} onChange={changeTab} className="bg-track"
+            options={[{ value: 'details', label: python ? 'Python 异常' : '诊断详情' }, { value: 'share', label: '分享预览' }]} />
+          {!sharing && python && <button type="button" className={link} onClick={() => void copy(report.tracebacks.join('\n'), '已复制完整 Python 回溯')}>
+            <Copy size={14} aria-hidden />复制回溯
+          </button>}
+        </div>
+        <div key={tab} id={panelId} role="tabpanel" aria-labelledby={panelId + '-' + tab} tabIndex={0}
+          className="panel-fade-in quiet-scrollbar min-h-0 flex-1 space-y-4 rounded-sm focus-visible:outline-2 focus-visible:outline-accent md:overflow-y-auto md:overscroll-contain md:pr-2">
+          {!!report.gaps.length && <ul className="space-y-1 text-warn" aria-label="记录缺口">{report.gaps.map(reason => <li key={reason}>{reason}</li>)}</ul>}
+          {sharing ? <>
+            <div className="space-y-1">
+              {report.fullText && <label className="flex min-h-7 w-fit cursor-pointer items-center gap-2 text-ink-1">
+                <input type="checkbox" className="size-4 shrink-0 cursor-pointer accent-accent" checked={includePython}
+                  onChange={event => { setIncludePython(event.target.checked); setFeedback('') }} />
+                在分享中包含 Python 异常原文和回溯中的代码行
+              </label>}
+              {includePython && <p className="text-warn">异常和代码行可能包含密钥或其他敏感信息。</p>}
+              <p>复制和保存的内容与下方预览一致，可能包含真实账号、持仓和委托数据。请核对后再分享。</p>
+            </div>
+            <pre aria-label="诊断信息全文" dir="ltr" className={plainText + ' rounded-lg bg-fill p-3 text-ink-1'}>{text}</pre>
+          </> : <Details report={report} selection={selection} exceptions={exceptions} />}
+        </div>
+      </section>
+    </div>}
+    <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line px-4 py-3 sm:px-5">
+      <div className="mr-auto flex flex-wrap items-center gap-x-2 text-xs text-ink-3">
+        <button type="button" title={target.runId} aria-label="复制操作编号" className={link + ' text-xs text-ink-3'}
+          onClick={() => void copy(target.runId, '已复制操作编号')}>操作 <span className="font-mono">{target.runId.slice(0, 6)}…{target.runId.slice(-4)}</span><Copy size={13} aria-hidden /></button>
+        {report && <span>{report.count.toLocaleString('zh-CN')} 条记录</span>}
+        <span className="text-ink-2" role="status">{feedback}</span>
+      </div>
       {(error || !!report?.gaps.length) && <button type="button" onClick={retry} className={button}><RotateCw aria-hidden size={14} />重新读取</button>}
       {text && <>
-        <button type="button" className={button} onClick={() => download(text, target.runId)}><Download aria-hidden size={14} />保存文本</button>
+        {sharing && <button type="button" className={button} onClick={() => download(text, target.runId)}><Download aria-hidden size={14} />保存文本</button>}
         <button type="button" className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-ink-1 px-3 text-[13px] text-surface focus-visible:outline-2 focus-visible:outline-accent"
-          onClick={() => void copy(text)}><Copy aria-hidden size={14} />复制预览全文</button>
+          onClick={() => {
+            if (sharing) void copy(text, '已复制预览中的全部文字')
+            else {
+              changeTab('share')
+              document.getElementById(panelId + '-share')?.focus({ preventScroll: true })
+            }
+          }}>
+          {sharing ? <><Copy aria-hidden size={14} />复制预览全文</> : <><Share2 aria-hidden size={14} />分享诊断</>}
+        </button>
       </>}
-    </div>}>
-    <div className="min-w-0 space-y-3 text-[13px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">
-      {!report && <p role="status" className="py-5">{error ?? '正在读取本次操作…'}</p>}
-      {report && <>
-        <p className="text-ink-3">操作 <span className="font-mono select-all">{target.runId}</span> · {report.count.toLocaleString('zh-CN')} 条记录</p>
-        {!!report.gaps.length && <ul className="space-y-1 text-warn" aria-label="记录缺口">{report.gaps.map(reason => <li key={reason}>{reason}</li>)}</ul>}
-        {!!report.tracebacks.length && <section>
-          <h3 className="font-medium text-ink-1">Python 异常</h3>
-          {report.tracebacks.map((traceback, i) => <pre key={i} ref={showError} tabIndex={0} dir="ltr"
-            aria-label="Python 异常回溯" className={plainText + ' mt-1'}>{traceback}</pre>)}
-        </section>}
-        {!!report.messages.length && <section>
-          <h3 className="font-medium text-ink-1">操作过程</h3>
-          <ol className="mt-1 max-h-40 list-decimal space-y-1 overflow-y-auto pl-6 marker:text-ink-3">
-            {report.messages.map(([message], i) => <li key={i}>{message}</li>)}
-          </ol>
-        </section>}
-        <section>
-          <h3 className="font-medium text-ink-1">分享预览</h3>
-          {report.fullText && <label className="mt-1 flex min-h-7 w-fit cursor-pointer items-center gap-2 text-ink-1">
-            <input type="checkbox" className="size-4 cursor-pointer accent-accent" checked={includePython}
-              onChange={event => { setIncludePython(event.target.checked); setFeedback('') }} />
-            在分享中包含 Python 异常原文和回溯中的代码行
-          </label>}
-          {includePython && <p className="text-warn">异常和代码行可能包含密钥或其他敏感信息。</p>}
-          <p className="mt-1 mb-2">下方是复制或保存的全部内容，可能包含真实账号、持仓和委托数据。请核对后再分享。</p>
-          <pre aria-label="诊断信息全文" dir="ltr" tabIndex={0}
-            className={plainText}>{text}</pre>
-        </section>
-      </>}
-    </div>
-  </CenteredModal>
+    </footer>
+  </>
 }
 
-// A watch can temporarily remove the account frame during a worker
-// replacement. Keep this explicit selection outside the initiating control.
-const usePreview = create<{ selected?: Operation }>(() => ({}))
+// An account worker can be replaced while the snapshot is open.
+const usePreview = create<{ selected?: Selection; version: number }>(() => ({ version: 0 }))
 
 function closeDiagnostic() {
   usePreview.setState({ selected: undefined })
 }
 
 export function DiagnosticHost() {
-  const selected = usePreview(state => state.selected)
+  const { selected, version } = usePreview()
   const { pathname } = useLocation()
   useEffect(() => closeDiagnostic, [pathname])
-  return selected ? <Snapshot key={selected.accountId + '/' + selected.runId} target={selected} onClose={closeDiagnostic} /> : null
+  return <CenteredModal open={!!selected} fadeOnly onClose={closeDiagnostic} title="诊断信息"
+    widthClassName="w-[1200px] h-[min(760px,86dvh)]" scrollBody={false} bodyPadding={false}>
+    <Snapshot key={version} initial={selected!} />
+  </CenteredModal>
 }
 
-export function DiagnosticButton({ target, label = '复制诊断信息' }: { target?: Operation; label?: string }) {
+export function DiagnosticButton({ target, label = '查看诊断信息', failure, editor }: Partial<Selection> & { label?: string }) {
   if (!target?.runId) return null
-  return <button type="button" aria-haspopup="dialog" className={link} onClick={() => usePreview.setState({ selected: target })}>
-    <Copy aria-hidden size={13} />{label}
+  const open = () => usePreview.setState(state => ({ selected: { target, failure, editor }, version: state.version + 1 }))
+  return <button type="button" aria-haspopup="dialog" className={link} onClick={open}>
+    <FileText aria-hidden size={13} />{label}
   </button>
 }

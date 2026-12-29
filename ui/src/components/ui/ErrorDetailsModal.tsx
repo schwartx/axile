@@ -12,7 +12,7 @@ export function ErrorDetailsModal({ selection, onClose }: {
     <div className="space-y-2 text-[14px] leading-relaxed break-words text-ink-2">
       <p>{info.message}</p>
       {info.evidence.map(({ label, value }) => <p key={label}>{label} · {value}</p>)}
-      <DiagnosticButton target={info.operation} />
+      <DiagnosticButton target={info.operation} failure={{ title, message: info.message }} />
     </div>
   </CenteredModal>
 }

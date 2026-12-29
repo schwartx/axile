@@ -1,3 +1,4 @@
+import type { DiagnosticEditor } from '@/features/diagnostics/pythonException'
 import type { Operation } from '@/lib/api/operation'
 import { DiagnosticButton } from '@/features/diagnostics/Diagnostics'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -88,7 +89,9 @@ export function PythonRunResultBody({
   result,
   stale,
   resultContent,
+  editor,
 }: {
+  editor?: DiagnosticEditor
   result: PythonValidationState
   stale: boolean
   resultContent?: ReactNode
@@ -99,7 +102,7 @@ export function PythonRunResultBody({
         <>{resultContent ?? <p className="text-[14px] text-ink-2">函数执行成功。</p>}<DiagnosticButton target={result.operation} /></>
       ) : (
         <>
-          <ErrorNotice intent="mutation" title="Python 试跑失败" error={result.error ?? {
+          <ErrorNotice intent="mutation" title="Python 试跑失败" diagnosticEditor={stale ? undefined : editor} error={result.error ?? {
             message: result.errorMessage || '执行出错', operation: result.operation,
           }} />
         </>
@@ -333,29 +336,31 @@ export function PythonFunctionEditor({
       .finally(() => { formattingRef.current = false; setFormatting(false) })
   }
 
+  const revealLine = useCallback((lineNo: number) => {
+    const view = cmRef.current?.view
+    if (!view) return
+    const line = view.state.doc.line(Math.min(Math.max(lineNo, 1), view.state.doc.lines))
+    view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
+    view.focus()
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      requestAnimationFrame(() => {
+        view.contentDOM.querySelector('.cm-activeLine')?.animate(
+          [{ backgroundColor: 'var(--color-code-selection)' }, {}], { duration: 650, easing: 'ease-out' },
+        )
+      })
+    }
+  }, [])
+
   useImperativeHandle(
     ref,
     () => ({
       check: () => { const editor = cmRef.current?.view; if (editor) forceLinting(editor) },
       retryQuickFix: () => { const editor = cmRef.current?.view; if (editor) quickFix(editor, kind) },
       focus: () => cmRef.current?.view?.focus(),
-      revealLine: (lineNo: number) => {
-        const view = cmRef.current?.view
-        if (!view) return
-        const line = view.state.doc.line(Math.min(Math.max(lineNo, 1), view.state.doc.lines))
-        view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
-        view.focus()
-        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          requestAnimationFrame(() => {
-            view.contentDOM.querySelector('.cm-activeLine')?.animate(
-              [{ backgroundColor: 'var(--color-code-selection)' }, {}], { duration: 650, easing: 'ease-out' },
-            )
-          })
-        }
-      },
+      revealLine,
       replaceCode,
     }),
-    [replaceCode, kind],
+    [replaceCode, kind, revealLine],
   )
 
   useEffect(() => {
@@ -717,7 +722,8 @@ export function PythonFunctionEditor({
           <div className="min-h-0 overflow-hidden">
             {result && (
               <div className="max-h-[38vh] overflow-y-auto border-b border-line px-3.5 py-3">
-                <PythonRunResultBody result={result} stale={stale} resultContent={resultContent} />
+                <PythonRunResultBody result={result} stale={stale} resultContent={resultContent}
+                  editor={{ script: kind === 'portfolio' ? 'portfolio' : 'notification', errorLine: result.errorLine, revealLine }} />
               </div>
             )}
           </div>
