@@ -298,7 +298,7 @@ pub fn query(path: &str, q: &Value) -> Result<Value, AnalysisError> {
             c,
             &read::guard(c, id, version, key)?
         )?)),
-        "order_gaps" => external::order_gaps(c, &read::guard(c, id, version, key)?),
+        "order_gaps" => external::order_gaps(c, &read::guard(c, id, version, key)?, q),
         "settlement_preview" => settlement::preview(c, &read::guard(c, id, version, key)?, q),
         "trade_candidates" => external::candidates(c, &read::guard(c, id, version, key)?, q),
         "costs" => costs(c, id, version, key, q),

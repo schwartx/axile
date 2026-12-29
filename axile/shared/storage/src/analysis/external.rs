@@ -4,7 +4,7 @@ use crate::{error::AnalysisError, time_us};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Trade {
@@ -87,6 +87,9 @@ impl Coverage {
 fn history_orders(
     c: &Connection,
     s: &State,
+    record_ids: Option<String>,
+    symbol: Option<&str>,
+    order_keys: Option<String>,
 ) -> Result<Vec<(OrderKey, Value, Coverage)>, AnalysisError> {
     let (Some(start), Some(end)) = (s.baseline_time, s.last_time) else {
         return Ok(Vec::new());
@@ -94,8 +97,19 @@ fn history_orders(
     let orders = super::rows(
         c,
         include_str!("history_orders.sql"),
-        &[&s.account_id, &s.broker_type, &start, &end],
+        &[
+            &s.account_id,
+            &s.broker_type,
+            &start,
+            &end,
+            &record_ids,
+            &symbol,
+            &order_keys,
+        ],
     )?;
+    if orders.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut saved_by_order = BTreeMap::<_, Coverage>::new();
     for t in saved(c, s.account_id, start, end)? {
         if let (Some(h), Some(id)) = (t.history, t.order_sys_id) {
@@ -132,9 +146,14 @@ fn history_orders(
     Ok(gaps)
 }
 
-pub(super) fn order_gaps(c: &Connection, s: &State) -> Result<Value, AnalysisError> {
+pub(super) fn order_gaps(c: &Connection, s: &State, q: &Value) -> Result<Value, AnalysisError> {
+    let ids = &q["record_ids"];
+    if ids.as_array().is_some_and(Vec::is_empty) {
+        return Ok(json!([]));
+    }
+    let record_ids = (!ids.is_null()).then(|| ids.to_string());
     Ok(Value::Array(
-        history_orders(c, s)?
+        history_orders(c, s, record_ids, q["symbol"].as_str(), None)?
             .into_iter()
             .map(|(_, mut order, coverage)| {
                 order["known"] = json!(coverage.fills.keys().collect::<Vec<_>>());
@@ -146,10 +165,21 @@ pub(super) fn order_gaps(c: &Connection, s: &State) -> Result<Value, AnalysisErr
     ))
 }
 
-const KNOWN: &str = "SELECT 1 FROM account_trade t
- WHERE t.account_id=?1 AND t.symbol=?2
- AND ctp_trade_key(json_extract(t.extra,'$.exchange_id') || ':' || json_extract(t.extra,'$.trading_day')
- || ':' || t.symbol || ':' || trim(json_extract(t.trade_id,'$'))) = ?3";
+// 原生身份与物理 trade_key 不同，旧审计行也按成交字段核对。
+fn native_id_sql(history: bool) -> &'static str {
+    if history {
+        "CAST(json_extract(t.trade_id,'$') AS TEXT)"
+    } else {
+        "ctp_trade_key(json_extract(t.extra,'$.exchange_id') || ':' || json_extract(t.extra,'$.trading_day')
+          || ':' || t.symbol || ':' || trim(json_extract(t.trade_id,'$')))"
+    }
+}
+
+fn candidate_id(t: &Trade) -> String {
+    t.history
+        .as_ref()
+        .map_or_else(|| trade_key(&t.key), |h| h.trade_id.clone())
+}
 
 pub(crate) fn saved(
     c: &Connection,
@@ -191,15 +221,61 @@ fn load(
         ])
         .map_err(sql)?;
     let mut trades = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     while let Some(row) = cursor.next().map_err(sql)? {
         let trade: Trade = serde_json::from_str(&row.get::<_, String>(0).map_err(sql)?)
             .map_err(|e| failure("ANALYSIS_FACTS", e.to_string()))?;
-        if seen.insert(trade_key(&trade.key)) && !known(c, account, &trade)? {
+        if seen.insert(trade_key(&trade.key)) {
             trades.push(trade);
         }
     }
+    exclude_known(c, account, &mut trades)?;
     Ok(trades)
+}
+
+// 只保留本批待查身份。原生成交可能在补录窗口之外，按账户和品种读取。
+fn exclude_known(
+    c: &Connection,
+    account: i64,
+    trades: &mut Vec<Trade>,
+) -> Result<(), AnalysisError> {
+    if let [t] = trades.as_slice() {
+        if known(c, account, t)? {
+            trades.clear();
+        }
+        return Ok(());
+    }
+    for history in [true, false] {
+        let identity = |t: &Trade| (t.symbol.clone(), candidate_id(t));
+        let mut pending = BTreeSet::new();
+        let mut symbols = BTreeSet::new();
+        for t in trades.iter().filter(|t| t.history.is_some() == history) {
+            pending.insert(identity(t));
+            symbols.insert(&t.symbol);
+        }
+        if pending.is_empty() {
+            continue;
+        }
+        let symbols = serde_json::to_string(&symbols).unwrap();
+        let mut stmt = c
+            .prepare_cached(&format!(
+                "SELECT t.symbol, {} FROM account_trade t
+                 WHERE t.account_id=?1 AND t.symbol IN (SELECT value FROM json_each(?2))",
+                native_id_sql(history)
+            ))
+            .map_err(sql)?;
+        let mut rows = stmt.query(params![account, symbols]).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            if let Some(id) = row.get::<_, Option<String>>(1).map_err(sql)? {
+                pending.remove(&(row.get(0).map_err(sql)?, id));
+                if pending.is_empty() {
+                    break;
+                }
+            }
+        }
+        trades.retain(|t| t.history.is_some() != history || pending.contains(&identity(t)));
+    }
+    Ok(())
 }
 
 pub(super) fn effective(
@@ -218,21 +294,13 @@ pub(super) fn effective(
 }
 
 fn known(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError> {
-    if let Some(h) = &t.history {
-        return c
-            .prepare_cached(
-                "SELECT 1 FROM account_trade t
-           WHERE t.account_id=?1 AND t.symbol=?2
-           AND CAST(json_extract(t.trade_id,'$') AS TEXT)=?3",
-            )
-            .map_err(sql)?
-            .exists(params![account, t.symbol, h.trade_id])
-            .map_err(sql);
-    }
-    c.prepare_cached(KNOWN)
-        .map_err(sql)?
-        .exists(params![account, t.symbol, trade_key(&t.key)])
-        .map_err(sql)
+    c.prepare_cached(&format!(
+        "SELECT 1 FROM account_trade t WHERE t.account_id=?1 AND t.symbol=?2 AND {}=?3",
+        native_id_sql(t.history.is_some())
+    ))
+    .map_err(sql)?
+    .exists(params![account, t.symbol, candidate_id(t)])
+    .map_err(sql)
 }
 
 fn recorded(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisError> {
@@ -242,7 +310,7 @@ fn recorded(c: &Connection, account: i64, t: &Trade) -> Result<bool, AnalysisErr
 
 pub(super) fn candidates(c: &Connection, state: &State, q: &Value) -> Result<Value, AnalysisError> {
     let mut missing = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for t in parse(state, q)? {
         if seen.insert(trade_key(&t.key)) && !recorded(c, state.account_id, &t)? {
             missing.push(t);
@@ -285,7 +353,8 @@ fn validate_history(c: &Connection, state: &State, trades: &[Trade]) -> Result<(
     if pending.is_empty() {
         return Ok(());
     }
-    for (key, order, mut coverage) in history_orders(c, state)? {
+    let keys = serde_json::to_string(&pending.keys().collect::<Vec<_>>()).unwrap();
+    for (key, order, mut coverage) in history_orders(c, state, None, None, Some(keys))? {
         let Some(rows) = pending.remove(&key) else {
             continue;
         };

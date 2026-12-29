@@ -206,30 +206,22 @@ impl Account {
             "trades" => false,
             _ => return Err(Error::invalid("修复类型无效")),
         };
-        let gaps = db::analysis_query(
+        let ids = query.record_ids.map(|r| r.ids);
+        let symbol = query.symbol.filter(|s| !s.is_empty());
+        let mut gaps = db::analysis_query(
             &self.path,
             &json!({"account_id":self.account_id,"command":if quotes {"quote_gaps"}else{"order_gaps"},
-            "version":query.version,"range":query.range}),
+            "version":query.version,"range":query.range,"record_ids":ids,"symbol":symbol}),
         )?;
-        let ids = query
-            .record_ids
-            .map(|r| r.ids.into_iter().collect::<HashSet<_>>());
-        let scope: Vec<_> = gaps
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| {
+        let scope = gaps.as_array_mut().unwrap();
+        let rows = if quotes {
+            let ids = ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
+            scope.retain(|row| {
                 ids.as_ref()
                     .is_none_or(|ids| ids.contains(&row["record_id"].as_i64().unwrap()))
-                    && query
-                        .symbol
-                        .as_ref()
-                        .is_none_or(|s| s.is_empty() || row["symbol"] == *s)
-            })
-            .cloned()
-            .collect();
-        let rows = if quotes {
-            self.fetch_quotes(&scope)?
+                    && symbol.as_ref().is_none_or(|s| row["symbol"] == *s)
+            });
+            self.fetch_quotes(scope)?
         } else {
             self.total(scope.len());
             if scope.is_empty() {
