@@ -167,14 +167,20 @@ fn load(
     until: i64,
     include_opening_day: bool,
 ) -> Result<Vec<Trade>, AnalysisError> {
-    // Date-only trades belong to their trading day even if the last observation preceded close.
+    // 结算单只有交易日。周五夜盘已进入周一，不能按 24 小时限制查询。
+    let boundary = |time| {
+        crate::calendar::performance_day(time, true)
+            .ok()
+            .map(|d| d.to_string())
+    };
     let mut stmt = c
         .prepare(
             "SELECT supplement FROM account_trade WHERE supplement IS NOT NULL AND account_id=?1
-      AND trade_time_us>?2 AND trade_time_us<=?3+86400000000
-      AND CASE WHEN json_extract(supplement,'$.settlement_day') IS NULL THEN trade_time_us<=?3
-        ELSE json_extract(supplement,'$.settlement_day')>coalesce(date(?2/1000000,'unixepoch','+8 hours',?4),'')
-         AND json_extract(supplement,'$.settlement_day')<=coalesce(date(?3/1000000,'unixepoch','+8 hours'),'9999-12-31')
+      AND CASE WHEN json_extract(supplement,'$.settlement_day') IS NULL
+        THEN trade_time_us>?2 AND trade_time_us<=?3
+        ELSE (json_extract(supplement,'$.settlement_day')>coalesce(?4,'')
+              OR (?6 AND json_extract(supplement,'$.settlement_day')=?4))
+         AND json_extract(supplement,'$.settlement_day')<=coalesce(?5,'9999-12-31')
       END ORDER BY trade_time_us,trade_key",
         )
         .map_err(sql)?;
@@ -183,11 +189,9 @@ fn load(
             account,
             after,
             until,
-            if include_opening_day {
-                "-1 day"
-            } else {
-                "+0 days"
-            }
+            boundary(after),
+            boundary(until),
+            include_opening_day
         ])
         .map_err(sql)?;
     let mut trades = Vec::new();

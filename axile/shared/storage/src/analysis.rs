@@ -6,6 +6,7 @@ mod inputs;
 pub(crate) mod manual_quotes;
 mod read;
 pub(crate) mod settlement;
+mod window;
 use crate::error::AnalysisError;
 pub(crate) use read::{chart, costs, detail, status};
 
@@ -19,11 +20,11 @@ pub fn account_returns(path: &str, request: &Value) -> Result<Value, AnalysisErr
 }
 
 pub(crate) use read::account_returns as returns_on;
-use rusqlite::{params, types::Value as SqlValue, Connection, OptionalExtension};
+use rusqlite::{types::Value as SqlValue, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-pub const LOGIC_VERSION: &str = "45";
+pub const LOGIC_VERSION: &str = "46";
 pub(crate) const TABLES: [&str; 5] = [
     "analysis_state",
     "analysis_replay_position",
@@ -102,6 +103,8 @@ pub(crate) struct State {
     pub contribution_day: Option<String>,
     pub contribution_currency: Option<String>,
     pub initial_known: i64,
+    #[serde(skip)]
+    pub anchor: Option<(Option<f64>, Option<f64>)>,
 }
 
 /// Bind named typed columns. JSON only crosses the Rust value boundary; no JSON body is stored.
@@ -210,8 +213,13 @@ pub fn update(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     stage
         .execute_batch(include_str!("analysis/schema.sql"))
         .map_err(sql)?;
-    let mut rebuilt = Vec::new();
+    stage
+        .execute_batch(include_str!("analysis/sample.sql"))
+        .map_err(sql)?;
+    let mut rebuilt = false;
     let mut processed = 0;
+    let mut more = false;
+    let mut snapshot_id = 0i64;
     let ready = crate::with_read_snapshot(Path::new(path), |source| {
         let current: Option<i64> = source
             .query_row(
@@ -224,53 +232,60 @@ pub fn update(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         if current != Some(version) {
             return Ok(false);
         }
-        for range in ["30", "90", "all"] {
-            let (rebuild, count) = crate::performance::incremental::compute(
-                source, &stage, account, range, version, now,
-            )?;
-            if rebuild {
-                rebuilt.push(range);
-            }
-            processed += count;
-        }
+        snapshot_id = source
+            .query_row(
+                "SELECT coalesce(max(id),0) FROM account_asset_snapshot WHERE account_id=?1",
+                [account],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        (rebuilt, processed, more) =
+            crate::performance::incremental::compute(source, &stage, account, version, now)?;
         Ok(true)
     })?;
     let writer = crate::storage_connection::open_writer(Path::new(path), false)?;
     crate::writer_scope::immediate(&writer, || {
         let current:Option<(i64,Option<i64>,Option<String>)>=writer.query_row("SELECT source_version,running_version,running_token FROM account_analysis WHERE account_id=?1",[account],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(sql)?;
         if !ready
-            || current.as_ref().is_none_or(|(v, r, t)| {
-                *v != version || *r != Some(version) || t.as_deref() != Some(token)
-            })
+            || current
+                .as_ref()
+                .is_none_or(|(_, r, t)| *r != Some(version) || t.as_deref() != Some(token))
         {
             return Ok(json!({"updated":false,"version":version,"account_id":account}));
         }
-        for range in rebuilt {
-            for table in TABLES {
+        if rebuilt {
+            for table in TABLES.into_iter().chain(["analysis_sample"]) {
                 writer
                     .execute(
-                        &format!("DELETE FROM {table} WHERE account_id=?1 AND range_key=?2"),
-                        params![account, range],
+                        &format!("DELETE FROM {table} WHERE account_id=?1"),
+                        [account],
                     )
                     .map_err(sql)?;
             }
-        }
-        for range in ["30", "90", "all"] {
+        } else {
             for table in ["analysis_replay_position", "analysis_contribution_state"] {
                 writer
                     .execute(
-                        &format!("DELETE FROM {table} WHERE account_id=?1 AND range_key=?2"),
-                        params![account, range],
+                        &format!("DELETE FROM {table} WHERE account_id=?1"),
+                        [account],
                     )
                     .map_err(sql)?;
             }
         }
-        for table in TABLES {
+        for table in TABLES.into_iter().chain(["analysis_sample"]) {
             for row in rows(&stage, &format!("SELECT * FROM {table}"), &[])? {
                 put(&writer, table, &row)?;
             }
         }
-        writer.execute("UPDATE account_analysis SET requested=0,running_version=NULL,running_token=NULL,failures=0,retry_at_us=0,error=NULL,dirty_record=NULL WHERE account_id=?1",[account]).map_err(sql)?;
+        // 计算期间的新事实保留自己的脏标记。已完成的游标可以续用，明细仍由版本校验隔离。
+        writer.execute("UPDATE account_analysis SET
+            requested=(source_version<>?2 OR ?3), source_version=source_version+(source_version=?2 AND ?3),
+            running_version=NULL, running_token=NULL, running_dirty=NULL, failures=0, retry_at_us=0,error=NULL,
+            dirty_record=CASE WHEN source_version=?2 THEN NULL WHEN EXISTS(
+                SELECT 1 FROM account_asset_snapshot WHERE account_id=?1 AND id>?4 AND source='manual'
+                AND created_at_us<=(SELECT last_time_us FROM analysis_state WHERE account_id=?1 AND range_key='all')
+            ) THEN 0 ELSE dirty_record END WHERE account_id=?1",
+            rusqlite::params![account,version,more,snapshot_id]).map_err(sql)?;
         Ok(
             json!({"updated":true,"version":version,"account_id":account,"processed_observations":processed}),
         )

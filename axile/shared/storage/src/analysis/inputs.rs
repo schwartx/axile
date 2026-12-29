@@ -62,7 +62,12 @@ pub(super) fn inputs(
         ));
     }
     let window = read::window(q)?;
-    let candidates = if let Some(day) = q["day"].as_str() {
+    let candidates = if q["day"].is_string()
+        && crate::calendar::futures_account(c, state.account_id).map_err(sql)?
+    {
+        // 夜盘成交在前一自然日，精确过滤交给交易日字段。
+        None
+    } else if let Some(day) = q["day"].as_str() {
         let midnight = crate::time_us::parse(&format!("{day}T00:00:00"))
             .map_err(|e| failure("INVALID_REQUEST", e))?;
         Some((midnight - 1, midnight + 86_400_000_000 - 1))
@@ -88,7 +93,9 @@ pub(super) fn inputs(
         })
         .transpose()
         .map_err(|_| failure("INVALID_REQUEST", "输入游标与当前窗口不匹配"))?;
-    let start = if kind == InputKind::Fees {
+    let start = if kind == InputKind::Fees && state.anchor.is_some() {
+        super::state(c, account, "all")?.unwrap().start
+    } else if kind == InputKind::Fees {
         state.start
     } else {
         state.baseline_time.unwrap_or(i64::MIN)
@@ -137,14 +144,14 @@ pub(super) fn inputs(
         let id: i64 = row.get(0).map_err(sql)?;
         let time: i64 = row.get(1).map_err(sql)?;
         let canonical: bool = row.get(2).map_err(sql)?;
-        let observation = if canonical && time >= state.start {
-            Some(
-                observations
-                    .as_mut()
-                    .expect("fee reader")
-                    .read(account, id)
-                    .map_err(|e| failure("ANALYSIS_FACTS", e))?,
-            )
+        let observation = if canonical && time >= start {
+            let mut item = observations
+                .as_mut()
+                .expect("fee reader")
+                .read(account, id)
+                .map_err(|e| failure("ANALYSIS_FACTS", e))?;
+            item.before_window = state.anchor.is_some() && time <= state.start;
+            Some(item)
         } else {
             None
         };

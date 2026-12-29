@@ -18,6 +18,11 @@ pub struct Observation {
     pub execution_id: Option<String>,
     /// UTC Unix microseconds supplied by the storage projection.
     pub time: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trading_day: Option<String>,
+    /// 费率试算需要先恢复窗口起点前的模拟仓位。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_window: bool,
     pub asset: Option<f64>,
     pub target: Option<BTreeMap<String, f64>>,
     pub prices: BTreeMap<String, f64>,
@@ -36,6 +41,13 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub fn day(&self) -> Result<String, String> {
+        match &self.trading_day {
+            Some(day) => Ok(day.clone()),
+            None => Ok(local_datetime(self.time)?.date().to_string()),
+        }
+    }
+
     pub fn replay_target(&self, target_weight: bool) -> Option<&BTreeMap<String, f64>> {
         if self.quantity_target {
             self.target_units.as_ref()
@@ -142,7 +154,7 @@ impl ReplayLedger {
         if marked == 0 {
             return Ok(false);
         }
-        let day = local_datetime(item.time)?.date().to_string();
+        let day = item.day()?;
         self.closes
             .insert(day, (marked == self.positions.len()).then_some(self.equity));
         Ok(true)
@@ -151,7 +163,7 @@ impl ReplayLedger {
     /// Settle each priced holding exactly once, even on an incomplete day.
     /// An unknown mark stays at its last valid price until the next observation.
     pub fn push(&mut self, item: &Observation) -> Result<ReplayGaps, String> {
-        let day = local_datetime(item.time)?.date().to_string();
+        let day = item.day()?;
         let mut gaps = ReplayGaps::default();
         let mut pnl = 0.0;
         for (symbol, old) in &self.positions {
@@ -376,11 +388,36 @@ pub fn replay_observations(
     let mut start = None;
     let mut used = 0;
     let mut skipped = 0;
+    let mut active_day = None;
     for item in items {
+        let day = item.day()?;
+        if item.session_closed {
+            if item.asset.is_none() || active_day.as_ref() != Some(&day) {
+                continue;
+            }
+            ledger.mark_held(item)?;
+            active_day = None;
+        } else {
+            active_day = Some(day);
+            if !item.before_window {
+                observe(&ledger, item)?;
+            }
+        }
+        if item.before_window {
+            if !item.session_closed {
+                ledger.push(item)?;
+            }
+            if ledger.initialized && ledger.equity > 0. {
+                start = Some(item.time);
+                ledger.previous_close = Some(ledger.equity);
+                ledger.initial_equity = ledger.equity;
+            }
+            ledger.closes.clear();
+            continue;
+        }
         if item.session_closed {
             continue;
         }
-        observe(&ledger, item)?;
         let gaps = ledger.push(item)?;
         if !gaps.complete() {
             skipped += 1;

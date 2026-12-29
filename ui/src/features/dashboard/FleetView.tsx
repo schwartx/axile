@@ -175,7 +175,7 @@ const FleetCard = memo(function FleetCard({
             <span className="ml-2 text-[14px] font-normal tracking-normal text-ink-3">{displayCurrencyUnit(item.currency)}</span>
           </span>
           <span className="inline-flex items-baseline text-[14px]">
-            <TodayPnl pnl={pnl} />
+            <TodayPnl pnl={pnl} futures={item.market === 'cn_futures'} />
             <PerformanceStatus status={item.performance?.status} />
           </span>
         </div>

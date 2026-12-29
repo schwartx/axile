@@ -6,10 +6,11 @@ import type { PerformanceSummary } from '@/types/api'
 
 const signed = { signDisplay: 'exceptZero', minimumFractionDigits: 2, maximumFractionDigits: 2 } as const
 
-export function TodayPnl({ pnl }: { pnl: { amount: number; pct: number } | null }) {
-  if (!pnl) return <span className="text-ink-3">今日 —</span>
+export function TodayPnl({ pnl, futures }: { futures: boolean; pnl: { amount: number; pct: number } | null }) {
+  const label = futures ? '本交易日' : '今日'
+  if (!pnl) return <span className="text-ink-3">{label} —</span>
   return <span className={`num whitespace-nowrap ${returnColor(pnl.amount)}`}>
-    今日 <NumberTicker value={pnl.amount} format={signed} />（<NumberTicker value={pnl.pct} format={signed} suffix="%" />）
+    {label} <NumberTicker value={pnl.amount} format={signed} />（<NumberTicker value={pnl.pct} format={signed} suffix="%" />）
   </span>
 }
 

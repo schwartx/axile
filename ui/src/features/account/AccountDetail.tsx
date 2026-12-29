@@ -395,7 +395,7 @@ export function AccountDetail({
             onRefresh={onRefreshAssets}
             feedback={<>{saved && <span>上次快照</span>}<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={null} /></>}
             summary={<span className="inline-flex items-baseline whitespace-nowrap text-[14.5px] text-ink-2">
-              <TodayPnl pnl={pnl} />
+              <TodayPnl pnl={pnl} futures={item.market === 'cn_futures'} />
               {item.performance?.status !== 'ready' && <PerformanceStatus status={item.performance?.status} />}
             </span>}
           />

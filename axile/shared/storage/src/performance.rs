@@ -259,17 +259,66 @@ pub(crate) fn bounds(c: &Connection, account: i64) -> rusqlite::Result<(Option<i
 }
 
 impl RangeState {
+    fn new(
+        key: &str,
+        start: i64,
+        initial_equity: Option<f64>,
+        fee: f64,
+        include_backtest: bool,
+    ) -> Result<Self, String> {
+        let executable = Participants::new(
+            if include_backtest {
+                initial_equity
+            } else {
+                None
+            },
+            fee,
+            false,
+        )?;
+        let target = Participants::new(
+            if include_backtest {
+                initial_equity
+            } else {
+                None
+            },
+            fee,
+            true,
+        )?;
+        Ok(RangeState {
+            key: key.into(),
+            start,
+            count: 0,
+            invalid_assets: 0,
+            end: None,
+            baseline: None,
+            days: BTreeMap::new(),
+            executable,
+            target,
+            fallback_days: BTreeSet::new(),
+            fallback_count: 0,
+            fallback_ranges: Vec::new(),
+            in_fallback: false,
+        })
+    }
+
     // Merge equity after replay so an asset refresh cannot place a theoretical trade.
-    fn merge_assets(&mut self, c: &Connection, account: i64, after: i64) -> Result<(), String> {
+    fn merge_assets(
+        &mut self,
+        c: &Connection,
+        account: i64,
+        after: i64,
+        until: i64,
+    ) -> Result<(), String> {
         let mut stmt = c
             .prepare(&format!(
                 "SELECT s.created_at_us,a.total_asset {MANUAL_ASSETS}
-            AND s.created_at_us>=?2 AND s.created_at_us>?3 ORDER BY s.created_at_us,s.id"
+            AND s.created_at_us>=?2 AND s.created_at_us>?3 AND s.created_at_us<=?4 ORDER BY s.created_at_us,s.id"
             ))
             .map_err(database_error)?;
+        let futures = crate::calendar::futures_account(c, account).map_err(database_error)?;
         let start = self.baseline.as_ref().map_or(self.start, |b| b.time);
         let rows = stmt
-            .query_map(rusqlite::params![account, start, after], |row| {
+            .query_map(rusqlite::params![account, start, after, until], |row| {
                 Ok(Sample {
                     id: None,
                     execution_id: None,
@@ -288,7 +337,7 @@ impl RangeState {
             }
             self.end = Some(self.end.map_or(sample.time, |end| end.max(sample.time)));
             self.count += 1;
-            let day = parse_time(sample.time)?.date().to_string();
+            let day = crate::calendar::performance_day(sample.time, futures)?.to_string();
             let samples = self.days.entry(day).or_insert_with(|| DaySamples {
                 last: sample.clone(),
                 participant: None,
@@ -301,7 +350,7 @@ impl RangeState {
                 }
             }
         }
-        self.merge_settlements(c, account, start, after)
+        self.merge_settlements(c, account, start, after, until)
     }
 
     fn merge_settlements(
@@ -310,11 +359,12 @@ impl RangeState {
         account: i64,
         start: i64,
         after: i64,
+        until: i64,
     ) -> Result<(), String> {
         let mut stmt = c
             .prepare(
                 "SELECT day,cutoff_us,equity FROM account_settlement_equity
-            WHERE account_id=?1 AND cutoff_us>=?2 AND day>=?3 ORDER BY day",
+            WHERE account_id=?1 AND cutoff_us>=?2 AND day>=?3 AND cutoff_us<=?4 ORDER BY day",
             )
             .map_err(database_error)?;
         let first = if after == i64::MIN {
@@ -323,7 +373,7 @@ impl RangeState {
             parse_time(after)?.date().to_string()
         };
         let mut rows = stmt
-            .query(rusqlite::params![account, start, first])
+            .query(rusqlite::params![account, start, first, until])
             .map_err(database_error)?;
         while let Some(row) = rows.next().map_err(database_error)? {
             let day: String = row.get(0).map_err(database_error)?;
@@ -397,7 +447,7 @@ impl RangeState {
         self.count += 1;
         self.invalid_assets += usize::from(item.asset.is_none());
         self.end = Some(item.time);
-        let day = parse_time(item.time)?.date().to_string();
+        let day = item.day()?;
         if item.session_closed {
             return self.close_session(&day, item);
         }
@@ -763,39 +813,13 @@ fn calculate_states(
             Some((time, asset)) => (time, Some(asset)),
             None => (baseline.cutoff, baseline.fallback_equity),
         };
-        let executable = Participants::new(
-            if include_backtest {
-                initial_equity
-            } else {
-                None
-            },
-            fee,
-            false,
-        )?;
-        let target = Participants::new(
-            if include_backtest {
-                initial_equity
-            } else {
-                None
-            },
-            fee,
-            true,
-        )?;
-        states.push(RangeState {
-            key: baseline.key.into(),
+        states.push(RangeState::new(
+            baseline.key,
             start,
-            count: 0,
-            invalid_assets: 0,
-            end: None,
-            baseline: None,
-            days: BTreeMap::new(),
-            executable,
-            target,
-            fallback_days: BTreeSet::new(),
-            fallback_count: 0,
-            fallback_ranges: Vec::new(),
-            in_fallback: false,
-        });
+            initial_equity,
+            fee,
+            include_backtest,
+        )?);
     }
     if let Some(start) = states.iter().map(|state| state.start).min() {
         scan(connection, account_id, start, |item| {
@@ -807,7 +831,7 @@ fn calculate_states(
         })?;
     }
     for state in &mut states {
-        state.merge_assets(connection, account_id, i64::MIN)?;
+        state.merge_assets(connection, account_id, i64::MIN, i64::MAX)?;
     }
     Ok((states, settings, record_count))
 }

@@ -209,6 +209,7 @@ export interface RepairRow {
 export interface RepairTrade {
   history?: { record_id: number; trade_id: string; fee: number; fee_currency: string; realized: number; price_currency: string }
   settlement_day?: string
+  settlement_fee?: number
   order_sys_id?: string | null
   multiplier: number
   key: string

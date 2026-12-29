@@ -38,7 +38,7 @@ pub(super) fn guard(
 ) -> Result<State, AnalysisError> {
     account(c, id)?;
     let state =
-        store::state(c, id, key)?.ok_or_else(|| failure("ANALYSIS_PENDING", "分析尚未完成"))?;
+        store::state(c, id, "all")?.ok_or_else(|| failure("ANALYSIS_PENDING", "分析尚未完成"))?;
     let source: i64 = c
         .query_row(
             "SELECT source_version FROM account_analysis WHERE account_id=?1",
@@ -56,7 +56,7 @@ pub(super) fn guard(
             "分析或业务事实已更新，请重新读取",
         ));
     }
-    Ok(state)
+    super::window::project(c, state, key)
 }
 pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     account(c, id)?;
@@ -88,8 +88,8 @@ pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
 fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
     let mut points = store::rows(
         c,
-        "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key=?2 ORDER BY day",
-        &[&s.account_id, &s.range_key],
+        "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key='all' AND observed_at_us>?2 ORDER BY day",
+        &[&s.account_id, &s.anchor.map_or(i64::MIN, |_| s.start)],
     )?;
     for p in &mut points {
         let body = p.as_object_mut().unwrap();
@@ -108,6 +108,7 @@ fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
     if let (Some(time), Some(equity)) = (&s.baseline_time, s.baseline_asset) {
         points.insert(0,json!({"date":crate::time_us::local_datetime(*time).map_err(|e|failure("ANALYSIS_TIME",e))?.format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),"observed_at":iso(*time)?,"record_id":s.baseline_id,"execution_id":s.baseline_execution,"account_return":0.0,"account_equity":equity,"account_daily_return":null,"portfolio_return":s.executable_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"portfolio_daily_return":null,"target_portfolio_return":s.target_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"target_portfolio_daily_return":null,"difference":s.executable_start.as_ref().filter(|t|*t<=time).map(|_|0.0),"sizing_fallback":false}));
     }
+    super::window::rebase(&mut points, s);
     Ok(points)
 }
 pub(crate) fn account_returns(
@@ -128,7 +129,12 @@ pub(crate) fn account_returns(
     cash_flows::adjust_points(&flows, &mut points)?;
     let observation =
         crate::assets::latest(c, id, crate::assets::Scope::All).map_err(AnalysisError::from)?;
-    let pnl = cash_flows::live_pnl(&flows, &points, &observation)?;
+    let pnl = cash_flows::live_pnl(
+        &flows,
+        &points,
+        &observation,
+        crate::calendar::futures_account(c, id).map_err(sql)?,
+    )?;
     let last = points.last().unwrap_or(&Value::Null);
     let performance = json!({"version":meta["version"],"status":meta["status"],"computed_at":meta["computed_at"],
         "observed_at":last["observed_at"],"account_equity":last["account_equity"],
@@ -293,10 +299,7 @@ fn target_reviews(
             .reviewed(state.account_id, id.map_err(sql)?)
             .map_err(|e| failure("ANALYSIS_FACTS", e))?;
         if item.session_closed || !item.closed_symbols.is_empty() {
-            let day = crate::time_us::local_datetime(item.time)
-                .map_err(|e| failure("ANALYSIS_TIME", e))?
-                .date()
-                .to_string();
+            let day = item.day().map_err(|e| failure("ANALYSIS_TIME", e))?;
             *coverage
                 .entry("closed")
                 .or_default()
@@ -398,7 +401,7 @@ pub(crate) fn chart(
     key: &str,
     markets: &Value,
 ) -> Result<Value, AnalysisError> {
-    let s = guard(c, id, version, key)?;
+    let mut s = guard(c, id, version, key)?;
     let mut points = point_rows(c, &s)?;
     let cash_flow_adjustment = crate::cash_flows::adjust(c, id, &mut points)?;
     let mut income = store::rows(
@@ -451,6 +454,16 @@ pub(crate) fn chart(
         (Some(start), Some(end)) => super::external::effective(c, &s, start, end)?,
         _ => Vec::new(),
     };
+    let external_trades = external_trades
+        .iter()
+        .map(|trade| {
+            let mut row = json!(trade);
+            if let Some(fee) = super::settlement::amount(c, id, &trade.key).map_err(sql)? {
+                row["settlement_fee"] = json!(fee);
+            }
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>, AnalysisError>>()?;
     let dates = points
         .iter()
         .enumerate()
@@ -464,7 +477,24 @@ pub(crate) fn chart(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let split = split_fees(c, &s, &times)?;
-    let mut contributions=store::rows(c,"SELECT day,symbol,product,currency,gross_pnl,fee,fee_missing,issues,trades FROM analysis_contribution_day WHERE account_id=?1 AND range_key=?2 ORDER BY day,symbol",&[&id,&key])?;
+    // 区间起点可能在盘中。用该点持仓和区间内成交重新归因，不能扣除整天的贡献。
+    let scratch;
+    let (database, range) = if s.anchor.is_some() {
+        scratch = Connection::open_in_memory().map_err(sql)?;
+        scratch
+            .execute_batch("PRAGMA foreign_keys=OFF")
+            .map_err(sql)?;
+        scratch
+            .execute_batch(include_str!("schema.sql"))
+            .map_err(sql)?;
+        let days = store::rows(c,"SELECT * FROM analysis_day WHERE account_id=?1 AND range_key='all' AND observed_at_us>?2 ORDER BY day",&[&id,&s.start])?
+            .into_iter().map(crate::performance::incremental::point).collect::<Result<Vec<_>,_>>()?;
+        super::contribution::advance(c, &scratch, &mut s, &days, true)?;
+        (&scratch, key)
+    } else {
+        (c, "all")
+    };
+    let mut contributions=store::rows(database,"SELECT day,symbol,product,currency,gross_pnl,fee,fee_missing,issues,trades FROM analysis_contribution_day WHERE account_id=?1 AND range_key=?2 ORDER BY day,symbol",&[&id,&range])?;
     for row in &mut contributions {
         let day = row.as_object_mut().unwrap().remove("day").unwrap();
         row["idx"] = json!(dates
@@ -770,6 +800,7 @@ fn selected_records(
 ) -> Result<Vec<(Record, Vec<Trade>)>, AnalysisError> {
     let mut selected = Vec::new();
     let window = window(q)?;
+    let futures = crate::calendar::futures_account(c, s.account_id).map_err(sql)?;
     for r in records(c, s, q["record_id"].as_i64())? {
         let filtered = r
             .trades
@@ -780,8 +811,8 @@ fn selected_records(
         let symbol_scope =
             q["symbol"].is_string() || q["symbol_search"].is_string() || q["side"].is_string();
         let window = if let Some(day) = q["day"].as_str() {
-            crate::time_us::local_datetime(r.time)
-                .map(|t| t.date().to_string() == day)
+            crate::calendar::performance_day(r.time, futures)
+                .map(|t| t.to_string() == day)
                 .unwrap_or(false)
         } else {
             window.is_none_or(|(start, end)| r.time > start && r.time <= end)

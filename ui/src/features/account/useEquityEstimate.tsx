@@ -121,9 +121,19 @@ export function useEquityEstimate(accountId: number, broker: BrokerCapability | 
 export function displayedEquity(item: AccountOverview, estimate: Estimate | null, confirmed?: number | null) {
   const equity = estimate ? estimate.equity ?? null : confirmed === undefined ? currentEquity(item) : confirmed
   const daily = item.live_daily_pnl
-  const today = shanghaiDay(new Date().toISOString())
-  if (equity == null || !daily || !item.asset_observed_at || shanghaiDay(item.asset_observed_at) !== today
-    || (estimate && shanghaiDay(estimate.observedAt) !== today)) {
+  const now = new Date()
+  const today = shanghaiDay(now.toISOString())
+  const day = item.market === 'cn_futures' && item.ledger?.assets?.tradingDay
+  const current = (at: string) => {
+    if (!day) return shanghaiDay(at) === today
+    // 柜台交易日跨自然日，周五夜盘可持续至周一日盘。
+    const trading = day.replaceAll('-', '')
+    const local = today.replaceAll('-', '')
+    const observed = shanghaiDay(at).replaceAll('-', '')
+    return observed <= trading && (local < trading || (local === trading && (now.getUTCHours() + 8) % 24 < 20))
+  }
+  if (equity == null || !daily || !item.asset_observed_at || !current(item.asset_observed_at)
+    || (estimate && !current(estimate.observedAt))) {
     return { equity, pnl: null }
   }
   // 观测时的盈亏已扣除净入金，实时估值只补上此后的权益变动。

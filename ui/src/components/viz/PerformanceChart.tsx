@@ -326,7 +326,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
     return externalMarkers(externalTrades, time => {
       const point = tradeMarkerPoint(scene, time)
       return point && point.y >= PLOT.top && point.y <= bottom ? point : null
-    })
+    }, tradingScene.data.points)
   }, [showExecutions, hiddenSeries, externalTrades, tradingScene, bottom])
   const paintOverlay = useCallback(() => {
     if (!windowMotion && overlay.current && scene.current) drawOverlay(overlay.current, scene.current, hoverRef.current, selectionRef.current, cursorRef.current, preview?.recordId ?? null, selectedExecution)

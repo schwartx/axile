@@ -68,7 +68,8 @@ impl<'a> TradeReader<'a> {
                     WHEN t.fee IS NOT NULL THEN t.fee
                     WHEN json_type(t.extra,'$.commission') IN ('integer','real','text')
                     THEN json_extract(t.extra,'$.commission') END,coalesce(f.currency,t.fee_currency),
-                CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.trade_key END
+                CASE WHEN json_type(t.extra,'$.offset_flag') IS NOT NULL THEN t.trade_key END,
+                (SELECT market='cn_futures' FROM account WHERE id=e.account_id)
              FROM execution_symbol_result s
              JOIN executerecord e ON e.id=s.record_id
              JOIN account_trade t ON t.account_id=e.account_id AND t.execution_id=e.execution_id AND t.symbol=s.map_key AND t.supplement IS NULL
@@ -111,6 +112,7 @@ impl<'a> TradeReader<'a> {
                     row.get::<_, rusqlite::types::Value>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, bool>(10)?,
                 ))
             })
             .map_err(|error| error.to_string())?;
@@ -128,6 +130,7 @@ impl<'a> TradeReader<'a> {
                 fee,
                 mut currency,
                 path,
+                futures,
             ) = row.map_err(|error| error.to_string())?;
             let side = if matches!(order_side.as_str(), "buy" | "sell") {
                 order_side
@@ -148,7 +151,10 @@ impl<'a> TradeReader<'a> {
                 axile_analysis_core::trade_value(price, quantity, multiplier, reference, &side);
             let parsed_time = raw_time.and_then(timestamp);
             let estimated = parsed_time.is_none();
-            let (time, day) = parsed_time.unwrap_or_else(|| fallback.clone());
+            let (time, mut day) = parsed_time.unwrap_or_else(|| fallback.clone());
+            if futures {
+                day = crate::calendar::performance_day(time, true)?.to_string();
+            }
             let mut fee = match fee {
                 rusqlite::types::Value::Integer(value) => Some(value as f64),
                 rusqlite::types::Value::Real(value) => Some(value),

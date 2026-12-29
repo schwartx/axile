@@ -89,7 +89,7 @@ export function ContributionChart({ rows, points, navigationDomain, rangeTarget,
     const point = markerPoint({ time_ms }, width)
     const plot = markerBounds(width)
     return point && point.y >= plot.top && point.y <= plot.bottom ? point : null
-  }, symbol) : undefined, [executions?.visible, executions?.trades, symbol, width, markerPoint, markerBounds])
+  }, points, symbol) : undefined, [points, executions?.visible, executions?.trades, symbol, width, markerPoint, markerBounds])
 
   const paintAxes = useCallback((ctx: CanvasRenderingContext2D, frame: CanvasFrame, window: Viewport, timeScale: TimeScale, tickDomain?: Viewport) => {
     const plot = plotBounds(frame.width), { theme } = frame

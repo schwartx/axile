@@ -83,9 +83,24 @@ pub(super) fn coverage(
             ["target_mark", "target_trade", "target_instruction"],
         ),
     ];
-    fact_observation::scan(c, state.account_id, start, |item| {
+    let replay_start = if replay_needed && state.anchor.is_some() {
+        super::state(c, state.account_id, "all")?.unwrap().start
+    } else {
+        start
+    };
+    fact_observation::scan(c, state.account_id, replay_start, |item| {
+        if item.time < start {
+            if !item.session_closed {
+                for (ledger, _) in &mut modes {
+                    if let Some(ledger) = ledger {
+                        ledger.push(&item)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         let mut count = |kind| -> Result<(), String> {
-            let day = time_us::local_datetime(item.time)?.date().to_string();
+            let day = item.day()?;
             *counts.entry(kind).or_default().entry(day).or_default() += 1;
             Ok(())
         };

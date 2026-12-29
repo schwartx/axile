@@ -277,18 +277,18 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
     ...items.map(item => ({
       key: item.key, symbol: item.key.split(':')[2], date: item.day, time: '—', volume: item.volume, price: item.price,
       action: tradeAction({ direction: item.direction === '0' ? 'BUY' : 'SELL', offset: item.offset }),
-      source: '结算单', saved: false, item, history: undefined,
+      source: '结算单', saved: false, item, history: undefined, fee: item.amount,
     })),
     ...[...(candidates ?? []), ...(savedTrades ?? [])].map(t => {
       const [date, time] = shanghaiLabel(t.time).split(' ')
       return { key: t.key, symbol: t.symbol, date: t.settlement_day ?? date, time: t.settlement_day ? '—' : time,
         volume: t.volume, price: t.price, action: tradeAction(t), source: t.settlement_day ? '结算单' : t.history ? '历史成交' : '柜台',
-        saved: !!savedTrades?.includes(t), item: null, history: t.history }
+        saved: !!savedTrades?.includes(t), item: null, history: t.history, fee: t.settlement_fee }
     }),
   ].filter(t => (tradeFilter === 'all' || t.saved === (tradeFilter === 'saved')) &&
     matches([t.key, t.date, t.time, t.action, t.source].join(' ')))
     .sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time)) : []
-  const hasAmounts = fills.some(t => t.item)
+  const hasAmounts = fills.some(t => t.fee != null)
   const pending = fills.filter(t => !t.saved)
   const checked = (t: typeof fills[number]) => t.item ? repair.checked.includes(t.item.id) : add.includes(t.key)
   const selectedCount = pending.filter(checked).length
@@ -418,7 +418,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
                     {pending.length > 0 && <td>{!t.saved && <Checkbox label={'补录 ' + t.source + ' ' + id} disabled={saving || querying} checked={checked(t)} toggle={() => toggleFills([t], !checked(t))} />}</td>}
                     <td>{t.date}</td><td className="text-ink-2">{t.time}</td><td className="font-medium">{t.symbol}</td><td>{t.action}</td>
                     <td className="text-right">{t.volume}</td><td className="text-right">{t.price}</td>
-                    {hasAmounts && <td className="text-right">{quantityText(t.item?.amount ?? null)}</td>}
+                    {hasAmounts && <td className="text-right">{quantityText(t.fee ?? null)}</td>}
                     {historyTrades && <><td className="text-right">{quantityText(t.history?.fee ?? null)} {t.history?.fee_currency}</td>
                       <td className="text-right">{quantityText(t.history?.realized ?? null)} {t.history?.price_currency}</td></>}
                     <td className="text-ink-2">{id}</td><td className="text-ink-2">{t.source}</td>

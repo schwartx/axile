@@ -44,6 +44,7 @@ impl<'a> ObservationReader<'a> {
                       AND NOT EXISTS(SELECT 1 FROM account_trade t WHERE t.account_id=e.account_id AND t.execution_id=e.execution_id)
                       AND NOT EXISTS(SELECT 1 FROM execution_symbol_result s WHERE s.record_id=e.id
                           AND (s.status IS NOT 'BLOCKED' OR s.reason_code IS NOT 'COMMON.POSITION.UNCONFIRMED'))
+                 , (SELECT market='cn_futures' FROM account WHERE id=e.account_id)
                  FROM executerecord e LEFT JOIN execution_input i ON i.id=e.input_id AND i.account_id=e.account_id
                  WHERE e.id=?1 AND e.account_id=?2",
             )?,
@@ -125,6 +126,7 @@ impl<'a> ObservationReader<'a> {
             failed_before_input,
             closed_count,
             position_blocked,
+            futures,
         ) = self
             .header
             .query_row(params![record, account], |row| {
@@ -139,6 +141,7 @@ impl<'a> ObservationReader<'a> {
                     row.get::<_, bool>(7)?,
                     row.get::<_, Option<usize>>(8)?,
                     row.get::<_, bool>(9)?,
+                    row.get::<_, bool>(10)?,
                 ))
             })
             .map_err(|error| error.to_string())?;
@@ -288,6 +291,12 @@ impl<'a> ObservationReader<'a> {
                 id: record,
                 execution_id,
                 time: created_at,
+                before_window: false,
+                trading_day: futures
+                    .then(|| {
+                        crate::calendar::performance_day(created_at, true).map(|d| d.to_string())
+                    })
+                    .transpose()?,
                 asset: asset.filter(|value| value.is_finite()),
                 carry_forward: held
                     || (failed_before_input && target.is_none() && target_weight.is_none()),

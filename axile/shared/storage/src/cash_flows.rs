@@ -526,6 +526,7 @@ pub(crate) fn live_pnl(
     flows: &[Flow],
     points: &[Value],
     observation: &Value,
+    futures: bool,
 ) -> Result<Option<IntervalPnl>, AnalysisError> {
     let (Some(end), Some(after)) = (
         observation["created_at"].as_str(),
@@ -534,7 +535,7 @@ pub(crate) fn live_pnl(
         return Ok(None);
     };
     let end = time_us::parse(end).map_err(invalid)?;
-    let day = time_us::local_datetime(end).map_err(invalid)?.date();
+    let day = crate::calendar::performance_day(end, futures).map_err(invalid)?;
     for point in points.iter().rev() {
         let Some(time) = point["observed_at"].as_str() else {
             continue;
@@ -544,7 +545,7 @@ pub(crate) fn live_pnl(
         let is_baseline = point["date"]
             .as_str()
             .is_some_and(|date| date.contains('T'));
-        if time_us::local_datetime(time).map_err(invalid)?.date() < day || is_baseline {
+        if crate::calendar::performance_day(time, futures).map_err(invalid)? < day || is_baseline {
             let Some(before) = point["account_equity"].as_f64() else {
                 return Ok(None);
             };
@@ -574,7 +575,16 @@ pub(crate) fn for_points<'a>(
     let mut closes = HashMap::new();
     for point in points {
         if let Some(day) = point["date"].as_str() {
-            closes.insert(day, timestamp(point, "observed_at")?);
+            let time = timestamp(point, "observed_at")?;
+            // 区间基准带时间，仍可能是该交易日最后一个权益点。后续同日观测会覆盖它。
+            let day = if day.contains('T') {
+                crate::calendar::performance_day(time, true)
+                    .map_err(invalid)?
+                    .to_string()
+            } else {
+                day.to_owned()
+            };
+            closes.insert(day, time);
         }
     }
     let mut adjusted = flows.to_vec();
@@ -731,9 +741,18 @@ mod tests {
         assert_eq!(points[1]["account_daily_return"], 0.01);
         let observation =
             json!({"created_at":points[1]["observed_at"],"assets":{"total_asset":121000.0}});
-        let pnl = live_pnl(&flows, &points, &observation).unwrap().unwrap();
+        let pnl = live_pnl(&flows, &points, &observation, false)
+            .unwrap()
+            .unwrap();
         assert_eq!(pnl.amount, 1000.0);
         assert_eq!(pnl.rate(), 0.01);
+
+        // 滚动窗口从已经包含该笔入金的收盘观测开始，不能再次扣除。
+        points[0] = points[1].clone();
+        points[0]["date"] = json!("2026-11-27T14:58:00");
+        points[1] = json!({"date":"2026-11-30","observed_at":"2026-11-30T10:00:00+08:00","account_equity":121000.0});
+        let aligned = for_points(&raw, &points).unwrap();
+        assert!(adjust_points(&aligned, &mut points).unwrap().is_empty());
     }
 
     fn deposit(c: &Connection, at: &str, amount: f64) {
@@ -759,8 +778,8 @@ mod tests {
         deposit(&c, "2026-11-27T06:00:00+08:00", 50.0);
 
         let flows = load(&c, 1).unwrap();
-        assert!(live_pnl(&flows, &points, &before).unwrap().is_none());
-        let pnl = live_pnl(&flows, &points, &after).unwrap().unwrap();
+        assert!(live_pnl(&flows, &points, &before, false).unwrap().is_none());
+        let pnl = live_pnl(&flows, &points, &after, false).unwrap().unwrap();
         assert_eq!(pnl.amount, 5.0);
         assert_eq!(pnl.rate(), 0.04);
     }

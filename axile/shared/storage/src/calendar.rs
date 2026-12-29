@@ -50,6 +50,25 @@ pub(crate) fn register_time_function(connection: &Connection) -> rusqlite::Resul
     )
 }
 
+/// 交易日仅用于分组，排序、资金流和成交时间仍使用原始时刻。
+pub(crate) fn performance_day(at: i64, futures: bool) -> Result<NaiveDate, String> {
+    let local = crate::time_us::local_datetime(at)?;
+    if futures {
+        if let Some(day) = axile_accounting::calendar::trading_day(local) {
+            return Ok(day);
+        }
+    }
+    Ok(local.date())
+}
+
+pub(crate) fn futures_account(c: &Connection, id: i64) -> rusqlite::Result<bool> {
+    c.query_row(
+        "SELECT market='cn_futures' FROM account WHERE id=?1",
+        [id],
+        |r| r.get(0),
+    )
+}
+
 fn empty_calendar(status: &str) -> Value {
     json!({"status":status,"calendar_id":null,"label":null,
         "closed_ranges":[],"unavailable_ranges":[]})
@@ -156,7 +175,11 @@ pub fn enrich(
         .and_then(|id| markets[id].as_str())
         .and_then(|s| s.parse().ok());
     let calendar = match schedule {
-        Some(schedule) => read_calendar(schedule, start.date(), end.date()),
+        Some(schedule) => read_calendar(
+            schedule,
+            start.date(),
+            performance_day(timestamp_micros(end), schedule == MarketSchedule::CnFutures)?,
+        ),
         None => empty_calendar("unavailable"),
     };
     performance["bindings"] = Value::Array(bindings);

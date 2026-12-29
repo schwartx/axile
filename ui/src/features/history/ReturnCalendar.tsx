@@ -96,6 +96,7 @@ function CalendarMonth({ data, mode, trial, unit: initialUnit, currency }: Displ
   const today = shanghaiDay(new Date().toISOString())
   const first = data.points[0].date.slice(0, 10)
   const last = data.points.at(-1)!.date.slice(0, 10)
+  const through = last > today ? last : today
   const [month, setMonth] = useState(() => last.slice(0, 7))
   const [unit, setUnit] = useState<CalendarUnit>(initialUnit)
   const [metric, setMetric] = useState<Metric>('account')
@@ -153,7 +154,7 @@ function CalendarMonth({ data, mode, trial, unit: initialUnit, currency }: Displ
       <div className="flex items-center gap-1">
         <button type="button" className={control} aria-label="上个月" {...monthAction(month <= first.slice(0, 7), () => changeMonth(moveMonth(month + '-01', -1)))}><ChevronLeft size={16} /></button>
         <strong aria-live="polite" className="w-24 text-center text-sm font-semibold text-ink-1">{month.slice(0, 4)} 年 {Number(month.slice(5))} 月</strong>
-        <button type="button" className={control} aria-label="下个月" {...monthAction(month >= today.slice(0, 7), () => changeMonth(moveMonth(month + '-01', 1)))}><ChevronRight size={16} /></button>
+        <button type="button" className={control} aria-label="下个月" {...monthAction(month >= through.slice(0, 7), () => changeMonth(moveMonth(month + '-01', 1)))}><ChevronRight size={16} /></button>
         <button type="button" className="h-7 rounded-md px-2 hover:bg-fill aria-disabled:opacity-50 focus-visible:outline-accent" {...monthAction(month === today.slice(0, 7), () => changeMonth(today))}>本月</button>
       </div>
       <Segmented size="sm" radio ariaLabel="日历显示单位" value={unit} options={calendarUnits} onChange={setUnit} />
@@ -182,10 +183,10 @@ function CalendarMonth({ data, mode, trial, unit: initialUnit, currency }: Displ
           const values = daily.get(day)
           const value = values?.[unit][metric] ?? null
           const closed = !values && data.calendar.closed_ranges.some(range => range.start <= day && day <= range.end)
-          const empty = closed || day > today
+          const empty = closed || day > through
           const text = empty ? '' : value == null ? '—' : unit === 'rate' ? returnText(value, '')
             : balance ? equityAmount.format(value) : signedAmount(value)
-          const status = closed ? '休市' : day > today ? '' : day < first || day > last ? '超出观测范围' : value == null ? '暂无有效数据' : text + suffix
+          const status = closed ? '休市' : day > through ? '' : day < first || day > last ? '超出观测范围' : value == null ? '暂无有效数据' : text + suffix
           const compact = unit !== 'rate' && value != null && !empty && text.length > 6
           const change = values?.[colorUnit][metric]
           const tint = change ? `color-mix(in srgb, currentColor ${4 + 12 * Math.abs(change) / peak}%, transparent)` : undefined

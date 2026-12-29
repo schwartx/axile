@@ -262,7 +262,7 @@ pub(crate) const FILLS:&str="SELECT coalesce(t.trade_time_us,r.created_at_us),CO
             JOIN executerecord pr ON pr.id=previous.record_id
             JOIN execution_symbol_result sr ON sr.record_id=pr.id AND previous.path=sr.path || '/sizing'
             WHERE pr.account_id=t.account_id AND sr.map_key=t.symbol AND previous.unit_multiplier>0
-              AND pr.created_at_us<=coalesce(t.trade_time_us,r.created_at_us)
+              AND pr.result_staged=0 AND (pr.created_at_us,pr.id)<=(r.created_at_us,r.id)
             ORDER BY pr.created_at_us DESC,pr.id DESC LIMIT 1
         )),t.extra,coalesce(-f.amount,t.fee),CASE WHEN f.amount IS NOT NULL OR t.fee IS NOT NULL THEN 'value' ELSE 'absent' END,coalesce(f.currency,t.fee_currency),
         t.rate IS NOT NULL OR t.price_currency IS NOT NULL OR t.value_currency IS NOT NULL,

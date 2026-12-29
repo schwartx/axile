@@ -91,13 +91,13 @@ function ExternalTrades({ marker }: { marker: ExternalMarker }) {
         </div>
         {first.order_sys_id && <p className="mt-1 text-ink-3">委托 #{first.order_sys_id}</p>}
         {fills.map(t => <div key={t.key} className="mt-1 flex flex-wrap justify-between gap-x-2 text-ink-2">
-          <span>{timeLabel(shanghaiTime(t.time))}</span>
+          <span>{t.settlement_day ? t.settlement_day + ' · 结算单' : timeLabel(shanghaiTime(t.time))}</span>
+          <span>手续费 {t.settlement_fee != null ? amount(t.settlement_fee) + ' 元' : t.history?.fee != null ? quantityText(t.history.fee) + ' ' + t.history.fee_currency : '—'}</span>
           <span>{t.volume} 手 × {quantityText(t.price)}</span>
           <span>#{t.key.split(':').at(-1)}</span>
         </div>)}
       </div>
     })}
-    <p className="text-ink-3">手续费 —</p>
   </div>
 }
 

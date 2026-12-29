@@ -57,7 +57,7 @@ pub fn enqueue(path: &str, account_id: i64, force: bool) -> Result<(), AnalysisE
 
 pub fn recover(path: &str, logic: &str, engine: &str) -> Result<(), AnalysisError> {
     write(path, |connection| {
-        connection.execute("UPDATE account_analysis SET running_version=NULL, running_token=NULL, requested=1 WHERE running_version IS NOT NULL", [])?;
+        connection.execute("UPDATE account_analysis SET dirty_record=0,running_dirty=NULL,running_version=NULL, running_token=NULL, requested=1 WHERE running_version IS NOT NULL", [])?;
         connection.execute("UPDATE account_analysis SET source_version=source_version+1,dirty_record=0,requested=1,failures=0,retry_at_us=0,error=NULL WHERE account_id IN (SELECT account_id FROM analysis_state WHERE logic_version!=?1 OR engine_version!=?2)", params![logic, engine])?;
         Ok(())
     })
@@ -83,14 +83,14 @@ pub fn claim(path: &str, now: f64, token: &str) -> Result<Option<Value>, Analysi
         let Some((account, version, failures)) = row else {
             return Ok(None);
         };
-        let changed = connection.execute("UPDATE account_analysis SET running_version=source_version, running_token=?3, requested=0 WHERE account_id=?1 AND source_version=?2 AND running_version IS NULL", params![account, version, token])?;
+        let changed = connection.execute("UPDATE account_analysis SET running_dirty=dirty_record,dirty_record=NULL,running_version=source_version, running_token=?3, requested=0 WHERE account_id=?1 AND source_version=?2 AND running_version IS NULL", params![account, version, token])?;
         Ok((changed == 1).then(|| json!({"account_id": account, "source_version": version, "running_version": version, "running_token": token, "failures": failures})))
     })
 }
 
 pub fn release(path: &str, account: i64, version: i64, token: &str) -> Result<(), AnalysisError> {
     write(path, |connection| {
-        connection.execute("UPDATE account_analysis SET running_version=NULL, running_token=NULL, requested=1 WHERE account_id=?1 AND running_version=?2 AND running_token=?3", params![account, version, token])?;
+        connection.execute("UPDATE account_analysis SET dirty_record=0,running_dirty=NULL,running_version=NULL, running_token=NULL, requested=1 WHERE account_id=?1 AND running_version=?2 AND running_token=?3", params![account, version, token])?;
         Ok(())
     })
 }
@@ -110,8 +110,8 @@ pub fn fail(
     }
     let now = micros(now)?;
     write(path, |connection| {
-        connection.execute("UPDATE account_analysis SET running_version=NULL, running_token=NULL, requested=(failures+1<=3), retry_at_us=?4 + CASE failures WHEN 0 THEN 5000000 WHEN 1 THEN 30000000 ELSE 120000000 END, failures=failures+1, error='绩效计算失败，请重试或查看服务日志' WHERE account_id=?1 AND source_version=?2 AND running_version=?2 AND running_token=?3", params![account, version, token, now])?;
-        connection.execute("UPDATE account_analysis SET running_version=NULL, running_token=NULL, requested=1 WHERE account_id=?1 AND source_version!=?2 AND running_version=?2 AND running_token=?3", params![account, version, token])?;
+        connection.execute("UPDATE account_analysis SET dirty_record=0,running_dirty=NULL,running_version=NULL, running_token=NULL, requested=(failures+1<=3), retry_at_us=?4 + CASE failures WHEN 0 THEN 5000000 WHEN 1 THEN 30000000 ELSE 120000000 END, failures=failures+1, error='绩效计算失败，请重试或查看服务日志' WHERE account_id=?1 AND source_version=?2 AND running_version=?2 AND running_token=?3", params![account, version, token, now])?;
+        connection.execute("UPDATE account_analysis SET dirty_record=0,running_dirty=NULL,running_version=NULL, running_token=NULL, requested=1 WHERE account_id=?1 AND source_version!=?2 AND running_version=?2 AND running_token=?3", params![account, version, token])?;
         Ok(())
     })
 }

@@ -22,7 +22,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0056";
+pub const PUBLIC_HEAD: &str = "0057";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -51,7 +51,8 @@ const OWNERSHIP_REVISION: u32 = 52;
 const BROKER_REVISION: u32 = 53;
 const MARKET_REVISION: u32 = 54;
 const REALIZED_REVISION: u32 = 55;
-const PUBLIC_HEAD_NUMBER: u32 = 56;
+const RATE_SOURCE_REVISION: u32 = 56;
+const PUBLIC_HEAD_NUMBER: u32 = 57;
 const TRADE_ROWS: &[(&str, &str)] = &[("account_trade", "account_id,trade_key")];
 const INCOME_ROWS: &[(&str, &str)] = &[("account_income_adjustment", "account_id,external_id")];
 
@@ -154,6 +155,7 @@ impl<'a> Policy<'a> {
                             | BROKER_REVISION
                             | MARKET_REVISION
                             | REALIZED_REVISION
+                            | RATE_SOURCE_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -177,11 +179,11 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057, private base/axon_0001",
             )
         } else {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057",
             )
         }
     }
@@ -377,6 +379,11 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
                     .map_err(sql)?;
             }
             if number >= PUBLIC_HEAD_NUMBER {
+                connection
+                    .prepare("SELECT observed_at_us FROM analysis_sample LIMIT 0")
+                    .map_err(sql)?;
+            }
+            if number >= RATE_SOURCE_REVISION {
                 connection
                     .prepare("SELECT rate_source FROM account_income_adjustment LIMIT 0")
                     .map_err(sql)?;
@@ -715,7 +722,7 @@ fn move_public(
             migration_hashes(connection, false, TRADE_ROWS)?;
             current.public = REALIZED_REVISION;
         }
-        if current.public == REALIZED_REVISION && target >= PUBLIC_HEAD_NUMBER {
+        if current.public == REALIZED_REVISION && target >= RATE_SOURCE_REVISION {
             migration_hashes(connection, true, INCOME_ROWS)?;
             // 旧估算只有时间，没有区分成交与收盘价的依据。
             connection
@@ -725,10 +732,23 @@ fn move_public(
                 )
                 .map_err(sql)?;
             migration_hashes(connection, false, INCOME_ROWS)?;
+            current.public = RATE_SOURCE_REVISION;
+        }
+        if current.public == RATE_SOURCE_REVISION && target >= PUBLIC_HEAD_NUMBER {
+            connection
+                .execute_batch(include_str!("analysis/sample.sql"))
+                .map_err(sql)?;
+            connection.execute_batch("ALTER TABLE account_analysis ADD COLUMN running_dirty INTEGER;
+                UPDATE account_analysis SET dirty_record=0, requested=1, source_version=source_version+1;").map_err(sql)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         if current.public == PUBLIC_HEAD_NUMBER && target < PUBLIC_HEAD_NUMBER {
+            connection.execute_batch("DROP TABLE analysis_sample; ALTER TABLE account_analysis DROP COLUMN running_dirty;
+                UPDATE account_analysis SET dirty_record=0, requested=1, source_version=source_version+1;").map_err(sql)?;
+            current.public = RATE_SOURCE_REVISION;
+        }
+        if current.public == RATE_SOURCE_REVISION && target < RATE_SOURCE_REVISION {
             migration_hashes(connection, true, INCOME_ROWS)?;
             let has_sources: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM account_income_adjustment WHERE rate_source IS NOT NULL)",
@@ -886,7 +906,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0056"));
+        return Err(invalid("supported migration paths: 0033 through 0057"));
     }
     current.public = target;
     stamp(
@@ -1165,7 +1185,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {
