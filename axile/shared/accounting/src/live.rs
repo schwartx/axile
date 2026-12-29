@@ -1,6 +1,30 @@
 //! 以已核对的柜台快照为基准，逐笔记账。成交与估值分离，只有读者调用 mark。
 use crate::{equity, AccountLedger, Holding, Leg, Mark, Offset};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// 只在持仓布局改变时分配新代次。即使整个 LiveLedger 被替换也不能复用旧行号。
+fn layout_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct MarkCursor {
+    layout: u64,
+    version: u64,
+    visible: usize,
+}
+
+impl MarkCursor {
+    pub fn visible(self) -> usize {
+        self.visible
+    }
+
+    pub fn continues(self, previous: Self) -> bool {
+        self.layout != 0 && self.layout == previous.layout
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Market {
@@ -25,9 +49,12 @@ impl Default for Market {
 pub(crate) struct Cached {
     pub(crate) mark: Option<Mark>,
     changed: bool,
+    version: u64,
 }
 
 pub struct LiveLedger {
+    pub(crate) layout: u64,
+    version: u64,
     pub cash: (f64, f64),
     pub(crate) book: AccountLedger,
     by_symbol: HashMap<String, Vec<usize>>,
@@ -43,6 +70,8 @@ pub struct LiveLedger {
 impl LiveLedger {
     pub fn new(book: AccountLedger, available: f64, traded: Option<f64>) -> Self {
         Self {
+            layout: layout_id(),
+            version: 0,
             cash: (book.balance, available),
             by_symbol: Self::index(&book),
             book,
@@ -62,7 +91,25 @@ impl LiveLedger {
         self.traded = traded;
         self.projected = false;
         self.frozen.clear();
+        self.reset_marks();
+    }
+
+    pub(crate) fn reset_marks(&mut self) {
         self.cache.clear();
+        self.layout = layout_id();
+    }
+
+    pub(crate) fn quote_changed(&mut self, symbol: &str, reprice: bool) {
+        if let Some(indices) = self.by_symbol.get(symbol) {
+            for &i in indices {
+                if let Some(row) = self.cache.get_mut(i) {
+                    row.changed = true;
+                    if reprice {
+                        row.mark = None;
+                    }
+                }
+            }
+        }
     }
 
     pub fn book(&self) -> &AccountLedger {
@@ -155,12 +202,22 @@ impl LiveLedger {
         unit: Option<f64>,
     ) -> bool {
         let len = self.book.legs.len();
+        let shown = self
+            .side_index(symbol, sign)
+            .is_some_and(|i| self.book.legs[i].position.qty > 0.);
         let applied = self.book.apply(symbol, sign, qty, price, offset, unit);
         if self.book.legs.len() != len {
             self.index_last();
         }
         if !applied {
             return false;
+        }
+        if shown
+            != self
+                .side_index(symbol, sign)
+                .is_some_and(|i| self.book.legs[i].position.qty > 0.)
+        {
+            self.reset_marks();
         }
         self.attach_freeze(symbol, sign);
         // 新开反向仓继承另一方向已经收到的行情。
@@ -191,18 +248,27 @@ impl LiveLedger {
 
     pub(crate) fn mark_with<'a>(
         &'a mut self,
-        complete: bool,
+        cursor: &mut MarkCursor,
         market: impl Fn(&str) -> Market,
         mut emit: impl FnMut(usize, &'a Leg<Holding>, Mark),
     ) -> (Option<f64>, bool, bool) {
         self.prepare();
+        self.version += 1;
+        let previous = *cursor;
+        *cursor = MarkCursor {
+            layout: self.layout,
+            version: self.version,
+            visible: 0,
+        };
+        let complete = !cursor.continues(previous);
+
         let mut total = self.wallet.unsettled.values().copied().sum::<Option<f64>>();
         let mut expired = false;
         let mut projected = self.projected || !self.frozen.is_empty();
-        for (index, (leg, row)) in self.book.legs.iter().zip(&mut self.cache).enumerate() {
-            let changed = complete || row.changed || row.mark.is_none();
-            if complete {
-                row.mark = None;
+        for (leg, row) in self.book.legs.iter().zip(&mut self.cache) {
+            if row.changed || row.mark.is_none() {
+                row.version = self.version;
+                row.changed = false;
             }
             let mark = *row.mark.get_or_insert_with(|| {
                 let m = market(&leg.symbol);
@@ -215,9 +281,12 @@ impl LiveLedger {
             expired |= !mark.valid;
             projected |= leg.data.frozen_change != 0.;
             total = total.zip(mark.change).map(|(a, b)| a + b);
-            if changed {
-                emit(index, leg, mark);
-                row.changed = false;
+            // 清仓腿仍参与已实现盈亏求和，但不占用展示行号。
+            if leg.position.qty > 0. {
+                if complete || row.version > previous.version {
+                    emit(cursor.visible, leg, mark);
+                }
+                cursor.visible += 1;
             }
         }
         (
@@ -234,8 +303,9 @@ mod tests {
 
     // 价格未变的平仓也必须撤下旧行，已实现价差不能随行消失或在下一次更新重复计入。
     #[test]
-    fn close_at_unchanged_quotes_replaces_only_the_closed_leg() {
+    fn close_resets_visible_indices_and_keeps_realized_pnl() {
         let mut ledger = LiveLedger::new(AccountLedger::new(1000., vec![]), 1000., Some(0.));
+        let mut cursor = MarkCursor::default();
         let open = Offset::Open { today: true };
         ledger.apply("A", 1, 1., 100., open, Some(10.));
         ledger.apply("B", -1, 2., 100., open, Some(10.));
@@ -244,22 +314,22 @@ mod tests {
             ..Market::default()
         };
         assert_eq!(
-            ledger.mark_with(false, |_| quote, |_, _, _| {}).0,
+            ledger.mark_with(&mut cursor, |_| quote, |_, _, _| {}).0,
             Some(990.)
         );
         let close = Offset::Close { today: 1. };
         ledger.apply("A", 1, 1., 103., close, None);
         let mut rows = Vec::new();
         let after = ledger.mark_with(
-            false,
+            &mut cursor,
             |_| quote,
             |i, leg, _| rows.push((i, leg.position.qty)),
         );
         assert_eq!(after.0, Some(1010.));
         assert_eq!(
             after,
-            ledger.mark_with(false, |_| quote, |_, _, _| panic!("unchanged leg"))
+            ledger.mark_with(&mut cursor, |_| quote, |_, _, _| panic!("unchanged leg"))
         );
-        assert_eq!(rows, [(0, 0.)]);
+        assert_eq!(rows, [(0, 2.)]);
     }
 }

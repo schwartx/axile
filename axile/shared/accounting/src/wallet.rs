@@ -224,7 +224,7 @@ impl LiveLedger {
         self.book.balance = balance;
         self.cash = cash;
         self.projected = false;
-        self.cache.clear();
+        self.reset_marks();
         Ok(())
     }
 
@@ -257,6 +257,7 @@ impl LiveLedger {
             let old = self.book.legs[i].sign;
             let frozen = self.book.legs[i].data.frozen_volume();
             self.remove_leg(i);
+            self.reset_marks();
             if frozen != 0. {
                 self.freeze(&symbol, old, frozen);
             }
@@ -280,9 +281,13 @@ impl LiveLedger {
         };
         if let Some(i) = index {
             self.book.legs[i] = leg;
+            if let Some(row) = self.cache.get_mut(i) {
+                row.mark = None;
+            }
         } else {
             self.book.legs.push(leg);
             self.index_last();
+            self.reset_marks();
         }
         self.attach_freeze(&symbol, sign);
     }
@@ -294,7 +299,6 @@ impl LiveLedger {
         update: Option<(i64, bool)>,
     ) {
         self.book.balance = balance;
-        self.cache.clear();
         for (symbol, side, amount, entry, asset) in changes.iter().cloned() {
             let key = (symbol, side);
             let index = self.wallet_leg(&key);
@@ -403,7 +407,6 @@ impl LiveLedger {
         };
         self.set_wallet_leg(index, key.0, next, entry, asset);
         self.projected = true;
-        self.cache.clear();
         true
     }
 }

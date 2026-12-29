@@ -13,7 +13,7 @@ pub use holding::{Holding, Quote};
 mod ledger;
 pub use ledger::{AccountLedger, Leg, Mark, Offset, Valuation};
 mod live;
-pub use live::{LiveLedger, Market};
+pub use live::{LiveLedger, MarkCursor, Market};
 pub mod wallet;
 pub use wallet::{WalletKey, WalletRow};
 mod correlation;
