@@ -156,7 +156,6 @@ pub(super) fn order_gaps(c: &Connection, s: &State, q: &Value) -> Result<Value, 
         history_orders(c, s, record_ids, q["symbol"].as_str(), None)?
             .into_iter()
             .map(|(_, mut order, coverage)| {
-                order["known"] = json!(coverage.fills.keys().collect::<Vec<_>>());
                 order["known_fills"] = json!(coverage.fills);
                 order["conflict"] = json!(coverage.conflict);
                 order

@@ -10,7 +10,6 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 use crate::error::AnalysisError;
-use crate::performance::{self, PerformanceRequest, SourceVersionCheck};
 
 create_exception!(_core, NativeError, PyException, "原生数据库操作错误");
 
@@ -300,7 +299,6 @@ business_operations! { register_business_operations, business_operation, PyAny;
     notifications_claim => crate::notifications::claim,
     notifications_finish => crate::notifications::finish,
     notifications_recover => crate::notifications::recover,
-    notifications_record_system => crate::notifications::record_system,
     notifications_preview => crate::notifications::preview,
     signal_records => crate::notifications::signal_records,
     execution_receipts => crate::receipts::open,
@@ -396,52 +394,6 @@ macro_rules! detached_operations {
 }
 
 store_operations! { register_store_bytes, json_bytes, PyBytes;
-    /// 同步计算账户绩效;费率从账户行读取，资金权重使用固定的 cs 口径。
-    #[pyo3(signature = (store, account_id, markets, range=None, include_backtest=true, verify_source=false, expected_source_version=None))]
-    account_performance(
-        account_id: i64,
-        markets: std::collections::HashMap<String, String>,
-        range: Option<&str>,
-        include_backtest: bool,
-        verify_source: bool,
-        expected_source_version: Option<i64>,
-    ) => |connection| {
-        // 回测口径存于 account_settings.backtest JSON 列;无行/缺省回退 0.0,
-        // 账户资金权重固定使用 cs 口径。
-        let fee: f64 = connection
-            .query_row(
-                "SELECT COALESCE(json_extract(backtest,'$.backtest_fee_rate'),0.0) \
-             FROM account_settings WHERE account_id=?1",
-                [account_id],
-                |row| row.get(0),
-            )
-            .unwrap_or(0.0);
-        let range: Option<&'static str> = match range {
-            None => Ok(None),
-            Some("30") => Ok(Some("30")),
-            Some("90") => Ok(Some("90")),
-            Some("all") => Ok(Some("all")),
-            Some(_) => Err("INVALID_REQUEST: range must be 30, 90 or all".to_owned()),
-        }?;
-        performance::performance(
-            connection,
-            &PerformanceRequest {
-                account_id,
-                range,
-                include_backtest,
-                // 响应契约包含 bindings 与 calendar,同步计算按带元数据口径返回。
-                metadata_markets: Some(serde_json::json!(markets)),
-                require_observation_facts: false,
-                expected_source_version: if verify_source {
-                    SourceVersionCheck::Version(expected_source_version)
-                } else {
-                    SourceVersionCheck::Skip
-                },
-                backtest_fee_rate: fee,
-            },
-        )
-    };
-
     asset_snapshots(
         account_id: i64,
         skip: i64,

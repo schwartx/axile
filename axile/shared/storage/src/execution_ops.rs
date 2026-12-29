@@ -398,7 +398,7 @@ pub(crate) fn delete_account_executions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::performance::{performance, PerformanceRequest, SourceVersionCheck};
+    use crate::{analysis, analysis_queue};
 
     fn record_quantity_history(db: &Connection) {
         for (day, equity, price) in [(1, Some(100.0), 10), (2, None, 11), (3, Some(120.0), 12)] {
@@ -422,20 +422,20 @@ mod tests {
     fn replay_preserves_missing_equity_and_marks_held_quantity() {
         let db = crate::migrations::test_database();
         record_quantity_history(&db);
-        let result = performance(
-            &db,
-            &PerformanceRequest {
-                account_id: 1,
-                range: None,
-                include_backtest: true,
-                metadata_markets: None,
-                require_observation_facts: true,
-                expected_source_version: SourceVersionCheck::Skip,
-                backtest_fee_rate: 0.0,
-            },
-        )
-        .unwrap();
-        let points = &result["all"]["points"];
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        db.execute("VACUUM INTO ?1", [path]).unwrap();
+        analysis_queue::enqueue(path, 1, false).unwrap();
+        let job = analysis_queue::claim(path, 0.0, "replay").unwrap().unwrap();
+        let version = job["source_version"].as_i64().unwrap();
+        let request = json!({
+            "account_id":1,"expected_source_version":version,
+            "claim_token":"replay","computed_at":"2026-01-03T10:00:00+08:00"
+        });
+        analysis::update(path, &request).unwrap();
+        let chart = json!({"account_id":1,"command":"chart","version":version.to_string()});
+        let result = analysis::query(path, &chart).unwrap();
+        let points = &result["result"]["points"];
         assert!(points[2]["account_return"].is_null());
         assert!(points[3]["account_daily_return"].is_null());
         assert!((points[3]["account_return"].as_f64().unwrap() - 0.2).abs() < 1e-12);

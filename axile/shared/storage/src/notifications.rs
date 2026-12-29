@@ -229,13 +229,6 @@ fn record_system_in_connection(
     Ok(json!({"updated":changed==1}))
 }
 
-pub fn record_system(path: &str, request: &Value) -> Result<Value, AnalysisError> {
-    let connection = open_writer(Path::new(path))?;
-    immediate(&connection, || {
-        record_system_in_connection(&connection, request)
-    })
-}
-
 pub fn get_system(path: &str, _request: &Value) -> Result<Value, AnalysisError> {
     crate::with_read_snapshot(Path::new(path), |connection| {
         connection.query_row(
