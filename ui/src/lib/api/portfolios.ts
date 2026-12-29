@@ -12,9 +12,14 @@ import type {
   SymbolControls,
 } from '@/types/api'
 
-/** 组合列表（不含策略）。 */
+/** 组合列表包含预览、复制需要的源码。 */
 export function getPortfolios(signal?: AbortSignal, scope: 'current' | 'archived' | 'all' = 'current'): Promise<PortfolioList> {
   return apiGet<PortfolioList>(scope === 'all' ? '/portfolio/?include_archived=true' : scope === 'archived' ? '/portfolio/?archived=true' : '/portfolio/', signal)
+}
+
+/** 历史绑定也可能指向归档组合，旧服务返回完整定义时只使用名称和 ID。 */
+export function getPortfolioNames(signal: AbortSignal) {
+  return apiGet<{ data: Pick<PortfolioLite, 'id' | 'name'>[] }>('/portfolio/?include_archived=true&names_only=true', signal)
 }
 
 /** 归档或恢复组合，不改变账户的运行状态。 */

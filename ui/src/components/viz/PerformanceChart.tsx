@@ -25,9 +25,9 @@ import type { AnalysisChart, AnalysisExecutionSummary } from '@/lib/api/performa
 import { chartAxis, returnY } from '@/components/viz/performanceCanvas'
 import { amount, feeText, shanghaiDay, shanghaiTime, type CostSummary } from '@/features/history/costs'
 import { returnColor, returnText } from '@/features/history/performance'
-import { assetCoverage, bindingSelection, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
+import { assetCoverage, bindingIntervals, clampViewport, intervalReturn, intervalSelection, nearestIndex, navigationTimes as chartNavigationTimes, pointTime, precisePoints, reconcileSelection, timeLabel, type ChartSelection, type Viewport } from '@/features/history/chartModel'
 import { externalMarkers } from '@/features/history/externalTrades'
-import { tradeMarkerPoint, BINDING_HEIGHT, MIN_PLOT_HEIGHT, bindingAtObservation, bindingObservationSpan, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
+import { tradeMarkerPoint, BINDING_HEIGHT, MIN_PLOT_HEIGHT, chartLayout, dateWithWeekday, executionMarkerPoint, drawOverlay, drawScene, PLOT, plotBounds, plotRight, pointLabel, readCanvasTheme, seriesKeys, xPosition, xTime, type ChartScene } from '@/components/viz/performanceCanvas'
 import { closedGaps, createTimeScale, type TimeScaleMode } from '@/features/history/timeScale'
 import { rangeExecutions, rangeReturnPoints, rangeZoom, type RangeTarget } from '@/features/history/rangeZoom'
 
@@ -193,7 +193,7 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const [draft, setDraft] = useState<ChartSelection>(null)
   const xAtTime = (time: number) => xPosition(time, size.width, viewport, timeScale)
   const container = useRef<HTMLDivElement>(null)
-  const tradingScene = useMemo<ChartScene>(() => ({ layout, hiddenSeries, monetary, data: plotData, executionIndex, times, width: size.width, viewport, daily, backtestMode, returnRange, portfolioNames, domain: full, scale: timeScale, showExecutions, calendarGaps, theme: container.current ? readCanvasTheme(container.current) : { bg: '', surface: '', ink: '', muted: '', line: '', accent: '', warn: '', fill: '', font: '' } }), [layout, hiddenSeries, monetary, plotData, executionIndex, times, size, viewport, daily, backtestMode, returnRange, portfolioNames, full, timeScale, showExecutions, calendarGaps])
+  const tradingScene = useMemo<ChartScene>(() => ({ layout, hiddenSeries, monetary, data: plotData, executionIndex, times, width: size.width, viewport, daily, backtestMode, returnRange, domain: full, scale: timeScale, showExecutions, calendarGaps, theme: container.current ? readCanvasTheme(container.current) : { bg: '', surface: '', ink: '', muted: '', line: '', accent: '', warn: '', fill: '', font: '' } }), [layout, hiddenSeries, monetary, plotData, executionIndex, times, size, viewport, daily, backtestMode, returnRange, full, timeScale, showExecutions, calendarGaps])
   const groups = useMemo(() => {
     if (!showExecutions || hiddenSeries === 0 || !size.width) return []
     const scene = { ...tradingScene, fixedAxis: chartAxis(tradingScene) }
@@ -274,18 +274,8 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
   const coverageNeedsAttention = costReady && readingCost != null && readingCost.count > 0 && (costIncomplete || readingCost.coverage == null)
   const costValues = costReadoutValues(costReady ? readingCost : null, currency, costReady)
   const costColors = [undefined, lossClass(readingCost?.lossBp), lossClass(readingCost?.cost), coverageNeedsAttention ? 'text-warn' : undefined]
-  const binding = bindingAtObservation(data, times, times[pointIndex])
   const bindingAxis = useMemo(() => hasBindings ? chartAxis(tradingScene) : null, [hasBindings, tradingScene])
-  const bindingPeriods = useMemo(() => data.bindings.flatMap((period, index) => {
-    const span = bindingObservationSpan(data, times, index)
-    if (!span) return []
-    const name = period.portfolio_id == null ? '未绑定' : portfolioNames.get(period.portfolio_id) ?? `组合 #${period.portfolio_id}`
-    const start = shanghaiTime(period.time)
-    const next = data.bindings[index + 1]
-    const end = next ? shanghaiTime(next.time) : times[times.length - 1]
-    const range = exact ? bindingSelection(times, start, end, !next) : null
-    return [{ period, name, span, range, start, end, last: !next }]
-  }), [data, times, portfolioNames, exact])
+  const bindingPeriods = useMemo(() => bindingIntervals(data.bindings, times, exact), [data.bindings, times, exact])
   const fullBinding = bindingPeriods.find(({ range }) => range?.kind === 'interval' && range.start <= viewport.start && range.end >= viewport.end)
   const bindingCurve = useMemo(() => fullBinding && bindingAxis && !daily && hiddenSeries !== 0
     ? curvePath(performanceCoordinates({ ...tradingScene, fixedAxis: bindingAxis })) : '',
@@ -562,11 +552,12 @@ function CanvasPerformanceChart({ unit, expanded, data, executionIndex, external
       {snapshotId && <ChartTradingOverlay groups={groups} plotTop={PLOT.top} plotBottom={bottom} external={external} width={size.width} range={data.range} xAtTime={xAtTime} rows={executionIndex} snapshotId={snapshotId} accountId={accountId} currency={accountInfo?.currency ?? ''} units={descriptor?.units} cursor={preview} selection={pinned} onSelect={setPinned} onInspect={clearExecutionCursor} />}
     </TimeSeriesChart>
     {hasBindings && <div role="group" aria-label="组合绑定" className="absolute inset-x-0 h-6" style={{ top: layout.bindingTop }} inert={!!windowMotion}>
-      {bindingPeriods.map(({ period, name, span, range, start, end, last }) => {
+      {bindingPeriods.map(({ period, first, limit, span, range, start, end, last }) => {
         const left = Math.max(PLOT.left, xAtTime(span.start))
         const width = Math.min(plotRight(size.width), xAtTime(span.end)) - left
         if (width <= 0) return null
-        const active = binding?.binding === period && (hover != null || !!pinned)
+        const name = period.portfolio_id == null ? '未绑定' : portfolioNames.get(period.portfolio_id) ?? `组合 #${period.portfolio_id}`
+        const active = first <= pointIndex && pointIndex < limit && (hover != null || !!pinned)
         const selected = range?.kind === 'interval' && selection?.kind === 'interval' && selection.start === range.start && selection.end === range.end
         return <Fragment key={period.time}><BindingTrackButton name={name} start={start} end={end} last={last}
           bound={period.portfolio_id != null} single={bindingPeriods.length === 1} left={left} width={width}

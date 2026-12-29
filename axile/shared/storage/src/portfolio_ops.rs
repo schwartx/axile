@@ -308,11 +308,19 @@ pub fn portfolio_query(path: &str, request: &Value) -> Result<Value, AnalysisErr
             } else {
                 " WHERE archived_at_us IS NULL"
             };
+            let names_only = request["names_only"] == true;
+            let columns = if names_only { "id,name" } else { COLUMNS };
             let mut statement = connection
-                .prepare(&format!("SELECT {COLUMNS} FROM portfolio{filter}"))
+                .prepare(&format!("SELECT {columns} FROM portfolio{filter}"))
                 .map_err(sql)?;
             let data = statement
-                .query_map([], portfolio_row)
+                .query_map([], |row| {
+                    if names_only {
+                        Ok(json!({"id":row.get::<_, i64>(0)?, "name":row.get::<_, String>(1)?}))
+                    } else {
+                        portfolio_row(row)
+                    }
+                })
                 .map_err(sql)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(sql)?;

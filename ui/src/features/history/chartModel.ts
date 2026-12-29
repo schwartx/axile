@@ -64,10 +64,24 @@ export function intervalSelection(a: number, b: number): ChartSelection {
   return a === b ? null : { kind: 'interval', start: Math.min(a, b), end: Math.max(a, b) }
 }
 
-/** Binding periods are half-open; never include the next portfolio's observation. */
-export function bindingSelection(times: number[], start: number, end: number, includeEnd = false): ChartSelection {
-  const inside = times.filter(time => time >= start && (includeEnd ? time <= end : time < end))
-  return inside.length < 2 ? null : intervalSelection(inside[0], inside[inside.length - 1])
+/** 绑定和观测均按时间升序。同刻多次换绑时，最后一次生效。 */
+export function bindingIntervals(bindings: AccountPerformance['bindings'], times: number[], exact: boolean) {
+  let cursor = 0
+  const starts = bindings.map(period => {
+    const start = shanghaiTime(period.time)
+    while (cursor < times.length && times[cursor] < start) cursor++
+    return { period, start, first: cursor }
+  })
+  return starts.flatMap(({ period, start, first }, index) => {
+    const next = starts[index + 1]
+    const limit = next?.first ?? times.length
+    // 色带接到下一段的首点，选区和悬停只覆盖 [first, limit)。
+    if (first >= limit) return []
+    const span = { start: times[first], end: times[Math.min(limit, times.length - 1)] }
+    if (span.end <= span.start) return []
+    const range = exact && limit - first >= 2 ? intervalSelection(times[first], times[limit - 1]) : null
+    return [{ period, first, limit, start, end: next?.start ?? span.end, last: !next, span, range }]
+  })
 }
 
 export function reconcileSelection(selection: ChartSelection, points: PerformancePoint[], executions?: AnalysisExecutionSummary[]): ChartSelection {

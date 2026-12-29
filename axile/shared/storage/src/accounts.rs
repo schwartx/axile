@@ -57,7 +57,7 @@ const EXECUTION: &[&str] = &[
 ];
 const SCHEDULE: &[&str] = &["is_started", "cron_expr", "broker_options", "supplement"];
 const NOTIFICATION: &[&str] = &["feishu_key", "execution_notification_code"];
-const BACKTEST: &[&str] = &["backtest_weight_type", "backtest_fee_rate"];
+const BACKTEST: &[&str] = &["backtest_fee_rate"];
 const GROUPS: &[(&str, &[&str])] = &[
     ("execution", EXECUTION),
     ("schedule", SCHEDULE),
