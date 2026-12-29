@@ -51,6 +51,10 @@ impl Quote {
                 && self.asks.windows(2).all(|p| p[0][0] < p[1][0]),
             "盘口档位无序"
         );
+        ensure!(
+            self.bids[0][1] > 0 && self.asks[0][1] > 0,
+            "买一和卖一数量必须为正"
+        );
         ensure!(self.bids[0][0] < self.asks[0][0], "盘口交叉或锁定");
         ensure!(
             self.last_price_units
