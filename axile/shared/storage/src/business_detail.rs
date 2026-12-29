@@ -1039,6 +1039,13 @@ pub(crate) fn collections(
     };
     let roots = load(conn, collection_table, "record_id", id)?;
     let items = load(conn, item_table, "record_id", id)?;
+    let total = items.len();
+    let mut groups: HashMap<String, Rows> = HashMap::new();
+    for item in items {
+        if let Some(path) = item.get(path_field).and_then(Value::as_str) {
+            groups.entry(path.to_owned()).or_default().push(item);
+        }
+    }
     let conversions = if trade {
         load(conn, "business_trade_conversion", "record_id", id)?
     } else {
@@ -1050,11 +1057,7 @@ pub(crate) fn collections(
         let state = text(&root, state_field)?;
         let value = if state == "array" {
             let members = ordered(
-                items
-                    .iter()
-                    .filter(|r| r.get(path_field).and_then(Value::as_str) == Some(path))
-                    .cloned()
-                    .collect(),
+                groups.remove(path).unwrap_or_default(),
                 get(&root, count_field)?,
             )?;
             consumed += members.len();
@@ -1143,7 +1146,7 @@ pub(crate) fn collections(
             put(result, path, value)?;
         }
     }
-    if !trade && consumed != items.len() {
+    if !trade && consumed != total {
         return Err(invalid("orphan order facts"));
     }
     Ok(())
