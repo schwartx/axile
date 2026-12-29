@@ -138,7 +138,12 @@ impl Prices {
                 }
             }
             let rows = &mut *cache;
-            let mut update = |symbol: &str| {
+            let mut update = |key: std::borrow::Cow<'_, str>| {
+                let symbol = key.as_ref();
+                let old = self.values.get_mut(symbol);
+                if !refresh && old.is_none() {
+                    return Some(());
+                }
                 let q = rows.rows.get(symbol).and_then(|r| {
                     if stock {
                         r.book.as_ref()
@@ -154,26 +159,24 @@ impl Prices {
                 if q.is_some_and(|r| r.timestamp as f64 > now * 1000. || r.received_at > now) {
                     self.recheck = true;
                 }
-                let old = self.values.get(symbol);
-                if !old.is_some_and(|v| v.0 == market && v.1 == stamp) {
-                    let reprice = old.is_none_or(|v| v.0 != market);
-                    if let Some(row) = self.values.get_mut(symbol) {
+                if let Some(row) = old {
+                    if row.0 != market || row.1 != stamp {
+                        changes.push((key.into_owned(), row.0 != market));
                         *row = (market, stamp);
-                        changes.push((symbol.to_owned(), reprice));
-                    } else {
-                        self.values.insert(symbol.to_owned(), (market, stamp));
                     }
+                } else {
+                    self.values.insert(key.into_owned(), (market, stamp));
                 }
                 Some(())
             };
             let pending = rows.changes.get_or_insert_with(HashSet::new);
             let ok = if refresh {
                 pending.clear();
-                book.symbols().into_iter().all(|s| update(s).is_some())
+                book.symbols()
+                    .into_iter()
+                    .all(|s| update(s.into()).is_some())
             } else {
-                pending
-                    .drain()
-                    .all(|s| !book.has_symbol(&s) || update(&s).is_some())
+                pending.drain().all(|s| update(s.into()).is_some())
             };
             if !ok {
                 self.layout = None;
