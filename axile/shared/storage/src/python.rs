@@ -449,7 +449,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Store>()?;
     m.add("TRANSFER_PACKAGE_VERSION", 1)?;
     crate::control_policy_python::register(m)?;
-    crate::logging_python::register(m)?;
     crate::execution_replay_python::register(m)?;
     m.add_function(wrap_pyfunction!(close_database, m)?)?;
     m.add_function(wrap_pyfunction!(queue_claim, m)?)?;
