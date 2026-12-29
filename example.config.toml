@@ -12,8 +12,6 @@ sqlalchemy_database_uri = "sqlite+aiosqlite:///./axile.db"
 
 # 高级项（一般保持默认）
 environment = "local"
-app_log_dir = "./logs"
-axile_log_rotation = "1 day"
 algorithm_modules = []
 
 # 执行异常飞书通知密钥（向导暂不露出；可留空）

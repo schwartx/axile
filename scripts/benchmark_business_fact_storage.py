@@ -990,7 +990,7 @@ def run_measurement(args) -> dict:
     if config.exists():
         raise FileExistsError("refusing to overwrite an isolated benchmark config")
     config.write_text(
-        f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{args.database.resolve()}"\napp_log_dir = "{args.database.parent.resolve()}/{args.database.stem}-logs"\nenvironment = "local"\n'
+        f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{args.database.resolve()}"\nenvironment = "local"\n'
     )
     os.environ["AXILE_CONFIG_TOML"] = str(config.resolve())
     items = list(iter_fixture(args.fixture))

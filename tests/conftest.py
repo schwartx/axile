@@ -16,9 +16,7 @@ _TEST_RUNTIME = tempfile.TemporaryDirectory(prefix="axile-tests-")
 _root = Path(_TEST_RUNTIME.name)
 _TEST_CONFIG_PATH = _root / "config.toml"
 _TEST_CONFIG_PATH.write_text(
-    f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{_root.as_posix()}/axile.db"\n'
-    f'app_log_dir = "{_root.as_posix()}/logs"\n'
-    'environment = "local"\n',
+    f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{_root.as_posix()}/axile.db"\nenvironment = "local"\n',
     encoding="utf-8",
 )
 os.environ["AXILE_CONFIG_TOML"] = str(_TEST_CONFIG_PATH)

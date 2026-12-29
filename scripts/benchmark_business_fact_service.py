@@ -438,10 +438,7 @@ def observe(config: dict, directory: Path, mode: str) -> dict:
     config_path = directory / "worker.json"
     config_path.write_text(json.dumps(config))
     settings = directory / "config.toml"
-    settings.write_text(
-        f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{working}"\n'
-        f'app_log_dir = {json.dumps(str(directory / "logs"))}\nenvironment = "local"\n'
-    )
+    settings.write_text(f'sqlalchemy_database_uri = "sqlite+aiosqlite:///{working}"\nenvironment = "local"\n')
     environment = {key: value for key, value in os.environ.items() if not key.startswith(("AXILE_", "PYTHONPATH"))}
     environment.update(
         AXILE_CONFIG_TOML=str(settings),
