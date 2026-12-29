@@ -134,7 +134,18 @@ export function initSavePayload(values: InitValues, isEdit: boolean) {
   }
 }
 
-export type SystemNotificationEvent = 'execution_error' | 'execution_timeout' | 'account_control.warning'
+export const systemNotificationSamples = [
+  { value: 'execution_error', label: '执行异常' },
+  { value: 'execution_timeout', label: '执行超时' },
+  { value: 'account_control.warning', label: '额度预警' },
+  { value: 'account_connection_failure', label: '账户连接故障' },
+] as const
+export type SystemNotificationEvent = typeof systemNotificationSamples[number]['value']
+
+export function systemNotificationLabel(event: string | null) {
+  return systemNotificationSamples.find(sample => sample.value === event)?.label ?? '系统告警'
+}
+
 export interface SystemNotificationTestResult extends TestResult {
   error_line?: number | null
   output?: PythonOutput | null

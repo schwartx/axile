@@ -115,11 +115,11 @@ pub fn claim(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         let next = connection
             .query_row(
                 "SELECT n.sequence,a.name,s.notification FROM notification_event n \
-             JOIN account a ON a.id=n.account_id LEFT JOIN account_settings s ON s.account_id=a.id \
+             JOIN account a ON a.id=n.account_id LEFT JOIN account_settings s ON s.account_id=a.id AND n.event_type NOT IN (?2,?3,?4) \
              WHERE n.account_id=?1 AND n.status='pending' AND NOT EXISTS \
              (SELECT 1 FROM notification_event c WHERE c.account_id=?1 AND c.status='calling') \
              ORDER BY n.sequence LIMIT 1",
-                [account_id],
+                params![account_id, CONTROL_WARNING, CONNECTION_FAILURE, EXECUTION_TIMEOUT],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -272,7 +272,7 @@ fn result_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     )
 }
 
-fn system_event(event: &Value) -> bool {
+pub fn system_event(event: &Value) -> bool {
     matches!(
         event["event_type"].as_str(),
         Some(CONTROL_WARNING | CONNECTION_FAILURE | EXECUTION_TIMEOUT)
@@ -296,6 +296,31 @@ fn execution_id(connection: &Connection, event: &Value) -> Result<Option<String>
         .map(Option::flatten)
 }
 
+// 回执已独立提交。正常完成与重启恢复都只从被接受的事件生成摘要。
+fn write_summary(
+    connection: &Connection,
+    event: &Value,
+    mode: &Value,
+) -> Result<Value, AnalysisError> {
+    let execution = execution_id(connection, event)?;
+    if !system_event(event) {
+        return record_account_in_connection(connection, event, execution.as_deref());
+    }
+    let ok = match event["status"].as_str() {
+        Some("succeeded") => Some(true),
+        Some("failed") => Some(false),
+        _ => None,
+    };
+    record_system_in_connection(
+        connection,
+        &json!({
+            "account_id": event["account_id"], "event_type": event["event_type"],
+            "execution_id": execution, "finished_at": event["finished_at"], "mode": mode,
+            "ok": ok, "error": event["error"],
+        }),
+    )
+}
+
 pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let record_summary = match &request["record_summary"] {
         Value::Null => true,
@@ -307,10 +332,9 @@ pub fn finish(path: &str, request: &Value) -> Result<Value, AnalysisError> {
         return Ok(json!({"updated":false}));
     };
     let mut result = json!({"updated":true,"status":event["status"],"finished_at":event["finished_at"],"summary_error":null});
-    if record_summary && !system_event(&event) {
+    if record_summary {
         if let Err(error) = immediate(&connection, || {
-            let execution_id = execution_id(&connection, &event)?;
-            record_account_in_connection(&connection, &event, execution_id.as_deref())
+            write_summary(&connection, &event, &request["mode"])
         }) {
             result["summary_error"] = json!(error.error);
         }
@@ -364,15 +388,9 @@ pub fn recover(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     })?;
     let mut summary_errors = Vec::new();
     unknown.sort_unstable_by_key(|event| event["sequence"].as_i64());
-    for mut event in unknown {
+    for event in unknown {
         let result = immediate(&connection, || {
-            let execution_id = execution_id(&connection, &event)?;
-            if system_event(&event) {
-                event["execution_id"] = json!(execution_id);
-                record_system_in_connection(&connection, &event)
-            } else {
-                record_account_in_connection(&connection, &event, execution_id.as_deref())
-            }
+            write_summary(&connection, &event, &Value::Null)
         });
         if let Err(error) = result {
             summary_errors.push(error.error);

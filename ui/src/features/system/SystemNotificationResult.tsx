@@ -1,7 +1,7 @@
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Link } from '@/components/ui/nav'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { getSystemNotificationResult } from '@/lib/api/init'
+import { getSystemNotificationResult, systemNotificationLabel } from '@/lib/api/init'
 import { useNotificationResult } from '@/features/notification/browserNotifications'
 import { formatBeijingMonthDayTime, formatBeijingTimestamp } from '@/lib/scheduleTime'
 
@@ -28,7 +28,7 @@ export function SystemNotificationResult() {
         </div>
         <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-[13px] leading-5 text-ink-3">
           <p className="min-w-0 wrap-anywhere">
-            {result.event_type === 'account_control.warning' ? '额度预警' : result.event_type === 'execution_timeout' ? '执行超时' : '执行异常'}
+            {systemNotificationLabel(result.event_type)}
             {result.account_id != null && <> · <Link to={`/accounts/${result.account_id}`} className="text-ink-2 underline decoration-line underline-offset-2 hover:text-accent">账户 #{result.account_id}</Link></>}
             {' · '}{result.mode == null ? '发送方式未知' : result.mode === 'function' ? '自定义函数' : '默认飞书'}
             {result.execution_id && <> · 执行 {result.execution_id}</>}
