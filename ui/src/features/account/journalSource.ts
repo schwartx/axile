@@ -81,16 +81,14 @@ export function snapshotExecution(row: CostExecutionRow): JournalExecution {
     time: row.record.created_at, status: view.title, warning: view.warning,
     repeatKey: journalRepeatKey(row.record, row.tradeCount ?? view.tradeCount, row.summary),
     description: executionRecordSummary(row.record, row.tradeCount ?? (view.tradeCount || row.summary.count)),
-    symbols: row.symbols ?? [],
-    trades: [], summary: row.summary, durationSec: row.durationSec ?? null }
+    symbols: row.symbols ?? [], summary: row.summary, durationSec: row.durationSec ?? null }
 }
 export async function loadSnapshotJournal(accountId: number, scope: SnapshotScope, view: string, keyword: string, signal: AbortSignal): Promise<JournalData> {
   const query = { ...scope, symbol_search: keyword.trim() || undefined }
   if (view === 'symbols') {
     const page = await loadCostGroups<CostSymbolRow>(accountId, { ...query, dimension: 'symbol' }, signal)
-    return { executions: [], dataUntil: page.data_until ?? null, symbols: page.data.map(row => ({ symbol: row.symbol, summary: row.summary,
-      value: row.summary.value ?? 0, slippage: row.summary.lossBp, coverage: row.summary.coverage ?? 0,
-      amountComplete: row.summary.amountComplete, nTrades: row.summary.count, trades: [], lastTime: row.lastTime ?? 0 })) }
+    return { executions: [], dataUntil: page.data_until ?? null,
+      symbols: page.data.map(row => ({ symbol: row.symbol, summary: row.summary, lastTime: row.lastTime ?? 0 })) }
   }
   const page = await loadCostGroups<CostExecutionRow>(accountId, { ...query, dimension: 'execution' }, signal)
   return { executions: page.data.map(snapshotExecution), symbols: [], dataUntil: page.data_until ?? null }
@@ -101,17 +99,7 @@ export async function loadLiveJournal(accountId: number, window: TimeWindow, sig
     return {
       executions: [],
       dataUntil: null,
-      symbols: page.data.map((row) => ({
-        symbol: row.symbol,
-        summary: row.summary,
-        value: row.summary.value ?? 0,
-        slippage: row.summary.lossBp,
-        coverage: row.summary.coverage ?? 0,
-        amountComplete: row.summary.amountComplete,
-        nTrades: row.n_trades,
-        trades: [],
-        lastTime: row.last_time,
-      })),
+      symbols: page.data.map(row => ({ symbol: row.symbol, summary: row.summary, lastTime: row.last_time })),
     }
   }
   return { executions: journalExecutions(await loadJournal(accountId, window, signal)), symbols: [], dataUntil: null }
