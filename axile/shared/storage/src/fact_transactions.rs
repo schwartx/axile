@@ -8,7 +8,7 @@ fn finite(v: Option<f64>) -> Option<f64> {
 }
 use rusqlite::{Connection, Statement};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) struct TransactionPage {
     pub total: usize,
@@ -40,23 +40,25 @@ impl<'a> TransactionReader<'a> {
             .map_err(sql_error)?
             .collect::<Result<_, _>>()
             .map_err(sql_error)?;
-        let mut groups: Vec<(&str, &str, Vec<&Trade>)> = Vec::new();
+        // 只用索引定位组号，分页仍按品种和方向首次出现的顺序。
+        let mut indices = HashMap::new();
+        let mut groups = Vec::new();
         for trade in fills.iter().filter(|trade| trade.quantity.is_some()) {
-            if let Some(group) = groups
-                .iter_mut()
-                .find(|group| group.0 == trade.symbol && group.1 == trade.side)
-            {
-                group.2.push(trade);
-            } else {
-                groups.push((&trade.symbol, &trade.side, vec![trade]));
-            }
+            let key = (trade.symbol.as_str(), trade.side.as_str());
+            let idx = *indices.entry(key).or_insert_with(|| {
+                let idx = groups.len();
+                groups.push(Vec::new());
+                idx
+            });
+            groups[idx].push(trade);
         }
         // 分组后才分页，同组的所有成交共同决定均价、费用和时间范围。
         let total = groups.len();
         let mut rows = Vec::new();
         let mut fees = Vec::new();
-        for (idx, (symbol, side, trades)) in groups.into_iter().enumerate().skip(offset).take(limit)
-        {
+        for (idx, trades) in groups.into_iter().enumerate().skip(offset).take(limit) {
+            let symbol = trades[0].symbol.as_str();
+            let side = trades[0].side.as_str();
             let quantity: f64 = trades.iter().map(|trade| trade.quantity.unwrap()).sum();
             let price = trades.iter().all(|trade| trade.price.is_some()).then(|| {
                 trades
