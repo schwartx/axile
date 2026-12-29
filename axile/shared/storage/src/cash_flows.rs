@@ -1,4 +1,4 @@
-//! Account-owned external capital movements; edits invalidate analysis in the same transaction.
+//! 资金变更与绩效重算请求一并提交，仅修改备注时保留审计。
 use std::{borrow::Cow, collections::HashMap, path::Path};
 
 use chrono::NaiveDate;
@@ -189,17 +189,19 @@ fn edit(c: &Connection, account: i64, r: &Value, now: i64) -> Result<Value, Anal
     }
     let (direction, amount, time, note) = checked(r, now)?;
     // 备注不改变资金事实，也不撤回已确认的去重判断。
-    let status = if before["direction"] == direction
-        && before["amount"].as_f64() == Some(amount)
-        && before["occurred_at_us"].as_i64() == Some(time)
-    {
-        "active"
-    } else {
+    let funds_changed = before["direction"] != direction
+        || before["amount"].as_f64() != Some(amount)
+        || before["occurred_at_us"].as_i64() != Some(time);
+    let status = if funds_changed {
         manual_status(c, account, direction, amount, time)?
+    } else {
+        "active"
     };
     audit(c, &before, now)?;
     c.execute("UPDATE account_cash_flow SET direction=?2,amount=?3,occurred_at_us=?4,note=?5,status=?7,revision=revision+1,updated_at_us=?6 WHERE id=?1", params![id,direction,amount,time,note,now,status]).map_err(analysis::sql)?;
-    changed(c, account)?;
+    if funds_changed {
+        changed(c, account)?;
+    }
     row(c, account, id)
 }
 fn resolve(c: &Connection, account: i64, r: &Value, now: i64) -> Result<Value, AnalysisError> {
@@ -396,6 +398,12 @@ impl IntervalPnl {
     }
 }
 
+// load 和 align_statements 都按发生时间排序，保留同一时刻的原始顺序。
+fn between(flows: &[Flow], start: i64, end: i64) -> &[Flow] {
+    let after_start = &flows[flows.partition_point(|f| f.time <= start)..];
+    &after_start[..after_start.partition_point(|f| f.time <= end)]
+}
+
 pub(crate) fn interval(
     flows: &[Flow],
     start: i64,
@@ -419,7 +427,7 @@ fn interval_pnl(
     }
     let mut net = 0.0;
     let mut capital = before;
-    for f in flows.iter().filter(|f| f.time > start && f.time <= end) {
+    for f in between(flows, start, end) {
         net += f.amount;
         capital += f.amount * ((end - f.time) as f64 / (end - start) as f64);
     }
@@ -500,11 +508,7 @@ impl<'a> SignalDailyPnl<'a> {
             return Ok(Value::Null);
         }
         // Signal settlements carry ledger cash forward independently of the cash-flow journal.
-        if self
-            .flows
-            .iter()
-            .any(|flow| flow.time > start && flow.time <= end)
-        {
+        if !between(&self.flows, start, end).is_empty() {
             return Ok(json!({"unavailable_reason": "cash_flow"}));
         }
         let amount = ((equity - before) * 100.0).round() / 100.0;
@@ -651,8 +655,7 @@ pub(crate) fn adjust_points<'a>(
     let (Some(start), Some(end)) = (first, last) else {
         return Ok(&[]);
     };
-    let after_start = &flows[flows.partition_point(|f| f.time <= start)..];
-    let relevant = &after_start[..after_start.partition_point(|f| f.time <= end)];
+    let relevant = between(flows, start, end);
     if !relevant.is_empty() {
         adjust_curve(relevant, points)?;
     }

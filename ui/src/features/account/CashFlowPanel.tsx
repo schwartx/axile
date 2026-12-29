@@ -103,7 +103,7 @@ export function CashFlowPanel({ accountId }: { accountId: number }) {
       void mutate(async () => {
         await saveCashFlow(accountId, { direction, amount: Number(value), occurred_at: occurredAt, note }, editing)
         setOpen(false)
-      })
+      }, editing ? '流水已保存' : undefined)
     }}>
       <fieldset disabled={busy} className="grid min-w-0 gap-y-4 sm:grid-cols-[max-content_minmax(0,1fr)] sm:items-center sm:gap-x-5">
         <legend className="sr-only">{editing ? '修改流水' : '录入流水'}</legend>
