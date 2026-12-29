@@ -32,6 +32,21 @@ pub fn unlisten_database() {
     *LISTENER.lock().unwrap() = None;
 }
 
+pub(crate) fn publish_import(path: &Path, changes: Updates) {
+    if changes.is_empty() {
+        return;
+    }
+    if let Some(callback) = path.canonicalize().ok().and_then(|path| listener(&path)) {
+        (callback.0)(changes);
+    }
+}
+
+fn listener(path: &Path) -> Option<Callback> {
+    let listener = LISTENER.lock().unwrap();
+    let (database, callback) = listener.as_ref()?;
+    (path == database).then(|| callback.clone())
+}
+
 #[derive(Debug)]
 pub(crate) struct Changes {
     callback: Callback,
@@ -40,14 +55,7 @@ pub(crate) struct Changes {
 
 impl Changes {
     pub fn attach(connection: &Connection, path: &Path) -> Option<Self> {
-        let callback = {
-            let listener = LISTENER.lock().unwrap();
-            let (database, callback) = listener.as_ref()?;
-            if path != database {
-                return None;
-            }
-            callback.clone()
-        };
+        let callback = listener(path)?;
         let rows = Arc::new(Mutex::new(BTreeSet::new()));
         let pending = rows.clone();
         connection.update_hook(Some(move |action, _: &str, table: &str, row| {
