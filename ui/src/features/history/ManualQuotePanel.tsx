@@ -4,6 +4,7 @@ import { Activity, Fragment, useEffect, useEffectEvent, useMemo, useState } from
 import { BackLink } from '@/components/ui/BackLink'
 import { EquityChart } from '@/components/viz/EquityChart'
 import { CenteredModal } from '@/components/ui/CenteredModal'
+import { Checkbox } from '@/components/ui/Checkbox'
 import { StatementProgress } from '@/components/ui/StatementProgress'
 import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Segmented } from '@/components/ui/Segmented'
@@ -15,7 +16,7 @@ import { ApiError } from '@/lib/api/client'
 import { checkPerformance } from './performanceCache'
 import { QuickRepair } from './QuickRepair'
 import { IncomeReview } from './IncomeReview'
-import { StatementItems, StatementToolbar, TradeCheck } from './SettlementRepair'
+import { StatementItems, StatementToolbar } from './SettlementRepair'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
 import { useAccountConnection } from '@/stores/liveConnection'
 import { useConnectionOperation } from '@/stores/connectionOperations'
@@ -403,7 +404,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
                   onChange={selected => { repair.toggle(statements, false); repair.toggle(selected, true) }} />
               : trades ? <table className="w-full text-left" aria-label="成交明细">
                 <thead><tr>
-                  {pending.length > 0 && <th className="w-10"><TradeCheck label="全选待补录成交" disabled={saving || querying}
+                  {pending.length > 0 && <th className="w-10"><Checkbox label="全选待补录成交" disabled={saving || querying}
                     checked={!selectedCount ? false : selectedCount === pending.length ? true : 'mixed'}
                     toggle={() => toggleFills(pending, selectedCount !== pending.length)} /></th>}
                   <th>成交日期</th><th>时间（上海）</th><th>合约</th><th>方向</th><th className="text-right">手数</th><th className="text-right">成交价</th>
@@ -414,7 +415,7 @@ export function ManualQuotePanel({ chart: latest, readVersion, accountId, accoun
                   const undo = remove.includes(t.key)
                   const id = t.key.split(':').at(-1)
                   return <tr key={t.item?.id ?? t.key}>
-                    {pending.length > 0 && <td>{!t.saved && <TradeCheck label={'补录 ' + t.source + ' ' + id} disabled={saving || querying} checked={checked(t)} toggle={() => toggleFills([t], !checked(t))} />}</td>}
+                    {pending.length > 0 && <td>{!t.saved && <Checkbox label={'补录 ' + t.source + ' ' + id} disabled={saving || querying} checked={checked(t)} toggle={() => toggleFills([t], !checked(t))} />}</td>}
                     <td>{t.date}</td><td className="text-ink-2">{t.time}</td><td className="font-medium">{t.symbol}</td><td>{t.action}</td>
                     <td className="text-right">{t.volume}</td><td className="text-right">{t.price}</td>
                     {hasAmounts && <td className="text-right">{quantityText(t.item?.amount ?? null)}</td>}

@@ -3,6 +3,7 @@ import { ArrowUpRight, Copy, Download, FileText, RotateCw, Share2, TriangleAlert
 import { create } from 'zustand'
 import { useLocation } from 'react-router'
 import { CenteredModal } from '@/components/ui/CenteredModal'
+import { Checkbox } from '@/components/ui/Checkbox'
 import { Skeleton, SkeletonGroup, SkeletonLines } from '@/components/ui/Skeleton'
 import { Segmented } from '@/components/ui/Segmented'
 import type { Operation } from '@/lib/api/operation'
@@ -195,14 +196,12 @@ function DiagnosticContent({ selection }: { selection: Selection }) {
               <SkeletonLines rows={8} />
             </SkeletonGroup>}
             {sharing && text && <>
-              <div className="space-y-1">
-                {report.fullText && <label className="flex min-h-7 w-fit cursor-pointer items-center gap-2 text-ink-1">
-                  <input type="checkbox" className="size-4 shrink-0 cursor-pointer accent-accent" disabled={refreshing} checked={includePython}
-                    onChange={event => { setIncludePython(event.target.checked); setFeedback('') }} />
-                  在分享中包含 Python 异常原文和回溯中的代码行
-                </label>}
-                {includePython && <p className="text-warn">异常和代码行可能包含密钥或其他敏感信息。</p>}
-                <p>复制和保存的内容与下方预览一致，可能包含真实账号、持仓和委托数据。请核对后再分享。</p>
+              <div className="text-ink-1">
+                {report.fullText && <Checkbox showLabel label="包含 Python 异常原文及回溯代码" describedBy={panelId + '-disclosure'}
+                  disabled={refreshing} checked={includePython} toggle={() => { setIncludePython(value => !value); setFeedback('') }} />}
+                <p id={panelId + '-disclosure'} className={`text-xs leading-relaxed ${report.fullText ? 'pl-6' : ''} ${includePython ? 'text-warn' : 'text-ink-2'}`}>
+                  {includePython ? '异常原文和代码可能包含密钥，请一并核对账号、持仓和委托数据。' : '分享内容可能包含真实账号、持仓和委托数据，请核对后再分享。'}
+                </p>
               </div>
               <pre aria-label="诊断信息全文" dir="ltr" className={plainText + ' rounded-lg bg-fill p-3 text-ink-1'}>{text}</pre>
             </>}
