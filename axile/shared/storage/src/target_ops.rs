@@ -251,10 +251,29 @@ pub(crate) fn target_account_on(
         .map_err(sql)
 }
 
+/// 运行时账户写入只需要快照 ID。组合刷新和原生绑定仍返回完整视图。
+pub fn append_account_target(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    if request["op"] != "append"
+        || request["by_account"] != true
+        || request["account_id"].as_i64().is_none()
+    {
+        return Err(invalid("账户目标缺少账户上下文"));
+    }
+    append_target(path, request, true)
+}
+
+fn append_target(path: &str, request: &Value, id_only: bool) -> Result<Value, AnalysisError> {
+    let connection = writer_scope::open_writer(Path::new(path))?;
+    writer_scope::immediate(&connection, || {
+        append_target_snapshot(&connection, request, id_only)
+    })
+}
+
 /// 在写入快照和明细的同一事务中核对绑定。
 fn append_target_snapshot(
     connection: &Connection,
     request: &Value,
+    id_only: bool,
 ) -> Result<Value, AnalysisError> {
     let portfolio_id = integer(request, "portfolio_id")?;
     let account_id = optional_integer(request, "account_id")?;
@@ -289,8 +308,9 @@ fn append_target_snapshot(
     let id = connection.last_insert_rowid();
     let mut statement = connection.prepare_cached("INSERT INTO target_weight_snapshot_weight(snapshot_id,role,map_key,value,audit_evidence) VALUES (?1,?2,?3,?4,?5)").map_err(sql)?;
     for row in &mut rows {
-        row["snapshot_id"] = json!(id);
-        row["value"] = json!(row["value"].as_f64());
+        if !id_only {
+            row["value"] = json!(row["value"].as_f64());
+        }
         statement
             .execute(params![
                 id,
@@ -300,6 +320,9 @@ fn append_target_snapshot(
                 row["audit_evidence"].to_string()
             ])
             .map_err(sql)?;
+    }
+    if id_only {
+        return Ok(json!({"id": id}));
     }
     let mut view = json!({"target_mode": mode,"id": id, "portfolio_id": portfolio_id, "account_id": account_id,
         "source": source, "execution_id": execution_id, "calculated_at": calculated_at});
@@ -412,9 +435,55 @@ fn account_target_on(connection: &Connection, request: &Value) -> Result<Value, 
         ],
     )?
     .ok_or_else(|| invalid("目标快照不存在或不属于请求账户及组合"))?;
-    crate::target_view::project(
+    project_account_target(
+        connection,
         &snapshot,
         text(request, "broker_type")?,
+        account_id,
+    )
+}
+
+fn latest_account_snapshot(
+    connection: &Connection,
+    account_id: i64,
+    portfolio_id: i64,
+) -> Result<Value, AnalysisError> {
+    Ok(read_snapshot(
+        connection,
+        "account_id=?1 AND portfolio_id=?2 AND normalized_weights_kind NOT IN ('null','missing')",
+        [account_id, portfolio_id],
+    )?
+    .unwrap_or(Value::Null))
+}
+
+/// 订阅在同一读事务中使用最新快照的原始报价、休市信息和定量投影。
+pub fn latest_account_target(path: &str, request: &Value) -> Result<(Value, Value), AnalysisError> {
+    if request["portfolio_id"].is_null() {
+        return Ok((Value::Null, crate::target_view::empty()));
+    }
+    crate::with_read_snapshot(Path::new(path), |connection| {
+        let account_id = integer(request, "account_id")?;
+        let snapshot =
+            latest_account_snapshot(connection, account_id, integer(request, "portfolio_id")?)?;
+        let view = project_account_target(
+            connection,
+            &snapshot,
+            text(request, "broker_type")?,
+            account_id,
+        )?;
+        Ok((snapshot, view))
+    })
+}
+
+fn project_account_target(
+    connection: &Connection,
+    snapshot: &Value,
+    broker_type: &str,
+    account_id: i64,
+) -> Result<Value, AnalysisError> {
+    crate::target_view::project(
+        snapshot,
+        broker_type,
         || {
             if snapshot["execution_id"].is_null()
                 && snapshot["normalized_weights"]
@@ -423,7 +492,7 @@ fn account_target_on(connection: &Connection, request: &Value) -> Result<Value, 
             {
                 return Ok(Vec::new());
             }
-            target_history(connection, &snapshot)
+            target_history(connection, snapshot)
         },
         |execution| {
             crate::execution_reads::target_sizing_on(connection, execution, Some(account_id))
@@ -435,10 +504,7 @@ fn account_target_on(connection: &Connection, request: &Value) -> Result<Value, 
 pub fn target_operation(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let operation = text(request, "op")?;
     if operation == "append" {
-        let connection = writer_scope::open_writer(Path::new(path))?;
-        return writer_scope::immediate(&connection, || {
-            append_target_snapshot(&connection, request)
-        });
+        return append_target(path, request, false);
     }
     let connection = crate::storage_connection::open_reader(Path::new(path))?;
     connection.execute_batch("BEGIN DEFERRED;").map_err(sql)?;
@@ -447,12 +513,13 @@ pub fn target_operation(path: &str, request: &Value) -> Result<Value, AnalysisEr
             &connection,
             "execution_id=?1",
             [text(request, "execution_id")?],
-        )?.unwrap_or(Value::Null)),
-        "latest_account" => Ok(read_snapshot(
+        )?
+        .unwrap_or(Value::Null)),
+        "latest_account" => latest_account_snapshot(
             &connection,
-            "account_id=?1 AND portfolio_id=?2 AND normalized_weights_kind NOT IN ('null','missing')",
-            [integer(request, "account_id")?, integer(request, "portfolio_id")?],
-        )?.unwrap_or(Value::Null)),
+            integer(request, "account_id")?,
+            integer(request, "portfolio_id")?,
+        ),
         "previous_account" => Ok(Value::Array(target_history(&connection, request)?)),
         _ => Err(invalid("未知目标权重快照操作")),
     }

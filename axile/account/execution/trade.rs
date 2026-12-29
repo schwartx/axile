@@ -194,7 +194,7 @@ impl<'a> Trade<'a> {
         }
         if let Some(mut snapshot) = snapshot {
             snapshot["calculated_at"] = json!(account.clock.now());
-            db::target_operation(&account.path, &snapshot)?;
+            db::append_account_target(&account.path, &snapshot)?;
         }
         self.bind()?;
         account.progress(self.key, "snapshot");
