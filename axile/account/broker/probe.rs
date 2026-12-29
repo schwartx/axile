@@ -62,7 +62,7 @@ impl Broker {
             self.host.step(step, "running", &Value::Null);
             let args = match name {
                 "assets" => json!({}),
-                "positions" => Value::Null,
+                "positions" | "metered_recent_trades" => Value::Null,
                 _ => json!({"symbol":null,"order_id":null}),
             };
             let response = query(name, args);
@@ -72,7 +72,9 @@ impl Broker {
             let response = response?;
             let rows = match name {
                 "recent_orders" | "open_orders" => response.orders.len(),
-                "recent_trades" => response.trades.as_ref().map_or(0, Vec::len),
+                "recent_trades" | "metered_recent_trades" => {
+                    response.trades.as_ref().map_or(0, Vec::len)
+                }
                 _ => response.value.as_array().map_or(1, Vec::len),
             };
             self.host.step(
@@ -83,9 +85,14 @@ impl Broker {
             Ok(())
         };
         if plugin.manifest["settlement_queries"] == true {
+            let trades = if plugin.manifest["metered_recent_trades"] == true {
+                "metered_recent_trades"
+            } else {
+                "recent_trades"
+            };
             for (step, op) in [
                 ("query_orders", "recent_orders"),
-                ("query_trades", "recent_trades"),
+                ("query_trades", trades),
                 ("query_positions", "positions"),
                 ("query_account", "assets"),
             ] {

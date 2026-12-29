@@ -61,16 +61,19 @@ pub fn read(
                 "today": broker.host.clock.shanghai().date_naive().to_string(),
             });
         }
-        if operation == "signal_quotes" && !response.value.is_null() {
-            // 兼容只提供逐标的历史事件的行情源。盘口编号仅供模拟撮合使用。
-            let history = if response.value["depth_ids"].is_object() {
-                response.value["events"].take()
-            } else {
-                response.value.take()
-            };
-            let mut events: HashMap<String, Option<_>> = serde_json::from_value(history)?;
+        if operation == "signal_quotes" {
+            let ids = response.value["depth_ids"]
+                .as_object()
+                .ok_or_else(|| Error::invalid("行情缺少盘口编号表"))?;
+            if args["include_depth_ids"] == true
+                && ids.values().any(|id| id.as_i64().is_none_or(|v| v <= 0))
+            {
+                return Err(Error::invalid("盘口更新编号无效"));
+            }
+            let mut events: HashMap<String, _> =
+                serde_json::from_value(response.value["events"].take())?;
             for q in &mut response.quotes {
-                q.follow_events = events.remove(&q.row.0).flatten();
+                q.follow_events = events.remove(&q.row.0);
             }
         }
         Ok(response)

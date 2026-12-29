@@ -371,7 +371,7 @@ impl Broker {
 
     fn recent_trade_rows(&self, symbol: Option<&str>, discovery: &Value) -> Result<Vec<Fill>> {
         let a = self.account()?;
-        // 分品种查询要在接口确认品种后逐次申请。独立操作名让声明与旧插件不匹配时明确失败。
+        // 全账户查询按实际品种计量，不在发现品种前预扣首笔。
         let response = if symbol.is_none() && a.plugin.manifest["metered_recent_trades"] == true {
             with_session(&a, false, |s| {
                 self.request("metered_recent_trades", discovery, Some(s), None)
