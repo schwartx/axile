@@ -1,4 +1,4 @@
-import { checkingSource, disabledSource, checkSource, setPythonQuickFixError, type PythonChecks, type PythonCheckSource } from '@/components/ui/pythonChecks'
+import { diagnosticParts, checkingSource, disabledSource, checkSource, setPythonQuickFixError, type PythonChecks } from '@/components/ui/pythonChecks'
 import { beginPythonQuickFixRequest, readPythonCodeActions } from '@/components/ui/pythonQuickFixRequests'
 import { Compartment, Text } from '@codemirror/state'
 import { EditorView, ViewPlugin, keymap, showDialog, type ViewUpdate } from '@codemirror/view'
@@ -6,7 +6,7 @@ import { linter, forceLinting, forEachDiagnostic, setDiagnostics, type Diagnosti
 import { LSPClient, LSPPlugin, serverCompletion, signatureHelp, jumpToDefinitionKeymap, findReferencesKeymap, type WorkspaceFile } from '@codemirror/lsp-client'
 import DOMPurify from 'dompurify'
 import { pythonHover } from '@/components/ui/pythonHover'
-import { checkPythonContract, type PythonEditorKind } from '@/components/ui/pythonEditorContract'
+import { checkPythonContract, type ContractDiagnostic, type PythonEditorKind } from '@/components/ui/pythonEditorContract'
 import { pythonVisualFeatures, quickFix, renamePythonSymbol } from '@/components/ui/pythonLanguageFeatures'
 import type { Diagnostic as ProtocolDiagnostic, DocumentSymbol, SymbolInformation } from 'vscode-languageserver-protocol'
 import { actionTargetsDiagnostic } from '@/components/ui/pythonQuickFixAvailability'
@@ -36,7 +36,7 @@ export function connectPython(
 
   let analysisGeneration = 0
   let documentVersion = 0
-  let connectionError = new Error('代码分析器尚未连接')
+  let connectionError: Error | null = null
   let latestChecks: PythonChecks | null = null
   const publishChecks = (checks: PythonChecks) => { latestChecks = checks; onChecks?.(checks) }
   const offset = (doc: Text, position: { line: number; character: number }) => {
@@ -59,25 +59,28 @@ export function connectPython(
       if (current() && latestChecks?.generation === generation) publishChecks({ ...latestChecks, ...patch })
     }
     try {
-      const observe = <T>(source: 'lsp' | 'contract', request: Promise<T>, diagnostics: (value: T) => PythonCheckSource['diagnostics']) => request.then(value => {
-        updateChecks({ [source]: checkSource({ status: 'fulfilled', value: diagnostics(value) }) })
+      const observe = <T extends ProtocolDiagnostic | ContractDiagnostic>(source: 'lsp' | 'contract', request: Promise<T[]>) => request.then(items => {
+        // 未使用提示和入口标注建议不进入问题列表或编辑器标记，主动快速修复仍取完整结果。
+        const value = items.filter(item => item.severity === 1)
+        updateChecks({ [source]: checkSource({ status: 'fulfilled', value }) })
         return value
       }, reason => {
         updateChecks({ [source]: checkSource({ status: 'rejected', reason }) })
         throw reason
       })
-      const tyRead = () => Promise.resolve().then(() => {
+      const tyRead = async () => {
         if (!active?.connected) throw connectionError
         active.sync()
-        return active.request<object, { items?: ProtocolDiagnostic[] }>('textDocument/diagnostic', { textDocument: { uri } })
-      })
+        const result = await active.request<object, { items?: ProtocolDiagnostic[] }>('textDocument/diagnostic', { textDocument: { uri } })
+        return result.items ?? []
+      }
       const [tyResult, contractResult] = await Promise.allSettled([
-        lspEnabled ? observe('lsp', tyRead(), value => value.items ?? []) : null,
-        observe('contract', checkPythonContract(document, kind), value => value.diagnostics),
+        active || connectionError ? observe('lsp', tyRead()) : null,
+        observe('contract', checkPythonContract(document, kind).then(value => value.diagnostics)),
       ])
       if (disposed || editor.state.doc !== doc || generation !== analysisGeneration) return []
-      const tyItems = tyResult.status === 'fulfilled' ? tyResult.value?.items ?? [] : []
-      const contractItems = contractResult.status === 'fulfilled' ? contractResult.value.diagnostics : []
+      const tyItems = tyResult.status === 'fulfilled' ? tyResult.value ?? [] : []
+      const contractItems = contractResult.status === 'fulfilled' ? contractResult.value : []
       const actionResult = tyItems.length && active && plugin && quickFixCurrent() ? await readPythonCodeActions(active, {
         textDocument: { uri },
         range: { start: { line: 0, character: 0 }, end: plugin.toPosition(doc.length) },
@@ -87,14 +90,12 @@ export function connectPython(
       if (actionResult.error && quickFixCurrent()) updateChecks({ quickFixError: actionResult.error })
       return [...tyItems, ...contractItems].map((item) => {
         const isContract = 'source' in item && item.source === '入口契约'
-        const canFix = !editor.state.readOnly && (isContract
-          ? !!active && item.severity === 3 && (contractResult.status === 'fulfilled' && contractResult.value.fixes.some((fix) => fix.edits[0]?.range.start.line === item.range.start.line))
-          : actionResult.actions.some((action) => actionTargetsDiagnostic(action, item)))
+        const canFix = !editor.state.readOnly && !isContract && actionResult.actions.some(action => actionTargetsDiagnostic(action, item))
         return {
           from: offset(doc, item.range.start),
           to: offset(doc, item.range.end),
-          severity: item.severity === 1 ? 'error' : item.severity === 2 ? 'warning' : 'info',
-          message: typeof item.message === 'string' ? item.message : item.message.value,
+          severity: 'error',
+          message: diagnosticParts(item).summary,
           source: isContract ? '入口契约' : 'ty',
           actions: canFix ? [{ name: '快速修复', apply: (target: EditorView, from: number, to: number) => { quickFix(target, kind, from, to) } }] : [],
         } satisfies Diagnostic

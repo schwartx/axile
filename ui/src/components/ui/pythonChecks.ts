@@ -3,6 +3,12 @@ import type { Diagnostic } from 'vscode-languageserver-protocol'
 import type { ContractDiagnostic } from '@/components/ui/pythonEditorContract'
 import { pythonRequestError } from '@/components/ui/pythonQuickFixRequests'
 
+export function diagnosticParts(item: Diagnostic | ContractDiagnostic) {
+  const text = typeof item.message === 'string' ? item.message : item.message.value
+  const [summary = '', ...details] = text.split('\n\n')
+  return { summary, details: details.join('\n\n') }
+}
+
 export interface PythonCheckSource {
   status: 'disabled' | 'checking' | 'succeeded' | 'failed'
   diagnostics: (Diagnostic | ContractDiagnostic)[]

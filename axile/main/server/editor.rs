@@ -345,7 +345,18 @@ fn prepare(
             "capabilities":capabilities, "processId":null, "rootUri":root,
             "workspaceFolders":[{"uri":root,"name":"portfolio"}],
             "initializationOptions":{"diagnosticMode":"openFilesOnly","configuration":{
-                "environment":{"python": config["prefix"],"extra-paths":[config["package_root"]]}
+                "environment":{"python": config["prefix"],"extra-paths":[config["package_root"]]},
+                // 只提示会影响调用的错误。ty 0.0.83 用 unresolved-import 同时检查模块和成员。
+                "rules":{
+                    "all":"ignore",
+                    "unresolved-import":"error",
+                    "missing-module-member":"error",
+                    "unresolved-reference":"error",
+                    "missing-argument":"error",
+                    "too-many-positional-arguments":"error",
+                    "unknown-argument":"error",
+                    "parameter-already-assigned":"error"
+                }
             }}
         });
     }

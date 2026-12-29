@@ -1,7 +1,7 @@
 import { readLayoutPreference, saveLayoutPreference } from '@/lib/layoutPreferences'
 import { ResizeHandle } from '@/components/ui/ResizeHandle'
 import { PythonCheckStatus } from '@/components/ui/PythonCheckStatus'
-import type { PythonChecks } from '@/components/ui/pythonChecks'
+import { diagnosticParts, type PythonChecks } from '@/components/ui/pythonChecks'
 import { useErrorPresentation } from '@/lib/errorPresentation'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { PythonFunctionEditor, PythonRunResultBody, type PythonEditorHandle, type PythonValidationState } from '@/components/ui/PythonFunctionEditor'
@@ -60,7 +60,6 @@ export function PythonWorkbenchPane({
   const [header, setHeader] = useState<HTMLDivElement | null>(null)
   const paneRef = useRef<HTMLDivElement>(null)
   const internalEditorRef = useRef<PythonEditorHandle>(null)
-  const previousStaticCount = useRef(0)
   const supportsOutput = kind === 'portfolio' || kind === 'account_notification' || kind === 'system_notification'
   const showOutputTabs = Boolean(onRun || showProblemsRef)
   const streams = (['stdout', 'stderr'] as const).filter((stream) => result?.output?.[stream])
@@ -80,10 +79,7 @@ export function PythonWorkbenchPane({
 
   const waitingForCode = skipEmptyChecks && !code.trim()
   const currentChecks = !waitingForCode && checks?.document === code ? checks : null
-  const staticProblems = [...(currentChecks?.lsp.diagnostics ?? []), ...(currentChecks?.contract.diagnostics ?? [])].map(item => ({
-    line: item.range.start.line + 1, message: typeof item.message === 'string' ? item.message : item.message.value,
-    severity: item.severity === 1 ? 'error' : 'warning',
-  }))
+  const staticProblems = [...(currentChecks?.lsp.diagnostics ?? []), ...(currentChecks?.contract.diagnostics ?? [])]
   const lspFailure = useErrorPresentation(currentChecks?.lsp.error)
   const contractFailure = useErrorPresentation(currentChecks?.contract.error)
   const checkFailed = (currentChecks?.lsp.status === 'failed' && lspFailure.local)
@@ -102,14 +98,6 @@ export function PythonWorkbenchPane({
     { value: 'result' as const, label: '试跑结果' },
     ...(supportsOutput ? [{ value: 'output' as const, label: '输出' }] : []),
   ]
-  useEffect(() => {
-    if (staticProblems.length > previousStaticCount.current && !running && result == null) {
-      setActiveTab('problems')
-      setProblemsOpen(true)
-    }
-    previousStaticCount.current = staticProblems.length
-  }, [staticProblems.length, running, result])
-
   const setResizingState = (value: boolean) => {
     setResizing(value)
     onResizeChange?.(value)
@@ -204,14 +192,21 @@ export function PythonWorkbenchPane({
                 {inputError}
               </p>}
               <PythonCheckStatus checks={currentChecks} onRetry={() => internalEditorRef.current?.check()} onQuickFixRetry={() => internalEditorRef.current?.retryQuickFix()} />
-              {staticProblems.map((problem, index) => (
-                <button key={`${index}-${problem.line}`} type="button" className="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2 motion-reduce:transition-none" onClick={() => internalEditorRef.current?.revealLine(problem.line)}>
-                  {problem.severity === 'error' ? <CircleX size={15} className="mt-0.5 flex-none text-warn" aria-hidden /> : <TriangleAlert size={15} className="mt-0.5 flex-none text-warn" aria-hidden />}
-                  <span className="min-w-0 flex-1 text-[13px] leading-5 text-ink-1">{problem.message}</span>
-                  <span className="flex-none whitespace-nowrap text-[11px] leading-5 text-ink-3">第 {problem.line} 行</span>
-                </button>
-              ))}
-
+              {staticProblems.map((problem, index) => {
+                const line = problem.range.start.line + 1
+                const { summary, details } = diagnosticParts(problem)
+                return <div key={`${index}-${line}-${summary}`} className="relative">
+                  <button type="button" className={`flex w-full cursor-pointer items-start gap-2.5 py-2 pl-3.5 text-left transition-colors hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2 motion-reduce:transition-none ${details ? 'pr-16' : 'pr-3.5'}`} onClick={() => internalEditorRef.current?.revealLine(line)}>
+                    <CircleX size={15} className="mt-0.5 flex-none text-warn" aria-hidden />
+                    <span className="min-w-0 flex-1 wrap-anywhere text-[13px] leading-5 text-ink-1">{summary}</span>
+                    <span className="flex-none whitespace-nowrap text-[11px] leading-5 text-ink-3">第 {line} 行</span>
+                  </button>
+                  {details && <details className="text-[12px] text-ink-3">
+                    <summary tabIndex={0} className="absolute top-0 right-0 cursor-pointer py-2 pr-3.5 leading-5" aria-label={`第 ${line} 行诊断详情`}>详情</summary>
+                    <div className="whitespace-pre-wrap wrap-anywhere pb-2 pl-10 pr-3.5">{details}</div>
+                  </details>}
+                </div>
+              })}
             </div>
           ) : (
             <div className="space-y-3">
