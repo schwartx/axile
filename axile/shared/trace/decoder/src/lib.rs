@@ -25,24 +25,45 @@ const MAX_RECORDS: usize = 200_000;
 const MAX_VIEW: usize = 64 * 1024 * 1024;
 
 pub fn unpack(data: &[u8]) -> io::Result<Cow<'_, [u8]>> {
+    unpack_with(data, MAGIC4)
+}
+
+fn unpack_with<'a>(data: &'a [u8], magic: &[u8]) -> io::Result<Cow<'a, [u8]>> {
     if data.len() as u64 > MAX_FRAME {
         return Err(invalid());
     }
-    if data.starts_with(MAGIC4) {
+    if data.starts_with(magic) {
         return Ok(data.into());
     }
     let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(data, MAX_FRAME)
         .map_err(|_| invalid())?;
     let size = decoder.decoder.content_size();
-    if size < MAGIC4.len() as u64 || size > MAX_FRAME {
+    if size < magic.len() as u64 || size > MAX_FRAME {
         return Err(invalid());
     }
     let mut bytes = Vec::new();
     (&mut decoder).take(size + 1).read_to_end(&mut bytes)?;
-    if size != bytes.len() as u64 || !decoder.get_ref().is_empty() || !bytes.starts_with(MAGIC4) {
+    if size != bytes.len() as u64 || !decoder.get_ref().is_empty() || !bytes.starts_with(magic) {
         return Err(invalid());
     }
     Ok(bytes.into())
+}
+
+/// One compact JSON line followed by the concatenated AXTRACE4 frames.
+/// Each length belongs to one process instance, in archive order.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct PageHeader {
+    pub streams: Vec<(String, usize)>,
+    pub maps: Vec<Module>,
+}
+
+impl PageHeader {
+    pub fn encode(&self, frames: &[u8]) -> io::Result<Vec<u8>> {
+        let mut page = serde_json::to_vec(self)?;
+        page.push(b'\n');
+        page.extend_from_slice(frames);
+        Ok(page)
+    }
 }
 
 #[derive(Default)]

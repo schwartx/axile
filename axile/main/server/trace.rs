@@ -299,7 +299,6 @@ impl Selection {
         pos: i64,
         missing: &mut usize,
         catalog: &mut Catalog,
-        summary: bool,
     ) -> Result<Vec<u8>> {
         use axile_trace::Envelope;
         let mut output = axile_trace::MAGIC4.to_vec();
@@ -358,7 +357,7 @@ impl Selection {
                 _ => {}
             }
         }
-        Ok(catalog.project(&output, summary)?)
+        Ok(catalog.project(&output)?)
     }
 }
 

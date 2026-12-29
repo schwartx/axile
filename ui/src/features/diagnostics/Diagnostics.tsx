@@ -26,7 +26,7 @@ type ExceptionDetail = ReturnType<typeof pythonException>
 /** Show confirmed decisions only. The original progress remains authoritative
  * even if the matching decoder or the last block has not arrived yet. */
 export function DiagnosticSummary({ target, failed }: { target: Operation; failed: boolean }) {
-  const { report, error } = useDiagnostic(target, true)
+  const { report, error } = useDiagnostic(target, 'summary')
   const messages = report?.messages.filter(([, failure]) => failure === failed)
   // Multiple confirmed outcomes can coexist. Never pick a cause by recency.
   const message = [...new Set(messages?.map(([text]) => text))].join('。')
@@ -137,9 +137,14 @@ function Details({ report, selection, exceptions }: { report: Report; selection:
   </section>
 }
 
-function Snapshot({ initial }: { initial: Selection }) {
-  // The modal keeps its body mounted through the exit animation.
+function Snapshot({ initial }: { initial?: Selection }) {
+  // Keep the selection through fade-out. A hot reload can remount the body
+  // after the selection has already been cleared.
   const [selection] = useState(initial)
+  return selection && <DiagnosticContent selection={selection} />
+}
+
+function DiagnosticContent({ selection }: { selection: Selection }) {
   const { target, failure } = selection
   const panelId = useId()
   const body = useRef<HTMLDivElement>(null)
@@ -147,10 +152,10 @@ function Snapshot({ initial }: { initial: Selection }) {
   const [feedback, setFeedback] = useState('')
   const [tab, setTab] = useState<Tab>('details')
   const [includePython, setIncludePython] = useState(false)
-  const { report, error, refreshing } = useDiagnostic(target, false, refresh)
+  const sharing = tab === 'share'
+  const { report, error, refreshing } = useDiagnostic(target, sharing ? 'full' : 'detail', refresh)
   const loading = !report && !error
   const text = includePython ? report?.fullText : report?.text
-  const sharing = tab === 'share'
   const exceptions = useMemo(() => report?.tracebacks.map(pythonException) ?? [], [report])
   const python = exceptions.length > 0
   const changeTab = (next: Tab) => {
@@ -173,7 +178,7 @@ function Snapshot({ initial }: { initial: Selection }) {
       <Timeline loading={loading} report={report} failure={failure} exceptions={exceptions} />
       <section className="row-start-1 flex min-h-0 min-w-0 flex-col gap-4 p-4 md:col-start-2 md:p-5">
         {loading && <DetailSkeleton />}
-        {error && <p role="alert" className="text-warn">{error}{report && ' 当前显示上次读取的内容。'}</p>}
+        {error && <p role="alert" className="text-warn">{error}{report && (sharing && !text ? ' 仍可查看诊断详情。' : ' 当前显示上次读取的内容。')}</p>}
         {report && <>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <Segmented<Tab> ariaLabel="诊断视图" panelId={panelId} value={tab} onChange={changeTab} className="bg-track"
@@ -185,7 +190,11 @@ function Snapshot({ initial }: { initial: Selection }) {
           <div key={tab} id={panelId} role="tabpanel" aria-labelledby={panelId + '-' + tab} tabIndex={0}
             className="motion-safe:animate-[panel-fade-in_150ms_ease-out] quiet-scrollbar min-h-0 flex-1 space-y-4 rounded-sm focus-visible:outline-2 focus-visible:outline-accent md:overflow-y-auto md:overscroll-contain md:pr-2">
             {!!report.gaps.length && <ul className="space-y-1 text-warn" aria-label="记录缺口">{report.gaps.map(reason => <li key={reason}>{reason}</li>)}</ul>}
-            {sharing ? <>
+            {sharing && !text && refreshing && <SkeletonGroup label="正在加载分享预览" className="space-y-4">
+              <Skeleton className="h-5 w-3/5" />
+              <SkeletonLines rows={8} />
+            </SkeletonGroup>}
+            {sharing && text && <>
               <div className="space-y-1">
                 {report.fullText && <label className="flex min-h-7 w-fit cursor-pointer items-center gap-2 text-ink-1">
                   <input type="checkbox" className="size-4 shrink-0 cursor-pointer accent-accent" disabled={refreshing} checked={includePython}
@@ -196,7 +205,8 @@ function Snapshot({ initial }: { initial: Selection }) {
                 <p>复制和保存的内容与下方预览一致，可能包含真实账号、持仓和委托数据。请核对后再分享。</p>
               </div>
               <pre aria-label="诊断信息全文" dir="ltr" className={plainText + ' rounded-lg bg-fill p-3 text-ink-1'}>{text}</pre>
-            </> : <Details report={report} selection={selection} exceptions={exceptions} />}
+            </>}
+            {!sharing && <Details report={report} selection={selection} exceptions={exceptions} />}
           </div>
         </>}
       </section>
@@ -206,19 +216,18 @@ function Snapshot({ initial }: { initial: Selection }) {
         <button type="button" title={target.runId} aria-label="复制操作编号" className={link + ' text-xs text-ink-3'}
           onClick={() => void copy(target.runId, '已复制操作编号')}><span className="hidden sm:inline">操作</span><span className="font-mono">{target.runId.slice(0, 6)}…{target.runId.slice(-4)}</span><Copy size={13} aria-hidden /></button>
         {loading && <Skeleton className="h-3 w-14" />}
-        {report && <span>{report.count.toLocaleString('zh-CN')} 条记录</span>}
+        {report && <span>{report.text ? '分享记录' : '详情记录'} {report.count.toLocaleString('zh-CN')} 条</span>}
         <span className="text-ink-2" role="status">{feedback}</span>
       </div>
       {(error || refreshing || !!report?.gaps.length) && <button type="button" onClick={retry} title="重新读取" disabled={refreshing} aria-busy={refreshing}
         className={button + ' justify-center disabled:cursor-default disabled:opacity-50 max-sm:w-9 max-sm:px-0'}>
         <RotateCw aria-hidden size={14} /><span className="max-sm:sr-only">{refreshing ? '读取中…' : '重新读取'}</span>
       </button>}
-      {sharing && text && <button type="button" className={button} onClick={() => download(text, target.runId)}><Download aria-hidden size={14} />保存文本</button>}
-      <button type="button" disabled={!text} className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-ink-1 px-3 text-[13px] text-surface focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45"
+      {sharing && text && <button type="button" className={button} disabled={refreshing} onClick={() => download(text, target.runId)}><Download aria-hidden size={14} />保存文本</button>}
+      <button type="button" disabled={sharing ? !text || refreshing : !report} className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-ink-1 px-3 text-[13px] text-surface focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45"
         onClick={() => {
-          if (!text) return
-          if (sharing) void copy(text, '已复制预览中的全部文字')
-          else {
+          if (sharing && text) void copy(text, '已复制预览中的全部文字')
+          else if (!sharing) {
             changeTab('share')
             document.getElementById(panelId + '-share')?.focus({ preventScroll: true })
           }
@@ -242,7 +251,7 @@ export function DiagnosticHost() {
   useEffect(() => closeDiagnostic, [pathname])
   return <CenteredModal open={!!selected} fadeOnly onClose={closeDiagnostic} title="诊断信息"
     widthClassName="w-[1200px] h-[min(760px,86dvh)]" scrollBody={false} bodyPadding={false}>
-    <Snapshot key={version} initial={selected!} />
+    <Snapshot key={version} initial={selected} />
   </CenteredModal>
 }
 

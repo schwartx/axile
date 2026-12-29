@@ -55,7 +55,7 @@ pub struct Record {
     pub python_exception: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Module {
     pub version: u8,
@@ -90,7 +90,7 @@ fn unique_sites<'de, D: serde::Deserializer<'de>>(
     }
     input.deserialize_map(Sites)
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Site {
     types: String,
@@ -98,10 +98,10 @@ struct Site {
     python_exception: bool,
     #[serde(default)]
     rules: Vec<Rule>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     source: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Rule {
     #[serde(default)]
@@ -136,6 +136,25 @@ impl Module {
     }
     pub fn python_exception(&self, site: u32) -> bool {
         self.sites.get(&site).is_some_and(|s| s.python_exception)
+    }
+    pub fn has_message(&self, site: u32) -> bool {
+        self.sites.get(&site).is_some_and(|s| !s.rules.is_empty())
+    }
+    pub fn retain_sites(&mut self, keep: &std::collections::HashSet<u32>) {
+        self.sites.retain(|id, _| keep.contains(id));
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn merge(&mut self, other: Self) -> io::Result<()> {
+        for (id, site) in other.sites {
+            if let Some(existing) = self.sites.get(&id) {
+                if existing != &site {
+                    return Err(invalid());
+                }
+            } else {
+                self.sites.insert(id, site);
+            }
+        }
+        Ok(())
     }
     pub fn has_summary(&self, site: u32) -> bool {
         self.sites
