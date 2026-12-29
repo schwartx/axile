@@ -238,6 +238,21 @@ impl Run {
                 reply,
                 self.control.clock.monotonic(),
             )?;
+            if let Action::Plan(candidates) = &cmd.action {
+                if let Some(replay) = self.engine.ledger.replay() {
+                    let strategies = self.strategies.lock().unwrap();
+                    for (symbol, _) in super::planning::tradable(candidates) {
+                        if let (Some((start, target)), Some(strategy)) =
+                            (driver.planned_position(symbol), strategies.get(symbol))
+                        {
+                            replay.observe("/execution", |_| Some(serde_json::json!({
+                                "phase":"target", "execution_id":self.key, "symbol":symbol,
+                                "algorithm":strategy.name, "start_position":start, "target_quantity":target
+                            })));
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }

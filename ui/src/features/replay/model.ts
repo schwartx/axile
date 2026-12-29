@@ -552,7 +552,10 @@ function applyObservation(state: ProjectionState, data: ReplayData, message: Rep
     const value = position(replayObject(raw), message.time_us)
     return value ? [value] : []
   })
-  const symbols = scopeSymbols(data.scope, state)
+  // 完整账本快照覆盖全账户，旧录制没有单独写 scope。
+  const fullLedger = data.source === 'account_ledger' && data.scope_complete === true
+    && data.scope === undefined && data.symbol == null && Array.isArray(data.positions)
+  const symbols = scopeSymbols(fullLedger ? 'account' : data.scope, state)
   for (const value of positions) symbols.add(value.symbol)
   for (const symbol of symbols) state.knownScopes.add(symbol)
   if (data.scope_complete === true) {
