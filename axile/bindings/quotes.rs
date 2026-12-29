@@ -22,10 +22,9 @@ impl Quotes {
         Self::default()
     }
     fn merge_snapshot(&self, mut quote: PriceData) -> PriceData {
-        let mut rows = self.lock();
-        let row = rows.entry(quote.row.0.clone()).or_default();
-        row.update(&mut quote.0, false);
-        PriceData::from(row.book.clone().unwrap())
+        let mut cache = self.lock();
+        cache.apply(&mut quote.0, false);
+        PriceData::from(cache.rows[&quote.row.0].book.clone().unwrap())
     }
 
     fn __getitem__(&self, symbol: &str) -> PyResult<PriceData> {
@@ -34,14 +33,19 @@ impl Quotes {
             .ok_or_else(|| PyKeyError::new_err(symbol.to_owned()))
     }
     fn __contains__(&self, symbol: &str) -> bool {
-        self.lock().get(symbol).is_some_and(|r| r.book.is_some())
+        self.lock()
+            .rows
+            .get(symbol)
+            .is_some_and(|r| r.book.is_some())
     }
     pub(super) fn snapshot(&self, symbols: Vec<String>) -> HashMap<String, PriceData> {
-        let rows = self.lock();
+        let cache = self.lock();
         symbols
             .into_iter()
             .filter_map(|s| {
-                rows.get(&s)?
+                cache
+                    .rows
+                    .get(&s)?
                     .book
                     .clone()
                     .map(|quote| (s, PriceData::from(quote)))
@@ -50,7 +54,9 @@ impl Quotes {
     }
     #[pyo3(signature=(symbol=None))]
     fn clear(&self, symbol: Option<&str>) {
-        let mut rows = self.lock();
+        let mut cache = self.lock();
+        cache.changes = None;
+        let rows = &mut cache.rows;
         if let Some(s) = symbol {
             rows.remove(s);
         } else {

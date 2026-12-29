@@ -1,4 +1,5 @@
 //! 账户订阅从同一份行情选择价格，账本核算后在这里组装展示字段。
+use super::Rows;
 use crate::pb::{EquityEstimate, Position};
 use crate::runtime::{
     clock::{iso, local},
@@ -68,14 +69,140 @@ fn position(row: Marked<'_>, price: Option<f64>, stamp: Option<&str>, stock: boo
     }
 }
 
-fn positions(
-    quotes: &Quotes,
-    ledger: &Ledger,
+#[derive(Default)]
+pub(super) struct Selection {
+    revision: Option<u64>,
+    prices: Prices,
+    marks: HashMap<String, (f64, i64)>,
+}
+
+type Selected = (Market, Option<String>);
+#[derive(Default)]
+pub(super) struct Prices {
+    layout: Option<u64>,
+    values: HashMap<String, Selected>,
+    until: Option<f64>,
+    ready: bool,
+    time: f64,
+    recheck: bool,
+}
+
+struct Sample<'a> {
+    quotes: &'a Quotes,
+    ledger: &'a Ledger,
+    now: f64,
+    ready: bool,
     stock: bool,
     revision: Option<u64>,
-    mut until: Option<f64>,
+    until: Option<f64>,
+}
+
+impl Prices {
+    fn refresh(
+        &mut self,
+        book: &mut axile_accounting::resident::Resident,
+        sample: &Sample<'_>,
+        select: impl Fn(
+            &Basis,
+            &str,
+            Option<&PriceData>,
+        ) -> Option<(Market, Option<String>, Option<f64>)>,
+    ) -> bool {
+        let Sample {
+            quotes,
+            stock,
+            now,
+            ready,
+            until,
+            ..
+        } = *sample;
+        let Some(basis) = book.session.basis.as_ref() else {
+            return false;
+        };
+        let layout = book.layout();
+        let mut changes = Vec::new();
+        {
+            let mut cache = quotes.lock();
+            // 定时唤醒、时钟回退、切换交易时段和连接代次都可能改变报价选择。
+            let refresh = self.layout != layout
+                || cache.changes.is_none()
+                || self.ready != ready
+                || self.recheck
+                || now < self.time
+                || self.until.is_some_and(|end| now >= end);
+            if refresh {
+                self.until = until;
+                self.recheck = false;
+                if self.layout != layout {
+                    self.values.clear();
+                }
+            }
+            let rows = &mut *cache;
+            let mut update = |symbol: &str| {
+                let q = rows.rows.get(symbol).and_then(|r| {
+                    if stock {
+                        r.book.as_ref()
+                    } else {
+                        r.last.as_ref()
+                    }
+                });
+                let (market, stamp, expires) = select(basis, symbol, q)?;
+                if let Some(end) = expires {
+                    self.until = Some(self.until.map_or(end, |v| v.min(end)));
+                }
+                // 超前的行情在后续采样时可能恢复有效，即使没有新推送。
+                if q.is_some_and(|r| r.timestamp as f64 > now * 1000. || r.received_at > now) {
+                    self.recheck = true;
+                }
+                let old = self.values.get(symbol);
+                if !old.is_some_and(|v| v.0 == market && v.1 == stamp) {
+                    let reprice = old.is_none_or(|v| v.0 != market);
+                    if let Some(row) = self.values.get_mut(symbol) {
+                        *row = (market, stamp);
+                        changes.push((symbol.to_owned(), reprice));
+                    } else {
+                        self.values.insert(symbol.to_owned(), (market, stamp));
+                    }
+                }
+                Some(())
+            };
+            let pending = rows.changes.get_or_insert_with(HashSet::new);
+            let ok = if refresh {
+                pending.clear();
+                book.symbols().into_iter().all(|s| update(s).is_some())
+            } else {
+                pending
+                    .drain()
+                    .all(|s| !book.has_symbol(&s) || update(&s).is_some())
+            };
+            if !ok {
+                self.layout = None;
+                book.reset_marks();
+                return false;
+            }
+            self.time = now;
+            self.ready = ready;
+            self.layout = layout;
+        }
+        for (s, reprice) in changes {
+            book.quote_changed(&s, reprice);
+        }
+        true
+    }
+}
+
+fn positions(
+    prices: &mut Prices,
+    reader: &mut Rows,
+    sample: Sample<'_>,
     select: impl Fn(&Basis, &str, Option<&PriceData>) -> Option<(Market, Option<String>, Option<f64>)>,
 ) -> Result<Estimate> {
+    let Sample {
+        ledger,
+        stock,
+        revision,
+        ..
+    } = sample;
     let mut book = ledger.lock();
     if revision.is_some_and(|r| r != book.revision()) {
         return Ok(waiting("quotes"));
@@ -96,31 +223,18 @@ fn positions(
     };
     let available = book.cash().unwrap().1;
     let pending = book.reconciling() || !book.settled();
-    let mut prices = HashMap::new();
-    {
-        let rows = quotes.lock();
-        for symbol in book.symbols() {
-            let q = rows.get(symbol).and_then(|r| {
-                if stock {
-                    r.book.as_ref()
-                } else {
-                    r.last.as_ref()
-                }
-            });
-            let Some((market, stamp, expires)) = select(basis, symbol, q) else {
-                return Ok(waiting("refresh"));
-            };
-            if let Some(end) = expires {
-                until = Some(until.map_or(end, |v| v.min(end)));
-            }
-            prices.insert(symbol.to_owned(), (market, stamp));
-        }
+    if !prices.refresh(&mut book, &sample, select) {
+        return Ok(waiting("refresh"));
     }
-    let (equity, rows, expired, projected) = book.mark_updates(|s| prices[s].0)?;
+    let previous = reader.mark;
+    let (equity, rows, expired, projected) =
+        book.mark_updates(&mut reader.mark, |s| prices.values[s].0)?;
+    reader.begin(previous);
     let positions: Vec<_> = rows
         .into_iter()
-        .map(|(_, row)| {
-            let (market, stamp) = &prices[row.0];
+        .map(|(i, row)| {
+            reader.index(i);
+            let (market, stamp) = &prices.values[row.0];
             if !stock && !row.5 {
                 return position(row, None, None, stock);
             }
@@ -140,13 +254,13 @@ fn positions(
             positions,
             price_basis: stock.then(|| "last".into()),
         }),
-        until,
+        prices.until,
     ))
 }
 
 impl Account {
-    pub(super) fn estimate(&self) -> Result<Estimate> {
-        let mut selected = self.watch.equity_revision.lock().unwrap();
+    pub(super) fn estimate(&self, reader: &mut Rows) -> Result<Estimate> {
+        let mut selected = self.watch.selection.lock().unwrap();
         let Ok(broker) = self.broker() else {
             return Ok(Estimate::default());
         };
@@ -160,7 +274,7 @@ impl Account {
         if self.plugin.manifest["select_equity"] == true {
             let book = self.ledger.lock();
             let revision = (ready.is_some() && book.valid()).then_some(book.revision());
-            if *selected != revision {
+            if selected.revision != revision {
                 let symbols =
                     json!(revision.map(|_| book.symbols().into_iter().collect::<HashSet<_>>()));
                 drop(book);
@@ -168,10 +282,10 @@ impl Account {
                     .query_json::<bool>("select_equity", symbols)
                     .unwrap_or(false)
                 {
-                    *selected = None;
+                    selected.revision = None;
                     return Ok(Estimate::default());
                 }
-                *selected = revision;
+                selected.revision = revision;
             }
         }
         let Some(state) = ready else {
@@ -179,26 +293,40 @@ impl Account {
         };
         let quotes = &broker.host.quotes;
         let value = match self.plugin.descriptor()["valuation"].as_str() {
-            Some("futures") => {
-                self.futures_estimate(quotes, state.market_status.as_deref() == Some("ready"))
-            }
-            Some("wallet") => wallet(quotes, &self.ledger, self.clock.ms()),
-            Some("stock") => self.stock_estimate(quotes),
+            Some("futures") => self.futures_estimate(
+                &mut selected.prices,
+                reader,
+                quotes,
+                state.market_status.as_deref() == Some("ready"),
+            ),
+            Some("wallet") => wallet(&mut selected, reader, quotes, &self.ledger, self.clock.ms()),
+            Some("stock") => self.stock_estimate(&mut selected.prices, reader, quotes),
             _ => return Ok(Estimate::default()),
         };
         Ok(value.unwrap_or_default())
     }
 
-    fn stock_estimate(&self, quotes: &Quotes) -> Result<Estimate> {
+    fn stock_estimate(
+        &self,
+        prices: &mut Prices,
+        reader: &mut Rows,
+        quotes: &Quotes,
+    ) -> Result<Estimate> {
         let point = self.clock.shanghai();
         let now = point.timestamp_micros() as f64 / 1e6;
         let (closed, end) = self.stock_valuation_window(point);
         positions(
-            quotes,
-            &self.ledger,
-            true,
-            None,
-            Some(end as f64),
+            prices,
+            reader,
+            Sample {
+                quotes,
+                ledger: &self.ledger,
+                now,
+                ready: true,
+                stock: true,
+                revision: None,
+                until: Some(end as f64),
+            },
             |basis, symbol, q| {
                 let mut market = Market {
                     price: basis.snapshot_price(symbol),
@@ -231,7 +359,13 @@ impl Account {
         )
     }
 
-    fn futures_estimate(&self, quotes: &Quotes, ready: bool) -> Result<Estimate> {
+    fn futures_estimate(
+        &self,
+        prices: &mut Prices,
+        reader: &mut Rows,
+        quotes: &Quotes,
+        ready: bool,
+    ) -> Result<Estimate> {
         let (day, revision) = self
             .ledger
             .read(|book| (book.current_trading_day().to_owned(), book.revision()));
@@ -243,11 +377,17 @@ impl Account {
         let point = self.clock.shanghai();
         let now = point.timestamp_micros() as f64 / 1e6;
         let result = positions(
-            quotes,
-            &self.ledger,
-            false,
-            Some(revision),
-            None,
+            prices,
+            reader,
+            Sample {
+                quotes,
+                ledger: &self.ledger,
+                now,
+                ready,
+                stock: false,
+                revision: Some(revision),
+                until: None,
+            },
             |basis, symbol, q| {
                 let (_, _, windows) = axile_accounting::china_futures::scope(symbol)?;
                 let (closed, valid, next) =
@@ -296,21 +436,59 @@ impl Account {
     }
 }
 
-fn wallet(quotes: &Quotes, ledger: &Ledger, now: i64) -> Result<Estimate> {
+fn wallet(
+    selected: &mut Selection,
+    reader: &mut Rows,
+    quotes: &Quotes,
+    ledger: &Ledger,
+    now: i64,
+) -> Result<Estimate> {
     let mut book = ledger.lock();
-    let marks = {
-        let rows = quotes.lock();
-        book.symbols()
-            .into_iter()
-            .filter_map(|s| Some((s.to_owned(), rows.get(s)?.mark?)))
-            .collect()
-    };
+    let marks = &mut selected.marks;
+    {
+        let mut cache = quotes.lock();
+        let layout = book.layout();
+        let refresh = selected.prices.layout != layout || cache.changes.is_none();
+        let cache = &mut *cache;
+        let pending = cache.changes.get_or_insert_with(HashSet::new);
+        if refresh {
+            pending.clear();
+            if selected.prices.layout == layout {
+                book.reset_marks();
+            }
+            marks.clear();
+            for s in book.symbols() {
+                if let Some(m) = cache.rows.get(s).and_then(|r| r.mark) {
+                    marks.insert(s.to_owned(), m);
+                }
+            }
+            selected.prices.layout = book.layout();
+        } else {
+            for s in pending.drain() {
+                if !book.has_symbol(&s) {
+                    continue;
+                }
+                let mark = cache.rows.get(&s).and_then(|r| r.mark);
+                let old = marks.get(&s).copied();
+                if old != mark {
+                    book.quote_changed(&s, old.map(|m| m.0) != mark.map(|m| m.0));
+                    if let Some(m) = mark {
+                        marks.insert(s, m);
+                    } else {
+                        marks.remove(&s);
+                    }
+                }
+            }
+        }
+    }
+    let previous = reader.mark;
     let valid = book.valid();
     let Some(((equity, rows, projected), (base, available, observed), pending)) =
-        book.estimate_wallet(&marks, now, MARK_MAX_AGE_MS)
+        book.estimate_wallet(&mut reader.mark, marks, now, MARK_MAX_AGE_MS)
     else {
         return Ok(waiting(if valid { "quotes" } else { "refresh" }));
     };
+    reader.begin(previous);
     let observed = axile_storage::parse_time_us(observed).map_err(Error::invalid)?;
     let until = marks
         .values()
@@ -320,20 +498,23 @@ fn wallet(quotes: &Quotes, ledger: &Ledger, now: i64) -> Result<Estimate> {
     let positions: Vec<_> = rows
         .into_iter()
         .map(
-            |(s, long, volume, free, avg, (price, time), value, profit, converted)| Position {
-                symbol: s.into(),
-                direction: direction(long).into(),
-                volume,
-                available_volume: Some(free),
-                avg_price: avg,
-                price: Some(price),
-                market_value: value,
-                quote_time: Some(iso(local(time * 1000))),
-                unrealized_pnl: converted,
-                open_price: avg,
-                mark_price: Some(price),
-                native_unrealized_pnl: profit,
-                ..Default::default()
+            |(i, s, long, volume, free, avg, (price, time), value, profit, converted)| {
+                reader.index(i);
+                Position {
+                    symbol: s.into(),
+                    direction: direction(long).into(),
+                    volume,
+                    available_volume: Some(free),
+                    avg_price: avg,
+                    price: Some(price),
+                    market_value: value,
+                    quote_time: Some(iso(local(time * 1000))),
+                    unrealized_pnl: converted,
+                    open_price: avg,
+                    mark_price: Some(price),
+                    native_unrealized_pnl: profit,
+                    ..Default::default()
+                }
             },
         )
         .collect();

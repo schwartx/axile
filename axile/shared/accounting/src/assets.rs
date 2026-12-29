@@ -116,7 +116,7 @@ pub struct Basis {
     header: Header,
     // 资金可单独刷新，但持仓估值仍从原快照时点起算。
     cash_stamp: Option<(String, f64)>,
-    rows: Vec<Detail>,
+    rows: std::sync::Arc<Vec<Detail>>,
     symbols: HashMap<String, Vec<usize>>,
 }
 
@@ -131,7 +131,7 @@ impl Basis {
             degraded: DEGRADED_SOURCES.contains(&header.5.as_str()),
             header,
             cash_stamp: None,
-            rows,
+            rows: std::sync::Arc::new(rows),
             symbols,
         }
     }
@@ -171,9 +171,13 @@ impl Basis {
         self.header.6 .1.is_empty() || self.header.6 .1 == day
     }
 
+    pub fn shared_details(&self) -> std::sync::Arc<Vec<Detail>> {
+        self.rows.clone()
+    }
+
     pub fn details(&self, symbol: Option<&str>) -> Vec<Detail> {
         match symbol {
-            None => self.rows.clone(),
+            None => self.rows.as_ref().clone(),
             Some(s) => self
                 .symbols
                 .get(s)

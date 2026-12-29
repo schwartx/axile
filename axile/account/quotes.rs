@@ -1,7 +1,7 @@
 //! 同一账户连接共用行情缓存。盘口、成交和标记价有各自的观测时间。
 use super::price::PriceData;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -54,31 +54,57 @@ impl Entry {
 }
 
 #[derive(Clone, Default)]
-pub struct Quotes(Arc<Mutex<HashMap<String, Entry>>>);
+pub struct Quotes(Arc<Mutex<Cache>>);
+
+#[derive(Default)]
+pub struct Cache {
+    pub rows: HashMap<String, Entry>,
+    // 与行情写入共用一把锁。仅账户估值消费变化，订阅者独立读取账本行版本。
+    pub changes: Option<HashSet<String>>,
+}
+
+impl Cache {
+    pub fn apply(&mut self, quote: &mut PriceData, strict: bool) -> bool {
+        let updated = self
+            .rows
+            .entry(quote.row.0.clone())
+            .or_default()
+            .update(quote, strict);
+        if updated {
+            self.changed(&quote.row.0);
+        }
+        updated
+    }
+
+    fn changed(&mut self, symbol: &str) {
+        if let Some(set) = &mut self.changes {
+            if !set.contains(symbol) {
+                set.insert(symbol.to_owned());
+            }
+        }
+    }
+}
 
 impl Quotes {
-    pub fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.0.lock().unwrap()
     }
 
     pub fn apply(&self, quote: &mut PriceData, strict: bool) -> bool {
-        self.lock()
-            .entry(quote.row.0.clone())
-            .or_default()
-            .update(quote, strict)
+        self.lock().apply(quote, strict)
     }
-
     pub fn get(&self, symbol: &str) -> Option<PriceData> {
-        self.lock().get(symbol)?.book.clone()
+        self.lock().rows.get(symbol)?.book.clone()
     }
     pub fn last(&self, symbol: &str) -> Option<PriceData> {
-        self.lock().get(symbol)?.last.clone()
+        self.lock().rows.get(symbol)?.last.clone()
     }
     pub fn mark(&self, symbol: &str, price: f64, time: i64, now: i64) -> bool {
         if now.abs_diff(time) > MARK_MAX_AGE_MS {
             return false;
         }
-        let mut rows = self.lock();
+        let mut cache = self.lock();
+        let rows = &mut cache.rows;
         let row = match rows.get_mut(symbol) {
             Some(row) => row,
             None => rows.entry(symbol.to_owned()).or_default(),
@@ -88,10 +114,13 @@ impl Quotes {
         }
         row.mark = Some((price, time));
         row.merge_mark();
+        cache.changed(symbol);
         true
     }
     pub fn clear_marks(&self, symbol: Option<&str>) {
-        let mut rows = self.lock();
+        let mut cache = self.lock();
+        cache.changes = None;
+        let rows = &mut cache.rows;
         for (s, r) in rows.iter_mut() {
             if symbol.is_none_or(|k| k == s) && r.mark.take().is_some() {
                 r.merge_mark();
@@ -100,7 +129,9 @@ impl Quotes {
         rows.retain(|_, r| r.mark.is_some() || r.book.is_some() || r.last.is_some());
     }
     pub fn clear_books(&self) {
-        self.lock().retain(|_, r| {
+        let mut cache = self.lock();
+        cache.changes = None;
+        cache.rows.retain(|_, r| {
             r.book = None;
             r.last = None;
             r.mark.is_some()
