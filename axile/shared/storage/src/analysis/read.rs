@@ -72,6 +72,10 @@ pub(super) fn guard_with_stats(
 }
 
 pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
+    status_and_state(c, id).map(|(meta, _)| meta)
+}
+
+fn status_and_state(c: &Connection, id: i64) -> Result<(Value, Option<State>), AnalysisError> {
     account(c, id)?;
     let s = store::state(c, id, "all")?;
     let q=store::rows(c,"SELECT source_version,requested,running_version,error,retry_at_us FROM account_analysis WHERE account_id=?1",&[&id])?.pop().unwrap_or_else(||json!({"source_version":1}));
@@ -94,16 +98,21 @@ pub(crate) fn status(c: &Connection, id: i64) -> Result<Value, AnalysisError> {
     } else {
         "empty"
     };
-    Ok(
+    Ok((
         json!({"schema_version":1,"status":state,"source_version":source,"version":s.as_ref().filter(|_|compatible).map(|s|s.version.to_string()),"logic_version":store::LOGIC_VERSION,"engine_version":crate::replay::ENGINE_VERSION,"computed_at":s.as_ref().map(|s|iso(s.computed_at)).transpose()?,"data_until":optional_iso(s.as_ref().and_then(|s|s.last_time))?,"error":q["error"],"retry_at":q["retry_at_us"].as_i64().map(|v| v as f64 / 1_000_000.0)}),
-    )
+        s,
+    ))
 }
-fn point_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
-    let mut points = store::rows(
+
+fn day_rows(c: &Connection, s: &State) -> Result<Vec<Value>, AnalysisError> {
+    store::rows(
         c,
         "SELECT * FROM analysis_day WHERE account_id=?1 AND range_key='all' AND observed_at_us>?2 ORDER BY day",
         &[&s.account_id, &s.anchor.map_or(i64::MIN, |_| s.start)],
-    )?;
+    )
+}
+
+fn display_points(mut points: Vec<Value>, s: &State) -> Result<Vec<Value>, AnalysisError> {
     for p in &mut points {
         let body = p.as_object_mut().unwrap();
         let day = body.remove("day").unwrap();
@@ -129,11 +138,10 @@ pub(crate) fn account_returns(
     id: i64,
     follow: bool,
 ) -> Result<Value, AnalysisError> {
-    let meta = status(c, id)?;
-    let state = store::state(c, id, "all")?;
+    let (meta, state) = status_and_state(c, id)?;
     let mut points = state
         .as_ref()
-        .map(|s| point_rows(c, s))
+        .map(|s| display_points(day_rows(c, s)?, s))
         .transpose()?
         .unwrap_or_default();
     // 信号账本按原始流水时间判断，曲线与实时盈亏共用按结算日对齐的时间。
@@ -437,7 +445,15 @@ pub(crate) fn chart(
     markets: &Value,
 ) -> Result<Value, AnalysisError> {
     let mut s = guard_with_stats(c, id, version, key)?;
-    let mut points = point_rows(c, &s)?;
+    let rows = day_rows(c, &s)?;
+    // 归因使用原始观测时间和记录，不含展示用的基准点和出入金调整。
+    let contribution_days = s.anchor.map(|_| {
+        rows.iter()
+            .cloned()
+            .map(crate::performance::incremental::point)
+            .collect::<Result<Vec<_>, _>>()
+    });
+    let mut points = display_points(rows, &s)?;
     let cash_flow_adjustment = crate::cash_flows::adjust(c, id, &mut points)?;
     let mut income = store::rows(
         c,
@@ -514,7 +530,7 @@ pub(crate) fn chart(
     let split = split_fees(c, &s, &times)?;
     // 区间起点可能在盘中。用该点持仓和区间内成交重新归因，不能扣除整天的贡献。
     let scratch;
-    let (database, range) = if s.anchor.is_some() {
+    let (database, range, observed_empty) = if let Some(days) = contribution_days {
         scratch = Connection::open_in_memory().map_err(sql)?;
         scratch
             .execute_batch("PRAGMA foreign_keys=OFF")
@@ -522,12 +538,10 @@ pub(crate) fn chart(
         scratch
             .execute_batch(include_str!("schema.sql"))
             .map_err(sql)?;
-        let days = store::rows(c,"SELECT * FROM analysis_day WHERE account_id=?1 AND range_key='all' AND observed_at_us>?2 ORDER BY day",&[&id,&s.start])?
-            .into_iter().map(crate::performance::incremental::point).collect::<Result<Vec<_>,_>>()?;
-        super::contribution::advance(c, &scratch, &mut s, &days, true)?;
-        (&scratch, key)
+        let empty = super::contribution::advance(c, &scratch, &mut s, &days?, true)?;
+        (&scratch, key, empty)
     } else {
-        (c, "all")
+        (c, "all", None)
     };
     let mut contributions=store::rows(database,"SELECT day,symbol,product,currency,gross_pnl,fee,fee_missing,issues,trades FROM analysis_contribution_day WHERE account_id=?1 AND range_key=?2 ORDER BY day,symbol",&[&id,&range])?;
     for row in &mut contributions {
@@ -542,10 +556,13 @@ pub(crate) fn chart(
         .iter()
         .filter_map(|r| r["idx"].as_u64())
         .min()
-        .unwrap_or(points.len() as u64);
+        .map_or(points.len(), |idx| idx as usize);
     let mut empty = Vec::new();
-    if s.initial_known == 1 && s.contribution_currency.is_some() {
-        for (idx, p) in points.iter().take(first_contract as usize).enumerate() {
+    if let Some(mut indices) = observed_empty {
+        indices.retain(|&idx| idx < first_contract);
+        empty = indices;
+    } else if s.initial_known == 1 && s.contribution_currency.is_some() {
+        for (idx, p) in points.iter().take(first_contract).enumerate() {
             let (unit, positions) = crate::contributions::positions(
                 c,
                 id,
