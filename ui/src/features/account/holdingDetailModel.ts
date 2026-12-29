@@ -44,7 +44,7 @@ export interface HoldingPreviewRow extends CurrentHoldingPreview {
 /** 已有持仓保留多空分行，追加尚未持有的非零目标，排序沿用持仓货值。 */
 export function holdingPreviewRows(
   positions: Position[], equity: number, target: TargetWeightSnapshot | null, observed: boolean,
-  quantityPlan?: AccountRebalancePlanRow[], projected = false,
+  quantityPlan?: AccountRebalancePlanRow[],
 ): HoldingPreviewRow[] {
   const rows: HoldingPreviewRow[] = currentHoldingPreview(positions, equity)
   if (quantityPlan) {
@@ -58,9 +58,7 @@ export function holdingPreviewRows(
     }
     for (const quantityTarget of quantityPlan) {
       if (matched.has(quantityTarget)) continue
-      const { symbol, target_quantity: wanted } = quantityTarget
-      const current = projected ? 0 : quantityTarget.current_quantity
-      if (projected && wanted === 0) continue
+      const { symbol, target_quantity: wanted, current_quantity: current } = quantityTarget
       rows.push({ key: `${symbol}:target`, symbol, direction: (current || wanted || 0) < 0 ? 'short' : 'long',
         weight: null, volume: current == null ? null : Math.abs(current), availableVolume: current === 0 ? 0 : null,
         value: null, quantityTarget })
@@ -88,16 +86,6 @@ function appendTargetOnlyRows(
       weight: observed ? 0 : null, volume: observed ? 0 : null, availableVolume: observed ? 0 : null,
       value: null, targetOnly: true })
   }
-}
-
-/** 调仓信号展示保存的数量快照，当前持仓与目标按各自的观测时间展示。 */
-export function signalHoldingPreviewRows(
-  positions: Position[] | undefined, equity: number, quantities: Record<string, number> | null,
-): HoldingPreviewRow[] {
-  const rows: HoldingPreviewRow[] = currentHoldingPreview(positions ?? [], equity)
-  if (!quantities) return rows
-  appendTargetOnlyRows(rows, quantities, positions !== undefined, 0)
-  return rows.map(row => ({ ...row, snapshotQuantity: symbolEntry(quantities, row.symbol) ?? 0 }))
 }
 
 export interface SideHolding {
