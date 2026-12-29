@@ -662,6 +662,33 @@
   }
 }
 
+/* 信号开户只交接组合列表。卡片按原尺寸顶对齐，列表底边随行数收放。 */
+@media (prefers-reduced-motion: no-preference) {
+  .signal-portfolio-section {
+    contain: layout;
+    view-transition-name: none;
+    &:active-view-transition-type(signal-market) .signal-portfolios { view-transition-name: signal-portfolios; }
+    &::view-transition { pointer-events: none; }
+  }
+  .signal-portfolio-section::view-transition-group(signal-portfolios) {
+    animation-duration: 320ms;
+    animation-timing-function: cubic-bezier(.4, 0, .2, 1);
+  }
+  .signal-portfolio-section::view-transition-image-pair(signal-portfolios) { overflow: clip; }
+  .signal-portfolio-section::view-transition-old(signal-portfolios),
+  .signal-portfolio-section::view-transition-new(signal-portfolios) {
+    height: 100%;
+    object-fit: none;
+    object-position: left top;
+    animation-duration: 220ms;
+  }
+  .signal-portfolios .portfolio-target > * { animation: panel-fade-in 150ms ease-out; }
+  .signal-portfolios .portfolio-target > [aria-busy="true"] {
+    animation-delay: 150ms;
+    animation-fill-mode: backwards;
+  }
+}
+
 /* 品种明细切换只捕获左卡与选中线，让右侧实时链路继续更新。 */
 @media (prefers-reduced-motion: no-preference) {
   :root:is(:active-view-transition-type(symbol-tab), :active-view-transition-type(symbol-tab-wrap)) {

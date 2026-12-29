@@ -36,7 +36,7 @@ export function PortfolioChoiceOption({ compactRows = false, groupName, inputRef
       {compactRows && selected && <Check size={15} aria-hidden className="shrink-0 text-accent" />}
     </div>
     {action}
-    {details && <div className={`mt-1 flex min-w-0 items-center ${compactRows ? 'col-start-1 min-h-5' : 'col-start-2 h-6'}`}>{details}</div>}
+    {details && <div className={`portfolio-target mt-1 flex min-w-0 items-center ${compactRows ? 'col-start-1 min-h-5' : 'col-start-2 h-6'}`}>{details}</div>}
     {time && <label htmlFor={id} className={`relative z-2 mt-1 cursor-pointer justify-self-end whitespace-nowrap text-xs tabular-nums text-ink-3 ${compactRows ? 'self-start leading-[22px]' : ''}`}>{time}</label>}
   </div>
 }
@@ -79,7 +79,7 @@ export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRo
           </span>}
           {portfolio.description && <OverflowText text={portfolio.description} className="hidden min-w-0 flex-1 text-xs text-ink-3 @min-[38rem]:block" />}
         </>}
-        details={summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} expandable={compactRows} compact /> : <span className="truncate text-[13px] text-ink-3">{holdings}</span>}
+        details={summary ? <TargetChips entries={summary.entries} quantityUnit={quantityUnit} expandable={compactRows} compact /> : <span aria-busy={state.kind === 'loading'} className="truncate text-[13px] text-ink-3">{holdings}</span>}
         action={<button type="button" aria-label={`预览代码：${portfolio.name}`} onClick={() => onPreview(portfolio)}
           className="relative z-2 inline-flex min-h-7 min-w-7 cursor-pointer items-center justify-center gap-1 justify-self-end rounded-md px-1.5 text-[13px] text-ink-2 hover:bg-fill hover:text-ink-1 focus-visible:outline-2 focus-visible:outline-accent">
           <Code2 size={15} aria-hidden /><span className="hidden @min-[23rem]:inline">代码</span>

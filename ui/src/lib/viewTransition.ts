@@ -11,8 +11,8 @@
 import { useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 
-/** 带 `startViewTransition` 能力的 document（渐进增强，避免 TS 报缺方法）。 */
-type ViewTransitionDocument = Document & {
+/** 局部过渡只捕获指定容器内的内容，保留祖先的滚动与裁剪。 */
+type ViewTransitionScope = (Document | HTMLElement) & {
   startViewTransition?: (callback: (() => void) | { update: () => void; types: string[] }) => unknown
 }
 
@@ -30,6 +30,8 @@ type ViewTransitionDocument = Document & {
  *     页内过渡类型，用 CSS 限定参与区域；不支持时立即更新。
  * afterUpdate : function, optional
  *     React 提交后、浏览器采集新快照前恢复滚动与焦点。
+ * scope : HTMLElement, optional
+ *     局部过渡的稳定容器。省略时使用文档。
  *
  * Returns
  * -------
@@ -40,9 +42,13 @@ type ViewTransitionDocument = Document & {
  * -----
  * 浏览器不支持 View Transitions API 时直接同步执行 ``update``，行为与硬切一致。
  */
-export function withViewTransition(update: () => void, type?: string, afterUpdate?: () => void): ViewTransition | undefined {
-  const doc = document as ViewTransitionDocument
-  if (typeof doc.startViewTransition !== 'function' || (type && (
+export function withViewTransition(
+  update: () => void,
+  type?: string,
+  afterUpdate?: () => void,
+  scope: ViewTransitionScope = document,
+): ViewTransition | undefined {
+  if (typeof scope.startViewTransition !== 'function' || (type && (
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
     || !CSS.supports(`selector(:active-view-transition-type(${type}))`)
   ))) {
@@ -56,7 +62,7 @@ export function withViewTransition(update: () => void, type?: string, afterUpdat
     flushSync(update)
     afterUpdate?.()
   }
-  return doc.startViewTransition(type ? { update: commit, types: [type] } : commit) as ViewTransition
+  return scope.startViewTransition(type ? { update: commit, types: [type] } : commit) as ViewTransition
 }
 
 /**

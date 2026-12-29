@@ -1,5 +1,5 @@
 import { CircleHelp } from 'lucide-react'
-import { useEffectEvent, useLayoutEffect, useMemo, useState } from 'react'
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation } from 'react-router'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -20,7 +20,7 @@ import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { initialSignalDraft, parameterSource, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
 import { useWizardCreation } from '@/stores/wizard'
-import { useRemountFade } from '@/lib/viewTransition'
+import { useRemountFade, withViewTransition } from '@/lib/viewTransition'
 import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 
@@ -36,7 +36,8 @@ export function SignalSetupPage() {
   const nextStep = steps[step + 1]
   const [name, setName] = useState('')
   const [market, setMarket] = useState('')
-  const revealPortfolios = useRemountFade(Boolean(market))
+  const portfolioSection = useRef<HTMLElement>(null)
+  const fadePortfolios = useRemountFade(market) && !('startViewTransition' in HTMLElement.prototype)
   const markets = portfolioMarketOptions(catalog ?? [])
   const onlyMarket = markets.length === 1 ? markets[0] : undefined
   const descriptor = portfolioMarketDescriptor(catalog ?? [], market)
@@ -64,7 +65,6 @@ export function SignalSetupPage() {
   const timerBlocked = !schedule || !timer || Boolean(timerEditorError(timer, schedule)) || (timer.autoOn && !cron)
 
   const chooseMarket = (nextMarket: string) => {
-    if (nextMarket === market) return
     const next = portfolioMarketDescriptor(catalog ?? [], nextMarket)
     if (!next?.market) return
     setMarket(nextMarket)
@@ -84,10 +84,14 @@ export function SignalSetupPage() {
     setError(null)
   }
 
+  const switchMarket = (next: string) => {
+    if (next !== market) withViewTransition(() => chooseMarket(next), 'signal-market', undefined, portfolioSection.current!)
+  }
+
   const selectOnlyMarket = useEffectEvent(chooseMarket)
   useLayoutEffect(() => {
-    if (onlyMarket?.value) selectOnlyMarket(onlyMarket.value)
-  }, [onlyMarket?.value])
+    if (onlyMarket?.value && onlyMarket.value !== market) selectOnlyMarket(onlyMarket.value)
+  }, [onlyMarket?.value, market])
 
   const quoteErrors = signalQuoteErrors(data)
   const accountErrors = signalAccountErrors(data, market)
@@ -189,7 +193,7 @@ export function SignalSetupPage() {
                   </Tooltip>}
                 </div>
                 {markets.length > 1 && <Segmented radio fullWidth ariaLabel="市场"
-                  value={market} onChange={chooseMarket}
+                  value={market} onChange={switchMarket}
                   options={markets.toSorted((a, b) => Number(b.value === 'cn_stock') - Number(a.value === 'cn_stock'))} />}
                 <ErrorNotice intent="read" title="市场目录加载失败" error={catalogError} onRetry={refreshCatalog} />
                 {!catalog && !catalogError && <p className="text-[13px] text-ink-3">加载市场…</p>}
@@ -198,16 +202,17 @@ export function SignalSetupPage() {
                 limits={signalDescriptor.leverage} ui={descriptor.ui} value={leverage} onChange={setLeverage} />}
               {error && errorNotice}
             </div>
-            <section aria-labelledby="signal-portfolio-heading" className="grid min-w-0 gap-2 border-t border-line pt-4 xl:border-t-0 xl:pt-0">
+            <section ref={portfolioSection} aria-labelledby="signal-portfolio-heading" className="signal-portfolio-section grid min-w-0 gap-2 border-t border-line pt-4 xl:border-t-0 xl:pt-0">
               <div className="flex min-h-7 items-center justify-between gap-2">
                 <h2 id="signal-portfolio-heading" className="text-[14px] font-medium text-ink-2">选择组合 <span className="text-ink-3">（选填）</span></h2>
                 {descriptor && <NoPortfolioButton selected={portfolioId == null} onSelect={() => setPortfolioId(null)} />}
               </div>
-              {descriptor ? <div className={revealPortfolios ? 'motion-safe:animate-[panel-fade-in_150ms_ease-out]' : undefined}>
-                <PortfolioChoiceList key={market} market={market} selectedId={portfolioId}
+              <div className={`signal-portfolios ${fadePortfolios ? 'motion-safe:[&>div]:animate-[panel-fade-in_150ms_ease-out]' : ''}`}>
+                {descriptor ? <PortfolioChoiceList key={market} market={market} selectedId={portfolioId}
                   emptyMessage="该市场暂无组合，可以继续。"
                   onSelect={setPortfolioId} />
-              </div> : <p className="text-[13px] text-ink-3">先选择市场，再查看同市场的组合。</p>}
+                  : <p className="text-[13px] text-ink-3">先选择市场，再查看同市场的组合。</p>}
+              </div>
             </section>
           </div>
         </WizardPage>
