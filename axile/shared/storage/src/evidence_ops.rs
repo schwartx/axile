@@ -1042,33 +1042,29 @@ pub fn collect_evidence_with_control(
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn ownership_considers_every_source_and_never_guesses_from_artifacts() {
-        let connection = Connection::open_in_memory().unwrap();
-        for (table, _) in SOURCES {
-            connection
-                .execute_batch(&format!(
-                    "CREATE TABLE {table}(account_id INTEGER,execution_id TEXT)"
-                ))
-                .unwrap();
-        }
+#[test]
+fn ownership_considers_every_source_and_never_guesses_from_artifacts() {
+    let connection = Connection::open_in_memory().unwrap();
+    for (table, _) in SOURCES {
         connection
-            .execute_batch(
-                "INSERT INTO execution_artifact VALUES(7,'artifact-only');
-             INSERT INTO execution_receipt VALUES(7,'execution');
-             INSERT INTO account_control_session VALUES(8,'execution');",
-            )
+            .execute_batch(&format!(
+                "CREATE TABLE {table}(account_id INTEGER,execution_id TEXT)"
+            ))
             .unwrap();
-        assert_eq!(
-            owner(&connection, "artifact-only").unwrap_err().code,
-            "EVIDENCE_NOT_FOUND"
-        );
-        assert_eq!(
-            owner(&connection, "execution").unwrap_err().code,
-            "EVIDENCE_OWNER_CONFLICT"
-        );
     }
+    connection
+        .execute_batch(
+            "INSERT INTO execution_artifact VALUES(7,'artifact-only');
+         INSERT INTO execution_receipt VALUES(7,'execution');
+         INSERT INTO account_control_session VALUES(8,'execution');",
+        )
+        .unwrap();
+    assert_eq!(
+        owner(&connection, "artifact-only").unwrap_err().code,
+        "EVIDENCE_NOT_FOUND"
+    );
+    assert_eq!(
+        owner(&connection, "execution").unwrap_err().code,
+        "EVIDENCE_OWNER_CONFLICT"
+    );
 }

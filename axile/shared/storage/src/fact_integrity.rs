@@ -39,32 +39,27 @@ pub(crate) fn validate_since(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn incomplete_and_cross_account_inputs_are_rejected() {
-        let db = crate::migrations::test_database();
-        db.execute_batch(
-            "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,1,0)",
-        )
-        .unwrap();
-        assert!(validate(&db, 1).is_err());
-        db.execute_batch(
-            "INSERT INTO account(id,name,market,broker_type,brokerage,portfolio_id,created_at_us,updated_at_us)
-             VALUES(2,'other','期货','ctp','',1,0,0)"
-        ).unwrap();
-        let now = "2026-10-23T09:00:00Z";
-        let payload = serde_json::json!({});
-        for (account, key) in [(1, "local"), (2, "foreign")] {
-            crate::business_facts_ops::persist_input(&db, account, None, key, &payload, now, None)
-                .unwrap();
-        }
-        let bind = "UPDATE executerecord SET facts_complete=1,input_id=?1";
-        let error = db.execute(bind, ["foreign"]).unwrap_err();
-        assert!(error.to_string().contains("Execution input owner mismatch"));
-        db.execute(bind, ["local"]).unwrap();
-        validate(&db, 1).unwrap();
+#[test]
+fn incomplete_and_cross_account_inputs_are_rejected() {
+    let db = crate::migrations::test_database();
+    db.execute_batch(
+        "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,1,0)",
+    )
+    .unwrap();
+    assert!(validate(&db, 1).is_err());
+    db.execute_batch(
+        "INSERT INTO account(id,name,market,broker_type,brokerage,portfolio_id,created_at_us,updated_at_us)
+         VALUES(2,'other','期货','ctp','',1,0,0)"
+    ).unwrap();
+    let now = "2026-10-23T09:00:00Z";
+    let payload = serde_json::json!({});
+    for (account, key) in [(1, "local"), (2, "foreign")] {
+        crate::business_facts_ops::persist_input(&db, account, None, key, &payload, now, None)
+            .unwrap();
     }
+    let bind = "UPDATE executerecord SET facts_complete=1,input_id=?1";
+    let error = db.execute(bind, ["foreign"]).unwrap_err();
+    assert!(error.to_string().contains("Execution input owner mismatch"));
+    db.execute(bind, ["local"]).unwrap();
+    validate(&db, 1).unwrap();
 }

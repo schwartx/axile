@@ -527,22 +527,17 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nonfinite_input_keeps_number_object_and_string_identity_only_for_fact_stages() {
-        let input = r#"{"values":[NaN,Infinity,-Infinity,{"invalid_number":"nan"},"NaN"]}"#;
-        for stage in EVIDENCE_INPUT_STAGES {
-            let request = business_request(stage, input).unwrap();
-            assert_eq!(request["values"][0].to_string(), "NaN");
-            assert_eq!(request["values"][1].to_string(), "Infinity");
-            assert_eq!(request["values"][2].to_string(), "-Infinity");
-            assert_eq!(request["values"][3]["invalid_number"], "nan");
-            assert_eq!(request["values"][4], "NaN");
-        }
-        let error = business_request("account_create", input).unwrap_err();
-        assert_eq!(error.code, "INVALID_REQUEST");
+#[test]
+fn nonfinite_input_keeps_number_object_and_string_identity_only_for_fact_stages() {
+    let input = r#"{"values":[NaN,Infinity,-Infinity,{"invalid_number":"nan"},"NaN"]}"#;
+    for stage in EVIDENCE_INPUT_STAGES {
+        let request = business_request(stage, input).unwrap();
+        assert_eq!(request["values"][0].to_string(), "NaN");
+        assert_eq!(request["values"][1].to_string(), "Infinity");
+        assert_eq!(request["values"][2].to_string(), "-Infinity");
+        assert_eq!(request["values"][3]["invalid_number"], "nan");
+        assert_eq!(request["values"][4], "NaN");
     }
+    let error = business_request("account_create", input).unwrap_err();
+    assert_eq!(error.code, "INVALID_REQUEST");
 }

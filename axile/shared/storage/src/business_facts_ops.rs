@@ -482,26 +482,20 @@ pub(crate) fn bind_columns(
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frozen_input_keeps_quantity_mode_without_credentials() {
-        let payload = json!({
-            "account_config":{"secret":1},
-            "feishu_key":"live-key",
-            "target_mode":"quantity",
-            "curr_target":{"XAUUSD":0.015}
-        });
-        let (head, targets, symbols, plans) =
-            encode_inputs("i1", &payload, 7, Some("e1"), "t", None).unwrap();
-        assert_eq!(head["feishu_key"], "***");
-        let decoded =
-            crate::business_detail::decode_input(&head, &targets, &symbols, &plans).unwrap();
-        assert!(decoded.get("account_config").is_none());
-        assert_eq!(decoded["feishu_key"], "***");
-        assert_eq!(decoded["target_mode"], "quantity");
-        assert_eq!(decoded["curr_target"]["XAUUSD"], 0.015);
-    }
+#[test]
+fn frozen_input_keeps_quantity_mode_without_credentials() {
+    let payload = json!({
+        "account_config":{"secret":1},
+        "feishu_key":"live-key",
+        "target_mode":"quantity",
+        "curr_target":{"XAUUSD":0.015}
+    });
+    let (head, targets, symbols, plans) =
+        encode_inputs("i1", &payload, 7, Some("e1"), "t", None).unwrap();
+    assert_eq!(head["feishu_key"], "***");
+    let decoded = crate::business_detail::decode_input(&head, &targets, &symbols, &plans).unwrap();
+    assert!(decoded.get("account_config").is_none());
+    assert_eq!(decoded["feishu_key"], "***");
+    assert_eq!(decoded["target_mode"], "quantity");
+    assert_eq!(decoded["curr_target"]["XAUUSD"], 0.015);
 }
