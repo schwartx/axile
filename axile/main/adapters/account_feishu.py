@@ -1,4 +1,4 @@
-"""在主循环执行通知。只有编译产物可跨账户共享。"""
+"""在主循环执行通知。复用编译结果，每次调用独立创建脚本命名空间。"""
 
 import asyncio
 import builtins
@@ -19,9 +19,6 @@ from axile.shared.python_output import TrialStream
 from axile.trace import bind as bind_trace
 
 trace = bind_trace(__file__)
-
-# 正式发送按账户串行。运行时取出，超时仍在执行的线程不能再被复用。
-_idle: dict[tuple[bool, int], tuple[str, str, Callable, set[asyncio.Task]]] = {}
 
 
 def _failure(exc: BaseException) -> dict:
@@ -145,9 +142,7 @@ async def run(code: str, context: dict, account_id: int | None, key: str | None,
     key = key or ""
     trial = context.get("is_test", False)
     system = account_id is None
-    scope = (system, (context.get("account") or {}).get("id", 0) if account_id is None else account_id)
     stdout, stderr = TrialStream(), TrialStream()
-    cached = None if trial else _idle.pop(scope, None)
     remaining = deadline_us / 1_000_000 - time.time()
     if remaining <= 0:
         return None
@@ -155,13 +150,9 @@ async def run(code: str, context: dict, account_id: int | None, key: str | None,
     timer = asyncio.timeout(remaining)
     try:
         async with timer:
-            if cached and cached[:2] == (code, key):
-                function, tasks = cached[2:]
-            else:
-                loaded = await asyncio.to_thread(_load, code, system, key, stdout, stderr, tasks)
-                if isinstance(loaded, dict):
-                    return loaded
-                function = loaded
+            function = await asyncio.to_thread(_load, code, system, key, stdout, stderr, tasks)
+            if isinstance(function, dict):
+                return function
             if inspect.iscoroutinefunction(function):
                 result = await function(context)
             else:
@@ -172,8 +163,6 @@ async def run(code: str, context: dict, account_id: int | None, key: str | None,
                 # @trace 通知函数不能返回生成器
                 trace()
                 return {"ok": False, "error": "notify 不支持返回生成器或异步生成器", "error_line": None}
-        if not trial and not timer.expired() and not tasks:
-            _idle[scope] = (code, key, function, tasks)
         response: dict[str, Any] = {"ok": True}
     except BaseException as exc:
         record_exception(exc, code, "<notification>", secret=key)
