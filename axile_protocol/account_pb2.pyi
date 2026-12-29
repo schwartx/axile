@@ -1521,8 +1521,16 @@ class CashBalance(_message.Message):
     second: float
     def __init__(self, first: _Optional[float] = ..., second: _Optional[float] = ...) -> None: ...
 
+class UnconvertedCash(_message.Message):
+    __slots__ = ("amount", "currency")
+    AMOUNT_FIELD_NUMBER: _ClassVar[int]
+    CURRENCY_FIELD_NUMBER: _ClassVar[int]
+    amount: float
+    currency: str
+    def __init__(self, amount: _Optional[float] = ..., currency: _Optional[str] = ...) -> None: ...
+
 class AccountAssets(_message.Message):
-    __slots__ = ("total_asset", "available_cash", "market_value", "currency", "update_time", "source", "broker_type", "trading_day", "positions_known", "positions", "commission", "commission_currency", "cash_balance", "index_generation", "closed_position_fees", "asset_indices")
+    __slots__ = ("total_asset", "available_cash", "market_value", "currency", "update_time", "source", "broker_type", "trading_day", "positions_known", "positions", "commission", "commission_currency", "cash_balance", "index_generation", "closed_position_fees", "asset_indices", "unconverted_cash")
     class AssetIndicesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -1546,6 +1554,7 @@ class AccountAssets(_message.Message):
     INDEX_GENERATION_FIELD_NUMBER: _ClassVar[int]
     CLOSED_POSITION_FEES_FIELD_NUMBER: _ClassVar[int]
     ASSET_INDICES_FIELD_NUMBER: _ClassVar[int]
+    UNCONVERTED_CASH_FIELD_NUMBER: _ClassVar[int]
     total_asset: float
     available_cash: float
     market_value: float
@@ -1562,7 +1571,8 @@ class AccountAssets(_message.Message):
     index_generation: int
     closed_position_fees: _containers.RepeatedCompositeFieldContainer[PositionFee]
     asset_indices: _containers.MessageMap[str, AssetIndex]
-    def __init__(self, total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., market_value: _Optional[float] = ..., currency: _Optional[str] = ..., update_time: _Optional[str] = ..., source: _Optional[str] = ..., broker_type: _Optional[str] = ..., trading_day: _Optional[str] = ..., positions_known: bool = ..., positions: _Optional[_Iterable[_Union[Position, _Mapping]]] = ..., commission: _Optional[float] = ..., commission_currency: _Optional[str] = ..., cash_balance: _Optional[_Union[CashBalance, _Mapping]] = ..., index_generation: _Optional[int] = ..., closed_position_fees: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ..., asset_indices: _Optional[_Mapping[str, AssetIndex]] = ...) -> None: ...
+    unconverted_cash: UnconvertedCash
+    def __init__(self, total_asset: _Optional[float] = ..., available_cash: _Optional[float] = ..., market_value: _Optional[float] = ..., currency: _Optional[str] = ..., update_time: _Optional[str] = ..., source: _Optional[str] = ..., broker_type: _Optional[str] = ..., trading_day: _Optional[str] = ..., positions_known: bool = ..., positions: _Optional[_Iterable[_Union[Position, _Mapping]]] = ..., commission: _Optional[float] = ..., commission_currency: _Optional[str] = ..., cash_balance: _Optional[_Union[CashBalance, _Mapping]] = ..., index_generation: _Optional[int] = ..., closed_position_fees: _Optional[_Iterable[_Union[PositionFee, _Mapping]]] = ..., asset_indices: _Optional[_Mapping[str, AssetIndex]] = ..., unconverted_cash: _Optional[_Union[UnconvertedCash, _Mapping]] = ...) -> None: ...
 
 class AccountReturns(_message.Message):
     __slots__ = ("observation_id", "live_daily_return", "live_daily_pnl", "signal_daily_pnl", "performance")

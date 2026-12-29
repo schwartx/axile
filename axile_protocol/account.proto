@@ -793,6 +793,11 @@ message CashBalance {
   optional double second = 2;
 }
 
+message UnconvertedCash {
+  double amount = 1;
+  string currency = 2;
+}
+
 message AccountAssets {
   double total_asset = 1;
   double available_cash = 2;
@@ -813,6 +818,8 @@ message AccountAssets {
   reserved "raw";
   repeated PositionFee closed_position_fees = 16;
   map<string,AssetIndex> asset_indices = 17;
+  // Present when available_cash is a conservative numeric placeholder.
+  UnconvertedCash unconverted_cash = 19;
 }
 
 message AccountReturns {

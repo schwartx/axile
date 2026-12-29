@@ -291,11 +291,26 @@ impl PyAssets {
 }
 
 assets_fields! { snapshot PyAssets [] |assets, py| {
+    available_cash: assets.available_cash(),
+    unconverted_cash: assets.unconverted_cash(py)?,
+
     positions: assets.positions.iter().map(|p| p.get()._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
     closed_position_fees: assets.closed_position_fees().iter().map(|f| f._snapshot(py)).collect::<PyResult<Vec<_>>>()?,
     asset_indices: assets.asset_indices(py)?,
     contract_state: assets.contract_state(py)?,
 }
+    #[getter]
+    fn available_cash(&self) -> Option<f64> {
+        self.row.6.9.is_none().then_some(self.row.1)
+    }
+    #[getter]
+    fn unconverted_cash<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some((amount, currency)) = &self.row.6.9 else { return Ok(None) };
+        let value = PyDict::new(py);
+        value.set_item("amount", amount)?;
+        value.set_item("currency", currency)?;
+        Ok(Some(value))
+    }
     fn _basis_json(&self) -> PyResult<String> {
         let basis = self.basis()?;
         serde_json::to_string(&basis).map_err(|e| PyValueError::new_err(e.to_string()))
@@ -305,10 +320,10 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
     #[pyo3(signature=(*, available_cash, total_asset, market_value, positions=None, currency="CNY",
         update_time=None, source="real", broker_type="", trading_day="", commission=None, commission_currency=None,
         closed_position_fees=None, cash_balance=None, asset_indices=None, index_generation=None,
-        contract_state=None, positions_known=true))]
+        contract_state=None, positions_known=true, unconverted_cash=None))]
     fn new(
         py: Python<'_>,
-        available_cash: f64,
+        available_cash: Option<f64>,
         total_asset: f64,
         market_value: Option<f64>,
         positions: Option<Vec<Py<PyPosition>>>,
@@ -325,7 +340,20 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
         index_generation: Option<u64>,
         contract_state: Option<&Bound<'_, PyDict>>,
         positions_known: bool,
+        unconverted_cash: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
+        let native = match (available_cash, unconverted_cash) {
+            (Some(_), None) => None,
+            (None, Some(value)) => {
+                let amount: f64 = value.as_any().get_item("amount")?.extract()?;
+                let currency: String = value.as_any().get_item("currency")?.extract()?;
+                if !amount.is_finite() || currency.trim().is_empty() {
+                    return Err(PyValueError::new_err("未折算资金无效"));
+                }
+                Some((amount, currency))
+            }
+            _ => return Err(PyValueError::new_err("可用资金和未折算资金只能提供一项")),
+        };
         let mut indices = HashMap::<String, Index>::new();
         if let Some(values) = asset_indices.filter(|d| !d.is_empty()) {
             for (key, value) in values.iter() {
@@ -342,11 +370,12 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
             indices,
             index_generation,
             positions_known,
+            native,
         );
         Ok(Self {
             row: (
                 total_asset,
-                available_cash,
+                available_cash.unwrap_or_default(),
                 market_value,
                 currency.into(),
                 (observed(py, update_time)?, 0.),
@@ -377,8 +406,8 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
             }
         }).collect::<PyResult<_>>()?;
         let mut result = Self::new(
-            py, available_cash, total_asset, None, Some(positions), currency, None, "real",
-            broker_type, "", None, None, None, cash_balance, None, None, None, true,
+            py, Some(available_cash), total_asset, None, Some(positions), currency, None, "real",
+            broker_type, "", None, None, None, cash_balance, None, None, None, true, None,
         )?;
         result.row.2 = result.get_total_position_value();
         Ok(result)
@@ -459,8 +488,8 @@ assets_fields! { snapshot PyAssets [] |assets, py| {
     }
     fn __repr__(&self) -> String {
         format!(
-            "AccountAssets(cash={:.2}, total={:.2}, positions={})",
-            self.row.1,
+            "AccountAssets(cash={}, total={:.2}, positions={})",
+            self.available_cash().map_or_else(|| "None".to_owned(), |v| format!("{v:.2}")),
             self.row.0,
             self.positions.len()
         )

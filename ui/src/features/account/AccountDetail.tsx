@@ -403,7 +403,7 @@ export function AccountDetail({
 
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
-            availableCash={latestAssets?.availableCash ?? saved?.availableCash ?? null}
+            availableCash={latestAssets?.unconvertedCash ? null : latestAssets?.availableCash ?? saved?.availableCash ?? null}
             observedAt={estimate?.observedAt ?? observedAt ?? saved?.observedAt}
             estimateBase={estimate?.base}
             estimateToggle={toggle}

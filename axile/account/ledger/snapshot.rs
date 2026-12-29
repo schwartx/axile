@@ -101,7 +101,6 @@ macro_rules! assets_fields {
     ($emit:ident $name:ident $($rest:tt)*) => {
         $emit! { $name {
             total_asset: f64 = (0),
-            available_cash: f64 = (1),
             market_value: Option<f64> = (2),
             currency: str = (3),
             update_time: str = (4,0),
@@ -291,6 +290,12 @@ pub(in crate::runtime) fn basis_json((header, rows): &BasisRow) -> Value {
 pub fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value {
     let mut value = assets_fields(header);
     let funds = &header.6;
+    if let Some((amount, currency)) = &funds.9 {
+        value["available_cash"] = Value::Null;
+        value["unconverted_cash"] = json!({"amount":amount,"currency":currency});
+    } else {
+        value["available_cash"] = number_value(header.1);
+    }
     value["positions"] = Value::Array(positions.collect());
     value["closed_position_fees"] = Value::Array(funds.4.iter().map(fee_fields).collect());
     value["asset_indices"] =
@@ -395,8 +400,13 @@ impl Ledger {
                 )
             })
             .collect();
+        let available_cash = header.1;
+        let unconverted_cash = header
+            .6
+             .9
+            .map(|(amount, currency)| pb::UnconvertedCash { amount, currency });
         Ok(
-            assets_fields! { wire header => AccountAssets {positions,closed_position_fees,asset_indices} },
+            assets_fields! { wire header => AccountAssets {available_cash,unconverted_cash,positions,closed_position_fees,asset_indices} },
         )
     }
 

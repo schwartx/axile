@@ -32,6 +32,7 @@ pub(crate) const FUND_FACTS: &[&str] = &[
     "commission_currency",
     "closed_position_fees",
     "cash_balance",
+    "unconverted_cash",
     "asset_indices",
     "index_generation",
     "positions_known",
