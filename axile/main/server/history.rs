@@ -263,7 +263,7 @@ async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Js
     signal_fields(
         &mut config,
         &json!({
-            "account_code":null, "follow_fee_bps":5, "follow_hedge":false,
+            "follow_fee_bps":5, "follow_hedge":false,
             "follow_account_id":null, "contract_rules":null, "follow_margin_mode":"account", "follow_leverage":null,
             "follow_today_first":false, "follow_single_margin":false
         }),

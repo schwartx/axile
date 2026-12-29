@@ -57,7 +57,6 @@ export const emptyTier: TierDraft = { symbol: '*', cap: '', percent: '', leverag
 export interface SignalSettings {
   contract_rules?: ContractRules | null
   manual_assets: Pick<SignalAssetSnapshot, 'currency'> | null
-  account_code: string | null
   follow_fee_bps?: number
   follow_hedge?: boolean
   follow_account_id?: number | null
@@ -362,7 +361,6 @@ export function signalAccountConfig(draft: SignalDraft, market?: string): Omit<S
   const equity = amount(draft.equity)
   const cash = contracts ? equity : amount(draft.cash)
   return {
-    account_code: null,
     ...(contracts ? {
       follow_hedge: draft.followHedge,
       ...parameterConfig(draft, market === 'cn_futures'),
