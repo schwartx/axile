@@ -170,36 +170,30 @@ pub fn list_execution_artifacts_json(path: &str, request: &Value) -> Result<Valu
     list_snapshot(path, request, "execution_artifact")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn artifact_resolver_is_read_only_and_checks_explicit_account_and_execution() {
-        let connection = crate::migrations::test_database();
-        crate::business_facts_ops::persist_input(
-            &connection,
-            1,
-            Some("e1"),
-            "input",
-            &json!("frozen"),
-            "2026-10-23T09:00:00Z",
-            None,
-        )
-        .unwrap();
-        connection.execute_batch("PRAGMA query_only=ON").unwrap();
-        let artifact = json!({"execution_id":"e1","artifact_type":"standard_input","content":{
-            "business_facts_ref":{"version":1,"view":"input","input_id":"input"}}});
-        let result =
-            summary_refs::resolve_artifact_content(&connection, &artifact, Some(1)).unwrap();
-        assert_eq!(result["input"], "frozen");
-        let wrong_account =
-            summary_refs::resolve_artifact_content(&connection, &artifact, Some(8)).unwrap_err();
-        assert_eq!(wrong_account.code, "BUSINESS_FACTS_REFERENCE");
-        let mut foreign = artifact;
-        foreign["execution_id"] = json!("e2");
-        let wrong_execution =
-            summary_refs::resolve_artifact_content(&connection, &foreign, Some(1)).unwrap_err();
-        assert_eq!(wrong_execution.code, "BUSINESS_FACTS_REFERENCE");
-    }
+#[test]
+fn artifact_resolver_is_read_only_and_checks_explicit_account_and_execution() {
+    let connection = crate::migrations::test_database();
+    crate::business_facts_ops::persist_input(
+        &connection,
+        1,
+        Some("e1"),
+        "input",
+        &json!("frozen"),
+        "2026-10-23T09:00:00Z",
+        None,
+    )
+    .unwrap();
+    connection.execute_batch("PRAGMA query_only=ON").unwrap();
+    let artifact = json!({"execution_id":"e1","artifact_type":"standard_input","content":{
+        "business_facts_ref":{"version":1,"view":"input","input_id":"input"}}});
+    let result = summary_refs::resolve_artifact_content(&connection, &artifact, Some(1)).unwrap();
+    assert_eq!(result["input"], "frozen");
+    let wrong_account =
+        summary_refs::resolve_artifact_content(&connection, &artifact, Some(8)).unwrap_err();
+    assert_eq!(wrong_account.code, "BUSINESS_FACTS_REFERENCE");
+    let mut foreign = artifact;
+    foreign["execution_id"] = json!("e2");
+    let wrong_execution =
+        summary_refs::resolve_artifact_content(&connection, &foreign, Some(1)).unwrap_err();
+    assert_eq!(wrong_execution.code, "BUSINESS_FACTS_REFERENCE");
 }

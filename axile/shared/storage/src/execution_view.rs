@@ -712,37 +712,49 @@ fn symbol_row(
 }
 
 // 显式清仓核对实际剩仓。净仓为零仍可能同时持有多空两侧。
-fn remaining(assets: &Value, symbol: &str) -> Option<(f64, f64)> {
+type Remaining<'a> = HashMap<&'a str, Option<(f64, f64)>>;
+
+fn remaining(assets: &Value) -> Option<Remaining<'_>> {
     if degraded(assets) || assets["positions_known"] == false {
         return None;
     }
-    let (mut long, mut short) = (0., 0.);
+    let mut positions = Remaining::new();
     for p in assets["positions"].as_array()? {
-        if p["symbol"].as_str()?.is_empty() {
-            return None;
-        }
-        if p["symbol"] != symbol {
-            continue;
-        }
-        let qty = number(&p["volume"])?;
-        if qty == 0. {
-            continue;
-        }
-        match text(&p["direction"]).to_uppercase().as_str() {
-            "空头" | "SHORT" => short += qty.abs(),
-            "多头" | "LONG" => long += qty.abs(),
-            "净" | "NET" if qty < 0. => short -= qty,
-            "净" | "NET" => long += qty,
-            _ => return None,
-        }
+        // 缺少品种会使整份快照不可信。已知品种的异常只影响该品种。
+        let symbol = p["symbol"].as_str().filter(|s| !s.is_empty())?;
+        let entry = positions.entry(symbol).or_insert(Some((0., 0.)));
+        *entry = entry.and_then(|(mut long, mut short)| {
+            let qty = number(&p["volume"])?;
+            if qty != 0. {
+                match text(&p["direction"]).to_uppercase().as_str() {
+                    "空头" | "SHORT" => short += qty.abs(),
+                    "多头" | "LONG" => long += qty.abs(),
+                    "净" | "NET" if qty < 0. => short -= qty,
+                    "净" | "NET" => long += qty,
+                    _ => return None,
+                }
+            }
+            Some((long, short))
+        });
     }
-    Some((long, short))
+    Some(positions)
 }
 
 fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value {
+    let before = if before.is_null() {
+        &result["before_account_assets"]
+    } else {
+        before
+    };
+    let before = if before.as_object().is_some_and(|o| o.is_empty()) {
+        &Value::Null
+    } else {
+        before
+    };
     let after = &result["account_assets"];
     let before_positions = positions(before);
     let after_positions = positions(after);
+    let balances = std::cell::LazyCell::new(|| remaining(after));
     let mut symbols = Vec::new();
     if let Some(results) = result["symbol_results"].as_object() {
         for (symbol, value) in results.iter().filter(|(_, v)| v.is_object()) {
@@ -769,7 +781,12 @@ fn reconciliation(result: &Value, before: &Value, prices: OrderPrices) -> Value 
                 let legs = if pending {
                     None
                 } else {
-                    remaining(after, symbol)
+                    balances.as_ref().and_then(|values| {
+                        values
+                            .get(symbol.as_str())
+                            .copied()
+                            .unwrap_or(Some((0., 0.)))
+                    })
                 };
                 let reached = legs.map(|(long, short)| long == 0. && short == 0.);
                 row["reached"] = json!(reached);
@@ -799,7 +816,19 @@ pub(crate) fn from_facts(result: &Value, before: &Value, input: &Value) -> Value
             "forced": stop["forced"].as_bool(),
         });
     }
-    if let Some(symbols) = view["reconciliation"]["symbols"].as_array_mut() {
+    sizing_weights(&mut view["reconciliation"], input);
+    view
+}
+
+#[cfg(feature = "python")]
+pub fn evidence_reconciliation(result: &Value, before: &Value, input: &Value) -> Value {
+    let mut report = reconciliation(result, before, OrderPrices::Confirmed);
+    sizing_weights(&mut report, input);
+    report
+}
+
+fn sizing_weights(report: &mut Value, input: &Value) {
+    if let Some(symbols) = report["symbols"].as_array_mut() {
         for row in symbols {
             let Some(symbol) = row["symbol"].as_str() else {
                 continue;
@@ -816,22 +845,12 @@ pub(crate) fn from_facts(result: &Value, before: &Value, input: &Value) -> Value
             }
         }
     }
-    view
 }
 
 pub(crate) fn build(result: &Value, before: &Value, prices: OrderPrices) -> Value {
-    let before = if before.is_null() {
-        &result["before_account_assets"]
-    } else {
-        before
-    };
-    let before = if before.as_object().is_some_and(|o| o.is_empty()) {
-        &Value::Null
-    } else {
-        before
-    };
     let mut view = json!({"success":result["success"],"execution_time":result["execution_time"],
-        "summary":{},"outcome_symbols":[],"reconciliation":reconciliation(result,before,prices)});
+        "summary":{},"outcome_symbols":[]});
+    view["reconciliation"] = reconciliation(result, before, prices);
     for key in [
         "status",
         "error",

@@ -564,28 +564,23 @@ pub(crate) fn execution_context(
     context
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
+#[test]
+fn outgoing_strategy_does_not_leak_credentials() {
     const NOW: &str = "2026-10-09T09:30:00+08:00";
-
-    #[test]
-    fn outgoing_strategy_does_not_leak_credentials() {
-        let row = json!({"execution_id":"execution","kind":"rebalance","status":"FAILED","finished_at":NOW});
-        let account = json!({"id":1,"name":"test","broker_type":"ctp"});
-        let detail = json!({
-            "input":{"algorithm":{"method":"market","api_key":"secret","nested":{"token":"secret","safe":0}}},
-            "result":{
-                "broker_type":"ctp", "status":"FAILED",
-                "account_assets":{"total_asset":0,"available_cash":0,"market_value":null}
-            }
-        });
-        let context = execution_context(&row, &account, Some(detail), NOW, &Value::Null);
-        assert_eq!(
-            context["strategy"]["algorithm"],
-            json!({"method":"market","nested":{"safe":0}})
-        );
-        assert!(!context.to_string().contains("secret"));
-    }
+    let row =
+        json!({"execution_id":"execution","kind":"rebalance","status":"FAILED","finished_at":NOW});
+    let account = json!({"id":1,"name":"test","broker_type":"ctp"});
+    let detail = json!({
+        "input":{"algorithm":{"method":"market","api_key":"secret","nested":{"token":"secret","safe":0}}},
+        "result":{
+            "broker_type":"ctp", "status":"FAILED",
+            "account_assets":{"total_asset":0,"available_cash":0,"market_value":null}
+        }
+    });
+    let context = execution_context(&row, &account, Some(detail), NOW, &Value::Null);
+    assert_eq!(
+        context["strategy"]["algorithm"],
+        json!({"method":"market","nested":{"safe":0}})
+    );
+    assert!(!context.to_string().contains("secret"));
 }

@@ -133,13 +133,7 @@ pub mod server {
     pub use crate::migrations::migration_upgrade;
     pub use crate::notification_context::build as execution_notification_context;
 
-    pub fn evidence_reconciliation(
-        result: &serde_json::Value,
-        before: &serde_json::Value,
-        input: &serde_json::Value,
-    ) -> serde_json::Value {
-        crate::execution_view::from_facts(result, before, input)["reconciliation"].take()
-    }
+    pub use crate::execution_view::evidence_reconciliation;
 
     pub fn evidence_json(value: &serde_json::Value) -> Result<String, String> {
         crate::json_codec::dumps(value)

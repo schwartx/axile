@@ -212,26 +212,21 @@ pub(crate) fn insert_orders(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_order_blocks_partial_history() {
-        let db = crate::migrations::test_database();
-        db.execute_batch(
-            "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,1,0)",
-        )
-        .unwrap();
-        let payload = json!({"orders":[{},{}]});
-        insert_orders(&db, 1, payload.as_object().unwrap()).unwrap();
-        let read = || crate::business_detail::collections(&db, &json!(1), &mut Map::new(), false);
-        read().unwrap();
-        assert_eq!(
-            db.execute("DELETE FROM execution_order WHERE ordinal=1", [])
-                .unwrap(),
-            1
-        );
-        assert!(read().is_err());
-    }
+#[test]
+fn missing_order_blocks_partial_history() {
+    let db = crate::migrations::test_database();
+    db.execute_batch(
+        "INSERT INTO executerecord(id,account_id,is_success,created_at_us) VALUES(1,1,1,0)",
+    )
+    .unwrap();
+    let payload = json!({"orders":[{},{}]});
+    insert_orders(&db, 1, payload.as_object().unwrap()).unwrap();
+    let read = || crate::business_detail::collections(&db, &json!(1), &mut Map::new(), false);
+    read().unwrap();
+    assert_eq!(
+        db.execute("DELETE FROM execution_order WHERE ordinal=1", [])
+            .unwrap(),
+        1
+    );
+    assert!(read().is_err());
 }

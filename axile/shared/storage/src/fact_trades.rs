@@ -201,34 +201,29 @@ impl<'a> TradeReader<'a> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn direct_trade_facts_preserve_unknown_zero_rebates_and_estimated_time() {
-        use crate::business_facts_ops::result_symbols;
-        let connection = crate::migrations::test_database();
-        connection.execute_batch(
-            "INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at_us) VALUES(1,1,'test',1,0)"
-        ).unwrap();
-        let result = serde_json::json!({"symbol_results":{"A":{
-            "sizing":{"unit_multiplier":2}
-        }}});
-        result_symbols::write_result_symbols(&connection, 1, &result).unwrap();
-        connection.execute_batch(r#"INSERT INTO account_trade(account_id,execution_id,symbol,trade_key,trade_price,trade_volume,rate,extra,trade_time_us)
-            VALUES(1,'test','A','1',101,3,1.5,'{"commission":0,"direction":"buy"}',NULL),
-            (1,'test','A','3',NULL,NULL,NULL,'{"commission":true}',1767230000000000),
-            (1,'test','A','2',NULL,NULL,NULL,'{"commission":-0.5}',1767229200000000)"#).unwrap();
-        let mut reader = TradeReader::new(&connection).unwrap();
-        let trades = reader
-            .read(1, 1767315600000000, &Default::default())
-            .unwrap();
-        assert_eq!(trades[0].value, Some(909.0));
-        assert_eq!(trades[0].fee, Some(0.0));
-        assert!(trades[0].estimated);
-        assert_eq!(trades[1].fee, Some(-0.5));
-        assert!(!trades[1].estimated);
-        assert_eq!(trades[2].fee, None);
-    }
+#[test]
+fn direct_trade_facts_preserve_unknown_zero_rebates_and_estimated_time() {
+    use crate::business_facts_ops::result_symbols;
+    let connection = crate::migrations::test_database();
+    connection.execute_batch(
+        "INSERT INTO executerecord(id,account_id,execution_id,is_success,created_at_us) VALUES(1,1,'test',1,0)"
+    ).unwrap();
+    let result = serde_json::json!({"symbol_results":{"A":{
+        "sizing":{"unit_multiplier":2}
+    }}});
+    result_symbols::write_result_symbols(&connection, 1, &result).unwrap();
+    connection.execute_batch(r#"INSERT INTO account_trade(account_id,execution_id,symbol,trade_key,trade_price,trade_volume,rate,extra,trade_time_us)
+        VALUES(1,'test','A','1',101,3,1.5,'{"commission":0,"direction":"buy"}',NULL),
+        (1,'test','A','3',NULL,NULL,NULL,'{"commission":true}',1767230000000000),
+        (1,'test','A','2',NULL,NULL,NULL,'{"commission":-0.5}',1767229200000000)"#).unwrap();
+    let mut reader = TradeReader::new(&connection).unwrap();
+    let trades = reader
+        .read(1, 1767315600000000, &Default::default())
+        .unwrap();
+    assert_eq!(trades[0].value, Some(909.0));
+    assert_eq!(trades[0].fee, Some(0.0));
+    assert!(trades[0].estimated);
+    assert_eq!(trades[1].fee, Some(-0.5));
+    assert!(!trades[1].estimated);
+    assert_eq!(trades[2].fee, None);
 }

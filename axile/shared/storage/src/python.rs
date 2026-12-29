@@ -157,22 +157,6 @@ fn business_request(stage: &str, request_json: &str) -> Result<Value, AnalysisEr
 }
 
 #[pyfunction]
-fn execution_result_view(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAny>> {
-    let result = py
-        .detach(|| {
-            let request = crate::json_codec::parse(request_json)
-                .map_err(|error| AnalysisError::new("INVALID_REQUEST", error))?;
-            Ok(crate::execution_view::from_facts(
-                &request["result"],
-                &request["before_account_assets"],
-                &request["input"],
-            ))
-        })
-        .map_err(raise)?;
-    json_to_py(py, &result)
-}
-
-#[pyfunction]
 fn execution_notification_context(py: Python<'_>, request_json: &str) -> PyResult<Py<PyAny>> {
     let result = py
         .detach(|| {
@@ -522,27 +506,21 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     register_bytes_operations(m)?;
     m.add_function(wrap_pyfunction!(project_target_view, m)?)?;
     m.add_function(wrap_pyfunction!(execution_notification_context, m)?)?;
-    m.add_function(wrap_pyfunction!(execution_result_view, m)?)?;
     m.add("NativeError", m.py().get_type::<NativeError>())?;
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nonfinite_input_keeps_number_object_and_string_identity_only_for_fact_stages() {
-        let input = r#"{"values":[NaN,Infinity,-Infinity,{"invalid_number":"nan"},"NaN"]}"#;
-        for stage in EVIDENCE_INPUT_STAGES {
-            let request = business_request(stage, input).unwrap();
-            assert_eq!(request["values"][0].to_string(), "NaN");
-            assert_eq!(request["values"][1].to_string(), "Infinity");
-            assert_eq!(request["values"][2].to_string(), "-Infinity");
-            assert_eq!(request["values"][3]["invalid_number"], "nan");
-            assert_eq!(request["values"][4], "NaN");
-        }
-        let error = business_request("account_create", input).unwrap_err();
-        assert_eq!(error.code, "INVALID_REQUEST");
+#[test]
+fn nonfinite_input_keeps_number_object_and_string_identity_only_for_fact_stages() {
+    let input = r#"{"values":[NaN,Infinity,-Infinity,{"invalid_number":"nan"},"NaN"]}"#;
+    for stage in EVIDENCE_INPUT_STAGES {
+        let request = business_request(stage, input).unwrap();
+        assert_eq!(request["values"][0].to_string(), "NaN");
+        assert_eq!(request["values"][1].to_string(), "Infinity");
+        assert_eq!(request["values"][2].to_string(), "-Infinity");
+        assert_eq!(request["values"][3]["invalid_number"], "nan");
+        assert_eq!(request["values"][4], "NaN");
     }
+    let error = business_request("account_create", input).unwrap_err();
+    assert_eq!(error.code, "INVALID_REQUEST");
 }
