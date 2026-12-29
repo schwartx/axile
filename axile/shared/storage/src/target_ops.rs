@@ -202,7 +202,7 @@ fn views(connection: &Connection, heads: Vec<Value>) -> Result<Vec<Value>, Analy
     }
     let ids = Value::Array(heads.iter().map(|head| head["id"].clone()).collect()).to_string();
     let mut statement = connection
-        .prepare("SELECT snapshot_id,role,map_key,value,audit_evidence FROM target_weight_snapshot_weight WHERE snapshot_id IN (SELECT value FROM json_each(?1)) ORDER BY map_key")
+        .prepare("SELECT snapshot_id,role,map_key,value,audit_evidence FROM target_weight_snapshot_weight WHERE snapshot_id IN (SELECT value FROM json_each(?1))")
         .map_err(sql)?;
     let rows = statement
         .query_map([ids], |row| {

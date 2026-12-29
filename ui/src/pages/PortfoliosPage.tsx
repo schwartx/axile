@@ -118,15 +118,18 @@ function CurrentPortfolios({ toolbar }: { toolbar: HTMLDivElement | null }) {
   const complete = useDomainStore(s => s.accountIds?.length === s.accounts?.length && !!s.accounts)
   const refreshPortfolios = useDomainStore((s) => s.refreshPortfolios)
 
-  const byPortfolio = useMemo(() => {
-    const groups = new Map<number, AccountOverview[]>()
+  const { byPortfolio, byAccount } = useMemo(() => {
+    const byAccount = new Map<number, AccountOverview>()
+    const byPortfolio = new Map<number, AccountOverview[]>()
     for (const account of accounts ?? []) {
+      // 计算上下文可能已解绑或改绑，不能只索引当前跟随账户。
+      byAccount.set(account.account_id, account)
       if (account.portfolio_id == null) continue
-      const group = groups.get(account.portfolio_id) ?? []
+      const group = byPortfolio.get(account.portfolio_id) ?? []
       group.push(account)
-      groups.set(account.portfolio_id, group)
+      byPortfolio.set(account.portfolio_id, group)
     }
-    return groups
+    return { byPortfolio, byAccount }
   }, [accounts])
   const followersOf = (pid: number | null) => pid == null ? EMPTY_FOLLOWERS : byPortfolio.get(pid) ?? EMPTY_FOLLOWERS
   const blockedPortfolio = blockedDeletion?.portfolio
@@ -253,14 +256,17 @@ function CurrentPortfolios({ toolbar }: { toolbar: HTMLDivElement | null }) {
           columns="grid-cols-[repeat(auto-fill,minmax(min(100%,360px),1fr))]">
           {list.map((p, index) => {
             const targetFetch = p.id == null ? undefined : targetFetches[p.id]
-            const contextBroker = accounts?.find((account) => account.account_id === targetFetch?.snapshot?.context_account_id)?.broker_type
+            const contextId = targetFetch?.snapshot?.context_account_id
+            const context = contextId == null ? undefined : byAccount.get(contextId)
             const state = targetStates[index]
             const size = state.kind === 'ready' && state.summary.activeCount > 3 ? 'dense' : state.kind
             return <div key={p.id} data-pin-id={p.id} data-card-size={size} className="relative min-w-0 [content-visibility:auto]"
               style={{ containIntrinsicBlockSize: `auto var(--card-${size}, ${estimatedHeight(size)}px)` }}>
               <PortfolioCard p={p} pinned={isPinned(p)} onTogglePin={togglePin}
                 targetState={state} targetFetch={targetFetch} refreshTarget={refreshTarget}
-                quantityUnit={portfolioQuantityUnit(brokers ?? [], p.market, contextBroker)}
+                contextName={contextId == null ? '无账户' : context?.name ?? `#${contextId}`}
+                quantityUnit={state.kind === 'ready' && state.summary.mode === 'quantity'
+                  ? portfolioQuantityUnit(brokers ?? [], p.market, context?.broker_type) : ''}
                 followers={followersOf(p.id)} accountsReady={complete} accountsError={accountsError} onDelete={askDelete} onDuplicate={setCreateMode} />
             </div>
           })}
@@ -307,6 +313,7 @@ const PortfolioCard = memo(function PortfolioCard({
   targetState,
   targetFetch,
   refreshTarget,
+  contextName,
   quantityUnit,
   followers,
   accountsReady,
@@ -320,6 +327,7 @@ const PortfolioCard = memo(function PortfolioCard({
   targetState: PortfolioTargetState
   targetFetch?: import('@/features/portfolio/usePortfoliosTargets').PortfolioTargetFetch
   refreshTarget: (id: number) => Promise<void>
+  contextName: string
   quantityUnit: string
   followers: AccountOverview[]
   accountsReady: boolean
@@ -435,7 +443,7 @@ const PortfolioCard = memo(function PortfolioCard({
           </div>
         </div>
         <div className={`min-w-0 ${accountsReady && !accountsError && followers.length === 0 ? 'border-t border-line pt-3' : 'pt-2.5'}`}>
-          <TargetTimestamp state={targetState} snapshot={targetFetch?.snapshot} />
+          <TargetTimestamp state={targetState} context={contextName} />
         </div>
       </div>
     </Card>
@@ -506,13 +514,7 @@ function Metric({
   )
 }
 
-function TargetTimestamp({ state, snapshot }: {
-  state: PortfolioTargetState
-  snapshot?: import('@/types/api').TargetWeightSnapshot | null
-}) {
-  const accounts = useDomainStore((store) => store.accounts)
-  const contextId = snapshot?.context_account_id
-  const context = contextId == null ? '无账户' : accounts?.find(account => account.account_id === contextId)?.name ?? `#${contextId}`
+function TargetTimestamp({ state, context }: { state: PortfolioTargetState; context: string }) {
   if (state.kind !== 'ready' && state.kind !== 'empty') {
     return <span className="text-[12.5px] text-ink-3">{state.kind === 'loading' ? '正在读取目标…' : state.kind === 'unavailable' ? '目标暂不可用' : '尚未计算'}</span>
   }

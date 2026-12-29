@@ -8,9 +8,8 @@ import { TargetChips } from '@/features/portfolio/TargetChips'
 import { formatTargetWeight, targetDirectionClass } from '@/features/portfolio/portfolioCardSummary'
 import { portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import type { PortfolioTargetFetch } from '@/features/portfolio/usePortfoliosTargets'
-import { useDomainStore } from '@/stores/domain'
 import { marketLabel, useBrokerCatalogStore } from '@/stores/brokers'
-import type { PortfolioLite } from '@/types/api'
+import type { BrokerType, PortfolioLite } from '@/types/api'
 
 export function PortfolioChoiceOption({ compactRows = false, groupName, inputRef, title, selected, disabled, onSelect, meta, details, action, time }: {
   compactRows?: boolean
@@ -43,25 +42,24 @@ export function PortfolioChoiceOption({ compactRows = false, groupName, inputRef
 }
 
 /** 选择与代码预览独立；只读快照，不在向导里执行策略。 */
-export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRows = false, showTargetSkeleton, groupName, portfolio, selected, target, onRetry, onSelect, onPreview }: {
+export const PortfolioChoiceCard = memo(function PortfolioChoiceCard({ compactRows = false, showTargetSkeleton, groupName, portfolio, selected, target, contextBroker, onRetry, onSelect, onPreview }: {
   compactRows?: boolean
   showTargetSkeleton?: boolean
   groupName: string
   portfolio: PortfolioLite
   selected: boolean
   target?: PortfolioTargetFetch
+  contextBroker?: BrokerType
   onRetry: (id: number) => Promise<void>
   onSelect: (id: number | null) => void
   onPreview: (portfolio: PortfolioLite) => void
 }) {
   const choice = useRef<HTMLInputElement>(null)
-  const accounts = useDomainStore((state) => state.accounts)
   const brokers = useBrokerCatalogStore((state) => state.brokers)
-  const contextBroker = accounts?.find((account) => account.account_id === target?.snapshot?.context_account_id)?.broker_type
-  const quantityUnit = portfolioQuantityUnit(brokers ?? [], portfolio.market, contextBroker)
   const state = target?.state ?? { kind: portfolio.id == null ? 'uncalculated' : 'loading' }
   const calculated = state.kind === 'ready' || state.kind === 'empty'
   const summary = state.kind === 'ready' ? state.summary : null
+  const quantityUnit = summary?.mode === 'quantity' ? portfolioQuantityUnit(brokers ?? [], portfolio.market, contextBroker) : ''
   const holdings = state.kind === 'empty' ? '目标为空仓'
     : state.kind === 'loading' ? (showTargetSkeleton ? null : '加载目标持仓…')
     : state.kind === 'unavailable' ? '目标持仓暂不可用'

@@ -1,6 +1,6 @@
-import { useId, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
-import { usePortfoliosTargets } from '@/features/portfolio/usePortfoliosTargets'
+import { usePortfoliosTargets, type PortfolioTargetFetch } from '@/features/portfolio/usePortfoliosTargets'
 import { PortfolioCodePreview } from '@/features/portfolio/PortfolioCodePreview'
 import { PortfolioChoiceCard, PortfolioChoiceOption } from '@/features/setup/PortfolioChoiceCard'
 import { useDomainStore } from '@/stores/domain'
@@ -20,6 +20,10 @@ export function NoPortfolioButton({ selected, onSelect, disabled }: {
     </span>
     不绑定组合
   </button>
+}
+
+function quantityContext(target?: PortfolioTargetFetch) {
+  return target?.state.kind === 'ready' && target.state.summary.mode === 'quantity' ? target.snapshot?.context_account_id : null
 }
 
 /** 开户与改绑共用组合列表；选择只更新调用方草稿，预览只读。 */
@@ -42,6 +46,9 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
     portfolios?.map(p => p.id) ?? [],
     portfolios?.map(p => `${p.id}:${p.updated_at}`).join(','),
   )
+  const needsAccounts = Object.values(states).some(target => quantityContext(target) != null)
+  const accounts = useDomainStore(s => needsAccounts ? s.accounts : null)
+  const brokers = useMemo(() => accounts && new Map(accounts.map(a => [a.account_id, a.broker_type])), [accounts])
 
   return (
     <div className="grid grid-cols-1 gap-3">
@@ -51,10 +58,13 @@ export function PortfolioChoiceList({ selectedId, onSelect, market, emptyMessage
       <fieldset aria-label="选择组合" disabled={Boolean(error)} className="grid min-w-0 grid-cols-1 gap-1.5">
         {includeUnbound && <PortfolioChoiceOption compactRows={compactRows} groupName={groupName} title="不绑定组合" selected={selectedId == null}
           disabled={portfolios == null} onSelect={() => onSelect(null)} />}
-        {portfolios?.map((p) => (
-          <PortfolioChoiceCard compactRows={compactRows} showTargetSkeleton={showTargetSkeleton} key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
-            target={p.id == null ? undefined : states[p.id]} onRetry={retryTarget} onSelect={onSelect} onPreview={setPreview} />
-        ))}
+        {portfolios?.map((p) => {
+          const target = p.id == null ? undefined : states[p.id]
+          const contextId = quantityContext(target)
+          return <PortfolioChoiceCard compactRows={compactRows} showTargetSkeleton={showTargetSkeleton} key={p.id} groupName={groupName} portfolio={p} selected={selectedId === p.id && p.id != null}
+            target={target} contextBroker={contextId == null ? undefined : brokers?.get(contextId)}
+            onRetry={retryTarget} onSelect={onSelect} onPreview={setPreview} />
+        })}
         {preview && <PortfolioCodePreview portfolio={preview} selected={selectedId === preview.id && preview.id != null}
           onClose={() => setPreview(null)} onSelect={() => { onSelect(preview.id); setPreview(null) }} />}
       </fieldset>
