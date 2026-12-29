@@ -15,7 +15,7 @@ export function SignalLeverageFields({ limits, ui, value, onChange }: {
       {(['long', 'short'] as const).filter((side) => side === 'long' || ui.show_short_leverage).map((side) => {
         const inputId = `${id}-${side}`
         const error = leverageError(value[side], limits)
-        return <div key={side} className="grid gap-1">
+        return <div key={side} className="grid min-w-0 flex-1 basis-56 gap-1">
           <label htmlFor={inputId} className="text-[14px] text-ink-2">
             {side === 'long' ? ui.long_leverage_label : ui.short_leverage_label}
           </label>

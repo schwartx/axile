@@ -45,6 +45,7 @@ export function Segmented<T extends string>({
   ariaLabel,
   panelId,
   radio = false,
+  fullWidth = false,
 }: {
   value: T
   options: SegmentedOption<T>[]
@@ -58,6 +59,8 @@ export function Segmented<T extends string>({
   panelId?: string
   /** 表单单选模式允许初始未选中，方向键在选项间移动。 */
   radio?: boolean
+  /** 表单整行展示，所有选项平分可用宽度。 */
+  fullWidth?: boolean
 }): ReactElement {
   const sz = SIZE_CLASS[size]
   const trackRef = useRef<HTMLDivElement>(null)
@@ -85,14 +88,14 @@ export function Segmented<T extends string>({
     const ro = new ResizeObserver(measure)
     ro.observe(track)
     return () => ro.disconnect()
-  }, [activeIndex])
+  }, [activeIndex, options.length])
 
   return (
     <div
       ref={trackRef}
       role={radio ? 'radiogroup' : panelId ? 'tablist' : undefined}
       aria-label={ariaLabel}
-      className={`relative inline-flex items-stretch ${panelId ? '' : 'bg-track'} ${sz.track} ${className}`}
+      className={`relative inline-flex items-stretch ${fullWidth ? 'min-h-10 w-full' : ''} ${panelId ? '' : 'bg-track'} ${sz.track} ${className}`}
     >
       <span
         ref={thumbRef}
@@ -119,7 +122,7 @@ export function Segmented<T extends string>({
           aria-selected={panelId ? o.value === value : undefined}
           aria-controls={panelId}
           tabIndex={radio ? (i === focusIndex ? 0 : -1) : panelId ? (i === selected ? 0 : -1) : undefined}
-          className={`relative z-10 inline-flex items-center justify-center gap-1.5 font-medium transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40 ${sz.button} ${o.value === value ? 'text-ink-1' : 'text-ink-2 hover:text-ink-1'}`}
+          className={`relative z-10 inline-flex items-center justify-center gap-1.5 font-medium transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40 ${sz.button} ${fullWidth ? 'min-w-0 flex-1' : ''} ${o.value === value ? 'text-ink-1' : 'text-ink-2 hover:text-ink-1'}`}
           onClick={() => onChange(o.value)}
           onKeyDown={(event) => {
             if ((!panelId && !radio) || hasShortcutModifier(event)) return

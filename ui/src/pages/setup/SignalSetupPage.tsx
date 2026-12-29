@@ -1,5 +1,5 @@
 import { CircleHelp } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffectEvent, useLayoutEffect, useMemo, useState } from 'react'
 import { Navigate, useLocation } from 'react-router'
 import { ConnectionField } from '@/components/ui/ConnectionField'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
@@ -38,6 +38,7 @@ export function SignalSetupPage() {
   const [market, setMarket] = useState('')
   const revealPortfolios = useRemountFade(Boolean(market))
   const markets = portfolioMarketOptions(catalog ?? [])
+  const onlyMarket = markets.length === 1 ? markets[0] : undefined
   const descriptor = portfolioMarketDescriptor(catalog ?? [], market)
   const signalDescriptor = catalog?.find((broker) => broker.broker_type === SIGNAL_BROKER)
   const showShort = descriptor?.ui.show_short_leverage ?? false
@@ -82,6 +83,11 @@ export function SignalSetupPage() {
     setShowAccountErrors(false)
     setError(null)
   }
+
+  const selectOnlyMarket = useEffectEvent(chooseMarket)
+  useLayoutEffect(() => {
+    if (onlyMarket?.value) selectOnlyMarket(onlyMarket.value)
+  }, [onlyMarket?.value])
 
   const quoteErrors = signalQuoteErrors(data)
   const accountErrors = signalAccountErrors(data, market)
@@ -175,17 +181,16 @@ export function SignalSetupPage() {
               <section className="grid gap-2">
                 <div className="flex items-center gap-1">
                   <h2 className="text-[14px] font-medium text-ink-2">市场</h2>
-                  <Tooltip content="切换市场会重置已选组合、行情、资金与持仓和定时设置。" arrow>
+                  {onlyMarket ? <span className="ml-2 text-sm font-medium text-ink-1">{onlyMarket.label}</span> : <Tooltip content="切换市场会重置已选组合、行情、资金与持仓和定时设置。" arrow>
                     <button type="button" aria-label="切换市场说明" onClick={(event) => event.currentTarget.focus()}
                       className="inline-flex size-6 cursor-help items-center justify-center rounded text-ink-3 hover:text-ink-2 focus-visible:outline-accent">
                       <CircleHelp size={14} aria-hidden />
                     </button>
-                  </Tooltip>
+                  </Tooltip>}
                 </div>
-                {markets.length > 0 && <Segmented radio size="md" className="justify-self-start" ariaLabel="市场"
+                {markets.length > 1 && <Segmented radio fullWidth ariaLabel="市场"
                   value={market} onChange={chooseMarket}
-                  options={markets.toSorted((a, b) => Number(b.value === 'cn_stock') - Number(a.value === 'cn_stock'))
-                    .map(({ value, label }) => ({ value, label }))} />}
+                  options={markets.toSorted((a, b) => Number(b.value === 'cn_stock') - Number(a.value === 'cn_stock'))} />}
                 <ErrorNotice intent="read" title="市场目录加载失败" error={catalogError} onRetry={refreshCatalog} />
                 {!catalog && !catalogError && <p className="text-[13px] text-ink-3">加载市场…</p>}
               </section>
