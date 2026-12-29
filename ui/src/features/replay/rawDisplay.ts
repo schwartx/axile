@@ -2,7 +2,7 @@ import { RawReader } from './rawReader'
 import type { RawManifest, RawPreview } from './raw'
 import type { ReplayManifest, ReplayMessage, ReplayWindow } from './types'
 
-type Display = { reader: RawReader; catalog: RawManifest; events: Map<string, Promise<ReplayMessage[]>> }
+type Display = { reader: RawReader; catalog: RawManifest; ready: Promise<void> }
 const displays = new Map<string, Display>()
 export function closeRawDisplay(executionId: string) {
   displays.get(executionId)?.reader.close()
@@ -18,7 +18,7 @@ export async function rawDisplayManifest(executionId: string, signal?: AbortSign
   try {
     const catalog = await reader.manifest()
     signal?.throwIfAborted()
-    displays.set(executionId, { reader, catalog, events: new Map() })
+    displays.set(executionId, { reader, catalog, ready: Promise.resolve() })
     return {
       account_id: catalog.account_id, execution_id: catalog.execution_id, availability: catalog.recordings.length ? 'available' : 'unavailable',
       recordings: catalog.recordings.map(recording => ({ recording_id: recording.id, symbols: recording.symbols,
@@ -42,14 +42,13 @@ export async function rawDisplayWindow(executionId: string, request: { recording
   const display = displays.get(executionId)
   const recording = display?.catalog.recordings.find(row => row.id === request.recording_id)
   if (!display || !recording) throw Error('请刷新回放目录后重试')
-  const key = JSON.stringify([recording.id, request.symbols])
-  let loading = display.events.get(key)
-  if (!loading) {
-    loading = display.reader.displayWindow(recording, signal, request.symbols).then(events => displayMessages(events, recording.id))
-    display.events.set(key, loading)
-    void loading.catch(() => { if (display.events.get(key) === loading) display.events.delete(key) })
-  }
-  const messages = await loading
+  // 等上一窗口取消并结算后再借用读取器。解码事件只由当前页面持有。
+  const loading = display.ready.then(() => {
+    signal?.throwIfAborted()
+    return display.reader.displayWindow(recording, signal, request.symbols)
+  })
+  display.ready = loading.then(() => {}, () => {})
+  const messages = displayMessages(await loading, recording.id)
   signal?.throwIfAborted()
   // This is a complete recording from its first observation, not an invented window baseline.
   if (recording.start_us != null && request.start_us > recording.start_us) throw Error('请载入完整录制段后缩放图表')
