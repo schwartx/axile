@@ -17,6 +17,8 @@ pub use live::{LiveLedger, MarkCursor, Market};
 pub mod wallet;
 pub use wallet::{WalletKey, WalletRow};
 mod correlation;
+#[expect(dead_code, reason = "待评审，尚未接入账本")]
+mod order_state;
 mod reports;
 pub use reports::{Account, ConfirmedFill, Status};
 mod position;
