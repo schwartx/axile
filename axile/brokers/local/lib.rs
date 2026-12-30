@@ -53,6 +53,7 @@ struct Trade {
 
 #[derive(Clone)]
 struct Record {
+    trace_owner: AxTraceContext,
     cancel_time: Option<String>,
     pending: bool,
     trades: Vec<Trade>,
@@ -233,7 +234,9 @@ impl Local {
             .collect();
         for i in pending {
             let row = book.records[i].clone();
-            let (fill, forced) = self.settle(book, &row)?;
+            // 行情线程可依次撮合多笔挂单。仅在本轮结算中恢复各自的下单归属。
+            let (fill, forced) =
+                axile_broker_abi::trace::resume(row.trace_owner, || self.settle(book, &row))?;
             drop(row);
             if fill.volume == 0. && fill.rejection.is_empty() {
                 continue;
@@ -485,6 +488,7 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             "委托价格无效"
         );
         let mut row = Record {
+            trace_owner: axile_broker_abi::trace::capture(),
             id: Uuid::new_v4().simple().to_string(),
             symbol: symbol.into(),
             direction: direction.into(),

@@ -1,8 +1,8 @@
 //! One optional trace hook for native brokers. It never enters the broker's
 //! trading ABI. All arguments are borrowed for one synchronous call.
 use super::{
-    AxHost, AxStr, AxTraceLayout, AxTraceOpen, AxTraceScope, AxTraceTask, AxTraceValue,
-    AxTraceWrite,
+    AxHost, AxStr, AxTraceCapture, AxTraceContext, AxTraceLayout, AxTraceOpen, AxTraceScope,
+    AxTraceTask, AxTraceValue, AxTraceWrite,
 };
 use axile_trace_site::{Layout, Value, MAX_FIELDS};
 use std::sync::OnceLock;
@@ -13,23 +13,53 @@ struct Link {
     lo: u64,
     write: AxTraceWrite,
     scope: AxTraceScope,
+    capture: AxTraceCapture,
     open_task: AxTraceOpen,
 }
 static LINK: OnceLock<Link> = OnceLock::new();
 
 #[doc(hidden)]
-pub fn link(hi: u64, lo: u64, write: AxTraceWrite, scope: AxTraceScope, open_task: AxTraceOpen) {
+pub fn link(
+    hi: u64,
+    lo: u64,
+    write: AxTraceWrite,
+    scope: AxTraceScope,
+    capture: AxTraceCapture,
+    open_task: AxTraceOpen,
+) {
     let _ = LINK.set(Link {
         hi,
         lo,
         write,
         scope,
+        capture,
         open_task,
     });
 }
 
 thread_local! {
     static BACKGROUND: Cell<AxTraceTask> = const { Cell::new(AxTraceTask { context: 0, complete: None }) };
+    static REQUEST: Cell<Option<AxTraceContext>> = const { Cell::new(None) };
+}
+
+/// Copy just the host's process-local identity while submitting a request.
+pub fn capture() -> AxTraceContext {
+    LINK.get()
+        .and_then(|link| link.capture)
+        .map(|take| unsafe { take() })
+        .unwrap_or_default()
+}
+
+/// Attribute synchronous follow-up work on another thread to that request.
+pub fn resume<T>(owner: AxTraceContext, body: impl FnOnce() -> T) -> T {
+    struct Restore(Option<AxTraceContext>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REQUEST.set(self.0);
+        }
+    }
+    let _guard = Restore(REQUEST.replace(Some(owner)));
+    body()
 }
 
 /// Restore the host context for each poll, even after a thread switch.
@@ -125,18 +155,22 @@ pub fn emit(layout: &'static Layout, values: &[Value<'_>]) {
         }
     }
     let task = BACKGROUND.get();
+    let request = REQUEST.get();
     let desc = AxTraceLayout {
         site: layout.id(),
-        owner: super::AxTraceContext {
+        owner: request.unwrap_or(AxTraceContext {
             context: task.context,
             leg: 0,
-        },
+        }),
         types: AxStr {
             data: tags.as_ptr(),
             len: values.len(),
         },
     };
-    if !unsafe { write(link.hi, link.lo, &desc, cells.as_ptr()) } && task.context != 0 {
+    if !unsafe { write(link.hi, link.lo, &desc, cells.as_ptr()) }
+        && request.is_none()
+        && task.context != 0
+    {
         BACKGROUND.set(AxTraceTask {
             complete: None,
             ..task
@@ -158,10 +192,10 @@ macro_rules! install_trace {
             lo: u64,
             write: $crate::AxTraceWrite,
             scope: $crate::AxTraceScope,
-            _capture: $crate::AxTraceCapture,
+            capture: $crate::AxTraceCapture,
             open_task: $crate::AxTraceOpen,
         ) {
-            $crate::trace::link(hi, lo, write, scope, open_task)
+            $crate::trace::link(hi, lo, write, scope, capture, open_task)
         }
     };
 }

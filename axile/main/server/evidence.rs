@@ -2,13 +2,9 @@
 mod archive;
 mod bindings;
 mod privacy;
-mod records;
-mod report;
 mod snapshot;
-mod timing;
 
 pub(crate) use bindings::register;
-use snapshot::parse_time;
 use std::collections::{HashMap, HashSet};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -186,31 +182,59 @@ async fn download(
     if !matches!(profile, "shareable" | "internal") {
         return Err(Error::invalid("无效的证据导出范围"));
     }
-    let disposition = if selection.get("execution_id").is_some() {
+    let single = selection.get("execution_id").is_some();
+    let python = query.boolean("include_python_exception", false)?;
+    if python {
+        super::trace::origin(&headers)?;
+        if profile != "internal" || !single {
+            return Err(Error::invalid("Python 异常原文仅可随单次内部诊断导出"));
+        }
+    }
+    let disposition = if single {
         "attachment; filename=\"axile-execution-evidence.zip\""
     } else {
         "attachment; filename=\"axile-account-evidence.zip\""
     };
     let internal = profile == "internal";
+    serve(app, headers, disposition, move |app, file, budget| {
+        let snapshot = snapshot::collect(&database, selection, budget)?;
+        archive::business(app, file, snapshot, internal, python, budget)
+    })
+    .await
+}
+
+pub(super) async fn operation(
+    app: App,
+    headers: HeaderMap,
+    account: i64,
+    run: String,
+    python: bool,
+) -> Result<Response> {
+    serve(
+        app,
+        headers,
+        "attachment; filename=\"axile-operation-evidence.zip\"",
+        move |app, file, budget| archive::operation(app, file, account, &run, python, budget),
+    )
+    .await
+}
+
+async fn serve(
+    app: App,
+    headers: HeaderMap,
+    disposition: &'static str,
+    build: impl FnOnce(&App, std::fs::File, &mut Budget) -> Result<()> + Send + 'static,
+) -> Result<Response> {
     let mut budget = Budget::new();
     let cancel = CancelOnDrop(budget.cancelled.clone());
     let worker = app.jobs.in_flight.clone().spawn_blocking(move || {
-        let snapshot = snapshot::collect(&database, selection, &mut budget)?;
         let (file, path) = tempfile::Builder::new()
             .prefix("axile-evidence-")
             .suffix(".zip")
             .tempfile()
             .map_err(Error::internal)?
             .into_parts();
-        archive::build(
-            file,
-            snapshot,
-            internal,
-            &app.config["version"],
-            internal.then(|| super::trace::Catalog::evidence(&app)),
-            app.config["trace_root"].as_str().map(std::path::Path::new),
-            &mut budget,
-        )?;
+        build(&app, file, &mut budget)?;
         Ok::<_, Error>(path)
     });
     let path = match tokio::time::timeout(TIMEOUT, worker).await {

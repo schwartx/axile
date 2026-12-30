@@ -6,6 +6,8 @@ import { CenteredModal } from '@/components/ui/CenteredModal'
 import { Checkbox } from '@/components/ui/Checkbox'
 import { Skeleton, SkeletonGroup, SkeletonLines } from '@/components/ui/Skeleton'
 import { Segmented } from '@/components/ui/Segmented'
+import { getOperationEvidence } from '@/lib/api/evidence'
+import { downloadBlob } from '@/lib/download'
 import type { Operation } from '@/lib/api/operation'
 import { useDiagnostic, type Report } from './diagnostics'
 import { pythonException, type DiagnosticEditor } from './pythonException'
@@ -21,7 +23,7 @@ interface Selection {
   editor?: DiagnosticEditor
 }
 
-type Tab = 'details' | 'share'
+type Tab = 'details' | 'share' | 'evidence'
 type ExceptionDetail = ReturnType<typeof pythonException>
 
 /** Show confirmed decisions only. The original progress remains authoritative
@@ -158,12 +160,41 @@ function DiagnosticContent({ selection }: { selection: Selection }) {
   const [tab, setTab] = useState<Tab>('details')
   const [includePython, setIncludePython] = useState(false)
   const sharing = tab === 'share'
+  const exporting = tab === 'evidence'
+  const request = useRef<AbortController | null>(null)
+  const [downloading, setDownloading] = useState(false)
+  useEffect(() => () => request.current?.abort(), [])
   const { report, error, refreshing } = useDiagnostic(target, sharing ? 'full' : 'detail', refresh)
   const loading = !report && !error
   const text = includePython ? report?.fullText : report?.text
   const exceptions = useMemo(() => report?.tracebacks.map(pythonException) ?? [], [report])
   const python = exceptions.length > 0
+  const saveEvidence = async () => {
+    if (request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    setDownloading(true)
+    setFeedback('')
+    try {
+      const blob = await getOperationEvidence(target, includePython, controller.signal)
+      if (controller.signal.aborted) return
+      downloadBlob(blob, 'axile-operation-' + target.runId.replace(/[^a-zA-Z0-9_-]/g, '_') + '-internal.zip')
+      setFeedback('已发起下载')
+    } catch (cause) {
+      if (!controller.signal.aborted) setFeedback(cause instanceof Error ? cause.message : '下载失败，请重试。')
+    } finally {
+      if (request.current === controller) {
+        request.current = null
+        setDownloading(false)
+        setIncludePython(false)
+      }
+    }
+  }
   const changeTab = (next: Tab) => {
+    request.current?.abort()
+    request.current = null
+    setDownloading(false)
+    setIncludePython(false)
     setFeedback('')
     setTab(next)
     body.current?.scrollTo({ top: 0 })
@@ -187,8 +218,8 @@ function DiagnosticContent({ selection }: { selection: Selection }) {
         {report && <>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
             <Segmented<Tab> ariaLabel="诊断视图" panelId={panelId} value={tab} onChange={changeTab} className="bg-track"
-              options={[{ value: 'details', label: python ? 'Python 异常' : '诊断详情' }, { value: 'share', label: '分享预览' }]} />
-            {!sharing && python && <button type="button" className={link} onClick={() => void copy(report.tracebacks.join('\n'), '已复制完整 Python 回溯')}>
+              options={[{ value: 'details', label: python ? 'Python 异常' : '诊断详情' }, { value: 'share', label: '分享预览' }, { value: 'evidence', label: '内部诊断包' }]} />
+            {tab === 'details' && python && <button type="button" className={link} onClick={() => void copy(report.tracebacks.join('\n'), '已复制完整 Python 回溯')}>
               <Copy size={14} aria-hidden />复制回溯
             </button>}
           </div>
@@ -209,7 +240,17 @@ function DiagnosticContent({ selection }: { selection: Selection }) {
               </div>
               <pre aria-label="诊断信息全文" dir="ltr" className={plainText + ' rounded-lg bg-fill p-3 text-ink-1'}>{text}</pre>
             </>}
-            {!sharing && <Details report={report} selection={selection} exceptions={exceptions} />}
+            {exporting && <>
+              <p>ZIP 只包含本次操作的清单和二进制 Trace，供开发者用对应版本的源码排查。交易回执、委托和成交请从执行详情导出。</p>
+              <div>
+                {python && <Checkbox showLabel label="包含本次 Python 异常原文及回溯代码" describedBy={panelId + '-zip'}
+                  disabled={downloading} checked={includePython} toggle={() => { setIncludePython(value => !value); setFeedback('') }} />}
+                <p id={panelId + '-zip'} className={`text-xs leading-relaxed ${python ? 'pl-6' : ''} ${includePython ? 'text-warn' : 'text-ink-2'}`}>
+                  {includePython ? '异常和出错行可能包含密钥，请确认接收方可以查看。' : 'Trace 可能包含真实账号、持仓和委托数据，仅交给可信的接收方。'}
+                </p>
+              </div>
+            </>}
+            {tab === 'details' && <Details report={report} selection={selection} exceptions={exceptions} />}
           </div>
         </>}
       </section>
@@ -219,23 +260,24 @@ function DiagnosticContent({ selection }: { selection: Selection }) {
         <button type="button" title={target.runId} aria-label="复制操作编号" className={link + ' text-xs text-ink-3'}
           onClick={() => void copy(target.runId, '已复制操作编号')}><span className="hidden sm:inline">操作</span><span className="font-mono">{target.runId.slice(0, 6)}…{target.runId.slice(-4)}</span><Copy size={13} aria-hidden /></button>
         {loading && <Skeleton className="h-3 w-14" />}
-        {report && <span>{report.text ? '分享记录' : '详情记录'} {report.count.toLocaleString('zh-CN')} 条</span>}
+        {report && !exporting && <span>{report.text ? '分享记录' : '详情记录'} {report.count.toLocaleString('zh-CN')} 条</span>}
         <span className="text-ink-2" role="status">{feedback}</span>
       </div>
-      {(error || refreshing || !!report?.gaps.length) && <button type="button" onClick={retry} title="重新读取" disabled={refreshing} aria-busy={refreshing}
+      {(error || refreshing || !!report?.gaps.length) && <button type="button" onClick={retry} title="重新读取" disabled={refreshing || downloading} aria-busy={refreshing}
         className={button + ' justify-center disabled:cursor-default disabled:opacity-50 max-sm:w-9 max-sm:px-0'}>
         <RotateCw aria-hidden size={14} /><span className="max-sm:sr-only">{refreshing ? '读取中…' : '重新读取'}</span>
       </button>}
       {sharing && text && <button type="button" className={button} disabled={refreshing} onClick={() => download(text, target.runId)}><Download aria-hidden size={14} />保存文本</button>}
-      <button type="button" disabled={sharing ? !text || refreshing : !report} className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-ink-1 px-3 text-[13px] text-surface focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45"
+      <button type="button" aria-busy={downloading} disabled={downloading || (sharing ? !text || refreshing : !report)} className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-ink-1 px-3 text-[13px] text-surface focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-45"
         onClick={() => {
-          if (sharing && text) void copy(text, '已复制预览中的全部文字')
+          if (exporting) void saveEvidence()
+          else if (sharing && text) void copy(text, '已复制预览中的全部文字')
           else if (!sharing) {
             changeTab('share')
             document.getElementById(panelId + '-share')?.focus({ preventScroll: true })
           }
         }}>
-        {sharing ? <><Copy aria-hidden size={14} />复制预览全文</> : <><Share2 aria-hidden size={14} />分享诊断</>}
+        {exporting ? <><Download aria-hidden size={14} />{downloading ? '正在生成…' : '下载内部 ZIP'}</> : sharing ? <><Copy aria-hidden size={14} />复制预览全文</> : <><Share2 aria-hidden size={14} />分享诊断</>}
       </button>
     </footer>
   </>

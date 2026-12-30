@@ -420,6 +420,7 @@ pub(crate) fn read_input_asset_observations(
         .map(|root| {
             Ok(json!({"asset_id": root.get("asset_id"),
         "path": root.get("path"), "scope": root.get("scope"),
+        "observation_valid": root.get("observation_valid"),
         "account_assets": observation(connection,root)?}))
         })
         .collect::<Result<Vec<_>, _>>()

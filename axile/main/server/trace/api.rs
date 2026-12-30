@@ -24,6 +24,7 @@ pub(in crate::supervisor::server) fn routes() -> Router<App> {
     Router::new()
         .route("/diagnostics", get(recent))
         .route("/diagnostics/{run}", get(page))
+        .route("/diagnostics/{run}/evidence", get(evidence))
 }
 
 fn no_store(mut response: Response) -> Response {
@@ -33,7 +34,7 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
-fn origin(headers: &HeaderMap) -> Result<()> {
+pub(in crate::supervisor::server) fn origin(headers: &HeaderMap) -> Result<()> {
     if headers
         .get("sec-fetch-site")
         .is_some_and(|v| v != "same-origin" && v != "none")
@@ -109,7 +110,7 @@ enum View {
     Summary,
     Detail,
     Full,
-    Evidence,
+    Evidence { python: bool },
 }
 
 /// A short-lived, per-read catalog. No map is opened by a writer or collector.
@@ -118,12 +119,28 @@ pub(in crate::supervisor::server) struct Catalog {
     view: View,
     known: HashMap<u128, Option<Module>>,
     used: HashMap<u128, HashSet<u32>>,
-    pub(in crate::supervisor::server) omitted: usize,
+    omitted: usize,
+    python_omitted: usize,
 }
 
 impl Catalog {
-    pub(in crate::supervisor::server) fn evidence(app: &App) -> Self {
-        Self::new(app, View::Evidence)
+    pub(in crate::supervisor::server) fn evidence(app: &App, python: bool) -> Self {
+        Self::new(app, View::Evidence { python })
+    }
+
+    // 同一批次复用映射缓存，过滤计数和实际交付的构建标识按操作分开。
+    pub(in crate::supervisor::server) fn take_coverage(&mut self) -> (Vec<String>, usize, usize) {
+        let mut builds: Vec<_> = self
+            .used
+            .drain()
+            .map(|(id, _)| format!("{id:032x}"))
+            .collect();
+        builds.sort();
+        (
+            builds,
+            std::mem::take(&mut self.omitted),
+            std::mem::take(&mut self.python_omitted),
+        )
     }
 
     fn new(app: &App, view: View) -> Self {
@@ -133,6 +150,7 @@ impl Catalog {
             known: HashMap::new(),
             used: HashMap::new(),
             omitted: 0,
+            python_omitted: 0,
         }
     }
 
@@ -150,7 +168,11 @@ impl Catalog {
                 View::Summary => m.has_summary(spec.site),
                 View::Detail => m.has_message(spec.site) || m.python_exception(spec.site),
                 View::Full => true,
-                View::Evidence => return !m.python_exception(spec.site),
+                View::Evidence { python: false } if m.python_exception(spec.site) => {
+                    self.python_omitted += 1;
+                    false
+                }
+                View::Evidence { .. } => true,
             };
             if keep {
                 self.used.entry(spec.build).or_default().insert(spec.site);
@@ -284,14 +306,7 @@ impl Read {
     }
 }
 
-async fn page(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path(run): Path<String>,
-    q: Params,
-) -> Result<Response> {
-    origin(&headers)?;
-    q.only(&["account_id", "start", "revision", "view"])?;
+fn check_run(run: &str) -> Result<()> {
     if run.is_empty()
         || run.len() > 160
         || !run
@@ -300,6 +315,36 @@ async fn page(
     {
         return Err(Error::invalid("无效的操作编号"));
     }
+    Ok(())
+}
+
+async fn evidence(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(run): Path<String>,
+    q: Params,
+) -> Result<Response> {
+    origin(&headers)?;
+    q.only(&["account_id", "profile", "include_python_exception"])?;
+    if q.required("profile")? != "internal" {
+        return Err(Error::invalid("操作诊断仅支持内部诊断副本"));
+    }
+    check_run(&run)?;
+    let account = authorize(&app, &q, Some(&run)).await?;
+    let python = q.boolean("include_python_exception", false)?;
+    root(&app)?;
+    super::super::evidence::operation(app, headers, account, run, python).await
+}
+
+async fn page(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(run): Path<String>,
+    q: Params,
+) -> Result<Response> {
+    origin(&headers)?;
+    q.only(&["account_id", "start", "revision", "view"])?;
+    check_run(&run)?;
     let view = match q.required("view")? {
         "summary" => View::Summary,
         "detail" => View::Detail,

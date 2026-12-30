@@ -1,4 +1,4 @@
-//! 在生成 CSV 和摘要前清理原始材料。分享版的清单也不能泄露被删字段名。
+//! 在写入证据包前清理原始材料。分享版的清单也不能泄露被删字段名。
 
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -7,7 +7,10 @@ use std::sync::LazyLock;
 
 const SAFE_KEYS: &str = "
 id execution_id account_id key execution_kind kind context_kind trigger_source status output_status outcome
-business_facts_ref input_id asset_id view fact_path
+business_facts_ref input_id asset_id view fact_path account_assets_ref inputs_ref select_fields
+task_status target_mode observation_valid positions_known today_volume position_confirmed expected_volume start_volume
+native_symbol position_side realized_pnl fee_currency rate last_allowed_us availability signal_hedge
+rule_kind scope_type scope_key scope_symbol action window_start window_end current_value evaluated_at retry_after_ms unit
 created_at started_at finished_at cancel_requested_at cancel_reason terminate_mode is_success
 event_uid event_type broker_type algorithm schema_version reason_family reason_code symbol intent_id
 order_id client_order_id ts_local_created ts_exchange ts_persisted seq details decision result
