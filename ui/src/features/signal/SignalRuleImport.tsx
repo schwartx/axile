@@ -186,7 +186,7 @@ export function SignalRuleImport({ value, apply, close }: {
       {complete && <>
         {!!replaced && <p className="text-warn">将覆盖 {replaced} 份同名合约参数，包括手动修改。</p>}
         {!!preview.length && hedge !== value.followHedge && <p className="text-warn">持仓模式将改为{hedge ? '双向' : '单向'}，请核对组合目标和已有持仓。</p>}
-        {!!preview.length && <div className="max-h-64 overflow-auto"><ContractList rows={preview} defaults={value} /></div>}
+        {!!preview.length && <div className="flex max-h-64 min-w-0 flex-col"><ContractList rows={preview} defaults={value} /></div>}
       </>}
     </div>
   </CenteredModal>
