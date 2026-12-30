@@ -288,16 +288,37 @@ impl Driver {
                         position.size_target(&plan.symbol, *weight, &plan.pricing)?
                     };
                     let evidence = sizing.values;
-                    let (_, unrounded, quantity, _, step, _, _, _, reason) = evidence;
-                    let (_, _, price, ..) = &plan.pricing;
+                    // 后续阶段可重定价并覆盖最终换算凭证，保留当轮实际使用的输入。
+                    let (equity, unrounded, quantity, current, step, _, _, _, reason) = evidence;
+                    let (
+                        kind,
+                        mode,
+                        price,
+                        multiplier,
+                        _,
+                        precision,
+                        _,
+                        min_notional,
+                        native_price,
+                    ) = &plan.pricing;
                     // @trace 已计算本次目标数量
                     trace!(
                         plan.symbol,
+                        opening,
+                        kind,
+                        mode,
                         weight,
+                        equity,
                         price,
+                        multiplier,
+                        current,
                         unrounded,
                         quantity,
                         step,
+                        precision,
+                        sizing.minimum,
+                        native_price,
+                        min_notional,
                         reason,
                     );
                     // 重定价替换本轮数量依据，已准备过的策略仍用于解释减仓结果。

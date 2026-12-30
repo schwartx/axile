@@ -35,7 +35,7 @@ AX_TRACE(request_id, count);
 
 组合、行情和通知脚本在编译或执行失败时，由 `shared.python_exception` 记录 Python 原生异常与完整回溯，包含栈帧对应的代码行。只从本次执行的脚本补行，不采集源码快照、源码指纹或局部变量。通知密钥按已知值隐藏。原文仍可能包含敏感信息。
 
-`# @traceback` 站点按异常序号、分片序号、总片数和原文分片写入。读取时按实例、作用域和异常序号重组，缺片时显示缺口。诊断弹窗直接展示回溯。摘要和证据包排除原文，复制和保存默认省略原文，主动勾选后才写入分享预览。离线读取器在标准错误输出还原的回溯，标准输出保留 AXTRACE4 文本。
+`# @traceback` 站点按异常序号、分片序号、总片数和原文分片写入。读取时按实例、作用域和异常序号重组，缺片时显示缺口。诊断弹窗直接展示回溯。摘要、分享副本和批量证据包排除原文。明文预览和单次内部诊断分别征得授权后才保留异常原文及栈帧代码行。离线读取器在标准错误输出还原的回溯，标准输出保留 AXTRACE4 文本。
 
 ## 归属和开销
 
@@ -56,7 +56,25 @@ AX_TRACE(request_id, count);
 - `view=summary` 只读取标注终态原因或恢复结果的站点。`view=detail` 读取有业务解释的站点和 Python 回溯片段。进入分享预览时才用 `view=full` 读取本次操作全部通过映射校验的记录，生成分享明文。Python 异常原文和回溯中的代码行默认从分享文本中省略。
 - 每页将所需的生产映射和各进程的 AXTRACE4 帧一起用 Zstd 压缩。首行为紧凑 JSON，`maps` 按构建和站点裁剪，`streams` 按顺序列出帧的进程实例和字节数。换行后紧跟各帧。缺口、修订和后续页位置分别由 `X-Axile-Gaps`、`X-Axile-Revision` 和 `X-Axile-Next` 返回。续页传入 `revision` 和 `start`，修订冲突时丢弃本次读取并从头重试一次。
 - 浏览器仅在需要时启动 Worker。明文逐行列出操作内顺序、微秒时间、作用域、模块构建、站点、按位置排列的类型及值、业务解释。微秒后的三位小数表示剩余纳秒。排序保留同一进程快速切换 Ring 时的时间差。不同进程的时钟可能有偏差，需按明确的请求和绑定关系判断前因后果。感叹号行注明缺口。保存和复制均使用预览中的同一份文本。
-- 内部执行证据 ZIP 使用同一提取范围和生产映射筛选。仅 `profile=internal` 可含 `trace.bin`。普通分享包没有二进制 Trace。旧展开表、历史文本日志和旧来源均不参与本次读取。
+
+## 离线证据包 v4
+
+- `GET /api/v1/diagnostics/{run}/evidence?account_id=…&profile=internal` 使用诊断页的归属校验。开户前需提供仍有效的验证任务号和 `account_id=-1`。只写操作清单和可归属的二进制 Trace。
+- `GET /api/v1/account/executions/{execution_id}/evidence`、按日期 GET 或按执行列表 POST `/api/v1/account/{account_id}/evidence` 默认返回 `shareable`，账户使用别名且不含 Trace。指定 `profile=internal` 才附带能关联的 Trace。只有单次执行和单次操作的内部诊断可另传 `include_python_exception=true`。默认过滤 Python 异常站点。
+- 先核对 `manifest.json` 中 `files` 的路径、原始长度和 SHA-256。按 `trace.items[].run_id` 查 `files` 和构建列表。单实例使用 `trace.bin`，多实例使用 `trace/{instance}/trace.bin`。两个实例的相同局部 ID 互不相关。不要跨实例拼接原始块。
+- `coverage` 区分分享排除、不可用、有缺口和尽力采集。`missing`、`pending`、`instance_gap`、`lost` 和 `evicted` 记录提取失败、待绑定、实例不确定、丢失和淘汰。`unmapped` 为生产映射无法匹配而已过滤的记录数，换本地映射不能复原。`python_exception_omitted` 单独统计因未授权而省略的异常记录。已交付的记录若离线定位失败，先核对模块构建、站点和字段布局。
+
+### 执行事实
+
+单次包在根目录写 `facts.json`，批量包按 `executions[].facts` 和 `account_operations[].facts` 读取。每项只含本次操作已留存的材料，可缺省空集合。清单中的 `missing` 和 `in_flight` 用于识别材料缺口和在途执行。v3 的 CSV 和 Markdown 以及清单内的分析报告在 v4 移除。
+
+| 材料 | 写入来源和核对用途 |
+| --- | --- |
+| `input`、`intent`、`record` | 执行器冻结的目标、换算依据和任务回执。按执行号查回执中的品种结果、原始订单及成交标识，核对交易接口实际留存的成交，含原执行下的后续回报。未归档时另列已写入的 `trades`。 |
+| `events`、`artifacts`、`asset_observations` | 审计写入的事件、凭证和输入绑定的前后资产观测。按 `fact_path`、`asset_id` 和有效性核对执行前后的实际持仓，保留不同快照。 |
+| `sessions`、`controls`、`counters` | 账户控制写入的会话、命中和计数变化，核对操作及窗口。次数拦截时，`prior_counters` 仅补充同一账户、操作、作用域及窗口内，明确早于拦截的其他执行计数。 |
+
+相同输入或资产可按 `record.result.inputs_ref` → `input_id` 和 `account_assets_ref` → `asset_observations[].asset_id` 在本操作内查回。历史引用 `business_facts_ref` 按 `view` 和对应标识读取。业务库读事务和 Trace 采集时点独立，成交时间无法证明首次接收时间。迟到成交需要重新核对，不能用较早的资产观测确认最终持仓。
 
 ## 构建与版本
 
@@ -69,7 +87,10 @@ export CARGO_TARGET_DIR="$(mktemp -d)"
 maps="$(mktemp -d)"
 python scripts/trace_maps.py --source --output "$maps"
 cargo build --locked --release --manifest-path axile/shared/trace/Cargo.toml --bin trace-reader
-"$CARGO_TARGET_DIR/release/trace-reader" --share "$maps" /path/to/diagnostics.txt
+reader="$CARGO_TARGET_DIR/release/trace-reader"
+# 按清单每次处理一个实例，已有分享明文时可直接运行最后一行
+"$reader" --decode "$maps" /path/to/trace.bin > diagnostics.txt 2> traceback.txt
+"$reader" --share "$maps" diagnostics.txt
 ```
 
 可加 `--build` 只定位某个模块，未匹配时不套用其他版本。原生源码定位可同时提供匹配的 `--artifact` 和 `--local` 校验已链接的静态类型。外部插件从对应插件版本生成源码映射，再交给同一命令。离线输出按序列出定位行和参数名。工具只重新解释可见字段，缺失的内容不能复原。

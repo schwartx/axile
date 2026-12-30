@@ -17,3 +17,34 @@ pub(super) fn position(key: &str, leg: &Value, detail: &Value) {
     trace!(number(detail){notional,margin,maintenance,unrealized},
         key,mark=number(&leg["mark"]),pending=leg["pending"].as_bool());
 }
+
+// 只看下单时的对手盘。旧深度与本次报价的键是否相同，由撮合代码决定。
+pub(super) fn depth(row: &Record, quote: &Value, prior_key: Option<i64>, prior: Option<f64>) {
+    let buy = row.direction == "BUY";
+    let levels = quote[if buy { "asks" } else { "bids" }].as_array();
+    // @trace {symbol} 本次委托 {volume}，对手盘 {count} 档
+    trace!(
+        row.symbol,
+        buy,
+        row.volume,
+        limit = row.limit(),
+        time = quote["timestamp"].as_i64(),
+        depth_id = quote["depth_id"].as_i64(),
+        prior_key,
+        prior,
+        count = levels.map(Vec::len)
+    );
+    for (level, entry) in levels.into_iter().flatten().enumerate() {
+        let (price, volume) = (number(&entry[0]), number(&entry[1]));
+        trace!(level, price, volume);
+    }
+}
+
+pub(super) fn contract(contract: &Value) {
+    let book = &contract["book"];
+    trace!(number(contract){mark,unit,step,min_qty,max_qty,min_value,long_ratio,short_ratio,
+        long_per_lot,short_per_lot,open_ratio,open_per_lot,close_ratio,close_per_lot,
+        close_today_ratio,close_today_per_lot,maintenance_factor},
+        today_first=contract["today_first"].as_bool(), single_side_margin=contract["single_side_margin"].as_bool(),
+        lower=number(&book["lower"]),upper=number(&book["upper"]));
+}

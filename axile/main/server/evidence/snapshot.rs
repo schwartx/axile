@@ -10,11 +10,6 @@ pub(super) struct Snapshot {
     pub data: Value,
     pub at: String,
     pub selection: Value,
-    pub window: Option<(i64, i64)>,
-}
-
-pub(super) fn parse_time(value: &Value) -> Option<DateTime<Utc>> {
-    DateTime::from_timestamp_micros(axile_storage::parse_time_us(value.as_str()?).ok()?)
 }
 
 fn date(value: &Value) -> Result<NaiveDate> {
@@ -94,12 +89,6 @@ fn describe(request: &mut Value) -> Result<Value> {
 
 pub(super) fn collect(database: &str, mut request: Value, budget: &mut Budget) -> Result<Snapshot> {
     let selection = describe(&mut request)?;
-    let window = request.get("window").map(|w| {
-        (
-            w["start_ms"].as_i64().unwrap(),
-            w["end_ms"].as_i64().unwrap(),
-        )
-    });
     budget.check(0, 0)?;
     let at = super::super::now();
     request["limits"] = json!({
@@ -116,6 +105,5 @@ pub(super) fn collect(database: &str, mut request: Value, budget: &mut Budget) -
         data,
         at,
         selection,
-        window,
     })
 }

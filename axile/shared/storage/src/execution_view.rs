@@ -820,13 +820,6 @@ pub(crate) fn from_facts(result: &Value, before: &Value, input: &Value) -> Value
     view
 }
 
-#[cfg(feature = "python")]
-pub fn evidence_reconciliation(result: &Value, before: &Value, input: &Value) -> Value {
-    let mut report = reconciliation(result, before, OrderPrices::Confirmed);
-    sizing_weights(&mut report, input);
-    report
-}
-
 fn sizing_weights(report: &mut Value, input: &Value) {
     if let Some(symbols) = report["symbols"].as_array_mut() {
         for row in symbols {

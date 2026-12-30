@@ -44,7 +44,7 @@ impl Record {
         })
     }
 
-    fn limit(&self) -> Option<f64> {
+    pub(super) fn limit(&self) -> Option<f64> {
         (self.kind == "LIMIT").then_some(self.price)
     }
 }
@@ -341,15 +341,16 @@ impl Local {
             ));
         }
         let mut assets = book.assets.clone();
+        let fee_bps = self.config["follow_fee_bps"].as_f64().unwrap_or(5.);
         let (status, equity, cash, fee, value, values) = settle_stock_fills(
             assets["total_asset"].as_f64().context("缺少总资产")?,
             assets["available_cash"].as_f64().context("缺少可用资金")?,
-            self.config["follow_fee_bps"].as_f64().unwrap_or(5.),
+            fee_bps,
             rows.clone(),
         )
         .map_err(anyhow::Error::msg)?;
         // @trace 股票模拟结算结果 {status}，费用 {fee}，可用资金 {cash}
-        trace!(status, fee, cash, equity, value);
+        trace!(status, fee, fee_bps, cash, equity, value);
         if status != "settled" {
             return Ok((
                 assets,
@@ -402,7 +403,16 @@ impl Local {
         }
         let mut contracts = self.contracts(book, &symbols.into_keys().collect::<Vec<_>>())?;
         if let Some(row) = trade {
-            contracts[&row.symbol]["book"]["order_limit"] = json!(row.limit());
+            let contract = &mut contracts[&row.symbol];
+            contract["book"]["order_limit"] = json!(row.limit());
+            let used = &book.assets["contract_state"]["consumed"][&row.symbol];
+            trace::depth(
+                row,
+                &book.quotes[&row.symbol],
+                used[0].as_i64(),
+                used[if row.direction == "BUY" { 1 } else { 2 }].as_f64(),
+            );
+            trace::contract(contract);
         }
         let unit = trade
             .and_then(|row| contracts[&row.symbol]["unit"].as_f64())
@@ -554,6 +564,12 @@ impl Local {
             let buy = row.direction == "BUY";
             let (depth, mut used, side, prior) =
                 Self::stock_depth(book, &row.symbol, buy, row.limit())?;
+            trace::depth(
+                row,
+                &book.quotes[&row.symbol],
+                used["key"].as_i64(),
+                Some(prior),
+            );
             let (qty, price) = depth.stock_orders(buy, prior)(row.volume);
             if qty == 0. {
                 return Ok((Fill::default(), vec![]));

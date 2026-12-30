@@ -1,6 +1,6 @@
 //! 周期采集、退出补采和 CLI 共用游标。采集只分离归属与原始记录，不读取映射。
 mod api;
-pub(super) use api::{request_scope, routes, Catalog};
+pub(super) use api::{origin, request_scope, routes, Catalog};
 use axile_trace::decoder::wire::{COMPLETE, CONTEXT_OWNER, INCOMPLETE, OWNER};
 pub(super) use index::instance;
 mod index;
@@ -76,7 +76,7 @@ fn collect_stream(db: &mut Connection, dir: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn archive(root: &Path, pid: Option<i64>) -> Result<()> {
+pub(super) fn archive(root: &Path, pid: Option<i64>) -> Result<()> {
     let meta = fs::symlink_metadata(root)?;
     ensure!(
         root.is_absolute() && meta.is_dir(),

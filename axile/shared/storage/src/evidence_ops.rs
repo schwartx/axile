@@ -266,7 +266,7 @@ fn preflight(
 }
 
 /// 历史桶允许只保存日期、小时或分钟，调用处先统一日期与时间分隔符。
-pub fn evidence_naive_time(raw: &str) -> Option<NaiveDateTime> {
+fn evidence_naive_time(raw: &str) -> Option<NaiveDateTime> {
     ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H"]
         .iter()
         .find_map(|pattern| NaiveDateTime::parse_from_str(raw, pattern).ok())
@@ -777,6 +777,262 @@ fn preflight_facts(
     Ok(())
 }
 
+// 委托尚未归档时，成交写入器可以已按账户和执行号提交回报。已归档的成交
+// 由 business_detail 在原 collection 中还原，不再抄写到这里。
+fn pending_trades(
+    connection: &Connection,
+    account: i64,
+    run: &str,
+    budget: &mut Budget,
+    counts: &mut Map<String, Value>,
+) -> Result<Value, AnalysisError> {
+    const SCOPE: &str = "account_id=? AND execution_id=? AND supplement IS NULL";
+    preflight(
+        connection,
+        "account_trade",
+        SCOPE,
+        &[account.into(), run.to_owned().into()],
+        budget,
+        counts,
+    )?;
+    let mut statement = connection
+        .prepare_cached(&format!(
+            "SELECT * FROM account_trade WHERE {SCOPE} ORDER BY trade_time_us,trade_key"
+        ))
+        .map_err(sql)?;
+    let mut rows = statement.query(params![account, run]).map_err(sql)?;
+    let mut trades = Vec::new();
+    while let Some(row) = rows.next().map_err(sql)? {
+        let mut trade = business_detail::decode(row, "account_trade").map_err(invalid)?;
+        trade.shift_remove("supplement");
+        trades.push(Value::Object(trade));
+    }
+    Ok(Value::Array(trades))
+}
+
+// 命中次数上限时，只取同一账户、操作、作用域、窗口内其它操作已留存的增量。
+// 桶会累计更新，不能将拦截之后更新的值倒推为当时的用量。
+fn prior_counters(
+    connection: &Connection,
+    account: i64,
+    item: &Value,
+    budget: &mut Budget,
+) -> Result<Vec<Value>, AnalysisError> {
+    // 重试可能反复命中同一个窗口，只读到最后一次拦截之前，避免重复读取和计入预算。
+    let mut windows = std::collections::BTreeMap::new();
+    for event in item["controls"].as_array().expect("control events") {
+        if event["decision"] != "blocked" {
+            continue;
+        }
+        let hit = &event["metadata"]["account_control_hit"];
+        let bucket = match hit["rule_kind"].as_str() {
+            Some("per_day") => "DAY",
+            Some("per_minute") => "MINUTE",
+            _ => continue,
+        };
+        let scope = match hit["scope_type"].as_str() {
+            Some("account") => "ACCOUNT",
+            Some("symbol") => "SYMBOL",
+            _ => continue,
+        };
+        let Some(start) = hit["window_start"]
+            .as_str()
+            .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
+        else {
+            continue;
+        };
+        let symbol = hit["scope_symbol"].as_str().map(str::to_owned);
+        let Some(operation) = event["operation"].as_str() else {
+            continue;
+        };
+        let Some(at) = event["occurred_at_ms"].as_i64() else {
+            continue;
+        };
+        let last = windows
+            .entry((start, bucket, scope, symbol, operation))
+            .or_insert(at);
+        *last = (*last).max(at);
+    }
+    let mut rows = Vec::new();
+    for ((start, bucket, scope, symbol, operation), at) in windows {
+        let args = [
+            account.into(),
+            text(item, "execution_id")?.to_owned().into(),
+            start.format("%Y-%m-%d").to_string().into(),
+            bucket.to_owned().into(),
+            start.format("%Y-%m-%dT%H:%M:%S").to_string().into(),
+            scope.to_owned().into(),
+            symbol.into(),
+            operation.to_owned().into(),
+            at.saturating_mul(1000).into(),
+        ];
+        rows.extend(pages(
+            connection,
+            "account_control_counter_delta",
+            "account_id=? AND execution_id<>? AND control_date=? AND bucket_type=? AND bucket_start=?
+             AND scope_type=? AND symbol IS ? AND operation=? AND last_allowed_us<?",
+            &args,
+            budget,
+        )?);
+    }
+    Ok(rows)
+}
+
+// 仅折叠由同一不可变标识绑定且内容一致的观测。值相同的不同快照也要保留。
+fn link_assets(connection: &Connection, item: &mut Value) -> Result<(), AnalysisError> {
+    let Some(record) = item["record"]["id"].as_i64() else {
+        return Ok(());
+    };
+    let Some(id) = connection
+        .query_row(
+            "SELECT asset_id FROM business_asset_binding WHERE record_id=? AND path='/account_assets'",
+            [record],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(sql)?
+    else {
+        return Ok(());
+    };
+    if item["asset_observations"]
+        .as_array()
+        .expect("asset observations")
+        .iter()
+        .any(|row| {
+            row["asset_id"] == id
+                && row["account_assets"].is_object()
+                && row["account_assets"] == item["record"]["result"]["account_assets"]
+        })
+    {
+        let result = item["record"]["result"]
+            .as_object_mut()
+            .expect("account assets");
+        result.shift_remove("account_assets");
+        result.insert("account_assets_ref".into(), json!(id));
+    }
+    Ok(())
+}
+
+// 引用始终在事务中核验。包内已有同一输入或资产时只保留原始引用。
+fn resolve_references(
+    connection: &Connection,
+    account_id: i64,
+    item: &mut Value,
+    budget: &mut Budget,
+) -> Result<(), AnalysisError> {
+    let input = item["input_id"].clone();
+    let assets: HashSet<_> = item["asset_observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .filter_map(|row| row["asset_id"].as_str().map(str::to_owned))
+        .collect();
+    let included = |reference: &Map<String, Value>| {
+        if matches!(
+            reference["view"].as_str(),
+            Some("assets_before" | "assets_after")
+        ) {
+            reference["asset_id"]
+                .as_str()
+                .is_some_and(|id| assets.contains(id))
+        } else {
+            reference["input_id"] == input
+        }
+    };
+    for artifact in item["artifacts"].as_array_mut().expect("artifacts") {
+        if let Some(reference) =
+            summary_refs::parse_artifact_reference(&artifact["content"]).map_err(invalid)?
+        {
+            let resolved =
+                summary_refs::resolve_artifact_content(connection, artifact, Some(account_id))
+                    .map_err(invalid)?;
+            if !included(reference) {
+                budget.assembled(&resolved)?;
+                artifact["content"] = resolved;
+            }
+        }
+    }
+    for event in item["events"].as_array_mut().expect("events") {
+        let decision = &event["details"]["decision"];
+        if let Some(reference) =
+            summary_refs::parse_artifact_reference(decision).map_err(invalid)?
+        {
+            let resolved = summary_refs::resolve_event_details(connection, event, Some(account_id))
+                .map_err(invalid)?;
+            if !included(reference) {
+                budget.assembled(&resolved)?;
+                event["details"] = resolved;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_business_facts(
+    connection: &Connection,
+    account_id: i64,
+    item: &mut Value,
+    budget: &mut Budget,
+) -> Result<(), AnalysisError> {
+    if !item["record"].is_null() {
+        let mut detail =
+            business_detail::read(connection, account_id, integer(&item["record"], "id")?)
+                .map_err(invalid)?;
+        for key in [
+            "id",
+            "account_id",
+            "execution_id",
+            "created_at",
+            "is_success",
+        ] {
+            detail[key] = item["record"][key].clone();
+        }
+        item["input"] = detail
+            .as_object_mut()
+            .expect("business detail")
+            .shift_remove("input")
+            .ok_or_else(|| invalid("input"))?;
+        budget.assembled(&item["input"])?;
+        if let Some(id) = item["input_id"].as_str() {
+            if item["record"]["result_input_id"] == id
+                && detail["result"]["inputs"].is_object()
+                && detail["result"]["inputs"] == item["input"]
+            {
+                let result = detail["result"].as_object_mut().expect("result with input");
+                result.shift_remove("inputs");
+                result.insert("inputs_ref".into(), json!(id));
+            }
+        }
+        item["record"] = detail;
+        budget.assembled(&item["record"])?;
+    } else if let Some(id) = item["input_id"].as_str() {
+        item["input"] =
+            summary_refs::read_owned_input(connection, id, &item["execution_id"], Some(account_id))
+                .map_err(invalid)?;
+        budget.assembled(&item["input"])?;
+    }
+    if let Some(id) = item["input_id"].as_str() {
+        let mut observations =
+            asset_ops::read_input_asset_observations(connection, id).map_err(invalid)?;
+        for row in observations
+            .as_array_mut()
+            .ok_or_else(|| invalid("asset observations"))?
+        {
+            let path = row
+                .as_object_mut()
+                .ok_or_else(|| invalid("asset observation"))?
+                .shift_remove("path")
+                .ok_or_else(|| invalid("path"))?;
+            row["input_id"] = json!(id);
+            row["fact_path"] = path;
+        }
+        item["asset_observations"] = observations;
+        budget.assembled(&item["asset_observations"])?;
+        link_assets(connection, item)?;
+    }
+    Ok(())
+}
+
 fn hydrate(
     connection: &Connection,
     snapshot: &mut Snapshot,
@@ -838,80 +1094,23 @@ fn hydrate(
         .values_mut()
         .chain(snapshot.operations.values_mut())
     {
-        if !item["record"].is_null() {
-            let mut detail =
-                business_detail::read(connection, account_id, integer(&item["record"], "id")?)
-                    .map_err(invalid)?;
-            for key in [
-                "id",
-                "account_id",
-                "execution_id",
-                "created_at",
-                "is_success",
-            ] {
-                detail[key] = item["record"][key].clone();
-            }
-            item["input"] = detail["input"].clone();
-            item["record"] = detail;
-            budget.assembled(&item["record"])?;
-        } else if let Some(id) = item["input_id"].as_str() {
-            item["input"] = summary_refs::read_owned_input(
-                connection,
-                id,
-                &item["execution_id"],
-                Some(account_id),
-            )
-            .map_err(invalid)?;
-            budget.assembled(&item["input"])?;
-        }
-        if let Some(id) = item["input_id"].as_str() {
-            let mut observations =
-                asset_ops::read_input_asset_observations(connection, id).map_err(invalid)?;
-            for row in observations
-                .as_array_mut()
-                .ok_or_else(|| invalid("asset observations"))?
-            {
-                let path = row
-                    .as_object_mut()
-                    .ok_or_else(|| invalid("asset observation"))?
-                    .shift_remove("path")
-                    .ok_or_else(|| invalid("path"))?;
-                row["input_id"] = json!(id);
-                row["fact_path"] = path;
-            }
-            item["asset_observations"] = observations;
-            budget.assembled(&item["asset_observations"])?;
-        }
-        for artifact in item["artifacts"]
-            .as_array_mut()
-            .ok_or_else(|| invalid("artifacts"))?
-        {
-            if summary_refs::parse_artifact_reference(&artifact["content"])
-                .map_err(invalid)?
-                .is_some()
-            {
-                artifact["content"] =
-                    summary_refs::resolve_artifact_content(connection, artifact, Some(account_id))
-                        .map_err(invalid)?;
-                budget.assembled(&artifact["content"])?;
+        read_business_facts(connection, account_id, item, budget)?;
+        if item["record"].is_null() && item["context_kind"] == "execution" {
+            if let Some(run) = item["execution_id"].as_str() {
+                item["trades"] =
+                    pending_trades(connection, account_id, run, budget, &mut snapshot.counts)?;
             }
         }
-        for event in item["events"]
-            .as_array_mut()
-            .ok_or_else(|| invalid("events"))?
-        {
-            let resolved = summary_refs::resolve_event_details(connection, event, Some(account_id))
-                .map_err(invalid)?;
-            if summary_refs::parse_artifact_reference(
-                event["details"].get("decision").unwrap_or(&Value::Null),
-            )
-            .map_err(invalid)?
-            .is_some()
-            {
-                budget.assembled(&resolved)?;
-            }
-            event["details"] = resolved;
+        let prior = prior_counters(connection, account_id, item, budget)?;
+        if !prior.is_empty() {
+            add_count(
+                &mut snapshot.counts,
+                "account_control_counter_delta",
+                prior.len() as u64,
+            );
+            item["prior_counters"] = Value::Array(prior);
         }
+        resolve_references(connection, account_id, item, budget)?;
     }
     snapshot.classify(budget)
 }

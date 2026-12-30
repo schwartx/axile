@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Download } from 'lucide-react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
+import { Checkbox } from '@/components/ui/Checkbox'
 import { DateRangePicker } from '@/components/ui/DateRangePicker'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { InkRewrite } from '@/components/ui/InkRewrite'
@@ -34,13 +35,14 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
   const [open, setOpen] = useState(false)
   const [dates, setDates] = useState<EvidenceDates>({ from: '', to: '' })
   const [profile, setProfile] = useState<EvidenceProfile>('shareable')
+  const [includePython, setIncludePython] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const request = useRef<AbortController | null>(null)
   const toast = useToastStore(s => s.toast)
   const formId = useId()
   const dateError = target.kind === 'account' ? evidenceDateError(dates) : null
-  const contextKey = [target.accountId, target.kind, dates.from, dates.to, profile].join(':')
+  const contextKey = [target.accountId, target.kind, dates.from, dates.to, profile, includePython].join(':')
   const title = target.kind === 'execution' ? '导出本次证据' : '导出账户证据'
 
   useEffect(() => () => {
@@ -51,6 +53,7 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
   const show = () => {
     setDates(initialDates ?? { from: '', to: '' })
     setProfile('shareable')
+    setIncludePython(false)
     setError(null)
     setOpen(true)
   }
@@ -66,7 +69,7 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
     if (request.current || dateError) return
     const controller = new AbortController()
     request.current = controller
-    const options: EvidenceOptions = { dates: { ...dates }, profile }
+    const options: EvidenceOptions = { dates: { ...dates }, profile, includePython }
     setBusy(true)
     setError(null)
     try {
@@ -113,18 +116,25 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
               onChange={value => { setDates(value); setError(null) }} />
           </div> : <div className="space-y-2">
             <p className="break-all font-mono text-xs text-ink-2">{target.executionId}</p>
-            {isRunning && <p className="text-xs leading-5 text-ink-3">本次执行仍在进行，证据包会注明采集时刻和未确认事项。</p>}
+            {isRunning && <p className="text-xs leading-5 text-ink-3">本次执行仍在进行，证据包只包含采集时已留存的材料。</p>}
           </div>}
 
           <div className="min-w-0 space-y-4">
             <div>
               <div className="mb-2 text-sm text-ink-2">副本</div>
               <Segmented<EvidenceProfile> value={profile} options={[{ value: 'shareable', label: '分享副本' }, { value: 'internal', label: '内部诊断' }]}
-                onChange={value => { setProfile(value); setError(null) }} />
+                onChange={value => { setProfile(value); setIncludePython(false); setError(null) }} />
               <p className="mt-2 text-xs leading-5 text-ink-3">
-                <InkRewrite text={profile === 'shareable' ? '隐藏账户身份，保留交易数据。' : '保留账户名称和可关联的 Trace，不含源码。'} tone="label"
+                <InkRewrite text={profile === 'shareable' ? '隐藏账户身份，保留交易数据，不含 Trace。' : '保留账户名称和可关联的 Trace，不附源码映射。'} tone="label"
                   className="motion-reduce:[&>.ink-rewrite-out]:hidden" />
               </p>
+              {target.kind === 'execution' && profile === 'internal' && <div className="mt-2 text-[13px] text-ink-2">
+                <Checkbox showLabel label="包含本次 Python 异常原文及回溯代码" describedBy={formId + '-python'}
+                  disabled={busy} checked={includePython} toggle={() => { setIncludePython(value => !value); setError(null) }} />
+                <p id={formId + '-python'} className={`pl-6 text-xs leading-5 ${includePython ? 'text-warn' : 'text-ink-3'}`}>
+                  异常和出错行可能包含密钥，请确认接收方可以查看。
+                </p>
+              </div>}
             </div>
             <div className="space-y-2 border-t border-line pt-3 text-xs leading-5 text-ink-3">
               {target.kind === 'account' && <>
@@ -135,7 +145,7 @@ function EvidenceExportControl({ target, accountName, initialDates, fromSnapshot
                 {fromSnapshot && <p>按当前材料导出，可能与绩效快照不同。</p>}
               </>}
               <p role={busy ? 'status' : undefined}>
-                {busy ? '正在生成证据包…' : 'ZIP：摘要、成交与审计材料。'}
+                {busy ? '正在生成证据包…' : 'ZIP 内含清单和已留存的执行事实，可供离线核查。'}
               </p>
             </div>
           </div>
