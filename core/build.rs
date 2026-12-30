@@ -101,7 +101,13 @@ fn main() {
                 config.message_attribute(&path, "#[serde(default)]");
             }
         }
-        for name in ["SimulationRules", "SimulationRule", "SimulationTier"] {
+        for name in [
+            "SimulationRules",
+            "SimulationRule",
+            "SimulationTier",
+            "SimulationFailure",
+            "SimulationFee",
+        ] {
             config.message_attribute(name, "#[derive(serde::Deserialize)]");
         }
         config.field_attribute("SimulationRules.instance_id", "#[serde(skip)]");

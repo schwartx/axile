@@ -331,8 +331,8 @@ typedef struct {
      Verify all known fills against the complete order, then return only
      missing fills. Do not supplement an order with conflicting evidence.
    history_prices {symbol,closes,currency?} -> {close_ms:price}, closes in ms
-   simulation_rules null -> {hedge,rows:[{symbol,leverage,isolated,tiers}],missing:[symbol]}
-   simulation_fee symbol -> taker fee in basis points or null if unavailable
+   simulation_rules null -> {hedge,rows:[{symbol,leverage,isolated,tiers}],failures:[{symbol,reason,action}]}
+   simulation_fee symbol -> {fee_bps} or {failure:{symbol,reason,action}}
      on explicit import from a trading session with simulation_import.
    signal_parameters {symbols,fee_bps,tiers,overrides?} on a market-only session with
      independent_parameters. overrides maps symbols to {fee_bps,leverage,isolated}.

@@ -287,7 +287,11 @@ impl Account {
                         if !row.symbol.is_empty() && super::orders::valid_symbol(&row.symbol) {
                             return true;
                         }
-                        rules.missing.push(row.symbol.clone());
+                        rules.failures.push(SimulationFailure {
+                            symbol: row.symbol.clone(),
+                            reason: "Axile 暂不支持此合约代码".into(),
+                            action: "请跳过该合约，重新连接无法解决。".into(),
+                        });
                         false
                     });
                     rules.instance_id.clone_from(&self.instance);
@@ -300,10 +304,10 @@ impl Account {
                 if request.symbol.is_empty() || !super::orders::valid_symbol(&request.symbol) {
                     return Err(Error::invalid("请指定有效合约"));
                 }
-                let fee_bps = self.with_query(|broker| {
+                let fee: SimulationFee = self.with_query(|broker| {
                     broker.query_json("simulation_fee", json!(request.symbol))
                 })?;
-                Ok(SimulationFee { fee_bps }.encode_to_vec())
+                Ok(fee.encode_to_vec())
             }
             "GetMarginRates" | "GetCommissionRates" | "GetSignalRates" => {
                 let symbol = read::<Symbol>(input)?.symbol;

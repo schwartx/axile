@@ -25,7 +25,7 @@ pub mod trace;
 mod watch;
 
 pub(crate) use crate::pb;
-pub const PROTOCOL_VERSION: u32 = 40;
+pub const PROTOCOL_VERSION: u32 = 41;
 
 use axile_storage::account as db;
 use broker::Broker;

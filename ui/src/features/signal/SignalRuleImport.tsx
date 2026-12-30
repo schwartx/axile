@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
 import { Segmented } from '@/components/ui/Segmented'
 import { StatementProgress } from '@/components/ui/StatementProgress'
 import { catalogButton } from '@/features/instrumentCatalog/CatalogDownload'
-import { command } from '@/lib/api/runtime'
-import type { SimulationRules } from '@/lib/api/runtime/account_pb'
+import { command, RuntimeError } from '@/lib/api/runtime'
+import type { SimulationFailure, SimulationRules } from '@/lib/api/runtime/account_pb'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { SignalAccountPicker } from './SignalAccountPicker'
 import { ContractList } from './ContractList'
@@ -14,7 +15,7 @@ import { contractError, type ContractDraft, type SignalDraft } from './signalDat
 type ImportProgress = {
   rules: SimulationRules
   preview: ContractDraft[]
-  failed: string[]
+  failed: Pick<SimulationFailure, 'symbol' | 'reason' | 'action'>[]
   done: number
   elapsedMs: number
 }
@@ -23,6 +24,40 @@ function remainingTime({ done, elapsedMs, rules }: ImportProgress) {
   if (done < 5) return
   const seconds = Math.ceil(elapsedMs / done * (rules.rows.length - done) / 1000)
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+}
+
+function ImportSummary({ progress }: { progress: ImportProgress }) {
+  const [expanded, setExpanded] = useState(false)
+  const id = useId()
+  const { failed, preview, rules } = progress
+  const total = rules.rows.length + rules.failures.length
+  if (!total) return <p role="status" className="text-xs text-ink-2">没有需要导入的合约</p>
+  return <div className="min-w-0 text-xs text-ink-2">
+    <div className="flex items-center justify-between gap-2">
+      <span role="status">已读取 {preview.length + failed.length} / {total}</span>
+      <div className="flex items-center gap-2">
+        <span>成功 {preview.length}</span>
+        {failed.length ? <button type="button" aria-expanded={expanded} aria-controls={id}
+          onClick={() => setExpanded(!expanded)}
+          className="group inline-flex min-h-6 items-center gap-1 rounded px-1 text-warn hover:bg-warn-tint focus-visible:outline-accent">
+          失败 {failed.length}
+          <ChevronRight size={13} aria-hidden className="transition-transform duration-200 group-aria-expanded:rotate-90 motion-reduce:transition-none" />
+        </button> : <span>失败 0</span>}
+      </div>
+    </div>
+    <div id={id} inert={!expanded}
+      className={`grid transition-[grid-template-rows] duration-200 motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
+      <div className="min-h-0 overflow-hidden">
+        <p className="py-2">以下合约未导入，保留原有设置。</p>
+        <ul className="max-h-44 divide-y divide-line overflow-auto border-y border-line">
+          {failed.map(({ symbol, reason, action }) => <li key={symbol} className="grid gap-1 py-2 pr-2">
+            <div className="flex flex-wrap gap-x-2 text-ink-1"><strong className="break-all font-mono">{symbol}</strong>{reason}</div>
+            <span>{action}</span>
+          </li>)}
+        </ul>
+      </div>
+    </div>
+  </div>
 }
 
 export function SignalRuleImport({ value, apply, close }: {
@@ -57,9 +92,9 @@ export function SignalRuleImport({ value, apply, close }: {
       if (!batch) {
         const rules = await command(source, 'getSimulationRules', {}, options)
         const include = (symbol: string) => scope === 'all' || !existing.has(symbol)
-        const failed = rules.missing.filter(include)
+        const failed = rules.failures.filter(row => include(row.symbol))
         batch = {
-          rules: { ...rules, rows: rules.rows.filter(row => include(row.symbol)), missing: failed },
+          rules: { ...rules, rows: rules.rows.filter(row => include(row.symbol)), failures: failed },
           preview: [], failed, done: 0, elapsedMs: 0,
         }
         setProgress(batch)
@@ -68,28 +103,38 @@ export function SignalRuleImport({ value, apply, close }: {
       while (batch.done < rows.length) {
         const { symbol, leverage, isolated, tiers } = rows[batch.done]
         const start = performance.now()
-        const { feeBps } = await command(source, 'getSimulationFee', { symbol, instanceId }, options)
+        const { feeBps, failure } = await command(source, 'getSimulationFee', { symbol, instanceId }, options)
         const next: ImportProgress = {
           ...batch, done: batch.done + 1, elapsedMs: batch.elapsedMs + (performance.now() - start),
         }
         const row = { symbol, tiers: tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })) }
-        if (feeBps != null && feeBps >= 0 && feeBps <= 10000 && leverage > 0 && !contractError(row, leverage)) {
-          next.preview = [...batch.preview, { ...row, override: { leverage, isolated, fee_bps: feeBps } }]
+        const issue = leverage > 0 ? contractError(row, leverage) : '合约杠杆必须为正整数'
+        if (failure) {
+          next.failed = [...batch.failed, failure]
+        } else if (issue || feeBps == null || !(feeBps >= 0 && feeBps <= 10000)) {
+          next.failed = [...batch.failed, {
+            symbol, reason: issue ?? '未取得 0 到 10000 bp 范围内的手续费',
+            action: '请核对来源账户的合约参数，或手动填写。',
+          }]
         } else {
-          next.failed = [...batch.failed, symbol]
+          next.preview = [...batch.preview, { ...row, override: { leverage, isolated, fee_bps: feeBps } }]
         }
         batch = next
         setProgress(batch)
       }
     } catch (cause) {
-      if (!controller.signal.aborted) setError(shortErrorReason(cause))
+      if (!controller.signal.aborted) {
+        setError(cause instanceof RuntimeError && cause.status === 9
+          ? '来源账户未完成查询，请检查连接和流控状态后重试。'
+          : shortErrorReason(cause))
+      }
     } finally {
       setPending(false)
     }
   }
 
   const { preview = [], failed = [], rules } = progress ?? {}
-  const total = rules ? rules.rows.length + rules.missing.length : 0
+  const total = rules ? rules.rows.length + rules.failures.length : 0
   const processed = preview.length + failed.length
   const complete = !!rules && processed === total
   const symbol = progress?.rules.rows[progress.done]?.symbol
@@ -135,14 +180,10 @@ export function SignalRuleImport({ value, apply, close }: {
           </div>
           <StatementProgress label="合约参数读取进度" done={processed} total={total} flowing={pending} />
         </>}
-        {rules && <div role="status" className="flex justify-between gap-2 text-xs text-ink-2">
-          <span>{total ? `已读取 ${processed} / ${total}` : '没有需要导入的合约'}</span>
-          {total > 0 && <span>成功 {preview.length} · 失败 {failed.length}</span>}
-        </div>}
+        {progress && <ImportSummary progress={progress} />}
       </div>}
-      {error && <p role="alert" className="text-warn">{error}</p>}
+      {error && <p role="alert" className="text-warn">{symbol ? `${symbol} 手续费读取中断，` : '合约列表读取中断，'}{error}</p>}
       {complete && <>
-        {!!failed.length && <p className="max-h-20 overflow-auto break-words text-xs text-warn">未取得有效参数，保留原设置：{failed.join('、')}</p>}
         {!!replaced && <p className="text-warn">将覆盖 {replaced} 份同名合约参数，包括手动修改。</p>}
         {!!preview.length && hedge !== value.followHedge && <p className="text-warn">持仓模式将改为{hedge ? '双向' : '单向'}，请核对组合目标和已有持仓。</p>}
         {!!preview.length && <div className="max-h-64 overflow-auto"><ContractList rows={preview} defaults={value} /></div>}

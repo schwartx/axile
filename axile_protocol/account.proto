@@ -216,12 +216,14 @@ message CorrectionResult {
 message Trades { reserved 1; repeated RepairTrade rows = 2; }
 message SimulationRules {
   repeated SimulationRule rows = 1;
-  repeated string missing = 2;
+  reserved 2;
+  repeated SimulationFailure failures = 5;
   bool hedge = 3;
   string instance_id = 4;
 }
 message SimulationFeeRequest { string symbol = 1; string instance_id = 2; }
-message SimulationFee { optional double fee_bps = 1; }
+message SimulationFailure { string symbol = 1; string reason = 2; string action = 3; }
+message SimulationFee { optional double fee_bps = 1; optional SimulationFailure failure = 2; }
 message SimulationRule {
   string symbol = 1;
   reserved 2;

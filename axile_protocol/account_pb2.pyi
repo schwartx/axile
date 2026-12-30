@@ -381,16 +381,16 @@ class Trades(_message.Message):
     def __init__(self, rows: _Optional[_Iterable[_Union[RepairTrade, _Mapping]]] = ...) -> None: ...
 
 class SimulationRules(_message.Message):
-    __slots__ = ("rows", "missing", "hedge", "instance_id")
+    __slots__ = ("rows", "failures", "hedge", "instance_id")
     ROWS_FIELD_NUMBER: _ClassVar[int]
-    MISSING_FIELD_NUMBER: _ClassVar[int]
+    FAILURES_FIELD_NUMBER: _ClassVar[int]
     HEDGE_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     rows: _containers.RepeatedCompositeFieldContainer[SimulationRule]
-    missing: _containers.RepeatedScalarFieldContainer[str]
+    failures: _containers.RepeatedCompositeFieldContainer[SimulationFailure]
     hedge: bool
     instance_id: str
-    def __init__(self, rows: _Optional[_Iterable[_Union[SimulationRule, _Mapping]]] = ..., missing: _Optional[_Iterable[str]] = ..., hedge: bool = ..., instance_id: _Optional[str] = ...) -> None: ...
+    def __init__(self, rows: _Optional[_Iterable[_Union[SimulationRule, _Mapping]]] = ..., failures: _Optional[_Iterable[_Union[SimulationFailure, _Mapping]]] = ..., hedge: bool = ..., instance_id: _Optional[str] = ...) -> None: ...
 
 class SimulationFeeRequest(_message.Message):
     __slots__ = ("symbol", "instance_id")
@@ -400,11 +400,23 @@ class SimulationFeeRequest(_message.Message):
     instance_id: str
     def __init__(self, symbol: _Optional[str] = ..., instance_id: _Optional[str] = ...) -> None: ...
 
+class SimulationFailure(_message.Message):
+    __slots__ = ("symbol", "reason", "action")
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    ACTION_FIELD_NUMBER: _ClassVar[int]
+    symbol: str
+    reason: str
+    action: str
+    def __init__(self, symbol: _Optional[str] = ..., reason: _Optional[str] = ..., action: _Optional[str] = ...) -> None: ...
+
 class SimulationFee(_message.Message):
-    __slots__ = ("fee_bps",)
+    __slots__ = ("fee_bps", "failure")
     FEE_BPS_FIELD_NUMBER: _ClassVar[int]
+    FAILURE_FIELD_NUMBER: _ClassVar[int]
     fee_bps: float
-    def __init__(self, fee_bps: _Optional[float] = ...) -> None: ...
+    failure: SimulationFailure
+    def __init__(self, fee_bps: _Optional[float] = ..., failure: _Optional[_Union[SimulationFailure, _Mapping]] = ...) -> None: ...
 
 class SimulationRule(_message.Message):
     __slots__ = ("symbol", "leverage", "isolated", "tiers")
