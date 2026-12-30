@@ -42,7 +42,7 @@ impl<'a> Trade<'a> {
         } else {
             self.control
                 .checkpoint(None)
-                .and_then(|_| self.connected(&market))
+                .and_then(|_| self.run_open_market(&market))
         };
         match outcome {
             Ok(Some(request)) => account.commit(&request),
@@ -64,12 +64,16 @@ impl<'a> Trade<'a> {
         }
     }
 
-    fn connected(&mut self, market: &MarketSession) -> Result<Option<Value>> {
+    fn run_open_market(&mut self, market: &MarketSession) -> Result<Option<Value>> {
         let account = self.account;
         account.current()?;
-        account.connect(false, false)?;
+        if account.signals.is_some() {
+            account.load_simulation()?;
+        } else {
+            account.connect(false, false)?;
+        }
         account.current()?;
-        if !account.ready()? {
+        if !account.broker_ready()? {
             return Err(Error::unavailable("执行前必须完成账户核对"));
         }
         let row = account.receipt(self.key)?;
@@ -183,7 +187,7 @@ impl<'a> Trade<'a> {
                 })?
         };
         self.checkpoint()?;
-        if !account.ready()? {
+        if !account.broker_ready()? {
             return Err(Error::unavailable("账户未就绪"));
         }
         let mut start = json!({"execution_id":self.key,"account_id":account.account_id,"instance_id":account.instance,"algorithm":label});

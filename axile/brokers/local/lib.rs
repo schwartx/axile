@@ -10,13 +10,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use axile_broker_abi::*;
 use chrono::DateTime;
 use serde_json::{json, Value};
-use std::{
-    ffi::c_void,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
-};
+use std::{ffi::c_void, sync::Mutex};
 use uuid::Uuid;
 
 type Ptr = *mut c_void;
@@ -27,7 +21,6 @@ struct Local {
     config: Value,
     mark: String,
     market: String,
-    connected: AtomicBool,
     book: Mutex<Book>,
 }
 
@@ -183,6 +176,34 @@ impl Local {
         Ok(data)
     }
 
+    fn restore(&mut self) -> Result<()> {
+        let mut assets = self.lookup("signal_restore", &Value::Null)?;
+        if assets.is_null() {
+            assets = self.config["manual_assets"].clone();
+            ensure!(assets.is_object(), "请配置期初资产");
+            assets["source"] = json!("signal_opening");
+        }
+        if assets["positions"].is_null() {
+            assets["positions"] = json!([]);
+        }
+        ensure!(
+            assets["positions"].is_array()
+                && assets["available_cash"].is_number()
+                && assets["total_asset"].is_number(),
+            "账户资产无效"
+        );
+        if self.stock() || self.market == "cn_futures" {
+            ensure!(
+                assets["currency"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("CNY")),
+                "A 股和国内期货模拟账户需要以 CNY 计价"
+            );
+        }
+        self.book.get_mut().unwrap().assets = assets;
+        Ok(())
+    }
+
     fn now(&self) -> Result<DateTime<chrono::Utc>> {
         DateTime::from_timestamp_millis(unsafe { self.host.now_ms.unwrap()(self.host.ctx) })
             .context("账户时间无效")
@@ -200,7 +221,7 @@ impl Local {
         if op == "state" {
             reply(
                 c,
-                json!({"connected":self.connected.load(Ordering::Acquire),"revision":0,"recovering":false,
+                json!({"connected":!self.market.is_empty(),"revision":0,"recovering":false,
                 "market_status":null,"account_mark":self.mark,"split_positions":!self.stock(),
                 "parameter_model":if self.stock() {"directional"} else {"position_side"}}),
             );
@@ -217,33 +238,6 @@ impl Local {
                         quotes::emit(row, c)?;
                     }
                 }
-            }
-            "connect" => {
-                let mut assets = self.lookup("signal_restore", &Value::Null)?;
-                if assets.is_null() {
-                    assets = self.config["manual_assets"].clone();
-                    ensure!(assets.is_object(), "请配置期初资产");
-                    assets["source"] = json!("signal_opening");
-                }
-                if assets["positions"].is_null() {
-                    assets["positions"] = json!([]);
-                }
-                ensure!(
-                    assets["positions"].is_array()
-                        && assets["available_cash"].is_number()
-                        && assets["total_asset"].is_number(),
-                    "账户资产无效"
-                );
-                if self.stock() || self.market == "cn_futures" {
-                    ensure!(
-                        assets["currency"]
-                            .as_str()
-                            .is_some_and(|s| s.trim().eq_ignore_ascii_case("CNY")),
-                        "A 股和国内期货模拟账户需要以 CNY 计价"
-                    );
-                }
-                book.assets = assets;
-                self.connected.store(true, Ordering::Release);
             }
             "assets" => {
                 meter(c, "query_account")?;
@@ -301,14 +295,16 @@ unsafe extern "C" fn create(host: *const AxHost, config: S, call: *const AxCall)
             let market = spec["market"].as_str().context("缺少模拟市场")?.to_owned();
             (market, format!("本地模拟 {id}"))
         };
-        let local = Local {
+        let mut local = Local {
             host: *host,
             config: spec["account_config"].take(),
             market,
             mark,
-            connected: AtomicBool::new(false),
             book: Mutex::default(),
         };
+        if !local.market.is_empty() {
+            local.restore()?;
+        }
         handle = Box::into_raw(Box::new(local)).cast();
         Ok(())
     });
@@ -331,6 +327,7 @@ unsafe extern "C" fn request(ptr: Ptr, name: S, args: S, call: *const AxCall) ->
 unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const AxCall) -> i32 {
     let (local, r, c) = (&*ptr.cast::<Local>(), &*r, &*call);
     invoke(c, || {
+        ensure!(!local.market.is_empty(), "独立行情实例不能提交模拟委托");
         let mut book = local.book.lock().unwrap();
         let symbol = r.symbol.text().map_err(|e| anyhow!(e))?;
         let side = r.position_side.text().map_err(|e| anyhow!(e))?;
@@ -344,8 +341,7 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             "委托参数无效"
         );
         ensure!(
-            local.connected.load(Ordering::Acquire)
-                && !book.quotes[symbol].is_null()
+            !book.quotes[symbol].is_null()
                 && book
                     .positions()
                     .all(|p| !book.quotes[p["symbol"].as_str().unwrap_or_default()].is_null()),

@@ -257,6 +257,9 @@ impl Account {
         use pb::*;
         match method {
             "Connect" | "Disconnect" => {
+                if self.signals.is_some() {
+                    return Err(Error::unsupported("调仓信号无需交易连接"));
+                }
                 self.current()?;
                 if method == "Connect" {
                     let request: ConnectRequest = read(input)?;

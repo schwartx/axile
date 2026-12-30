@@ -117,7 +117,12 @@ impl Account {
             return Ok(reply);
         }
         if plan && !ready {
-            reply.planning_error = "请连接账户后预览调仓".into();
+            reply.planning_error = if self.signals.is_some() {
+                "模拟资产尚未同步，暂时无法预览调仓"
+            } else {
+                "请连接账户后预览调仓"
+            }
+            .into();
             return Ok(reply);
         }
         let hedge = self.signal_hedge(&config);

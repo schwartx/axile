@@ -415,6 +415,15 @@ impl Account {
         broker.map(|b| b.state()).transpose()
     }
 
+    pub(super) fn load_simulation(&self) -> Result<()> {
+        let _guard = self.resources.lock().unwrap();
+        if self.broker.lock().unwrap().is_none() {
+            self.open_broker(false)?;
+            self.replay_connection(true);
+        }
+        Ok(())
+    }
+
     pub(super) fn open_broker(&self, login: bool) -> Result<Arc<Broker>> {
         let config = {
             let current = self.config.lock().unwrap();
@@ -428,7 +437,9 @@ impl Account {
             self.clock.clone(),
         )?;
         // 连接完成前不对外提供实例，避免合约查询与登录交错。
-        session.query("connect", json!({"login":login}))?;
+        if self.signals.is_none() {
+            session.query("connect", json!({"login":login}))?;
+        }
         let broker = Arc::new(session);
         if self.clock.virtual_time() {
             if let Some(advance) = self.plugin.installation.clock_advance() {

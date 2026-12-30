@@ -98,7 +98,10 @@ impl Account {
             })?;
             trace!(received = reply.error.is_empty());
             if !reply.error.is_empty() {
-                return Err(Error::unavailable(reply.error));
+                return Err(Error::unavailable(format!(
+                    "来源账户 #{account_id} 查询合约参数失败：{}",
+                    reply.error
+                )));
             }
             let Value::Object(values) = serde_json::to_value(reply.parameters)? else {
                 return Err(Error::invalid("缺少费率参数"));

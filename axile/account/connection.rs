@@ -246,6 +246,13 @@ impl Account {
     }
 
     pub(crate) fn connection_frame(&self) -> Result<pb::Connection> {
+        if self.signals.is_some() {
+            return Ok(pb::Connection {
+                ready: self.ready()?,
+                sampled_at_ms: self.clock.ms(),
+                ..Default::default()
+            });
+        }
         let broker = self.broker_state()?;
         let ready = self.ready_at(broker.as_ref());
         let market = broker
@@ -287,6 +294,16 @@ impl Account {
     }
 
     pub fn ready(&self) -> Result<bool> {
+        if self.signals.is_some() {
+            return Ok(self.active()
+                && self
+                    .ledger
+                    .read(|book| book.valid() && book.error().is_none()));
+        }
+        self.broker_ready()
+    }
+
+    pub(super) fn broker_ready(&self) -> Result<bool> {
         Ok(self.ready_at(self.broker_state()?.as_ref()))
     }
 
@@ -298,6 +315,9 @@ impl Account {
             || self.ledger.lock().error().is_some()
         {
             return false;
+        }
+        if self.signals.is_some() {
+            return true;
         }
         let state = self.connection.lock().unwrap();
         state.status() == "ok" && !state.failed && state.revision == Some(broker.revision)
@@ -586,6 +606,9 @@ impl Account {
     }
 
     fn recover_connection(&self) -> Result<Option<f64>> {
+        if self.signals.is_some() {
+            return Ok(None);
+        }
         let broker = self.broker_state()?;
         let deadline = {
             let state = self.connection.lock().unwrap();

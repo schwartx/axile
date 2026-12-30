@@ -173,6 +173,12 @@ impl Account {
             &json!({"account_id":account_id,"now_ms":clock.ms()}),
         )?;
         let ledger = Ledger::new(Some(clock.now()));
+        if plugin.manifest["signal"] == true {
+            // 本地委托同步返回终态，新进程没有跨会话挂单。
+            ledger
+                .lock()
+                .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
+        }
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),

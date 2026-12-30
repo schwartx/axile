@@ -391,6 +391,9 @@ impl Account {
             return Err(Error::unsupported("该交易接口暂不支持流水同步，请手工录入"));
         }
         if assets {
+            if self.signals.is_some() {
+                self.load_simulation()?;
+            }
             let data = self.with_query(|broker| {
                 broker
                     .assets(None, false)

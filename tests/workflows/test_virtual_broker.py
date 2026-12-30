@@ -93,20 +93,18 @@ async def assets(stub):
 @pytest.mark.anyio
 async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
     async with account_rpc(portfolio) as (stub, _, clock, _):
-        connect = pb.ConnectRequest(force=True)
-        assert (await stub.Connect(connect, timeout=5)).ready
+        await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
         plan = await when_idle(stub.PlanRebalance, pb.PortfolioRequest(portfolio_id=1))
         assert plan.rows[0].delta == 10, plan
         assert not rows(portfolio, "execution_order")
-        await stub.Disconnect(pb.Empty())
 
         await buy_and_update_config(stub, clock)
         bought = await assets(stub)
         assert (bought.total_asset, bought.available_cash) == (9999, 9899)
-        await stub.Disconnect(pb.Empty())
-        # 重连需要再次查单，先走过最后一次查单的 100 ms 间隔。
-        clock.advance_to(clock.time_us() + 100_000)
-        assert (await stub.Connect(connect, timeout=5)).ready
+
+    async with account_rpc(portfolio) as (stub, _, clock, _):
+        clock.advance_to(clock.time_us() + 60_000_000)
+        await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
         assert len(rows(portfolio, "account_trade")) == 1
         assert (await assets(stub)).total_asset == 9999
 
@@ -164,7 +162,7 @@ async def test_stock_sale_preserves_new_shares_and_prior_freeze_across_restart(s
     await stock_target(stock, 200, 2)
     async with account_rpc(stock) as (stub, _, clock, _):
         clock.advance_to(clock.time_us() + 73 * 3_600_000_000)
-        assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
+        await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
         (position,) = (await assets(stub)).positions
         assert (position.volume, position.available_volume) == (200, monday)
 
