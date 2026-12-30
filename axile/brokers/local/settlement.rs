@@ -23,6 +23,7 @@ impl Record {
         let at = DateTime::from_timestamp_millis(f["time"].as_i64().context("缺少强平时间")?)
             .context("无效强平时间")?;
         let mut row = Self {
+            trace_owner: AxTraceContext::default(),
             id: format!("liquidation-{}", uuid::Uuid::new_v4().simple()),
             symbol: symbol.to_owned(),
             side: side.to_owned(),
