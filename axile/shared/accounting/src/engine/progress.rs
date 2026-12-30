@@ -144,11 +144,27 @@ impl Driver {
                 option,
                 queue: Queue::Finished,
                 leg: Leg::default(),
+                orders: OrderSession::default(),
                 pending: None,
                 error: None,
                 resting: false,
                 opening: None,
+                reduction: None,
             };
+            if let Some(request) = &self.targets.reduction {
+                // 单合约请求不经过组合清零、净仓分腿或全账户撤单。
+                if job.option || job.rules.clear || job.symbol != request.symbol {
+                    return Err(invalid("减仓请求与执行计划冲突"));
+                }
+                job.plan.baseline = Some(position.net());
+                let held = match request.side {
+                    PositionSide::Long => position.long,
+                    PositionSide::Short => position.short,
+                };
+                job.protect(request.clone(), held);
+                self.jobs.push(job);
+                continue;
+            }
             let dispatch = if let Some(goal) = job.rules.side_targets {
                 Ok(job.plan.dispatch_sides(&position, goal))
             } else {
@@ -324,7 +340,9 @@ impl Driver {
                     // 重定价替换本轮数量依据，已准备过的策略仍用于解释减仓结果。
                     let record = self.evidence.entry(plan.symbol.clone()).or_default();
                     record.strategy = true;
-                    record.sizing = rules.side_targets.is_none().then_some(sizing);
+                    record.sizing = (rules.side_targets.is_none()
+                        && self.targets.reduction.is_none())
+                    .then_some(sizing);
                     let quantity = rules.side_targets.map(|(l, s)| l - s).or(quantity);
                     let Some(target) = quantity else {
                         rejected.push((
@@ -369,7 +387,7 @@ impl Driver {
                 self.load_plans(sized, rejected, opening)?;
                 if opening {
                     self.stage = Stage::Open;
-                } else if self.replan {
+                } else if self.replan || self.targets.reduction.is_some() {
                     self.stage = Stage::Reduce;
                 } else {
                     let dispatch =
@@ -522,7 +540,8 @@ impl Driver {
         now: f64,
         batch: &mut Batch,
     ) -> LedgerResult<bool> {
-        if self.subscribed != Some(self.stage) {
+        if self.subscribed != Some(self.stage) || self.subscription_dirty {
+            self.subscription_dirty = false;
             let symbols: Vec<_> = self
                 .jobs
                 .iter()
@@ -539,7 +558,7 @@ impl Driver {
         let active = self
             .jobs
             .iter()
-            .filter(|j| j.run(self.stage) && j.leg.id != 0)
+            .filter(|j| j.run(self.stage) && j.orders.id != 0)
             .count();
         let mut capacity = self.parallel.saturating_sub(active);
         for job in &mut self.jobs {
@@ -553,7 +572,7 @@ impl Driver {
                 job.resolve_waits(book, now, batch);
                 continue;
             }
-            if job.leg.id == 0 {
+            if job.orders.id == 0 {
                 if capacity == 0 {
                     continue;
                 }
@@ -570,7 +589,21 @@ impl Driver {
                 continue;
             }
             if job.progress(book, now, batch)? {
-                let next_leg = if job.error.is_some() || job.resting {
+                // 算法返回、在途回执和撤单核对都完成，旧腿此时才可释放。
+                if job.orders.retiring && job.error.is_none() {
+                    job.orders = OrderSession::default();
+                    if active > self.parallel {
+                        // 旧留单核清不占用新的算法槽，待有空位时再启动。
+                        batch.by(now);
+                        continue;
+                    }
+                    if let Err(e) = job.begin_reduction(book) {
+                        job.fail(e.into());
+                    } else if job.queue == Queue::Protect && job.launch(book, now, batch) {
+                        continue;
+                    }
+                }
+                let next_leg = if job.error.is_some() || job.resting || job.reduction.is_some() {
                     false
                 } else if job.rules.managed() || job.rules.side_targets.is_some() {
                     match job.plan.futures_step(book, &job.symbol, true) {
@@ -592,21 +625,31 @@ impl Driver {
                     continue;
                 }
                 capacity += 1;
-                job.leg.id = 0;
+                if !job.resting {
+                    job.orders.id = 0;
+                }
                 job.queue = match job.queue {
                     Queue::Reduce(true) => Queue::Open,
                     _ => Queue::Finished,
                 };
             }
         }
-        if capacity > 0 && self.jobs.iter().any(|j| j.run(self.stage) && j.leg.id == 0) {
+        if capacity > 0
+            && self
+                .jobs
+                .iter()
+                .any(|j| j.run(self.stage) && j.orders.id == 0)
+        {
             batch.by(now);
         }
         Ok(self.jobs.iter().any(|j| j.run(self.stage)))
     }
 
     pub(super) fn step(&mut self, book: &mut Resident, now: f64) -> LedgerResult<Batch> {
-        let mut batch = Batch::default();
+        let mut batch = Batch {
+            interrupts: std::mem::take(&mut self.interrupts),
+            ..Default::default()
+        };
         if book.interruption().is_some() || self.deadline.is_some_and(|t| now >= t) {
             self.stop.get_or_insert(false);
         }
@@ -675,6 +718,9 @@ impl Driver {
 
 impl Job {
     fn begin(&mut self, book: &mut Resident) -> LedgerResult<()> {
+        if self.queue == Queue::Protect {
+            return self.begin_reduction(book);
+        }
         let symbol = &self.symbol;
         let target = if self.queue == Queue::Open {
             self.opening.take()
@@ -728,6 +774,9 @@ impl Job {
             }
         };
         let id = book.ticket();
+        if let Some(reduction) = self.reduction.as_mut() {
+            reduction.closing_leg = Some(id);
+        }
         let close_short =
             self.rules.side_targets.is_none() && self.rules.dual && self.rules.clear && short > 0.;
         let target = if close_short {
@@ -735,8 +784,11 @@ impl Job {
         } else {
             self.plan.target().unwrap()
         };
-        self.leg = Leg {
+        self.orders = OrderSession {
             id,
+            ..Default::default()
+        };
+        self.leg = Leg {
             start,
             started: now,
             buy: target > start,

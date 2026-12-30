@@ -297,53 +297,15 @@ impl Driver {
         self.require_owner(book, run)?;
         let active = self.stop.is_none() && !book.account.invalid;
         let job = self.job_mut(leg)?;
-        if job.leg.returned || deadline.is_some_and(|v| !v.is_finite()) {
-            return Err(invalid("等待请求无效"));
-        }
-        let deadline = deadline.unwrap_or(f64::INFINITY);
-        // 同一条成交只能交给一个等待者，后登记的协程不能抢走前一个的成交。
-        let queued_trade = matches!(condition, Condition::Trade)
-            && job
-                .leg
-                .waits
-                .iter()
-                .any(|w| matches!(w.condition, Condition::Trade));
-        if let Some(now) = now.filter(|_| active && !queued_trade) {
-            if let Some((status, trade)) =
-                condition.poll(book, leg, &mut job.leg.fills_read, now, deadline)?
-            {
-                return Ok(Watch::Ready(status, trade.map(Box::new)));
-            }
-        } else if let Condition::Order(handle, _) = condition {
-            book.require_handle(leg, handle)?;
-        }
-        let ticket = book.ticket();
-        job.leg.waits.push(Wait {
-            ticket,
-            condition,
-            deadline,
-        });
-        Ok(Watch::Pending(ticket))
+        job.orders.watch(book, condition, deadline, now, active)
     }
 
     pub fn withdraw(&mut self, run: &str, leg: u64, ticket: u64) {
-        if self.run != run {
+        if self.run != run || ticket == 0 {
             return;
         }
         let Ok(job) = self.job_mut(leg) else { return };
-        job.leg.waits.retain(|w| w.ticket != ticket);
-        let ops = &mut job.leg.operations;
-        let Some(index) = ops.iter().position(|o| o.ticket == ticket) else {
-            return;
-        };
-        if index > 0
-            || (job.pending.is_none() && ops[0].pieces.is_none() && ops[0].cancels.is_empty())
-        {
-            ops.remove(index);
-        } else {
-            // 已进入交易接口的调用须保留归属，等回执后再收回可能已发出的订单。
-            ops[0].result = Some(Ok("withdrawn"));
-        }
+        job.orders.withdraw(ticket, job.pending.is_some());
     }
 
     pub fn market_event(&mut self, run: &str, leg: u64, trade: bool) -> bool {
@@ -353,17 +315,7 @@ impl Driver {
         let Ok(job) = self.job_mut(leg) else {
             return false;
         };
-        let mut wake = false;
-        for w in &mut job.leg.waits {
-            let ready = match (&mut w.condition, trade) {
-                (Condition::Market(ready), true)
-                | (Condition::Quote(ready) | Condition::Order(_, Some(ready)), false) => ready,
-                _ => continue,
-            };
-            wake |= !*ready;
-            *ready = true;
-        }
-        wake
+        job.orders.market_event(trade)
     }
 
     pub fn request(
@@ -386,37 +338,121 @@ impl Driver {
             .unwrap_or(f64::INFINITY)
             .min(self.deadline.unwrap_or(f64::INFINITY));
         let job = self.job_mut(leg)?;
-        if job.leg.returned {
+        job.orders.enqueue(
+            book,
+            Operation::new(ticket, intent, deadline),
+            job.error.as_ref(),
+            job.option,
+            job.rules.clear || job.reduction.is_some(),
+        )
+    }
+}
+
+impl OrderSession {
+    fn watch(
+        &mut self,
+        book: &mut Resident,
+        condition: Condition,
+        deadline: Option<f64>,
+        now: Option<f64>,
+        active: bool,
+    ) -> LedgerResult<Watch> {
+        let leg = self.id;
+        if self.returned || self.retiring || deadline.is_some_and(|v| !v.is_finite()) {
+            return Err(invalid("等待请求无效"));
+        }
+        let deadline = deadline.unwrap_or(f64::INFINITY);
+        // 同一条成交只能交给一个等待者，后登记的协程不能抢走前一个的成交。
+        let queued_trade = matches!(condition, Condition::Trade)
+            && self
+                .waits
+                .iter()
+                .any(|w| matches!(w.condition, Condition::Trade));
+        if let Some(now) = now.filter(|_| active && !queued_trade) {
+            if let Some((status, trade)) =
+                condition.poll(book, leg, &mut self.fills_read, now, deadline)?
+            {
+                return Ok(Watch::Ready(status, trade.map(Box::new)));
+            }
+        } else if let Condition::Order(handle, _) = condition {
+            book.require_handle(leg, handle)?;
+        }
+        let ticket = book.ticket();
+        self.waits.push(Wait {
+            ticket,
+            condition,
+            deadline,
+        });
+        Ok(Watch::Pending(ticket))
+    }
+
+    fn withdraw(&mut self, ticket: u64, pending: bool) {
+        self.waits.retain(|w| w.ticket != ticket);
+        let ops = &mut self.operations;
+        let Some(index) = ops.iter().position(|o| o.ticket == ticket) else {
+            return;
+        };
+        if index > 0 || (!pending && ops[0].pieces.is_none() && ops[0].cancels.is_empty()) {
+            ops.remove(index);
+        } else {
+            // 已进入交易接口的调用须保留归属，等回执后再收回可能已发出的订单。
+            ops[0].result = Some(Ok("withdrawn"));
+        }
+    }
+
+    fn market_event(&mut self, trade: bool) -> bool {
+        let mut wake = false;
+        for w in &mut self.waits {
+            let ready = match (&mut w.condition, trade) {
+                (Condition::Market(ready), true)
+                | (Condition::Quote(ready) | Condition::Order(_, Some(ready)), false) => ready,
+                _ => continue,
+            };
+            wake |= !*ready;
+            *ready = true;
+        }
+        wake
+    }
+
+    fn enqueue(
+        &mut self,
+        book: &Resident,
+        op: Operation,
+        error: Option<&Failure>,
+        option: bool,
+        no_retain: bool,
+    ) -> LedgerResult<u64> {
+        let intent = &op.intent;
+        if self.returned || self.retiring {
             return Err(runtime("策略已退出"));
         }
         if let Some(h) = intent.handle() {
-            book.require_handle(leg, h)?;
-            if job.leg.leave.get(&h) == Some(&LeaveOrder::CancelUnconfirmed) {
+            book.require_handle(self.id, h)?;
+            if self.leave.get(&h) == Some(&LeaveOrder::CancelUnconfirmed) {
                 return Err(runtime("撤单尚未核清，禁止重复撤单和替换"));
             }
         }
         if !matches!(intent, Intent::Cancel(_)) {
-            if let Some(e) = job.error.as_ref() {
+            if let Some(e) = error {
                 return Err(runtime(e.message.clone()));
             }
         }
         if let Intent::Submit((qty, price, market, keep))
-        | Intent::Replace(_, (qty, price, market, keep)) = &intent
+        | Intent::Replace(_, (qty, price, market, keep)) = intent
         {
-            if job.option
+            if option
                 || !price.is_finite()
                 || (!*market && *price <= 0.)
                 || qty.is_some_and(|q| q <= 0. || !q.is_finite())
             {
                 return Err(invalid("委托意图价格或数量无效"));
             }
-            if *keep && job.rules.clear {
+            if *keep && no_retain {
                 return Err(runtime("清仓不能保留挂单"));
             }
         }
-        job.leg
-            .operations
-            .push_back(Operation::new(ticket, intent, deadline));
+        let ticket = op.ticket;
+        self.operations.push_back(op);
         Ok(ticket)
     }
 }
@@ -474,7 +510,7 @@ impl Job {
         let mut filled = 0.;
         let mut pending = 0.;
         let mut terminal = true;
-        for (k, _) in book.owned_orders(leg.id, None) {
+        for (k, _) in book.owned_orders(self.orders.id, None) {
             let order = book.account.orders[k].read();
             let fill = order.view();
             filled += fill.effective;
@@ -527,7 +563,16 @@ impl Job {
     }
 
     pub(super) fn resolve_waits(&mut self, book: &Resident, now: f64, batch: &mut Batch) {
-        let leg = &mut self.leg;
+        let leg = &mut self.orders;
+        if leg.retiring {
+            for wait in leg.waits.drain(..) {
+                batch.reject(
+                    wait.ticket,
+                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本腿已被减仓请求接管"),
+                );
+            }
+            return;
+        }
         leg.waits.retain(|w| {
             if let Some(f) = self.error.as_ref().filter(|_| book.account.invalid) {
                 batch.reject(w.ticket, f.clone());
@@ -692,7 +737,7 @@ impl Job {
         let handle = op.handle();
         let mut limits = Vec::new();
         if let Intent::Replace(h, _) = op.intent {
-            let keys = book.leg_orders(self.leg.id, Some(h));
+            let keys = book.leg_orders(self.orders.id, Some(h));
             for (key, _) in &keys {
                 let Some((filled, quantity)) = book.account.replacement(key) else {
                     continue;
@@ -806,13 +851,25 @@ impl Job {
     fn send(&mut self, action: Action, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
         let ticket = book.ticket();
         if let Action::Submit(piece) = &action {
-            self.plan
-                .reserve(book, &self.symbol, piece, ticket, self.leg.id)?;
+            let budget = match self.permission() {
+                TradingPermission::Target => self.plan.budget(piece)?,
+                TradingPermission::ReduceOnly(side) => {
+                    if piece.buy != (side == PositionSide::Short) || piece.offset == "open" {
+                        return Err(runtime("减仓权限禁止开仓或反向平仓"));
+                    }
+                    crate::execution::SubmissionBudget {
+                        target: self.target(),
+                        clear_sides: false,
+                        protect: self.rules.managed().then_some(true),
+                    }
+                }
+            };
+            book.reserve(&self.symbol, piece, budget, ticket, self.orders.id)?;
         }
         self.pending = Some(ticket);
         batch.commands.push(Command {
             ticket,
-            leg: self.leg.id,
+            leg: self.orders.id,
             symbol: self.symbol.clone(),
             action,
         });
@@ -831,10 +888,20 @@ impl Job {
             op.result = Some(Ok("sent"));
             return Ok(None);
         }
+        if self.orders.retiring && matches!(op.intent, Intent::Replace(..)) && op.pieces.is_none() {
+            // 改报已经发出撤单时继续等待同一份终态，绝不补报或再撤一次。
+            op.intent = Intent::Cancel(op.handle());
+        }
+        if self.orders.retiring && !op.cancel() {
+            return Err(Failure::blocked(
+                "COMMON.EXECUTION.CANCELLED",
+                "本腿已被减仓请求接管",
+            ));
+        }
         // 意图可在前一笔撤单或审计失败前入队，出队时仍须服从失败状态。
         if let Some(error) = &self.error {
             if !op.cancel()
-                || self.leg.leave.get(&op.handle()) == Some(&LeaveOrder::CancelUnconfirmed)
+                || self.orders.leave.get(&op.handle()) == Some(&LeaveOrder::CancelUnconfirmed)
             {
                 return Err(error.clone());
             }
@@ -842,7 +909,7 @@ impl Job {
         if now >= op.deadline {
             // 撤单排队或回执传输期间可能已成交。先读终态与逐笔，过期只禁止新发送。
             if op.pieces.is_none() && op.intent.handle().is_some() {
-                let status = book.order_view(self.leg.id, op.handle(), false)?.1;
+                let status = book.order_view(self.orders.id, op.handle(), false)?.1;
                 if matches!(status, "filled" | "cancelled" | "rejected") {
                     if op.cancel() || status == "filled" {
                         op.result = Some(Ok(if op.cancel() { status } else { "unchanged" }));
@@ -877,7 +944,7 @@ impl Job {
         if op.pieces.is_none() && op.intent.handle().is_some() {
             let handle = op.handle();
             let mut unresolved = None;
-            for (key, _) in book.leg_orders(self.leg.id, Some(handle)) {
+            for (key, _) in book.leg_orders(self.orders.id, Some(handle)) {
                 let order = book.account.orders[key].read();
                 if !order.terminal() {
                     if op.cancels.insert(key.1.clone()) {
@@ -899,7 +966,7 @@ impl Job {
                 return Ok(None);
             }
             if op.cancel() {
-                op.result = Some(Ok(book.order_view(self.leg.id, handle, false)?.1));
+                op.result = Some(Ok(book.order_view(self.orders.id, handle, false)?.1));
                 return Ok(None);
             }
         }
@@ -907,11 +974,11 @@ impl Job {
             Intent::Submit(q) | Intent::Replace(_, q) => q,
             _ => unreachable!(),
         };
-        if self.leg.returned {
+        if self.orders.returned {
             return Err(Failure::failed("策略已退出或订单审计保存失败"));
         }
         if op.pieces.is_none() {
-            let _leg = crate::decision::leg(self.leg.id);
+            let _leg = crate::decision::leg(self.orders.id);
             let split = self.split(book, request, op);
             trace!(
                 op.ticket,
@@ -930,9 +997,9 @@ impl Job {
                 ));
             }
             if request.3 {
-                self.leg.leave.insert(op.handle(), LeaveOrder::Retain);
+                self.orders.leave.insert(op.handle(), LeaveOrder::Retain);
             } else {
-                self.leg.leave.remove(&op.handle());
+                self.orders.leave.remove(&op.handle());
             }
             op.pieces = Some(pieces);
         }
@@ -959,7 +1026,7 @@ impl Job {
                 let missing = matches!(action, Action::Reconcile(key)
                     if reply.failure.is_none() && book.session.get(key).is_some_and(|o| o.gap() == Some(Gap::Trades)));
                 let next = if missing { now } else { now + 2. };
-                let _leg = crate::decision::leg(self.leg.id);
+                let _leg = crate::decision::leg(self.orders.id);
                 let (_, order) = key;
                 trace!(
                     order,
@@ -969,16 +1036,16 @@ impl Job {
                     next,
                     error = reply.failure.as_ref().map(|e| e.code.as_str()),
                 );
-                self.leg.next_check = Some(next);
-                if let Some(op) = self.leg.operations.front_mut() {
-                    op.next_check = self.leg.next_check.unwrap();
+                self.orders.next_check = Some(next);
+                if let Some(op) = self.orders.operations.front_mut() {
+                    op.next_check = self.orders.next_check.unwrap();
                 }
                 return Ok(());
             }
             _ => {}
         }
         let op = self
-            .leg
+            .orders
             .operations
             .front_mut()
             .ok_or_else(|| runtime("意图已结束"))?;
@@ -1035,11 +1102,11 @@ impl Job {
                     .execution
                     .owned
                     .get(&key)
-                    .is_some_and(|o| o.leg == self.leg.id && o.handle == piece.handle)
+                    .is_some_and(|o| o.leg == self.orders.id && o.handle == piece.handle)
                 {
                     return Err(runtime("报单回执与执行归属不符"));
                 }
-                self.leg.next_check = None;
+                self.orders.next_check = None;
             }
             Action::Cancel(..) => {
                 op.next_check = now + 0.5;
@@ -1069,7 +1136,7 @@ impl Job {
     }
 
     fn repair_action(&self, book: &Resident) -> Option<Action> {
-        book.leg_orders(self.leg.id, None)
+        book.leg_orders(self.orders.id, None)
             .into_iter()
             .find_map(|(k, _)| {
                 let o = book.account.orders[k].read();
@@ -1081,7 +1148,7 @@ impl Job {
     }
 
     fn repair(&mut self, request: Action, now: f64, batch: &mut Batch) -> Option<Action> {
-        let next = *self.leg.next_check.get_or_insert(now + 0.5);
+        let next = *self.orders.next_check.get_or_insert(now + 0.5);
         if now >= next {
             return Some(request);
         }
@@ -1103,12 +1170,12 @@ impl Job {
         }
         self.resolve_waits(book, now, batch);
         loop {
-            if let Some(mut op) = self.leg.operations.pop_front() {
+            if let Some(mut op) = self.orders.operations.pop_front() {
                 if op.result.is_none() {
                     match self.step(book, &mut op, now, batch) {
                         Ok(Some(action)) => match self.send(action, book, batch) {
                             Ok(()) => {
-                                self.leg.operations.push_front(op);
+                                self.orders.operations.push_front(op);
                                 return Ok(false);
                             }
                             Err(error) => op.result = Some(Err(error.into())),
@@ -1118,17 +1185,17 @@ impl Job {
                     }
                 }
                 let Some(result) = op.result.take() else {
-                    self.leg.operations.push_front(op);
+                    self.orders.operations.push_front(op);
                     return Ok(false);
                 };
                 match result {
                     Ok("withdrawn") => {
                         let handle = op.handle();
-                        self.leg.leave.remove(&handle);
+                        self.orders.leave.remove(&handle);
                         if op.pieces.is_some() || !op.cancels.is_empty() {
                             let mut cancel = Operation::new(0, Intent::Cancel(handle), now + 10.);
                             cancel.cancels = op.cancels;
-                            self.leg.operations.push_front(cancel);
+                            self.orders.operations.push_front(cancel);
                         }
                     }
                     Ok(status) => batch.resolve(op.ticket, status, op.handle()),
@@ -1136,11 +1203,11 @@ impl Job {
                         if op.pieces.is_none()
                             && (op.ticket == 0 || !op.cancels.is_empty())
                             && !matches!(
-                                book.order_view(self.leg.id, op.handle(), false)?.1,
+                                book.order_view(self.orders.id, op.handle(), false)?.1,
                                 "filled" | "cancelled" | "rejected"
                             )
                         {
-                            self.leg
+                            self.orders
                                 .leave
                                 .insert(op.handle(), LeaveOrder::CancelUnconfirmed);
                             self.error.get_or_insert(f.clone());
@@ -1150,9 +1217,9 @@ impl Job {
                 }
                 continue;
             }
-            if !self.leg.returned && !book.account.invalid {
+            if !self.orders.returned && !self.orders.retiring && !book.account.invalid {
                 let Some(request) = self.repair_action(book) else {
-                    self.leg.next_check = None;
+                    self.orders.next_check = None;
                     return Ok(false);
                 };
                 if let Some(action) = self.repair(request, now, batch) {
@@ -1161,14 +1228,16 @@ impl Job {
                 return Ok(false);
             }
             let mut cancel = None;
-            for (key, owner) in book.leg_orders(self.leg.id, None) {
+            for (key, owner) in book.leg_orders(self.orders.id, None) {
                 let order = book.account.orders[key].read();
                 if order.terminal() && order.aligned() {
                     continue;
                 }
-                match self.leg.leave.get(&owner.handle) {
+                match self.orders.leave.get(&owner.handle) {
                     Some(LeaveOrder::CancelUnconfirmed) => continue,
-                    Some(LeaveOrder::Retain) if self.error.is_none() => self.resting = true,
+                    Some(LeaveOrder::Retain) if self.error.is_none() && !self.orders.retiring => {
+                        self.resting = true
+                    }
                     _ => {
                         cancel = Some(owner.handle);
                         break;
@@ -1176,12 +1245,14 @@ impl Job {
                 }
             }
             if let Some(handle) = cancel {
-                self.leg
-                    .operations
-                    .push_back(Operation::new(0, Intent::Cancel(handle), now + 10.));
+                self.orders.operations.push_back(Operation::new(
+                    0,
+                    Intent::Cancel(handle),
+                    now + 10.,
+                ));
                 continue;
             }
-            return Ok(self.leg.returned);
+            return Ok(self.orders.returned);
         }
     }
 }

@@ -498,7 +498,7 @@ class _AlgorithmLoop:
         self._runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
         self.loop = self._runner.get_loop()
         self._thread = Thread(target=self._serve, name="axile-algorithm")
-        self._tasks = set()
+        self._tasks: dict[int, asyncio.Task] = {}
         self._waiting: dict[int, tuple[int, asyncio.Future]] = {}
         self._thread.start()
 
@@ -511,9 +511,19 @@ class _AlgorithmLoop:
 
     def _start(self, leg):
         task = self.loop.create_task(self._invoke(leg))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        task.add_done_callback(leg.finished)
+        self._tasks[leg.instance_id] = task
+        task.add_done_callback(partial(self._finished, leg))
+
+    def _finished(self, leg, task):
+        self._tasks.pop(leg.instance_id, None)
+        leg.finished(task)
+
+    def interrupt(self, instance_id):
+        self.loop.call_soon_threadsafe(self._interrupt, instance_id)
+
+    def _interrupt(self, instance_id):
+        if task := self._tasks.get(instance_id):
+            task.cancel()
 
     @staticmethod
     async def _invoke(leg):

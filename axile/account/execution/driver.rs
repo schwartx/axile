@@ -13,6 +13,8 @@ use tokio::task::JoinSet;
 #[derive(Default)]
 pub(super) struct AlgorithmState {
     pub name: String,
+    pub previous_algorithm: Option<String>,
+    pub reduction_id: Option<String>,
     pub initial: Option<super::price::PriceData>,
     pub reference: Option<(f64, i64)>,
     pub conversion: Option<Box<axile_accounting::assets::Conversion>>,
@@ -50,6 +52,10 @@ pub trait Algorithms: Send + Sync {
         Ok(false)
     }
     fn launch(self: Arc<Self>, leg: Leg) -> Result<()>;
+    /// 旧宿主仍可通过等待取消通知退出。异步宿主应主动唤醒执行中的任务。
+    fn interrupt(&self, _leg: u64) -> Result<()> {
+        Ok(())
+    }
     fn deliver(&self, notices: Vec<Notice>) -> Result<()>;
     fn close(&self) -> Result<()> {
         Ok(())
@@ -60,6 +66,7 @@ pub trait Algorithms: Send + Sync {
 }
 
 pub struct Leg {
+    pub api: axile_accounting::engine::TradingApi,
     pub run: Arc<Run>,
     pub command: Arc<Command>,
     pub feed: super::feed::SharedFeed,
@@ -75,9 +82,7 @@ impl Leg {
         &self,
     ) -> axile_accounting::resident::LedgerResult<axile_accounting::engine::PositionView> {
         let engine = &self.run.engine;
-        engine
-            .driver()
-            .strategy_position(&engine.ledger.lock(), &self.run.key, self.command.leg)
+        self.api.position(&engine.driver(), &engine.ledger.lock())
     }
 }
 
@@ -201,7 +206,7 @@ impl Run {
         let _trace = crate::runtime::trace::observe(self.engine.trace_leg(cmd.leg));
         let launch = matches!(cmd.action, Action::Launch);
         if launch {
-            self.broker.host.streams.remove(&cmd.symbol);
+            self.broker.host.streams.remove(&cmd.symbol, cmd.leg);
         }
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
@@ -268,6 +273,24 @@ impl Run {
         }
         Ok(())
     }
+    fn prepare_reduction(&self, symbol: &str, id: &str) -> Result<()> {
+        let model = self.broker.state()?.parameter_model;
+        let config = serde_json::json!({"method":"SINGLE-MAKER","params":{"price_strategy":"ACTIVE","close_order_type":"LIMIT"}});
+        if self
+            .algorithms
+            .prepare(symbol, &config, &self.session.identity.broker_type, &model)?
+        {
+            return Err(Error::invalid("减仓不能使用行权算法"));
+        }
+        let mut plans = self.strategies.lock().unwrap();
+        let plan = plans
+            .get_mut(symbol)
+            .ok_or_else(|| Error::internal("减仓合约缺少执行规则"))?;
+        plan.reduction_id = Some(id.into());
+        plan.previous_algorithm = Some(std::mem::replace(&mut plan.name, "SINGLE-MAKER".into()));
+        Ok(())
+    }
+
     fn advance(&self) -> Result<(axile_accounting::engine::Batch, bool)> {
         let _trace = crate::runtime::trace::observe(self.engine.owner);
         let mut driver = self.engine.driver();
@@ -327,6 +350,9 @@ impl Run {
             if activity_changed {
                 account.activity_changed();
             }
+            for leg in batch.interrupts {
+                run.algorithms.interrupt(leg)?;
+            }
             if !batch.completed.is_empty() {
                 run.algorithms.deliver(batch.completed)?;
             }
@@ -334,8 +360,17 @@ impl Run {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
                     run.trace_owner(cmd.leg);
-                    let feed = run.broker.host.streams.register(run, &cmd);
+                    let api = run.engine.driver().trading_api(&run.key, cmd.leg)?;
+                    if let Some(id) = &api.owner().request_id {
+                        if let Err(e) = run.prepare_reduction(&cmd.symbol, id) {
+                            run.respond(&cmd, Response::Failed(e.clone(), Failure::from(&e)))?;
+                            run.control.wake.notify_one();
+                            continue;
+                        }
+                    }
+                    let feed = run.broker.host.streams.register(run, api.clone());
                     run.algorithms.clone().launch(Leg {
+                        api,
                         run: run.clone(),
                         command: cmd,
                         feed,
@@ -405,6 +440,7 @@ pub(super) fn drive(
         algorithms: (account.strategy.algorithms)(),
     });
     let engine = &run.engine;
+    *run.control.executor.lock().unwrap() = Arc::downgrade(engine);
     run.trace_owner(engine.owner);
     engine.risk.lock().unwrap().executor = Some(run.control.wake.clone());
     let outcome = account.runtime.block_on(async {

@@ -131,6 +131,29 @@ pub(super) fn result(
         } else {
             Value::Null
         };
+        if let Some(r) = run
+            .engine
+            .driver()
+            .reductions()
+            .find(|r| &r.request.symbol == symbol)
+        {
+            fields["memory"]["reduction"] = json!({
+                "request_id": r.request.id,
+                "side": match r.request.side {
+                    axile_accounting::engine::PositionSide::Long => "LONG",
+                    axile_accounting::engine::PositionSide::Short => "SHORT",
+                },
+                "quantity": number(r.request.quantity),
+                "original_target": number(r.original_target),
+                "original_algorithm": strategy.and_then(|s| s.previous_algorithm.as_ref()),
+                "previous_leg": r.previous_leg,
+                "previous_error": r.previous_failure.as_ref().map(|f| &f.code),
+                "closing_leg": r.closing_leg,
+                "held_at_trigger": number_value(r.held_at_trigger),
+                "held_at_handoff": number(r.held_at_handoff),
+                "target_held": number(r.target_held)
+            });
+        }
         result["symbol_results"][symbol] = fields;
     }
     Ok(result)

@@ -226,19 +226,17 @@ impl Resident {
         self.serial
     }
 }
+pub(crate) struct SubmissionBudget {
+    pub target: f64,
+    pub clear_sides: bool,
+    pub protect: Option<bool>,
+}
+
 impl SymbolExecution {
-    pub(crate) fn reserve(
+    pub(crate) fn budget(
         &self,
-        book: &mut Resident,
-        symbol: &str,
         order: &crate::engine::Submission,
-        token: u64,
-        leg: u64,
-    ) -> LedgerResult<()> {
-        book.check_submission(symbol)?;
-        if book.session.execution.reservations.contains_key(symbol) {
-            return Err(runtime("同品种正在发送委托"));
-        }
+    ) -> LedgerResult<SubmissionBudget> {
         if self.clear_sides && order.side != Some(if order.buy { "SHORT" } else { "LONG" }) {
             return Err(runtime("双向清仓委托方向与持仓不一致"));
         }
@@ -251,13 +249,34 @@ impl SymbolExecution {
                 return Err(runtime("订单开平意图与期货执行计划不一致"));
             }
         }
+        Ok(SubmissionBudget {
+            target,
+            clear_sides: self.clear_sides,
+            protect: self.futures.as_ref().and_then(|p| p.protect),
+        })
+    }
+}
+
+impl Resident {
+    pub(crate) fn reserve(
+        &mut self,
+        symbol: &str,
+        order: &crate::engine::Submission,
+        budget: SubmissionBudget,
+        token: u64,
+        leg: u64,
+    ) -> LedgerResult<()> {
+        self.check_submission(symbol)?;
+        if self.session.execution.reservations.contains_key(symbol) {
+            return Err(runtime("同品种正在发送委托"));
+        }
         let reservation = Reservation {
             leg,
             handle: order.handle,
             parent: order.parent.clone(),
-            target,
-            clear_sides: self.clear_sides,
-            protect: self.futures.as_ref().and_then(|p| p.protect),
+            target: budget.target,
+            clear_sides: budget.clear_sides,
+            protect: budget.protect,
             token,
             buy: order.buy,
             qty: order.quantity,
@@ -272,8 +291,8 @@ impl SymbolExecution {
             state: SendState::Reserved,
             early_traces: Vec::new(),
         };
-        book.validate_reservation(symbol, &reservation)?;
-        book.session
+        self.validate_reservation(symbol, &reservation)?;
+        self.session
             .execution
             .reservations
             .insert(symbol.into(), reservation);

@@ -182,7 +182,10 @@ impl Driver {
             let (orders, evidence) = book.result_orders(Some(&job.symbol));
             let task = job.plan.baseline.map(|_| &job.plan);
             let start = job.plan.baseline;
-            let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
+            let previous = job.reduction.as_ref().and_then(|r| r.original_target);
+            let target = previous
+                .or(job.opening)
+                .or_else(|| task.and_then(|t| t.goal()));
             let (net, outcome) = book.settlement(&job.symbol, task, &evidence, degraded);
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
@@ -206,9 +209,10 @@ impl Driver {
                         Failure::blocked("COMMON.POSITION.UNCONFIRMED", "最终持仓尚未确认")
                     }))
                 } else if !reached || job.opening.is_some() {
+                    let effective = job.opening.or_else(|| task.and_then(|t| t.goal()));
                     Some(Failure::blocked(
                         "COMMON.TARGET.NOT_REACHED",
-                        match (actual, target) {
+                        match (actual, effective) {
                             (Some(_), Some(0.0)) if job.plan.clear_sides => {
                                 let (_, long, short, ..) = book.position_quantities(&job.symbol)?;
                                 format!("清仓未完成，剩余多仓 {long}，空仓 {short}")
@@ -218,6 +222,11 @@ impl Driver {
                             }
                             _ => "目标未完成".to_owned(),
                         },
+                    ))
+                } else if previous.is_some() {
+                    Some(Failure::blocked(
+                        "COMMON.TARGET.PREEMPTED",
+                        "原调仓目标已被接管，减仓目标已完成",
                     ))
                 } else {
                     None

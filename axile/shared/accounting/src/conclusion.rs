@@ -86,7 +86,9 @@ pub fn decision(row: &crate::engine::ResultRow, strategy: bool, has_sizing: bool
         .map(|issue| issue.0.as_str())
         .filter(|s| !s.is_empty());
     let family = code.map(|value| match value {
-        "COMMON.ORDER.RESTING" | "COMMON.TARGET.NOT_REACHED" => "EXECUTION_STRATEGY",
+        "COMMON.ORDER.RESTING" | "COMMON.TARGET.NOT_REACHED" | "COMMON.TARGET.PREEMPTED" => {
+            "EXECUTION_STRATEGY"
+        }
         "COMMON.POSITION.UNCONFIRMED" => "ACCOUNT_STATE",
         _ if !strategy || value == CLOSED => "MARKET_RULE",
         _ if success(row.1) => "EXECUTION_STRATEGY",
