@@ -25,7 +25,7 @@ pub mod trace;
 mod watch;
 
 pub(crate) use crate::pb;
-pub const PROTOCOL_VERSION: u32 = 38;
+pub const PROTOCOL_VERSION: u32 = 39;
 
 use axile_storage::account as db;
 use broker::Broker;
@@ -70,7 +70,6 @@ pub struct Account {
     replay: Mutex<Replay>,
     resources: Mutex<()>,
     pub(crate) quota: quota::QuotaStream,
-    signals: Option<signal::Queries>,
     public_fields: Value,
     notify_timeout: bool,
     strategy: Strategy,
@@ -187,7 +186,6 @@ impl Account {
             quota: quota::QuotaStream::new(instance.clone()),
             instance,
             key,
-            signals: (plugin.manifest["signal"] == true).then(signal::Queries::new),
             plugin,
             market_schedule,
             config: Mutex::new(config),
@@ -353,9 +351,6 @@ impl Account {
             .await;
         self.watch.close();
         self.quota.close();
-        if let Some(signals) = &self.signals {
-            signals.closed.notify_one();
-        }
         self.clock.uninstall();
         self.updates.drain().await;
         server.stop().await?;

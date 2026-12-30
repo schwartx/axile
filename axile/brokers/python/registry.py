@@ -50,7 +50,8 @@ class BrokerPlugin:
             "history_prices",
             "income_history",
             "signal_quotes",
-            "signal_parameters",
+            "independent_parameters",
+            "simulation_import",
             "settlement_queries",
         ):
             if data.get(key):

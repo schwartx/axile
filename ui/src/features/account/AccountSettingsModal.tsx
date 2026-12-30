@@ -159,7 +159,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
     portfolio: ['空仓写记录', '跟随组合'],
     timer: ['排程预览'],
     quotes: ['行情来源'],
-    parameters: ['参数来源'],
+    parameters: ['合约参数'],
     notification: ['自定义执行通知', '浏览器通知', '委托回报', '成交回报', '执行结果'],
   }
   const sections = available.map(({ id, label, Icon }) => ({

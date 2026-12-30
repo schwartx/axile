@@ -612,6 +612,13 @@ pub fn editable_connection(source: &Value) -> Value {
     if source["broker_type"] == SIGNAL_BROKER {
         if let Some(fields) = config.as_object_mut() {
             fields.remove("follow_target");
+            fields.remove("follow_account_id");
+            if let Some(source) = fields
+                .get_mut("quote_source")
+                .and_then(Value::as_object_mut)
+            {
+                source.remove("account_id");
+            }
         }
     }
     config

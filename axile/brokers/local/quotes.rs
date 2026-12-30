@@ -7,6 +7,12 @@ impl Local {
         if symbols.is_empty() {
             return Ok(());
         }
+        ensure!(
+            self.stock()
+                || self.market == "cn_futures"
+                || self.config["contract_rules"].is_object(),
+            "请在合约参数中导入或填写模拟规则并保存"
+        );
         let source = &self.config["quote_source"];
         let kind = source["kind"].as_str().context("缺少模拟行情来源")?;
         let mut starts = json!({});
@@ -133,14 +139,13 @@ impl Local {
                 let q = &book.quotes[s];
                 let mut params = parameters[s].take();
                 ensure!(params.is_object(), "{s} 缺少保证金和费率参数");
-                if let Some(mode) = self.config["follow_margin_mode"]
-                    .as_str()
-                    .filter(|m| *m != "account")
-                {
-                    params["isolated"] = json!(mode == "isolated");
-                }
-                if !self.config["follow_leverage"].is_null() {
+                let rule = &self.config["contract_rules"]["overrides"][s];
+                if rule.is_null() {
+                    params["isolated"] = json!(self.config["follow_margin_mode"] == "isolated");
                     params["leverage"] = self.config["follow_leverage"].clone();
+                } else {
+                    params["isolated"] = rule["isolated"].clone();
+                    params["leverage"] = rule["leverage"].clone();
                 }
                 batch.push(json!({"symbol":s,"mark":q["mark_price"],"rate":q["quote_to_base_rate"],"params":params}));
             }

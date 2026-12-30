@@ -62,7 +62,7 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
       {value.quoteKind === 'gm' && <SignalGmConnection draft={value} errors={quoteErrors} onChange={update} />}
       {value.quoteKind === 'broker' && <div className="grid gap-1.5 border-t border-line pt-4">
         <h2 className="text-base font-semibold text-ink-1">公共行情</h2>
-        <p className="text-sm text-ink-2">自动读取最新价、标记价和盘口。持仓期间自动补取资金费。选择来源账户时沿用该账户的网络和代理。</p>
+        <p className="text-sm text-ink-2">自动读取最新价、标记价和盘口。持仓期间自动补取资金费。</p>
       </div>}
       {(value.quoteKind === 'ctp' || value.quoteKind === 'tq') && <SignalFuturesConnection
         broker_type={value.quoteKind} draft={value} onChange={update}
@@ -104,7 +104,7 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
     </div>}
     {custom && functionEntry ? functionEntry : <SignalSetupColumns footer={quoteFooter} sidebar={value.quoteKind && (
       <SignalQuoteTest key={value.quoteKind} draft={value} examples={exampleSymbols} onValidate={onValidateQuotes}
-        onFrontHint={value.quoteKind === 'ctp' && value.quoteAccountId == null ? setFrontHint : undefined}
+        onFrontHint={value.quoteKind === 'ctp' ? setFrontHint : undefined}
         onReveal={line => quoteEditor.current?.revealLine(line)} />
     )}>{quoteFields}</SignalSetupColumns>}
   </div>

@@ -14,13 +14,25 @@ export function SignalMarginTiers({ value, onChange }: {
   onChange: (patch: Partial<SignalDraft>) => void
 }) {
   const rows = value.tiers
+  function update(tiers: SignalDraft['tiers']) {
+    const symbols = new Set(tiers.map(row => row.symbol.trim()))
+    onChange({ tiers, overrides: Object.fromEntries(Object.entries(value.overrides).filter(([symbol]) => symbols.has(symbol))) })
+  }
   return <>
-    <Row label="模拟手续费" hint="开仓和平仓均收取">
+    <Row label="默认手续费" hint="开仓和平仓均收取">
       <label className="flex items-center gap-2 text-sm text-ink-2">
         <input className={TEXT + ' max-w-28 text-right'} aria-label="模拟手续费" inputMode="decimal"
           value={value.followFeeBps} onChange={e => onChange({ followFeeBps: e.target.value })} />bp
       </label>
     </Row>
+    {Object.entries(value.overrides).map(([symbol, rule]) => <Row key={symbol} label={symbol}
+      hint={`${rule.isolated ? '逐仓' : '全仓'} · ${rule.leverage}× · ${rule.fee_bps} bp`}>
+      <button type="button" className="text-sm text-accent" onClick={() => {
+        const overrides = { ...value.overrides }
+        delete overrides[symbol]
+        onChange({ overrides })
+      }}>改用默认值</button>
+    </Row>)}
     <div className="@container grid min-w-0 gap-2 border-b border-line py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-medium">维持保证金档位</h3>
@@ -36,12 +48,12 @@ export function SignalMarginTiers({ value, onChange }: {
             <span className={i ? '@min-[36rem]:sr-only' : ''}>{label}</span>
             <input className={TEXT + ' min-w-0 text-ink-1'} aria-label={`第${i + 1}行${label}`}
               inputMode={key === 'symbol' ? 'text' : 'decimal'} value={row[key]} autoComplete="off"
-              onChange={e => onChange({ tiers: rows.map((item, index) => index === i ? { ...row, [key]: e.target.value } : item) })} />
+              onChange={e => update(rows.map((item, index) => index === i ? { ...row, [key]: e.target.value } : item))} />
           </label>)}
         </div>
         <button type="button" aria-label={`删除第${i + 1}行档位`} disabled={rows.length === 1}
           className="grid size-10 place-items-center rounded-md text-ink-2 hover:bg-fill disabled:opacity-40"
-          onClick={() => onChange({ tiers: rows.filter((_, index) => index !== i) })}>
+          onClick={() => update(rows.filter((_, index) => index !== i))}>
           <Trash2 size={15} aria-hidden />
         </button>
       </div>)}

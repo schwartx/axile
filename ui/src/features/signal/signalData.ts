@@ -18,7 +18,7 @@ const CTP_FRONT_CONSTRAINTS: BrokerAccountFieldConstraints = {
 export type SignalQuoteSource =
   | { kind: 'gm'; token: string; connection_mode: 'terminal' | 'service'; serv_addr: string | null; terminal_path?: string }
   | { kind: 'tushare'; token: string; url: string }
-  | { kind: 'ctp'; md_front?: string; account_id?: number | null }
+  | { kind: 'ctp'; md_front: string }
   | { kind: 'broker'; broker_type: string }
   | { kind: 'tq'; tq_username: string; tq_password: string }
   | { kind: 'custom'; code: string }
@@ -47,10 +47,14 @@ export interface SignalAssetSnapshot {
   positions: Position[] | null
 }
 
-type MarginMode = 'account' | 'cross' | 'isolated'
+type MarginMode = 'cross' | 'isolated'
 
 interface Tier { cap: number; rate: number; leverage: number }
-interface ContractRules { broker_type: string; fee_bps: number; tiers: Record<string, Tier[]> }
+type Overrides = Record<string, { leverage: number; isolated: boolean; fee_bps: number }>
+interface ContractRules { broker_type: string; fee_bps: number; tiers: Record<string, Tier[]>; overrides?: Overrides }
+export function tierDrafts(symbol: string, tiers: Tier[]): TierDraft[] {
+  return tiers.map(t => ({ symbol, cap: String(t.cap), percent: String(Number((t.rate * 100).toPrecision(15))), leverage: String(t.leverage) }))
+}
 export interface TierDraft { symbol: string; cap: string; percent: string; leverage: string }
 export const emptyTier: TierDraft = { symbol: '*', cap: '', percent: '', leverage: '' }
 
@@ -59,8 +63,7 @@ export interface SignalSettings {
   manual_assets: Pick<SignalAssetSnapshot, 'currency'> | null
   follow_fee_bps?: number
   follow_hedge?: boolean
-  follow_account_id?: number | null
-  follow_margin_mode?: MarginMode
+  follow_margin_mode?: MarginMode | 'account'
   follow_leverage?: number | null
   follow_today_first?: boolean
   follow_single_margin?: boolean
@@ -93,16 +96,14 @@ export interface SignalDraft {
   positionsKnown: boolean
   followFeeBps: string
   followHedge: boolean
-  independentParameters: boolean
+  overrides: Overrides
   tiers: TierDraft[]
-  followAccountId: number | null
   executionTimeout: string
   followMarginMode: MarginMode
-  followLeverage: string | null
+  followLeverage: string
   followTodayFirst: boolean
   followSingleMargin: boolean
   quoteBroker: string
-  quoteAccountId: number | null
   positions: PositionDraft[]
   quoteKind: SignalQuoteSource['kind'] | ''
   gmToken: string
@@ -119,10 +120,9 @@ export interface SignalDraft {
 
 export const initialSignalDraft: SignalDraft = {
   equity: '', cash: '', currency: 'CNY', positionsKnown: false, followFeeBps: '5', followHedge: false, positions: [],
-  // 首次查询百余份合约的规格、保证金和手续费需共用柜台限频。
-  independentParameters: false, tiers: [emptyTier],
-  executionTimeout: '1200', followAccountId: null, followMarginMode: 'account', followLeverage: null,
-  followTodayFirst: false, followSingleMargin: false, quoteBroker: '', quoteAccountId: null,
+  overrides: {}, tiers: [emptyTier],
+  executionTimeout: '1200', followMarginMode: 'cross', followLeverage: '1',
+  followTodayFirst: false, followSingleMargin: false, quoteBroker: '',
   quoteKind: 'gm', gmToken: '', gmMode: 'service', gmTerminalPath: '', gmAddress: '', tushareToken: '', tushareUrl: TUSHARE_API_URL,
   md_front: '', tq_username: '', tq_password: '',
   quoteCode: `from axile.algorithms.utils.clock import clock_now
@@ -163,13 +163,11 @@ export function signalSettingsDraft(config: SignalSettings, currency = initialSi
   const quotes = config.quote_source
   return {
     ...initialSignalDraft,
-    independentParameters: Boolean(config.contract_rules),
-    tiers: config.contract_rules ? Object.entries(config.contract_rules.tiers).flatMap(([symbol, rows]) =>
-      rows.map(t => ({ symbol, cap: String(t.cap), percent: String(Number((t.rate * 100).toPrecision(15))), leverage: String(t.leverage) }))) : [emptyTier],
+    overrides: config.contract_rules?.overrides ?? {},
+    tiers: config.contract_rules ? Object.entries(config.contract_rules.tiers).flatMap(([symbol, rows]) => tierDrafts(symbol, rows)) : [emptyTier],
     followHedge: config.follow_hedge ?? false,
-    followAccountId: config.follow_account_id ?? null,
-    followMarginMode: config.follow_margin_mode ?? 'account',
-    followLeverage: config.follow_leverage == null ? null : String(config.follow_leverage),
+    followMarginMode: config.follow_margin_mode === 'isolated' ? 'isolated' : 'cross',
+    followLeverage: String(config.follow_leverage ?? 1),
     followTodayFirst: config.follow_today_first ?? false,
     followSingleMargin: config.follow_single_margin ?? false,
     followFeeBps: String(config.contract_rules?.fee_bps ?? config.follow_fee_bps ?? initialSignalDraft.followFeeBps),
@@ -181,7 +179,7 @@ export function signalSettingsDraft(config: SignalSettings, currency = initialSi
       gmAddress: quotes.serv_addr ?? '',
     } : {}),
     ...(quotes.kind === 'tushare' ? { tushareToken: quotes.token, tushareUrl: quotes.url } : {}),
-    ...(quotes.kind === 'ctp' ? { md_front: quotes.md_front ?? '', quoteAccountId: quotes.account_id ?? null } : {}),
+    ...(quotes.kind === 'ctp' ? { md_front: quotes.md_front ?? '' } : {}),
     quoteBroker: config.contract_rules?.broker_type ?? (quotes.kind === 'broker' ? quotes.broker_type : ''),
     ...(quotes.kind === 'tq' ? { tq_username: quotes.tq_username, tq_password: quotes.tq_password } : {}),
     ...(quotes.kind === 'custom' ? { quoteCode: quotes.code } : {}),
@@ -215,7 +213,6 @@ export function signalQuoteErrors(draft: SignalDraft): SignalQuoteErrors {
     case 'broker':
       return draft.quoteBroker ? {} : { quoteKind: '请选择行情交易接口' }
     case 'ctp':
-      if (draft.quoteAccountId != null) return {}
       return {
         md_front: connectionValueError({ kind: 'endpoint', value: draft.md_front, required: true, label: '行情前置', constraints: CTP_FRONT_CONSTRAINTS }),
       }
@@ -245,9 +242,7 @@ export function signalQuoteConfig(draft: SignalDraft): SignalQuoteSource {
     case 'broker':
       return { kind: 'broker', broker_type: draft.quoteBroker }
     case 'ctp':
-      return draft.quoteAccountId != null
-        ? { kind: 'ctp', account_id: draft.quoteAccountId }
-        : { kind: 'ctp', md_front: draft.md_front.trim() }
+      return { kind: 'ctp', md_front: draft.md_front.trim() }
     case 'tq':
       return { kind: 'tq', tq_username: draft.tq_username, tq_password: draft.tq_password }
     case 'custom':
@@ -267,21 +262,10 @@ export interface SignalAccountErrors {
   positions?: Record<string, SignalPositionErrors>
 }
 
-export function parameterSource(accountId: number | null, independent: boolean) {
-  const manual = independent && accountId == null
-  return {
-    followAccountId: accountId,
-    followMarginMode: (manual ? 'cross' : 'account') as MarginMode,
-    followLeverage: manual ? '1' : null,
-  }
-}
-
 export function parameterError(draft: SignalDraft, domestic: boolean): string | undefined {
   if (domestic) return
   const leverage = Number(draft.followLeverage)
-  if (draft.followLeverage !== null && (!Number.isSafeInteger(leverage) || leverage < 1)) return '合约杠杆须为正整数'
-  if (draft.followAccountId != null) return
-  if (!draft.independentParameters) return '请选择合约参数账户'
+  if (!Number.isSafeInteger(leverage) || leverage < 1) return '合约杠杆须为正整数'
   const fee = amount(draft.followFeeBps)
   if (!(fee >= 0 && fee <= 10000)) return '请输入 0 到 10000 之间的手续费基点数'
   const previous = new Map<string, Tier>()
@@ -294,23 +278,26 @@ export function parameterError(draft: SignalDraft, domestic: boolean): string | 
     if (!(cap > (last?.cap ?? 0))) return label + '名义价值上限须为正数且逐档递增'
     if (!(rate > 0 && rate < 1 && rate >= (last?.rate ?? 0))) return label + '维持保证金率须在 0% 到 100% 之间且不能递减'
     if (!Number.isSafeInteger(max) || max < 1 || max > (last?.leverage ?? 4294967295)) return label + '最高杠杆须为正整数且不能递增'
-    if (!last && leverage > max) return label + '首档最高杠杆低于合约杠杆'
+    if (!last && (draft.overrides[symbol]?.leverage ?? leverage) > max) return label + '首档最高杠杆低于合约杠杆'
     previous.set(symbol, { cap, rate, leverage: max })
   }
 }
 
 export function parameterConfig(draft: SignalDraft, domestic: boolean) {
-  const manual = !domestic && draft.followAccountId == null
   const tiers: Record<string, Tier[]> = Object.create(null)
-  if (manual) for (const row of draft.tiers) {
+  if (!domestic) for (const row of draft.tiers) {
     const rows = tiers[row.symbol.trim()] ??= []
     rows.push({ cap: amount(row.cap), rate: amount(row.percent) / 100, leverage: Number(row.leverage) })
   }
+  const overrides = Object.fromEntries(Object.keys(tiers).sort().filter(symbol => draft.overrides[symbol])
+    .map(symbol => [symbol, draft.overrides[symbol]!]))
   return {
-    follow_account_id: draft.followAccountId,
-    follow_margin_mode: draft.followMarginMode,
-    follow_leverage: draft.followLeverage == null ? null : Number(draft.followLeverage),
-    contract_rules: manual ? { broker_type: draft.quoteBroker, tiers: Object.fromEntries(Object.entries(tiers).sort(([a], [b]) => a.localeCompare(b))), fee_bps: amount(draft.followFeeBps) } : null,
+    follow_margin_mode: domestic ? 'account' as const : draft.followMarginMode,
+    follow_leverage: domestic ? null : Number(draft.followLeverage),
+    contract_rules: domestic ? null : {
+      broker_type: draft.quoteBroker, fee_bps: amount(draft.followFeeBps), overrides,
+      tiers: Object.fromEntries(Object.entries(tiers).sort(([a], [b]) => a.localeCompare(b))),
+    },
   }
 }
 

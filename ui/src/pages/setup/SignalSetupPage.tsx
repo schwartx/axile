@@ -14,11 +14,10 @@ import { defaultTimerEditorState, describeCron, timerEditorError, timerStateToCr
 import { flowOf } from '@/features/setup/steps'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { WizardHeading, WizardNav, WizardPage, WizardTimerPage } from '@/features/setup/WizardNav'
-import { preferredSignalAccount } from '@/features/signal/signalAccountSources'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalSources } from '@/features/signal/SignalSources'
-import { initialSignalDraft, parameterSource, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
+import { initialSignalDraft, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
 import { useWizardCreation } from '@/stores/wizard'
 import { useRemountFade, withViewTransition } from '@/lib/viewTransition'
 import { useBrokerCatalogStore } from '@/stores/brokers'
@@ -46,7 +45,6 @@ export function SignalSetupPage() {
   const [leverage, setLeverage] = useState({ long: '1', short: '1' })
   const [portfolioId, setPortfolioId] = useState<number | null>(null)
   const [data, setData] = useState(initialSignalDraft)
-  const parameterName = useDomainStore(state => state.accounts?.find(item => item.account_id === data.followAccountId)?.name)
   const [showQuoteErrors, setShowQuoteErrors] = useState(false)
   const [showAccountErrors, setShowAccountErrors] = useState(false)
   const selectedMarket = descriptor?.market
@@ -70,13 +68,9 @@ export function SignalSetupPage() {
     setMarket(nextMarket)
     setPortfolioId(null)
     const broker_type = next.market.id === 'cn_futures' ? 'ctp' : next.broker_type
-    const source = broker_type === 'ctp' || next.signal_parameters ? preferredSignalAccount(broker_type) : null
     setData({
       ...initialSignalDraft, currency: next.currency, quoteBroker: broker_type,
       quoteKind: signalQuoteOptions(next.market.id, catalog ?? [])[0]!.value,
-      quoteAccountId: broker_type === 'ctp' ? source : null,
-      independentParameters: Boolean(next.independent_parameters),
-      ...parameterSource(broker_type === 'ctp' ? null : source, Boolean(next.independent_parameters)),
     })
     setTimerDraft(null)
     setShowQuoteErrors(false)
@@ -238,18 +232,15 @@ export function SignalSetupPage() {
             <dt>{market === 'cn_stock' ? '模拟手续费率' : '模拟持仓模式'}</dt>
               <dd>{market === 'cn_stock' ? `${data.followFeeBps} bp` : data.followHedge ? '双向持仓' : '单向持仓'}</dd>
             {market !== 'cn_stock' && <>
-              <dt>合约参数来源</dt>
-              <dd>{data.followAccountId == null ? '独立配置' : `只读 · ${parameterName ?? data.followAccountId}`}</dd>
               {market === 'cn_futures' ? <>
                 <dt>平仓顺序</dt>
                 <dd>{data.followTodayFirst ? '先平今' : '先平昨'}</dd>
                 {data.followHedge && <><dt>双向保证金</dt><dd>{data.followSingleMargin ? '取较大一侧' : '双向相加'}</dd></>}
               </> : <>
-                {data.followAccountId == null && <><dt>模拟费率</dt><dd>{data.followFeeBps} bp · {data.tiers.length} 个保证金档位</dd></>}
-                <dt>保证金模式</dt>
-                <dd>{{ account: '按合约', isolated: '逐仓', cross: '全仓' }[data.followMarginMode]}</dd>
-                <dt>合约杠杆</dt>
-                <dd>{data.followLeverage === null ? '按合约' : `${data.followLeverage}×`}</dd>
+                <dt>默认费率</dt><dd>{data.followFeeBps} bp</dd>
+                <dt>默认保证金</dt>
+                <dd>{data.followMarginMode === 'isolated' ? '逐仓' : '全仓'} · {data.followLeverage}×</dd>
+                <dt>合约参数</dt><dd>{Object.keys(data.overrides).length} 份单独设置 · {data.tiers.length} 个保证金档位</dd>
               </>}
             </>}
             <dt>定时任务</dt>

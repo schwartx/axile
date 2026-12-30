@@ -67,7 +67,7 @@ impl<'a> Trade<'a> {
     fn run_open_market(&mut self, market: &MarketSession) -> Result<Option<Value>> {
         let account = self.account;
         account.current()?;
-        if account.signals.is_some() {
+        if account.plugin.manifest["signal"] == true {
             account.load_simulation()?;
         } else {
             account.connect(false, false)?;

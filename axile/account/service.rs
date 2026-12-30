@@ -39,7 +39,6 @@ async fn dispatch(
             read::<Empty>(input)?;
             Identity {
                 protocol: super::PROTOCOL_VERSION,
-                signal_account: account.signals.is_some(),
                 account_id: account.account_id,
                 instance_id: account.instance.clone(),
                 config_key: account.key.clone(),
@@ -257,7 +256,7 @@ impl Account {
         use pb::*;
         match method {
             "Connect" | "Disconnect" => {
-                if self.signals.is_some() {
+                if self.plugin.manifest["signal"] == true {
                     return Err(Error::unsupported("调仓信号无需交易连接"));
                 }
                 self.current()?;
@@ -276,33 +275,31 @@ impl Account {
                     self.with_query(|broker| broker.query_json("income", json!(date.day)))?;
                 Ok(IncomeStatement { rows }.encode_to_vec())
             }
-            "GetSignalParameters" => {
-                let request: Symbols = read(input)?;
-                let parameters = self.with_query(|broker| {
-                    if self.plugin.id() != "ctp" {
-                        return Ok(broker
-                            .query("signal_parameters", json!(request.symbols))?
-                            .value);
-                    }
-                    let mut rows = json!({});
-                    for (symbol, spec) in broker.specs(&request.symbols)? {
-                        let mut rates = broker
-                            .query(
-                                "signal_rates",
-                                json!({"symbol":spec.symbol,"exchange":spec.exchange}),
-                            )?
-                            .value;
-                        rates["volume_multiple"] = json!(spec.multiplier);
-                        rates["tick"] = json!(spec.tick);
-                        rows[symbol] = rates;
-                    }
-                    Ok(rows)
-                })?;
-                Ok(SignalParameters {
-                    parameters: Some(serde_json::from_value(parameters)?),
-                    ..Default::default()
+            "GetSimulationRules" => {
+                let symbols = read::<Symbols>(input)?.symbols;
+                if self.plugin.manifest["simulation_import"] != true {
+                    return Err(Error::unsupported("该交易接口不支持导入模拟参数"));
                 }
-                .encode_to_vec())
+                if !(1..=10).contains(&symbols.len())
+                    || symbols
+                        .iter()
+                        .any(|s| s.is_empty() || !super::orders::valid_symbol(s))
+                {
+                    return Err(Error::invalid("请指定 1 至 10 个有效合约"));
+                }
+                let data =
+                    self.with_query(|broker| broker.query("simulation_rules", json!(symbols)))?;
+                let rows: Vec<SimulationRule> = serde_json::from_value(data.value)?;
+                if rows.len() != symbols.len()
+                    || symbols.iter().any(|symbol| {
+                        !rows
+                            .iter()
+                            .any(|r| &r.symbol == symbol && !r.tiers.is_empty())
+                    })
+                {
+                    return Err(Error::invalid("来源账户返回的模拟参数不完整"));
+                }
+                Ok(SimulationRules { rows }.encode_to_vec())
             }
             "GetMarginRates" | "GetCommissionRates" | "GetSignalRates" => {
                 let symbol = read::<Symbol>(input)?.symbol;

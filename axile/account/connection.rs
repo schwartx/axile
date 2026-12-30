@@ -246,7 +246,7 @@ impl Account {
     }
 
     pub(crate) fn connection_frame(&self) -> Result<pb::Connection> {
-        if self.signals.is_some() {
+        if self.plugin.manifest["signal"] == true {
             return Ok(pb::Connection {
                 ready: self.ready()?,
                 sampled_at_ms: self.clock.ms(),
@@ -294,7 +294,7 @@ impl Account {
     }
 
     pub fn ready(&self) -> Result<bool> {
-        if self.signals.is_some() {
+        if self.plugin.manifest["signal"] == true {
             return Ok(self.active()
                 && self
                     .ledger
@@ -316,7 +316,7 @@ impl Account {
         {
             return false;
         }
-        if self.signals.is_some() {
+        if self.plugin.manifest["signal"] == true {
             return true;
         }
         let state = self.connection.lock().unwrap();
@@ -606,7 +606,7 @@ impl Account {
     }
 
     fn recover_connection(&self) -> Result<Option<f64>> {
-        if self.signals.is_some() {
+        if self.plugin.manifest["signal"] == true {
             return Ok(None);
         }
         let broker = self.broker_state()?;

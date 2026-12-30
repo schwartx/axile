@@ -437,7 +437,7 @@ impl Account {
             self.clock.clone(),
         )?;
         // 连接完成前不对外提供实例，避免合约查询与登录交错。
-        if self.signals.is_none() {
+        if self.plugin.manifest["signal"] != true {
             session.query("connect", json!({"login":login}))?;
         }
         let broker = Arc::new(session);

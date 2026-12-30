@@ -130,13 +130,12 @@ async fn prepare(
     replay: bool,
     copy: bool,
 ) -> Result<(Value, Value)> {
-    let path = app.database()?;
     let default = app.config["default_account_notification_code"]
         .as_str()
         .unwrap()
         .to_owned();
     tokio::task::spawn_blocking(move || {
-        let fields = crate::runtime::prepare_creation(&path, &mut account, replay, copy, &default)
+        let fields = crate::runtime::prepare_creation(&mut account, replay, copy, &default)
             .map_err(|e| Error::invalid(e.message))?;
         Ok((account, fields))
     })

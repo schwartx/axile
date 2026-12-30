@@ -143,14 +143,10 @@ impl Operation {
                 "history"
             }
             "GetSettlementInfo" => "settlement",
-            "QueryPlugin"
-            | "GetSignalParameters"
-            | "GetSignalRates"
-            | "GetRepairTrades"
-            | "GetMarginRates"
-            | "GetCommissionRates"
-            | "GetValuationQuotes"
-            | "GetInstruments" => "market",
+            "QueryPlugin" | "GetSimulationRules" | "GetSignalRates" | "GetRepairTrades"
+            | "GetMarginRates" | "GetCommissionRates" | "GetValuationQuotes" | "GetInstruments" => {
+                "market"
+            }
             "UpdateConfig" => "config",
             "CancelOrder" => "cancel",
             _ => return None,

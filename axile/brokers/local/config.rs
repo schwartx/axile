@@ -1,4 +1,4 @@
-//! 本地模拟的账户草稿和行情测试共用输入边界。只读取清单和来源账户，不连接柜台。
+//! 本地模拟的账户草稿和行情测试共用输入边界。只读取清单，不连接柜台。
 use super::{ctp_market_config, resolve, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,7 +16,6 @@ struct Settings {
     follow_fee_bps: f64,
     #[serde(default)]
     follow_hedge: bool,
-    follow_account_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contract_rules: Option<ContractRules>,
     #[serde(default = "margin")]
@@ -35,6 +34,16 @@ struct ContractRules {
     broker_type: String,
     fee_bps: f64,
     tiers: std::collections::BTreeMap<String, Vec<MarginTier>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    overrides: std::collections::BTreeMap<String, ContractOverride>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ContractOverride {
+    fee_bps: f64,
+    leverage: u32,
+    isolated: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -50,7 +59,20 @@ impl ContractRules {
         if !(0.0..=10000.).contains(&self.fee_bps) || self.tiers.is_empty() {
             return Err(Error::invalid("请填写有效的模拟手续费和维持保证金档位"));
         }
+        for (symbol, rule) in &self.overrides {
+            if symbol == "*"
+                || !self.tiers.contains_key(symbol)
+                || rule.leverage == 0
+                || !(0.0..=10000.).contains(&rule.fee_bps)
+            {
+                return Err(Error::invalid(format!("{symbol} 模拟合约参数无效")));
+            }
+        }
         for (symbol, tiers) in &self.tiers {
+            let leverage = self
+                .overrides
+                .get(symbol)
+                .map_or(leverage, |r| u64::from(r.leverage));
             if symbol.trim().is_empty() || symbol.trim() != symbol || tiers.is_empty() {
                 return Err(Error::invalid("请填写合约和维持保证金档位"));
             }
@@ -128,7 +150,6 @@ struct Source {
     kind: String,
     #[serde(default)]
     broker_type: String,
-    account_id: Option<i64>,
     #[serde(default)]
     token: String,
     #[serde(default = "terminal")]
@@ -158,13 +179,7 @@ impl Source {
         let valid = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
         let expected = match self.kind.as_str() {
             "ctp" => {
-                if let Some(id) = self.account_id {
-                    if id <= 0 {
-                        return Err(Error::invalid("请选择 CTP 行情账户"));
-                    }
-                } else {
-                    ctp_market_config(&json!({"md_front":self.md_front}))?;
-                }
+                ctp_market_config(&json!({"md_front":self.md_front}))?;
                 "cn_futures".to_owned()
             }
             "broker" => {
@@ -252,20 +267,17 @@ pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
     if !(0.0..=10000.).contains(&data.follow_fee_bps) {
         return Err(Error::invalid("模拟手续费率必须在 0 到 10000 bp 之间"));
     }
-    if data.follow_account_id.is_some_and(|id| id <= 0)
-        || data.follow_leverage == Some(0)
+    if data.follow_leverage == Some(0)
         || !matches!(
             data.follow_margin_mode.as_str(),
             "account" | "cross" | "isolated"
         )
     {
-        return Err(Error::invalid("合约参数账户、杠杆或保证金模式无效"));
+        return Err(Error::invalid("合约杠杆或保证金模式无效"));
     }
     if let Some(rules) = &data.contract_rules {
-        if data.follow_account_id.is_some() || data.follow_margin_mode == "account" {
-            return Err(Error::invalid(
-                "独立配置需指定保证金模式，不能同时指定参数来源账户",
-            ));
+        if data.follow_margin_mode == "account" {
+            return Err(Error::invalid("请指定模拟保证金模式"));
         }
         rules.validate(
             data.follow_leverage
