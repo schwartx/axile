@@ -16,6 +16,13 @@ type ImportProgress = {
   preview: ContractDraft[]
   failed: string[]
   done: number
+  elapsedMs: number
+}
+
+function remainingTime({ done, elapsedMs, rules }: ImportProgress) {
+  if (done < 5) return
+  const seconds = Math.ceil(elapsedMs / done * (rules.rows.length - done) / 1000)
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
 }
 
 export function SignalRuleImport({ value, apply, close }: {
@@ -53,15 +60,18 @@ export function SignalRuleImport({ value, apply, close }: {
         const failed = rules.missing.filter(include)
         batch = {
           rules: { ...rules, rows: rules.rows.filter(row => include(row.symbol)), missing: failed },
-          preview: [], failed, done: 0,
+          preview: [], failed, done: 0, elapsedMs: 0,
         }
         setProgress(batch)
       }
       const { rows, instanceId } = batch.rules
       while (batch.done < rows.length) {
         const { symbol, leverage, isolated, tiers } = rows[batch.done]
+        const start = performance.now()
         const { feeBps } = await command(source, 'getSimulationFee', { symbol, instanceId }, options)
-        const next: ImportProgress = { ...batch, done: batch.done + 1 }
+        const next: ImportProgress = {
+          ...batch, done: batch.done + 1, elapsedMs: batch.elapsedMs + (performance.now() - start),
+        }
         const row = { symbol, tiers: tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })) }
         if (feeBps != null && feeBps >= 0 && feeBps <= 10000 && leverage > 0 && !contractError(row, leverage)) {
           next.preview = [...batch.preview, { ...row, override: { leverage, isolated, fee_bps: feeBps } }]
@@ -82,6 +92,8 @@ export function SignalRuleImport({ value, apply, close }: {
   const total = rules ? rules.rows.length + rules.missing.length : 0
   const processed = preview.length + failed.length
   const complete = !!rules && processed === total
+  const symbol = progress?.rules.rows[progress.done]?.symbol
+  const remaining = pending && progress && symbol ? remainingTime(progress) : undefined
   const hedge = scope === 'all' && rules ? rules.hedge : value.followHedge
   const replaced = preview.filter(row => existing.has(row.symbol)).length
   function confirm() {
@@ -115,10 +127,18 @@ export function SignalRuleImport({ value, apply, close }: {
       </fieldset>
       <p className="text-xs text-ink-2">{scope === 'missing' ? '仅补齐正在交易且本地未配置的合约，保留已有参数和持仓模式。'
         : '读取所有正在交易的合约，更新同名合约参数和持仓模式。'}手续费逐个读取，保存后不自动同步。</p>
-      {(pending || progress) && <div className="grid gap-2">
-        <span role="status">{!rules ? '正在读取合约列表…' : !total && !failed.length ? '没有需要导入的合约'
-          : `已读取 ${processed} / ${total} · 成功 ${preview.length} · 失败 ${failed.length}`}</span>
-        {pending && <StatementProgress label="手续费读取进度" done={processed} total={total} />}
+      {(pending || progress) && <div className="grid min-w-0 gap-2 tabular-nums">
+        {!complete && <>
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className="truncate" title={symbol}>{!pending ? '读取已暂停' : symbol ? `正在读取 ${symbol}` : '正在读取合约列表…'}</span>
+            {remaining && <span className="shrink-0 text-xs text-ink-2">预计剩余 {remaining}</span>}
+          </div>
+          <StatementProgress label="合约参数读取进度" done={processed} total={total} flowing={pending} />
+        </>}
+        {rules && <div role="status" className="flex justify-between gap-2 text-xs text-ink-2">
+          <span>{total ? `已读取 ${processed} / ${total}` : '没有需要导入的合约'}</span>
+          {total > 0 && <span>成功 {preview.length} · 失败 {failed.length}</span>}
+        </div>}
       </div>}
       {error && <p role="alert" className="text-warn">{error}</p>}
       {complete && <>
