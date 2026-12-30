@@ -30,8 +30,12 @@ impl Order {
     }
 
     pub(crate) fn frozen(&self) -> f64 {
+        self.frozen_at(self.traded())
+    }
+
+    fn frozen_at(&self, traded: f64) -> f64 {
         if self.freezes() {
-            self.remaining()
+            self.state.view(self.info.volume, traded).remaining
         } else {
             0.
         }
@@ -496,9 +500,7 @@ impl Account {
         let Some(live) = &mut self.live else {
             return Err(true);
         };
-        let fill = order.state.view(order.info.volume, traded);
-        let after = if order.freezes() { fill.remaining } else { 0. };
-        let change = after - before;
+        let change = order.frozen_at(traded) - before;
         if let Some(close) = order.close {
             if change != 0. {
                 live.freeze(&key.0, close, change);

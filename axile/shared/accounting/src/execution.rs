@@ -644,7 +644,7 @@ impl Resident {
             }
             .into();
             info.direction = if r.buy { BUY } else { SELL }.into();
-            info.order_type = if r.market { LIMIT_ORDER } else { MARKET_ORDER }.into();
+            info.order_type = if r.market { MARKET_ORDER } else { LIMIT_ORDER }.into();
             info.volume = r.qty;
             info.price = r.price;
             info.created.clone_from(&sampled);

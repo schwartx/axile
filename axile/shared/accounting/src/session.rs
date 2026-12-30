@@ -8,31 +8,10 @@ use super::{
 use crate::activity::{OrderInfo, Shared, Update};
 use crate::order_state::{FinishReason, OrderState};
 use chrono::{DateTime, FixedOffset};
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub type FillKey = (String, String, String, String);
 pub type Fill = (String, String, f64, f64, f64);
-
-// 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
-fn limit_update(old: &Order, info: &OrderInfo) -> Option<(Ordering, DateTime<FixedOffset>)> {
-    let prior = &old.info;
-    if old.state == OrderState::Unobserved
-        || prior.order_type != crate::activity::LIMIT_ORDER
-        || !info.same_client_order(prior)
-        || info.exchange_order_id != prior.exchange_order_id
-        || info.offset != prior.offset
-        || info.native_symbol != prior.native_symbol
-        || info.native_identity != prior.native_identity
-        || info.exchange_time.as_ref() != Some(&info.updated)
-        || prior.exchange_time.as_ref() != Some(&prior.updated)
-    {
-        return None;
-    }
-    let before = prior.exchange_time()?;
-    let after = info.exchange_time()?;
-    Some((after.cmp(&before), after))
-}
 
 struct Report {
     order: Shared<Order>,
@@ -485,7 +464,7 @@ impl Resident {
         if state.reported() != 0. || next.avg_price != 0. || !self.owns_unfilled(key, old) {
             return Err(Conflict);
         }
-        let Some((Ordering::Greater, updated)) = limit_update(old, next) else {
+        let Some(updated) = old.amendment_time(next) else {
             return Err(Conflict);
         };
         let (volume, price) = (next.volume, next.price);
@@ -550,33 +529,27 @@ impl Resident {
         }
         let entity = self.account.entity(&key);
         let mut order = entity.write();
-        let increased = state.reported() > order.state.reported();
-        let resized = order.state != OrderState::Unobserved
-            && !crate::execution::same_fill(order.info.volume, next.volume);
         let submitted = matches!(source, Update::Submission { .. });
         let query = matches!(source, Update::Query { .. });
-        let update = match source {
-            Update::Submission { .. } => source,
-            Update::Query { stale: true } if !increased => return Ok(false),
-            Update::Query { stale: true } => source,
-            _ if self.can_amend_order(&key, &order) => match limit_update(&order, &next) {
-                Some((Ordering::Less, _)) if !increased => return Ok(false),
-                Some((Ordering::Greater, _)) if resized && !order.terminal() => Update::Amendment,
-                _ => source,
-            },
-            _ if resized && self.session.execution.owned.contains_key(&key) => {
-                match self.verify_withdrawal(&key, &order, &next, state) {
-                    Ok(()) => Update::Amendment,
-                    Err(blocked) => {
-                        self.session
-                            .execution
-                            .blocked_resizes
-                            .insert(key.clone(), blocked);
-                        source
-                    }
+        let resized = order.state != OrderState::Unobserved
+            && !crate::execution::same_fill(order.info.volume, next.volume);
+        let update = if submitted || matches!(source, Update::Query { stale: true }) {
+            source
+        } else if self.can_amend_order(&key, &order) {
+            Update::Amendable
+        } else if resized && self.session.execution.owned.contains_key(&key) {
+            match self.verify_withdrawal(&key, &order, &next, state) {
+                Ok(()) => Update::Amendable,
+                Err(blocked) => {
+                    self.session
+                        .execution
+                        .blocked_resizes
+                        .insert(key.clone(), blocked);
+                    source
                 }
             }
-            _ => source,
+        } else {
+            source
         };
         let binding = self.session.order_binding(&key, &next)?;
         let before = order.frozen();
@@ -603,6 +576,7 @@ impl Resident {
         let side = order.close;
         let delta = order.frozen() - before;
         let terminal = order.terminal();
+        let increased = order.state.reported() > prior.0.reported();
         drop(order);
         self.session.bind(binding, &key.1);
         if changed_exposure {

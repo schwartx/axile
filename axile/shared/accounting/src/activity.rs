@@ -242,7 +242,7 @@ impl OrderInfo {
     }
 
     // 快照可能省略身份字段，已绑定的身份不可由下一帧改写。
-    fn complete_from(&mut self, old: &Self) -> Result<(), Conflict> {
+    fn complete_identity(&mut self, old: &Self) -> Result<(), Conflict> {
         for (value, prior) in [
             (&mut self.direction, &old.direction),
             (&mut self.trading_day, &old.trading_day),
@@ -266,7 +266,7 @@ impl OrderInfo {
         if self.offset.is_empty() {
             self.offset.clone_from(&old.offset);
         }
-        if old.conversion.is_some() {
+        if self.conversion.is_none() {
             self.conversion.clone_from(&old.conversion);
         }
         if let Some(prior) = &old.native_identity {
@@ -284,7 +284,7 @@ impl OrderInfo {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Update {
     Report,
-    Amendment,
+    Amendable,
     Query {
         stale: bool,
     },
@@ -301,6 +301,7 @@ pub struct Order {
     pub(crate) close_today: Option<bool>,
     pub(crate) submitted: bool,
     pub(crate) replaced: f64,
+    average_disputed: bool,
     queried_creation: Option<String>,
     pub(crate) fills: Vec<(FillKey, Shared<Trade>)>,
     pub info: OrderInfo,
@@ -308,21 +309,73 @@ pub struct Order {
 }
 
 impl Order {
-    fn can_resize(&self, next: &OrderInfo, state: OrderState) -> bool {
-        self.replaced == 0.
-            && next.price.is_finite()
-            && next.price > 0.
-            && state.reported() >= self.state.reported()
-            && match state {
-                OrderState::Working(q) => q < next.volume,
-                OrderState::Finished(FinishReason::Rejected, _) | OrderState::Unobserved => false,
-                OrderState::Finished(..) => true,
-            }
+    // 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
+    pub(crate) fn amendment_time(&self, info: &OrderInfo) -> Option<DateTime<FixedOffset>> {
+        let prior = &self.info;
+        if self.state == OrderState::Unobserved
+            || prior.order_type != LIMIT_ORDER
+            || !info.same_client_order(prior)
+            || info.exchange_order_id != prior.exchange_order_id
+            || info.offset != prior.offset
+            || info.native_symbol != prior.native_symbol
+            || info.native_identity != prior.native_identity
+            || info.exchange_time.as_ref() != Some(&info.updated)
+            || prior.exchange_time.as_ref() != Some(&prior.updated)
+        {
+            return None;
+        }
+        let before = prior.exchange_time()?;
+        let after = info.exchange_time()?;
+        (after > before).then_some(after)
+    }
+
+    fn merge_terms(
+        &self,
+        next: &OrderInfo,
+        state: OrderState,
+        update: Update,
+        info: &mut OrderInfo,
+    ) -> Result<(), Conflict> {
+        // 预登记只占用数量，柜台也可能暂时未给出委托类型。
+        if info.order_type.is_empty() || info.order_type == UNKNOWN_ORDER_TYPE {
+            info.order_type.clone_from(&next.order_type);
+            info.price = next.price;
+        } else if next.order_type != UNKNOWN_ORDER_TYPE && info.order_type != next.order_type {
+            return Err(Conflict::Terms);
+        }
+        if info.volume == 0. {
+            info.volume = next.volume;
+        }
+        let resized = !same_fill(info.volume, next.volume);
+        let repriced = info.order_type == LIMIT_ORDER
+            && next.order_type == LIMIT_ORDER
+            && !same_fill(info.price, next.price);
+        if !resized && !repriced {
+            return Ok(());
+        }
+        let amendable = match state {
+            OrderState::Working(q) => q < next.volume,
+            OrderState::Finished(FinishReason::Rejected, _) | OrderState::Unobserved => false,
+            OrderState::Finished(..) => true,
+        };
+        if update != Update::Amendable
+            || self.terminal()
+            || self.replaced != 0.
+            || !next.price.is_finite()
+            || next.price <= 0.
+            || self.amendment_time(next).is_none()
+            || !amendable
+        {
+            return Err(Conflict::Terms);
+        }
+        info.volume = next.volume;
+        info.price = next.price;
+        Ok(())
     }
 
     pub(crate) fn observe(
         &mut self,
-        mut next: OrderInfo,
+        next: OrderInfo,
         incoming: OrderState,
         update: Update,
     ) -> Result<bool, Conflict> {
@@ -339,63 +392,57 @@ impl Order {
             )
             .then(|| crate::resident::sign(next.direction == SELL)),
         };
-        if self.close.zip(close).is_some_and(|(a, b)| a != b)
-            || (update == Update::Amendment && !self.can_resize(&next, incoming))
-        {
+        if self.close.zip(close).is_some_and(|(a, b)| a != b) {
             return Err(Conflict::Terms);
         }
+        let mut info = old.clone();
+        info.complete_identity(&next)?;
         let version = next
             .exchange_time()
             .zip(old.exchange_time())
             .map(|(a, b)| a.cmp(&b));
-        let state = self.state.merge(incoming, version)?;
-        let traded = self.traded();
-        let superseded = state != incoming || (state == self.state && version == Some(Less));
-        let keep = superseded || matches!(update, Update::Query { stale: true });
-        if (submitted || (!keep && update != Update::Amendment))
-            && old.volume > 0.
-            && !same_fill(old.volume, next.volume)
-        {
-            return Err(Conflict::Terms);
+        let stale = matches!(update, Update::Query { stale: true });
+        let state = self.state.merge(incoming, version, stale)?;
+        let fresh = !stale && version != Some(Less);
+        let current = fresh && incoming == state;
+        if current || submitted || old.volume == 0. {
+            self.merge_terms(&next, incoming, update, &mut info)?;
         }
-        if keep {
-            // 旧快照只能补身份和新增的累计量，不能覆盖现行委托参数。
-            let mut retained = old.clone();
-            retained.complete_from(&next)?;
-            if state != self.state {
-                retained.avg_price = next.avg_price;
-                retained.avg_from_trades = next.avg_from_trades;
-            }
-            next = retained;
-        } else {
-            next.complete_from(old)?;
-            if !old.created.is_empty() && self.state != OrderState::Unobserved {
-                next.created.clone_from(&old.created);
-            }
-            if self.state.reported() == state.reported() {
-                let mismatch = old.avg_price > 0. && !same_fill(old.avg_price, next.avg_price);
-                let priced = traded > 0. && same_fill(traded, state.reported());
-                if next.avg_price == 0. || (mismatch && (priced || version == Some(Less))) {
-                    next.avg_price = old.avg_price;
-                    next.avg_from_trades = old.avg_from_trades;
-                } else if mismatch && version != Some(Greater) {
-                    return Err(Conflict::AveragePrice);
-                }
-            }
-            if self.state == state && next.exchange_time.is_none() {
-                next.exchange_time.clone_from(&old.exchange_time);
-            }
+        state.validate(info.volume, self.traded(), self.replaced)?;
+        // 均价只对应一个累计量。旧查询补量时，原均价随之失效。
+        let advanced = state.reported() > self.state.reported();
+        let mut disputed = self.average_disputed && !advanced;
+        if advanced {
+            info.avg_price = 0.;
+            info.avg_from_trades = false;
         }
-        if self.state == state && old == &next && (!submitted || self.submitted) {
+        if fresh && incoming.reported() == state.reported() && next.avg_price > 0. {
+            // 无法排序的均价不参与估值，逐笔齐全后由 row 计算真实均价。
+            disputed = version != Some(Greater)
+                && (disputed
+                    || (info.avg_price > 0. && !same_fill(info.avg_price, next.avg_price)));
+            info.avg_price = if disputed { 0. } else { next.avg_price };
+            info.avg_from_trades = !disputed && next.avg_from_trades;
+        }
+        if current {
+            if old.created.is_empty() || self.state == OrderState::Unobserved {
+                info.created = next.created;
+            }
+            info.updated = next.updated;
+            info.exchange_time = next.exchange_time.or(info.exchange_time);
+            info.display_fields = next.display_fields;
+            info.last_msg = next.last_msg;
+        }
+        if self.state == state && old == &info && (!submitted || self.submitted) {
             return Ok(false);
         }
-        state.validate(next.volume, traded, self.replaced)?;
+        self.average_disputed = disputed;
         if let Update::Submission { today, .. } = update {
             self.submitted = true;
             self.close_today = today;
         }
         self.close = self.close.or(close);
-        self.info = next;
+        self.info = info;
         self.state = state;
         Ok(true)
     }

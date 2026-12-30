@@ -27,7 +27,6 @@ pub(crate) enum Conflict {
     FinishReason,
     FinalQuantity,
     Overfill,
-    AveragePrice,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,8 +71,22 @@ impl OrderState {
         matches!(self, Self::Finished(..))
     }
 
-    pub fn merge(self, other: Self, version: Option<Ordering>) -> Result<Self, Conflict> {
+    pub fn merge(
+        self,
+        other: Self,
+        version: Option<Ordering>,
+        stale: bool,
+    ) -> Result<Self, Conflict> {
         use OrderState::*;
+        // 查询期间有新事实时，旧快照只能证明累计下界，不能确认撤单。
+        let other = if stale || (version == Some(Ordering::Less) && !self.terminal()) {
+            if other.reported() <= self.reported() {
+                return Ok(self);
+            }
+            Working(other.reported())
+        } else {
+            other
+        };
         match (self, other) {
             (Unobserved, state) | (state, Unobserved) => Ok(state),
             (Working(a), Working(b)) => Ok(Working(a.max(b))),
