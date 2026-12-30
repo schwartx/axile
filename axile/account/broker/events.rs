@@ -115,7 +115,7 @@ pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -
         },
     );
     let snapshot = a.ledger.replay().map(|r| (r, row.0.clone()));
-    let accepted = book.accept_report(row, None, false, watermark, a.clock.now())?;
+    let accepted = book.accept_report(row, watermark, a.clock.now())?;
     if let Some((r, key)) = snapshot.filter(|_| accepted) {
         r.capture_order(&book, &key, None, "report");
     }

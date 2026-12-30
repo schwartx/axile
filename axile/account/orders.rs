@@ -303,7 +303,7 @@ impl Account {
                     && book
                         .session
                         .get(key)
-                        .is_some_and(|o| activity::active(&o.fields.4))
+                        .is_some_and(|o| activity::active(o.status()))
                 {
                     Ok(())
                 } else {

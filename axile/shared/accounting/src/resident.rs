@@ -1,5 +1,5 @@
 //! 常驻账户。所有状态转换都在同一实例上完成。
-use crate::activity::{Failure, Order, OrderRow, Query, TradeRow, LIMIT};
+use crate::activity::{Failure, OrderRow, Query, TradeRow, LIMIT};
 use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
 use crate::session::{self, OrderMetadata, Session};
@@ -746,16 +746,18 @@ impl Resident {
         if watermark < self.session.baseline.max(self.session.invalidated) {
             return Ok(Default::default());
         }
-        let mut keys = std::collections::HashSet::new();
-        let mut incoming = Vec::new();
-        for (index, row) in rows.into_iter().enumerate().rev() {
-            if symbol.is_none_or(|s| s == row.0 .0) && keys.insert(row.0.clone()) {
-                incoming.push((index, row));
+        let mut keys = std::collections::HashMap::new();
+        let mut accepted = Vec::new();
+        for (index, mut row) in rows.into_iter().enumerate() {
+            if symbol.is_some_and(|s| s != row.0 .0) {
+                continue;
             }
-        }
-        let mut accepted = Vec::with_capacity(incoming.len());
-        for (index, row) in incoming.into_iter().rev() {
-            if self.merge_report(row, None, false, Some(watermark), sampled.clone())? {
+            self.resolve_order_key(&mut row);
+            // 同批内多条观察共用查询起点，不能把前一行当成查询期间的新推送。
+            let source = *keys
+                .entry(row.0.clone())
+                .or_insert_with(|| self.session.query(&row.0, watermark));
+            if self.merge_report(row, source, sampled.clone())? {
                 accepted.push(index);
             }
         }
@@ -832,16 +834,16 @@ impl Resident {
             self.session.activity.observe(key, entity);
             return;
         }
+        let Ok(next) = crate::activity::Observation::from_fields(fields, info) else {
+            return;
+        };
         let activity = &mut self.session.activity;
         let entity = activity.orders.get(&key).cloned().unwrap_or_default();
-        {
-            let mut old = entity.write();
-            if (old.terminal() && !crate::activity::terminal(&fields.4)) || old.fields.5 > fields.5
-            {
-                return;
-            }
-            let next = Order::merge(Some(&old), fields, info);
-            old.update(next);
+        if !matches!(
+            entity.write().observe(next, crate::activity::Terms::Same),
+            Ok(true)
+        ) {
+            return;
         }
         activity.observe(key, entity);
     }
@@ -849,6 +851,9 @@ impl Resident {
     /// 补查只补活动明细。持仓已由柜台校准，历史成交不能再增减持仓。
     pub fn historical_trade(&mut self, mut row: TradeRow, unit: Option<f64>) -> LedgerResult<()> {
         crate::activity::normalize_fill(&mut row);
+        if let Some(id) = self.trade_order(&row) {
+            row.1 .0 = id;
+        }
         let key = row.0.clone();
         if key.3.is_empty() || !crate::activity::valid_fill(&row.1) {
             return Err(invalid("补查成交缺少身份或量价无效"));
@@ -1052,6 +1057,7 @@ impl Resident {
         };
         if delivered {
             if self.account.revision != revision {
+                self.session.record_fill(&key);
                 self.session.execution.external(key);
             }
             let booked = self.account.trades.get(&row.0).cloned();

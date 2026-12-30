@@ -448,17 +448,17 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let mut send = || b.send(&run.session, &request, &mut before);
     let result = if let Some(r) = ledger.replay() {
         let fields = json!({"operation":"place_order","symbol":symbol,"quantity":sub.quantity,"price":sub.price,"direction":side,"order_type":kind});
-        r.command(Some(&run.key), fields, send, |fields, row| {
-            fields["order_id"] = json!(row.0 .1)
+        r.command(Some(&run.key), fields, send, |fields, receipt| {
+            fields["order_id"] = json!(receipt.key.1)
         })
     } else {
         send()
     };
     let (mut book, cursor) = ledger.begin_report();
-    let result = result.and_then(|mut row| -> Result<String> {
-        let key = row.0.clone();
-        row.2.conversion = conversion;
-        book.submitted(symbol, ticket, row, a.clock.now())?;
+    let result = result.and_then(|mut receipt| -> Result<String> {
+        let key = receipt.key.clone();
+        receipt.info.conversion = conversion;
+        book.submitted(symbol, ticket, receipt, a.clock.now())?;
         let context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
         book.remember_metadata(key.clone(), OrderMetadata {
             leg: std::num::NonZeroU64::new(cmd.leg),

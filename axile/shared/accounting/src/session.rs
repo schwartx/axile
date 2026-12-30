@@ -5,7 +5,8 @@ use super::{
     resident::{Key, LedgerResult, Resident},
 };
 
-use crate::activity::{OrderInfo, Shared};
+use crate::activity::{Observation, Shared, Terms};
+use crate::order_state::{FinishReason, OrderState};
 use chrono::{DateTime, FixedOffset};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,16 +17,14 @@ pub type FillKey = (String, String, String, String);
 pub type Fill = (String, String, f64, f64, f64);
 
 // 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
-fn limit_update(
-    old: &Order,
-    fields: &Fields,
-    info: &OrderInfo,
-) -> Option<(Ordering, DateTime<FixedOffset>)> {
+fn limit_update(old: &Order, next: &Observation) -> Option<(Ordering, DateTime<FixedOffset>)> {
+    let old = &old.observation;
     let prior = &old.info;
-    if !old.reported
-        || old.fields.1 != crate::activity::LIMIT_ORDER
-        || fields.1 != old.fields.1
-        || fields.0 != old.fields.0
+    let info = &next.info;
+    if old.state == OrderState::Unobserved
+        || old.order_type != crate::activity::LIMIT_ORDER
+        || next.order_type != old.order_type
+        || next.direction != old.direction
         || info.client_order_id.trim().is_empty()
         || info.client_order_id != prior.client_order_id
         || info.exchange_order_id != prior.exchange_order_id
@@ -36,14 +35,21 @@ fn limit_update(
         || info.position_side != prior.position_side
         || info.native_symbol != prior.native_symbol
         || info.native_identity != prior.native_identity
-        || info.exchange_time.as_ref() != Some(&fields.8)
-        || prior.exchange_time.as_ref() != Some(&old.fields.8)
+        || info.exchange_time.as_ref() != Some(&next.updated)
+        || prior.exchange_time.as_ref() != Some(&old.updated)
     {
         return None;
     }
-    let before = DateTime::parse_from_rfc3339(&old.fields.8).ok()?;
-    let after = DateTime::parse_from_rfc3339(&fields.8).ok()?;
-    (before.timestamp() > 0 && after.timestamp() > 0).then(|| (after.cmp(&before), after))
+    let before = old.exchange_time()?;
+    let after = next.exchange_time()?;
+    Some((after.cmp(&before), after))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Push,
+    Query { stale: bool },
+    Submission(Option<bool>),
 }
 
 struct Report {
@@ -161,7 +167,7 @@ pub(crate) struct PendingFill {
 pub struct Session {
     pub execution: Execution,
     reports: HashMap<Key, Report>,
-    exchange_orders: HashMap<Key, String>,
+    pub(crate) exchange_orders: HashMap<Key, String>,
     // 合约、交易日、交易所、柜台委托号共同定位本地委托。
     pub(crate) order_ids: HashMap<(String, String, String, String), String>,
     pub(crate) identity_conflict: bool,
@@ -196,6 +202,24 @@ impl Session {
     }
     pub fn get(&self, key: &Key) -> Option<std::sync::RwLockReadGuard<'_, Order>> {
         self.reports.get(key).map(|r| r.order.read())
+    }
+
+    // 新逐笔也会推进活跃委托的可见成交量。终态已锁定，不改变其归档顺序。
+    pub(crate) fn record_fill(&mut self, key: &Key) {
+        if let Some(report) = self
+            .reports
+            .get_mut(key)
+            .filter(|r| !r.order.read().terminal())
+        {
+            self.version += 1;
+            report.changed = self.version;
+        }
+    }
+
+    pub(crate) fn query(&self, key: &Key, watermark: u64) -> Source {
+        Source::Query {
+            stale: self.reports.get(key).is_some_and(|r| r.changed > watermark),
+        }
     }
 
     pub fn missing(&self, key: &Key) -> bool {
@@ -278,30 +302,18 @@ impl Session {
 }
 
 impl Resident {
-    // 先登记整批别名，只有柜台号的早到回报也能与本批后续委托关联。
-    pub fn resolve_order_ids(
-        &mut self,
-        rows: Vec<(String, String, String)>,
-    ) -> LedgerResult<Vec<String>> {
-        for (symbol, client, exchange) in &rows {
-            if !client.is_empty() && !exchange.is_empty() {
-                self.bind_order_id(symbol.clone(), client.clone(), exchange.clone())?;
+    // 柜台有时只回传交易所编号。带交易日和交易所的编号由 order_binding 单独限定作用域。
+    pub(crate) fn resolve_order_key(&self, row: &mut OrderRow) {
+        let (key, _, info) = row;
+        if info.trading_day.is_empty()
+            && info.exchange_id.is_empty()
+            && key.1 == info.exchange_order_id
+            && info.client_order_id.is_empty()
+        {
+            if let Some(client) = self.session.exchange_orders.get(key) {
+                key.1.clone_from(client);
             }
         }
-        Ok(rows
-            .into_iter()
-            .map(|(symbol, client, exchange)| {
-                if !client.is_empty() {
-                    return client;
-                }
-                let key = (symbol, exchange);
-                self.session
-                    .exchange_orders
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or(key.1)
-            })
-            .collect())
     }
 
     fn bind_order_id(
@@ -319,6 +331,13 @@ impl Resident {
             return Ok(());
         }
         if client != old.1 {
+            if self.account.orders.get(&old).is_some_and(|o| {
+                let o = o.read();
+                o.submitted || !o.info().client_order_id.is_empty()
+            }) {
+                self.invalidate_orders("交易所委托编号与已有客户端编号冲突".into());
+                return Err(crate::resident::runtime("交易所委托身份有歧义"));
+            }
             let key = (symbol, client.clone());
             self.account.bind_alias(&old, &key)?;
             self.session.activity.orders.remove(&old);
@@ -334,9 +353,6 @@ impl Resident {
                     }
                 }
             }
-            if let Some(phase) = run.owned.remove(&old) {
-                run.owned.entry(key.clone()).or_insert(phase);
-            }
             if run.unclaimed.remove(&old) && !run.owned.contains_key(&key) {
                 run.unclaimed.insert(key.clone());
             }
@@ -344,12 +360,8 @@ impl Resident {
                 run.cancelling.entry(key).or_insert(qty);
             }
         }
-        for ((s, _, _, exchange), id) in &mut self.session.order_ids {
-            if s == &old.0 && exchange == &old.1 && id == exchange {
-                id.clone_from(&client);
-            }
-        }
         self.session.exchange_orders.insert(old, client);
+        self.session.retry_pending = true;
         Ok(())
     }
 
@@ -394,19 +406,9 @@ impl Resident {
         }
     }
 
-    pub fn accepts(&self, key: &Key, filled: f64, watermark: Option<u64>) -> bool {
-        self.session.reports.get(key).is_none_or(|r| {
-            let order = r.order.read();
-            filled >= order.fields.5
-                && watermark.is_none_or(|w| {
-                    filled > order.fields.5 || (r.changed <= w && !order.terminal())
-                })
-        })
-    }
-
-    pub fn finish_sync(
+    pub(crate) fn finish_sync(
         &mut self,
-        keys: HashSet<Key>,
+        keys: HashMap<Key, Source>,
         watermark: u64,
         drop_missing: bool,
         symbol: Option<&str>,
@@ -418,7 +420,7 @@ impl Resident {
         session.reports.retain(|key, r| {
             if r.order.read().terminal()
                 || r.changed > watermark
-                || keys.contains(key)
+                || keys.contains_key(key)
                 || symbol.is_some_and(|s| key.0 != s)
             {
                 return true;
@@ -482,9 +484,8 @@ impl Resident {
             return false;
         };
         old.submitted
-            && old.fields.4 == crate::activity::PENDING
-            && old.fields.5 == 0.
-            && old.fields.6 == 0.
+            && old.observation.state == OrderState::Working(0.)
+            && old.observation.avg_price == 0.
             && old.fills.is_empty()
             && old.replaced == 0.
             && !self.blocked()
@@ -499,23 +500,26 @@ impl Resident {
         &self,
         key: &Key,
         old: &Order,
-        fields: &Fields,
-        info: &OrderInfo,
+        next: &Observation,
     ) -> Result<(), BlockedResize> {
-        use crate::activity::{CANCELED, EXPIRED, PENDING};
         use BlockedResize::{Conflict, Pending};
-        if fields.5 != 0. || fields.6 != 0. || !self.owns_unfilled(key, old) {
+        use OrderState::{Finished, Working};
+        if next.state.reported() != 0. || next.avg_price != 0. || !self.owns_unfilled(key, old) {
             return Err(Conflict);
         }
-        let Some((Ordering::Greater, updated)) = limit_update(old, fields, info) else {
+        let Some((Ordering::Greater, updated)) = limit_update(old, next) else {
             return Err(Conflict);
         };
-        let (volume, price) = (fields.2, fields.3);
+        let (volume, price) = (next.volume, next.price);
         match self.session.execution.blocked_resizes.get(key) {
-            None if fields.4 == PENDING => Err(Pending(volume, price, updated)),
-            Some(Pending(v, p, at)) if *v == volume && *p == price => match fields.4.as_str() {
-                PENDING => Err(Pending(volume, price, updated.max(*at))),
-                CANCELED | EXPIRED if self.account.invalid && updated > *at => Ok(()),
+            None if next.state == Working(0.) => Err(Pending(volume, price, updated)),
+            Some(Pending(v, p, at)) if *v == volume && *p == price => match next.state {
+                Working(0.) => Err(Pending(volume, price, updated.max(*at))),
+                Finished(FinishReason::Canceled | FinishReason::Expired, _)
+                    if self.account.invalid && updated > *at =>
+                {
+                    Ok(())
+                }
                 _ => Err(Conflict),
             },
             _ => Err(Conflict),
@@ -524,117 +528,124 @@ impl Resident {
 
     pub fn accept_report(
         &mut self,
-        row: OrderRow,
-        closing: Option<bool>,
-        submitted: bool,
+        mut row: OrderRow,
         watermark: Option<u64>,
         sampled: String,
     ) -> LedgerResult<bool> {
-        let accepted = self.merge_report(row, closing, submitted, watermark, sampled)?;
-        if accepted {
-            self.settle_trades();
+        if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated)) {
+            return Ok(false);
         }
+        self.resolve_order_key(&mut row);
+        let source = watermark.map_or(Source::Push, |w| self.session.query(&row.0, w));
+        let accepted = self.merge_report(row, source, sampled)?;
+        self.settle_trades();
         Ok(accepted)
     }
 
     pub(crate) fn merge_report(
         &mut self,
         (key, fields, info): OrderRow,
-        closing: Option<bool>,
-        submitted: bool,
-        watermark: Option<u64>,
+        source: Source,
         sampled: String,
     ) -> LedgerResult<bool> {
-        let queried = watermark.is_some();
-        if watermark.is_some_and(|w| w < self.session.baseline.max(self.session.invalidated)) {
+        let Ok(next) = Observation::from_fields(fields, info) else {
+            self.invalidate_orders("委托状态或数量无效".into());
             return Ok(false);
-        }
-        if !self.accepts(&key, fields.5, watermark) {
-            return Ok(false);
+        };
+        self.observe(key, next, source, sampled)
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        key: Key,
+        next: Observation,
+        source: Source,
+        sampled: String,
+    ) -> LedgerResult<bool> {
+        let info = &next.info;
+        if info.trading_day.is_empty()
+            && info.exchange_id.is_empty()
+            && !info.exchange_order_id.is_empty()
+            && key.1 == info.client_order_id
+        {
+            self.bind_order_id(key.0.clone(), key.1.clone(), info.exchange_order_id.clone())?;
         }
         let previous = self.session.get(&key);
-        let increased = fields.5 > previous.as_ref().map_or(0., |r| r.fields.5);
+        let increased = next.state.reported()
+            > previous
+                .as_ref()
+                .map_or(0., |r| r.observation.state.reported());
         let resized = previous.as_ref().is_some_and(|old| {
-            old.reported && !crate::execution::same_fill(old.fields.2, fields.2)
+            old.observation.state != OrderState::Unobserved
+                && !crate::execution::same_fill(old.observation.volume, next.volume)
         });
-        let mut amended = false;
+        let mut terms = Terms::Same;
         let mut blocked_resize = None;
-        if let Some(old) = previous.as_deref().filter(|_| !submitted) {
-            if self.can_amend_order(&key, old) {
-                match limit_update(old, &fields, &info) {
+        if let Some(old) = previous
+            .as_deref()
+            .filter(|_| !matches!(source, Source::Submission(_)))
+        {
+            // 查询期间推送已前进，旧快照只能贡献更高的累计量，不可回写委托参数。
+            if matches!(source, Source::Query { stale: true }) {
+                if !increased {
+                    return Ok(false);
+                }
+                terms = Terms::KeepCurrent;
+            } else if self.can_amend_order(&key, old) {
+                match limit_update(old, &next) {
                     Some((Ordering::Less, _)) if !increased => return Ok(false),
-                    Some((Ordering::Greater, _)) => amended = resized && !old.terminal(),
+                    Some((Ordering::Greater, _)) if resized && !old.terminal() => {
+                        terms = Terms::Amended
+                    }
                     _ => {}
                 }
             } else if resized && self.session.execution.owned.contains_key(&key) {
-                match self.verify_withdrawal(&key, old, &fields, &info) {
-                    Ok(()) => amended = true,
+                match self.verify_withdrawal(&key, old, &next) {
+                    Ok(()) => terms = Terms::Amended,
                     Err(state) => blocked_resize = Some(state),
                 }
             }
         }
-        let order = Order::merge(previous.as_deref(), fields, info);
-        let closing = closing.or_else(|| {
-            matches!(
-                order.info.offset.as_str(),
-                "CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY"
-            )
-            .then_some(order.fields.0 == crate::activity::SELL)
-        });
-        let changed = match previous.as_deref() {
-            Some(old) => !order.same(old),
-            None => true,
-        };
-        let known = previous.is_some();
         drop(previous);
-        let terminal = order.terminal();
-        let revision = self.account.revision;
-        let binding = self.session.order_binding(&key, &order.info)?;
+        let binding = self.session.order_binding(&key, &next.info)?;
         if let Some(state) = blocked_resize {
             self.session
                 .execution
                 .blocked_resizes
                 .insert(key.clone(), state);
         }
-        if (submitted && order.fields.4 == crate::activity::SUBMITTED)
-            || order.fields.4 == crate::activity::UNKNOWN
-        {
-            if known {
-                if !submitted && increased && !self.session.is_terminal(&key) {
-                    self.account.invalidate();
-                }
-                return Ok(false);
+        let revision = self.account.revision;
+        let changed = match self.account.apply_report(&key, next, source, terms) {
+            Ok(changed) => changed,
+            Err(conflict) => {
+                let message = if resized {
+                    "委托数量变化尚未核清".into()
+                } else {
+                    format!("委托 {} {} 回报冲突：{conflict:?}", key.0, key.1)
+                };
+                self.invalidate_orders(message.clone());
+                // 推送返回错误会使宿主断线，并跳过同帧真实成交的发布。
+                return if matches!(source, Source::Submission(_)) {
+                    Err(crate::resident::invalid(message))
+                } else {
+                    Ok(false)
+                };
             }
-            if !self.account.observe_submission(
-                &key,
-                order,
-                submitted,
-                closing.map(crate::resident::sign),
-            ) {
-                return Ok(false);
-            }
-        } else if !self.account.apply_report(
-            &key,
-            order,
-            closing.map(crate::resident::sign),
-            queried,
-            amended,
-        ) {
-            if resized {
-                self.session.invalidate("委托数量变化尚未核清".into());
-            }
-            return Ok(false);
-        }
+        };
         self.session.bind(binding, &key.1);
-        if !submitted
+        if !matches!(source, Source::Submission(_))
             && revision != self.account.revision
-            && (!terminal || (increased && !(queried && self.account.order_ready(&key))))
+            && (!self.account.orders[&key].read().terminal()
+                || (increased
+                    && !(matches!(source, Source::Query { .. }) && self.account.order_ready(&key))))
         {
             self.session.execution.external(key.clone());
         }
-        if changed || self.session.missing(&key) {
+        let publish =
+            changed || self.session.missing(&key) || !self.session.reports.contains_key(&key);
+        if publish {
             self.publish(key, sampled);
         }
-        Ok(true)
+        Ok(publish)
     }
 }

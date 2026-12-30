@@ -293,7 +293,7 @@ impl Broker {
                 .lock()
                 .session
                 .get(key)
-                .and_then(|o| o.info.native_identity.clone());
+                .and_then(|o| o.info().native_identity.clone());
             let fields = identity.as_ref().map(AxIdentity::fields);
             let r = AxCancelRequest {
                 symbol: S::borrow(&key.0),

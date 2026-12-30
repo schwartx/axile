@@ -25,7 +25,11 @@ fn compatible(a: &str, b: &str) -> bool {
 
 impl Trade {
     pub(crate) fn agrees(&self, fields: &Fill, info: &TradeInfo) -> bool {
-        compatible(&fields.0, &self.fields.0)
+        compatible(&fields.0, &self.fields.0) && self.agrees_with_fill(fields, info)
+    }
+
+    fn agrees_with_fill(&self, fields: &Fill, info: &TradeInfo) -> bool {
+        compatible(&info.client_order_id, &self.info.client_order_id)
             && compatible(&info.exchange_order_id, &self.info.exchange_order_id)
             && same_fill(fields.2, self.fields.2)
             && same_fill(fields.3, self.fields.3)
@@ -97,9 +101,24 @@ impl Resident {
     // Ok(None) 只表示尚无归属，冲突不能按缺失处理。
     fn resolve_fill(&self, row: &TradeRow) -> Result<Option<String>, ()> {
         let mut id = row.1 .0.clone();
+        let exchange = &row.2.exchange_order_id;
+        if row.0 .1.is_empty() && row.0 .2.is_empty() && !exchange.is_empty() {
+            if let Some(client) = self
+                .session
+                .exchange_orders
+                .get(&(row.0 .0.clone(), exchange.clone()))
+            {
+                if (!compatible(&id, client) && &id != exchange)
+                    || !compatible(&row.2.client_order_id, client)
+                {
+                    return Err(());
+                }
+                id.clone_from(client);
+            }
+        }
         if let Some(entity) = self.account.trades.get(&row.0) {
             let old = entity.read();
-            if !old.agrees(&row.1, &row.2) {
+            if !compatible(&id, &old.fields.0) || !old.agrees_with_fill(&row.1, &row.2) {
                 return Err(());
             }
             if id.is_empty() {
@@ -203,7 +222,7 @@ impl Resident {
         self.settle_trades();
         let delivered = self.book_trade(row, terms);
         if let Some((order, sampled)) = report {
-            self.accept_report(order, None, false, None, sampled)?;
+            self.accept_report(order, None, sampled)?;
         }
         Ok(delivered)
     }

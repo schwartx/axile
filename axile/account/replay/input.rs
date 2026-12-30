@@ -210,15 +210,11 @@ impl Snapshot<'_> {
         phase: &'static str,
     ) -> Option<Input> {
         let (symbol, id) = key;
-        let current = book.session.get(key);
-        let (f, info) = match current.as_deref() {
-            Some(order) => (&order.fields, &order.info),
-            // A large standalone batch may have evicted its earliest terminal orders.
-            None => {
-                let row = &original?.row;
-                (&row.1, &row.2)
-            }
-        };
+        let current = book.session.get(key).map(|order| order.row(key));
+        // A large standalone batch may have evicted its earliest terminal orders.
+        let (_, f, info) = current
+            .as_ref()
+            .or_else(|| original.map(|data| &data.row))?;
         let execution = book
             .order_execution(key)
             .or_else(|| original?.execution_id.as_deref());

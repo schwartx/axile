@@ -48,7 +48,7 @@ fn side(s: &S) -> Result<String> {
     }
 }
 
-fn identity(value: &AxIdentity) -> Result<Option<a::NativeIdentity>> {
+pub(super) fn identity(value: &AxIdentity) -> Result<Option<a::NativeIdentity>> {
     let fields = unsafe { slice(value.fields, value.count)? };
     if value.fields.is_null() {
         return Ok(None);

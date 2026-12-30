@@ -215,7 +215,7 @@ impl StandaloneReports {
         let sampled = observed(py, None)?;
         let (mut book, before) = self.ledger.begin_report();
         let accepted = book
-            .accept_report(row.row.clone(), None, false, None, sampled)
+            .accept_report(row.row.clone(), None, sampled)
             .map_err(error)?;
         if accepted {
             if let Some(replay) = self.ledger.replay() {
@@ -337,7 +337,7 @@ impl StandaloneReports {
     ) -> PyResult<()> {
         let sampled = observed(py, None)?;
         let (mut book, before) = self.ledger.begin_report();
-        book.submitted(symbol, token, order.row.clone(), sampled)
+        book.submitted(symbol, token, order.row.clone().into(), sampled)
             .map_err(error)?;
         if let Some(replay) = self.ledger.replay() {
             replay.capture_order(&book, &order.row.0, Some(order), "submitted");

@@ -1,6 +1,6 @@
 //! 同一交易会话内，委托只提供累计量和冻结变化，唯一逐笔才改变持仓。
 use crate::activity::{Activity, Order, Shared, Trade, TradeRow};
-use crate::session::FillKey;
+use crate::session::{FillKey, Source};
 use crate::{AccountLedger, Holding, Leg, LiveLedger, Offset};
 use std::collections::{HashMap, HashSet};
 
@@ -10,73 +10,35 @@ pub type ConfirmedFill = (TradeRow, (bool, bool));
 
 use crate::execution::same_fill as same;
 
-#[derive(Default, PartialEq, Eq, Clone, Copy)]
-pub enum Status {
-    #[default]
-    Pending,
-    Active,
-    Canceled,
-    Closed,
-}
-
-#[derive(PartialEq, Eq)]
-pub(crate) enum Gap {
-    Trades,
-    Report,
-}
+use crate::activity::{Observation, Terms};
+use crate::order_state::{Conflict, FinishReason, Gap, OrderState};
 
 impl Order {
-    fn status(&self) -> Status {
-        if self.reported {
-            self.report_status()
-        } else {
-            Status::Pending
-        }
-    }
-
-    fn report_status(&self) -> Status {
-        if self.fields.4 == crate::activity::CANCELED {
-            Status::Canceled
-        } else if self.terminal() {
-            Status::Closed
-        } else {
-            Status::Active
-        }
-    }
     pub(crate) fn signed(&self, volume: f64) -> f64 {
-        if self.fields.0 == crate::activity::BUY {
+        if self.observation.direction == crate::activity::BUY {
             volume
         } else {
             -volume
         }
     }
 
+    // 本地确认发送后即占用可平量，早到的真实回报与回执共用同一份冻结。
     fn freezes(&self) -> bool {
-        self.close.is_some() && self.status() == Status::Active
+        self.close.is_some()
+            && !self.terminal()
+            && (self.submitted || self.observation.state != OrderState::Unobserved)
     }
 
-    // 已成交或已被后续委托占用的数量不能通过改量释放。
-    fn can_resize(&self, next: &Self) -> bool {
-        use crate::activity::{CANCELED, EXPIRED, FILLED, PARTIALLY_FILLED, PENDING};
-        let volume = next.fields.2;
-        let filled = next.fields.5;
-        if self.replaced != 0.
-            || !volume.is_finite()
-            || volume <= 0.
-            || !next.fields.3.is_finite()
-            || next.fields.3 <= 0.
-            || !(self.fields.5..=volume).contains(&filled)
-            || self.traded() > volume
-        {
-            return false;
-        }
-        match next.fields.4.as_str() {
-            PENDING => filled == 0.,
-            PARTIALLY_FILLED => filled > 0. && filled < volume,
-            FILLED => same(filled, volume),
-            CANCELED | EXPIRED => true,
-            _ => false,
-        }
+    fn can_resize(&self, next: &Observation) -> bool {
+        self.replaced == 0.
+            && next.price.is_finite()
+            && next.price > 0.
+            && next.state.reported() >= self.observation.state.reported()
+            && match next.state {
+                OrderState::Working(q) => q < next.volume,
+                OrderState::Finished(FinishReason::Rejected, _) | OrderState::Unobserved => false,
+                OrderState::Finished(..) => true,
+            }
     }
 
     pub(crate) fn frozen(&self) -> f64 {
@@ -88,26 +50,25 @@ impl Order {
     }
 
     pub(crate) fn aligned(&self) -> bool {
-        self.fill_state().aligned
+        self.gap().is_none()
     }
 
     pub(crate) fn gap(&self) -> Option<Gap> {
-        let fill = self.fill_state();
-        if fill.aligned {
-            None
-        } else if fill.traded < self.fields.5 {
-            Some(Gap::Trades)
-        } else {
-            Some(Gap::Report)
-        }
+        self.view().gap
     }
 
     fn replacement(&self) -> Option<(f64, f64)> {
-        if !self.submitted || self.status() != Status::Canceled {
+        if !self.submitted
+            || !matches!(
+                self.observation.state,
+                OrderState::Finished(FinishReason::Canceled, _)
+            )
+        {
             return None;
         }
-        let fill = self.fill_state();
-        fill.aligned
+        let fill = self.view();
+        fill.gap
+            .is_none()
             .then_some((fill.effective, (fill.remaining - self.replaced).max(0.)))
     }
 }
@@ -212,7 +173,7 @@ impl Account {
         }
         let mut order = Order::default();
         order.unit = unit;
-        order.fields.2 = volume;
+        order.observation.volume = volume;
         order.submitted = true;
         self.orders.insert(key, Shared::new(order));
         self.revision += 1;
@@ -223,7 +184,7 @@ impl Account {
     pub fn not_sent(&mut self, key: &OrderKey) -> bool {
         if !self.orders.get(key).is_some_and(|o| {
             let o = o.read();
-            !o.reported && o.fills.is_empty()
+            o.observation.state == OrderState::Unobserved && o.fills.is_empty()
         }) {
             return false;
         }
@@ -260,29 +221,46 @@ impl Account {
         if let Some(target) = self.orders.get(key) {
             let mut from = source.write();
             let mut to = target.write();
-            if from.reported && to.reported && (from.frozen() > 0. || to.frozen() > 0.) {
+            let before = to.frozen() + from.frozen();
+            let side = to.close.or(from.close);
+            let result = if (from.frozen() > 0. && to.frozen() > 0.)
+                || to.close.zip(from.close).is_some_and(|(a, b)| a != b)
+            {
+                Err(Conflict::Terms)
+            } else if from.observation.volume > 0. {
+                to.observe(from.observation.clone(), Terms::Same)
+            } else {
+                Ok(false)
+            };
+            if result.is_err() {
                 drop(to);
                 drop(from);
                 self.orders.insert(old.clone(), source);
                 self.invalidate();
-                return Err(crate::resident::runtime("同一委托出现两份冻结，需重新核对"));
+                return Err(crate::resident::runtime("同一委托的身份、冻结或回报不一致"));
             }
-            if (from.reported && !to.reported)
-                || (from.terminal() && !to.terminal())
-                || from.fields.5 > to.fields.5
-            {
-                to.fields = std::mem::take(&mut from.fields);
-                to.info = std::mem::take(&mut from.info);
-                to.close = from.close;
-                to.reported = from.reported;
-                to.revision += 1;
-            }
+            to.close = side;
             to.unit = to.unit.or(from.unit);
+            to.submitted |= from.submitted;
+            to.close_today = to.close_today.or(from.close_today);
             for (id, t) in from.fills.drain(..) {
                 t.write().fields.0.clone_from(&key.1);
                 if id.3.is_empty() || !to.fills.iter().any(|(k, _)| *k == id) {
                     to.attach(id, t);
                 }
+            }
+            let obs = &to.observation;
+            if obs.volume > 0.
+                && obs
+                    .state
+                    .validate(obs.volume, to.traded(), to.replaced)
+                    .is_err()
+            {
+                self.invalid = true;
+                return Err(crate::resident::runtime("关联后的成交量与委托不一致"));
+            }
+            if let (Some(live), Some(sign)) = (&mut self.live, side) {
+                live.freeze(&key.0, sign, to.frozen() - before);
             }
         } else {
             for (_, trade) in &source.read().fills {
@@ -293,95 +271,61 @@ impl Account {
         Ok(())
     }
 
-    // 发送回执无法确认冻结或成交。原生预留的数量只能由正式回报核对。
-    pub(crate) fn observe_submission(
-        &mut self,
-        key: &OrderKey,
-        order: Order,
-        submitted: bool,
-        close: Option<i8>,
-    ) -> bool {
-        let native = self.orders.contains_key(key);
-        let entity = self.entity(key);
-        let mut o = entity.write();
-        if o.reported || (o.submitted && o.fields.2 != order.fields.2) || order.fields.5 != 0. {
-            drop(o);
-            self.invalidate();
-            return false;
-        }
-        o.reported = submitted && !native && order.fields.4 == crate::activity::SUBMITTED;
-        o.update(order);
-        o.close = close;
-        if let (Some(live), Some(sign)) = (&mut self.live, close) {
-            live.freeze(&key.0, sign, o.frozen());
-        }
-        true
-    }
-
     pub(crate) fn apply_report(
         &mut self,
         key: &OrderKey,
-        next: Order,
-        close: Option<i8>,
-        queried: bool,
-        amended: bool,
-    ) -> bool {
-        let volume = next.fields.2;
-        let filled = next.fields.5;
-        let status = next.report_status();
+        next: Observation,
+        source: Source,
+        terms: Terms,
+    ) -> Result<bool, Conflict> {
+        let close = match source {
+            Source::Submission(Some(long)) => Some(crate::resident::sign(long)),
+            _ => matches!(
+                next.info.offset.as_str(),
+                "CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY"
+            )
+            .then(|| crate::resident::sign(next.direction == crate::activity::SELL)),
+        };
         let entity = self.entity(key);
         let mut order = entity.write();
-        // 会话已核对改单归属和时序，这里再核对成交与替单占用。
-        let resize = amended && order.can_resize(&next);
-        if order.reported
-            && (order.fields.0 != next.fields.0
-                || (!resize && !same(order.fields.2, volume))
-                || order.close.zip(close).is_some_and(|(old, new)| old != new))
+        if order.close.zip(close).is_some_and(|(a, b)| a != b)
+            || (matches!(source, Source::Submission(_))
+                && order.observation.volume > 0.
+                && !same(order.observation.volume, next.volume))
+            || (terms == Terms::Amended && !order.can_resize(&next))
         {
-            self.invalidate();
-            return false;
-        }
-        if filled < order.fields.5 {
-            return false;
-        }
-        if order.terminal() && status == Status::Active {
-            // 迟到的活跃委托不能复活旧单；若累计反而更高，原终态已不可信。
-            if filled > order.fields.5 {
-                self.invalidate();
-            }
-            return false;
-        }
-        let current = order.status();
-        if (current == status || order.terminal())
-            && order.fields.5 == filled
-            && order.fields.2 == volume
-            && (order.close.is_some() || close.is_none())
-        {
-            if current != status {
-                return false;
-            }
-            order.update(next);
-            return true;
+            return Err(Conflict::Terms);
         }
         let first_close = order.close.is_none();
         let before = order.frozen();
-        let side = order.close.or(close);
-        if !volume.is_finite()
-            || !filled.is_finite()
-            || filled < 0.
-            || (filled + order.replaced > volume && !same(filled + order.replaced, volume))
-            || (order.submitted && !resize && volume != order.fields.2 && status != Status::Closed)
-        {
-            self.invalid = true;
+        let prior = (
+            order.observation.state,
+            order.observation.volume,
+            order.submitted,
+        );
+        let submitted = matches!(source, Source::Submission(_));
+        let changed = order.observe(next, terms)?;
+        if !changed && !submitted {
+            return Ok(false);
         }
-        order.reported = true;
-        order.update(next);
+        order.submitted |= submitted;
+        if prior
+            == (
+                order.observation.state,
+                order.observation.volume,
+                order.submitted,
+            )
+            && !(first_close && close.is_some())
+        {
+            return Ok(changed);
+        }
+        let side = order.close.or(close);
         order.close = side;
         self.revision += 1;
         let mut change = order.frozen() - before;
         drop(order);
         if let (Some(live), Some(sign)) = (&mut self.live, side) {
-            if queried && first_close && change > 0. {
+            if matches!(source, Source::Query { .. }) && first_close && change > 0. {
                 // 首次查到的挂单可能已冻结在柜台基准里，只补超出基准的部分。
                 let known: f64 = self
                     .orders
@@ -395,7 +339,7 @@ impl Account {
                 live.freeze(&key.0, sign, change);
             }
         }
-        true
+        Ok(true)
     }
 
     /// 按合约和持仓方向核对新增逐笔。成交列表已经更新时，持仓仍可能停留在上一帧。
@@ -472,7 +416,11 @@ impl Account {
         traded.is_none_or(|n| same(n, totals.values().sum()))
             && self.orders.iter().all(|(key, o)| {
                 let o = o.read();
-                o.reported && same(o.fields.5, *totals.get(key).unwrap_or(&0.))
+                o.observation
+                    .state
+                    .view(o.observation.volume, *totals.get(key).unwrap_or(&0.))
+                    .gap
+                    .is_none()
             })
     }
 
@@ -619,14 +567,20 @@ impl Account {
         let mut order = entity.write();
         let before = order.frozen();
         order.attach(id.clone(), t);
+        let obs = &order.observation;
+        let traded = order.traded();
+        if obs.volume > 0.
+            && obs
+                .state
+                .validate(obs.volume, traded, order.replaced)
+                .is_err()
+        {
+            self.invalid = true;
+        }
         let Some(live) = &mut self.live else {
             return Err(true);
         };
-        let fill = order.fill_state();
-        let occupied = fill.traded + order.replaced;
-        if order.submitted && occupied > order.fields.2 && !same(occupied, order.fields.2) {
-            self.invalid = true;
-        }
+        let fill = obs.state.view(obs.volume, traded);
         let after = if order.freezes() { fill.remaining } else { 0. };
         let change = after - before;
         if let Some(close) = order.close {
@@ -780,7 +734,7 @@ impl Account {
             return 0.;
         };
         let o = entity.read();
-        if o.terminal() || (o.fields.0 == crate::activity::BUY) != buy {
+        if o.terminal() || (o.observation.direction == crate::activity::BUY) != buy {
             0.
         } else {
             o.remaining()

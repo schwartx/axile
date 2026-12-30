@@ -1,6 +1,6 @@
 """账户委托基线与并发回报的离线回归。"""
 
-from axile.shared._native._trading import Order, StandaloneReports
+from axile.shared._native._trading import Order, StandaloneReports, Trade
 from axile.shared.constants import OrderStatus
 from tests.support.snapshots import copy_data
 
@@ -37,3 +37,18 @@ def test_duplicate_report_keeps_inflight_terminal_query_valid():
     assert not hasattr(book.order_snapshot()[0][0], "raw")
     canceled = copy_data(order, update={"status": OrderStatus.CANCELED})
     assert book.on_orders([canceled], watermark) == [0]
+
+
+def test_early_fill_survives_pending_and_stale_cancellation():
+    """新逐笔已推进委托，旧的零成交查询不能释放剩余量或阻断后续核对。"""
+    book = StandaloneReports()
+    order = Order.create("one", "ag2702", "BUY", "LIMIT", 3, 3500, status=OrderStatus.PENDING)
+    book.on_orders([order], 0)
+    watermark = book.order_version
+    trade = Trade("T1", "ag2702", order_id="one", trade_volume=1, trade_price=3500, direction="BUY", offset="OPEN")
+    book.on_trade(trade, unit=15)
+    book.on_order(order)
+    book.on_orders([copy_data(order, update={"status": OrderStatus.CANCELED})], watermark)
+    active, _, complete, *_ = book.order_snapshot()
+    assert complete and active[0].status == OrderStatus.PARTIALLY_FILLED
+    assert active[0].filled_volume == 1

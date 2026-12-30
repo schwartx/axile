@@ -55,7 +55,6 @@ from axile.shared._native._trading import (
     PriceData,
     Trade,
 )
-from axile.shared.constants import OrderStatus
 from axile.shared.constants.trading import OrderDirection, OrderType, PositionDirection
 from axile.trace import bind as bind_trace
 
@@ -420,8 +419,8 @@ class GMBroker(Broker):
         *,
         authorize=None,
         **_kwargs: object,
-    ) -> Order:
-        """下单，返回统一订单模型."""
+    ) -> tuple[str, str, str]:
+        """下单，仅返回客户端编号、柜台编号和原始合约代码。"""
         if not is_positive_integer_volume(volume):
             raise ValueError("GM 委托数量必须为正整数")
         if order_type not in (OrderType.LIMIT, OrderType.MARKET):
@@ -455,25 +454,10 @@ class GMBroker(Broker):
         result = order_result[0] if order_result else {}
         cl_ord_id = str(result.get("cl_ord_id") or "")
         if not cl_ord_id.strip():
-            raise ValueError("下单结果缺少 cl_ord_id，无法构建临时订单")
+            raise ValueError("下单结果缺少 cl_ord_id，无法确认委托身份")
 
-        provisional_order = Order(
-            order_id=cl_ord_id,
-            exchange_order_id=str(result.get("order_id") or ""),
-            client_order_id=cl_ord_id,
-            offset="CLOSE" if direction == OrderDirection.SELL else "OPEN",
-            symbol=symbol,
-            direction=direction.value,
-            order_type=order_type.value,
-            volume=float(volume),
-            price=order_price,
-            status=OrderStatus.SUBMITTED,
-            create_time="",
-            update_time="",
-            native_symbol=gm_symbol,
-        )
-        trace(provisional_order.order_id, symbol, provisional_order.status)
-        return provisional_order
+        trace(cl_ord_id, symbol)
+        return cl_ord_id, str(result.get("order_id") or ""), gm_symbol
 
     def get_pending_orders(self, symbol: str | None = None) -> list[Order]:
         """获取未完成订单."""

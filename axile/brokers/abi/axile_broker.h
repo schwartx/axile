@@ -9,9 +9,9 @@
 extern "C" {
 #endif
 
-/* v5 changes the assets, signal_quotes and metered trade contracts.
+/* v6 separates submission acknowledgements from venue snapshots.
    Rebuild the host and all brokers together. */
-#define AX_BROKER_ABI 5u
+#define AX_BROKER_ABI 6u
 
 /* Optional axile_broker_trace_link_v1 export, independent of the AxHost layout.
    The scope invokes body(data) exactly once, synchronously on the same thread.
@@ -86,6 +86,13 @@ typedef struct {
     AxStr native_symbol, message, account_id;
 } AxOrder;
 
+/* Submission accepted without a venue order snapshot. */
+typedef struct {
+    AxStr symbol, order_id, client_order_id, exchange_order_id;
+    AxStr trading_day, native_symbol;
+    AxIdentity identity;
+} AxOrderIdentity;
+
 typedef struct {
     AxStr symbol, order_id, trade_id, direction, offset, trade_time; /* trade_time required, ISO 8601 */
     double volume, price;
@@ -139,8 +146,8 @@ typedef struct {
    timestamps. No allocator, exception or panic may cross this boundary.
 
    Immediately before sending an order, cancellation or exercise invoke authorize once
-   with the local order id if known. A nonzero result forbids sending. Emit a
-   single receipt for a submitted order. A cancellation can return one receipt
+   with the local order id if known. A nonzero result forbids sending. For a submission emit
+   exactly one ack (identity only) or receipt (actual order snapshot). A cancellation can return one receipt
    or none. A receipt need not be the final state. On failure call error with
    {message} and return nonzero. Set order_rejected or cancel_rejected only
    for a definite rejection. Otherwise a failed submission after authorize
@@ -154,6 +161,7 @@ typedef struct {
        a single order/trade query. Retain any venue-specific limits. */
     int32_t (*meter)(void *, AxStr operation, AxStr symbol);
     int32_t (*authorize)(void *, AxStr order_id);
+    void (*ack)(void *, const AxOrderIdentity *);
     void (*receipt)(void *, const AxOrder *);
     void (*orders)(void *, const AxOrder *, size_t count);
     void (*trades)(void *, const AxTrade *, size_t count);

@@ -19,6 +19,7 @@ use super::{
 };
 use crate::broker_registry::{Installation, Plugin};
 use axile_accounting::activity::{OrderRow, TradeRow};
+use axile_accounting::execution::SubmissionReceipt;
 use axile_broker_abi::*;
 use serde_json::{json, Value};
 use std::{
@@ -109,6 +110,7 @@ struct Fill {
 pub struct Response {
     pub value: Value,
     pub orders: Vec<OrderRow>,
+    ack: Option<Box<SubmissionReceipt>>,
     trades: Option<Vec<Fill>>,
     pub quotes: Vec<crate::runtime::price::PriceData>,
 }
@@ -141,6 +143,7 @@ impl<'a> Call<'a> {
             ctx: std::ptr::from_mut(self).cast(),
             meter: Some(meter),
             authorize: Some(authorize),
+            ack: Some(ack),
             receipt: Some(receipt),
             result: Some(result),
             error: Some(error),
@@ -212,6 +215,29 @@ unsafe extern "C" fn authorize(ctx: Ptr, id: S) -> i32 {
             .ok_or_else(|| Error::invalid("缺少发送许可或重复发送"))?;
         confirm(text(&id)?)
     })
+}
+unsafe extern "C" fn ack(ctx: Ptr, item: *const AxOrderIdentity) {
+    accept(ctx, |call| {
+        let id = item
+            .as_ref()
+            .ok_or_else(|| Error::invalid("缺少委托身份"))?;
+        if call.result.ack.is_some() {
+            return Err(Error::invalid("重复提交回执"));
+        }
+        call.result.ack = Some(Box::new(SubmissionReceipt {
+            key: (text(&id.symbol)?.into(), text(&id.order_id)?.into()),
+            info: axile_accounting::activity::OrderInfo {
+                client_order_id: text(&id.client_order_id)?.into(),
+                exchange_order_id: text(&id.exchange_order_id)?.into(),
+                native_symbol: text(&id.native_symbol)?.into(),
+                trading_day: text(&id.trading_day)?.into(),
+                native_identity: rows::identity(&id.identity)?,
+                ..Default::default()
+            },
+            snapshot: None,
+        }));
+        Ok(())
+    });
 }
 unsafe extern "C" fn receipt(ctx: Ptr, item: *const AxOrder) {
     orders(ctx, item, 1);
@@ -377,15 +403,15 @@ impl Broker {
         session: &Session,
         request: &AxOrderRequest,
         confirm: Authorize<'_>,
-    ) -> Result<OrderRow> {
+    ) -> Result<SubmissionReceipt> {
         let mut call = Call::new(&self.host, Some(Meter::new(session)), Some(confirm));
         let code = unsafe { self.api.send_order.unwrap()(self.handle, request, &call.callbacks()) };
         let mut result = call.finish(code)?;
-        result
-            .orders
-            .pop()
-            .filter(|_| result.orders.is_empty())
-            .ok_or_else(|| Error::unavailable("柜台未返回唯一委托回执，等待核对"))
+        match (result.ack, result.orders.pop()) {
+            (Some(ack), None) => Ok(*ack),
+            (None, Some(row)) if result.orders.is_empty() => Ok(row.into()),
+            _ => Err(Error::unavailable("柜台未返回唯一委托回执，等待核对")),
+        }
     }
     fn cancel(
         &self,
@@ -397,8 +423,8 @@ impl Broker {
         let code =
             unsafe { self.api.send_cancel.unwrap()(self.handle, request, &call.callbacks()) };
         let mut response = call.finish(code)?;
-        if response.orders.len() > 1 {
-            return Err(Error::invalid("柜台返回了多条撤单回执"));
+        if response.ack.is_some() || response.orders.len() > 1 {
+            return Err(Error::invalid("柜台撤单回执无效"));
         }
         Ok(response.orders.pop())
     }
