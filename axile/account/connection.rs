@@ -575,12 +575,12 @@ impl Account {
     }
 
     fn release_session(&self) -> Result<()> {
-        self.close_broker();
+        let saved = self.close_broker();
         self.replay_connection(false);
         self.ledger.disconnect(None, self.clock.now());
         self.connection.lock().unwrap().revision = None;
         let risk = self.risk.close(self);
-        risk.inspect_err(|_| self.stop(false))
+        saved.and(risk).inspect_err(|_| self.stop(false))
     }
 
     pub(super) fn disconnect(&self) -> Result<()> {
@@ -607,6 +607,7 @@ impl Account {
 
     fn recover_connection(&self) -> Result<Option<f64>> {
         if self.plugin.manifest["signal"] == true {
+            self.maintain_simulation()?;
             return Ok(None);
         }
         let broker = self.broker_state()?;

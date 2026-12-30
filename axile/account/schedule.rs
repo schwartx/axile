@@ -174,6 +174,10 @@ impl Account {
         let now = self.clock.shanghai();
         let config = self.config.lock().unwrap();
         let enabled = config["is_started"] == true;
+        if enabled && self.plugin.manifest["signal"] == true {
+            self.mark_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         let cron = if enabled && !config["portfolio_id"].is_null() {
             effective(&config, self.market_schedule)?
         } else {

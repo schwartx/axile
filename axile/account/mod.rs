@@ -64,6 +64,8 @@ pub struct Account {
     pub runtime: tokio::runtime::Handle,
     pub config: Mutex<Value>,
     broker: Mutex<Option<Arc<Broker>>>,
+    simulation_market: Mutex<Option<(Arc<Broker>, quota::session::Session)>>,
+    mark_pending: AtomicBool,
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
     pub risk: Risk,
@@ -173,7 +175,7 @@ impl Account {
         )?;
         let ledger = Ledger::new(Some(clock.now()));
         if plugin.manifest["signal"] == true {
-            // 本地委托同步返回终态，新进程没有跨会话挂单。
+            // 模拟委托不跨账户进程保留。
             ledger
                 .lock()
                 .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
@@ -190,6 +192,8 @@ impl Account {
             market_schedule,
             config: Mutex::new(config),
             broker: Default::default(),
+            simulation_market: Default::default(),
+            mark_pending: AtomicBool::new(false),
             runtime: tokio::runtime::Handle::current(),
             clock,
             public_fields,

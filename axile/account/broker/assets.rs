@@ -173,7 +173,21 @@ impl Broker {
         self.try_assets(execution, refresh)?.ok_or_else(changed)
     }
 
+    pub(super) fn value_simulation(&self) -> Result<()> {
+        self.read_assets(None, false, true)?.ok_or_else(changed)?;
+        Ok(())
+    }
+
     fn try_assets(&self, execution: Option<&str>, refresh: bool) -> Result<Option<BasisRow>> {
+        self.read_assets(execution, refresh, false)
+    }
+
+    fn read_assets(
+        &self,
+        execution: Option<&str>,
+        refresh: bool,
+        background: bool,
+    ) -> Result<Option<BasisRow>> {
         let a = self.account()?;
         let ledger = &a.ledger;
         let _trace = crate::runtime::trace::observe(axile_accounting::decision::current());
@@ -194,10 +208,14 @@ impl Broker {
             };
             (revision, book.current_trading_day().to_owned())
         };
-        let response = self.query(
-            "assets",
-            json!({"refresh":refresh,"execution_id":execution}),
-        )?;
+        let response = if background {
+            self.request("assets", &json!({"background":true}), None, None)?
+        } else {
+            self.query(
+                "assets",
+                json!({"refresh":refresh,"execution_id":execution}),
+            )?
+        };
         let assets = serde_json::from_value(response.value)?;
         let liquidated = matches!(assets, Assets::Liquidation(_));
         if liquidated && (refresh || a.plugin.manifest["signal"] != true) {

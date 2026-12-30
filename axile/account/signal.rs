@@ -36,7 +36,26 @@ impl Account {
         }
         let (config, market) = {
             let account = self.config.lock().unwrap();
-            (account["account_config"].clone(), account["market"].clone())
+            let config = &account["account_config"];
+            let mut input = json!({"quote_source":config["quote_source"],"contract_rules":{"broker_type":config["contract_rules"]["broker_type"]}});
+            if op == "signal_parameters" && config["contract_rules"].is_object() {
+                let rules = &config["contract_rules"];
+                input["contract_rules"]["fee_bps"] = rules["fee_bps"].clone();
+                for symbol in args["symbols"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .chain(["*"])
+                {
+                    for field in ["instruments", "tiers", "overrides"] {
+                        if let Some(value) = rules[field].get(symbol) {
+                            input["contract_rules"][field][symbol] = value.clone();
+                        }
+                    }
+                }
+            }
+            (input, account["market"].clone())
         };
         let source = &config["quote_source"];
         if matches!(op, "signal_contracts" | "signal_contract") {
@@ -85,7 +104,7 @@ impl Account {
             }
             let plugin = parameter_plugin(&config, &market)?;
             let rules = &config["contract_rules"];
-            let request = json!({"symbols": symbols, "batch":args["batch"], "tiers":rules["tiers"], "fee_bps":rules["fee_bps"],"overrides":rules["overrides"]});
+            let request = json!({"symbols": symbols, "instruments":rules["instruments"], "tiers":rules["tiers"], "fee_bps":rules["fee_bps"],"overrides":rules["overrides"]});
             return Ok(public::read(&plugin, &Value::Null, "signal_parameters", &request)?.value);
         }
         if op != "signal_quotes" {
@@ -104,18 +123,25 @@ impl Account {
                 &args["starts"],
             );
         }
-        let (plugin, market) = signal_market(source)?;
-        let operation = if kind == "broker" {
-            "signal_quotes"
+        let response = if kind == "broker" {
+            let (stream, session) = self
+                .simulation_market
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| Error::unavailable("模拟行情会话未启动"))?;
+            let mut response = stream.request("signal_quotes", &args, Some(&session), None)?;
+            public::signal_events(&mut response, &args)?;
+            response
         } else {
-            "subscribe"
+            let (plugin, market) = signal_market(source)?;
+            public::read(
+                &plugin,
+                &market,
+                "subscribe",
+                &json!({"symbols":symbols,"timeout":5.0,"contracts":{}}),
+            )?
         };
-        let request = if operation == "subscribe" {
-            json!({"symbols":symbols,"timeout":5.0,"contracts":{}})
-        } else {
-            args
-        };
-        let response = public::read(&plugin, &market, operation, &request)?;
         let mut rows = json!({});
         for q in response.quotes {
             let symbol = &q.row.0;

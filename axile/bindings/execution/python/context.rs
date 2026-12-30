@@ -110,12 +110,7 @@ impl Leg {
     }
 
     fn require_market_trades(&self, py: Python<'_>) -> PyResult<()> {
-        match py.detach(|| {
-            self.run
-                .get()
-                .broker
-                .query("require_market_trades", serde_json::json!(self.symbol))
-        }) {
+        match py.detach(|| self.run.get().require_market_trades(&self.symbol)) {
             Ok(_) => Ok(()),
             Err(e) if e.interrupts_execution() => Err(crate::bindings::error::to_py(e)),
             Err(e) => self.market_unavailable(py, &e.message),

@@ -331,10 +331,13 @@ typedef struct {
      Verify all known fills against the complete order, then return only
      missing fills. Do not supplement an order with conflicting evidence.
    history_prices {symbol,closes,currency?} -> {close_ms:price}, closes in ms
-   simulation_rules null -> {hedge,rows:[{symbol,leverage,isolated,tiers}],failures:[{symbol,reason,action}]}
+   simulation_rules null -> {hedge,rows:[{symbol,leverage,isolated,tiers,instrument}],failures:[{symbol,reason,action}]}
      on explicit import from a trading session with simulation_import.
-   signal_parameters {symbols,fee_bps,tiers,overrides?} on a market-only session with
-     independent_parameters. overrides maps symbols to {fee_bps,leverage,isolated}.
+   signal_hold [symbols] retains public valuation streams between executions.
+   signal_subscribe {symbols} selects execution depth and trade streams.
+   signal_parameters {symbols,fee_bps,tiers,instruments,overrides?} on a market-only session with
+     independent_parameters. instruments holds the imported tick, step, minimum,
+     maximum, notional, liquidation and bound for each symbol. overrides maps symbols to {fee_bps,leverage,isolated}.
      tiers maps a symbol or "*" to ordered rows
      {cap,rate,leverage}. Rates are fractions, caps are in quote units.
    signal_quotes {symbols,starts,include_depth_ids?} -> quotes via AxCall.quotes

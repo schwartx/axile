@@ -26,7 +26,6 @@ struct Local {
 
 #[derive(Default)]
 struct Book {
-    batch: String,
     contracts: Value,
     assets: Value,
     quotes: Value,
@@ -343,8 +342,20 @@ impl Local {
                     }
                 }
             }
+            "checkpoint" if self.streaming() => {
+                if !book.assets["contract_state"].is_null() {
+                    let assets = book.assets.clone();
+                    self.save(&mut book, assets)?;
+                }
+            }
+            "held" => reply(
+                c,
+                json!(book.positions().map(|p| &p["symbol"]).collect::<Vec<_>>()),
+            ),
             "assets" => {
-                meter(c, "query_account")?;
+                if args["background"] != true {
+                    meter(c, "query_account")?;
+                }
                 self.assets(&mut book, args, c)?;
             }
             "quotes" | "planning_quotes" | "subscribe" => {

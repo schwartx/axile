@@ -15,6 +15,14 @@ impl Local {
         );
         let source = &self.config["quote_source"];
         let kind = source["kind"].as_str().context("缺少模拟行情来源")?;
+        if kind == "broker" {
+            for symbol in symbols {
+                ensure!(
+                    self.config["contract_rules"]["instruments"][symbol].is_object(),
+                    "{symbol} 缺少交易规则，请在合约参数中选择导入参数并补齐缺失"
+                );
+            }
+        }
         let mut starts = json!({});
         for leg in book.assets["contract_state"]["legs"]
             .as_object()
@@ -93,10 +101,12 @@ impl Local {
             }
         }
         for s in symbols {
-            book.quotes[s] = rows[s].take();
-            if self.streaming() {
+            if self.streaming()
+                && book.quotes[s]["quote_to_base_rate"] != rows[s]["quote_to_base_rate"]
+            {
                 book.contracts[s] = Value::Null;
             }
+            book.quotes[s] = rows[s].take();
         }
         Ok(())
     }
@@ -142,10 +152,7 @@ impl Local {
         let mut parameters = if missing.is_empty() {
             json!({})
         } else {
-            self.lookup(
-                "signal_parameters",
-                &json!({"symbols":missing,"batch":book.batch}),
-            )?
+            self.lookup("signal_parameters", &json!({"symbols":missing}))?
         };
         if self.market != "cn_futures" && !missing.is_empty() {
             let mut batch = Vec::with_capacity(missing.len());
@@ -171,7 +178,9 @@ impl Local {
                 if !parameters[s].is_null() {
                     book.contracts[s] = parameters[s].take();
                 }
-                book.contracts[s].clone()
+                let mut c = book.contracts[s].clone();
+                c["mark"] = q["mark_price"].clone();
+                c
             } else {
                 parameters[s].take()
             };

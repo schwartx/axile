@@ -84,17 +84,20 @@ export function SignalRuleImport({ value, apply, close }: {
     setError('')
     try {
       const rules = await command(source, 'getSimulationRules', {}, options)
-      const include = (symbol: string) => scope === 'all' || !existing.has(symbol)
+      const include = (symbol: string) => scope === 'all' || !existing.get(symbol)?.instrument
       const failed: ImportResult['failed'] = rules.failures.filter(row => include(row.symbol))
       const preview: ContractDraft[] = []
-      for (const { symbol, leverage, isolated, tiers } of rules.rows) {
+      for (const { symbol, leverage, isolated, tiers, instrument } of rules.rows) {
         if (!include(symbol)) continue
         const row = { symbol, tiers: tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })) }
         const issue = leverage > 0 ? contractError(row, leverage) : '合约杠杆必须为正整数'
         if (issue) {
           failed.push({ symbol, reason: issue, action: '请核对来源账户的合约参数，或手动填写。' })
         } else {
-          preview.push({ ...row, override: { leverage, isolated } })
+          if (!instrument) throw new Error('来源未提供合约交易规则')
+          const { tick, step, minimum, maximum, notional, liquidation, bound } = instrument
+          const saved = scope === 'missing' ? existing.get(symbol) : undefined
+          preview.push({ ...(saved ?? { ...row, override: { leverage, isolated } }), instrument: { tick, step, minimum, maximum, notional, liquidation, bound } })
         }
       }
       setResult({ preview, failed, hedge: scope === 'all' ? rules.hedge : value.followHedge })
@@ -110,12 +113,12 @@ export function SignalRuleImport({ value, apply, close }: {
   }
 
   const hedge = result?.hedge ?? value.followHedge
-  const customFees = result?.preview.filter(row => existing.get(row.symbol)?.override?.fee_bps != null).length ?? 0
+  const customFees = scope === 'missing' ? 0 : result?.preview.filter(row => existing.get(row.symbol)?.override?.fee_bps != null).length ?? 0
   const preview = (result?.preview ?? []).map(row => {
     const fee = existing.get(row.symbol)?.override?.fee_bps
     return useDefaultFee || fee == null || !row.override ? row : { ...row, override: { ...row.override, fee_bps: fee } }
   })
-  const replaced = preview.filter(row => existing.has(row.symbol)).length
+  const replaced = scope === 'missing' ? 0 : preview.filter(row => existing.has(row.symbol)).length
   function confirm() {
     for (const row of preview) existing.set(row.symbol, row)
     apply([...existing.values()], hedge)
@@ -142,13 +145,13 @@ export function SignalRuleImport({ value, apply, close }: {
             options={[{ value: 'missing', label: '补齐缺失' }, { value: 'all', label: '更新全部' }]} />
         </div>}
       </fieldset>
-      <p className="text-xs text-ink-2">{scope === 'missing' ? '仅补齐正在交易且本地未配置的合约，保留已有参数和持仓模式。'
-        : '读取所有正在交易的合约，更新保证金模式、杠杆、档位和持仓模式。'}新合约使用默认手续费（{value.followFeeBps} bp），保存后不自动同步。</p>
+      <p className="text-xs text-ink-2">{scope === 'missing' ? '添加新合约，补齐已有合约缺失的交易规则。保留已有参数和持仓模式。'
+        : '读取所有正在交易的合约，更新交易规则、保证金模式、杠杆、档位和持仓模式。'}新合约使用默认手续费（{value.followFeeBps} bp），保存后不自动同步。</p>
       {pending && <StatementProgress label="正在读取合约参数" />}
       {error && <p role="alert" className="text-warn">{error}</p>}
       {result && <>
         <ImportSummary result={result} />
-        {!!replaced && <p className="text-warn">将覆盖 {replaced} 份同名合约的保证金模式、杠杆和档位。</p>}
+        {!!replaced && <p className="text-warn">将覆盖 {replaced} 份同名合约的交易规则、保证金模式、杠杆和档位。</p>}
         {!!customFees && <Row label="改用默认手续费" hint={useDefaultFee ? `清除 ${customFees} 个合约的单独费率，包括手动设置` : `保留 ${customFees} 个合约的单独费率`}>
           <Toggle ariaLabel="改用默认手续费" on={useDefaultFee} onClick={() => setUseDefaultFee(!useDefaultFee)} />
         </Row>}

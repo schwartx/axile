@@ -84,6 +84,15 @@ impl Leg {
 use axile_accounting::engine::{Intent, QuoteRequest};
 
 impl Run {
+    pub fn require_market_trades(&self, symbol: &str) -> Result<()> {
+        let args = serde_json::json!(symbol);
+        match &self.market_stream {
+            Some(stream) => stream.request("require_market_trades", &args, None, None),
+            None => self.broker.query("require_market_trades", args),
+        }
+        .map(drop)
+    }
+
     pub fn refresh_signal_quote(&self, symbol: &str) -> Result<()> {
         if self.market_stream.is_some() {
             return Ok(());
@@ -374,7 +383,7 @@ pub(super) fn drive(
         .primary()
         .ok_or_else(|| Error::internal("缺少账户额度"))?;
     let broker = account.broker()?;
-    let market_stream = account.simulation_stream(&broker)?;
+    let market_stream = account.simulation_stream();
     let engine = Executor::start(
         account,
         broker.host.quotes.clone(),
@@ -414,6 +423,12 @@ pub(super) fn drive(
         result
     });
     let closed = run.algorithms.close();
+    if run.market_stream.is_some() {
+        account
+            .mark_pending
+            .store(true, std::sync::atomic::Ordering::Release);
+        account.maintenance.notify_one();
+    }
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
         let args = serde_json::json!({"symbols":[],"contracts":{}});

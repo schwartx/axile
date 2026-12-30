@@ -236,11 +236,18 @@ unsafe extern "C" fn on_quote(ctx: Ptr, r: *const AxQuote) -> i32 {
     })
 }
 unsafe extern "C" fn on_mark(ctx: Ptr, row: *const AxMark) -> i32 {
+    let simulation = (&*ctx.cast::<Host>()).simulation.as_ref();
+    let ctx = simulation.map_or(ctx, |target| target.host.callbacks.ctx);
     deliver(ctx, |host, a| {
         let row = row.as_ref().ok_or_else(|| Error::invalid("缺少标记价"))?;
         let symbol = text(&row.symbol)?;
         if symbol.is_empty() || !row.price.is_finite() || row.price <= 0. || row.timestamp_ms <= 0 {
             return Err(Error::invalid("标记价缺少合约或价格、时间无效"));
+        }
+        if simulation.is_some() {
+            a.mark_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+            a.maintenance.notify_one();
         }
         if host
             .quotes
@@ -253,6 +260,10 @@ unsafe extern "C" fn on_mark(ctx: Ptr, row: *const AxMark) -> i32 {
 }
 
 unsafe extern "C" fn on_market_trade(ctx: Ptr, row: *const AxMarketTrade) -> i32 {
+    let ctx = (&*ctx.cast::<Host>())
+        .simulation
+        .as_ref()
+        .map_or(ctx, |target| target.host.callbacks.ctx);
     deliver(ctx, |host, a| {
         let row = row.as_ref().ok_or_else(|| Error::invalid("缺少逐笔行情"))?;
         let symbol = text(&row.symbol)?;
@@ -321,6 +332,10 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
         let result = match text(&name) {
             Ok("signal_depth") => {
                 decode(&data).and_then(|tick| target.request("signal_depth", &tick, None, None))
+            }
+            Ok("clear_marks") => {
+                target.host.quotes.clear_marks(None);
+                return 0;
             }
             Ok("clear_books") => {
                 target.host.quotes.clear_books();

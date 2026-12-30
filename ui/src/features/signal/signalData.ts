@@ -51,8 +51,10 @@ type MarginMode = 'cross' | 'isolated'
 
 interface Tier { cap: number; rate: number; leverage: number }
 type Overrides = Record<string, { leverage: number; isolated: boolean; fee_bps?: number }>
-interface ContractRules { broker_type: string; fee_bps: number; tiers: Record<string, Tier[]>; overrides?: Overrides }
+type Instrument = { tick: number; step: number; minimum: number; maximum: number; notional: number; liquidation: number; bound: number }
+interface ContractRules { instruments?: Record<string, Instrument>; broker_type: string; fee_bps: number; tiers: Record<string, Tier[]>; overrides?: Overrides }
 export interface ContractDraft {
+  instrument?: Instrument
   symbol: string
   tiers: Tier[]
   override?: Overrides[string]
@@ -164,6 +166,7 @@ export function signalSettingsDraft(config: SignalSettings, currency = initialSi
     ...initialSignalDraft,
     contracts: Object.entries(config.contract_rules?.tiers ?? {}).map(([symbol, tiers]) => ({
       symbol, tiers: tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })),
+      instrument: config.contract_rules?.instruments?.[symbol],
       override: config.contract_rules?.overrides?.[symbol],
     })),
     followHedge: config.follow_hedge ?? false,
@@ -304,6 +307,11 @@ export function parameterConfig(draft: SignalDraft, domestic: boolean) {
     follow_leverage: domestic ? null : Number(draft.followLeverage),
     contract_rules: domestic ? null : {
       broker_type: draft.quoteBroker, fee_bps: amount(draft.followFeeBps),
+      instruments: Object.fromEntries(contracts.flatMap(({ symbol, instrument }) => {
+        if (!instrument) return []
+        const { tick, step, minimum, maximum, notional, liquidation, bound } = instrument
+        return [[symbol, { tick, step, minimum, maximum, notional, liquidation, bound }]]
+      })),
       overrides: Object.fromEntries(contracts.flatMap(({ symbol, override }) => {
         if (!override) return []
         const { leverage, isolated, fee_bps } = override

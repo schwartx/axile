@@ -35,7 +35,21 @@ struct ContractRules {
     fee_bps: f64,
     tiers: std::collections::BTreeMap<String, Vec<MarginTier>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    instruments: std::collections::BTreeMap<String, Instrument>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     overrides: std::collections::BTreeMap<String, ContractOverride>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Instrument {
+    tick: f64,
+    step: f64,
+    minimum: f64,
+    maximum: f64,
+    notional: f64,
+    liquidation: f64,
+    bound: f64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -59,6 +73,21 @@ impl ContractRules {
     fn validate(&self, leverage: u64) -> Result<()> {
         if !(0.0..=10000.).contains(&self.fee_bps) || self.tiers.is_empty() {
             return Err(Error::invalid("请填写有效的模拟手续费和维持保证金档位"));
+        }
+        for (symbol, spec) in &self.instruments {
+            if !self.tiers.contains_key(symbol)
+                || spec.tick <= 0.
+                || spec.step <= 0.
+                || spec.minimum <= 0.
+                || spec.maximum < spec.minimum
+                || spec.notional < 0.
+                || spec.liquidation < 0.
+                || spec.bound <= 0.
+            {
+                return Err(Error::invalid(format!(
+                    "{symbol} 合约交易规则无效，请重新导入"
+                )));
+            }
         }
         for (symbol, rule) in &self.overrides {
             if symbol == "*"

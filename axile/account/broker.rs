@@ -405,24 +405,56 @@ impl Broker {
 }
 
 impl Account {
-    pub(super) fn simulation_stream(&self, target: &Arc<Broker>) -> Result<Option<Arc<Broker>>> {
-        if self.plugin.manifest["signal"] != true {
-            return Ok(None);
+    pub(super) fn simulation_stream(&self) -> Option<Arc<Broker>> {
+        self.simulation_market
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(stream, _)| stream.clone())
+    }
+
+    pub(super) fn maintain_simulation(&self) -> Result<()> {
+        let enabled = {
+            let cfg = self.config.lock().unwrap();
+            if cfg["account_config"]["quote_source"]["kind"] != "broker" {
+                return Ok(());
+            }
+            cfg["is_started"] == true
+        };
+        if !enabled {
+            if let Some(stream) = self.simulation_stream() {
+                if self
+                    .mark_pending
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    self.broker()?
+                        .request("checkpoint", &Value::Null, None, None)?;
+                }
+                stream.request("signal_hold", &json!([]), None, None)?;
+            }
+            return Ok(());
         }
-        let source = self.config.lock().unwrap()["account_config"]["quote_source"].clone();
-        if source["kind"] != "broker" {
-            return Ok(None);
+        if self.simulation_stream().is_none() {
+            self.load_simulation()?;
         }
-        let (plugin, config) = super::signal::signal_market(&source)?;
-        let mut stream = Broker::open(
-            plugin.installation,
-            &json!({"broker_type":plugin.id(),"account_config":config,"market_only":true}),
-            Weak::new(),
-            self.clock.clone(),
-        )?;
-        stream.host.simulation = Some(target.clone());
-        stream.request("market_connect", &json!({"stream":true}), None, None)?;
-        Ok(Some(Arc::new(stream)))
+        if self
+            .mark_pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            let broker = self.broker()?;
+            let held = broker.request("held", &Value::Null, None, None)?.value;
+            let stream = self
+                .simulation_stream()
+                .ok_or_else(|| Error::unavailable("模拟行情会话未启动"))?;
+            stream.request("signal_hold", &held, None, None)?;
+            if held.as_array().is_some_and(|s| !s.is_empty()) {
+                broker.value_simulation().inspect_err(|_| {
+                    self.mark_pending
+                        .store(true, std::sync::atomic::Ordering::Release)
+                })?;
+            }
+        }
+        Ok(())
     }
 
     pub fn broker(&self) -> Result<Arc<Broker>> {
@@ -464,6 +496,18 @@ impl Account {
             session.query("connect", json!({"login":login}))?;
         }
         let broker = Arc::new(session);
+        if self.plugin.manifest["signal"] == true
+            && config["account_config"]["quote_source"]["kind"] == "broker"
+        {
+            let (plugin, market) =
+                super::signal::signal_market(&config["account_config"]["quote_source"])?;
+            let (mut stream, session) = Broker::standalone(&plugin, &market, true)?;
+            stream.host.simulation = Some(broker.clone());
+            stream.request("market_connect", &json!({"stream":true}), None, None)?;
+            *self.simulation_market.lock().unwrap() = Some((Arc::new(stream), session));
+            self.mark_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         if self.clock.virtual_time() {
             if let Some(advance) = self.plugin.installation.clock_advance() {
                 // 重连替换旧回调。仅在调用期间保持句柄有效，避免时钟与柜台循环引用。
@@ -479,11 +523,21 @@ impl Account {
         Ok(broker)
     }
 
-    pub(super) fn close_broker(&self) {
+    pub(super) fn close_broker(&self) -> Result<()> {
         self.clock.set_advance_hook(None);
+        let market = self.simulation_market.lock().unwrap().take();
+        let streaming = market.is_some();
+        drop(market);
         let broker = self.broker.lock().unwrap().take();
         if let Some(b) = broker {
+            let saved = if streaming {
+                b.request("checkpoint", &Value::Null, None, None).map(drop)
+            } else {
+                Ok(())
+            };
             *b.host.account.write().unwrap() = Weak::new();
+            saved?;
         }
+        Ok(())
     }
 }

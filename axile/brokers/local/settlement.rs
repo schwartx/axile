@@ -193,9 +193,10 @@ impl Local {
             book.assets.clone()
         } else {
             let symbols: Vec<_> = book.quantities(false)?.into_keys().collect();
-            book.quotes = json!({});
-            book.contracts = json!({});
-            book.batch = Uuid::new_v4().to_string();
+            if args["background"] != true {
+                book.quotes = json!({});
+                book.contracts = json!({});
+            }
             self.fetch(book, &symbols)?;
             if self.stock() {
                 // 拒单也会触发收尾资金刷新。保留本轮估值，不能退回上次成交的权益。
@@ -212,7 +213,15 @@ impl Local {
                 liquidated = report["liquidated"] == true;
                 if !symbols.is_empty() && assets["contract_state"] != book.assets["contract_state"]
                 {
-                    self.save(book, assets.clone())?;
+                    if args["background"] == true
+                        && !liquidated
+                        && report["funding"].as_f64() == Some(0.)
+                        && !book.assets["contract_state"].is_null()
+                    {
+                        book.assets = assets.clone();
+                    } else {
+                        self.save(book, assets.clone())?;
+                    }
                 }
                 for row in forced {
                     book.records.push(row.clone());

@@ -401,16 +401,36 @@ class SimulationFailure(_message.Message):
     def __init__(self, symbol: _Optional[str] = ..., reason: _Optional[str] = ..., action: _Optional[str] = ...) -> None: ...
 
 class SimulationRule(_message.Message):
-    __slots__ = ("symbol", "leverage", "isolated", "tiers")
+    __slots__ = ("symbol", "leverage", "isolated", "tiers", "instrument")
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
     LEVERAGE_FIELD_NUMBER: _ClassVar[int]
     ISOLATED_FIELD_NUMBER: _ClassVar[int]
     TIERS_FIELD_NUMBER: _ClassVar[int]
+    INSTRUMENT_FIELD_NUMBER: _ClassVar[int]
     symbol: str
     leverage: int
     isolated: bool
     tiers: _containers.RepeatedCompositeFieldContainer[SimulationTier]
-    def __init__(self, symbol: _Optional[str] = ..., leverage: _Optional[int] = ..., isolated: bool = ..., tiers: _Optional[_Iterable[_Union[SimulationTier, _Mapping]]] = ...) -> None: ...
+    instrument: SimulationInstrument
+    def __init__(self, symbol: _Optional[str] = ..., leverage: _Optional[int] = ..., isolated: bool = ..., tiers: _Optional[_Iterable[_Union[SimulationTier, _Mapping]]] = ..., instrument: _Optional[_Union[SimulationInstrument, _Mapping]] = ...) -> None: ...
+
+class SimulationInstrument(_message.Message):
+    __slots__ = ("tick", "step", "minimum", "maximum", "notional", "liquidation", "bound")
+    TICK_FIELD_NUMBER: _ClassVar[int]
+    STEP_FIELD_NUMBER: _ClassVar[int]
+    MINIMUM_FIELD_NUMBER: _ClassVar[int]
+    MAXIMUM_FIELD_NUMBER: _ClassVar[int]
+    NOTIONAL_FIELD_NUMBER: _ClassVar[int]
+    LIQUIDATION_FIELD_NUMBER: _ClassVar[int]
+    BOUND_FIELD_NUMBER: _ClassVar[int]
+    tick: float
+    step: float
+    minimum: float
+    maximum: float
+    notional: float
+    liquidation: float
+    bound: float
+    def __init__(self, tick: _Optional[float] = ..., step: _Optional[float] = ..., minimum: _Optional[float] = ..., maximum: _Optional[float] = ..., notional: _Optional[float] = ..., liquidation: _Optional[float] = ..., bound: _Optional[float] = ...) -> None: ...
 
 class SimulationTier(_message.Message):
     __slots__ = ("cap", "rate", "leverage")

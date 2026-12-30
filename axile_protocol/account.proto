@@ -226,6 +226,16 @@ message SimulationRule {
   uint32 leverage = 3;
   bool isolated = 4;
   repeated SimulationTier tiers = 5;
+  SimulationInstrument instrument = 6;
+}
+message SimulationInstrument {
+  double tick = 1;
+  double step = 2;
+  double minimum = 3;
+  double maximum = 4;
+  double notional = 5;
+  double liquidation = 6;
+  double bound = 7;
 }
 message SimulationTier { double cap = 1; double rate = 2; uint32 leverage = 3; }
 message PortfolioRequest {

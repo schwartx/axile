@@ -60,6 +60,7 @@ export function SignalMarginTiers({ value, contract, apply, close }: {
   const fee = margin.followFeeBps.trim()
   const next: ContractDraft = {
     symbol,
+    instrument: contract?.symbol === symbol ? contract.instrument : undefined,
     override: own ? { leverage: Number(margin.followLeverage), isolated: margin.followMarginMode === 'isolated', fee_bps: fee ? amount(fee) : undefined } : undefined,
     tiers: rows.map(t => ({ cap: amount(t.cap), rate: amount(t.percent) / 100, leverage: Number(t.leverage) })),
   }

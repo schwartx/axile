@@ -105,6 +105,7 @@ fn main() {
             "SimulationRules",
             "SimulationRule",
             "SimulationTier",
+            "SimulationInstrument",
             "SimulationFailure",
         ] {
             config.message_attribute(name, "#[derive(serde::Deserialize)]");

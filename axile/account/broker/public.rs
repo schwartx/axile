@@ -27,6 +27,22 @@ pub(crate) fn market_config(plugin: &Plugin, source: &Value) -> Result<Value> {
     Ok(config)
 }
 
+pub(in crate::runtime) fn signal_events(response: &mut Response, args: &Value) -> Result<()> {
+    let ids = response.value["depth_ids"]
+        .as_object()
+        .ok_or_else(|| Error::invalid("行情缺少盘口编号表"))?;
+    if args["include_depth_ids"] == true
+        && ids.values().any(|id| id.as_i64().is_none_or(|v| v <= 0))
+    {
+        return Err(Error::invalid("盘口更新编号无效"));
+    }
+    let mut events: HashMap<String, _> = serde_json::from_value(response.value["events"].take())?;
+    for q in &mut response.quotes {
+        q.follow_events = events.remove(&q.row.0);
+    }
+    Ok(())
+}
+
 pub fn read(
     plugin: &Plugin,
     source: &Value,
@@ -62,19 +78,7 @@ pub fn read(
             });
         }
         if operation == "signal_quotes" {
-            let ids = response.value["depth_ids"]
-                .as_object()
-                .ok_or_else(|| Error::invalid("行情缺少盘口编号表"))?;
-            if args["include_depth_ids"] == true
-                && ids.values().any(|id| id.as_i64().is_none_or(|v| v <= 0))
-            {
-                return Err(Error::invalid("盘口更新编号无效"));
-            }
-            let mut events: HashMap<String, _> =
-                serde_json::from_value(response.value["events"].take())?;
-            for q in &mut response.quotes {
-                q.follow_events = events.remove(&q.row.0);
-            }
+            signal_events(&mut response, args)?;
         }
         Ok(response)
     })();
