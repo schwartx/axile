@@ -36,7 +36,6 @@ service AccountService {
   rpc GetInstruments(InstrumentsRequest) returns (Instruments);
   rpc GetMarginRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
   rpc GetSimulationRules(Empty) returns (SimulationRules) { option (runtime_access) = STANDARD; }
-  rpc GetSimulationFee(SimulationFeeRequest) returns (SimulationFee) { option (runtime_access) = STANDARD; }
   rpc GetSignalRates(Symbol) returns (Rates);
   rpc GetCommissionRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
   rpc GetSettlementInfo(StatementDate) returns (Settlement);
@@ -216,14 +215,11 @@ message CorrectionResult {
 message Trades { reserved 1; repeated RepairTrade rows = 2; }
 message SimulationRules {
   repeated SimulationRule rows = 1;
-  reserved 2;
-  repeated SimulationFailure failures = 5;
+  reserved 2, 4;
   bool hedge = 3;
-  string instance_id = 4;
+  repeated SimulationFailure failures = 5;
 }
-message SimulationFeeRequest { string symbol = 1; string instance_id = 2; }
 message SimulationFailure { string symbol = 1; string reason = 2; string action = 3; }
-message SimulationFee { optional double fee_bps = 1; optional SimulationFailure failure = 2; }
 message SimulationRule {
   string symbol = 1;
   reserved 2;

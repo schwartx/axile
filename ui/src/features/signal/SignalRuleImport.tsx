@@ -4,37 +4,30 @@ import { CenteredModal } from '@/components/ui/CenteredModal'
 import { Segmented } from '@/components/ui/Segmented'
 import { StatementProgress } from '@/components/ui/StatementProgress'
 import { catalogButton } from '@/features/instrumentCatalog/CatalogDownload'
+import { Row, Toggle } from '@/features/account/editUi'
 import { command, RuntimeError } from '@/lib/api/runtime'
-import type { SimulationFailure, SimulationRules } from '@/lib/api/runtime/account_pb'
+import type { SimulationFailure } from '@/lib/api/runtime/account_pb'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { SignalAccountPicker } from './SignalAccountPicker'
 import { ContractList } from './ContractList'
 import { preferredSignalAccount } from './signalAccountSources'
 import { contractError, type ContractDraft, type SignalDraft } from './signalData'
 
-type ImportProgress = {
-  rules: SimulationRules
+type ImportResult = {
+  hedge: boolean
   preview: ContractDraft[]
   failed: Pick<SimulationFailure, 'symbol' | 'reason' | 'action'>[]
-  done: number
-  elapsedMs: number
 }
 
-function remainingTime({ done, elapsedMs, rules }: ImportProgress) {
-  if (done < 5) return
-  const seconds = Math.ceil(elapsedMs / done * (rules.rows.length - done) / 1000)
-  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
-}
-
-function ImportSummary({ progress }: { progress: ImportProgress }) {
+function ImportSummary({ result }: { result: ImportResult }) {
   const [expanded, setExpanded] = useState(false)
   const id = useId()
-  const { failed, preview, rules } = progress
-  const total = rules.rows.length + rules.failures.length
+  const { failed, preview } = result
+  const total = preview.length + failed.length
   if (!total) return <p role="status" className="text-xs text-ink-2">没有需要导入的合约</p>
   return <div className="min-w-0 text-xs text-ink-2">
     <div className="flex items-center justify-between gap-2">
-      <span role="status">已读取 {preview.length + failed.length} / {total}</span>
+      <span role="status">已读取 {total} 个合约</span>
       <div className="flex items-center gap-2">
         <span>成功 {preview.length}</span>
         {failed.length ? <button type="button" aria-expanded={expanded} aria-controls={id}
@@ -69,14 +62,16 @@ export function SignalRuleImport({ value, apply, close }: {
   const existing = new Map(value.contracts.map(row => [row.symbol, row]))
   const configured = value.contracts.some(row => row.symbol !== '*')
   const [scope, setScope] = useState(configured ? 'missing' : 'all')
-  const [progress, setProgress] = useState<ImportProgress>()
+  const [result, setResult] = useState<ImportResult>()
+  const [useDefaultFee, setUseDefaultFee] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
 
   function reset() {
-    setProgress(undefined)
+    setResult(undefined)
+    setUseDefaultFee(false)
     setError('')
   }
 
@@ -88,40 +83,21 @@ export function SignalRuleImport({ value, apply, close }: {
     setPending(true)
     setError('')
     try {
-      let batch = progress
-      if (!batch) {
-        const rules = await command(source, 'getSimulationRules', {}, options)
-        const include = (symbol: string) => scope === 'all' || !existing.has(symbol)
-        const failed = rules.failures.filter(row => include(row.symbol))
-        batch = {
-          rules: { ...rules, rows: rules.rows.filter(row => include(row.symbol)), failures: failed },
-          preview: [], failed, done: 0, elapsedMs: 0,
-        }
-        setProgress(batch)
-      }
-      const { rows, instanceId } = batch.rules
-      while (batch.done < rows.length) {
-        const { symbol, leverage, isolated, tiers } = rows[batch.done]
-        const start = performance.now()
-        const { feeBps, failure } = await command(source, 'getSimulationFee', { symbol, instanceId }, options)
-        const next: ImportProgress = {
-          ...batch, done: batch.done + 1, elapsedMs: batch.elapsedMs + (performance.now() - start),
-        }
+      const rules = await command(source, 'getSimulationRules', {}, options)
+      const include = (symbol: string) => scope === 'all' || !existing.has(symbol)
+      const failed: ImportResult['failed'] = rules.failures.filter(row => include(row.symbol))
+      const preview: ContractDraft[] = []
+      for (const { symbol, leverage, isolated, tiers } of rules.rows) {
+        if (!include(symbol)) continue
         const row = { symbol, tiers: tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })) }
         const issue = leverage > 0 ? contractError(row, leverage) : '合约杠杆必须为正整数'
-        if (failure) {
-          next.failed = [...batch.failed, failure]
-        } else if (issue || feeBps == null || !(feeBps >= 0 && feeBps <= 10000)) {
-          next.failed = [...batch.failed, {
-            symbol, reason: issue ?? '未取得 0 到 10000 bp 范围内的手续费',
-            action: '请核对来源账户的合约参数，或手动填写。',
-          }]
+        if (issue) {
+          failed.push({ symbol, reason: issue, action: '请核对来源账户的合约参数，或手动填写。' })
         } else {
-          next.preview = [...batch.preview, { ...row, override: { leverage, isolated, fee_bps: feeBps } }]
+          preview.push({ ...row, override: { leverage, isolated } })
         }
-        batch = next
-        setProgress(batch)
       }
+      setResult({ preview, failed, hedge: scope === 'all' ? rules.hedge : value.followHedge })
     } catch (cause) {
       if (!controller.signal.aborted) {
         setError(cause instanceof RuntimeError && cause.status === 9
@@ -133,13 +109,12 @@ export function SignalRuleImport({ value, apply, close }: {
     }
   }
 
-  const { preview = [], failed = [], rules } = progress ?? {}
-  const total = rules ? rules.rows.length + rules.failures.length : 0
-  const processed = preview.length + failed.length
-  const complete = !!rules && processed === total
-  const symbol = progress?.rules.rows[progress.done]?.symbol
-  const remaining = pending && progress && symbol ? remainingTime(progress) : undefined
-  const hedge = scope === 'all' && rules ? rules.hedge : value.followHedge
+  const hedge = result?.hedge ?? value.followHedge
+  const customFees = result?.preview.filter(row => existing.get(row.symbol)?.override?.fee_bps != null).length ?? 0
+  const preview = (result?.preview ?? []).map(row => {
+    const fee = existing.get(row.symbol)?.override?.fee_bps
+    return useDefaultFee || fee == null || !row.override ? row : { ...row, override: { ...row.override, fee_bps: fee } }
+  })
   const replaced = preview.filter(row => existing.has(row.symbol)).length
   function confirm() {
     for (const row of preview) existing.set(row.symbol, row)
@@ -147,18 +122,15 @@ export function SignalRuleImport({ value, apply, close }: {
   }
   const footer = <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3 text-[13px]">
     <button type="button" className={catalogButton} onClick={close}>取消</button>
-    {pending ? <button type="button" className={catalogButton} onClick={() => request.current?.abort()}>暂停读取</button>
-      : <>
-        {progress && <button type="button" className={catalogButton} onClick={reset}>重新选择</button>}
-        <button type="button" className="min-h-9 rounded-[9px] bg-accent-solid px-4 font-medium text-on-accent disabled:opacity-45"
-          disabled={source == null || (complete && !preview.length)} onClick={complete ? confirm : read}>
-          {complete ? '应用到草稿' : progress ? '继续读取' : '读取参数'}
-        </button>
-      </>}
+    {result && <button type="button" className={catalogButton} onClick={reset}>重新选择</button>}
+    <button type="button" className="min-h-9 rounded-[9px] bg-accent-solid px-4 font-medium text-on-accent disabled:opacity-45"
+      disabled={source == null || pending || (!!result && !preview.length)} onClick={result ? confirm : read}>
+      {result ? '应用到草稿' : pending ? '读取中…' : '读取参数'}
+    </button>
   </div>
   return <CenteredModal open title="导入合约参数" widthClassName="w-[620px]" onClose={close} footer={footer}>
     <div className="grid min-w-0 gap-4 py-2 text-sm">
-      <fieldset disabled={pending || !!progress} className="grid min-w-0 gap-4">
+      <fieldset disabled={pending || !!result} className="grid min-w-0 gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium">来源账户</span>
           <SignalAccountPicker broker_type={value.quoteBroker} label="来源账户" accountId={source}
@@ -171,20 +143,15 @@ export function SignalRuleImport({ value, apply, close }: {
         </div>}
       </fieldset>
       <p className="text-xs text-ink-2">{scope === 'missing' ? '仅补齐正在交易且本地未配置的合约，保留已有参数和持仓模式。'
-        : '读取所有正在交易的合约，更新同名合约参数和持仓模式。'}手续费逐个读取，保存后不自动同步。</p>
-      {(pending || progress) && <div className="grid min-w-0 gap-2 tabular-nums">
-        {!complete && <>
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <span className="truncate" title={symbol}>{!pending ? '读取已暂停' : symbol ? `正在读取 ${symbol}` : '正在读取合约列表…'}</span>
-            {remaining && <span className="shrink-0 text-xs text-ink-2">预计剩余 {remaining}</span>}
-          </div>
-          <StatementProgress label="合约参数读取进度" done={processed} total={total} flowing={pending} />
-        </>}
-        {progress && <ImportSummary progress={progress} />}
-      </div>}
-      {error && <p role="alert" className="text-warn">{symbol ? `${symbol} 手续费读取中断，` : '合约列表读取中断，'}{error}</p>}
-      {complete && <>
-        {!!replaced && <p className="text-warn">将覆盖 {replaced} 份同名合约参数，包括手动修改。</p>}
+        : '读取所有正在交易的合约，更新保证金模式、杠杆、档位和持仓模式。'}新合约使用默认手续费（{value.followFeeBps} bp），保存后不自动同步。</p>
+      {pending && <StatementProgress label="正在读取合约参数" />}
+      {error && <p role="alert" className="text-warn">{error}</p>}
+      {result && <>
+        <ImportSummary result={result} />
+        {!!replaced && <p className="text-warn">将覆盖 {replaced} 份同名合约的保证金模式、杠杆和档位。</p>}
+        {!!customFees && <Row label="改用默认手续费" hint={useDefaultFee ? `清除 ${customFees} 个合约的单独费率，包括手动设置` : `保留 ${customFees} 个合约的单独费率`}>
+          <Toggle ariaLabel="改用默认手续费" on={useDefaultFee} onClick={() => setUseDefaultFee(!useDefaultFee)} />
+        </Row>}
         {!!preview.length && hedge !== value.followHedge && <p className="text-warn">持仓模式将改为{hedge ? '双向' : '单向'}，请核对组合目标和已有持仓。</p>}
         {!!preview.length && <div className="flex max-h-64 min-w-0 flex-col"><ContractList rows={preview} defaults={value} /></div>}
       </>}

@@ -41,7 +41,8 @@ struct ContractRules {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ContractOverride {
-    fee_bps: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fee_bps: Option<f64>,
     leverage: u32,
     isolated: bool,
 }
@@ -63,7 +64,9 @@ impl ContractRules {
             if symbol == "*"
                 || !self.tiers.contains_key(symbol)
                 || rule.leverage == 0
-                || !(0.0..=10000.).contains(&rule.fee_bps)
+                || rule
+                    .fee_bps
+                    .is_some_and(|fee| !(0.0..=10000.).contains(&fee))
             {
                 return Err(Error::invalid(format!("{symbol} 模拟合约参数无效")));
             }

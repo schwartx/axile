@@ -106,11 +106,9 @@ fn main() {
             "SimulationRule",
             "SimulationTier",
             "SimulationFailure",
-            "SimulationFee",
         ] {
             config.message_attribute(name, "#[derive(serde::Deserialize)]");
         }
-        config.field_attribute("SimulationRules.instance_id", "#[serde(skip)]");
         // 通知样例将账户资产写入脚本上下文。
         for name in ["AccountAssets", "CashBalance", "UnconvertedCash"] {
             config.message_attribute(name, "#[derive(serde::Serialize)]");

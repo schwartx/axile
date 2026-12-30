@@ -50,7 +50,7 @@ export interface SignalAssetSnapshot {
 type MarginMode = 'cross' | 'isolated'
 
 interface Tier { cap: number; rate: number; leverage: number }
-type Overrides = Record<string, { leverage: number; isolated: boolean; fee_bps: number }>
+type Overrides = Record<string, { leverage: number; isolated: boolean; fee_bps?: number }>
 interface ContractRules { broker_type: string; fee_bps: number; tiers: Record<string, Tier[]>; overrides?: Overrides }
 export interface ContractDraft {
   symbol: string

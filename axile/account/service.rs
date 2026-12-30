@@ -275,39 +275,25 @@ impl Account {
                     self.with_query(|broker| broker.query_json("income", json!(date.day)))?;
                 Ok(IncomeStatement { rows }.encode_to_vec())
             }
-            "GetSimulationRules" | "GetSimulationFee" => {
+            "GetSimulationRules" => {
                 if self.plugin.manifest["simulation_import"] != true {
                     return Err(Error::unsupported("该交易接口不支持导入模拟参数"));
                 }
-                if method == "GetSimulationRules" {
-                    read::<Empty>(input)?;
-                    let mut rules: SimulationRules = self
-                        .with_query(|broker| broker.query_json("simulation_rules", Value::Null))?;
-                    rules.rows.retain(|row| {
-                        if !row.symbol.is_empty() && super::orders::valid_symbol(&row.symbol) {
-                            return true;
-                        }
-                        rules.failures.push(SimulationFailure {
-                            symbol: row.symbol.clone(),
-                            reason: "Axile 暂不支持此合约代码".into(),
-                            action: "请跳过该合约，重新连接无法解决。".into(),
-                        });
-                        false
+                read::<Empty>(input)?;
+                let mut rules: SimulationRules =
+                    self.with_query(|broker| broker.query_json("simulation_rules", Value::Null))?;
+                rules.rows.retain(|row| {
+                    if !row.symbol.is_empty() && super::orders::valid_symbol(&row.symbol) {
+                        return true;
+                    }
+                    rules.failures.push(SimulationFailure {
+                        symbol: row.symbol.clone(),
+                        reason: "Axile 暂不支持此合约代码".into(),
+                        action: "请跳过该合约，重新连接无法解决。".into(),
                     });
-                    rules.instance_id.clone_from(&self.instance);
-                    return Ok(rules.encode_to_vec());
-                }
-                let request = read::<SimulationFeeRequest>(input)?;
-                if request.instance_id != self.instance {
-                    return Err(Error::unavailable("来源账户已重启，请重新读取合约"));
-                }
-                if request.symbol.is_empty() || !super::orders::valid_symbol(&request.symbol) {
-                    return Err(Error::invalid("请指定有效合约"));
-                }
-                let fee: SimulationFee = self.with_query(|broker| {
-                    broker.query_json("simulation_fee", json!(request.symbol))
-                })?;
-                Ok(fee.encode_to_vec())
+                    false
+                });
+                Ok(rules.encode_to_vec())
             }
             "GetMarginRates" | "GetCommissionRates" | "GetSignalRates" => {
                 let symbol = read::<Symbol>(input)?.symbol;

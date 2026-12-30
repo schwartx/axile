@@ -7,14 +7,14 @@ import { Row, TEXT, Toggle } from '@/features/account/editUi'
 import { catalogButton } from '@/features/instrumentCatalog/CatalogDownload'
 import { amount, contractError, marginError, type ContractDraft, type MarginDraft, type SignalDraft } from './signalData'
 
-export function MarginFields({ value, onChange, defaults }: {
+export function MarginFields({ value, onChange, defaultFee }: {
   value: MarginDraft
   onChange: (patch: Partial<MarginDraft>) => void
-  defaults?: boolean
+  defaultFee?: string
 }) {
   const leverage = Number(value.followLeverage)
   const valid = Number.isSafeInteger(leverage) && leverage >= 1
-  const prefix = defaults ? '默认' : ''
+  const prefix = defaultFee == null ? '默认' : ''
   return <>
     <Row label={prefix + '保证金模式'}>
       <Segmented radio size="sm" ariaLabel="保证金模式" value={value.followMarginMode}
@@ -26,10 +26,10 @@ export function MarginFields({ value, onChange, defaults }: {
         value={value.followLeverage} invalid={!valid} displayValue={valid ? leverage : undefined} selectOnFocus
         onChange={followLeverage => onChange({ followLeverage })} />
     </Row>
-    <Row label={prefix + '手续费'} hint="开仓和平仓均收取">
+    <Row label={prefix + '手续费'} hint={defaultFee == null ? '开仓和平仓均收取' : '留空使用默认手续费'}>
       <label className="flex items-center gap-2 text-sm text-ink-2">
         <input className={TEXT + ' max-w-28 text-right'} aria-label="模拟手续费" inputMode="decimal"
-          value={value.followFeeBps} onChange={e => onChange({ followFeeBps: e.target.value })} />bp
+          placeholder={defaultFee} value={value.followFeeBps} onChange={e => onChange({ followFeeBps: e.target.value })} />bp
       </label>
     </Row>
   </>
@@ -48,23 +48,24 @@ export function SignalMarginTiers({ value, contract, apply, close }: {
   const [code, setCode] = useState(contract?.symbol ?? '')
   const [custom, setCustom] = useState(!!initial)
   const [margin, setMargin] = useState<MarginDraft>(initial ? {
-    followLeverage: String(initial.leverage), followFeeBps: String(initial.fee_bps),
+    followLeverage: String(initial.leverage), followFeeBps: String(initial.fee_bps ?? ''),
     followMarginMode: initial.isolated ? 'isolated' : 'cross',
-  } : value)
+  } : { ...value, followFeeBps: '' })
   const [rows, setRows] = useState(() => contract?.tiers.map(t => ({
     cap: String(t.cap), percent: String(Number((t.rate * 100).toPrecision(15))), leverage: String(t.leverage),
   })) ?? [emptyTier])
   const [submitted, setSubmitted] = useState(false)
   const symbol = code.trim()
   const own = custom && symbol !== '*'
+  const fee = margin.followFeeBps.trim()
   const next: ContractDraft = {
     symbol,
-    override: own ? { leverage: Number(margin.followLeverage), isolated: margin.followMarginMode === 'isolated', fee_bps: amount(margin.followFeeBps) } : undefined,
+    override: own ? { leverage: Number(margin.followLeverage), isolated: margin.followMarginMode === 'isolated', fee_bps: fee ? amount(fee) : undefined } : undefined,
     tiers: rows.map(t => ({ cap: amount(t.cap), rate: amount(t.percent) / 100, leverage: Number(t.leverage) })),
   }
   const issue = value.contracts.some(item => item !== contract && item.symbol === symbol)
     ? '该合约已有参数，请直接编辑'
-    : (own && marginError(margin)) || contractError(next, Number(value.followLeverage))
+    : (own && marginError({ ...margin, followFeeBps: fee || value.followFeeBps })) || contractError(next, Number(value.followLeverage))
   function submit() {
     setSubmitted(true)
     if (!issue) apply(contract ? value.contracts.map(item => item === contract ? next : item) : [...value.contracts, next])
@@ -83,7 +84,7 @@ export function SignalMarginTiers({ value, contract, apply, close }: {
     {symbol !== '*' && <Row label="使用默认值" hint="保证金模式、杠杆和手续费">
       <Toggle ariaLabel="使用默认值" on={!custom} onClick={() => setCustom(!custom)} />
     </Row>}
-    {own && <MarginFields value={margin} onChange={patch => setMargin({ ...margin, ...patch })} />}
+    {own && <MarginFields defaultFee={value.followFeeBps} value={margin} onChange={patch => setMargin({ ...margin, ...patch })} />}
     <div className="@container grid gap-2 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-medium">维持保证金档位</h3>

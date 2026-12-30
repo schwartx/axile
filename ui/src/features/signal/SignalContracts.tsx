@@ -31,7 +31,7 @@ export function SignalContracts({ value, onChange }: {
         </span>
       </summary>
       <p className="text-xs text-ink-3">仅用于未单独设置保证金模式、杠杆和手续费的合约。</p>
-      <MarginFields defaults value={value} onChange={onChange} />
+      <MarginFields value={value} onChange={onChange} />
     </details>
     <div className="flex flex-wrap items-center justify-between gap-2 pb-2 pt-4">
       <div className="flex items-center gap-1">
