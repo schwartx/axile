@@ -37,6 +37,8 @@ def test_duplicate_report_keeps_inflight_terminal_query_valid():
 
     assert book.order_snapshot_version == version
     assert not hasattr(book.order_snapshot()[0][0], "raw")
+    book.on_order(copy_data(order, update={"last_msg": "已受理"}))
+    assert book.order_snapshot_version > version and book.order_version == watermark
     canceled = copy_data(order, update={"status": OrderStatus.CANCELED})
     assert book.on_orders([canceled], watermark) == [0]
 

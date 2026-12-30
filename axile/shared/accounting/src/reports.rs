@@ -217,7 +217,9 @@ impl Account {
                 || to.close.zip(from.close).is_some_and(|(a, b)| a != b)
                 || (from.info.volume > 0.
                     && to
-                        .observe(from.info.clone(), from.state, Update::Report)
+                        .observe(from.info.clone(), from.state, Update::Report, |_, _, _| {
+                            false
+                        })
                         .is_err())
             {
                 self.invalidate();

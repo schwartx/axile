@@ -1,5 +1,5 @@
 //! 常驻账户。所有状态转换都在同一实例上完成。
-use crate::activity::{Failure, OrderRow, Query, TradeRow, LIMIT};
+use crate::activity::{Change, Failure, OrderRow, Query, TradeRow, LIMIT};
 use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
 use crate::session::{self, OrderMetadata, Session};
@@ -836,10 +836,13 @@ impl Resident {
         let Ok(state) = row.state() else { return };
         let activity = &mut self.session.activity;
         let entity = activity.orders.get(&row.key).cloned().unwrap_or_default();
-        let changed = entity
-            .write()
-            .observe(row.info, state, crate::activity::Update::Report);
-        if matches!(changed, Ok(true)) {
+        let changed = entity.write().observe(
+            row.info,
+            state,
+            crate::activity::Update::Report,
+            |_, _, _| false,
+        );
+        if matches!(changed, Ok(Change::Facts | Change::Display)) {
             activity.observe(row.key, entity);
         }
     }

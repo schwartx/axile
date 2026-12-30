@@ -5,7 +5,7 @@ use super::{
     resident::{Key, LedgerResult, Resident},
 };
 
-use crate::activity::{OrderInfo, Shared, Update};
+use crate::activity::{Change, OrderInfo, Shared, Update};
 use crate::order_state::{FinishReason, OrderState};
 use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -458,20 +458,19 @@ impl Resident {
         old: &Order,
         next: &OrderInfo,
         state: OrderState,
+        updated: DateTime<FixedOffset>,
     ) -> Result<(), BlockedResize> {
         use BlockedResize::{Conflict, Pending};
         use OrderState::{Finished, Working};
         if state.reported() != 0. || next.avg_price != 0. || !self.owns_unfilled(key, old) {
             return Err(Conflict);
         }
-        let Some(updated) = old.amendment_time(next) else {
-            return Err(Conflict);
-        };
         let (volume, price) = (next.volume, next.price);
         match self.session.execution.blocked_resizes.get(key) {
             None if state == Working(0.) => Err(Pending(volume, price, updated)),
+            Some(Pending(v, p, at)) if updated < *at => Err(Pending(*v, *p, *at)),
             Some(Pending(v, p, at)) if *v == volume && *p == price => match state {
-                Working(0.) => Err(Pending(volume, price, updated.max(*at))),
+                Working(0.) => Err(Pending(volume, price, updated)),
                 Finished(FinishReason::Canceled | FinishReason::Expired, _)
                     if self.account.invalid && updated > *at =>
                 {
@@ -533,29 +532,29 @@ impl Resident {
         let query = matches!(source, Update::Query { .. });
         let resized = order.state != OrderState::Unobserved
             && !crate::execution::same_fill(order.info.volume, next.volume);
-        let update = if submitted || matches!(source, Update::Query { stale: true }) {
-            source
-        } else if self.can_amend_order(&key, &order) {
-            Update::Amendable
-        } else if resized && self.session.execution.owned.contains_key(&key) {
-            match self.verify_withdrawal(&key, &order, &next, state) {
-                Ok(()) => Update::Amendable,
+        let binding = self.session.order_binding(&key, &next)?;
+        let before = order.frozen();
+        let prior = (order.state, order.info.volume, order.submitted, order.close);
+        let change = order.observe(next, state, source, |old, next, at| {
+            if self.can_amend_order(&key, old) {
+                return true;
+            }
+            if !resized || !self.session.execution.owned.contains_key(&key) {
+                return false;
+            }
+            match self.verify_withdrawal(&key, old, next, state, at) {
+                Ok(()) => true,
                 Err(blocked) => {
                     self.session
                         .execution
                         .blocked_resizes
                         .insert(key.clone(), blocked);
-                    source
+                    false
                 }
             }
-        } else {
-            source
-        };
-        let binding = self.session.order_binding(&key, &next)?;
-        let before = order.frozen();
-        let prior = (order.state, order.info.volume, order.submitted, order.close);
-        let changed = match order.observe(next, state, update) {
-            Ok(changed) => changed,
+        });
+        let change = match change {
+            Ok(change) => change,
             Err(conflict) => {
                 let message = if resized {
                     "委托数量变化尚未核清".into()
@@ -591,11 +590,19 @@ impl Resident {
                 self.session.execution.external(key.clone());
             }
         }
-        let publish =
-            changed || self.session.missing(&key) || !self.session.reports.contains_key(&key);
-        if publish {
+        if change == Change::Facts
+            || self.session.missing(&key)
+            || !self.session.reports.contains_key(&key)
+        {
             self.publish(key, sampled);
+        } else if change == Change::Display {
+            // 共享订单已经更新，仅通知快照读者，不推进在途查询的水位。
+            self.session.activity.observe(key, entity);
+            self.session.activity.version += 1;
+            self.session.sampled = sampled;
+        } else {
+            return Ok(false);
         }
-        Ok(publish)
+        Ok(true)
     }
 }

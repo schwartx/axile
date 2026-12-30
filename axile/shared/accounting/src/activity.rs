@@ -284,7 +284,6 @@ impl OrderInfo {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Update {
     Report,
-    Amendable,
     Query {
         stale: bool,
     },
@@ -292,6 +291,13 @@ pub(crate) enum Update {
         close: Option<i8>,
         today: Option<bool>,
     },
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum Change {
+    Unchanged,
+    Display,
+    Facts,
 }
 
 #[derive(Default)]
@@ -302,6 +308,8 @@ pub struct Order {
     pub(crate) submitted: bool,
     pub(crate) replaced: f64,
     average_disputed: bool,
+    // 只在收到柜台时间的那一帧核实来源，后续本地展示时间不参与判断。
+    verified_update: bool,
     queried_creation: Option<String>,
     pub(crate) fills: Vec<(FillKey, Shared<Trade>)>,
     pub info: OrderInfo,
@@ -310,7 +318,7 @@ pub struct Order {
 
 impl Order {
     // 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
-    pub(crate) fn amendment_time(&self, info: &OrderInfo) -> Option<DateTime<FixedOffset>> {
+    fn amendment_time(&self, info: &OrderInfo) -> Option<DateTime<FixedOffset>> {
         let prior = &self.info;
         if self.state == OrderState::Unobserved
             || prior.order_type != LIMIT_ORDER
@@ -320,7 +328,7 @@ impl Order {
             || info.native_symbol != prior.native_symbol
             || info.native_identity != prior.native_identity
             || info.exchange_time.as_ref() != Some(&info.updated)
-            || prior.exchange_time.as_ref() != Some(&prior.updated)
+            || !self.verified_update
         {
             return None;
         }
@@ -333,9 +341,8 @@ impl Order {
         &self,
         next: &OrderInfo,
         state: OrderState,
-        update: Update,
         info: &mut OrderInfo,
-    ) -> Result<(), Conflict> {
+    ) -> Result<Option<DateTime<FixedOffset>>, Conflict> {
         // 预登记只占用数量，柜台也可能暂时未给出委托类型。
         if info.order_type.is_empty() || info.order_type == UNKNOWN_ORDER_TYPE {
             info.order_type.clone_from(&next.order_type);
@@ -351,26 +358,25 @@ impl Order {
             && next.order_type == LIMIT_ORDER
             && !same_fill(info.price, next.price);
         if !resized && !repriced {
-            return Ok(());
+            return Ok(None);
         }
         let amendable = match state {
             OrderState::Working(q) => q < next.volume,
             OrderState::Finished(FinishReason::Rejected, _) | OrderState::Unobserved => false,
             OrderState::Finished(..) => true,
         };
-        if update != Update::Amendable
-            || self.terminal()
+        if self.terminal()
             || self.replaced != 0.
             || !next.price.is_finite()
             || next.price <= 0.
-            || self.amendment_time(next).is_none()
             || !amendable
         {
             return Err(Conflict::Terms);
         }
+        let updated = self.amendment_time(next).ok_or(Conflict::Terms)?;
         info.volume = next.volume;
         info.price = next.price;
-        Ok(())
+        Ok(Some(updated))
     }
 
     pub(crate) fn observe(
@@ -378,8 +384,9 @@ impl Order {
         next: OrderInfo,
         incoming: OrderState,
         update: Update,
-    ) -> Result<bool, Conflict> {
-        use std::cmp::Ordering::{Greater, Less};
+        allow_amendment: impl FnOnce(&Order, &OrderInfo, DateTime<FixedOffset>) -> bool,
+    ) -> Result<Change, Conflict> {
+        use std::cmp::Ordering::{Equal, Greater, Less};
         let old = &self.info;
         let submitted = matches!(update, Update::Submission { .. });
         let close = match update {
@@ -405,10 +412,18 @@ impl Order {
         let state = self.state.merge(incoming, version, stale)?;
         let fresh = !stale && version != Some(Less);
         let current = fresh && incoming == state;
-        if current || submitted || old.volume == 0. {
-            self.merge_terms(&next, incoming, update, &mut info)?;
-        }
+        let amendment = if current || submitted || old.volume == 0. {
+            self.merge_terms(&next, incoming, &mut info)?
+        } else {
+            None
+        };
         state.validate(info.volume, self.traded(), self.replaced)?;
+        // 身份、版本、累计量都已核实，执行层才可以记录改量证据。
+        if let Some(at) = amendment {
+            if submitted || !allow_amendment(self, &next, at) {
+                return Err(Conflict::Terms);
+            }
+        }
         // 均价只对应一个累计量。旧查询补量时，原均价随之失效。
         let advanced = state.reported() > self.state.reported();
         let mut disputed = self.average_disputed && !advanced;
@@ -424,18 +439,29 @@ impl Order {
             info.avg_price = if disputed { 0. } else { next.avg_price };
             info.avg_from_trades = !disputed && next.avg_from_trades;
         }
+        let verified_update = if current && next.exchange_time.is_some() {
+            info.exchange_time = next.exchange_time;
+            info.exchange_time.as_ref() == Some(&next.updated)
+                || (version == Some(Equal) && self.verified_update)
+        } else {
+            self.verified_update
+        };
+        let facts = self.state != state
+            || old != &info
+            || (submitted && !self.submitted)
+            || self.verified_update != verified_update;
         if current {
             if old.created.is_empty() || self.state == OrderState::Unobserved {
                 info.created = next.created;
             }
             info.updated = next.updated;
-            info.exchange_time = next.exchange_time.or(info.exchange_time);
             info.display_fields = next.display_fields;
             info.last_msg = next.last_msg;
         }
-        if self.state == state && old == &info && (!submitted || self.submitted) {
-            return Ok(false);
+        if !facts && old == &info {
+            return Ok(Change::Unchanged);
         }
+        self.verified_update = verified_update;
         self.average_disputed = disputed;
         if let Update::Submission { today, .. } = update {
             self.submitted = true;
@@ -444,7 +470,11 @@ impl Order {
         self.close = self.close.or(close);
         self.info = info;
         self.state = state;
-        Ok(true)
+        Ok(if facts {
+            Change::Facts
+        } else {
+            Change::Display
+        })
     }
 
     // 实盘成交已经由 Account 按交易所身份去重，重复快照只会带回同一实体。
