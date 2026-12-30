@@ -316,6 +316,25 @@ unsafe extern "C" fn on_wallet(ctx: Ptr, row: *const AxWalletUpdate) -> i32 {
 }
 
 unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
+    if let Some(target) = &(&*ctx.cast::<Host>()).simulation {
+        // 撮合会同步回报成交和保存资产，不跨柜台调用持有账户读锁。
+        let result = match text(&name) {
+            Ok("signal_depth") => {
+                decode(&data).and_then(|tick| target.request("signal_depth", &tick, None, None))
+            }
+            Ok("clear_books") => {
+                target.host.quotes.clear_books();
+                return 0;
+            }
+            _ => return 0,
+        };
+        return deliver(target.host.callbacks.ctx, |host, a| {
+            for q in result?.quotes {
+                host.accept_quote(a, q, true)?;
+            }
+            Ok(())
+        });
+    }
     if matches!(text(&name), Ok("step")) {
         let h = &*ctx.cast::<Host>();
         return match decode(&data).and_then(|data| {

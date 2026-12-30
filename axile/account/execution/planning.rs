@@ -297,7 +297,12 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             rows.push((symbol, weight, rule, unchanged));
         }
     }
-    let mut quotes = broker.request_quotes(&required, QuoteUse::Snapshot, &instruments)?;
+    let purpose = if run.market_stream.is_some() {
+        QuoteUse::Planning
+    } else {
+        QuoteUse::Snapshot
+    };
+    let mut quotes = broker.request_quotes(&required, purpose, &instruments)?;
     let pricing = pricing::Pricing::new(&account, &header, candidates, &quotes)?;
     let mut plans = Vec::new();
     let mut stock_orders = Vec::new();

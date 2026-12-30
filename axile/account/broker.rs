@@ -38,6 +38,7 @@ fn decode(data: &S) -> Result<Value> {
 }
 
 pub enum QuoteUse {
+    Planning,
     Snapshot,
     Execution,
     Valuation,
@@ -46,6 +47,7 @@ pub enum QuoteUse {
 pub(super) struct Host {
     // 断开连接取得写锁，等在途回报入账后再清除账本。
     account: RwLock<Weak<Account>>,
+    simulation: Option<Arc<Broker>>,
     trace_linked: bool,
     clock: Arc<Clock>,
     callbacks: AxHost,
@@ -279,6 +281,7 @@ impl Broker {
     ) -> Result<Self> {
         let (api, trace_linked) = entry.load()?;
         let mut host = Box::new(Host {
+            simulation: None,
             trace_linked,
             account: RwLock::new(account),
             clock,
@@ -402,6 +405,26 @@ impl Broker {
 }
 
 impl Account {
+    pub(super) fn simulation_stream(&self, target: &Arc<Broker>) -> Result<Option<Arc<Broker>>> {
+        if self.plugin.manifest["signal"] != true {
+            return Ok(None);
+        }
+        let source = self.config.lock().unwrap()["account_config"]["quote_source"].clone();
+        if source["kind"] != "broker" {
+            return Ok(None);
+        }
+        let (plugin, config) = super::signal::signal_market(&source)?;
+        let mut stream = Broker::open(
+            plugin.installation,
+            &json!({"broker_type":plugin.id(),"account_config":config,"market_only":true}),
+            Weak::new(),
+            self.clock.clone(),
+        )?;
+        stream.host.simulation = Some(target.clone());
+        stream.request("market_connect", &json!({"stream":true}), None, None)?;
+        Ok(Some(Arc::new(stream)))
+    }
+
     pub fn broker(&self) -> Result<Arc<Broker>> {
         self.broker
             .lock()

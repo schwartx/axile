@@ -54,10 +54,19 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
     let ticket = Some(cmd.ticket);
     match &cmd.action {
         Action::Subscribe(symbols) => {
-            b.quotes(
-                &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
-                QuoteUse::Execution,
-            )?;
+            if let Some(stream) = &run.market_stream {
+                stream.request(
+                    "signal_subscribe",
+                    &serde_json::json!({"symbols":symbols}),
+                    None,
+                    None,
+                )?;
+            } else {
+                b.quotes(
+                    &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
+                    QuoteUse::Execution,
+                )?;
+            }
             let mut strategies = run.strategies.lock().unwrap();
             for symbol in symbols {
                 let strategy = strategies

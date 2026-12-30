@@ -94,6 +94,9 @@ impl Local {
         }
         for s in symbols {
             book.quotes[s] = rows[s].take();
+            if self.streaming() {
+                book.contracts[s] = Value::Null;
+            }
         }
         Ok(())
     }
@@ -127,15 +130,26 @@ impl Local {
         Ok(rules)
     }
 
-    pub(super) fn contracts(&self, book: &Book, symbols: &[String]) -> Result<Value> {
+    pub(super) fn contracts(&self, book: &mut Book, symbols: &[String]) -> Result<Value> {
         let mut rows = json!({});
         if symbols.is_empty() {
             return Ok(rows);
         }
-        let mut parameters = self.lookup("signal_parameters", &json!({"symbols":symbols}))?;
-        if self.market != "cn_futures" {
-            let mut batch = Vec::with_capacity(symbols.len());
-            for s in symbols {
+        let missing: Vec<_> = symbols
+            .iter()
+            .filter(|s| !self.streaming() || book.contracts[*s].is_null())
+            .collect();
+        let mut parameters = if missing.is_empty() {
+            json!({})
+        } else {
+            self.lookup(
+                "signal_parameters",
+                &json!({"symbols":missing,"batch":book.batch}),
+            )?
+        };
+        if self.market != "cn_futures" && !missing.is_empty() {
+            let mut batch = Vec::with_capacity(missing.len());
+            for s in missing {
                 let q = &book.quotes[s];
                 let mut params = parameters[s].take();
                 ensure!(params.is_object(), "{s} 缺少保证金和费率参数");
@@ -153,7 +167,14 @@ impl Local {
         }
         for s in symbols {
             let q = &book.quotes[s];
-            let mut c = parameters[s].take();
+            let mut c = if self.streaming() {
+                if !parameters[s].is_null() {
+                    book.contracts[s] = parameters[s].take();
+                }
+                book.contracts[s].clone()
+            } else {
+                parameters[s].take()
+            };
             if self.market == "cn_futures" {
                 ensure!(c.is_object(), "{s} 缺少保证金和费率参数");
                 c = self.futures(s, q, c)?;

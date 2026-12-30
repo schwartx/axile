@@ -65,7 +65,7 @@ impl Broker {
         purpose: QuoteUse,
         specs: &crate::instrument::Rows,
     ) -> Result<pricing::Quotes> {
-        if symbols.is_empty() && matches!(purpose, QuoteUse::Snapshot) {
+        if symbols.is_empty() && matches!(purpose, QuoteUse::Snapshot | QuoteUse::Planning) {
             return Ok(HashMap::new());
         }
         let mut contracts = json!({});
@@ -77,6 +77,7 @@ impl Broker {
         }
         let mut args = json!({"symbols":symbols,"contracts":contracts});
         let operation = match purpose {
+            QuoteUse::Planning => "planning_quotes",
             QuoteUse::Snapshot => "quotes",
             QuoteUse::Execution => "subscribe",
             QuoteUse::Valuation => {

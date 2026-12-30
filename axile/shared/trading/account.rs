@@ -111,6 +111,8 @@ struct Report {
     shortfall: f64,
     liquidated: bool,
     fills: Vec<FillRecord>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    waiting_depth: bool,
     issues: Vec<String>,
     events: Vec<AccountEvent>,
 }
@@ -624,6 +626,9 @@ impl Request {
         let (qty, price) = c.book.average(buy, &plan, c.step);
         if qty <= 0. || (open && (qty < c.min_qty || qty * c.mark * c.unit < c.min_value)) {
             if !forced {
+                self.report.waiting_depth = qty <= 0.
+                    && size > 0.
+                    && (!open || (want >= c.min_qty && want * c.mark * c.unit >= c.min_value));
                 self.report
                     .issues
                     .push(format!("{key} 对手盘不足或未达到最小委托"));

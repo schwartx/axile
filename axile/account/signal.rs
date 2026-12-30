@@ -85,7 +85,7 @@ impl Account {
             }
             let plugin = parameter_plugin(&config, &market)?;
             let rules = &config["contract_rules"];
-            let request = json!({"symbols": symbols, "tiers":rules["tiers"], "fee_bps":rules["fee_bps"],"overrides":rules["overrides"]});
+            let request = json!({"symbols": symbols, "batch":args["batch"], "tiers":rules["tiers"], "fee_bps":rules["fee_bps"],"overrides":rules["overrides"]});
             return Ok(public::read(&plugin, &Value::Null, "signal_parameters", &request)?.value);
         }
         if op != "signal_quotes" {

@@ -84,8 +84,10 @@ impl Leg {
 use axile_accounting::engine::{Intent, QuoteRequest};
 
 impl Run {
-    // 本地柜台订阅只返回当时的快照，后续决策按需查询，不模拟推送或成交增量。
     pub fn refresh_signal_quote(&self, symbol: &str) -> Result<()> {
+        if self.market_stream.is_some() {
+            return Ok(());
+        }
         self.control
             .checkpoint(self.engine.ledger.lock().interruption())?;
         let quotes = self
@@ -162,6 +164,7 @@ impl Leg {
 }
 
 pub struct Run {
+    pub(super) market_stream: Option<Arc<crate::runtime::broker::Broker>>,
     pub broker: Arc<crate::runtime::broker::Broker>,
     pub key: String,
     pub engine: Arc<Executor>,
@@ -371,6 +374,7 @@ pub(super) fn drive(
         .primary()
         .ok_or_else(|| Error::internal("缺少账户额度"))?;
     let broker = account.broker()?;
+    let market_stream = account.simulation_stream(&broker)?;
     let engine = Executor::start(
         account,
         broker.host.quotes.clone(),
@@ -380,6 +384,7 @@ pub(super) fn drive(
         start,
     )?;
     let run = Arc::new(Run {
+        market_stream,
         broker,
         key: key.into(),
         engine: Arc::new(engine),
@@ -411,8 +416,15 @@ pub(super) fn drive(
     let closed = run.algorithms.close();
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
-        let args = serde_json::json!({"symbols": [], "contracts": {}});
-        if run.broker.request("subscribe", &args, None, None).is_err() {
+        let args = serde_json::json!({"symbols":[],"contracts":{}});
+        let result = match &run.market_stream {
+            Some(stream) => stream.request("signal_subscribe", &args, None, None),
+            None => run.broker.request("subscribe", &args, None, None),
+        };
+        if run.market_stream.is_some() {
+            run.broker.host.quotes.clear_books();
+        }
+        if result.is_err() {
             // @trace 结束执行行情订阅失败
             trace!();
         }
