@@ -590,11 +590,11 @@ export function AccountDetail({
               currency: item.currency,
               positionValueLabel,
               quantityMode: quantityTarget,
-              strategyQuantity: quantityComparison?.strategy_quantity,
+              strategyQuantity: weights.data?.strategy_quantity,
               quantityLabel: brokerDescriptor?.units?.quantity_label,
             } : undefined}
           />
-          <CurrentOrdersDialog state={currentOrders} units={units} broker_type={item.broker_type} />
+          <CurrentOrdersDialog state={currentOrders} units={brokerDescriptor?.units} broker_type={item.broker_type} />
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
             observedAt={observedAt}

@@ -31,7 +31,7 @@ export const EstimatePnl = memo(function EstimatePnl({ value, animate = false }:
   />
 })
 
-export function Exposure({ estimate }: { estimate: Estimate }) {
+export function Exposure({ estimate }: { estimate: Pick<Estimate, 'equity' | 'positions'> }) {
   if (estimate.equity == null || estimate.equity <= 0) return null
   let gross = 0
   let net = 0
