@@ -58,14 +58,14 @@ impl Endpoint {
                 std::future::ready(Ok::<_, Status>(tonic::Response::new(stream)))
             });
             Ok(grpc.server_streaming(service, req).await)
-        } else if matches!(method.as_str(), "Watch" | "QuerySignalParameters") {
+        } else if method == "Watch" {
             let service = service_fn(move |request: tonic::Request<Streaming<Bytes>>| {
                 let input = request.into_inner();
-                let result: Result<Replies, Status> = match method.as_str() {
-                    "Watch" => Ok(watch::serve(account.clone(), web, input)),
-                    _ => super::signal::serve(account.clone(), input),
-                };
-                std::future::ready(result.map(tonic::Response::new))
+                std::future::ready(Ok::<_, Status>(tonic::Response::new(watch::serve(
+                    account.clone(),
+                    web,
+                    input,
+                ))))
             });
             Ok(grpc.streaming(service, req).await)
         } else {

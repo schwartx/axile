@@ -187,20 +187,20 @@ impl Resident {
             found = true;
             let order = self.account.orders[key].read();
             if details {
-                keys.push((owner.seq, key, order.fields.3));
+                keys.push((owner.seq, key, order.info.price));
             }
             if owner.parent.is_none() {
-                quantity += order.fields.2
+                quantity += order.info.volume
             }
-            let fill = order.fill_state();
+            let fill = order.view();
             filled += fill.effective;
             if !order.terminal() {
                 pending += fill.remaining;
                 terminal = false;
             }
-            rejected |= order.fields.4 == crate::activity::REJECTED;
-            sent |= !order.reported || order.fields.4 == crate::activity::SUBMITTED;
-            aligned &= fill.aligned;
+            rejected |= fill.status == crate::activity::REJECTED;
+            sent |= order.state == crate::order_state::OrderState::Unobserved;
+            aligned &= fill.gap.is_none();
         }
         if !found {
             return Err(runtime("委托不属于当前执行"));
@@ -476,7 +476,7 @@ impl Job {
         let mut terminal = true;
         for (k, _) in book.owned_orders(leg.id, None) {
             let order = book.account.orders[k].read();
-            let fill = order.fill_state();
+            let fill = order.view();
             filled += fill.effective;
             if !order.terminal() {
                 terminal = false;
@@ -1073,10 +1073,7 @@ impl Job {
             .into_iter()
             .find_map(|(k, _)| {
                 let o = book.account.orders[k].read();
-                if !o.reported
-                    || book.session.missing(k)
-                    || (!book.session.complete && !o.terminal())
-                {
+                if book.session.missing(k) || (!book.session.complete && !o.terminal()) {
                     return Some(Action::Reconcile(k.clone()));
                 }
                 repair_fill(k, &o)

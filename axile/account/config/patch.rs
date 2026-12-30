@@ -187,7 +187,7 @@ fn prepare_plugins(current: &Value, data: &mut Map<String, Value>) -> Result<Opt
     let market = field("market");
     if changed || data.contains_key("account_config") {
         let mut config = if current["broker_type"] == broker {
-            axile_storage::account::editable_connection(current)
+            current["account_config"].clone()
         } else {
             json!({})
         };
@@ -332,7 +332,6 @@ pub(super) fn prepare(
 
 /// 创建和复制沿用编辑入口的字段约束。只把需要插件解释的字段交给账户进程。
 pub fn prepare_creation(
-    path: &str,
     account: &mut Value,
     replay: bool,
     copy: bool,
@@ -403,7 +402,6 @@ pub fn prepare_creation(
     let algorithms = prepare_plugins(&Value::Null, data)?.unwrap();
     if data["broker_type"] == "rebalance_signal" {
         crate::runtime::signal::validate_sources(
-            path,
             &data["account_config"],
             data["market"].as_str().unwrap(),
         )?;

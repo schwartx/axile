@@ -408,16 +408,10 @@ int Broker::order(const AxOrderRequest &r, const AxCall &call) {
     req.ForceCloseReason = THOST_FTDC_FCC_NotForceClose;
     req.RequestID = ++sequence;
     Identity key(day, front, session, order_ref);
-    AxOrder out{};
+    AxOrderIdentity out{};
     out.order_id = view(key.id);
     out.identity = key.borrow();
     out.symbol = r.symbol;
-    out.direction = r.direction;
-    out.order_type = r.order_type;
-    out.price = r.price;
-    out.volume = r.volume;
-    out.offset = view(offset(req.CombOffsetFlag[0]));
-    out.status = view("SUBMITTED");
     out.trading_day = view(day);
     if (call.authorize(call.ctx, out.order_id))
         return -1;
@@ -426,7 +420,7 @@ int Broker::order(const AxOrderRequest &r, const AxCall &call) {
     const auto rc = trader->ReqOrderInsert(&req, req.RequestID);
     if (rc)
         throw rejected(rc, "ReqOrderInsert");
-    call.receipt(call.ctx, &out);
+    call.ack(call.ctx, &out);
     return 0;
 }
 

@@ -1,6 +1,8 @@
 """账户委托基线与并发回报的离线回归。"""
 
-from axile.shared._native._trading import Order, StandaloneReports
+import pytest
+
+from axile.shared._native._trading import Order, StandaloneReports, Trade
 from axile.shared.constants import OrderStatus
 from tests.support.snapshots import copy_data
 
@@ -35,5 +37,24 @@ def test_duplicate_report_keeps_inflight_terminal_query_valid():
 
     assert book.order_snapshot_version == version
     assert not hasattr(book.order_snapshot()[0][0], "raw")
+    book.on_order(copy_data(order, update={"last_msg": "已受理"}))
+    assert book.order_snapshot_version > version and book.order_version == watermark
     canceled = copy_data(order, update={"status": OrderStatus.CANCELED})
     assert book.on_orders([canceled], watermark) == [0]
+
+
+@pytest.mark.parametrize("reported, expected", [(0, 1), (2, 2)])
+def test_early_fill_survives_pending_and_stale_cancellation(reported, expected):
+    """逐笔到达后的旧撤单查询只能补成交量下界，不能释放剩余挂单。"""
+    book = StandaloneReports()
+    order = Order.create("one", "ag2702", "BUY", "LIMIT", 3, 3500, status=OrderStatus.PENDING)
+    book.on_orders([order], 0)
+    watermark = book.order_version
+    trade = Trade("T1", "ag2702", order_id="one", trade_volume=1, trade_price=3500, direction="BUY", offset="OPEN")
+    book.on_trade(trade, unit=15)
+    book.on_order(order)
+    stale = copy_data(order, update={"status": OrderStatus.CANCELED, "filled_volume": reported})
+    book.on_orders([stale], watermark)
+    active, _, complete, *_ = book.order_snapshot()
+    assert complete and active[0].status == OrderStatus.PARTIALLY_FILLED
+    assert active[0].filled_volume == expected

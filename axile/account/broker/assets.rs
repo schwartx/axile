@@ -75,8 +75,11 @@ impl Broker {
         let pending = a.ledger.read(|book| {
             book.pending(None)
                 .into_iter()
-                .filter(|(id, ..)| book.order_execution(id).is_some_and(|owner| owner != key))
-                .map(|(id, fields, _)| (id, fields.5))
+                .filter(|row| {
+                    book.order_execution(&row.key)
+                        .is_some_and(|owner| owner != key)
+                })
+                .map(|row| (row.key, row.filled))
                 .collect::<Vec<_>>()
         });
         if let Some(snapshot) = self.try_assets(Some(key), false)? {
@@ -91,7 +94,7 @@ impl Broker {
                 && book.readable(None)
                 && pending.iter().any(|(id, filled)| {
                     book.terminal_order(id)
-                        .is_some_and(|(_, fields, _)| fields.5 > *filled)
+                        .is_some_and(|row| row.filled > *filled)
                 })
         });
         if !settled || !a.ready()? {
@@ -141,8 +144,8 @@ impl Broker {
 
     pub(in crate::runtime) fn confirm_missing_orders(&self, a: &Account) -> Result<()> {
         for row in a.ledger.read(|book| book.session.active(None, true)) {
-            if !axile_accounting::activity::active(&row.1 .4) {
-                self.reconcile_order(&row.0, None)?;
+            if !axile_accounting::activity::active(&row.status) {
+                self.reconcile_order(&row.key, None)?;
             }
         }
         Ok(())
@@ -173,7 +176,21 @@ impl Broker {
         self.try_assets(execution, refresh)?.ok_or_else(changed)
     }
 
+    pub(super) fn value_simulation(&self) -> Result<()> {
+        self.read_assets(None, false, true)?.ok_or_else(changed)?;
+        Ok(())
+    }
+
     fn try_assets(&self, execution: Option<&str>, refresh: bool) -> Result<Option<BasisRow>> {
+        self.read_assets(execution, refresh, false)
+    }
+
+    fn read_assets(
+        &self,
+        execution: Option<&str>,
+        refresh: bool,
+        background: bool,
+    ) -> Result<Option<BasisRow>> {
         let a = self.account()?;
         let ledger = &a.ledger;
         let _trace = crate::runtime::trace::observe(axile_accounting::decision::current());
@@ -194,10 +211,14 @@ impl Broker {
             };
             (revision, book.current_trading_day().to_owned())
         };
-        let response = self.query(
-            "assets",
-            json!({"refresh":refresh,"execution_id":execution}),
-        )?;
+        let response = if background {
+            self.request("assets", &json!({"background":true}), None, None)?
+        } else {
+            self.query(
+                "assets",
+                json!({"refresh":refresh,"execution_id":execution}),
+            )?
+        };
         let assets = serde_json::from_value(response.value)?;
         let liquidated = matches!(assets, Assets::Liquidation(_));
         if liquidated && (refresh || a.plugin.manifest["signal"] != true) {

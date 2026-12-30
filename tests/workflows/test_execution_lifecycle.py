@@ -49,9 +49,24 @@ def test_target_refresh_rejects_changed_account_binding(native_database):
     assert not rows(native_database, "target_weight_snapshot")
 
 
+@pytest.fixture
+def connected_tq(native_database, monkeypatch):
+    from tests.support.account_snapshot import account_snapshot
+
+    tq_account(native_database)
+    launch = Mock()
+    runtime = launch.return_value
+    runtime.configure_mock(synchronized=True, market_synchronized=True, connection_revision=1)
+    runtime.is_alive.return_value = True
+    runtime.call.return_value = []
+    assets = account_snapshot("rb2705", quote_trading_day="20261218")
+    monkeypatch.setattr("axile.brokers.tq.broker.TQRuntime", launch)
+    monkeypatch.setattr("axile.brokers.tq.broker.TQBroker.account_snapshot", lambda *args: (assets, ()))
+    return launch
+
+
 @pytest.mark.anyio
-async def test_offline_account_does_not_publish_trusted_orders(native_database):
-    signal_account(native_database)
+async def test_offline_account_does_not_publish_trusted_orders(native_database, connected_tq):
     async with account_rpc(native_database) as (stub, sdk, *_):
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         assert not hasattr(sdk, "ledger")
@@ -131,26 +146,16 @@ async def estimate(stub, clock, seconds):
 
 
 @pytest.mark.anyio
-async def test_futures_watch_uses_session_day_and_quote_age(native_database, monkeypatch):
+async def test_futures_watch_uses_session_day_and_quote_age(native_database, connected_tq):
     """盘中超时、午休、夜盘换日时都应缺价、保留、基准失效。"""
     from axile.brokers.tq.converters import to_price_data
-    from tests.support.account_snapshot import account_snapshot
 
-    tq_account(native_database)
-    launch = Mock()
-    runtime = launch.return_value
-    runtime.configure_mock(synchronized=True, market_synchronized=True, connection_revision=1)
-    runtime.is_alive.return_value = True
-    runtime.call.return_value = []
-    assets = account_snapshot("rb2705", quote_trading_day="20261218")
-    monkeypatch.setattr("axile.brokers.tq.broker.TQRuntime", launch)
-    monkeypatch.setattr("axile.brokers.tq.broker.TQBroker.account_snapshot", lambda *args: (assets, ()))
     async with account_rpc(native_database) as (stub, _, clock, _):
         assert (await stub.Connect(pb.ConnectRequest(force=True), timeout=5)).ready
         tick = dict(
             instrument_id="rb2705", exchange_id="SHFE", last_price=103, volume=1, datetime=clock.time_us() * 1000
         )
-        launch.call_args.kwargs["broker"].on_quote(to_price_data(tick))
+        connected_tq.call_args.kwargs["broker"].on_quote(to_price_data(tick))
         assert (await estimate(stub, clock, 0)).equity == 1003
         assert (await estimate(stub, clock, 31)).positions[0].HasField("price") is False
         closed = (await estimate(stub, clock, 3 * 3600)).positions[0]

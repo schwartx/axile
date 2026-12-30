@@ -24,7 +24,7 @@ impl Cancellations {
             let key = order_key(row);
             if let Some(terminal) = ledger.terminal_order(&key) {
                 row.state = "terminal".into();
-                row.message = format!("订单实际状态：{}", terminal.1 .4);
+                row.message = format!("订单实际状态：{}", terminal.status);
                 row.order = Some(public_order(&terminal, None));
             } else if let Some(reason) =
                 ledger.cancel_rejection(&format!("{instance}:{}", row.request_id))
@@ -58,14 +58,13 @@ fn optional(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
 
-fn public_order(
-    (
-        (symbol, order_id),
-        (direction, kind, volume, price, status, filled, avg, created, updated),
+fn public_order(row: &OrderRow, execution: Option<String>) -> pb::LiveOrder {
+    let OrderRow {
+        key: (symbol, order_id),
         info,
-    ): &OrderRow,
-    execution: Option<String>,
-) -> pb::LiveOrder {
+        status,
+        filled,
+    } = row;
     let mut native_identity = std::collections::BTreeMap::from([
         ("exchange_id".into(), info.exchange_id.clone()),
         ("trading_day".into(), info.trading_day.clone()),
@@ -78,13 +77,13 @@ fn public_order(
     }
     native_identity.extend(info.display_fields.clone());
     native_identity.retain(|_, v| !v.is_empty());
-    let priced = *filled > 0. && avg.is_finite() && *avg > 0.;
+    let priced = *filled > 0. && info.avg_price.is_finite() && info.avg_price > 0.;
     // 带原生身份的回报只显示柜台确认的更新时间，避免把本地补时当成柜台时间。
     let show_update =
-        info.native_identity.is_none() || info.exchange_time.as_ref() == Some(updated);
+        info.native_identity.is_none() || info.exchange_time.as_ref() == Some(&info.updated);
     pb::LiveOrder {
         position_side: text(&info.position_side),
-        avg_price: priced.then_some(*avg),
+        avg_price: priced.then_some(info.avg_price),
         avg_price_source: priced.then(|| {
             if info.avg_from_trades {
                 "trades"
@@ -95,19 +94,19 @@ fn public_order(
         }),
         order_id: order_id.clone(),
         symbol: symbol.clone(),
-        direction: direction.clone(),
+        direction: info.direction.clone(),
         offset: text(&info.offset),
-        order_type: kind.clone(),
-        price: *price,
-        volume: *volume,
+        order_type: info.order_type.clone(),
+        price: info.price,
+        volume: info.volume,
         filled_volume: *filled,
-        remaining_volume: (volume - filled).max(0.),
+        remaining_volume: row.remaining(),
         status: status.clone(),
-        create_time: text(created),
+        create_time: text(&info.created),
         execution_id: execution,
         native_identity,
         uncertain: !activity::active(status) && !activity::terminal(status),
-        update_time: show_update.then(|| updated.clone()),
+        update_time: show_update.then(|| info.updated.clone()),
         reason: text(&info.last_msg),
     }
 }
@@ -175,7 +174,7 @@ impl Account {
         drop(commands);
         let mut active: HashMap<_, _> = orders
             .into_iter()
-            .map(|(o, execution)| (o.0.clone(), public_order(&o, execution)))
+            .map(|(o, execution)| (o.key.clone(), public_order(&o, execution)))
             .collect();
         for row in items.iter_mut().filter(|r| pending(r)) {
             let key = order_key(row);
@@ -303,16 +302,16 @@ impl Account {
                     && book
                         .session
                         .get(key)
-                        .is_some_and(|o| activity::active(&o.fields.4))
+                        .is_some_and(|o| activity::active(o.status()))
                 {
                     Ok(())
                 } else {
                     Err(Error::unavailable("等待撤单期间原单已结束或状态待核对"))
                 }
             };
-            let (state, message) = if activity::terminal(&order.1 .4) {
+            let (state, message) = if activity::terminal(&order.status) {
                 ("terminal", "订单已结束，未提交撤单")
-            } else if !activity::active(&order.1 .4) {
+            } else if !activity::active(&order.status) {
                 ("failed", "订单状态未知，未提交撤单")
             } else {
                 broker.cancel_order(key, Some(event), None, &mut before)?;
@@ -391,6 +390,9 @@ impl Account {
             return Err(Error::unsupported("该交易接口暂不支持流水同步，请手工录入"));
         }
         if assets {
+            if self.plugin.manifest["signal"] == true {
+                self.load_simulation()?;
+            }
             let data = self.with_query(|broker| {
                 broker
                     .assets(None, false)

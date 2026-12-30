@@ -17,8 +17,9 @@ pub use live::{LiveLedger, MarkCursor, Market};
 pub mod wallet;
 pub use wallet::{WalletKey, WalletRow};
 mod correlation;
+mod order_state;
 mod reports;
-pub use reports::{Account, ConfirmedFill, Status};
+pub use reports::{Account, ConfirmedFill};
 mod position;
 pub use position::{AveragePosition, Position, Snapshot};
 

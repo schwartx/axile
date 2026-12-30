@@ -60,7 +60,7 @@ impl StandaloneReports {
             replay.capture_fill(
                 &book,
                 &row.row,
-                order.map(|o| &o.row.0),
+                order.map(|o| &o.row.key),
                 order.map(|o| &o.0),
                 delivered,
                 &mut before.1,
@@ -202,7 +202,7 @@ impl StandaloneReports {
         if let Some(replay) = self.ledger.replay() {
             for &i in &accepted {
                 let row = rows[i].get();
-                replay.capture_order(&book, &row.row.0, Some(row), "report");
+                replay.capture_order(&book, &row.row.key, Some(row), "report");
             }
             replay.capture_invalidated(&missing);
         }
@@ -215,11 +215,11 @@ impl StandaloneReports {
         let sampled = observed(py, None)?;
         let (mut book, before) = self.ledger.begin_report();
         let accepted = book
-            .accept_report(row.row.clone(), None, false, None, sampled)
+            .accept_report(row.row.clone(), None, sampled)
             .map_err(error)?;
         if accepted {
             if let Some(replay) = self.ledger.replay() {
-                replay.capture_order(&book, &row.row.0, Some(row), "report");
+                replay.capture_order(&book, &row.row.key, Some(row), "report");
             }
         }
 
@@ -267,7 +267,7 @@ impl StandaloneReports {
         for order in rows {
             let row = &order.get().row;
             book.session
-                .associate_order(&row.0, &row.2)
+                .associate_order(&row.key, &row.info)
                 .map_err(error)?;
         }
         book.settle_trades();
@@ -337,10 +337,10 @@ impl StandaloneReports {
     ) -> PyResult<()> {
         let sampled = observed(py, None)?;
         let (mut book, before) = self.ledger.begin_report();
-        book.submitted(symbol, token, order.row.clone(), sampled)
+        book.submitted(symbol, token, order.row.clone().into(), sampled)
             .map_err(error)?;
         if let Some(replay) = self.ledger.replay() {
-            replay.capture_order(&book, &order.row.0, Some(order), "submitted");
+            replay.capture_order(&book, &order.row.key, Some(order), "submitted");
         }
         self.ledger
             .finish_report(book, before)

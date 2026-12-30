@@ -101,6 +101,15 @@ fn main() {
                 config.message_attribute(&path, "#[serde(default)]");
             }
         }
+        for name in [
+            "SimulationRules",
+            "SimulationRule",
+            "SimulationTier",
+            "SimulationInstrument",
+            "SimulationFailure",
+        ] {
+            config.message_attribute(name, "#[derive(serde::Deserialize)]");
+        }
         // 通知样例将账户资产写入脚本上下文。
         for name in ["AccountAssets", "CashBalance", "UnconvertedCash"] {
             config.message_attribute(name, "#[derive(serde::Serialize)]");

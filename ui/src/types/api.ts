@@ -140,8 +140,7 @@ export interface BrokerCapability {
   supports_trading?: boolean
   independent_market_data?: boolean
   signal_quotes?: boolean
-  signal_parameters?: boolean
-  independent_parameters?: boolean
+  simulation_import?: boolean
   history_repair?: Array<'quotes' | 'trades' | 'income'>
   simulation_account?: SimulationAccount | null
   algorithm_scope?: { pattern: string; example: string; description: string } | null

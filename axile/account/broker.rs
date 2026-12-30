@@ -19,6 +19,7 @@ use super::{
 };
 use crate::broker_registry::{Installation, Plugin};
 use axile_accounting::activity::{OrderRow, TradeRow};
+use axile_accounting::execution::SubmissionReceipt;
 use axile_broker_abi::*;
 use serde_json::{json, Value};
 use std::{
@@ -38,6 +39,7 @@ fn decode(data: &S) -> Result<Value> {
 }
 
 pub enum QuoteUse {
+    Planning,
     Snapshot,
     Execution,
     Valuation,
@@ -46,6 +48,7 @@ pub enum QuoteUse {
 pub(super) struct Host {
     // 断开连接取得写锁，等在途回报入账后再清除账本。
     account: RwLock<Weak<Account>>,
+    simulation: Option<Arc<Broker>>,
     trace_linked: bool,
     clock: Arc<Clock>,
     callbacks: AxHost,
@@ -107,6 +110,7 @@ struct Fill {
 pub struct Response {
     pub value: Value,
     pub orders: Vec<OrderRow>,
+    ack: Option<Box<SubmissionReceipt>>,
     trades: Option<Vec<Fill>>,
     pub quotes: Vec<crate::runtime::price::PriceData>,
 }
@@ -139,6 +143,7 @@ impl<'a> Call<'a> {
             ctx: std::ptr::from_mut(self).cast(),
             meter: Some(meter),
             authorize: Some(authorize),
+            ack: Some(ack),
             receipt: Some(receipt),
             result: Some(result),
             error: Some(error),
@@ -211,6 +216,29 @@ unsafe extern "C" fn authorize(ctx: Ptr, id: S) -> i32 {
         confirm(text(&id)?)
     })
 }
+unsafe extern "C" fn ack(ctx: Ptr, item: *const AxOrderIdentity) {
+    accept(ctx, |call| {
+        let id = item
+            .as_ref()
+            .ok_or_else(|| Error::invalid("缺少委托身份"))?;
+        if call.result.ack.is_some() {
+            return Err(Error::invalid("重复提交回执"));
+        }
+        call.result.ack = Some(Box::new(SubmissionReceipt {
+            key: (text(&id.symbol)?.into(), text(&id.order_id)?.into()),
+            info: axile_accounting::activity::OrderInfo {
+                client_order_id: text(&id.client_order_id)?.into(),
+                exchange_order_id: text(&id.exchange_order_id)?.into(),
+                native_symbol: text(&id.native_symbol)?.into(),
+                trading_day: text(&id.trading_day)?.into(),
+                native_identity: rows::identity(&id.identity)?,
+                ..Default::default()
+            },
+            snapshot: None,
+        }));
+        Ok(())
+    });
+}
 unsafe extern "C" fn receipt(ctx: Ptr, item: *const AxOrder) {
     orders(ctx, item, 1);
 }
@@ -279,6 +307,7 @@ impl Broker {
     ) -> Result<Self> {
         let (api, trace_linked) = entry.load()?;
         let mut host = Box::new(Host {
+            simulation: None,
             trace_linked,
             account: RwLock::new(account),
             clock,
@@ -374,15 +403,15 @@ impl Broker {
         session: &Session,
         request: &AxOrderRequest,
         confirm: Authorize<'_>,
-    ) -> Result<OrderRow> {
+    ) -> Result<SubmissionReceipt> {
         let mut call = Call::new(&self.host, Some(Meter::new(session)), Some(confirm));
         let code = unsafe { self.api.send_order.unwrap()(self.handle, request, &call.callbacks()) };
         let mut result = call.finish(code)?;
-        result
-            .orders
-            .pop()
-            .filter(|_| result.orders.is_empty())
-            .ok_or_else(|| Error::unavailable("柜台未返回唯一委托回执，等待核对"))
+        match (result.ack, result.orders.pop()) {
+            (Some(ack), None) => Ok(*ack),
+            (None, Some(row)) if result.orders.is_empty() => Ok(row.into()),
+            _ => Err(Error::unavailable("柜台未返回唯一委托回执，等待核对")),
+        }
     }
     fn cancel(
         &self,
@@ -394,14 +423,66 @@ impl Broker {
         let code =
             unsafe { self.api.send_cancel.unwrap()(self.handle, request, &call.callbacks()) };
         let mut response = call.finish(code)?;
-        if response.orders.len() > 1 {
-            return Err(Error::invalid("柜台返回了多条撤单回执"));
+        if response.ack.is_some() || response.orders.len() > 1 {
+            return Err(Error::invalid("柜台撤单回执无效"));
         }
         Ok(response.orders.pop())
     }
 }
 
 impl Account {
+    pub(super) fn simulation_stream(&self) -> Option<Arc<Broker>> {
+        self.simulation_market
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(stream, _)| stream.clone())
+    }
+
+    pub(super) fn maintain_simulation(&self) -> Result<()> {
+        let enabled = {
+            let cfg = self.config.lock().unwrap();
+            if cfg["account_config"]["quote_source"]["kind"] != "broker" {
+                return Ok(());
+            }
+            cfg["is_started"] == true
+        };
+        if !enabled {
+            if let Some(stream) = self.simulation_stream() {
+                if self
+                    .mark_pending
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    self.broker()?
+                        .request("checkpoint", &Value::Null, None, None)?;
+                }
+                stream.request("signal_hold", &json!([]), None, None)?;
+            }
+            return Ok(());
+        }
+        if self.simulation_stream().is_none() {
+            self.load_simulation()?;
+        }
+        if self
+            .mark_pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            let broker = self.broker()?;
+            let held = broker.request("held", &Value::Null, None, None)?.value;
+            let stream = self
+                .simulation_stream()
+                .ok_or_else(|| Error::unavailable("模拟行情会话未启动"))?;
+            stream.request("signal_hold", &held, None, None)?;
+            if held.as_array().is_some_and(|s| !s.is_empty()) {
+                broker.value_simulation().inspect_err(|_| {
+                    self.mark_pending
+                        .store(true, std::sync::atomic::Ordering::Release)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn broker(&self) -> Result<Arc<Broker>> {
         self.broker
             .lock()
@@ -413,6 +494,15 @@ impl Account {
     pub(super) fn broker_state(&self) -> Result<Option<BrokerState>> {
         let broker = self.broker.lock().unwrap().clone();
         broker.map(|b| b.state()).transpose()
+    }
+
+    pub(super) fn load_simulation(&self) -> Result<()> {
+        let _guard = self.resources.lock().unwrap();
+        if self.broker.lock().unwrap().is_none() {
+            self.open_broker(false)?;
+            self.replay_connection(true);
+        }
+        Ok(())
     }
 
     pub(super) fn open_broker(&self, login: bool) -> Result<Arc<Broker>> {
@@ -428,8 +518,22 @@ impl Account {
             self.clock.clone(),
         )?;
         // 连接完成前不对外提供实例，避免合约查询与登录交错。
-        session.query("connect", json!({"login":login}))?;
+        if self.plugin.manifest["signal"] != true {
+            session.query("connect", json!({"login":login}))?;
+        }
         let broker = Arc::new(session);
+        if self.plugin.manifest["signal"] == true
+            && config["account_config"]["quote_source"]["kind"] == "broker"
+        {
+            let (plugin, market) =
+                super::signal::signal_market(&config["account_config"]["quote_source"])?;
+            let (mut stream, session) = Broker::standalone(&plugin, &market, true)?;
+            stream.host.simulation = Some(broker.clone());
+            stream.request("market_connect", &json!({"stream":true}), None, None)?;
+            *self.simulation_market.lock().unwrap() = Some((Arc::new(stream), session));
+            self.mark_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         if self.clock.virtual_time() {
             if let Some(advance) = self.plugin.installation.clock_advance() {
                 // 重连替换旧回调。仅在调用期间保持句柄有效，避免时钟与柜台循环引用。
@@ -445,11 +549,21 @@ impl Account {
         Ok(broker)
     }
 
-    pub(super) fn close_broker(&self) {
+    pub(super) fn close_broker(&self) -> Result<()> {
         self.clock.set_advance_hook(None);
+        let market = self.simulation_market.lock().unwrap().take();
+        let streaming = market.is_some();
+        drop(market);
         let broker = self.broker.lock().unwrap().take();
         if let Some(b) = broker {
+            let saved = if streaming {
+                b.request("checkpoint", &Value::Null, None, None).map(drop)
+            } else {
+                Ok(())
+            };
             *b.host.account.write().unwrap() = Weak::new();
+            saved?;
         }
+        Ok(())
     }
 }

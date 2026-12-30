@@ -15,7 +15,6 @@ export interface SignalQuoteTestResult {
 export function testSignalQuote(body: {
   quote_source: SignalQuoteSource
   symbols: string[]
-  follow_account_id: number | null
 }, signal: AbortSignal) {
   return apiTrial<SignalQuoteTestResult>('/account/signal/quote-test', body, signal)
 }

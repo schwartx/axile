@@ -207,7 +207,6 @@ impl Process {
             _ = stop.wait_for(Option::is_some) => None,
             _ = streams::mirror(self, owner) => unreachable!(),
             _ = slot.watch.run(self, &owner.events) => unreachable!(),
-            _ = streams::signal_parameters(self, owner), if self.identity.signal_account => unreachable!(),
         };
         drop(stdin);
         let status = match status {

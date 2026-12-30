@@ -264,7 +264,7 @@ async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Js
         &mut config,
         &json!({
             "follow_fee_bps":5, "follow_hedge":false,
-            "follow_account_id":null, "contract_rules":null, "follow_margin_mode":"account", "follow_leverage":null,
+            "contract_rules":null, "follow_margin_mode":"account", "follow_leverage":null,
             "follow_today_first":false, "follow_single_margin":false
         }),
         &["manual_assets", "quote_source"],
@@ -273,7 +273,7 @@ async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Js
     signal_fields(
         source,
         &json!({
-            "broker_type":"", "account_id":null, "token":"", "connection_mode":"terminal",
+            "broker_type":"", "token":"", "connection_mode":"terminal",
             "serv_addr":null, "terminal_path":null, "url":"https://api.tushare.pro",
             "md_front":"", "tq_username":"", "tq_password":"", "code":""
         }),

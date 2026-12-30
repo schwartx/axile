@@ -80,7 +80,7 @@ export function QuoteDetails({ quote, error, currency }: SignalQuoteTestResult['
 function quoteTestBody(draft: SignalDraft, symbols: string[]) {
   try {
     const source = signalQuoteConfig(draft)
-    return { quote_source: source, symbols, follow_account_id: source.kind === 'broker' ? draft.followAccountId : null }
+    return { quote_source: source, symbols }
   } catch (cause) {
     // 编辑中的草稿可能尚未通过校验，留到用户提交时再显示原因。
     return cause instanceof Error ? cause : new Error(String(cause))

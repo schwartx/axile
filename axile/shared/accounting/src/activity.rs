@@ -1,6 +1,9 @@
 //! 连接级历史。实时回报和历史视图共享可更新的实体，单独查询历史不参与记账。
+use crate::execution::same_fill;
+use crate::order_state::{Conflict, FinishReason, OrderState, OrderView};
 use crate::resident::Key;
-use crate::session::{Fields, Fill, FillKey};
+use crate::session::{Fill, FillKey};
+use chrono::{DateTime, FixedOffset};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -37,6 +40,13 @@ pub const LIMIT: usize = 2000;
 pub type NativeIdentity = HashMap<String, String>;
 #[derive(Clone, Default, PartialEq)]
 pub struct OrderInfo {
+    pub direction: String,
+    pub order_type: String,
+    pub volume: f64,
+    pub price: f64,
+    pub avg_price: f64,
+    pub created: String,
+    pub updated: String,
     pub account_id: Option<String>,
     pub exchange_time: Option<String>,
     pub conversion: Option<crate::assets::Conversion>,
@@ -76,7 +86,33 @@ pub struct TradeInfo {
     pub native_symbol: String,
     pub exchange_order_id: String,
 }
-pub type OrderRow = (Key, Fields, OrderInfo);
+/// 柜台输入或对外快照。账本内部只保存 OrderState。
+#[derive(Clone, PartialEq)]
+pub struct OrderRow {
+    pub key: Key,
+    pub info: OrderInfo,
+    pub status: String,
+    pub filled: f64,
+}
+
+impl OrderRow {
+    pub fn remaining(&self) -> f64 {
+        (self.info.volume - self.filled).max(0.)
+    }
+
+    pub fn filled_ratio(&self) -> f64 {
+        if self.info.volume > 0. {
+            self.filled / self.info.volume
+        } else {
+            0.
+        }
+    }
+
+    pub(crate) fn state(&self) -> Result<OrderState, Conflict> {
+        OrderState::observed(&self.status, self.filled, self.info.volume)
+    }
+}
+
 pub type TradeRow = (FillKey, Fill, TradeInfo);
 pub type Failure = (
     String,
@@ -187,11 +223,81 @@ pub fn terminal(status: &str) -> bool {
     TERMINAL_STATUSES.contains(&status)
 }
 
-pub(crate) struct FillState {
-    pub traded: f64,
-    pub effective: f64,
-    pub remaining: f64,
-    pub aligned: bool,
+impl OrderInfo {
+    pub(crate) fn exchange_time(&self) -> Option<DateTime<FixedOffset>> {
+        DateTime::parse_from_rfc3339(self.exchange_time.as_deref()?)
+            .ok()
+            .filter(|t| t.timestamp() > 0)
+    }
+
+    pub(crate) fn same_client_order(&self, other: &Self) -> bool {
+        !self.client_order_id.trim().is_empty()
+            && self.client_order_id == other.client_order_id
+            && self.account_id == other.account_id
+            && self.trading_day == other.trading_day
+            && self.exchange_id == other.exchange_id
+            && self.position_side == other.position_side
+            && self.direction == other.direction
+            && self.order_type == other.order_type
+    }
+
+    // 快照可能省略身份字段，已绑定的身份不可由下一帧改写。
+    fn complete_identity(&mut self, old: &Self) -> Result<(), Conflict> {
+        for (value, prior) in [
+            (&mut self.direction, &old.direction),
+            (&mut self.trading_day, &old.trading_day),
+            (&mut self.exchange_id, &old.exchange_id),
+            (&mut self.client_order_id, &old.client_order_id),
+            (&mut self.exchange_order_id, &old.exchange_order_id),
+            (&mut self.position_side, &old.position_side),
+            (&mut self.native_symbol, &old.native_symbol),
+        ] {
+            if value.is_empty() {
+                value.clone_from(prior);
+            } else if !prior.is_empty() && value != prior {
+                return Err(Conflict::Identity);
+            }
+        }
+        match (&self.account_id, &old.account_id) {
+            (Some(a), Some(b)) if a != b => return Err(Conflict::Identity),
+            (None, Some(_)) => self.account_id.clone_from(&old.account_id),
+            _ => {}
+        }
+        if self.offset.is_empty() {
+            self.offset.clone_from(&old.offset);
+        }
+        if self.conversion.is_none() {
+            self.conversion.clone_from(&old.conversion);
+        }
+        if let Some(prior) = &old.native_identity {
+            let fields = self.native_identity.get_or_insert_with(Default::default);
+            for (name, value) in prior {
+                if fields.get(name).is_none_or(String::is_empty) {
+                    fields.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Update {
+    Report,
+    Query {
+        stale: bool,
+    },
+    Submission {
+        close: Option<i8>,
+        today: Option<bool>,
+    },
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum Change {
+    Unchanged,
+    Display,
+    Facts,
 }
 
 #[derive(Default)]
@@ -201,88 +307,186 @@ pub struct Order {
     pub(crate) close_today: Option<bool>,
     pub(crate) submitted: bool,
     pub(crate) replaced: f64,
+    average_disputed: bool,
+    // 只在收到柜台时间的那一帧核实来源，后续本地展示时间不参与判断。
+    verified_update: bool,
     queried_creation: Option<String>,
-    pub(crate) reported: bool,
     pub(crate) fills: Vec<(FillKey, Shared<Trade>)>,
-    pub(crate) revision: u64,
-    pub fields: Fields,
     pub info: OrderInfo,
+    pub(crate) state: OrderState,
 }
 
 impl Order {
-    pub fn merge(old: Option<&Self>, mut fields: Fields, mut info: OrderInfo) -> Self {
-        if let Some(previous) = old.filter(|o| !o.fields.4.is_empty()) {
-            let old = &previous.info;
-            if old.conversion.is_some() {
-                info.conversion.clone_from(&old.conversion);
-            }
-            for (value, prior) in [
-                (&mut info.trading_day, &old.trading_day),
-                (&mut info.exchange_id, &old.exchange_id),
-                (&mut info.offset, &old.offset),
-                (&mut info.client_order_id, &old.client_order_id),
-                (&mut info.position_side, &old.position_side),
-                (&mut info.native_symbol, &old.native_symbol),
-                (&mut info.exchange_order_id, &old.exchange_order_id),
-            ] {
-                if value.is_empty() {
-                    value.clone_from(prior);
-                }
-            }
-            if info.account_id.is_none() {
-                info.account_id.clone_from(&old.account_id);
-            }
-            if info.exchange_time.is_none()
-                && previous.fields.4 == fields.4
-                && previous.fields.5 == fields.5
-            {
-                info.exchange_time.clone_from(&old.exchange_time);
-            }
-            if let Some(prior) = &old.native_identity {
-                let fields = info.native_identity.get_or_insert_with(Default::default);
-                for (name, value) in prior {
-                    if fields.get(name).is_none_or(String::is_empty) {
-                        fields.insert(name.clone(), value.clone());
-                    }
-                }
-            }
-            if previous.fields.5 == fields.5 && fields.6 == 0. {
-                fields.6 = previous.fields.6;
-                info.avg_from_trades = old.avg_from_trades;
-            }
+    // 合并回报前先核实原始身份，避免沿用旧值后误认同一笔改单。只比较柜台提供的更新时间。
+    fn amendment_time(&self, info: &OrderInfo) -> Option<DateTime<FixedOffset>> {
+        let prior = &self.info;
+        if self.state == OrderState::Unobserved
+            || prior.order_type != LIMIT_ORDER
+            || !info.same_client_order(prior)
+            || info.exchange_order_id != prior.exchange_order_id
+            || info.offset != prior.offset
+            || info.native_symbol != prior.native_symbol
+            || info.native_identity != prior.native_identity
+            || info.exchange_time.as_ref() != Some(&info.updated)
+            || !self.verified_update
+        {
+            return None;
         }
-        Self {
-            fields,
-            info,
-            ..Default::default()
-        }
+        let before = prior.exchange_time()?;
+        let after = info.exchange_time()?;
+        (after > before).then_some(after)
     }
 
-    pub(crate) fn update(&mut self, next: Self) {
-        let changed = !self.same(&next);
-        if !changed {
-            return;
+    fn merge_terms(
+        &self,
+        next: &OrderInfo,
+        state: OrderState,
+        info: &mut OrderInfo,
+    ) -> Result<Option<DateTime<FixedOffset>>, Conflict> {
+        // 预登记只占用数量，柜台也可能暂时未给出委托类型。
+        if info.order_type.is_empty() || info.order_type == UNKNOWN_ORDER_TYPE {
+            info.order_type.clone_from(&next.order_type);
+            info.price = next.price;
+        } else if next.order_type != UNKNOWN_ORDER_TYPE && info.order_type != next.order_type {
+            return Err(Conflict::Terms);
         }
-        if self.fields.7.is_empty() {
-            self.fields.7 = next.fields.7.clone();
+        if info.volume == 0. {
+            info.volume = next.volume;
         }
-        let created = std::mem::take(&mut self.fields.7);
-        self.fields = next.fields;
-        self.fields.7 = created;
-        self.info = next.info;
-        self.revision += 1;
+        let resized = !same_fill(info.volume, next.volume);
+        let repriced = info.order_type == LIMIT_ORDER
+            && next.order_type == LIMIT_ORDER
+            && !same_fill(info.price, next.price);
+        if !resized && !repriced {
+            return Ok(None);
+        }
+        let amendable = match state {
+            OrderState::Working(q) => q < next.volume,
+            OrderState::Finished(FinishReason::Rejected, _) | OrderState::Unobserved => false,
+            OrderState::Finished(..) => true,
+        };
+        if self.terminal()
+            || self.replaced != 0.
+            || !next.price.is_finite()
+            || next.price <= 0.
+            || !amendable
+        {
+            return Err(Conflict::Terms);
+        }
+        let updated = self.amendment_time(next).ok_or(Conflict::Terms)?;
+        info.volume = next.volume;
+        info.price = next.price;
+        Ok(Some(updated))
     }
+
+    pub(crate) fn observe(
+        &mut self,
+        next: OrderInfo,
+        incoming: OrderState,
+        update: Update,
+        allow_amendment: impl FnOnce(&Order, &OrderInfo, DateTime<FixedOffset>) -> bool,
+    ) -> Result<Change, Conflict> {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let old = &self.info;
+        let submitted = matches!(update, Update::Submission { .. });
+        let close = match update {
+            Update::Submission {
+                close: Some(side), ..
+            } => Some(side),
+            _ => matches!(
+                next.offset.as_str(),
+                "CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY"
+            )
+            .then(|| crate::resident::sign(next.direction == SELL)),
+        };
+        if self.close.zip(close).is_some_and(|(a, b)| a != b) {
+            return Err(Conflict::Terms);
+        }
+        let mut info = old.clone();
+        info.complete_identity(&next)?;
+        let version = next
+            .exchange_time()
+            .zip(old.exchange_time())
+            .map(|(a, b)| a.cmp(&b));
+        let stale = matches!(update, Update::Query { stale: true });
+        let state = self.state.merge(incoming, version, stale)?;
+        let fresh = !stale && version != Some(Less);
+        let current = fresh && incoming == state;
+        let amendment = if current || submitted || old.volume == 0. {
+            self.merge_terms(&next, incoming, &mut info)?
+        } else {
+            None
+        };
+        state.validate(info.volume, self.traded(), self.replaced)?;
+        // 身份、版本、累计量都已核实，执行层才可以记录改量证据。
+        if let Some(at) = amendment {
+            if submitted || !allow_amendment(self, &next, at) {
+                return Err(Conflict::Terms);
+            }
+        }
+        // 均价只对应一个累计量。旧查询补量时，原均价随之失效。
+        let advanced = state.reported() > self.state.reported();
+        let mut disputed = self.average_disputed && !advanced;
+        if advanced {
+            info.avg_price = 0.;
+            info.avg_from_trades = false;
+        }
+        if fresh && incoming.reported() == state.reported() && next.avg_price > 0. {
+            // 无法排序的均价不参与估值，逐笔齐全后由 row 计算真实均价。
+            disputed = version != Some(Greater)
+                && (disputed
+                    || (info.avg_price > 0. && !same_fill(info.avg_price, next.avg_price)));
+            info.avg_price = if disputed { 0. } else { next.avg_price };
+            info.avg_from_trades = !disputed && next.avg_from_trades;
+        }
+        let verified_update = if current && next.exchange_time.is_some() {
+            info.exchange_time = next.exchange_time;
+            info.exchange_time.as_ref() == Some(&next.updated)
+                || (version == Some(Equal) && self.verified_update)
+        } else {
+            self.verified_update
+        };
+        let facts = self.state != state
+            || old != &info
+            || (submitted && !self.submitted)
+            || self.verified_update != verified_update;
+        if current {
+            if old.created.is_empty() || self.state == OrderState::Unobserved {
+                info.created = next.created;
+            }
+            info.updated = next.updated;
+            info.display_fields = next.display_fields;
+            info.last_msg = next.last_msg;
+        }
+        if !facts && old == &info {
+            return Ok(Change::Unchanged);
+        }
+        self.verified_update = verified_update;
+        self.average_disputed = disputed;
+        if let Update::Submission { today, .. } = update {
+            self.submitted = true;
+            self.close_today = today;
+        }
+        self.close = self.close.or(close);
+        self.info = info;
+        self.state = state;
+        Ok(if facts {
+            Change::Facts
+        } else {
+            Change::Display
+        })
+    }
+
     // 实盘成交已经由 Account 按交易所身份去重，重复快照只会带回同一实体。
     pub(crate) fn attach(&mut self, key: FillKey, trade: Shared<Trade>) {
         if !self.fills.iter().any(|(_, old)| old.same(&trade)) {
             self.fills.push((key, trade));
-            self.revision += 1;
         }
     }
     pub(crate) fn fill_row(&self, key: &FillKey, trade: &Trade) -> TradeRow {
         let mut row = trade.row(key);
-        if self.info.conversion.is_some() {
-            row.2.conversion.clone_from(&self.info.conversion);
+        if let Some(rate) = &self.info.conversion {
+            row.2.conversion = Some(rate.clone());
         }
         row
     }
@@ -293,90 +497,103 @@ impl Order {
             .collect()
     }
 
-    pub fn traded(&self) -> f64 {
-        self.fills.iter().map(|(_, t)| t.read().fields.2).sum()
-    }
-    pub(crate) fn priced_fills(&self) -> (f64, f64) {
+    // 只有已验证、按成交编号去重的逐笔会被关联到订单。
+    fn fill_totals(&self) -> (f64, f64) {
         self.fills
             .iter()
             .fold((0., 0.), |(qty, amount), (_, trade)| {
                 let t = trade.read();
-                if valid_fill(&t.fields) {
-                    (qty + t.fields.2, amount + t.fields.2 * t.fields.3)
-                } else {
-                    (qty, amount)
-                }
+                (qty + t.fields.2, amount + t.fields.2 * t.fields.3)
             })
     }
-    pub(crate) fn fill_state(&self) -> FillState {
-        let traded = self.traded();
-        let effective = crate::execution::filled_quantity(self.fields.2, self.fields.5, traded);
-        FillState {
-            traded,
-            effective,
-            remaining: (self.fields.2 - effective).max(0.),
-            aligned: self.reported && crate::execution::same_fill(self.fields.5, traded),
+
+    pub fn traded(&self) -> f64 {
+        self.fill_totals().0
+    }
+
+    pub(crate) fn view(&self) -> OrderView {
+        self.progress(self.traded())
+    }
+
+    fn progress(&self, traded: f64) -> OrderView {
+        let mut view = self.state.view(self.info.volume, traded);
+        if self.submitted && self.state == OrderState::Unobserved {
+            view.status = SUBMITTED;
         }
+        view
     }
+
     pub fn effective(&self) -> f64 {
-        self.fill_state().effective
+        self.view().effective
     }
+
     pub fn evidence(&self, key: &Key) -> crate::execution::Evidence {
+        let o = &self.info;
+        let view = self.view();
         (
             key.0.clone(),
             key.1.clone(),
-            self.fields.0.clone(),
-            self.fields.2,
-            self.effective(),
-            self.fields.4.clone(),
+            o.direction.clone(),
+            o.volume,
+            view.effective,
+            view.status.into(),
         )
     }
+
     pub fn remaining(&self) -> f64 {
-        self.fill_state().remaining
+        self.view().remaining
     }
-    pub fn same(&self, old: &Self) -> bool {
-        self.fields == old.fields && self.info == old.info
-    }
+
     pub fn terminal(&self) -> bool {
-        terminal(&self.fields.4)
+        self.state.terminal()
+    }
+
+    pub fn status(&self) -> &'static str {
+        self.view().status
     }
 
     pub fn row(&self, key: &Key) -> OrderRow {
-        (key.clone(), self.fields.clone(), self.info.clone())
+        let totals = self.fill_totals();
+        let view = self.progress(totals.0);
+        let mut info = self.info.clone();
+        let avg = average(totals, view.effective);
+        if info.avg_from_trades || avg.is_some() {
+            info.avg_price = avg.unwrap_or_default();
+            info.avg_from_trades = avg.is_some();
+        }
+        OrderRow {
+            key: key.clone(),
+            info,
+            status: view.status.into(),
+            filled: view.effective,
+        }
     }
 
     // 首次回报可能只含更新时间。仅对同一终态委托采用补查的更早创建时间，
     // 并只供当日委托展示，不改变实时状态、执行计时或归档。
-    pub(crate) fn confirm_creation(&mut self, fields: &Fields, info: &OrderInfo) {
-        let old = &self.fields;
+    pub(crate) fn confirm_creation(&mut self, row: &OrderRow) {
+        let (old, info) = (&self.info, &row.info);
         if self.queried_creation.is_some()
             || !self.terminal()
-            || old.7 != old.8
-            || fields.7 == old.7
-            || fields.8 != old.8
-            || fields.0 != old.0
-            || fields.1 != old.1
-            || fields.2 != old.2
-            || fields.3 != old.3
-            || fields.4 != old.4
-            || fields.5 != old.5
-            || info.account_id != self.info.account_id
-            || info.trading_day != self.info.trading_day
-            || info.exchange_id != self.info.exchange_id
-            || info.client_order_id.trim().is_empty()
-            || info.client_order_id != self.info.client_order_id
-            || info.position_side != self.info.position_side
-            || info.exchange_time != self.info.exchange_time
-            || info.exchange_time.as_ref() != Some(&fields.8)
+            || old.created != old.updated
+            || info.created == old.created
+            || info.updated != old.updated
+            || !info.same_client_order(old)
+            || info.volume != old.volume
+            || info.price != old.price
+            || row.status != self.status()
+            || row.filled != self.state.reported()
+            || info.exchange_time != old.exchange_time
+            || info.exchange_time.as_ref() != Some(&info.updated)
         {
             return;
         }
         if let (Ok(created), Ok(updated)) = (
-            chrono::DateTime::parse_from_rfc3339(&fields.7),
-            chrono::DateTime::parse_from_rfc3339(&fields.8),
+            chrono::DateTime::parse_from_rfc3339(&info.created),
+            chrono::DateTime::parse_from_rfc3339(&info.updated),
         ) {
             if created.timestamp() > 0 && created < updated {
-                self.queried_creation = Some(fields.7.clone());
+                self.queried_creation = Some(info.created.clone());
             }
         }
     }
@@ -384,7 +601,7 @@ impl Order {
     pub(crate) fn activity_row(&self, key: &Key) -> OrderRow {
         let mut row = self.row(key);
         if let Some(created) = &self.queried_creation {
-            row.1 .7.clone_from(created);
+            row.info.created.clone_from(created);
         }
         row
     }
@@ -560,36 +777,18 @@ type AverageKey = (String, String, String, String);
 
 impl Activity {
     pub fn enrich(&self, rows: &mut [OrderRow], account: &crate::Account) {
-        let mut pending = Vec::new();
-        for (key, fields, info) in rows {
-            if info.avg_from_trades {
-                fields.6 = 0.;
-                info.avg_from_trades = false;
-            }
-            if fields.5 > 0. && !(fields.6 > 0. && fields.6.is_finite()) {
-                // 实时单直接读所关联的全部逐笔，历史窗口淘汰不可改变成交均价。
-                if let Some(entity) = account.orders.get(key) {
-                    let order = entity.read();
-                    if !order.fills.is_empty() {
-                        if let Some(avg) = average(order.priced_fills(), fields.5) {
-                            fields.6 = avg;
-                            info.avg_from_trades = true;
-                        }
-                        continue;
-                    }
-                }
-                pending.push((
-                    (
-                        key.0.clone(),
-                        key.1.clone(),
-                        info.trading_day.clone(),
-                        info.exchange_id.clone(),
-                    ),
-                    fields,
-                    info,
-                ));
-            }
-        }
+        // 实时单已从关联逐笔计算均价，历史窗口只补充没有关联逐笔的订单。
+        let pending: Vec<_> = rows
+            .iter_mut()
+            .filter(|row| {
+                row.filled > 0.
+                    && !(row.info.avg_price > 0. && row.info.avg_price.is_finite())
+                    && account
+                        .orders
+                        .get(&row.key)
+                        .is_none_or(|o| o.read().fills.is_empty())
+            })
+            .collect();
         if pending.is_empty() {
             return;
         }
@@ -609,9 +808,16 @@ impl Activity {
             }
             entry.1 += t.fields.2 * t.fields.3;
         }
-        for (k, fields, info) in pending {
-            if let Some(avg) = totals.get(&k).and_then(|total| average(*total, fields.5)) {
-                fields.6 = avg;
+        for row in pending {
+            let info = &mut row.info;
+            let k = (
+                row.key.0.clone(),
+                row.key.1.clone(),
+                info.trading_day.clone(),
+                info.exchange_id.clone(),
+            );
+            if let Some(avg) = totals.get(&k).and_then(|total| average(*total, row.filled)) {
+                info.avg_price = avg;
                 info.avg_from_trades = true;
             }
         }

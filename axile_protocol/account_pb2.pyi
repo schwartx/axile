@@ -47,18 +47,16 @@ class IdleWindow(_message.Message):
     def __init__(self, idle: bool = ...) -> None: ...
 
 class Identity(_message.Message):
-    __slots__ = ("protocol", "account_id", "instance_id", "config_key", "signal_account")
+    __slots__ = ("protocol", "account_id", "instance_id", "config_key")
     PROTOCOL_FIELD_NUMBER: _ClassVar[int]
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     CONFIG_KEY_FIELD_NUMBER: _ClassVar[int]
-    SIGNAL_ACCOUNT_FIELD_NUMBER: _ClassVar[int]
     protocol: int
     account_id: int
     instance_id: str
     config_key: str
-    signal_account: bool
-    def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ..., signal_account: bool = ...) -> None: ...
+    def __init__(self, protocol: _Optional[int] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., config_key: _Optional[str] = ...) -> None: ...
 
 class ConfigReceipt(_message.Message):
     __slots__ = ("request_id", "deferred")
@@ -376,29 +374,73 @@ class CorrectionResult(_message.Message):
     remaining: int
     def __init__(self, status: _Optional[str] = ..., error: _Optional[str] = ..., applied: _Optional[int] = ..., remaining: _Optional[int] = ...) -> None: ...
 
-class SignalParameters(_message.Message):
-    __slots__ = ("error", "parameters")
-    ERROR_FIELD_NUMBER: _ClassVar[int]
-    PARAMETERS_FIELD_NUMBER: _ClassVar[int]
-    error: str
-    parameters: _quota_pb2.Object
-    def __init__(self, error: _Optional[str] = ..., parameters: _Optional[_Union[_quota_pb2.Object, _Mapping]] = ...) -> None: ...
-
-class SignalParameterRequest(_message.Message):
-    __slots__ = ("account_id", "symbols", "run_id")
-    ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
-    SYMBOLS_FIELD_NUMBER: _ClassVar[int]
-    RUN_ID_FIELD_NUMBER: _ClassVar[int]
-    account_id: int
-    symbols: _containers.RepeatedScalarFieldContainer[str]
-    run_id: str
-    def __init__(self, account_id: _Optional[int] = ..., symbols: _Optional[_Iterable[str]] = ..., run_id: _Optional[str] = ...) -> None: ...
-
 class Trades(_message.Message):
     __slots__ = ("rows",)
     ROWS_FIELD_NUMBER: _ClassVar[int]
     rows: _containers.RepeatedCompositeFieldContainer[RepairTrade]
     def __init__(self, rows: _Optional[_Iterable[_Union[RepairTrade, _Mapping]]] = ...) -> None: ...
+
+class SimulationRules(_message.Message):
+    __slots__ = ("rows", "hedge", "failures")
+    ROWS_FIELD_NUMBER: _ClassVar[int]
+    HEDGE_FIELD_NUMBER: _ClassVar[int]
+    FAILURES_FIELD_NUMBER: _ClassVar[int]
+    rows: _containers.RepeatedCompositeFieldContainer[SimulationRule]
+    hedge: bool
+    failures: _containers.RepeatedCompositeFieldContainer[SimulationFailure]
+    def __init__(self, rows: _Optional[_Iterable[_Union[SimulationRule, _Mapping]]] = ..., hedge: bool = ..., failures: _Optional[_Iterable[_Union[SimulationFailure, _Mapping]]] = ...) -> None: ...
+
+class SimulationFailure(_message.Message):
+    __slots__ = ("symbol", "reason", "action")
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    ACTION_FIELD_NUMBER: _ClassVar[int]
+    symbol: str
+    reason: str
+    action: str
+    def __init__(self, symbol: _Optional[str] = ..., reason: _Optional[str] = ..., action: _Optional[str] = ...) -> None: ...
+
+class SimulationRule(_message.Message):
+    __slots__ = ("symbol", "leverage", "isolated", "tiers", "instrument")
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    LEVERAGE_FIELD_NUMBER: _ClassVar[int]
+    ISOLATED_FIELD_NUMBER: _ClassVar[int]
+    TIERS_FIELD_NUMBER: _ClassVar[int]
+    INSTRUMENT_FIELD_NUMBER: _ClassVar[int]
+    symbol: str
+    leverage: int
+    isolated: bool
+    tiers: _containers.RepeatedCompositeFieldContainer[SimulationTier]
+    instrument: SimulationInstrument
+    def __init__(self, symbol: _Optional[str] = ..., leverage: _Optional[int] = ..., isolated: bool = ..., tiers: _Optional[_Iterable[_Union[SimulationTier, _Mapping]]] = ..., instrument: _Optional[_Union[SimulationInstrument, _Mapping]] = ...) -> None: ...
+
+class SimulationInstrument(_message.Message):
+    __slots__ = ("tick", "step", "minimum", "maximum", "notional", "liquidation", "bound")
+    TICK_FIELD_NUMBER: _ClassVar[int]
+    STEP_FIELD_NUMBER: _ClassVar[int]
+    MINIMUM_FIELD_NUMBER: _ClassVar[int]
+    MAXIMUM_FIELD_NUMBER: _ClassVar[int]
+    NOTIONAL_FIELD_NUMBER: _ClassVar[int]
+    LIQUIDATION_FIELD_NUMBER: _ClassVar[int]
+    BOUND_FIELD_NUMBER: _ClassVar[int]
+    tick: float
+    step: float
+    minimum: float
+    maximum: float
+    notional: float
+    liquidation: float
+    bound: float
+    def __init__(self, tick: _Optional[float] = ..., step: _Optional[float] = ..., minimum: _Optional[float] = ..., maximum: _Optional[float] = ..., notional: _Optional[float] = ..., liquidation: _Optional[float] = ..., bound: _Optional[float] = ...) -> None: ...
+
+class SimulationTier(_message.Message):
+    __slots__ = ("cap", "rate", "leverage")
+    CAP_FIELD_NUMBER: _ClassVar[int]
+    RATE_FIELD_NUMBER: _ClassVar[int]
+    LEVERAGE_FIELD_NUMBER: _ClassVar[int]
+    cap: float
+    rate: float
+    leverage: int
+    def __init__(self, cap: _Optional[float] = ..., rate: _Optional[float] = ..., leverage: _Optional[int] = ...) -> None: ...
 
 class PortfolioRequest(_message.Message):
     __slots__ = ("portfolio_id", "long_leverage", "short_leverage", "trial", "capture_output", "draft_source", "trial_cache_prefix")

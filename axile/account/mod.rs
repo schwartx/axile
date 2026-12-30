@@ -25,7 +25,7 @@ pub mod trace;
 mod watch;
 
 pub(crate) use crate::pb;
-pub const PROTOCOL_VERSION: u32 = 38;
+pub const PROTOCOL_VERSION: u32 = 42;
 
 use axile_storage::account as db;
 use broker::Broker;
@@ -64,13 +64,14 @@ pub struct Account {
     pub runtime: tokio::runtime::Handle,
     pub config: Mutex<Value>,
     broker: Mutex<Option<Arc<Broker>>>,
+    simulation_market: Mutex<Option<(Arc<Broker>, quota::session::Session)>>,
+    mark_pending: AtomicBool,
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
     pub risk: Risk,
     replay: Mutex<Replay>,
     resources: Mutex<()>,
     pub(crate) quota: quota::QuotaStream,
-    signals: Option<signal::Queries>,
     public_fields: Value,
     notify_timeout: bool,
     strategy: Strategy,
@@ -173,6 +174,12 @@ impl Account {
             &json!({"account_id":account_id,"now_ms":clock.ms()}),
         )?;
         let ledger = Ledger::new(Some(clock.now()));
+        if plugin.manifest["signal"] == true {
+            // 模拟委托不跨账户进程保留。
+            ledger
+                .lock()
+                .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
+        }
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),
@@ -181,11 +188,12 @@ impl Account {
             quota: quota::QuotaStream::new(instance.clone()),
             instance,
             key,
-            signals: (plugin.manifest["signal"] == true).then(signal::Queries::new),
             plugin,
             market_schedule,
             config: Mutex::new(config),
             broker: Default::default(),
+            simulation_market: Default::default(),
+            mark_pending: AtomicBool::new(false),
             runtime: tokio::runtime::Handle::current(),
             clock,
             public_fields,
@@ -347,9 +355,6 @@ impl Account {
             .await;
         self.watch.close();
         self.quota.close();
-        if let Some(signals) = &self.signals {
-            signals.closed.notify_one();
-        }
         self.clock.uninstall();
         self.updates.drain().await;
         server.stop().await?;

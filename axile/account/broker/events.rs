@@ -106,16 +106,16 @@ pub(super) fn check_day(book: &axile_accounting::resident::Resident, day: &str) 
 
 pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -> Result<()> {
     let (mut book, before) = a.ledger.begin_report();
-    check_day(&book, &row.2.trading_day)?;
+    check_day(&book, &row.info.trading_day)?;
     trace::report(
-        || book.report_leg(&row.0, trace::pending),
+        || book.report_leg(&row.key, trace::pending),
         || {
             // @trace 收到委托回报
             trace!();
         },
     );
-    let snapshot = a.ledger.replay().map(|r| (r, row.0.clone()));
-    let accepted = book.accept_report(row, None, false, watermark, a.clock.now())?;
+    let snapshot = a.ledger.replay().map(|r| (r, row.key.clone()));
+    let accepted = book.accept_report(row, watermark, a.clock.now())?;
     if let Some((r, key)) = snapshot.filter(|_| accepted) {
         r.capture_order(&book, &key, None, "report");
     }
@@ -133,7 +133,7 @@ pub(super) fn accept_trade(
     let (mut book, mut before) = a.ledger.begin_report();
     check_day(&book, &fill.0 .1)?;
     if let Some(o) = &order {
-        check_day(&book, &o.2.trading_day)?;
+        check_day(&book, &o.info.trading_day)?;
     }
     trace::report(
         || {
@@ -168,7 +168,7 @@ pub(super) fn accept_trade(
     let snapshot = a
         .ledger
         .replay()
-        .map(|r| (r, fill.clone(), order.as_ref().map(|o| o.0.clone())));
+        .map(|r| (r, fill.clone(), order.as_ref().map(|o| o.key.clone())));
     let accepted = book.record_trade_with_trace(
         fill,
         terms,
@@ -236,11 +236,18 @@ unsafe extern "C" fn on_quote(ctx: Ptr, r: *const AxQuote) -> i32 {
     })
 }
 unsafe extern "C" fn on_mark(ctx: Ptr, row: *const AxMark) -> i32 {
+    let simulation = (&*ctx.cast::<Host>()).simulation.as_ref();
+    let ctx = simulation.map_or(ctx, |target| target.host.callbacks.ctx);
     deliver(ctx, |host, a| {
         let row = row.as_ref().ok_or_else(|| Error::invalid("缺少标记价"))?;
         let symbol = text(&row.symbol)?;
         if symbol.is_empty() || !row.price.is_finite() || row.price <= 0. || row.timestamp_ms <= 0 {
             return Err(Error::invalid("标记价缺少合约或价格、时间无效"));
+        }
+        if simulation.is_some() {
+            a.mark_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+            a.maintenance.notify_one();
         }
         if host
             .quotes
@@ -253,6 +260,10 @@ unsafe extern "C" fn on_mark(ctx: Ptr, row: *const AxMark) -> i32 {
 }
 
 unsafe extern "C" fn on_market_trade(ctx: Ptr, row: *const AxMarketTrade) -> i32 {
+    let ctx = (&*ctx.cast::<Host>())
+        .simulation
+        .as_ref()
+        .map_or(ctx, |target| target.host.callbacks.ctx);
     deliver(ctx, |host, a| {
         let row = row.as_ref().ok_or_else(|| Error::invalid("缺少逐笔行情"))?;
         let symbol = text(&row.symbol)?;
@@ -316,6 +327,29 @@ unsafe extern "C" fn on_wallet(ctx: Ptr, row: *const AxWalletUpdate) -> i32 {
 }
 
 unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
+    if let Some(target) = &(&*ctx.cast::<Host>()).simulation {
+        // 撮合会同步回报成交和保存资产，不跨柜台调用持有账户读锁。
+        let result = match text(&name) {
+            Ok("signal_depth") => {
+                decode(&data).and_then(|tick| target.request("signal_depth", &tick, None, None))
+            }
+            Ok("clear_marks") => {
+                target.host.quotes.clear_marks(None);
+                return 0;
+            }
+            Ok("clear_books") => {
+                target.host.quotes.clear_books();
+                return 0;
+            }
+            _ => return 0,
+        };
+        return deliver(target.host.callbacks.ctx, |host, a| {
+            for q in result?.quotes {
+                host.accept_quote(a, q, true)?;
+            }
+            Ok(())
+        });
+    }
     if matches!(text(&name), Ok("step")) {
         let h = &*ctx.cast::<Host>();
         return match decode(&data).and_then(|data| {

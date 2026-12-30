@@ -1,4 +1,4 @@
-//! 本地同步撮合。委托只消费本轮报价，先持久化再发布成交。
+//! 本地同步撮合。先持久化再发布成交。
 use axile_broker_abi::trace::emit as trace_sink;
 axile_broker_abi::install_trace!();
 mod quotes;
@@ -10,13 +10,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use axile_broker_abi::*;
 use chrono::DateTime;
 use serde_json::{json, Value};
-use std::{
-    ffi::c_void,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
-};
+use std::{ffi::c_void, sync::Mutex};
 use uuid::Uuid;
 
 type Ptr = *mut c_void;
@@ -27,19 +21,19 @@ struct Local {
     config: Value,
     mark: String,
     market: String,
-    connected: AtomicBool,
     book: Mutex<Book>,
 }
 
 #[derive(Default)]
 struct Book {
+    contracts: Value,
     assets: Value,
     quotes: Value,
     securities: Value,
     records: Vec<std::sync::Arc<Record>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Fill {
     volume: f64,
     price: f64,
@@ -50,7 +44,18 @@ struct Fill {
     rejection: String,
 }
 
+#[derive(Clone)]
+struct Trade {
+    id: String,
+    time: String,
+    fill: Fill,
+}
+
+#[derive(Clone)]
 struct Record {
+    cancel_time: Option<String>,
+    pending: bool,
+    trades: Vec<Trade>,
     id: String,
     symbol: String,
     direction: String,
@@ -64,12 +69,42 @@ struct Record {
 }
 
 impl Record {
+    fn apply(&mut self, fill: Fill, time: String, streaming: bool) {
+        if fill.volume > 0. {
+            let total = self.fill.volume + fill.volume;
+            self.fill.price += (fill.price - self.fill.price) * (fill.volume / total);
+            self.fill.volume = if (self.volume - total).abs() <= self.volume * 1e-12 {
+                self.volume
+            } else {
+                total
+            };
+            self.fill.opening = fill.opening;
+            self.trades.push(Trade {
+                id: Uuid::new_v4().simple().to_string(),
+                time,
+                fill,
+            });
+        } else {
+            self.fill.rejection = fill.rejection;
+        }
+        self.pending = streaming
+            && self.kind == "LIMIT"
+            && self.fill.rejection.is_empty()
+            && self.fill.volume < self.volume;
+    }
+
     fn order(&self) -> AxOrder {
         let f = &self.fill;
-        let status = if !f.rejection.is_empty() {
+        let status = if !f.rejection.is_empty() && f.volume == 0. {
             "REJECTED"
         } else if f.volume == self.volume {
             "FILLED"
+        } else if self.pending {
+            if f.volume > 0. {
+                "PARTIALLY_FILLED"
+            } else {
+                "PENDING"
+            }
         } else {
             "CANCELED"
         };
@@ -93,7 +128,11 @@ impl Record {
             offset: S::borrow(offset),
             position_side: S::borrow(&self.side),
             create_time: S::borrow(&self.time),
-            update_time: S::borrow(&self.time),
+            update_time: S::borrow(
+                self.cancel_time
+                    .as_ref()
+                    .unwrap_or_else(|| self.trades.last().map_or(&self.time, |t| &t.time)),
+            ),
             message: S::borrow(&f.rejection),
             ..Default::default()
         }
@@ -102,23 +141,28 @@ impl Record {
     fn emit(&self, c: &AxCall, host: Option<&AxHost>) -> Result<()> {
         let order = self.order();
         unsafe {
-            if self.fill.volume > 0. {
+            let start = if host.is_some() {
+                self.trades.len().saturating_sub(1)
+            } else {
+                0
+            };
+            for t in &self.trades[start..] {
                 let trade = AxTrade {
                     symbol: order.symbol,
                     order_id: order.order_id,
-                    trade_id: order.order_id,
+                    trade_id: S::borrow(&t.id),
                     direction: order.direction,
-                    offset: order.offset,
-                    trade_time: order.create_time,
-                    volume: order.filled_volume,
-                    price: order.avg_price,
+                    offset: S::borrow(if t.fill.opening { "OPEN" } else { "CLOSE" }),
+                    trade_time: S::borrow(&t.time),
+                    volume: t.fill.volume,
+                    price: t.fill.price,
                     position_side: order.position_side,
                     commission_asset: S::borrow(&self.currency),
-                    commission: self.fill.fee,
+                    commission: t.fill.fee,
                     has_commission: 1,
-                    realized_pnl: self.fill.realized_pnl.unwrap_or_default(),
-                    has_realized_pnl: self.fill.realized_pnl.is_some().into(),
-                    unit: self.fill.unit,
+                    realized_pnl: t.fill.realized_pnl.unwrap_or_default(),
+                    has_realized_pnl: t.fill.realized_pnl.is_some().into(),
+                    unit: t.fill.unit,
                     ..Default::default()
                 };
                 if let Some(host) = host {
@@ -161,6 +205,58 @@ fn reply(c: &AxCall, value: Value) {
 }
 
 impl Local {
+    fn streaming(&self) -> bool {
+        self.config["quote_source"]["kind"] == "broker"
+    }
+
+    fn depth(&self, book: &mut Book, tick: &Value, c: &AxCall) -> Result<()> {
+        let symbol = tick["symbol"].as_str().context("盘口缺少标的")?;
+        let q = &mut book.quotes[symbol];
+        ensure!(
+            book.contracts[symbol].is_object(),
+            "{symbol} 未准备合约规则"
+        );
+        let id = tick["depth_id"].as_i64().context("缺少盘口编号")?;
+        if q["depth_id"].as_i64().is_some_and(|previous| id < previous) {
+            return Ok(());
+        }
+        // 盘口推进撮合，估值时间仍由标记价和资金费事件推进。
+        for key in ["bids", "asks", "depth_id"] {
+            q[key] = tick[key].clone();
+        }
+        let pending: Vec<_> = book
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.pending && r.symbol == symbol)
+            .map(|(i, _)| i)
+            .collect();
+        for i in pending {
+            let row = book.records[i].clone();
+            let (fill, forced) = self.settle(book, &row)?;
+            drop(row);
+            if fill.volume == 0. && fill.rejection.is_empty() {
+                continue;
+            }
+            let traded = fill.volume > 0.;
+            book.records.extend(forced.iter().cloned());
+            let row = std::sync::Arc::make_mut(&mut book.records[i]);
+            row.apply(fill, self.now()?.to_rfc3339(), forced.is_empty());
+            if traded {
+                row.emit(c, Some(&self.host))?;
+            } else {
+                ensure!(
+                    unsafe { self.host.order.unwrap()(self.host.ctx, &row.order()) } == 0,
+                    "委托回报失败"
+                );
+            }
+            for close in forced {
+                close.emit(c, Some(&self.host))?;
+            }
+        }
+        quotes::emit(tick, c)
+    }
+
     fn stock(&self) -> bool {
         self.market == "cn_stock"
     }
@@ -183,6 +279,34 @@ impl Local {
         Ok(data)
     }
 
+    fn restore(&mut self) -> Result<()> {
+        let mut assets = self.lookup("signal_restore", &Value::Null)?;
+        if assets.is_null() {
+            assets = self.config["manual_assets"].clone();
+            ensure!(assets.is_object(), "请配置期初资产");
+            assets["source"] = json!("signal_opening");
+        }
+        if assets["positions"].is_null() {
+            assets["positions"] = json!([]);
+        }
+        ensure!(
+            assets["positions"].is_array()
+                && assets["available_cash"].is_number()
+                && assets["total_asset"].is_number(),
+            "账户资产无效"
+        );
+        if self.stock() || self.market == "cn_futures" {
+            ensure!(
+                assets["currency"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("CNY")),
+                "A 股和国内期货模拟账户需要以 CNY 计价"
+            );
+        }
+        self.book.get_mut().unwrap().assets = assets;
+        Ok(())
+    }
+
     fn now(&self) -> Result<DateTime<chrono::Utc>> {
         DateTime::from_timestamp_millis(unsafe { self.host.now_ms.unwrap()(self.host.ctx) })
             .context("账户时间无效")
@@ -200,7 +324,7 @@ impl Local {
         if op == "state" {
             reply(
                 c,
-                json!({"connected":self.connected.load(Ordering::Acquire),"revision":0,"recovering":false,
+                json!({"connected":!self.market.is_empty(),"revision":0,"recovering":false,
                 "market_status":null,"account_mark":self.mark,"split_positions":!self.stock(),
                 "parameter_model":if self.stock() {"directional"} else {"position_side"}}),
             );
@@ -218,42 +342,36 @@ impl Local {
                     }
                 }
             }
-            "connect" => {
-                let mut assets = self.lookup("signal_restore", &Value::Null)?;
-                if assets.is_null() {
-                    assets = self.config["manual_assets"].clone();
-                    ensure!(assets.is_object(), "请配置期初资产");
-                    assets["source"] = json!("signal_opening");
+            "checkpoint" if self.streaming() => {
+                if !book.assets["contract_state"].is_null() {
+                    let assets = book.assets.clone();
+                    self.save(&mut book, assets)?;
                 }
-                if assets["positions"].is_null() {
-                    assets["positions"] = json!([]);
-                }
-                ensure!(
-                    assets["positions"].is_array()
-                        && assets["available_cash"].is_number()
-                        && assets["total_asset"].is_number(),
-                    "账户资产无效"
-                );
-                if self.stock() || self.market == "cn_futures" {
-                    ensure!(
-                        assets["currency"]
-                            .as_str()
-                            .is_some_and(|s| s.trim().eq_ignore_ascii_case("CNY")),
-                        "A 股和国内期货模拟账户需要以 CNY 计价"
-                    );
-                }
-                book.assets = assets;
-                self.connected.store(true, Ordering::Release);
             }
+            "held" => reply(
+                c,
+                json!(book.positions().map(|p| &p["symbol"]).collect::<Vec<_>>()),
+            ),
             "assets" => {
-                meter(c, "query_account")?;
+                if args["background"] != true {
+                    meter(c, "query_account")?;
+                }
                 self.assets(&mut book, args, c)?;
             }
-            "quotes" | "subscribe" => {
+            "quotes" | "planning_quotes" | "subscribe" => {
                 let symbols: Vec<String> = serde_json::from_value(args["symbols"].clone())?;
                 if !symbols.is_empty() {
                     meter(c, "query_depth_market_data")?;
-                    self.fetch(&mut book, &symbols)?;
+                    if op == "planning_quotes" {
+                        let missing: Vec<_> = symbols
+                            .iter()
+                            .filter(|s| book.quotes[*s].is_null())
+                            .cloned()
+                            .collect();
+                        self.fetch(&mut book, &missing)?;
+                    } else {
+                        self.fetch(&mut book, &symbols)?;
+                    }
                     for s in symbols {
                         quotes::emit(&book.quotes[&s], c)?;
                     }
@@ -267,10 +385,11 @@ impl Local {
                 c,
                 self.rules(&mut book, serde_json::from_value(args.clone())?)?,
             ),
-            "open_orders" => {}
-            "order" | "recent_orders" | "order_trades" | "recent_trades" => {
+            "signal_depth" => self.depth(&mut book, args, c)?,
+            "open_orders" | "order" | "recent_orders" | "order_trades" | "recent_trades" => {
                 for row in &book.records {
-                    if args["symbol"].as_str().is_some_and(|s| s != row.symbol)
+                    if (op == "open_orders" && !row.pending)
+                        || args["symbol"].as_str().is_some_and(|s| s != row.symbol)
                         || args["order_id"].as_str().is_some_and(|id| id != row.id)
                     {
                         continue;
@@ -301,14 +420,16 @@ unsafe extern "C" fn create(host: *const AxHost, config: S, call: *const AxCall)
             let market = spec["market"].as_str().context("缺少模拟市场")?.to_owned();
             (market, format!("本地模拟 {id}"))
         };
-        let local = Local {
+        let mut local = Local {
             host: *host,
             config: spec["account_config"].take(),
             market,
             mark,
-            connected: AtomicBool::new(false),
             book: Mutex::default(),
         };
+        if !local.market.is_empty() {
+            local.restore()?;
+        }
         handle = Box::into_raw(Box::new(local)).cast();
         Ok(())
     });
@@ -331,6 +452,7 @@ unsafe extern "C" fn request(ptr: Ptr, name: S, args: S, call: *const AxCall) ->
 unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const AxCall) -> i32 {
     let (local, r, c) = (&*ptr.cast::<Local>(), &*r, &*call);
     invoke(c, || {
+        ensure!(!local.market.is_empty(), "独立行情实例不能提交模拟委托");
         let mut book = local.book.lock().unwrap();
         let symbol = r.symbol.text().map_err(|e| anyhow!(e))?;
         let side = r.position_side.text().map_err(|e| anyhow!(e))?;
@@ -344,8 +466,7 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             "委托参数无效"
         );
         ensure!(
-            local.connected.load(Ordering::Acquire)
-                && !book.quotes[symbol].is_null()
+            !book.quotes[symbol].is_null()
                 && book
                     .positions()
                     .all(|p| !book.quotes[p["symbol"].as_str().unwrap_or_default()].is_null()),
@@ -373,6 +494,9 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             price: r.price,
             time: now.to_rfc3339(),
             currency: book.assets["currency"].as_str().unwrap_or_default().into(),
+            cancel_time: None,
+            pending: false,
+            trades: vec![],
             fill: Fill::default(),
         };
         ensure!(
@@ -380,11 +504,14 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             "委托未获授权"
         );
         let (fill, forced) = local.settle(&mut book, &row)?;
-        row.fill = fill;
+        row.apply(
+            fill,
+            now.to_rfc3339(),
+            local.streaming() && forced.is_empty(),
+        );
         let row = std::sync::Arc::new(row);
         book.records.push(row.clone());
         book.records.extend(forced.iter().cloned());
-        drop(book);
         row.emit(c, Some(&local.host))?;
         for close in forced {
             close.emit(c, Some(&local.host))?;
@@ -394,9 +521,29 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
     })
 }
 
-unsafe extern "C" fn send_cancel(_: Ptr, _: *const AxCancelRequest, call: *const AxCall) -> i32 {
-    let c = &*call;
-    c.authorize.unwrap()(c.ctx, S::default())
+unsafe extern "C" fn send_cancel(ptr: Ptr, r: *const AxCancelRequest, call: *const AxCall) -> i32 {
+    let (local, r, c) = (&*ptr.cast::<Local>(), &*r, &*call);
+    invoke(c, || {
+        let id = r.order_id.text().map_err(|e| anyhow!(e))?;
+        let symbol = r.symbol.text().map_err(|e| anyhow!(e))?;
+        let mut book = local.book.lock().unwrap();
+        let row = book
+            .records
+            .iter_mut()
+            .find(|r| r.id == id && r.symbol == symbol)
+            .context("未找到模拟委托")?;
+        ensure!(
+            c.authorize.unwrap()(c.ctx, S::default()) == 0,
+            "撤单未获授权"
+        );
+        if row.pending {
+            let row = std::sync::Arc::make_mut(row);
+            row.pending = false;
+            row.cancel_time = Some(local.now()?.to_rfc3339());
+        }
+        c.receipt.unwrap()(c.ctx, &row.order());
+        Ok(())
+    })
 }
 
 #[no_mangle]

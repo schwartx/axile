@@ -22,7 +22,7 @@ impl Record {
         let volume = f["quantity"].as_f64().context("缺少强平数量")?;
         let at = DateTime::from_timestamp_millis(f["time"].as_i64().context("缺少强平时间")?)
             .context("无效强平时间")?;
-        Ok(Self {
+        let mut row = Self {
             id: format!("liquidation-{}", uuid::Uuid::new_v4().simple()),
             symbol: symbol.to_owned(),
             side: side.to_owned(),
@@ -32,6 +32,9 @@ impl Record {
             price: 0.,
             time: at.to_rfc3339(),
             currency: currency.as_str().context("缺少强平币种")?.to_owned(),
+            cancel_time: None,
+            pending: false,
+            trades: vec![],
             fill: Fill {
                 volume,
                 price: f["price"].as_f64().context("缺少强平价格")?,
@@ -41,7 +44,13 @@ impl Record {
                 unit: contracts[symbol]["unit"].as_f64().context("缺少强平乘数")?,
                 ..Default::default()
             },
-        })
+        };
+        row.trades.push(Trade {
+            id: row.id.clone(),
+            time: row.time.clone(),
+            fill: row.fill.clone(),
+        });
+        Ok(row)
     }
 
     pub(super) fn limit(&self) -> Option<f64> {
@@ -184,7 +193,10 @@ impl Local {
             book.assets.clone()
         } else {
             let symbols: Vec<_> = book.quantities(false)?.into_keys().collect();
-            book.quotes = json!({});
+            if args["background"] != true {
+                book.quotes = json!({});
+                book.contracts = json!({});
+            }
             self.fetch(book, &symbols)?;
             if self.stock() {
                 // 拒单也会触发收尾资金刷新。保留本轮估值，不能退回上次成交的权益。
@@ -201,7 +213,15 @@ impl Local {
                 liquidated = report["liquidated"] == true;
                 if !symbols.is_empty() && assets["contract_state"] != book.assets["contract_state"]
                 {
-                    self.save(book, assets.clone())?;
+                    if args["background"] == true
+                        && !liquidated
+                        && report["funding"].as_f64() == Some(0.)
+                        && !book.assets["contract_state"].is_null()
+                    {
+                        book.assets = assets.clone();
+                    } else {
+                        self.save(book, assets.clone())?;
+                    }
                 }
                 for row in forced {
                     book.records.push(row.clone());
@@ -384,12 +404,12 @@ impl Local {
         Ok((assets, fill))
     }
 
-    fn contract_settlement(&self, book: &Book, trade: Option<&Record>) -> Result<Settlement> {
+    fn contract_settlement(&self, book: &mut Book, trade: Option<&Record>) -> Result<Settlement> {
         let hedge = self.config["follow_hedge"] == true;
         let mut symbols = book.quantities(false)?;
         let mut targets = None;
         if let Some(row) = trade {
-            let qty = row.volume;
+            let qty = row.volume - row.fill.volume;
             symbols.entry(row.symbol.clone()).or_default();
             let mut amounts = book.quantities(hedge)?;
             let key = if hedge {
@@ -412,7 +432,19 @@ impl Local {
                 used[0].as_i64(),
                 used[if row.direction == "BUY" { 1 } else { 2 }].as_f64(),
             );
-            trace::contract(contract);
+            trace::contract(contract, self.streaming());
+            if self.streaming()
+                && row.kind == "LIMIT"
+                && row.volume >= contract["min_qty"].as_f64().context("缺少最小委托数量")?
+                && row.volume
+                    * contract["mark"].as_f64().context("缺少标记价")?
+                    * contract["unit"].as_f64().context("缺少合约乘数")?
+                    >= contract["min_value"].as_f64().context("缺少最小名义价值")?
+            {
+                // 最小委托门槛只校验原单，不能拦截已受理的余量。
+                contract["min_value"] = json!(0.);
+                contract["min_qty"] = json!(0.);
+            }
         }
         let unit = trade
             .and_then(|row| contracts[&row.symbol]["unit"].as_f64())
@@ -614,13 +646,18 @@ impl Local {
         }
         if fill.volume == 0. {
             if report["liquidated"] != true {
+                if self.streaming() && row.kind == "LIMIT" && report["waiting_depth"] == true {
+                    return Ok((fill, vec![]));
+                }
                 fill.rejection = report["issues"][0].as_str().unwrap_or("未成交").into();
                 return Ok((fill, vec![]));
             }
             fill.rejection = "强平后禁止开仓".into();
         } else {
             ensure!(
-                fill.volume <= row.volume && fill.price.is_finite() && fill.price > 0.,
+                fill.volume + row.fill.volume <= row.volume * (1. + 1e-12)
+                    && fill.price.is_finite()
+                    && fill.price > 0.,
                 "模拟成交量或成交价无效"
             );
         }

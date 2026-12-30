@@ -75,23 +75,12 @@ pub(crate) fn confirmed_position<'a>(
     let symbol = iter.peek()?.0.as_str();
     let mut expected = start;
     for (name, id, direction, volume, filled, status) in iter {
-        if name != symbol
-            || id.is_empty()
-            || !volume.is_finite()
-            || !filled.is_finite()
-            || *filled < 0.
-            || (filled > volume && !same_fill(*filled, *volume))
-            || !crate::activity::terminal(status)
-            || (status == crate::activity::REJECTED && *filled != 0.)
-            || (status == crate::activity::FILLED && !same_fill(*filled, *volume))
-        {
+        let state = crate::order_state::OrderState::observed(status, *filled, *volume).ok()?;
+        if name != symbol || id.is_empty() || !state.terminal() {
             return None;
         }
-        let qty = if same_fill(*filled, *volume) {
-            *volume
-        } else {
-            *filled
-        };
+        state.validate(*volume, 0., 0.).ok()?;
+        let qty = filled_quantity(*volume, *filled, 0.);
         expected += match direction.as_str() {
             crate::activity::BUY => qty,
             crate::activity::SELL => -qty,
@@ -272,6 +261,8 @@ impl SymbolExecution {
             token,
             buy: order.buy,
             qty: order.quantity,
+            market: order.market,
+            price: order.price,
             opening: order.offset == "open",
             split: match order.offset {
                 "close_today" => Some(true),
@@ -558,6 +549,8 @@ pub(crate) struct Reservation {
     pub(crate) token: u64,
     buy: bool,
     pub(crate) qty: f64,
+    market: bool,
+    price: f64,
     opening: bool,
     split: Option<bool>,
     pub(crate) state: SendState,
@@ -603,19 +596,61 @@ pub fn outcome(start: f64, final_qty: f64, target: Option<f64>, orders: &[Eviden
     )
 }
 
+pub struct SubmissionReceipt {
+    pub key: Key,
+    pub info: crate::activity::OrderInfo,
+    pub snapshot: Option<(String, f64)>,
+}
+
+impl From<crate::activity::OrderRow> for SubmissionReceipt {
+    fn from(row: crate::activity::OrderRow) -> Self {
+        Self {
+            key: row.key,
+            info: row.info,
+            snapshot: Some((row.status, row.filled)),
+        }
+    }
+}
+
 impl Resident {
     pub fn submitted(
         &mut self,
         symbol: &str,
         token: Option<u64>,
-        mut row: crate::activity::OrderRow,
+        receipt: SubmissionReceipt,
         sampled: String,
     ) -> LedgerResult<()> {
-        let reservation = self.session.execution.reservations.get(symbol);
-        let (key, fields, ..) = &row;
+        use crate::activity::{BUY, LIMIT_ORDER, MARKET_ORDER, SELL};
+        use crate::order_state::OrderState;
+        let SubmissionReceipt {
+            key,
+            mut info,
+            snapshot,
+        } = receipt;
         if key.0 != symbol || key.1.trim().is_empty() {
             return Err(runtime("下单回执缺少正确的品种或委托号"));
         }
+        let reservation = self.session.execution.reservations.get(symbol);
+        let state = if let Some((status, filled)) = snapshot {
+            OrderState::observed(&status, filled, info.volume)
+                .map_err(|_| runtime("下单回执的状态或数量无效"))?
+        } else {
+            let r = reservation.ok_or_else(|| runtime("委托占用已失效"))?;
+            info.offset = match (r.opening, r.split) {
+                (true, _) => "OPEN",
+                (_, Some(true)) => "CLOSETODAY",
+                (_, Some(false)) => "CLOSEYESTERDAY",
+                _ => "CLOSE",
+            }
+            .into();
+            info.direction = if r.buy { BUY } else { SELL }.into();
+            info.order_type = if r.market { MARKET_ORDER } else { LIMIT_ORDER }.into();
+            info.volume = r.qty;
+            info.price = r.price;
+            info.created.clone_from(&sampled);
+            info.updated.clone_from(&sampled);
+            OrderState::Unobserved
+        };
         if let Some(token) = token {
             let r = reservation
                 .filter(|r| r.token == token)
@@ -627,47 +662,27 @@ impl Resident {
                 SendState::Registered(_) => return Err(runtime("报单回执编号不一致")),
             };
             // 柜台推送可以先于回执。仅本次发送已登记的委托号可被再次认领。
-            let owner = self.session.execution.owned.get(key);
-            if fields.0
-                != if r.buy {
-                    crate::activity::BUY
-                } else {
-                    crate::activity::SELL
-                }
-                || !same_fill(fields.2, r.qty)
-                || !fields.5.is_finite()
-                || fields.5 < 0.
-                || fields.5 > r.qty && !same_fill(fields.5, r.qty)
+            let owner = self.session.execution.owned.get(&key);
+            if info.direction != if r.buy { BUY } else { SELL }
+                || !same_fill(info.volume, r.qty)
                 || owner.map(|o| o.seq) != registered.then_some(token)
-                || self.account.orders.get(key).is_some_and(|o| {
-                    let old = o.read();
-                    old.submitted != registered
-                        || old.reported
-                            && (old.fields.0 != fields.0 || !same_fill(old.fields.2, r.qty))
-                })
+                || self
+                    .account
+                    .orders
+                    .get(&key)
+                    .is_some_and(|o| o.read().submitted != registered)
             {
                 return Err(runtime("下单回执与当前发送占用不符"));
             }
         }
-        let key = key.clone();
-        let closing = reservation.filter(|r| !r.opening).map(|r| !r.buy);
-        let split = reservation.and_then(|r| r.split);
-        let conversion = row.2.conversion.take();
-        self.accept_report(row, closing, true, None, sampled)?;
-        {
-            let o = self
-                .account
-                .orders
-                .get(&key)
-                .ok_or_else(|| runtime("委托回执未成功登记"))?;
-            let mut order = o.write();
-            // 终态先于同步回执时也要保留该笔发送时的汇率。
-            if conversion.is_some() {
-                order.info.conversion = conversion;
-            }
-            order.submitted = true;
-            order.close_today = split;
-        }
+        let source = crate::activity::Update::Submission {
+            close: reservation
+                .filter(|r| !r.opening)
+                .map(|r| crate::resident::sign(!r.buy)),
+            today: reservation.and_then(|r| r.split),
+        };
+        self.observe(key.clone(), info, state, source, sampled)?;
+        self.settle_trades();
         self.refresh_order_trades(&key);
         self.register_submission(key);
         if token.is_some() {

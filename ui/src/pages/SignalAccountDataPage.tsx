@@ -54,7 +54,7 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
   const [baseline, setBaseline] = useState(() => ({
     ...signalSettingsDraft(initial, market.currency),
     quoteBroker: domestic ? 'ctp' : initial.contract_rules?.broker_type ?? market.broker_type,
-    independentParameters: Boolean(market.independent_parameters), executionTimeout: String(account.execution_timeout),
+    executionTimeout: String(account.execution_timeout),
   }))
   const configured = baseline.quoteKind === 'custom'
   const editorOnly = !!onExitEditor
@@ -117,9 +117,11 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
       onSave={() => void save()} error={error} />
   </>
   if (section === 'parameters') return <section className="flex h-full min-h-0 flex-col">
-    <div data-setting="参数来源" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-      <SignalParameterFields value={draft} domestic={domestic} onChange={patch => update({ ...draft, ...patch })} />
-      {showErrors && issue && <p role="alert" className="mt-2 text-sm text-warn">{issue}</p>}
+    <div data-setting="合约参数" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+      <div className={domestic ? undefined : 'mx-auto flex h-full max-w-[840px] flex-col [--contract-height:none]'}>
+        <SignalParameterFields value={draft} domestic={domestic} onChange={patch => update({ ...draft, ...patch })} />
+        {showErrors && issue && <p role="alert" className="mt-2 text-sm text-warn">{issue}</p>}
+      </div>
     </div>
     {footer}
   </section>

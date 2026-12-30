@@ -590,7 +590,7 @@ export function AccountDetail({
               currency: item.currency,
               positionValueLabel,
               quantityMode: quantityTarget,
-              strategyQuantity: weights.data?.strategy_quantity,
+              strategyQuantity: comparison?.strategy_quantity,
               quantityLabel: brokerDescriptor?.units?.quantity_label,
             } : undefined}
           />

@@ -30,13 +30,12 @@ service AccountService {
   rpc RepairHistory(RepairSelection) returns (CorrectionResult) { option (runtime_access) = IMMEDIATE_LARGE; }
   rpc SaveCorrections(Corrections) returns (CorrectionResult) { option (runtime_access) = IMMEDIATE_LARGE; }
   rpc StageCorrections(HistoryRequest) returns (Empty);
-  rpc GetSignalParameters(Symbols) returns (SignalParameters);
   rpc GetRepairTrades(Empty) returns (Trades);
   rpc CalculatePortfolio(PortfolioRequest) returns (Portfolio);
   rpc PlanRebalance(PortfolioRequest) returns (RebalancePlan);
   rpc GetInstruments(InstrumentsRequest) returns (Instruments);
-  rpc QuerySignalParameters(stream SignalParameters) returns (stream SignalParameterRequest);
   rpc GetMarginRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
+  rpc GetSimulationRules(Empty) returns (SimulationRules) { option (runtime_access) = STANDARD; }
   rpc GetSignalRates(Symbol) returns (Rates);
   rpc GetCommissionRates(Symbol) returns (Rates) { option (runtime_access) = STANDARD; }
   rpc GetSettlementInfo(StatementDate) returns (Settlement);
@@ -61,7 +60,7 @@ message Identity {
   string instance_id = 3;
   string config_key = 4;
   reserved 5;
-  bool signal_account = 6;
+  reserved 6;
 }
 message ConfigReceipt { string request_id = 1; bool deferred = 2; }
 message ConfigUpdate { reserved 1, 2; axile.quota.v1.Object patch = 3; }
@@ -213,9 +212,32 @@ message CorrectionResult {
   uint32 applied = 4;
   uint32 remaining = 5;
 }
-message SignalParameters { reserved 1; string error = 2; axile.quota.v1.Object parameters = 3; }
-message SignalParameterRequest { int64 account_id = 1; repeated string symbols = 2; optional string run_id = 3; }
 message Trades { reserved 1; repeated RepairTrade rows = 2; }
+message SimulationRules {
+  repeated SimulationRule rows = 1;
+  reserved 2, 4;
+  bool hedge = 3;
+  repeated SimulationFailure failures = 5;
+}
+message SimulationFailure { string symbol = 1; string reason = 2; string action = 3; }
+message SimulationRule {
+  string symbol = 1;
+  reserved 2;
+  uint32 leverage = 3;
+  bool isolated = 4;
+  repeated SimulationTier tiers = 5;
+  SimulationInstrument instrument = 6;
+}
+message SimulationInstrument {
+  double tick = 1;
+  double step = 2;
+  double minimum = 3;
+  double maximum = 4;
+  double notional = 5;
+  double liquidation = 6;
+  double bound = 7;
+}
+message SimulationTier { double cap = 1; double rate = 2; uint32 leverage = 3; }
 message PortfolioRequest {
   int64 portfolio_id = 1;
   optional double long_leverage = 2;

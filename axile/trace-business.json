@@ -35,6 +35,7 @@
     "name=margin_rates": "查询保证金率",
     "name=commission_rates": "准备读取手续费率",
     "name=signal_rates": "查询信号费率",
+    "name=simulation_rules": "导入模拟合约参数",
     "name=signal_parameters": "查询信号参数",
     "name=signal_quotes": "查询信号行情",
     "name=exercise": "请求处理期权指令",

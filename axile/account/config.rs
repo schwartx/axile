@@ -196,7 +196,6 @@ impl Account {
             && (data.contains_key("account_config") || data.contains_key("market"))
         {
             super::signal::validate_sources(
-                &self.path,
                 data.get("account_config")
                     .unwrap_or(&current["account_config"]),
                 data.get("market")

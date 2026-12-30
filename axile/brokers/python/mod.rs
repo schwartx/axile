@@ -8,7 +8,7 @@ use events::{Events, Permit};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::PyDict,
+    types::{PyDict, PyTuple},
 };
 use serde_json::{json, Value};
 use std::{
@@ -250,6 +250,19 @@ unsafe extern "C" fn send_order(
                 Some(&options),
             )
         })?;
+        if value.is_instance_of::<PyTuple>() {
+            let (client, exchange, symbol): (&str, &str, &str) = value.extract()?;
+            let id = AxOrderIdentity {
+                symbol: r.symbol,
+                order_id: s(client),
+                client_order_id: s(client),
+                exchange_order_id: s(exchange),
+                native_symbol: s(symbol),
+                ..Default::default()
+            };
+            call.ack.unwrap()(call.ctx, &id);
+            return Ok(());
+        }
         rows::order(&value, |row| {
             call.receipt.unwrap()(call.ctx, row);
             Ok(())

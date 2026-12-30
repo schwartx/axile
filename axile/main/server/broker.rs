@@ -224,8 +224,7 @@ fn public_descriptor(info: &Value, schedules: &Value) -> Result<Value> {
     public["realtime_equity"] = json!(!descriptor["valuation"].is_null());
     public["supports_trading"] = json!(info["supports_trading"] != false);
     public["signal_quotes"] = json!(info["signal_quotes"] == true);
-    public["independent_parameters"] = json!(info["independent_parameters"] == true);
-    public["signal_parameters"] = json!(info["signal_parameters"] == true);
+    public["simulation_import"] = json!(info["simulation_import"] == true);
     public["independent_market_data"] = json!(available && !info["market_fields"].is_null());
     public["history_repair"] = [
         ("quotes", "history_prices"),
@@ -327,7 +326,6 @@ async fn presets(headers: HeaderMap) -> Response {
 #[serde(deny_unknown_fields)]
 struct QuoteTest {
     quote_source: Value,
-    follow_account_id: Option<i64>,
     symbols: Vec<String>,
 }
 
@@ -352,30 +350,28 @@ async fn test_quotes(
         }
     }
     let input = payload.quote_source;
-    let follow = payload.follow_account_id;
-    let path = app.database()?;
     let (source, market) = tokio::task::spawn_blocking(move || {
         let source = crate::broker_registry::quote_source(input)?;
         let market = if source["kind"] == "custom" {
             None
         } else {
-            Some(crate::runtime::signal_market(&path, &source, follow)?)
+            Some(crate::runtime::signal_market(&source)?)
         };
         Ok::<_, crate::runtime::Error>((source, market))
     })
     .await?
     .map_err(|e| Error::invalid(*e.details))?;
     let kind = source["kind"].as_str().unwrap();
-    super::select_request(market.as_ref().and_then(|(id, _, _)| *id).unwrap_or(0));
+    super::select_request(0);
     trace!(symbols = symbols.len());
-    let quotes = if let Some((id, plugin, config)) = market {
+    let quotes = if let Some((plugin, config)) = market {
         let op = if kind == "broker" {
             "signal_quotes"
         } else {
             "quotes"
         };
         let request = json!({"op":op,"broker_type":plugin.id(),"config":config,"symbols":symbols,"timeout":5.0,"allow_partial":kind=="gm"});
-        app.query_plugin(id, request).await?
+        app.query_plugin(None, request).await?
     } else {
         app.python
             .call(
