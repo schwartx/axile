@@ -489,7 +489,7 @@ export function TimerEditor({ brokerType, market, value, onChange, layout = 'ste
           {supplement && supplement.configuredCount > 0 && <>
             <span aria-hidden="true">·</span>
             {supplement.count < supplement.configuredCount
-              ? <SupplementPreviewSummary value={supplement} />
+              ? <SupplementPreviewSummary value={supplement} unrestricted={scheduleKind === 'unrestricted'} />
               : <span>补发 {supplement.count} 次</span>}
           </>}
         </span>
