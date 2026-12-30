@@ -240,7 +240,7 @@ export function SignalSetupPage() {
                 <dt>默认费率</dt><dd>{data.followFeeBps} bp</dd>
                 <dt>默认保证金</dt>
                 <dd>{data.followMarginMode === 'isolated' ? '逐仓' : '全仓'} · {data.followLeverage}×</dd>
-                <dt>合约参数</dt><dd>{Object.keys(data.overrides).length} 份单独设置 · {data.tiers.length} 个保证金档位</dd>
+                <dt>合约参数</dt><dd>{data.contracts.length} 组参数 · {data.contracts.reduce((sum, c) => sum + c.tiers.length, 0)} 个保证金档位</dd>
               </>}
             </>}
             <dt>定时任务</dt>

@@ -118,9 +118,10 @@ function SignalDataEditor({ onExitEditor, id, account, section, market, initial,
   </>
   if (section === 'parameters') return <section className="flex h-full min-h-0 flex-col">
     <div data-setting="合约参数" className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
-      {!domestic && !baseline.tiers[0]?.cap && <p className="text-sm text-warn">请导入或填写合约参数，保存后即可独立模拟。</p>}
-      <SignalParameterFields value={draft} domestic={domestic} onChange={patch => update({ ...draft, ...patch })} />
-      {showErrors && issue && <p role="alert" className="mt-2 text-sm text-warn">{issue}</p>}
+      <div className={domestic ? undefined : 'mx-auto max-w-[840px]'}>
+        <SignalParameterFields value={draft} domestic={domestic} onChange={patch => update({ ...draft, ...patch })} />
+        {showErrors && issue && <p role="alert" className="mt-2 text-sm text-warn">{issue}</p>}
+      </div>
     </div>
     {footer}
   </section>

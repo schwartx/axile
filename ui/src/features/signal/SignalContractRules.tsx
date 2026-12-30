@@ -1,12 +1,10 @@
 import { CircleHelp } from 'lucide-react'
 import { DurationInput } from '@/components/ui/DurationInput'
+import { SignalContracts } from './SignalContracts'
 import { ProductRules } from './ProductRules'
 import { Segmented } from '@/components/ui/Segmented'
-import { StepperNumberInput } from '@/components/ui/StepperNumberInput'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Row } from '@/features/account/editUi'
-import { SignalMarginTiers } from './SignalMarginTiers'
-import { SignalRuleImport } from './SignalRuleImport'
 import type { SignalDraft } from './signalData'
 
 type Props = {
@@ -14,24 +12,6 @@ type Props = {
   onChange: (patch: Partial<SignalDraft>) => void
   error?: string
   domestic: boolean
-}
-
-function MarginSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>) {
-  const leverage = Number(value.followLeverage)
-  const valid = Number.isSafeInteger(leverage) && leverage >= 1
-  return <>
-    <Row label="默认保证金模式">
-      <Segmented radio size="sm" ariaLabel="保证金模式" value={value.followMarginMode}
-        options={[{ value: 'cross', label: '全仓' }, { value: 'isolated', label: '逐仓' }]}
-        onChange={followMarginMode => onChange({ followMarginMode })} />
-    </Row>
-    <Row label="默认合约杠杆">
-      <StepperNumberInput ariaLabel="合约杠杆倍数" size="sm" unit="倍" step={1} min={1}
-        value={value.followLeverage} invalid={!valid} displayValue={valid ? leverage : undefined} selectOnFocus
-        onChange={followLeverage => onChange({ followLeverage })} />
-    </Row>
-    <SignalMarginTiers value={value} onChange={onChange} />
-  </>
 }
 
 function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>) {
@@ -57,16 +37,13 @@ function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>)
 
 export function SignalParameterFields({ value, onChange, domestic }: Omit<Props, 'error'>) {
   if (domestic) return <Row label="品种参数" hint="模拟时读取本地规则"><ProductRules /></Row>
-  return <>
-    <SignalRuleImport value={value} onChange={onChange} />
-    <MarginSettings value={value} onChange={onChange} />
-  </>
+  return <SignalContracts value={value} onChange={onChange} />
 }
 
 export function SignalContractRules({ value, onChange, error, domestic }: Props) {
   const help = domestic
     ? '同品种各月份合约共用本地参数，可手填或从已连接账户下载。'
-    : '单独设置的合约优先使用导入值。合约杠杆决定模拟保证金，组合杠杆决定目标仓位。设置只影响模拟，持仓期间请保持保证金模式不变。'
+    : '单独设置的合约优先使用自己的参数。合约杠杆决定模拟保证金，组合杠杆决定目标仓位。设置只影响模拟，持仓期间请保持保证金模式不变。'
   return <section aria-label="合约模拟" className="min-w-0 border-t border-line pt-4">
     <div className="flex items-center gap-1.5">
       <h2 className="text-base font-semibold text-ink-1">合约模拟</h2>

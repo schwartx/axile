@@ -52,11 +52,11 @@ type MarginMode = 'cross' | 'isolated'
 interface Tier { cap: number; rate: number; leverage: number }
 type Overrides = Record<string, { leverage: number; isolated: boolean; fee_bps: number }>
 interface ContractRules { broker_type: string; fee_bps: number; tiers: Record<string, Tier[]>; overrides?: Overrides }
-export function tierDrafts(symbol: string, tiers: Tier[]): TierDraft[] {
-  return tiers.map(t => ({ symbol, cap: String(t.cap), percent: String(Number((t.rate * 100).toPrecision(15))), leverage: String(t.leverage) }))
+export interface ContractDraft {
+  symbol: string
+  tiers: Tier[]
+  override?: Overrides[string]
 }
-export interface TierDraft { symbol: string; cap: string; percent: string; leverage: string }
-export const emptyTier: TierDraft = { symbol: '*', cap: '', percent: '', leverage: '' }
 
 export interface SignalSettings {
   contract_rules?: ContractRules | null
@@ -96,8 +96,7 @@ export interface SignalDraft {
   positionsKnown: boolean
   followFeeBps: string
   followHedge: boolean
-  overrides: Overrides
-  tiers: TierDraft[]
+  contracts: ContractDraft[]
   executionTimeout: string
   followMarginMode: MarginMode
   followLeverage: string
@@ -120,7 +119,7 @@ export interface SignalDraft {
 
 export const initialSignalDraft: SignalDraft = {
   equity: '', cash: '', currency: 'CNY', positionsKnown: false, followFeeBps: '5', followHedge: false, positions: [],
-  overrides: {}, tiers: [emptyTier],
+  contracts: [],
   executionTimeout: '1200', followMarginMode: 'cross', followLeverage: '1',
   followTodayFirst: false, followSingleMargin: false, quoteBroker: '',
   quoteKind: 'gm', gmToken: '', gmMode: 'service', gmTerminalPath: '', gmAddress: '', tushareToken: '', tushareUrl: TUSHARE_API_URL,
@@ -163,8 +162,10 @@ export function signalSettingsDraft(config: SignalSettings, currency = initialSi
   const quotes = config.quote_source
   return {
     ...initialSignalDraft,
-    overrides: config.contract_rules?.overrides ?? {},
-    tiers: config.contract_rules ? Object.entries(config.contract_rules.tiers).flatMap(([symbol, rows]) => tierDrafts(symbol, rows)) : [emptyTier],
+    contracts: Object.entries(config.contract_rules?.tiers ?? {}).map(([symbol, tiers]) => ({
+      symbol, tiers: tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })),
+      override: config.contract_rules?.overrides?.[symbol],
+    })),
     followHedge: config.follow_hedge ?? false,
     followMarginMode: config.follow_margin_mode === 'isolated' ? 'isolated' : 'cross',
     followLeverage: String(config.follow_leverage ?? 1),
@@ -186,7 +187,7 @@ export function signalSettingsDraft(config: SignalSettings, currency = initialSi
   }
 }
 
-function amount(value: string): number {
+export function amount(value: string): number {
   return value.trim() ? Number(normalizeMoneyValue(value) ?? value) : NaN
 }
 
@@ -262,41 +263,52 @@ export interface SignalAccountErrors {
   positions?: Record<string, SignalPositionErrors>
 }
 
-export function parameterError(draft: SignalDraft, domestic: boolean): string | undefined {
-  if (domestic) return
+export type MarginDraft = Pick<SignalDraft, 'followMarginMode' | 'followLeverage' | 'followFeeBps'>
+
+export function marginError(draft: MarginDraft) {
   const leverage = Number(draft.followLeverage)
   if (!Number.isSafeInteger(leverage) || leverage < 1) return '合约杠杆须为正整数'
   const fee = amount(draft.followFeeBps)
   if (!(fee >= 0 && fee <= 10000)) return '请输入 0 到 10000 之间的手续费基点数'
-  const previous = new Map<string, Tier>()
-  for (const [index, row] of draft.tiers.entries()) {
-    const symbol = row.symbol.trim()
-    const last = previous.get(symbol)
-    const cap = amount(row.cap), rate = amount(row.percent) / 100, max = Number(row.leverage)
-    const label = `第${index + 1}行`
-    if (!symbol) return label + '请填写合约或 *'
-    if (!(cap > (last?.cap ?? 0))) return label + '名义价值上限须为正数且逐档递增'
+}
+
+export function contractError({ symbol, tiers, override }: ContractDraft, leverage: number) {
+  if (!symbol) return '请填写合约代码或 *'
+  if (!tiers.length) return '请添加保证金档位'
+  for (const [index, { cap, rate, leverage: max }] of tiers.entries()) {
+    const last = tiers[index - 1]
+    const label = `${symbol} 第${index + 1}档`
+    if (!Number.isFinite(cap) || !(cap > (last?.cap ?? 0))) return label + '名义价值上限须为正数且逐档递增'
     if (!(rate > 0 && rate < 1 && rate >= (last?.rate ?? 0))) return label + '维持保证金率须在 0% 到 100% 之间且不能递减'
     if (!Number.isSafeInteger(max) || max < 1 || max > (last?.leverage ?? 4294967295)) return label + '最高杠杆须为正整数且不能递增'
-    if (!last && (draft.overrides[symbol]?.leverage ?? leverage) > max) return label + '首档最高杠杆低于合约杠杆'
-    previous.set(symbol, { cap, rate, leverage: max })
+    if (!last && (override?.leverage ?? leverage) > max) return label + '最高杠杆低于合约杠杆'
+  }
+}
+
+export function parameterError(draft: SignalDraft, domestic: boolean): string | undefined {
+  if (domestic) return
+  const issue = marginError(draft)
+  if (issue) return issue
+  if (!draft.contracts.length) return '请添加合约参数或导入参数'
+  for (const contract of draft.contracts) {
+    const error = contractError(contract, Number(draft.followLeverage))
+    if (error) return error
   }
 }
 
 export function parameterConfig(draft: SignalDraft, domestic: boolean) {
-  const tiers: Record<string, Tier[]> = Object.create(null)
-  if (!domestic) for (const row of draft.tiers) {
-    const rows = tiers[row.symbol.trim()] ??= []
-    rows.push({ cap: amount(row.cap), rate: amount(row.percent) / 100, leverage: Number(row.leverage) })
-  }
-  const overrides = Object.fromEntries(Object.keys(tiers).sort().filter(symbol => draft.overrides[symbol])
-    .map(symbol => [symbol, draft.overrides[symbol]!]))
+  const contracts = [...draft.contracts].sort((a, b) => a.symbol.localeCompare(b.symbol))
   return {
     follow_margin_mode: domestic ? 'account' as const : draft.followMarginMode,
     follow_leverage: domestic ? null : Number(draft.followLeverage),
     contract_rules: domestic ? null : {
-      broker_type: draft.quoteBroker, fee_bps: amount(draft.followFeeBps), overrides,
-      tiers: Object.fromEntries(Object.entries(tiers).sort(([a], [b]) => a.localeCompare(b))),
+      broker_type: draft.quoteBroker, fee_bps: amount(draft.followFeeBps),
+      overrides: Object.fromEntries(contracts.flatMap(({ symbol, override }) => {
+        if (!override) return []
+        const { leverage, isolated, fee_bps } = override
+        return [[symbol, { leverage, isolated, fee_bps }]]
+      })),
+      tiers: Object.fromEntries(contracts.map(c => [c.symbol, c.tiers])),
     },
   }
 }
