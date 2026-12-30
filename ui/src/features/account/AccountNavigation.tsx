@@ -6,9 +6,7 @@ import { useLocation, useViewTransitionState } from 'react-router'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { useReturnToAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { Tooltip } from '@/components/ui/Tooltip'
-import { Chip } from '@/components/ui/Card'
-import { brokerLabel } from '@/features/dashboard/display'
-import { useBrokerDescriptor } from '@/stores/brokers'
+import { BrokerIdentity } from '@/features/account/BrokerIdentity'
 import { isCurrentTabClick } from '@/lib/navigationPreparation'
 import { ExecutionTabs, type ExecutionTab, type useAccountNavigation } from '@/features/account/useAccountNavigation'
 import { keepCurrentVisible } from '@/hooks/useScrollEdges'
@@ -25,8 +23,6 @@ export function AccountNavigation({ navigation }: { navigation: Navigation }) {
   const { account, current, pages, editor } = navigation
   const today = useBeijingDay()
   const returnToSettings = useReturnToAccountSettings()
-  // 直达账户时，交易接口目录可能晚于账户数据返回。
-  useBrokerDescriptor(account.broker_type)
   const root = `/accounts/${account.account_id}`
   const nameTransition = useViewTransitionState(root)
   const navigate = useNavigate()
@@ -76,10 +72,8 @@ export function AccountNavigation({ navigation }: { navigation: Navigation }) {
       <CircleUserRound size={16} aria-hidden className="hidden shrink-0 text-accent sm:block" />
       <span className="max-w-full truncate [view-transition-class:account-name]"
         style={nameTransition ? { viewTransitionName: `account-name-${account.account_id}` } : undefined}>{account.name}</span>
-      <Chip style={nameTransition ? { viewTransitionName: `account-broker-${account.account_id}` } : undefined}
-        className="[view-transition-class:account-broker] shrink-0 whitespace-nowrap font-normal max-[460px]:px-1 max-[460px]:py-0">
-        {brokerLabel(account.broker_type, account.market)}
-      </Chip>
+      <BrokerIdentity brokerType={account.broker_type} market={account.market}
+        transitionName={nameTransition ? `account-broker-${account.account_id}` : undefined} />
     </Link>
     {(editor || tabs.length > 0) && <ChevronRight size={15} aria-hidden className="shrink-0 text-ink-3" />}
     {editor && <h1 aria-current="page" className="shrink-0 px-2 text-sm font-medium text-ink-1">{editor.label}</h1>}

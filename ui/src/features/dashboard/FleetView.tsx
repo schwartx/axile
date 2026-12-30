@@ -21,7 +21,8 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { PerformanceCurveLink } from '@/features/history/PerformanceCurveLink'
 import { portfolioMarketDescriptor, portfolioQuantityUnit } from '@/features/portfolio/portfolioMarkets'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
-import { INTEGRITY_ICON, INTEGRITY_TEXT_CLASS, INTEGRITY_ORDER, brokerLabel } from '@/features/dashboard/display'
+import { INTEGRITY_ICON, INTEGRITY_TEXT_CLASS, INTEGRITY_ORDER } from '@/features/dashboard/display'
+import { BrokerIdentity } from '@/features/account/BrokerIdentity'
 import { phaseLabel, runVerb } from '@/features/dashboard/execProgress'
 import { integrityOf, needsAdjustmentAttention, gateOf, stateVerdict, formatMoney, type Integrity } from '@/lib/derive'
 import { displayCurrencyUnit, withCurrency } from '@/lib/format'
@@ -120,13 +121,7 @@ const FleetCard = memo(function FleetCard({
             {item.name}
           </Link>
         </IdentityHover>
-        {/* 交易接口徽章与账户名同一逻辑单元：同门控挂名、同轨飞行，不与名字撕开。 */}
-        <span
-          className="rounded-chip bg-fill px-2.5 py-[3px] text-xs text-ink-2 [view-transition-class:account-broker]"
-          style={transitioning ? { viewTransitionName: `account-broker-${item.account_id}` } : undefined}
-        >
-          {brokerLabel(item.broker_type, '')}
-        </span>
+        <BrokerIdentity brokerType={item.broker_type} transitionName={transitioning ? `account-broker-${item.account_id}` : undefined} />
         {gate.gate === 'paused' && (
           <span className="rounded-chip bg-fill px-2 py-0.5 text-[12px] text-ink-3">{gate.label}</span>
         )}

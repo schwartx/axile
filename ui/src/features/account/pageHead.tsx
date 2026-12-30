@@ -13,10 +13,9 @@
 import { useContext, useEffectEvent, useLayoutEffect } from 'react'
 import { ExecutionTabs, useAccountNavigation } from '@/features/account/useAccountNavigation'
 import { useLocation, useViewTransitionState } from 'react-router'
-import { Chip } from '@/components/ui/Card'
+import { BrokerIdentity } from '@/features/account/BrokerIdentity'
 import { BackLink, type BackLinkProps } from '@/components/ui/BackLink'
 import { Link } from '@/components/ui/nav'
-import { brokerLabel } from '@/features/dashboard/display'
 import type { BrokerType } from '@/types/api'
 
 /**
@@ -103,9 +102,8 @@ export function AccountPageTitle({
       {broker_type && (
         // 交易接口徽章与账户名同一逻辑单元：复用 nameVt 开关同轨飞行；name 不挂名的过渡
         // （同槽互切）徽章也绝不挂，避免独自被抠到不同步的轨道上「晃」。
-        <Chip style={nameVt ? { viewTransitionName: `account-broker-${accountId}` } : undefined}>
-          {brokerLabel(broker_type, market ?? '')}
-        </Chip>
+        <BrokerIdentity brokerType={broker_type} market={market}
+          transitionName={nameVt ? `account-broker-${accountId}` : undefined} />
       )}
     </>
   )

@@ -1,7 +1,7 @@
 import { FuturesClosePolicyEditor } from '@/features/account/FuturesClosePolicyEditor'
 import { defaultClosePolicy } from '@/features/account/futuresClosePolicy'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Bitcoin, ChartCandlestick, CircleHelp, Landmark, Monitor, RadioTower, SquareTerminal, Target, type LucideIcon } from 'lucide-react'
+import { BrokerIcon } from '@/features/account/BrokerIdentity'
 import { useLocation } from 'react-router'
 import { useAccountValidation } from '@/features/setup/accountValidation'
 import { useNavigate } from '@/components/ui/nav'
@@ -48,24 +48,6 @@ import type {
 
 function algorithmSummary(algo: { method: string; params: Record<string, unknown> }): string {
   return algoLabel(algo.method)
-}
-
-const BROKER_ICONS: Record<string, LucideIcon> = {
-  bitcoin: Bitcoin,
-  'chart-candlestick': ChartCandlestick,
-  landmark: Landmark,
-  monitor: Monitor,
-  'radio-tower': RadioTower,
-  signal: Target,
-}
-
-const BROKER_ICON_OVERRIDES: Record<string, LucideIcon> = {
-  gm: SquareTerminal,
-}
-
-function BrokerIcon({ broker }: { broker: BrokerCapability }) {
-  const Icon = BROKER_ICON_OVERRIDES[broker.broker_type] ?? BROKER_ICONS[broker.icon] ?? CircleHelp
-  return <Icon aria-hidden="true" className="h-6 w-6" strokeWidth={1.8} />
 }
 
 function accountFields(descriptor?: BrokerCapability): BrokerAccountField[] {
@@ -142,7 +124,7 @@ export function AcctBroker() {
                   onClick={() => available && selectBroker(ch)}
                 >
                   <span className="grid h-11 w-11 flex-none place-items-center rounded-xl bg-fill">
-                    <BrokerIcon broker={ch} />
+                    <BrokerIcon brokerType={ch.broker_type} icon={ch.icon} size={24} />
                   </span>
                   <span>
                     <span className={`block text-[17px] font-[620] ${available ? '' : 'text-ink-3'}`}>{ch.label}</span>
