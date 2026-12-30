@@ -187,7 +187,7 @@ fn prepare_plugins(current: &Value, data: &mut Map<String, Value>) -> Result<Opt
     let market = field("market");
     if changed || data.contains_key("account_config") {
         let mut config = if current["broker_type"] == broker {
-            axile_storage::account::editable_connection(current)
+            current["account_config"].clone()
         } else {
             json!({})
         };

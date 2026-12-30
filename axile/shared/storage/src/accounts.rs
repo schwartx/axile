@@ -606,31 +606,13 @@ pub fn account_create(path: &str, request: &Value) -> Result<Value, AnalysisErro
     })
 }
 
-/// 仅从已保存的信号账户配置中清理旧开关。客户端输入随后合入，仍须完整校验。
-pub fn editable_connection(source: &Value) -> Value {
-    let mut config = source["account_config"].clone();
-    if source["broker_type"] == SIGNAL_BROKER {
-        if let Some(fields) = config.as_object_mut() {
-            fields.remove("follow_target");
-            fields.remove("follow_account_id");
-            if let Some(source) = fields
-                .get_mut("quote_source")
-                .and_then(Value::as_object_mut)
-            {
-                source.remove("account_id");
-            }
-        }
-    }
-    config
-}
-
 /// 复制只提取可编辑字段，运行状态和历史记录不参与校验。
 pub fn copy_settings(source: &Value) -> Value {
     EDITABLE_IDENTITY
         .into_iter()
         .chain(GROUPS.iter().flat_map(|(_, keys)| keys.iter().copied()))
+        .chain(["account_config"])
         .map(|k| (k.to_owned(), source[k].clone()))
-        .chain([("account_config".into(), editable_connection(source))])
         .collect()
 }
 
