@@ -1,76 +1,132 @@
-import { useId, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CenteredModal } from '@/components/ui/CenteredModal'
-import { SymbolTagInput } from '@/components/ui/SymbolTagInput'
+import { Segmented } from '@/components/ui/Segmented'
+import { StatementProgress } from '@/components/ui/StatementProgress'
 import { catalogButton } from '@/features/instrumentCatalog/CatalogDownload'
 import { command } from '@/lib/api/runtime'
+import type { SimulationRules } from '@/lib/api/runtime/account_pb'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { SignalAccountPicker } from './SignalAccountPicker'
 import { ContractList } from './ContractList'
 import { preferredSignalAccount } from './signalAccountSources'
-import type { ContractDraft, SignalDraft } from './signalData'
+import { contractError, type ContractDraft, type SignalDraft } from './signalData'
+
+type ImportProgress = {
+  rules: SimulationRules
+  preview: ContractDraft[]
+  failed: string[]
+  done: number
+}
 
 export function SignalRuleImport({ value, apply, close }: {
   value: SignalDraft
-  apply: (rows: ContractDraft[]) => void
+  apply: (rows: ContractDraft[], hedge: boolean) => void
   close: () => void
 }) {
-  const id = useId()
   const [source, setSource] = useState<number | null>(() => preferredSignalAccount(value.quoteBroker))
-  const [symbols, setSymbols] = useState(() => [...new Set([...value.contracts, ...value.positions]
-    .map(row => row.symbol.trim().toUpperCase()).filter(s => s && s !== '*'))])
-  const [preview, setPreview] = useState<ContractDraft[]>([])
+  const existing = new Map(value.contracts.map(row => [row.symbol, row]))
+  const configured = value.contracts.some(row => row.symbol !== '*')
+  const [scope, setScope] = useState(configured ? 'missing' : 'all')
+  const [progress, setProgress] = useState<ImportProgress>()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
 
   function reset() {
-    setPreview([])
+    setProgress(undefined)
     setError('')
   }
+
   async function read() {
     if (source == null) return
-    reset()
+    const controller = new AbortController()
+    request.current = controller
+    const options = { signal: controller.signal, timeoutMs: 60000 }
     setPending(true)
+    setError('')
     try {
-      const { rows } = await command(source, 'getSimulationRules', { symbols }, { timeoutMs: 60000 })
-      setPreview(rows.map(row => ({
-        symbol: row.symbol, override: { leverage: row.leverage, isolated: row.isolated, fee_bps: row.feeBps },
-        tiers: row.tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })),
-      })))
+      let batch = progress
+      if (!batch) {
+        const rules = await command(source, 'getSimulationRules', {}, options)
+        const include = (symbol: string) => scope === 'all' || !existing.has(symbol)
+        const failed = rules.missing.filter(include)
+        batch = {
+          rules: { ...rules, rows: rules.rows.filter(row => include(row.symbol)), missing: failed },
+          preview: [], failed, done: 0,
+        }
+        setProgress(batch)
+      }
+      const { rows, instanceId } = batch.rules
+      while (batch.done < rows.length) {
+        const { symbol, leverage, isolated, tiers } = rows[batch.done]
+        const { feeBps } = await command(source, 'getSimulationFee', { symbol, instanceId }, options)
+        const next: ImportProgress = { ...batch, done: batch.done + 1 }
+        const row = { symbol, tiers: tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })) }
+        if (feeBps != null && feeBps >= 0 && feeBps <= 10000 && leverage > 0 && !contractError(row, leverage)) {
+          next.preview = [...batch.preview, { ...row, override: { leverage, isolated, fee_bps: feeBps } }]
+        } else {
+          next.failed = [...batch.failed, symbol]
+        }
+        batch = next
+        setProgress(batch)
+      }
     } catch (cause) {
-      setError(shortErrorReason(cause))
+      if (!controller.signal.aborted) setError(shortErrorReason(cause))
     } finally {
       setPending(false)
     }
   }
-  const merged = new Map(value.contracts.map(row => [row.symbol, row]))
-  for (const row of preview) merged.set(row.symbol, row)
-  const replaced = value.contracts.length + preview.length - merged.size
+
+  const { preview = [], failed = [], rules } = progress ?? {}
+  const total = rules ? rules.rows.length + rules.missing.length : 0
+  const processed = preview.length + failed.length
+  const complete = !!rules && processed === total
+  const hedge = scope === 'all' && rules ? rules.hedge : value.followHedge
+  const replaced = preview.filter(row => existing.has(row.symbol)).length
+  function confirm() {
+    for (const row of preview) existing.set(row.symbol, row)
+    apply([...existing.values()], hedge)
+  }
   const footer = <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3 text-[13px]">
-    {replaced > 0 && <span className="mr-auto text-warn">将替换 {replaced} 份同名合约参数</span>}
     <button type="button" className={catalogButton} onClick={close}>取消</button>
-    <button type="button" className="min-h-9 rounded-[9px] bg-accent-solid px-4 font-medium text-on-accent disabled:opacity-45"
-      disabled={pending || source == null || !symbols.length || symbols.length > 10}
-      onClick={preview.length ? () => apply([...merged.values()]) : read}>
-      {pending ? '读取中…' : preview.length ? '应用到草稿' : '预览参数'}
-    </button>
+    {pending ? <button type="button" className={catalogButton} onClick={() => request.current?.abort()}>暂停读取</button>
+      : <>
+        {progress && <button type="button" className={catalogButton} onClick={reset}>重新选择</button>}
+        <button type="button" className="min-h-9 rounded-[9px] bg-accent-solid px-4 font-medium text-on-accent disabled:opacity-45"
+          disabled={source == null || (complete && !preview.length)} onClick={complete ? confirm : read}>
+          {complete ? '应用到草稿' : progress ? '继续读取' : '读取参数'}
+        </button>
+      </>}
   </div>
   return <CenteredModal open title="导入合约参数" widthClassName="w-[620px]" onClose={close} footer={footer}>
-    <fieldset disabled={pending} className="grid min-w-0 gap-4 py-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-medium">来源账户</span>
-        <SignalAccountPicker broker_type={value.quoteBroker} label="来源账户" accountId={source}
-          onChange={next => { reset(); setSource(next) }} />
-      </div>
-      <div className="grid min-w-0 gap-1.5">
-        <label htmlFor={id} className="flex justify-between text-sm font-medium">合约代码
-          <span className={symbols.length > 10 ? 'text-warn' : 'text-ink-3'}>{symbols.length} / 10</span>
-        </label>
-        <SymbolTagInput id={id} value={symbols} compact fieldBackground invalid={symbols.length > 10} placeholder="输入合约代码，用空格或逗号分隔"
-          onChange={next => { reset(); setSymbols([...new Set(next.map(s => s.toUpperCase()))]) }} />
-      </div>
-      {error && <p role="alert" className="text-sm text-warn">{error}</p>}
-      {!!preview.length && <ContractList rows={preview} defaults={value} />}
-      <p className="text-xs text-ink-2">预览时需连接来源账户。保存后使用本地参数，不自动同步。</p>
-    </fieldset>
+    <div className="grid min-w-0 gap-4 py-2 text-sm">
+      <fieldset disabled={pending || !!progress} className="grid min-w-0 gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium">来源账户</span>
+          <SignalAccountPicker broker_type={value.quoteBroker} label="来源账户" accountId={source}
+            onChange={next => { reset(); setSource(next) }} />
+        </div>
+        {configured && <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium">导入范围</span>
+          <Segmented radio size="sm" ariaLabel="导入范围" value={scope} onChange={setScope}
+            options={[{ value: 'missing', label: '补齐缺失' }, { value: 'all', label: '更新全部' }]} />
+        </div>}
+      </fieldset>
+      <p className="text-xs text-ink-2">{scope === 'missing' ? '仅补齐正在交易且本地未配置的合约，保留已有参数和持仓模式。'
+        : '读取所有正在交易的合约，更新同名合约参数和持仓模式。'}手续费逐个读取，保存后不自动同步。</p>
+      {(pending || progress) && <div className="grid gap-2">
+        <span role="status">{!rules ? '正在读取合约列表…' : !total && !failed.length ? '没有需要导入的合约'
+          : `已读取 ${processed} / ${total} · 成功 ${preview.length} · 失败 ${failed.length}`}</span>
+        {pending && <StatementProgress label="手续费读取进度" done={processed} total={total} />}
+      </div>}
+      {error && <p role="alert" className="text-warn">{error}</p>}
+      {complete && <>
+        {!!failed.length && <p className="max-h-20 overflow-auto break-words text-xs text-warn">未取得有效参数，保留原设置：{failed.join('、')}</p>}
+        {!!replaced && <p className="text-warn">将覆盖 {replaced} 份同名合约参数，包括手动修改。</p>}
+        {!!preview.length && hedge !== value.followHedge && <p className="text-warn">持仓模式将改为{hedge ? '双向' : '单向'}，请核对组合目标和已有持仓。</p>}
+        {!!preview.length && <div className="max-h-64 overflow-auto"><ContractList rows={preview} defaults={value} /></div>}
+      </>}
+    </div>
   </CenteredModal>
 }

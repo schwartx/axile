@@ -35,9 +35,20 @@ function FuturesSettings({ value, onChange }: Pick<Props, 'value' | 'onChange'>)
   </>
 }
 
+function PositionMode({ value, onChange }: Pick<Props, 'value' | 'onChange'>) {
+  return <Row label="持仓模式">
+    <Segmented radio size="sm" ariaLabel="持仓模式" value={value.followHedge ? 'hedge' : 'net'}
+      options={[{ value: 'net', label: '单向' }, { value: 'hedge', label: '双向' }]}
+      onChange={mode => onChange({ followHedge: mode === 'hedge' })} />
+  </Row>
+}
+
 export function SignalParameterFields({ value, onChange, domestic }: Omit<Props, 'error'>) {
   if (domestic) return <Row label="品种参数" hint="模拟时读取本地规则"><ProductRules /></Row>
-  return <SignalContracts value={value} onChange={onChange} />
+  return <>
+    <PositionMode value={value} onChange={onChange} />
+    <SignalContracts value={value} onChange={onChange} />
+  </>
 }
 
 export function SignalContractRules({ value, onChange, error, domestic }: Props) {
@@ -55,11 +66,7 @@ export function SignalContractRules({ value, onChange, error, domestic }: Props)
       </Tooltip>
     </div>
     <SignalParameterFields value={value} onChange={onChange} domestic={domestic} />
-    <Row label="持仓模式">
-      <Segmented radio size="sm" ariaLabel="持仓模式" value={value.followHedge ? 'hedge' : 'net'}
-        options={[{ value: 'net', label: '单向' }, { value: 'hedge', label: '双向' }]}
-        onChange={mode => onChange({ followHedge: mode === 'hedge' })} />
-    </Row>
+    {domestic && <PositionMode value={value} onChange={onChange} />}
     {domestic && <FuturesSettings value={value} onChange={onChange} />}
     {error && <p role="alert" className="mt-2 text-sm text-warn">{error}</p>}
     <p className="mt-2 text-[13px] text-ink-2">{value.followHedge

@@ -381,24 +381,42 @@ class Trades(_message.Message):
     def __init__(self, rows: _Optional[_Iterable[_Union[RepairTrade, _Mapping]]] = ...) -> None: ...
 
 class SimulationRules(_message.Message):
-    __slots__ = ("rows",)
+    __slots__ = ("rows", "missing", "hedge", "instance_id")
     ROWS_FIELD_NUMBER: _ClassVar[int]
+    MISSING_FIELD_NUMBER: _ClassVar[int]
+    HEDGE_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
     rows: _containers.RepeatedCompositeFieldContainer[SimulationRule]
-    def __init__(self, rows: _Optional[_Iterable[_Union[SimulationRule, _Mapping]]] = ...) -> None: ...
+    missing: _containers.RepeatedScalarFieldContainer[str]
+    hedge: bool
+    instance_id: str
+    def __init__(self, rows: _Optional[_Iterable[_Union[SimulationRule, _Mapping]]] = ..., missing: _Optional[_Iterable[str]] = ..., hedge: bool = ..., instance_id: _Optional[str] = ...) -> None: ...
+
+class SimulationFeeRequest(_message.Message):
+    __slots__ = ("symbol", "instance_id")
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
+    symbol: str
+    instance_id: str
+    def __init__(self, symbol: _Optional[str] = ..., instance_id: _Optional[str] = ...) -> None: ...
+
+class SimulationFee(_message.Message):
+    __slots__ = ("fee_bps",)
+    FEE_BPS_FIELD_NUMBER: _ClassVar[int]
+    fee_bps: float
+    def __init__(self, fee_bps: _Optional[float] = ...) -> None: ...
 
 class SimulationRule(_message.Message):
-    __slots__ = ("symbol", "fee_bps", "leverage", "isolated", "tiers")
+    __slots__ = ("symbol", "leverage", "isolated", "tiers")
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
-    FEE_BPS_FIELD_NUMBER: _ClassVar[int]
     LEVERAGE_FIELD_NUMBER: _ClassVar[int]
     ISOLATED_FIELD_NUMBER: _ClassVar[int]
     TIERS_FIELD_NUMBER: _ClassVar[int]
     symbol: str
-    fee_bps: float
     leverage: int
     isolated: bool
     tiers: _containers.RepeatedCompositeFieldContainer[SimulationTier]
-    def __init__(self, symbol: _Optional[str] = ..., fee_bps: _Optional[float] = ..., leverage: _Optional[int] = ..., isolated: bool = ..., tiers: _Optional[_Iterable[_Union[SimulationTier, _Mapping]]] = ...) -> None: ...
+    def __init__(self, symbol: _Optional[str] = ..., leverage: _Optional[int] = ..., isolated: bool = ..., tiers: _Optional[_Iterable[_Union[SimulationTier, _Mapping]]] = ...) -> None: ...
 
 class SimulationTier(_message.Message):
     __slots__ = ("cap", "rate", "leverage")

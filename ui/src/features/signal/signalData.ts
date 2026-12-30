@@ -299,6 +299,7 @@ export function parameterError(draft: SignalDraft, domestic: boolean): string | 
 export function parameterConfig(draft: SignalDraft, domestic: boolean) {
   const contracts = [...draft.contracts].sort((a, b) => a.symbol.localeCompare(b.symbol))
   return {
+    follow_hedge: draft.followHedge,
     follow_margin_mode: domestic ? 'account' as const : draft.followMarginMode,
     follow_leverage: domestic ? null : Number(draft.followLeverage),
     contract_rules: domestic ? null : {
@@ -361,7 +362,6 @@ export function signalAccountConfig(draft: SignalDraft, market?: string): Omit<S
   const cash = contracts ? equity : amount(draft.cash)
   return {
     ...(contracts ? {
-      follow_hedge: draft.followHedge,
       ...parameterConfig(draft, market === 'cn_futures'),
       follow_today_first: draft.followTodayFirst,
       follow_single_margin: draft.followSingleMargin,

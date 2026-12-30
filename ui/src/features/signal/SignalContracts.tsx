@@ -16,8 +16,8 @@ export function SignalContracts({ value, onChange }: {
 }) {
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const canImport = useBrokerDescriptor(value.quoteBroker)?.simulation_import
-  function apply(contracts: ContractDraft[]) {
-    onChange({ contracts })
+  function apply(contracts: ContractDraft[], followHedge = value.followHedge) {
+    onChange({ contracts, followHedge })
     setDialog(null)
   }
   return <>
