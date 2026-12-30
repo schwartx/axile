@@ -9,9 +9,6 @@ struct Settings {
     #[serde(default)]
     broker_type: Option<String>,
     manual_assets: Assets,
-    // 仍需识别旧账户中非空的取数函数并提示迁移。
-    #[serde(skip_serializing)]
-    account_code: Option<String>,
     #[serde(default = "fee")]
     follow_fee_bps: f64,
     #[serde(default)]
@@ -34,7 +31,6 @@ struct ContractRules {
     broker_type: String,
     fee_bps: f64,
     tiers: std::collections::BTreeMap<String, Vec<MarginTier>>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     instruments: std::collections::BTreeMap<String, Instrument>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     overrides: std::collections::BTreeMap<String, ContractOverride>,
@@ -292,9 +288,6 @@ pub(super) fn validate(config: &Value, market: Option<&str>) -> Result<Value> {
         .is_some_and(|s| s != "rebalance_signal")
     {
         return Err(Error::invalid("账户配置与交易接口不匹配"));
-    }
-    if data.account_code.as_deref().is_some_and(|s| !s.is_empty()) {
-        return Err(Error::invalid("请将旧账户函数改为期初资产配置"));
     }
     if !(0.0..=10000.).contains(&data.follow_fee_bps) {
         return Err(Error::invalid("模拟手续费率必须在 0 到 10000 bp 之间"));

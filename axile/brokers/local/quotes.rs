@@ -19,7 +19,7 @@ impl Local {
             for symbol in symbols {
                 ensure!(
                     self.config["contract_rules"]["instruments"][symbol].is_object(),
-                    "{symbol} 缺少交易规则，请在合约参数中选择导入参数并补齐缺失"
+                    "{symbol} 缺少交易规则，请导入该合约的参数"
                 );
             }
         }

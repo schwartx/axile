@@ -84,7 +84,7 @@ export function SignalRuleImport({ value, apply, close }: {
     setError('')
     try {
       const rules = await command(source, 'getSimulationRules', {}, options)
-      const include = (symbol: string) => scope === 'all' || !existing.get(symbol)?.instrument
+      const include = (symbol: string) => scope === 'all' || !existing.has(symbol)
       const failed: ImportResult['failed'] = rules.failures.filter(row => include(row.symbol))
       const preview: ContractDraft[] = []
       for (const { symbol, leverage, isolated, tiers, instrument } of rules.rows) {
@@ -96,8 +96,7 @@ export function SignalRuleImport({ value, apply, close }: {
         } else {
           if (!instrument) throw new Error('来源未提供合约交易规则')
           const { tick, step, minimum, maximum, notional, liquidation, bound } = instrument
-          const saved = scope === 'missing' ? existing.get(symbol) : undefined
-          preview.push({ ...(saved ?? { ...row, override: { leverage, isolated } }), instrument: { tick, step, minimum, maximum, notional, liquidation, bound } })
+          preview.push({ ...row, override: { leverage, isolated }, instrument: { tick, step, minimum, maximum, notional, liquidation, bound } })
         }
       }
       setResult({ preview, failed, hedge: scope === 'all' ? rules.hedge : value.followHedge })
@@ -113,12 +112,12 @@ export function SignalRuleImport({ value, apply, close }: {
   }
 
   const hedge = result?.hedge ?? value.followHedge
-  const customFees = scope === 'missing' ? 0 : result?.preview.filter(row => existing.get(row.symbol)?.override?.fee_bps != null).length ?? 0
+  const customFees = result?.preview.filter(row => existing.get(row.symbol)?.override?.fee_bps != null).length ?? 0
   const preview = (result?.preview ?? []).map(row => {
     const fee = existing.get(row.symbol)?.override?.fee_bps
     return useDefaultFee || fee == null || !row.override ? row : { ...row, override: { ...row.override, fee_bps: fee } }
   })
-  const replaced = scope === 'missing' ? 0 : preview.filter(row => existing.has(row.symbol)).length
+  const replaced = preview.filter(row => existing.has(row.symbol)).length
   function confirm() {
     for (const row of preview) existing.set(row.symbol, row)
     apply([...existing.values()], hedge)
@@ -142,10 +141,10 @@ export function SignalRuleImport({ value, apply, close }: {
         {configured && <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium">导入范围</span>
           <Segmented radio size="sm" ariaLabel="导入范围" value={scope} onChange={setScope}
-            options={[{ value: 'missing', label: '补齐缺失' }, { value: 'all', label: '更新全部' }]} />
+            options={[{ value: 'missing', label: '仅新增' }, { value: 'all', label: '更新全部' }]} />
         </div>}
       </fieldset>
-      <p className="text-xs text-ink-2">{scope === 'missing' ? '添加新合约，补齐已有合约缺失的交易规则。保留已有参数和持仓模式。'
+      <p className="text-xs text-ink-2">{scope === 'missing' ? '仅添加本地没有的合约，保留已有参数和持仓模式。'
         : '读取所有正在交易的合约，更新交易规则、保证金模式、杠杆、档位和持仓模式。'}新合约使用默认手续费（{value.followFeeBps} bp），保存后不自动同步。</p>
       {pending && <StatementProgress label="正在读取合约参数" />}
       {error && <p role="alert" className="text-warn">{error}</p>}

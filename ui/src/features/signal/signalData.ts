@@ -52,7 +52,7 @@ type MarginMode = 'cross' | 'isolated'
 interface Tier { cap: number; rate: number; leverage: number }
 type Overrides = Record<string, { leverage: number; isolated: boolean; fee_bps?: number }>
 type Instrument = { tick: number; step: number; minimum: number; maximum: number; notional: number; liquidation: number; bound: number }
-interface ContractRules { instruments?: Record<string, Instrument>; broker_type: string; fee_bps: number; tiers: Record<string, Tier[]>; overrides?: Overrides }
+interface ContractRules { instruments: Record<string, Instrument>; broker_type: string; fee_bps: number; tiers: Record<string, Tier[]>; overrides?: Overrides }
 export interface ContractDraft {
   instrument?: Instrument
   symbol: string
@@ -166,7 +166,7 @@ export function signalSettingsDraft(config: SignalSettings, currency = initialSi
     ...initialSignalDraft,
     contracts: Object.entries(config.contract_rules?.tiers ?? {}).map(([symbol, tiers]) => ({
       symbol, tiers: tiers.map(({ cap, rate, leverage }) => ({ cap, rate, leverage })),
-      instrument: config.contract_rules?.instruments?.[symbol],
+      instrument: config.contract_rules?.instruments[symbol],
       override: config.contract_rules?.overrides?.[symbol],
     })),
     followHedge: config.follow_hedge ?? false,
