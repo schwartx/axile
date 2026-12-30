@@ -666,7 +666,7 @@ impl Resident {
     fn with_execution(&self, rows: Vec<OrderRow>) -> Vec<ActiveOrder> {
         rows.into_iter()
             .map(|row| {
-                let execution = self.order_execution(&row.0).map(String::from);
+                let execution = self.order_execution(&row.key).map(String::from);
                 (row, execution)
             })
             .collect()
@@ -702,7 +702,7 @@ impl Resident {
     pub fn open_orders(&self) -> (Vec<OrderRow>, bool) {
         let active = self.session.active(None, true);
         let complete =
-            self.session.complete && active.iter().all(|r| crate::activity::active(&r.1 .4));
+            self.session.complete && active.iter().all(|r| crate::activity::active(&r.status));
         (active, complete)
     }
 
@@ -749,14 +749,14 @@ impl Resident {
         let mut keys = std::collections::HashMap::new();
         let mut accepted = Vec::new();
         for (index, mut row) in rows.into_iter().enumerate() {
-            if symbol.is_some_and(|s| s != row.0 .0) {
+            if symbol.is_some_and(|s| s != row.key.0) {
                 continue;
             }
             self.resolve_order_key(&mut row);
             // 同批内多条观察共用查询起点，不能把前一行当成查询期间的新推送。
             let source = *keys
-                .entry(row.0.clone())
-                .or_insert_with(|| self.session.query(&row.0, watermark));
+                .entry(row.key.clone())
+                .or_insert_with(|| self.session.query(&row.key, watermark));
             if self.merge_report(row, source, sampled.clone())? {
                 accepted.push(index);
             }
@@ -827,25 +827,21 @@ impl Resident {
     }
 
     pub fn observe_order(&mut self, row: OrderRow) {
-        let (key, fields, info) = row;
-        // 历史查询不允许覆盖柜台实时回报。
-        if let Some(entity) = self.session.reference(&key) {
-            entity.write().confirm_creation(&fields, &info);
-            self.session.activity.observe(key, entity);
+        // 历史查询只补实时单的创建时间。独立历史单使用相同归约规则，不参与持仓结算。
+        if let Some(entity) = self.session.reference(&row.key) {
+            entity.write().confirm_creation(&row);
+            self.session.activity.observe(row.key, entity);
             return;
         }
-        let Ok(next) = crate::activity::Observation::from_fields(fields, info) else {
-            return;
-        };
+        let Ok(state) = row.state() else { return };
         let activity = &mut self.session.activity;
-        let entity = activity.orders.get(&key).cloned().unwrap_or_default();
-        if !matches!(
-            entity.write().observe(next, crate::activity::Terms::Same),
-            Ok(true)
-        ) {
-            return;
+        let entity = activity.orders.get(&row.key).cloned().unwrap_or_default();
+        let changed = entity
+            .write()
+            .observe(row.info, state, crate::activity::Update::Report);
+        if matches!(changed, Ok(true)) {
+            activity.observe(row.key, entity);
         }
-        activity.observe(key, entity);
     }
 
     /// 补查只补活动明细。持仓已由柜台校准，历史成交不能再增减持仓。

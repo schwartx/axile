@@ -44,7 +44,10 @@ pub(crate) struct OrderView {
 }
 
 impl OrderState {
-    pub fn observed(status: &str, filled: f64) -> Result<Self, Conflict> {
+    pub fn observed(status: &str, filled: f64, volume: f64) -> Result<Self, Conflict> {
+        if !volume.is_finite() || volume <= 0. || !filled.is_finite() || filled < 0. {
+            return Err(Conflict::Terms);
+        }
         use FinishReason::*;
         use OrderState::*;
         Ok(match status {

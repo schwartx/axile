@@ -121,27 +121,27 @@ assets_fields! { native assets_fields: Header }
 macro_rules! order_fields {
     ($emit:ident $name:ident $($rest:tt)*) => {
         $emit! { $name {
-            symbol: str = (0,0),
-            account_id: Option<String> = (2,account_id),
-            order_id: str = (0,1),
-            volume: f64 = (1,2),
-            price: f64 = (1,3),
-            status: str = (1,4),
-            filled_volume: f64 = (1,5),
-            avg_price: f64 = (1,6),
-            create_time: str = (1,7),
-            update_time: str = (1,8),
-            native_symbol: str = (2,native_symbol),
-            exchange_order_id: str = (2,exchange_order_id),
-            trading_day: str = (2,trading_day),
-            exchange_id: str = (2,exchange_id),
-            offset: str = (2,offset),
-            native_identity: Option<NativeIdentity> = (2,native_identity),
-            avg_from_trades: bool = (2,avg_from_trades),
-            exchange_time: Option<String> = (2,exchange_time),
-            client_order_id: str = (2,client_order_id),
-            position_side: str = (2,position_side),
-            last_msg: str = (2,last_msg),
+            symbol: str = (key,0),
+            account_id: Option<String> = (info,account_id),
+            order_id: str = (key,1),
+            volume: f64 = (info,volume),
+            price: f64 = (info,price),
+            status: str = (status),
+            filled_volume: f64 = (filled),
+            avg_price: f64 = (info,avg_price),
+            create_time: str = (info,created),
+            update_time: str = (info,updated),
+            native_symbol: str = (info,native_symbol),
+            exchange_order_id: str = (info,exchange_order_id),
+            trading_day: str = (info,trading_day),
+            exchange_id: str = (info,exchange_id),
+            offset: str = (info,offset),
+            native_identity: Option<NativeIdentity> = (info,native_identity),
+            avg_from_trades: bool = (info,avg_from_trades),
+            exchange_time: Option<String> = (info,exchange_time),
+            client_order_id: str = (info,client_order_id),
+            position_side: str = (info,position_side),
+            last_msg: str = (info,last_msg),
         } $($rest)* }
     };
 }
@@ -296,27 +296,14 @@ pub fn assets(header: &Header, positions: impl Iterator<Item = Value>) -> Value 
     value
 }
 
-pub fn remaining_volume(row: &OrderRow) -> f64 {
-    (row.1 .2 - row.1 .5).max(0.)
-}
-
-pub fn filled_ratio(row: &OrderRow) -> f64 {
-    if row.1 .2 > 0. {
-        row.1 .5 / row.1 .2
-    } else {
-        0.
-    }
-}
-
 pub fn order(row: &OrderRow, execution: Option<String>) -> Value {
     let mut value = order_fields(row);
-    let fields = &row.1;
-    value["direction"] = json!(fields.0);
-    value["order_type"] = json!(fields.1);
+    value["direction"] = json!(row.info.direction);
+    value["order_type"] = json!(row.info.order_type);
     value["execution_id"] = json!(execution);
-    value["value_conversion"] = row.2.conversion.as_ref().map_or(Value::Null, conversion);
-    value["remaining_volume"] = number_value(remaining_volume(row));
-    value["filled_ratio"] = number_value(filled_ratio(row));
+    value["value_conversion"] = row.info.conversion.as_ref().map_or(Value::Null, conversion);
+    value["remaining_volume"] = number_value(row.remaining());
+    value["filled_ratio"] = number_value(row.filled_ratio());
     value
 }
 
@@ -326,7 +313,7 @@ fn symbol_results(
 ) -> Value {
     let mut symbols = Map::new();
     for (row, execution) in rows {
-        let symbol = &row.0 .0;
+        let symbol = &row.key.0;
         let fields = symbols
             .entry(symbol.clone())
             .or_insert_with(|| entry(symbol));

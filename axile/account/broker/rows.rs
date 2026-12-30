@@ -112,6 +112,13 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
         }
     }
     let info = a::OrderInfo {
+        direction: side(&r.direction)?,
+        order_type: order_type.into(),
+        volume: r.volume,
+        price: r.price,
+        avg_price: r.avg_price,
+        created: optional(&r.create_time)?.unwrap_or_else(|| clock.now()),
+        updated: optional(&r.update_time)?.unwrap_or_else(|| clock.now()),
         native_symbol: text(&r.native_symbol)?.into(),
         last_msg: text(&r.message)?.into(),
         account_id: optional(&r.account_id)?,
@@ -126,21 +133,12 @@ pub(super) fn order(r: &AxOrder, clock: &Clock) -> Result<OrderRow> {
         display_fields,
         ..Default::default()
     };
-    Ok((
-        (text(&r.symbol)?.into(), text(&r.order_id)?.into()),
-        (
-            side(&r.direction)?,
-            order_type.into(),
-            r.volume,
-            r.price,
-            status.into(),
-            r.filled_volume,
-            r.avg_price,
-            optional(&r.create_time)?.unwrap_or_else(|| clock.now()),
-            optional(&r.update_time)?.unwrap_or_else(|| clock.now()),
-        ),
+    Ok(OrderRow {
+        key: (text(&r.symbol)?.into(), text(&r.order_id)?.into()),
         info,
-    ))
+        status: status.into(),
+        filled: r.filled_volume,
+    })
 }
 
 // 历史补录和实时回报都用柜台时间，不能用查询时刻补齐。

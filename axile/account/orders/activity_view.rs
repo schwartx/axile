@@ -145,7 +145,7 @@ impl Account {
             errors.push(format!("本次连接记录较多，每类仅保留最近{capacity}笔"));
         }
         let truncated = orders.len().max(trades.len()).max(failures.len()) > limit;
-        orders.sort_by_cached_key(|r| Reverse((time(&r.1 .7), r.0 .1.clone())));
+        orders.sort_by_cached_key(|r| Reverse((time(&r.info.created), r.key.1.clone())));
         trades.sort_by_cached_key(|r| Reverse((time(&r.1 .1), r.0 .3.clone())));
         failures.sort_by_cached_key(|r| Reverse((time(&r.6), r.0.clone())));
         let mut rows: Vec<_> = orders
@@ -157,7 +157,7 @@ impl Account {
         rows.extend(
             orders
                 .iter()
-                .filter(|o| matches!(o.1 .4.as_str(), CANCELED | REJECTED | EXPIRED))
+                .filter(|o| matches!(o.status.as_str(), CANCELED | REJECTED | EXPIRED))
                 .take(limit)
                 .map(|o| public_order(o, None)),
         );

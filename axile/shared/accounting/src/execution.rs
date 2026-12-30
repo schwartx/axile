@@ -75,14 +75,8 @@ pub(crate) fn confirmed_position<'a>(
     let symbol = iter.peek()?.0.as_str();
     let mut expected = start;
     for (name, id, direction, volume, filled, status) in iter {
-        let state = crate::order_state::OrderState::observed(status, *filled).ok()?;
-        if name != symbol
-            || id.is_empty()
-            || !volume.is_finite()
-            || !filled.is_finite()
-            || *filled < 0.
-            || !state.terminal()
-        {
+        let state = crate::order_state::OrderState::observed(status, *filled, *volume).ok()?;
+        if name != symbol || id.is_empty() || !state.terminal() {
             return None;
         }
         state.validate(*volume, 0., 0.).ok()?;
@@ -605,15 +599,15 @@ pub fn outcome(start: f64, final_qty: f64, target: Option<f64>, orders: &[Eviden
 pub struct SubmissionReceipt {
     pub key: Key,
     pub info: crate::activity::OrderInfo,
-    pub snapshot: Option<crate::session::Fields>,
+    pub snapshot: Option<(String, f64)>,
 }
 
 impl From<crate::activity::OrderRow> for SubmissionReceipt {
-    fn from((key, fields, info): crate::activity::OrderRow) -> Self {
+    fn from(row: crate::activity::OrderRow) -> Self {
         Self {
-            key,
-            info,
-            snapshot: Some(fields),
+            key: row.key,
+            info: row.info,
+            snapshot: Some((row.status, row.filled)),
         }
     }
 }
@@ -626,7 +620,8 @@ impl Resident {
         receipt: SubmissionReceipt,
         sampled: String,
     ) -> LedgerResult<()> {
-        use crate::activity::{Observation, BUY, LIMIT_ORDER, MARKET_ORDER, SELL};
+        use crate::activity::{BUY, LIMIT_ORDER, MARKET_ORDER, SELL};
+        use crate::order_state::OrderState;
         let SubmissionReceipt {
             key,
             mut info,
@@ -636,30 +631,25 @@ impl Resident {
             return Err(runtime("下单回执缺少正确的品种或委托号"));
         }
         let reservation = self.session.execution.reservations.get(symbol);
-        let conversion = info.conversion.take();
-        let next = match snapshot {
-            Some(fields) => Observation::from_fields(fields, info)
-                .map_err(|_| runtime("下单回执的状态或数量无效"))?,
-            None => {
-                let r = reservation.ok_or_else(|| runtime("委托占用已失效"))?;
-                info.offset = match (r.opening, r.split) {
-                    (true, _) => "OPEN",
-                    (_, Some(true)) => "CLOSETODAY",
-                    (_, Some(false)) => "CLOSEYESTERDAY",
-                    _ => "CLOSE",
-                }
-                .into();
-                Observation {
-                    direction: if r.buy { BUY } else { SELL }.into(),
-                    order_type: if r.market { MARKET_ORDER } else { LIMIT_ORDER }.into(),
-                    volume: r.qty,
-                    price: r.price,
-                    created: sampled.clone(),
-                    updated: sampled.clone(),
-                    info,
-                    ..Default::default()
-                }
+        let state = if let Some((status, filled)) = snapshot {
+            OrderState::observed(&status, filled, info.volume)
+                .map_err(|_| runtime("下单回执的状态或数量无效"))?
+        } else {
+            let r = reservation.ok_or_else(|| runtime("委托占用已失效"))?;
+            info.offset = match (r.opening, r.split) {
+                (true, _) => "OPEN",
+                (_, Some(true)) => "CLOSETODAY",
+                (_, Some(false)) => "CLOSEYESTERDAY",
+                _ => "CLOSE",
             }
+            .into();
+            info.direction = if r.buy { BUY } else { SELL }.into();
+            info.order_type = if r.market { LIMIT_ORDER } else { MARKET_ORDER }.into();
+            info.volume = r.qty;
+            info.price = r.price;
+            info.created.clone_from(&sampled);
+            info.updated.clone_from(&sampled);
+            OrderState::Unobserved
         };
         if let Some(token) = token {
             let r = reservation
@@ -673,8 +663,8 @@ impl Resident {
             };
             // 柜台推送可以先于回执。仅本次发送已登记的委托号可被再次认领。
             let owner = self.session.execution.owned.get(&key);
-            if next.direction != if r.buy { BUY } else { SELL }
-                || !same_fill(next.volume, r.qty)
+            if info.direction != if r.buy { BUY } else { SELL }
+                || !same_fill(info.volume, r.qty)
                 || owner.map(|o| o.seq) != registered.then_some(token)
                 || self
                     .account
@@ -685,22 +675,13 @@ impl Resident {
                 return Err(runtime("下单回执与当前发送占用不符"));
             }
         }
-        let closing = reservation.filter(|r| !r.opening).map(|r| !r.buy);
-        let split = reservation.and_then(|r| r.split);
-        self.observe(
-            key.clone(),
-            next,
-            crate::session::Source::Submission(closing),
-            sampled,
-        )?;
-        {
-            let mut order = self.account.orders[&key].write();
-            // 终态先于同步回执时也要保留该笔发送时的汇率。
-            if conversion.is_some() {
-                order.observation.info.conversion = conversion;
-            }
-            order.close_today = split;
-        }
+        let source = crate::activity::Update::Submission {
+            close: reservation
+                .filter(|r| !r.opening)
+                .map(|r| crate::resident::sign(!r.buy)),
+            today: reservation.and_then(|r| r.split),
+        };
+        self.observe(key.clone(), info, state, source, sampled)?;
         self.settle_trades();
         self.refresh_order_trades(&key);
         self.register_submission(key);

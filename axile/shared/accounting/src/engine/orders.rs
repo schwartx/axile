@@ -187,10 +187,10 @@ impl Resident {
             found = true;
             let order = self.account.orders[key].read();
             if details {
-                keys.push((owner.seq, key, order.observation.price));
+                keys.push((owner.seq, key, order.info.price));
             }
             if owner.parent.is_none() {
-                quantity += order.observation.volume
+                quantity += order.info.volume
             }
             let fill = order.view();
             filled += fill.effective;
@@ -199,7 +199,7 @@ impl Resident {
                 terminal = false;
             }
             rejected |= fill.status == crate::activity::REJECTED;
-            sent |= order.observation.state == crate::order_state::OrderState::Unobserved;
+            sent |= order.state == crate::order_state::OrderState::Unobserved;
             aligned &= fill.gap.is_none();
         }
         if !found {

@@ -166,14 +166,14 @@ impl Resident {
         pending_trace: impl FnOnce() -> Option<NonZeroU128>,
     ) -> LedgerResult<bool> {
         if let Some((order, _)) = &report {
-            if order.0 .0 != row.0 .0
-                || !compatible(&row.1 .0, &order.0 .1)
-                || !compatible(&row.2.exchange_order_id, &order.2.exchange_order_id)
+            if order.key.0 != row.0 .0
+                || !compatible(&row.1 .0, &order.key.1)
+                || !compatible(&row.2.exchange_order_id, &order.info.exchange_order_id)
             {
                 self.account.invalidate();
                 return Err(crate::resident::invalid("成交和同帧委托身份不一致"));
             }
-            row.1 .0.clone_from(&order.0 .1);
+            row.1 .0.clone_from(&order.key.1);
         }
         let Ok(id) = self.prepare_fill(&mut row) else {
             return self.conflict();

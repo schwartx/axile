@@ -106,15 +106,15 @@ pub(super) fn check_day(book: &axile_accounting::resident::Resident, day: &str) 
 
 pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -> Result<()> {
     let (mut book, before) = a.ledger.begin_report();
-    check_day(&book, &row.2.trading_day)?;
+    check_day(&book, &row.info.trading_day)?;
     trace::report(
-        || book.report_leg(&row.0, trace::pending),
+        || book.report_leg(&row.key, trace::pending),
         || {
             // @trace 收到委托回报
             trace!();
         },
     );
-    let snapshot = a.ledger.replay().map(|r| (r, row.0.clone()));
+    let snapshot = a.ledger.replay().map(|r| (r, row.key.clone()));
     let accepted = book.accept_report(row, watermark, a.clock.now())?;
     if let Some((r, key)) = snapshot.filter(|_| accepted) {
         r.capture_order(&book, &key, None, "report");
@@ -133,7 +133,7 @@ pub(super) fn accept_trade(
     let (mut book, mut before) = a.ledger.begin_report();
     check_day(&book, &fill.0 .1)?;
     if let Some(o) = &order {
-        check_day(&book, &o.2.trading_day)?;
+        check_day(&book, &o.info.trading_day)?;
     }
     trace::report(
         || {
@@ -168,7 +168,7 @@ pub(super) fn accept_trade(
     let snapshot = a
         .ledger
         .replay()
-        .map(|r| (r, fill.clone(), order.as_ref().map(|o| o.0.clone())));
+        .map(|r| (r, fill.clone(), order.as_ref().map(|o| o.key.clone())));
     let accepted = book.record_trade_with_trace(
         fill,
         terms,

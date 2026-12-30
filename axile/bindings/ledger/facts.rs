@@ -80,7 +80,7 @@ pub(crate) use snapshot;
 order_fields! { snapshot PyOrder [execution_id] |order, py| {
     direction: order.direction(py)?,
     order_type: order.order_type(py)?,
-    value_conversion: crate::bindings::codec::conversion_dict(py, &order.row.2.conversion)?,
+    value_conversion: crate::bindings::codec::conversion_dict(py, &order.row.info.conversion)?,
 }
     #[classattr]
     const BUY: &'static str = activity::BUY;
@@ -135,18 +135,14 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
                 "委托方向或类型无效",
             ));
         }
-        let fields = (
+        let info = activity::OrderInfo {
             direction,
             order_type,
             volume,
             price,
-            status.into(),
-            filled_volume,
             avg_price,
-            observed(py, create_time)?,
-            observed(py, update_time)?,
-        );
-        let info = activity::OrderInfo {
+            created: observed(py, create_time)?,
+            updated: observed(py, update_time)?,
             account_id,
             exchange_time,
             conversion: conversion(value_conversion)?,
@@ -163,7 +159,7 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
             last_msg: last_msg.into(),
         };
         Ok(Self(OrderData {
-            row: ((symbol, order_id), fields, info),
+            row: activity::OrderRow { key: (symbol, order_id), info, status: status.into(), filled: filled_volume },
             execution_id,
         }))
     }
@@ -173,30 +169,30 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
 
     // 仅比较入账事实。
     fn __eq__(&self, other: &Self) -> bool {
-        self.row.0 == other.row.0 && self.row.1 == other.row.1 && self.row.2 == other.row.2
+        self.row == other.row
     }
     fn with_conversion(&self, value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let mut row=self.clone();row.0.row.2.conversion=conversion(Some(value))?;Ok(row)
+        let mut row=self.clone();row.0.row.info.conversion=conversion(Some(value))?;Ok(row)
     }
     #[getter]
     fn direction<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        member(py, "OrderDirection", &self.row.1 .0)
+        member(py, "OrderDirection", &self.row.info.direction)
     }
     #[getter]
     fn order_type<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        member(py, "OrderType", &self.row.1 .1)
+        member(py, "OrderType", &self.row.info.order_type)
     }
     #[getter]
     fn value_conversion(&self, py: Python<'_>) -> PyResult<Option<Py<PriceValueConversion>>> {
-        evidence(py, self.row.2.conversion.as_ref())
+        evidence(py, self.row.info.conversion.as_ref())
     }
     #[getter]
     fn remaining_volume(&self) -> f64 {
-        super::snapshot::remaining_volume(&self.row)
+        self.row.remaining()
     }
     #[getter]
     fn filled_ratio(&self) -> f64 {
-        super::snapshot::filled_ratio(&self.row)
+        self.row.filled_ratio()
     }
     #[classattr]
     fn __json_properties__() -> (&'static str, &'static str) {
@@ -209,13 +205,13 @@ order_fields! { snapshot PyOrder [execution_id] |order, py| {
         Ok(out)
     }
     fn is_completed(&self) -> bool {
-        activity::terminal(&self.row.1 .4)
+        activity::terminal(&self.row.status)
     }
     fn is_active(&self) -> bool {
-        activity::active(&self.row.1 .4)
+        activity::active(&self.row.status)
     }
     fn __repr__(&self) -> String {
-        let ((symbol, id), (direction, _, volume, price, status, ..), ..) = &self.row;
+        let activity::OrderRow {key: (symbol, id), info: activity::OrderInfo { direction, volume, price, .. }, status, ..} = &self.row;
         format!("Order(id={id}, symbol={symbol}, {direction} {volume} @ {price}, status={status})")
     }
 }

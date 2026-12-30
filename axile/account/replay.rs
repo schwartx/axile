@@ -121,7 +121,7 @@ impl Binding {
     pub(crate) fn seed(&self, book: &Resident) {
         self.capture_assets(book);
         for row in book.pending(None) {
-            self.capture_order(book, &row.0, None, "report");
+            self.capture_order(book, &row.key, None, "report");
         }
     }
 

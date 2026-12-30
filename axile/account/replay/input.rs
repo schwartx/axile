@@ -212,9 +212,10 @@ impl Snapshot<'_> {
         let (symbol, id) = key;
         let current = book.session.get(key).map(|order| order.row(key));
         // A large standalone batch may have evicted its earliest terminal orders.
-        let (_, f, info) = current
+        let row = current
             .as_ref()
             .or_else(|| original.map(|data| &data.row))?;
+        let info = &row.info;
         let execution = book
             .order_execution(key)
             .or_else(|| original?.execution_id.as_deref());
@@ -226,14 +227,14 @@ impl Snapshot<'_> {
                 None => None,
             },
             client_order_id: self.text(&info.client_order_id)?,
-            direction: self.text(&f.0)?,
-            order_type: self.text(&f.1)?,
-            quantity: f.2,
-            price: f.3,
-            status: status(&f.4),
-            filled_quantity: f.5,
-            remaining_quantity: (f.2 - f.5).max(0.),
-            average_price: f.6,
+            direction: self.text(&info.direction)?,
+            order_type: self.text(&info.order_type)?,
+            quantity: info.volume,
+            price: info.price,
+            status: status(&row.status),
+            filled_quantity: row.filled,
+            remaining_quantity: row.remaining(),
+            average_price: info.avg_price,
             offset: self.text(&info.offset)?,
             position_side: self.text(&info.position_side)?,
             // An accepted order may still be waiting for its trigger.
@@ -260,7 +261,7 @@ impl Snapshot<'_> {
             .order_execution(&(symbol.clone(), f.0.clone()))
             .or_else(|| {
                 paired
-                    .filter(|o| o.row.0 .0 == *symbol && o.row.0 .1 == f.0)
+                    .filter(|o| o.row.key.0 == *symbol && o.row.key.1 == f.0)
                     .and_then(|o| o.execution_id.as_deref())
             }) {
             Some(id) => Some(self.text(id)?),

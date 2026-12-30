@@ -144,11 +144,11 @@ impl Broker {
         let (r, watermark) = self.read("open_orders", symbol, None, ticket)?;
         let (mut book, before) = a.ledger.begin_report();
         let snapshot = a.ledger.replay().map(|replay| {
-            let keys: Vec<_> = r.orders.iter().map(|row| row.0.clone()).collect();
+            let keys: Vec<_> = r.orders.iter().map(|row| row.key.clone()).collect();
             (replay, keys)
         });
         for row in &r.orders {
-            events::check_day(&book, &row.2.trading_day)?;
+            events::check_day(&book, &row.info.trading_day)?;
         }
         let (accepted, missing) =
             book.reconcile_orders(r.orders, watermark, false, symbol, a.clock.now())?;
@@ -170,7 +170,7 @@ impl Broker {
         let Some(row) = r.orders.pop() else {
             return Ok(());
         };
-        if !r.orders.is_empty() || row.0 != *key {
+        if !r.orders.is_empty() || row.key != *key {
             return Err(Error::invalid("委托查询返回的身份不匹配"));
         }
         events::accept_order(&a, row, Some(watermark))
@@ -194,8 +194,8 @@ impl Broker {
             let orders = self.recent_orders(symbol)?.orders;
             let (mut book, before) = a.ledger.begin_report();
             for o in orders {
-                events::check_day(&book, &o.2.trading_day)?;
-                book.session.associate_order(&o.0, &o.2)?;
+                events::check_day(&book, &o.info.trading_day)?;
+                book.session.associate_order(&o.key, &o.info)?;
             }
             book.settle_trades();
             a.ledger.finish_report(book, before)?;
@@ -293,7 +293,7 @@ impl Broker {
                 .lock()
                 .session
                 .get(key)
-                .and_then(|o| o.info().native_identity.clone());
+                .and_then(|o| o.info.native_identity.clone());
             let fields = identity.as_ref().map(AxIdentity::fields);
             let r = AxCancelRequest {
                 symbol: S::borrow(&key.0),
@@ -317,7 +317,7 @@ impl Broker {
                     Ok(())
                 })?;
                 if let Some(row) = receipt {
-                    if row.0 != *key {
+                    if row.key != *key {
                         return Err(Error::invalid("撤单回执身份不匹配"));
                     }
                     events::accept_order(&a, row, None)?;

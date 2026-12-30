@@ -1,6 +1,6 @@
 //! 同一交易会话内，委托只提供累计量和冻结变化，唯一逐笔才改变持仓。
 use crate::activity::{Activity, Order, Shared, Trade, TradeRow};
-use crate::session::{FillKey, Source};
+use crate::session::FillKey;
 use crate::{AccountLedger, Holding, Leg, LiveLedger, Offset};
 use std::collections::{HashMap, HashSet};
 
@@ -10,12 +10,12 @@ pub type ConfirmedFill = (TradeRow, (bool, bool));
 
 use crate::execution::same_fill as same;
 
-use crate::activity::{Observation, Terms};
-use crate::order_state::{Conflict, FinishReason, Gap, OrderState};
+use crate::activity::Update;
+use crate::order_state::{FinishReason, Gap, OrderState};
 
 impl Order {
     pub(crate) fn signed(&self, volume: f64) -> f64 {
-        if self.observation.direction == crate::activity::BUY {
+        if self.info.direction == crate::activity::BUY {
             volume
         } else {
             -volume
@@ -26,19 +26,7 @@ impl Order {
     fn freezes(&self) -> bool {
         self.close.is_some()
             && !self.terminal()
-            && (self.submitted || self.observation.state != OrderState::Unobserved)
-    }
-
-    fn can_resize(&self, next: &Observation) -> bool {
-        self.replaced == 0.
-            && next.price.is_finite()
-            && next.price > 0.
-            && next.state.reported() >= self.observation.state.reported()
-            && match next.state {
-                OrderState::Working(q) => q < next.volume,
-                OrderState::Finished(FinishReason::Rejected, _) | OrderState::Unobserved => false,
-                OrderState::Finished(..) => true,
-            }
+            && (self.submitted || self.state != OrderState::Unobserved)
     }
 
     pub(crate) fn frozen(&self) -> f64 {
@@ -47,6 +35,11 @@ impl Order {
         } else {
             0.
         }
+    }
+
+    fn valid_fills(&self, traded: f64) -> bool {
+        let volume = self.info.volume;
+        volume == 0. || self.state.validate(volume, traded, self.replaced).is_ok()
     }
 
     pub(crate) fn aligned(&self) -> bool {
@@ -58,11 +51,7 @@ impl Order {
     }
 
     fn replacement(&self) -> Option<(f64, f64)> {
-        if !self.submitted
-            || !matches!(
-                self.observation.state,
-                OrderState::Finished(FinishReason::Canceled, _)
-            )
+        if !self.submitted || !matches!(self.state, OrderState::Finished(FinishReason::Canceled, _))
         {
             return None;
         }
@@ -173,7 +162,7 @@ impl Account {
         }
         let mut order = Order::default();
         order.unit = unit;
-        order.observation.volume = volume;
+        order.info.volume = volume;
         order.submitted = true;
         self.orders.insert(key, Shared::new(order));
         self.revision += 1;
@@ -184,7 +173,7 @@ impl Account {
     pub fn not_sent(&mut self, key: &OrderKey) -> bool {
         if !self.orders.get(key).is_some_and(|o| {
             let o = o.read();
-            o.observation.state == OrderState::Unobserved && o.fills.is_empty()
+            o.state == OrderState::Unobserved && o.fills.is_empty()
         }) {
             return false;
         }
@@ -209,58 +198,38 @@ impl Account {
         old: &OrderKey,
         key: &OrderKey,
     ) -> crate::resident::LedgerResult<()> {
-        if old == key {
-            return Ok(());
-        }
         if self.unbound.contains_key(old) {
             self.entity(old);
         }
-        let Some(source) = self.orders.remove(old) else {
+        let Some(source) = self.orders.get(old).cloned() else {
             return Ok(());
         };
-        if let Some(target) = self.orders.get(key) {
+        if let Some(target) = self.orders.get(key).cloned() {
             let mut from = source.write();
             let mut to = target.write();
-            let before = to.frozen() + from.frozen();
-            let side = to.close.or(from.close);
-            let result = if (from.frozen() > 0. && to.frozen() > 0.)
+            let (before, other) = (to.frozen(), from.frozen());
+            // 来源是未认领的柜台编号，不能转移本地发送归属或替单额度。
+            if (before > 0. && other > 0.)
                 || to.close.zip(from.close).is_some_and(|(a, b)| a != b)
+                || (from.info.volume > 0.
+                    && to
+                        .observe(from.info.clone(), from.state, Update::Report)
+                        .is_err())
             {
-                Err(Conflict::Terms)
-            } else if from.observation.volume > 0. {
-                to.observe(from.observation.clone(), Terms::Same)
-            } else {
-                Ok(false)
-            };
-            if result.is_err() {
-                drop(to);
-                drop(from);
-                self.orders.insert(old.clone(), source);
                 self.invalidate();
                 return Err(crate::resident::runtime("同一委托的身份、冻结或回报不一致"));
             }
-            to.close = side;
-            to.unit = to.unit.or(from.unit);
-            to.submitted |= from.submitted;
-            to.close_today = to.close_today.or(from.close_today);
-            for (id, t) in from.fills.drain(..) {
-                t.write().fields.0.clone_from(&key.1);
-                if id.3.is_empty() || !to.fills.iter().any(|(k, _)| *k == id) {
-                    to.attach(id, t);
-                }
-            }
-            let obs = &to.observation;
-            if obs.volume > 0.
-                && obs
-                    .state
-                    .validate(obs.volume, to.traded(), to.replaced)
-                    .is_err()
-            {
-                self.invalid = true;
+            if !to.valid_fills(to.traded() + from.traded()) {
+                self.invalidate();
                 return Err(crate::resident::runtime("关联后的成交量与委托不一致"));
             }
-            if let (Some(live), Some(sign)) = (&mut self.live, side) {
-                live.freeze(&key.0, sign, to.frozen() - before);
+            to.close = to.close.or(from.close);
+            for (id, trade) in from.fills.drain(..) {
+                trade.write().fields.0.clone_from(&key.1);
+                to.attach(id, trade);
+            }
+            if let Some(sign) = to.close {
+                self.adjust_frozen(&key.0, sign, to.frozen() - before - other, false);
             }
         } else {
             for (_, trade) in &source.read().fills {
@@ -268,78 +237,34 @@ impl Account {
             }
             self.orders.insert(key.clone(), source);
         }
+        self.orders.remove(old);
         Ok(())
     }
 
-    pub(crate) fn apply_report(
+    // 委托的前后差额只影响冻结，不产生持仓变化。
+    pub(crate) fn adjust_frozen(
         &mut self,
-        key: &OrderKey,
-        next: Observation,
-        source: Source,
-        terms: Terms,
-    ) -> Result<bool, Conflict> {
-        let close = match source {
-            Source::Submission(Some(long)) => Some(crate::resident::sign(long)),
-            _ => matches!(
-                next.info.offset.as_str(),
-                "CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY"
-            )
-            .then(|| crate::resident::sign(next.direction == crate::activity::SELL)),
-        };
-        let entity = self.entity(key);
-        let mut order = entity.write();
-        if order.close.zip(close).is_some_and(|(a, b)| a != b)
-            || (matches!(source, Source::Submission(_))
-                && order.observation.volume > 0.
-                && !same(order.observation.volume, next.volume))
-            || (terms == Terms::Amended && !order.can_resize(&next))
-        {
-            return Err(Conflict::Terms);
+        symbol: &str,
+        sign: i8,
+        mut change: f64,
+        initial_query: bool,
+    ) {
+        let Some(live) = &mut self.live else { return };
+        if initial_query && change > 0. {
+            // 首次查到的挂单可能已冻结在柜台基准里，只补超出基准的部分。
+            let known: f64 = self
+                .orders
+                .iter()
+                .filter(|((s, _), _)| s == symbol)
+                .map(|(_, o)| o.read())
+                .filter(|o| o.close == Some(sign))
+                .map(|o| o.frozen())
+                .sum();
+            change = change.min((known - live.frozen(symbol, sign)).max(0.));
         }
-        let first_close = order.close.is_none();
-        let before = order.frozen();
-        let prior = (
-            order.observation.state,
-            order.observation.volume,
-            order.submitted,
-        );
-        let submitted = matches!(source, Source::Submission(_));
-        let changed = order.observe(next, terms)?;
-        if !changed && !submitted {
-            return Ok(false);
+        if change != 0. {
+            live.freeze(symbol, sign, change);
         }
-        order.submitted |= submitted;
-        if prior
-            == (
-                order.observation.state,
-                order.observation.volume,
-                order.submitted,
-            )
-            && !(first_close && close.is_some())
-        {
-            return Ok(changed);
-        }
-        let side = order.close.or(close);
-        order.close = side;
-        self.revision += 1;
-        let mut change = order.frozen() - before;
-        drop(order);
-        if let (Some(live), Some(sign)) = (&mut self.live, side) {
-            if matches!(source, Source::Query { .. }) && first_close && change > 0. {
-                // 首次查到的挂单可能已冻结在柜台基准里，只补超出基准的部分。
-                let known: f64 = self
-                    .orders
-                    .iter()
-                    .filter(|((symbol, _), o)| symbol == &key.0 && o.read().close == side)
-                    .map(|(_, o)| o.read().frozen())
-                    .sum();
-                change = change.min((known - live.frozen(&key.0, sign)).max(0.));
-            }
-            if change != 0. {
-                live.freeze(&key.0, sign, change);
-            }
-        }
-        Ok(true)
     }
 
     /// 按合约和持仓方向核对新增逐笔。成交列表已经更新时，持仓仍可能停留在上一帧。
@@ -416,9 +341,8 @@ impl Account {
         traded.is_none_or(|n| same(n, totals.values().sum()))
             && self.orders.iter().all(|(key, o)| {
                 let o = o.read();
-                o.observation
-                    .state
-                    .view(o.observation.volume, *totals.get(key).unwrap_or(&0.))
+                o.state
+                    .view(o.info.volume, *totals.get(key).unwrap_or(&0.))
                     .gap
                     .is_none()
             })
@@ -567,20 +491,12 @@ impl Account {
         let mut order = entity.write();
         let before = order.frozen();
         order.attach(id.clone(), t);
-        let obs = &order.observation;
         let traded = order.traded();
-        if obs.volume > 0.
-            && obs
-                .state
-                .validate(obs.volume, traded, order.replaced)
-                .is_err()
-        {
-            self.invalid = true;
-        }
+        self.invalid |= !order.valid_fills(traded);
         let Some(live) = &mut self.live else {
             return Err(true);
         };
-        let fill = obs.state.view(obs.volume, traded);
+        let fill = order.state.view(order.info.volume, traded);
         let after = if order.freezes() { fill.remaining } else { 0. };
         let change = after - before;
         if let Some(close) = order.close {
@@ -734,7 +650,7 @@ impl Account {
             return 0.;
         };
         let o = entity.read();
-        if o.terminal() || (o.observation.direction == crate::activity::BUY) != buy {
+        if o.terminal() || (o.info.direction == crate::activity::BUY) != buy {
             0.
         } else {
             o.remaining()
