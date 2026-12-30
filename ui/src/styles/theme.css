@@ -72,6 +72,9 @@
   --color-market-mono: #34465a;
   --color-up: var(--color-market-red);
   --color-down: var(--color-market-green);
+  /* 同色 15% 底会降低文字对比度，方向标签向正文色靠拢。 */
+  --color-up-on-tint: color-mix(in srgb, var(--color-up) 75%, var(--color-ink-1));
+  --color-down-on-tint: color-mix(in srgb, var(--color-down) 75%, var(--color-ink-1));
   --color-distribution: #2563eb;
   --color-equity-area: rgba(37, 99, 235, 0.07);
 

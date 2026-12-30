@@ -4,6 +4,8 @@ import { useRowBatches } from '@/components/ui/useRowBatches'
 
 export const RECORD_ROW = 'h-11 text-[13px] [&>td]:whitespace-nowrap [&>td]:px-3 [&>td]:py-1.5 [&>td:first-child]:pl-0 [&>td:last-child]:pr-0'
 
+export const RECORD_DETAILS_CELL = 'sticky right-0 bg-dialog'
+
 export interface RecordColumn {
   key: string
   label: string
@@ -49,7 +51,7 @@ function columnWidths(columns: RecordColumn[]): number[] {
 }
 
 const BATCH = 16
-const sampleRow = (root: HTMLElement) => root.querySelector('[data-activity-row] [aria-expanded="false"]')?.closest('tbody')
+const sampleRow = (root: HTMLElement) => root.querySelector('[data-activity-record]:not(:has([aria-expanded="true"]))')
 
 /**
  * 长表先提交首屏，按首行的实测高度为其余记录保留滚动空间。跳到表尾或
@@ -93,10 +95,10 @@ function SizedRecordTable({ columns, kind, loading, empty, emptyText, children }
           return <col key={column.key} style={{ width }} />
         })}</colgroup>
         <thead><tr className="border-b border-line text-xs text-ink-3 [&_th]:whitespace-nowrap [&_th]:px-3 [&_th]:py-2 [&_th]:font-normal [&_th:first-child]:pl-0 [&_th:last-child]:pr-0">
-          {columns.map(column => <th key={column.key} scope="col" className={`${column.numeric ? 'text-right' : ''} ${column.key === 'details' ? 'sticky right-0 bg-dialog' : ''}`}>{column.key === 'details' ? <span className="sr-only">{column.label}</span> : column.label}</th>)}
+          {columns.map(column => <th key={column.key} scope="col" className={`${column.numeric ? 'text-right' : ''} ${column.key === 'details' ? RECORD_DETAILS_CELL : ''}`}>{column.key === 'details' ? <span className="sr-only">{column.label}</span> : column.label}</th>)}
         </tr></thead>
         {loading ? <tbody aria-hidden data-record-placeholder>{Array.from({ length: 5 }, (_, index) => <tr key={index} className={`${RECORD_ROW} border-b border-line`}>
-          {columns.map(column => <td key={column.key} className={column.key === 'details' ? 'sticky right-0 bg-dialog' : undefined}>{column.key !== 'details' && <div className={`h-3 w-3/5 rounded bg-fill ${column.numeric ? 'ml-auto' : ''}`} />}</td>)}
+          {columns.map(column => <td key={column.key} className={column.key === 'details' ? RECORD_DETAILS_CELL : undefined}>{column.key !== 'details' && <div className={`h-3 w-3/5 rounded bg-fill ${column.numeric ? 'ml-auto' : ''}`} />}</td>)}
         </tr>)}</tbody> : empty ? <tbody /> : <RecordRows span={columns.length}>{children}</RecordRows>}
       </table>
     </div>

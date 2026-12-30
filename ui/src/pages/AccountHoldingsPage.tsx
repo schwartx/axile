@@ -11,7 +11,7 @@ import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import type { Account, BrokerType } from '@/types/api'
 import { formatObservedAt } from '@/lib/scheduleTime'
-import { PositionRecordsTable, SavedSignalHoldings } from '@/features/account/PositionRecordsTable'
+import { PositionRecordsTable } from '@/features/account/PositionRecordsTable'
 import { HoldingsView } from '@/features/account/HoldingsView'
 import { closedComparisonText } from '@/features/account/holdingPreview'
 import { accountAssetTerms } from '@/features/dashboard/display'
@@ -19,7 +19,7 @@ import { TargetSnapshotControl } from '@/features/portfolio/TargetSnapshotContro
 import { getAccountAssetSnapshots } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
-import { currencyOf, observedTotalAsset, positionsOfAssets, savedSignalObservation } from '@/lib/derive'
+import { currencyOf, positionsOfAssets } from '@/lib/derive'
 import { useDomainStore } from '@/stores/domain'
 import { useBrokerDescriptor } from '@/stores/brokers'
 import { isExecutingStatus } from '@/features/dashboard/execProgress'
@@ -76,13 +76,12 @@ function ActiveHoldings({ accountId, account, error, onRetry }: HoldingsProps) {
   const descriptor = useBrokerDescriptor(brokerType)
   const { estimate, toggle, estimateEnabled } = useEquityEstimate(accountId, descriptor, connection.status === 'ready')
   const latestAssets = item?.ledger?.assets
-  const saved = latestAssets ? null : savedSignalObservation(item)
-  const { weights, comparison } = useHoldingComparison(accountId, item, latestAssets)
+  const { weights, comparison, observation } = useHoldingComparison(accountId, item, latestAssets)
   const target = weights.data?.weights ?? {}
-  const equity = observedTotalAsset(latestAssets, item?.total_asset)
+  const equity = observation?.totalAsset ?? item?.total_asset ?? 0
   const syncError = useConnectedAssets(accountId, connection.status === 'ready' && brokerType !== 'ctp')
   const portfolioId = item ? item.portfolio_id : account.portfolio_id
-  const holdingsStale = latestAssets?.positionsKnown === false || !Array.isArray(latestAssets?.positions)
+  const holdingsStale = observation?.positions == null
   const closedComparison = closedComparisonText(comparison)
 
   return (
@@ -119,8 +118,6 @@ function ActiveHoldings({ accountId, account, error, onRetry }: HoldingsProps) {
             </div>
             <SkeletonLines rows={6} className="mt-3" />
           </div>
-        ) : saved ? (
-          <SavedSignalHoldings observation={saved} units={descriptor?.units} />
         ) : !weights.data?.calculated_at ? (
           <div className="text-[15px] text-ink-3">目标权重计算后，可在这里查看持仓对照。</div>
         ) : holdingsStale ? (

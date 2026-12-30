@@ -74,7 +74,16 @@ function useRecalculation(data: TargetWeightSnapshot | null, queryKey: string,
 
 export function useHoldingComparison(id: number, item: AccountOverview | null, assets?: AccountAssets) {
   const data = item?.target ?? null
-  const comparison = assets ? item?.comparison ?? null : null
+  // 与 accountWatch 的对照来源一致：模拟账本不依赖在途委托连接，实盘仍要求同代资产。
+  const simulated = item?.broker_type === 'rebalance_signal'
+  const observation = simulated && item.asset_observed_at ? {
+    positions: item.positions, totalAsset: item.total_asset, observedAt: item.asset_observed_at,
+    availableCash: item.available_cash ?? null,
+  } : assets ? {
+    positions: assets.positionsKnown ? assets.positions : null, totalAsset: assets.totalAsset, observedAt: assets.updateTime,
+    availableCash: assets.unconvertedCash ? null : assets.availableCash,
+  } : null
+  const comparison = observation?.positions ? item?.comparison ?? null : null
   const refresh = useRecalculation(data, `account:${id}:${item?.portfolio_id}`, () => refreshAccountTargetSnapshot(id))
-  return { weights: { data, loading: !item, ...refresh }, comparison }
+  return { weights: { data, loading: !item, ...refresh }, comparison, observation, simulated }
 }

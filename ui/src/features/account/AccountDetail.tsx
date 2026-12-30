@@ -42,7 +42,6 @@ import { OverflowText } from '@/components/ui/OverflowText'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton'
-import { SavedSignalHoldings } from '@/features/account/PositionRecordsTable'
 import { AccountActions } from '@/features/account/AccountActions'
 import { CopyAccountDialog } from '@/features/account/CopyAccountDialog'
 import { useExecutionRunner } from '@/features/account/useExecutionRunner'
@@ -71,7 +70,7 @@ import {
 } from '@/lib/api/accounts'
 import { useRead } from '@/lib/hooks/useRead'
 import { useHoldingComparison } from '@/lib/hooks/useTargetSnapshot'
-import { stateVerdict, gateOf, observedTotalAsset, savedSignalObservation, rebalanceSummary, type StatusLevel } from '@/lib/derive'
+import { stateVerdict, gateOf, rebalanceSummary, type StatusLevel } from '@/lib/derive'
 import { shortErrorReason } from '@/lib/errorInfo'
 import { displayCurrencyUnit } from '@/lib/format'
 import { describeCron } from '@/features/setup/cron'
@@ -154,7 +153,7 @@ export function AccountDetail({
     void nextRun.refresh()
   })
   const portfolioId = account.data?.portfolio_id ?? item.portfolio_id ?? null
-  const { weights, comparison } = useHoldingComparison(accountId, item, ledger?.assets)
+  const { weights, comparison, observation, simulated } = useHoldingComparison(accountId, item, ledger?.assets)
   const refreshAccount = account.refresh
   const refreshActivity = activity.refresh
   const runner = useExecutionRunner(accountId)
@@ -181,25 +180,23 @@ export function AccountDetail({
   const runningExecId = live?.executionId ?? (runner.running ? runner.executionId : null)
 
   const recordList = activity.data?.data.flatMap((item) => item.kind === 'execution' ? [item.record] : []) ?? []
-  const latestAssets = ledger?.assets
-  const saved = latestAssets ? null : savedSignalObservation(item)
-  const observedAt = latestAssets?.updateTime ?? null
-  const positionsObserved = !!latestAssets?.positionsKnown
-  const positions = positionsObserved ? latestAssets.positions : []
+  const observedAt = observation?.observedAt ?? null
+  const positionsObserved = observation?.positions != null
+  const positions = observation?.positions ?? []
   const connection = useAccountConnection(accountId)
-  const showConnection = item.broker_type !== 'rebalance_signal'
-  const { equity, pnl } = displayedEquity(item, estimate, latestAssets?.totalAsset ?? saved?.totalAsset ?? null)
-  const holdingsCount = positionsObserved ? positions.length : null
+  const showConnection = !simulated
+  const { equity, pnl } = displayedEquity(item, estimate, observation?.totalAsset ?? null)
+  const holdingsCount = positionsObserved ? new Set(positions.map(p => p.symbol)).size : null
   const comparisonLoading = weights.loading
-  const quantityComparison = comparison?.target_mode === 'quantity' ? comparison : null
-  const quantityTarget = !!quantityComparison || (comparison?.off_symbol_count == null && weights.data?.target_mode === 'quantity')
-  const showComparisonPanel = !comparisonLoading && (!!latestAssets || !!weights.data?.calculated_at)
+  const quantityTarget = weights.data?.target_mode === 'quantity'
+  const showComparisonPanel = !comparisonLoading && (simulated || !!observation || !!weights.data?.calculated_at)
   const plan = rebalanceSummary(comparison)
   const driftLevel: StatusLevel = plan.off > 0 ? 'warn' : 'ok'
-  const driftHeadline =
-    !quantityTarget && latestAssets && positions.some((position) => position.marketValue == null)
-      ? '暂无有效行情 · 偏离未计算'
-      : rebalanceHeadline(comparison, holdingsCount)
+  const driftHeadline = !positionsObserved ? '持仓尚未查询'
+    : !weights.data?.calculated_at ? '目标尚未计算'
+    : !comparison && !quantityTarget && positions.some(p => p.marketValue == null) ? '暂无有效行情 · 偏离未计算'
+    : rebalanceHeadline(comparison, holdingsCount)
+  const exposure = estimate ?? (simulated && observation?.positions ? { equity: observation.totalAsset, positions } : null)
   const targetCount = weights.data ? portfolioTargetSummary(weights.data).activeCount : 0
   const closedTargetCount = weights.data?.portfolio_closed_symbols?.length ?? 0
   const closedComparison = closedComparisonText(comparison)
@@ -383,14 +380,14 @@ export function AccountDetail({
 
         <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-2">
           <AccountOverviewEquity accountId={accountId} equity={equity} currency={item.currency}
-            availableCash={latestAssets?.unconvertedCash ? null : latestAssets?.availableCash ?? saved?.availableCash ?? null}
-            observedAt={estimate?.observedAt ?? observedAt ?? saved?.observedAt}
+            availableCash={observation?.availableCash ?? null}
+            observedAt={estimate?.observedAt ?? observedAt}
             estimateBase={estimate?.base}
             estimateToggle={toggle}
             refreshing={refreshingAssets}
             refreshDisabledReason={!ledger?.ready ? '连接账户后可刷新资产' : undefined}
             onRefresh={onRefreshAssets}
-            feedback={<>{saved && <span>上次快照</span>}<AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={null} /></>}
+            feedback={<><AssetRefreshFeedback accountId={accountId} manualError={assetRefreshError} automaticError={null} /></>}
             summary={<span className="inline-flex items-baseline whitespace-nowrap text-[14.5px] text-ink-2">
               <TodayPnl pnl={pnl} futures={item.market === 'cn_futures'} />
               {item.performance?.status !== 'ready' && <PerformanceStatus status={item.performance?.status} />}
@@ -552,17 +549,17 @@ export function AccountDetail({
                 持仓明细 →
               </Link>
             </>}
-            summary={!saved && showComparisonPanel && <>
+            summary={showComparisonPanel && <>
               <div className={`text-[23px] font-[640] ${STATUS_TEXT_CLASS[driftLevel]}`}>
                 {driftHeadline}
               </div>
               <div className="mt-1.5 text-[14px] text-ink-2">
-                当前 {!latestAssets ? '尚未查询' : holdingsCount == null ? '待刷新' : holdingsCount === 0 ? '空仓' : `${holdingsCount} 只`} · 目标 {targetCount > 0 || (weights.data?.calculated_at && !closedTargetCount) ? `${targetCount} 只` : '尚未计算'}
+                当前 {holdingsCount == null ? '尚未查询' : holdingsCount === 0 ? '空仓' : `${holdingsCount} 只`} · 目标 {targetCount > 0 || (weights.data?.calculated_at && !closedTargetCount) ? `${targetCount} 只` : '尚未计算'}
                 {closedTargetCount > 0 && ` · ${closedTargetCount} 只休市跳过`}
               </div>
-              {estimate && <div className="mt-1"><Exposure estimate={estimate} /></div>}
+              {exposure && <div className="mt-1"><Exposure estimate={exposure} /></div>}
               {closedComparison && <p className="mt-1 text-[13px] text-ink-2">{closedComparison}</p>}
-              {latestAssets && plan.buys + plan.sells > 0 && (
+              {positionsObserved && plan.buys + plan.sells > 0 && (
                 <>
                   <div className="mt-1 text-[14px] text-ink-2">
                     卖 {plan.sells} · 买 {plan.buys}{plan.flips > 0 ? ` · 翻向 ${plan.flips}` : ''}
@@ -579,11 +576,11 @@ export function AccountDetail({
                 </>
               )}
             </>}
-            table={!saved && (comparisonLoading || showComparisonPanel) ? {
+            table={(comparisonLoading || showComparisonPanel) ? {
               symbolControls,
               holdings: comparisonLoading ? null : holdingPreviewRows(
-                positions, observedTotalAsset(latestAssets, null),
-                weights.data, positionsObserved, quantityComparison?.rows,
+                positions, observation?.totalAsset ?? 0,
+                weights.data, positionsObserved, comparison?.rows,
               ),
               onSelect: (symbol, keyboardOpened) => setHoldingSelection({ accountId, symbol, keyboardOpened }),
               observed: positionsObserved,
@@ -597,8 +594,7 @@ export function AccountDetail({
               quantityLabel: brokerDescriptor?.units?.quantity_label,
             } : undefined}
           />
-          {saved && <SavedSignalHoldings observation={saved} units={brokerDescriptor?.units} preview />}
-          <CurrentOrdersDialog state={currentOrders} units={brokerDescriptor?.units} broker_type={item.broker_type} />
+          <CurrentOrdersDialog state={currentOrders} units={units} broker_type={item.broker_type} />
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
             observedAt={observedAt}
@@ -606,7 +602,7 @@ export function AccountDetail({
             clearSides={explicitClear || (configAccount ? control === '风险' : null)}
             target={weights.data} orders={currentOrders} currency={item.currency} units={brokerDescriptor?.units}
             refreshing={refreshingAssets}
-            dataStale={!latestAssets || !weights.data}
+            dataStale={!observation || !weights.data}
             onClose={() => setHoldingSelection(null)}
             onRefresh={() => Promise.all([onRefreshAssets(), currentOrders.refresh()]).then(() => undefined)} />
         </Card>
