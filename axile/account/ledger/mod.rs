@@ -41,6 +41,10 @@ impl Ledger {
         self.inner.residents.set(residents).unwrap();
     }
 
+    fn residents(&self) -> Option<Arc<super::resident::Runtime>> {
+        self.inner.residents.get()?.upgrade()
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Resident> {
         self.inner.resident.lock().unwrap()
     }
@@ -87,7 +91,11 @@ impl Ledger {
     pub fn trading_day(&self, day: String) -> Result<bool> {
         let mut book = self.lock();
         self.publish_trades(&mut book)?;
-        Ok(book.trading_day(day))
+        let changed = book.trading_day(day);
+        if changed {
+            self.disconnect_residents();
+        }
+        Ok(changed)
     }
     pub fn trades(
         &self,
@@ -121,6 +129,7 @@ impl Ledger {
     pub fn disconnect(&self, message: Option<String>, stamp: String) {
         let mut book = self.lock();
         book.disconnect(message, Some(stamp));
+        self.disconnect_residents();
         self.capture_invalidated(book);
     }
 
@@ -132,8 +141,14 @@ impl Ledger {
 
     // Hold the book until all previous grants are revoked. Reconciliation
     // takes the same lock before it can publish a replacement snapshot.
+    fn disconnect_residents(&self) {
+        if let Some(runtime) = self.residents() {
+            runtime.disconnect();
+        }
+    }
+
     fn invalidate_residents(&self) {
-        if let Some(runtime) = self.inner.residents.get().and_then(|r| r.upgrade()) {
+        if let Some(runtime) = self.residents() {
             runtime.invalidate();
         }
     }
@@ -213,10 +228,7 @@ impl Ledger {
         let mut book = self.lock();
         let pending = self.replay().map(|r| r.cursor(&book)).unwrap_or_default();
         let events = self
-            .inner
-            .residents
-            .get()
-            .and_then(|r| r.upgrade())
+            .residents()
             .filter(|r| r.watching())
             .map(|r| (r, book.begin_events()));
         let before = (book.change_cursor(), pending, events);

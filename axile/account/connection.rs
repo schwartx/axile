@@ -340,7 +340,6 @@ impl Account {
 
     pub(super) fn trading_day(&self, day: String) -> Result<()> {
         if self.ledger.trading_day(day)? {
-            self.residents.disconnect();
             self.connection.lock().unwrap().revision = None;
             self.disconnect_execution("交易日切换，等待账户同步".into());
             self.risk.interrupt();
@@ -581,6 +580,7 @@ impl Account {
     }
 
     fn release_session(&self) -> Result<()> {
+        // 先停止交付，关闭柜台可能阻塞。账本随后使关闭期间的核对结果一起失效。
         self.residents.disconnect();
         let saved = self.close_broker();
         self.replay_connection(false);

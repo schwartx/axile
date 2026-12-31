@@ -114,7 +114,6 @@ impl Host {
 }
 
 fn disconnect(a: &Account, reason: &str) {
-    a.residents.disconnect();
     a.ledger.disconnect(Some(reason.into()), a.clock.now());
     a.disconnect_execution(reason.into());
     a.risk.interrupt();
