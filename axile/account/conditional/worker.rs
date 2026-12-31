@@ -220,7 +220,9 @@ impl Group {
             self.block(now, "委托终态与逐笔成交尚未核清");
             return false;
         }
-        if !opening && row.status != activity::FILLED && self.remaining > EPS {
+        // 整户清仓撤掉在途退出后，余量由清仓交接统一核定。拒单仍需单独核查。
+        let recalled = !self.clear_id.is_empty() && row.status == activity::CANCELED;
+        if !opening && row.status != activity::FILLED && !recalled && self.remaining > EPS {
             let reason = format!("退出委托 {id} 未全部成交，剩余 {} 待核对", self.remaining);
             self.log(now, &reason);
             self.exit_issue = Some(reason);
@@ -366,22 +368,6 @@ struct Worker {
 }
 
 impl Account {
-    pub(in crate::runtime) fn settled_holdings(
-        &self,
-        broker: &Broker,
-        symbol: &str,
-    ) -> Option<(f64, f64)> {
-        let book = self.ledger.lock();
-        let (_, long, short, ..) = book.reconciled_position(symbol)?;
-        if book.session.has_active(symbol)
-            || book.awaiting_receipt(symbol)
-            || broker.check_portfolio_orders(Some(symbol)).is_err()
-        {
-            return None;
-        }
-        Some((long, short))
-    }
-
     pub(super) fn conditional_wait(&self, id: &str, reason: Option<String>) {
         let mut b = self.conditional.book.lock().unwrap();
         if b.waits.get(id) != reason.as_ref() {
@@ -599,9 +585,7 @@ impl Account {
             w.symbols.clear();
         }
         let keys = self.conditional.symbols();
-        let progress = self.execution_frame();
-        let clearing = progress.kind == "clear_positions";
-        if w.symbols != keys && progress.execution_id.is_none() {
+        if w.symbols != keys && self.execution_frame().execution_id.is_none() {
             let Ok(_slot) = self.reserve() else {
                 return Ok(());
             };
@@ -614,10 +598,11 @@ impl Account {
         let healthy = broker.state()?.market_available();
         let mut queue = Vec::new();
         let mut changes = Vec::new();
-        let mut cleared = false;
         // 一轮决策与分配、清仓接管互斥，不能在版本竞争时丢掉已经取出的行情。
         let writer = self.protection_writer();
         let mut b = writer.flush_decisions(writer.book())?;
+        let progress = self.execution_frame();
+        let clearing = progress.kind == "clear_positions";
         if generation != self.generation.load(Ordering::Acquire) {
             return Err(Error::unavailable("处理保护行情时账户会话已变化"));
         }
@@ -657,14 +642,6 @@ impl Account {
             if clearing && g.active() && g.clear_id.is_empty() {
                 g.clear_id = progress.execution_id.clone().unwrap_or_default();
                 g.log(now, format!("整户清仓接管 {}", g.clear_id));
-            }
-            if !g.clear_id.is_empty() && !clearing && g.active() && progress.execution_id.is_none()
-            {
-                let held =
-                    self.settled_holdings(&broker, &g.symbol)
-                        .map(|(l, s)| if g.long { l } else { s });
-                g.confirm_clear(now, held);
-                cleared |= !g.active() && g.resident;
             }
             let mut warning = None;
             let mut latest = None;
@@ -735,7 +712,9 @@ impl Account {
             b = writer.flush_decisions(b)?;
         }
         // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
-        let (updates, allocations) = b.check_coverage(self, now)?;
+        let idle = progress.execution_id.is_none().then_some(broker.as_ref());
+        let (updates, allocations) = b.check_coverage(self, now, idle)?;
+        let cleared = updates.iter().any(|g| !g.active() && g.resident);
         if !updates.is_empty() || !allocations.is_empty() {
             b = writer.commit_changes(b, updates, allocations)?;
         }

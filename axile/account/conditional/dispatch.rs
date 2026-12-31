@@ -107,7 +107,11 @@ impl Account {
             self.conditional_wait(&g.id, Some(format!("{reason} · 同向可平 {free}{alert}")));
             return Ok(());
         }
-        if let Action::Cancel(ref order) = action {
+        if let Action::Cancel {
+            ref group,
+            ref order,
+        } = action
+        {
             let key = (g.symbol.clone(), order.clone());
             if g.entry_done
                 && progress
@@ -118,29 +122,37 @@ impl Account {
                 self.conditional_wait(&g.id, Some(format!("等待原执行腿收回普通委托 {order}")));
                 return Ok(());
             }
-            if let Some((id, until)) = &g.cancel_backoff {
-                if id == order && self.clock.ms() < *until {
-                    self.conditional_wait(&g.id, Some(format!("等待重试撤单 {id}")));
-                    return Ok(());
-                }
-            }
-            self.conditional_wait(&g.id, None);
             // 撤单意图及其待查身份必须一起落库。恢复旧记录也只加入补查，不能再次撤单。
-            let send = self.update_group(&g.id, |row| {
+            let send = self.update_group(group, |row| {
+                let now = self.clock.ms();
+                if !row.ready_to_act()
+                    || (group != &g.id && (row.entry_done || &row.parent != order))
+                {
+                    return Err(Error::unavailable("冲突委托归属已变化，等待重新核对"));
+                }
+                if row
+                    .cancel_backoff
+                    .as_ref()
+                    .is_some_and(|(id, until)| id == order && now < *until)
+                {
+                    return Err(Error::unavailable(format!("等待重试撤单 {order}")));
+                }
                 row.cancel_backoff = None;
                 row.uncertain_cancel = Some(order.clone());
                 let send = row.cancel_sent.insert(order.clone());
+                row.record_takeover(now, progress.execution_id.as_deref());
                 if send {
-                    row.log(self.clock.ms(), format!("撤销冲突余单 {order}"));
+                    row.log(now, format!("撤销冲突余单 {order}"));
                 }
                 Ok(send)
             })?;
+            self.conditional_wait(&g.id, None);
             if send {
                 let result = self.risk.scoped(self, "conditional", || {
                     b.cancel_order(&key, None, None, &mut || self.current())
                 });
                 if let Err(e) = result {
-                    self.update_group(&g.id, |row| {
+                    self.update_group(group, |row| {
                         let now = self.clock.ms();
                         if e.details["cancel_rejected"] == true {
                             row.cancel_rejected = true;

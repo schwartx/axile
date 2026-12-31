@@ -157,7 +157,7 @@ impl Book {
         let mut assigned = HashMap::new();
         if detail {
             for g in self.groups.values().filter(|g| !g.imported) {
-                *assigned.entry(g.side()).or_insert(0.) += g.opened - g.closed;
+                *assigned.entry(g.side()).or_insert(0.) += g.allocated();
             }
         }
         for g in self.groups.values() {

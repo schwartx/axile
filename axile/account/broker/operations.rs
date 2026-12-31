@@ -30,6 +30,21 @@ impl ReadOnlyOrders {
 }
 
 impl Broker {
+    pub(in crate::runtime) fn settled_holdings(
+        &self,
+        book: &axile_accounting::resident::Resident,
+        symbol: &str,
+    ) -> Option<(f64, f64)> {
+        let (_, long, short, ..) = book.reconciled_position(symbol)?;
+        if book.session.has_active(symbol)
+            || book.awaiting_receipt(symbol)
+            || self.check_portfolio_orders(Some(symbol)).is_err()
+        {
+            return None;
+        }
+        Some((long, short))
+    }
+
     pub fn check_portfolio_orders(&self, symbol: Option<&str>) -> Result<()> {
         self.portfolio_orders(symbol).map(drop)
     }

@@ -131,6 +131,11 @@ pub struct Group {
     pub average: Option<f64>,
     pub opened: f64,
     pub closed: f64,
+    // 清仓成交不属于条件退出，不能占用子单的限量，也不能伪造退出逐笔。
+    #[serde(default)]
+    pub cleared: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_today: Option<(String, f64)>,
     pub remaining: f64,
     pub pending: f64,
     pub reason: String,
@@ -412,6 +417,8 @@ impl Plan {
             average: ctx.position_price,
             opened: if attached { 0. } else { ctx.quantity },
             closed: 0.,
+            cleared: 0.,
+            cleared_today: None,
             remaining: 0.,
             pending: 0.,
             reason: String::new(),
@@ -498,7 +505,7 @@ impl Group {
         }
     }
     // 对手方的终态、逐笔成交和撤单结果必须全部核清，持仓为零本身不足以结束保护。
-    fn settled(&self) -> bool {
+    pub(super) fn settled(&self) -> bool {
         self.entry_done
             && self.reason.is_empty()
             && !self.unknown_send
@@ -520,9 +527,12 @@ impl Group {
         if self.clear_pending {
             return;
         }
-        if held.is_some_and(|qty| qty > EPS) {
+        if held.is_some_and(|qty| qty > EPS) && self.allocated() > EPS {
             self.clear_id.clear();
-            self.log(now, "清仓结束后仍有同向持仓，恢复保护并重新核对可平数量");
+            self.reprice(now);
+            if !self.blocked() {
+                self.log(now, "清仓结束后仍有同向持仓，恢复保护并重新核对可平数量");
+            }
             return;
         }
         // 只消除已经由清仓解决的余量风险，不能覆盖回报冲突或未知发送。
@@ -580,11 +590,14 @@ impl Group {
         self.pending = 0.;
         self.log(now, why)
     }
-    pub fn quantity(&self) -> f64 {
+    pub(super) fn allocated(&self) -> f64 {
+        (self.opened - self.closed - self.cleared).max(0.)
+    }
+    fn quantity(&self) -> f64 {
         self.winner
             .and_then(|i| self.orders[i].quantity)
             .unwrap_or(self.opened)
-            .min(self.opened)
+            .min(self.opened - self.cleared)
     }
     fn reprice(&mut self, now: i64) {
         self.remaining = (self.quantity() - self.closed).max(0.);
@@ -652,7 +665,7 @@ impl Group {
             || (if f.opening {
                 self.opened + f.quantity > self.entry_limit + EPS
             } else {
-                self.closed + f.quantity > self.opened + EPS
+                f.quantity > self.allocated() + EPS
             })
         {
             self.block(now, "成交身份或数量异常");
@@ -782,12 +795,14 @@ impl Group {
         }
         Some(next)
     }
+    pub(super) fn ready_to_act(&self) -> bool {
+        self.can_monitor()
+            && !self.unknown_send
+            && !self.awaiting_fills
+            && self.uncertain_cancel.is_none()
+    }
     pub fn can_dispatch(&self, now: i64) -> bool {
-        if !self.can_monitor()
-            || self.unknown_send
-            || self.awaiting_fills
-            || self.uncertain_cancel.is_some()
-        {
+        if !self.ready_to_act() {
             return false;
         }
         self.cancel_due(now)

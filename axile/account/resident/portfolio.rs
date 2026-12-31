@@ -58,8 +58,8 @@ impl Account {
             if protected.contains(s) || self.host.waiting.lock().unwrap().contains_key(s) {
                 continue;
             }
-            if self
-                .settled_holdings(&broker, s)
+            if broker
+                .settled_holdings(&self.ledger.lock(), s)
                 .is_some_and(|(l, r)| same(l, 0.) && same(r, 0.))
             {
                 self.retire_resident(&a)?;
