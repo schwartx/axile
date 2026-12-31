@@ -505,6 +505,7 @@ impl Resident {
                 if self.account.not_sent(&key) {
                     self.session.execution.owned.remove(&key);
                     self.session.managed.remove(&key);
+                    self.session.protected_exits.remove(&key);
                     self.session.cash_holds.remove(&key);
                 } else {
                     // 回报已到，不能按同步拒单释放补单额度。

@@ -131,6 +131,7 @@ pub(crate) struct PendingFill {
 pub struct Session {
     pub execution: Execution,
     pub(crate) managed: HashMap<Key, crate::managed::Managed>,
+    pub(crate) protected_exits: HashSet<Key>,
     pub(crate) cash_holds: HashMap<Key, crate::managed::CashHold>,
     reports: HashMap<Key, Report>,
     pub(crate) published: Option<Vec<Key>>,
@@ -217,9 +218,14 @@ impl Session {
             .map(|(key, _)| key)
     }
 
+    pub(crate) fn account_owned(&self, key: &Key) -> bool {
+        self.managed.contains_key(key) || self.protected_exits.contains(key)
+    }
+
     fn retained(&self, key: &Key) -> bool {
-        self.managed.get(key).is_some_and(|r| r.preserve)
-            && !self.execution.reclaim.contains(&key.0)
+        self.protected_exits.contains(key)
+            || self.managed.get(key).is_some_and(|r| r.preserve)
+                && !self.execution.reclaim.contains(&key.0)
     }
 
     pub fn portfolio_idle(&self) -> bool {
@@ -412,6 +418,7 @@ impl Resident {
             };
             let removed = session.terminal.remove(&version).unwrap();
             session.reports.remove(&removed);
+            session.protected_exits.remove(&removed);
             self.account.forget_order(&removed);
         }
     }
@@ -648,7 +655,7 @@ impl Resident {
                     .adjust_frozen(&key.0, sign, delta, query && prior.3.is_none());
             }
             if !submitted
-                && !self.session.managed.contains_key(&key)
+                && !self.session.account_owned(&key)
                 && (!terminal || (increased && !(query && self.account.order_ready(&key))))
             {
                 self.session.execution.external(key.clone());

@@ -351,6 +351,14 @@ impl Resident {
             self.session.managed.insert(key, order);
             return;
         }
+        // 常驻委托已在上面认领。账户直接发出的减仓单由保护组核对，重算也不得扫掉。
+        if run
+            .reservations
+            .get(&key.0)
+            .is_some_and(|r| r.leg == 0 && !r.opening)
+        {
+            self.session.protected_exits.insert(key.clone());
+        }
         if run.id.is_some() {
             run.unclaimed.remove(&key);
             let mut reserved = run.reservations.get_mut(&key.0);
@@ -1202,7 +1210,7 @@ impl Resident {
         if delivered {
             if self.account.revision != revision {
                 self.session.record_fill(&key);
-                if !self.session.managed.contains_key(&key) {
+                if !self.session.account_owned(&key) {
                     self.session.execution.external(key);
                 }
             }

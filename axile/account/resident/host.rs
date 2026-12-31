@@ -57,6 +57,8 @@ pub(super) struct Assignment {
     pub symbol: String,
     pub plugin: String,
     pub base: Option<Base>,
+    #[serde(default)]
+    pub retiring: bool,
 }
 
 #[derive(Default)]
@@ -108,7 +110,7 @@ impl Host {
             .lock()
             .unwrap()
             .get(&assignment.symbol)
-            .is_some_and(|e| e.assignment.owner == assignment.owner)
+            .is_some_and(|e| !e.assignment.retiring && e.assignment.owner == assignment.owner)
     }
 
     pub(super) fn assignments(&self) -> Vec<Assignment> {
@@ -252,6 +254,7 @@ impl Account {
             symbol: symbol.into(),
             plugin: binding.plugin.clone(),
             base,
+            retiring: false,
         };
         store::assign(
             &self.path,
@@ -263,13 +266,29 @@ impl Account {
         Ok(assignment)
     }
 
+    // 调用方持有交接写锁，已进入发送区的回执都已收齐。
+    pub(super) fn withdraw_base(&self, a: &Assignment) -> Result<()> {
+        if a.retiring {
+            return Ok(());
+        }
+        store::withdraw_base(&self.path, self.account_id, &a.owner)?;
+        if let Some(entry) = self.host.instances.lock().unwrap().get_mut(&a.symbol) {
+            entry.assignment.retiring = true;
+            if let Some(h) = entry.handle.take() {
+                h.stop();
+            }
+        }
+        self.notify(Topic::Basic);
+        Ok(())
+    }
+
     pub(super) fn retire_resident(&self, a: &Assignment) -> Result<()> {
+        store::retire(&self.path, self.account_id, &a.owner)?;
         if let Some(e) = self.host.instances.lock().unwrap().remove(&a.symbol) {
             if let Some(h) = e.handle {
                 h.stop();
             }
         }
-        store::retire(&self.path, self.account_id, &a.owner)?;
         self.notify(Topic::Basic);
         Ok(())
     }
@@ -293,9 +312,9 @@ impl Account {
             saved.insert(a.symbol.clone(), (a, checkpoint));
         }
         self.host.instances.lock().unwrap().retain(|s, e| {
-            let keep = saved
-                .get(s)
-                .is_some_and(|(a, _)| a.owner == e.assignment.owner);
+            let keep = saved.get(s).is_some_and(|(a, _)| {
+                a.owner == e.assignment.owner && a.retiring == e.assignment.retiring
+            });
             if !keep || !enabled {
                 if let Some(h) = e.handle.take() {
                     h.stop();
@@ -323,7 +342,7 @@ impl Account {
                 handle: None,
                 error: None,
             });
-            if !enabled {
+            if !enabled || assignment.retiring {
                 continue;
             }
             if let Some(handle) = &entry.handle {
@@ -384,7 +403,9 @@ impl Account {
                     "owner": entry.map(|e| &e.assignment.owner),
                     "base": entry.and_then(|e| e.assignment.base.as_ref()),
                     "health": entry.and_then(|e| e.handle.as_ref()).map(Handle::health),
-                    "error": waiting.get(symbol).or_else(|| entry.and_then(|e| e.error.as_ref())),
+                    "error": waiting.get(symbol).map(String::as_str).or_else(|| entry.and_then(|e| {
+                        if e.assignment.retiring { Some("原增强已撤权，等待组合核清保护并接回合约") } else { e.error.as_deref() }
+                    })),
                 }));
             }
         }

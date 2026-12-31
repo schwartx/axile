@@ -259,6 +259,82 @@ impl Book {
         Ok(c)
     }
 
+    // 归属按整份合约核实。不同来源的保护、在途接管、积压行情都不能被调仓覆盖。
+    pub(super) fn can_reclaim(&self, symbol: &str, owner: &str, key: &str, now: i64) -> bool {
+        self.require_decided(symbol, None).is_ok()
+            && !self.blocks_orders(symbol, now)
+            && self
+                .groups
+                .values()
+                .filter(|g| g.symbol == symbol)
+                .all(|g| {
+                    g.resident
+                        && !g.imported
+                        && g.execution == owner
+                        && g.bound_key == key
+                        && !self.sending.contains(&g.id)
+                        && g.exits.is_empty()
+                        && g.decision(now, None).is_none()
+                })
+    }
+
+    // 只在 Driver 撤单、刷新实际持仓并重新定量之后调用。原组全数交还或全部保留。
+    pub(super) fn release_increment(
+        &self,
+        ledger: &Resident,
+        symbol: &str,
+        owner: &str,
+        base: f64,
+        key: &str,
+        run: &str,
+        now: i64,
+    ) -> Option<Vec<Group>> {
+        if !self.can_reclaim(symbol, owner, key, now)
+            || ledger.execution() != Some(run)
+            || ledger.check_submission(symbol).is_err()
+            || ledger.session.has_active(symbol)
+            || ledger.sending_on(symbol)
+        {
+            return None;
+        }
+        let (_, long, short, ..) = ledger.reconciled_position(symbol)?;
+        let mut changes = Vec::new();
+        let mut coverage = Coverage::default();
+        for prior in self.groups.values().filter(|g| g.symbol == symbol) {
+            if prior.long != (base > 0.) || prior.takeovers.contains(run) {
+                return None;
+            }
+            let mut g = prior.clone();
+            g.reconcile(ledger, now);
+            if !g.reconciled() || g.winner.is_some() || g.decision(now, None).is_some() {
+                return None;
+            }
+            coverage.floor = self.allocation(&g.side()).ok()?.floor;
+            coverage.include(&g);
+            if g.active() {
+                g.finish(
+                    now,
+                    State::Invalidated,
+                    &format!(
+                        "组合调仓 {run} 接回增强仓位，原基准 {base}，解除未触发保护 {}",
+                        g.remaining
+                    ),
+                );
+            }
+            changes.push(g);
+        }
+        if coverage
+            .shortfall(if base > 0. { long } else { short })
+            .is_some()
+        {
+            return None;
+        }
+        ledger
+            .check_increment(symbol, base, coverage.assigned)
+            .ok()?;
+        Some(changes)
+    }
+
     // 只有柜台分方向、主单已核对、双方限价不会相交时，才允许另一组未触发的开仓继续挂单。
     pub(super) fn independent(
         &self,

@@ -581,12 +581,27 @@ impl Driver {
     }
 
     /// 先撤回原插件权限，再把指定合约交还原有撤单、补查成交与重新定量流程。
-    pub fn reclaim(&mut self, book: &mut Resident, symbol: &str) {
-        book.session.execution.reclaim.insert(symbol.into());
+    /// 首次交接返回 true，撤单后重新定量的同一合约不再重复扫描。
+    pub fn reclaim(&mut self, book: &mut Resident, symbol: &str) -> bool {
+        if !book.session.execution.reclaim.insert(symbol.into()) {
+            return false;
+        }
         self.prechecked = false;
         self.sweep = None;
         self.handoff = true;
         self.stage = Stage::Sweep;
+        true
+    }
+
+    pub fn can_accept_base(&self, symbol: &str) -> bool {
+        !self.clearing
+            && self.stop.is_none()
+            && self.jobs.iter().any(|j| {
+                j.instance.symbol == symbol
+                    && !j.instance.option
+                    && j.reduction.is_none()
+                    && j.instance.error.is_none()
+            })
     }
 
     pub fn defer_base(&mut self, symbol: &str, reason: &str) {

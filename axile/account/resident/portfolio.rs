@@ -26,16 +26,20 @@ impl Account {
         if !self.host.waiting.lock().unwrap().is_empty() {
             return Err(Error::unavailable("仍有未核清的常驻委托，不能开始调仓"));
         }
-        let release = clear || self.config.lock().unwrap()["is_started"] != true;
+        let enabled = self.config.lock().unwrap()["is_started"] == true;
+        let protected = self.conditional.resident_symbols();
         let mut owners = Vec::new();
         for a in self.host.assignments() {
-            if release {
+            if clear || !enabled && (a.base.is_none() || !protected.contains(&a.symbol)) {
                 self.retire_resident(&a)?;
-            } else {
-                owners.push(a.owner);
+                continue;
             }
+            if !enabled {
+                self.withdraw_base(&a)?;
+            }
+            owners.push(a.owner);
         }
-        self.ledger.lock().preserve_managed(&owners);
+        self.preserve_portfolio_orders(&owners, clear)?;
         Ok(())
     }
 
@@ -48,9 +52,14 @@ impl Account {
             return Ok(());
         }
         let _gate = self.host.gate.write().unwrap();
+        let protected = self.conditional.resident_symbols();
         for a in self.host.assignments() {
             if a.base.is_some() && exits.contains(&a.symbol) {
-                self.retire_resident(&a)?;
+                if protected.contains(&a.symbol) {
+                    self.withdraw_base(&a)?;
+                } else {
+                    self.retire_resident(&a)?;
+                }
             }
         }
         Ok(())
@@ -65,7 +74,7 @@ impl Account {
         let entries = self.host.assignments();
         let continuing = |symbol: &str| entries.iter().find(|a| a.symbol == symbol);
         let protected = self.conditional.resident_symbols();
-        if entries.is_empty() && protected.is_empty() {
+        if run.inputs.trigger == "empty_positions" || entries.is_empty() && protected.is_empty() {
             return Ok(());
         }
         for (symbol, weight, risk, closed) in candidates {
@@ -77,7 +86,8 @@ impl Account {
                 let Some(base) = &a.base else {
                     continue;
                 };
-                if !risk
+                if !a.retiring
+                    && !risk
                     && target
                         .is_some_and(|(net, sides)| same(base.target, net) && base.sides == sides)
                 {
@@ -89,17 +99,44 @@ impl Account {
                 if target.is_none() && !risk && !same(*weight, 0.) {
                     continue;
                 }
-                // 在任何柜台调用之前撤权并使旧检查点失效。只有需要交接的合约返回扫描范围。
-                self.retire_resident(a)?;
-                run.engine.driver().reclaim(&mut self.ledger.lock(), symbol);
+                if !protected.contains(symbol) {
+                    self.retire_resident(a)?;
+                    run.engine.driver().reclaim(&mut self.ledger.lock(), symbol);
+                    continue;
+                }
+                self.withdraw_base(a)?;
+                if self.reclaim_protected_base(run, a, base)? {
+                    continue;
+                }
             }
-            if protected.contains(symbol) && run.inputs.trigger != "empty_positions" {
-                run.engine
-                    .driver()
-                    .defer_base(symbol, "现有条件单仍占用本合约，等待保护结束后重新调仓");
+            if protected.contains(symbol) {
+                run.engine.driver().defer_base(
+                    symbol,
+                    "原保护正在接管或归属、成交尚未核清，保留保护并暂停本合约调仓",
+                );
             }
         }
         Ok(())
+    }
+
+    // 第一次定量只发起撤单扫描。第二次定量按刷新后的实际持仓交还增量，不能再次发起扫描。
+    fn reclaim_protected_base(&self, run: &Run, a: &Assignment, base: &Base) -> Result<bool> {
+        let symbol = &a.symbol;
+        let planned = run.engine.driver().can_accept_base(symbol);
+        if !planned
+            || !self.can_reclaim_protection(symbol, &a.owner)
+            || self.protection_took_over(&run.key, symbol)?
+        {
+            return Ok(false);
+        }
+        if run.engine.driver().reclaim(&mut self.ledger.lock(), symbol) {
+            return Ok(true);
+        }
+        if !self.release_base_protection(symbol, &a.owner, base.target, &run.key)? {
+            return Ok(false);
+        }
+        self.retire_resident(a)?;
+        Ok(true)
     }
 
     pub(in crate::runtime) fn stage_bases(
@@ -146,6 +183,7 @@ impl Account {
                 owner: format!("resident-{}", crate::runtime::id()),
                 symbol: symbol.clone(),
                 plugin: binding.plugin.clone(),
+                retiring: false,
                 base: Some(Base {
                     version: execution.into(),
                     target,

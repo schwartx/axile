@@ -64,17 +64,37 @@ impl Resident {
         self.session.managed.get(key).map(|r| r.owner.as_str())
     }
 
-    pub fn restore_managed(
+    // 与常驻订单共用柜台事实核对。整批核清后再更新撤单扫描的保留范围。
+    pub fn preserve_exits<'a>(
         &mut self,
+        exits: impl IntoIterator<Item = (Key, &'a str, bool, f64)>,
+    ) -> LedgerResult<()> {
+        let mut verified = std::collections::HashSet::new();
+        for (key, intent, long, quantity) in exits {
+            let side = if long {
+                OrderSide::SellClose
+            } else {
+                OrderSide::BuyClose
+            };
+            self.verify_account_order(&key, intent, side, quantity)?;
+            if self.managed_owner(&key).is_some() || !verified.insert(key) {
+                return Err(invalid("保护退出委托归属冲突"));
+            }
+        }
+        self.session.protected_exits = verified;
+        Ok(())
+    }
+
+    fn verify_account_order(
+        &self,
         key: &Key,
         owner: &str,
         side: OrderSide,
         quantity: f64,
-        unit_cost: f64,
-    ) -> LedgerResult<()> {
+    ) -> LedgerResult<crate::activity::OrderRow> {
         let row = self
             .order(key)
-            .ok_or_else(|| runtime("待恢复的常驻订单尚未核清"))?;
+            .ok_or_else(|| runtime("待恢复的账户委托尚未核清"))?;
         if row.info.direction != if side.buy() { BUY } else { SELL }
             || !crate::execution::same_fill(row.info.volume, quantity)
             || match row.info.order_offset() {
@@ -83,12 +103,24 @@ impl Resident {
                 OrderOffset::Unspecified => false,
                 OrderOffset::Unknown => true,
             }
-            || self.managed_owner(key).is_some_and(|id| id != owner)
             || self.order_execution(key).is_some_and(|id| id != owner)
-            || !unit_cost.is_finite()
-            || unit_cost < 0.
         {
-            return Err(invalid("常驻订单身份、方向或数量不符"));
+            return Err(invalid("账户委托身份、方向或数量不符"));
+        }
+        Ok(row)
+    }
+
+    pub fn restore_managed(
+        &mut self,
+        key: &Key,
+        owner: &str,
+        side: OrderSide,
+        quantity: f64,
+        unit_cost: f64,
+    ) -> LedgerResult<()> {
+        let row = self.verify_account_order(key, owner, side, quantity)?;
+        if !unit_cost.is_finite() || unit_cost < 0. {
+            return Err(invalid("常驻订单单位成本无效"));
         }
         if !side.closing() && !crate::activity::terminal(&row.status) {
             self.session

@@ -123,6 +123,19 @@ pub fn assign(
     Ok(())
 }
 
+// 交接中仍需用原归属核对保护和迟到的成交，旧实例不能重新启动或落下新的意图。
+pub fn withdraw_base(path: &str, account: i64, owner: &str) -> Result<(), AnalysisError> {
+    let changed = writer_scope::open_writer(Path::new(path))?.execute(
+        "UPDATE resident_state SET assignment=json_set(assignment,'$.retiring',json('true')),checkpoint=NULL
+         WHERE account_id=?1 AND owner=?2 AND json_type(assignment,'$.base')='object'",
+        params![account,owner],
+    ).map_err(sql)?;
+    if changed != 1 {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
 pub fn retire(path: &str, account: i64, owner: &str) -> Result<(), AnalysisError> {
     writer_scope::open_writer(Path::new(path))?
         .execute(
@@ -141,7 +154,8 @@ pub fn checkpoint(
 ) -> Result<(), AnalysisError> {
     let changed = writer_scope::open_writer(Path::new(path))?
         .execute(
-            "UPDATE resident_state SET checkpoint=?3 WHERE account_id=?1 AND owner=?2",
+            "UPDATE resident_state SET checkpoint=?3 WHERE account_id=?1 AND owner=?2
+             AND coalesce(json_extract(assignment,'$.retiring'),0)=0",
             params![account, owner, payload],
         )
         .map_err(sql)?;
@@ -166,7 +180,7 @@ impl Intent<'_> {
         let changed = writer_scope::open_writer(Path::new(path))?.execute(
             "INSERT OR IGNORE INTO resident_order(account_id,symbol,owner,intent,day,created_us,request,state)
              SELECT account_id,symbol,owner,?3,?4,?5,?6,'sending' FROM resident_state
-             WHERE account_id=?1 AND owner=?2",
+             WHERE account_id=?1 AND owner=?2 AND coalesce(json_extract(assignment,'$.retiring'),0)=0",
             params![self.account,self.owner,self.key,self.day,self.time_us,self.request.to_string()]).map_err(sql)?;
         if changed != 1 {
             return Err(conflict());
