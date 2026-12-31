@@ -24,7 +24,7 @@ const ARCHIVE: &str = "
 INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,taken,takeover,document)
 SELECT account_id,group_id,revision,symbol,execution_id,taken,takeover,
        json_remove(document, '$.bound_key', '$.floor', '$.floor_reduced', '$.entry_done', '$.awaiting_fills',
-                   '$.uncertain_cancel', '$.cancel_rejected', '$.retry_cancel', '$.clear_pending', '$.pending', '$.remaining')
+                   '$.uncertain_cancel', '$.cancel_rejected', '$.retry_cancel', '$.cancel_backoff', '$.clear_pending', '$.pending', '$.remaining')
 FROM conditional_group";
 
 pub(crate) fn split_audit(c: &Connection) -> rusqlite::Result<()> {

@@ -99,6 +99,12 @@ impl Account {
             return Ok(());
         }
         if let Action::Cancel(ref order) = action {
+            if let Some((id, until)) = &g.cancel_backoff {
+                if id == order && self.clock.ms() < *until {
+                    self.conditional_wait(&g.id, Some(format!("等待重试撤单 {id}")));
+                    return Ok(());
+                }
+            }
             self.conditional_wait(&g.id, None);
             let key = (g.symbol.clone(), order.clone());
             let result = if g.cancel_sent.contains(order) {
@@ -107,7 +113,7 @@ impl Account {
                     .and_then(|_| b.repair_order_trades(&key, None))
             } else {
                 self.update_group(&g.id, |row| {
-                    row.retry_cancel = None;
+                    row.cancel_backoff = None;
                     row.cancel_sent.insert(order.clone());
                     row.log(self.clock.ms(), format!("撤销冲突余单 {order}"));
                     Ok(())
@@ -130,9 +136,9 @@ impl Account {
                         }
                         if !g.cancel_sent.contains(order) && e.details["cancel_unknown"] != true {
                             row.cancel_sent.remove(order);
-                            let msg = format!("撤单未发出 {} · {}", order, e.message);
-                            row.log(self.clock.ms(), &msg);
-                            row.retry_cancel = Some((msg, self.clock.ms() + 5000));
+                            let now = self.clock.ms();
+                            row.log(now, format!("撤单未发出 {order} · {}", e.message));
+                            row.cancel_backoff = Some((order.clone(), now + 5000));
                             return Ok(());
                         }
                     }

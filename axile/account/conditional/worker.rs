@@ -100,6 +100,14 @@ impl Group {
         prices: &mut VecDeque<(i64, f64)>,
     ) {
         self.awaiting_fills = false;
+        if let Some((id, _)) = &self.cancel_backoff {
+            if book
+                .terminal_order(&(self.symbol.clone(), id.clone()))
+                .is_some()
+            {
+                self.cancel_backoff = None;
+            }
+        }
         if let Some(id) = &self.uncertain_cancel {
             if book
                 .terminal_order(&(self.symbol.clone(), id.clone()))
@@ -162,7 +170,11 @@ impl Group {
                 .filter(|i| !i.terminal)
                 .filter_map(|i| i.order_id.clone()),
         );
-        if let Some(order) = &self.uncertain_cancel {
+        for order in self
+            .uncertain_cancel
+            .iter()
+            .chain(self.cancel_backoff.as_ref().map(|(id, _)| id))
+        {
             if !ids.contains(order) {
                 ids.push(order.clone())
             }

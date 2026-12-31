@@ -154,8 +154,9 @@ pub struct Group {
     pub lots: Option<ExitRules>,
     #[serde(default)]
     pub assigned_today: Option<(String, f64)>,
-    #[serde(default)]
-    pub retry_cancel: Option<(String, i64)>,
+    // 仅限制同一笔未发出的撤单重试。旧快照的 retry_cancel 只有提示文本，恢复后按账本重新路由。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_backoff: Option<(String, i64)>,
     #[serde(default)]
     pub cancel_rejected: bool,
 }
@@ -409,7 +410,7 @@ impl Plan {
             price_since: ctx.now,
             lots: None,
             assigned_today: None,
-            retry_cancel: None,
+            cancel_backoff: None,
             cancel_rejected: false,
         };
         g.log(ctx.now, "创建保护组");
@@ -441,9 +442,7 @@ impl Group {
         self.active() && (self.taken() || self.blocked() || self.cancel_due(now))
     }
     pub fn pending_reason(&self) -> Option<&str> {
-        if let Some((msg, _)) = &self.retry_cancel {
-            Some(msg)
-        } else if self.awaiting_fills {
+        if self.awaiting_fills {
             Some("委托已终结，等待核对逐笔成交")
         } else if self.cancel_rejected {
             Some("柜台拒绝撤单，请核对原委托，等待终态前不重复撤单")
@@ -649,7 +648,6 @@ impl Group {
             return;
         }
         self.entry_done = true;
-        self.retry_cancel = None;
         for o in &mut self.orders {
             if o.kind == Kind::CancelEntry && o.state.active() {
                 o.state = if o.triggered_ms.is_some() {
@@ -748,15 +746,10 @@ impl Group {
             || self.unknown_send
             || self.awaiting_fills
             || self.uncertain_cancel.is_some()
-            || self
-                .retry_cancel
-                .as_ref()
-                .is_some_and(|(_, until)| now < *until)
         {
             return false;
         }
         self.cancel_due(now)
-            || self.retry_cancel.is_some()
             || (!self.blocked() && self.winner.is_some() && self.exits.iter().all(|e| e.terminal))
     }
     pub fn cancel_due(&self, now: i64) -> bool {
