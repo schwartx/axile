@@ -34,7 +34,7 @@ impl Book {
             taken_symbols: store::taken_symbols(path, id)?.into_iter().collect(),
             ..Default::default()
         };
-        for data in store::load(path, id, None)? {
+        for data in store::load_active(path, id)? {
             let g: Group = serde_json::from_str(&data)?;
             b.updated = b.updated.max(g.events.last().map_or(0, |e| e.at));
             b.groups.insert(g.id.clone(), g);
@@ -216,8 +216,8 @@ impl Account {
         Ok(())
     }
     pub fn conditional_detail(&self, id: &str) -> Result<Option<serde_json::Value>> {
-        store::load(&self.path, self.account_id, Some(id))?
-            .first()
+        store::detail(&self.path, self.account_id, id)?
+            .as_deref()
             .map(|s| serde_json::from_str(s).map_err(Into::into))
             .transpose()
     }
@@ -307,7 +307,7 @@ impl Account {
         self.update_group(id, |g| {
             if g.execution != source
                 || g.winner.is_some()
-                || !g.entry_done
+                || !g.reconciled()
                 || !g.clear_id.is_empty()
             {
                 return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
@@ -421,7 +421,11 @@ impl Account {
                     self.clock.ms(),
                     format!("主单结果未知，禁止重发 · {}", e.message),
                 ),
-                Err(e) => g.finish(self.clock.ms(), State::Invalidated, &e.message),
+                Err(e) => {
+                    // 账本已确认未发送或明确拒绝，没有待查主单。
+                    g.entry_done = true;
+                    g.finish(self.clock.ms(), State::Invalidated, &e.message);
+                }
             }
             Ok(())
         });

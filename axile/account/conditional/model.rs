@@ -127,6 +127,8 @@ pub struct Group {
     pub pending: f64,
     pub reason: String,
     pub clear_id: String,
+    #[serde(default)]
+    pub clear_pending: bool,
     pub state: String,
     pub floor: f64,
     pub bound_key: String,
@@ -323,6 +325,7 @@ impl Plan {
             pending: 0.,
             reason: String::new(),
             clear_id: String::new(),
+            clear_pending: false,
             state: if attached { "pending" } else { "active" }.into(),
             floor: ctx.floor,
             bound_key: ctx.bound_key.into(),
@@ -351,6 +354,8 @@ impl Group {
             Some("委托已终结，等待核对逐笔成交")
         } else if self.uncertain_cancel.is_some() {
             Some("撤单结果未知，保留保护并禁止重复退出")
+        } else if self.clear_pending {
+            Some("整户清仓后仍有余量或在途，需核对清仓结果")
         } else {
             None
         }
@@ -369,7 +374,22 @@ impl Group {
             self.orders[i].state = State::Blocked
         }
     }
+    // 对手方的终态、逐笔成交和撤单结果必须全部核清，持仓为零本身不足以结束保护。
+    pub fn reconciled(&self) -> bool {
+        self.entry_done
+            && !self.blocked()
+            && self.pending <= EPS
+            && self
+                .exits
+                .iter()
+                .all(|e| e.terminal && e.order_id.as_ref().is_some_and(|id| !id.is_empty()))
+    }
     pub fn finish(&mut self, now: i64, state: State, why: &str) {
+        if !self.reconciled()
+            || (self.winner.is_some() && self.remaining > EPS && self.clear_id.is_empty())
+        {
+            return;
+        }
         for (i, o) in self.orders.iter_mut().enumerate() {
             if o.state.active() {
                 o.state = if self.winner == Some(i) && self.remaining <= EPS {

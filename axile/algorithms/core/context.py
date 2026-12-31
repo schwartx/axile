@@ -478,7 +478,7 @@ class AlgorithmContext(_Leg):
         self._cancel_protection(group_id)
 
     def conditional_detail(self, group_id: str) -> dict[str, Any] | None:
-        """读取当前账户的保护组和完整审计记录。"""
+        """读取当前账户的运行中保护组或已结束组的审计记录。"""
         data = self._conditional_detail(group_id)
         return json.loads(data) if data else None
 

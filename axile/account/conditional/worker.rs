@@ -104,9 +104,9 @@ impl Group {
                     self.orders[i].state = State::Partial
                 }
             }
-            if done && self.entry_done && self.remaining <= EPS && self.reason.is_empty() {
-                self.finish(now, State::Invalidated, "保护数量已平仓")
-            }
+        }
+        if self.winner.is_some() && self.remaining <= EPS && self.clear_id.is_empty() {
+            self.finish(now, State::Invalidated, "保护数量已平仓")
         }
     }
     fn live_ids(&self) -> Vec<String> {
@@ -360,14 +360,12 @@ impl Account {
             if !g.clear_id.is_empty() && !clearing && g.active() && progress.execution_id.is_none()
             {
                 let book = self.ledger.lock();
-                if book.pending(Some(&g.symbol)).is_empty()
-                    && book
+                g.clear_pending = !book.pending(Some(&g.symbol)).is_empty()
+                    || !book
                         .position_quantities(&g.symbol)
-                        .is_ok_and(|(_, l, s, ..)| l + s <= EPS)
-                {
+                        .is_ok_and(|(_, l, s, ..)| l + s <= EPS);
+                if !g.clear_pending {
                     g.finish(now, State::Invalidated, "已核实整户清仓结果")
-                } else {
-                    g.block(now, "整户清仓后仍有余量或在途，需核对清仓结果")
                 }
             }
             let live = self.conditional_open(&g.symbol);

@@ -52,10 +52,12 @@ async def test_protection_survives_account_restart_without_client_sync(portfolio
     async with account_rpc(portfolio) as (stub, _, clock, _):
         clock.advance_to(clock.time_us() + 62_000_000)
         async with asyncio.timeout(6):
-            while (row := rows(portfolio, "conditional_group")[0])["active"]:
+            while rows(portfolio, "conditional_group"):
                 clock.advance_to(clock.time_us() + 300_000)
                 await asyncio.sleep(0.02)
+        (row,) = rows(portfolio, "conditional_audit")
         audit = json.loads(row["document"])
+        assert (row["group_id"], row["taken"], audit["state"]) == ("protected-buy", 1, "closed")
         assert (len(audit["exits"]), audit["closed"]) == (1, 10)
         assert not (await assets(stub)).positions
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_SUMMARY)

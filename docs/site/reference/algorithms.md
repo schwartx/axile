@@ -219,7 +219,7 @@ order = await ctx.submit_protected(plan, price=2999, quantity=10, retain=True)
 - `cancel_entry` 到时只撤主单余量。交易分钟从信号时刻起算，未传 `signal_ms` 时从创建时起算，跳过休市。`exit_at` 取交易分钟截止和日盘收盘预留时间中较早者。可用绝对毫秒 `at_ms` 代替 `trading_minutes`。
 - 退出规则省略 `quantity` 时保护全部归属成交，也可指定数量上限。组级 `expires_ms` 限制未触发保护的有效期，到期本身不触发平仓。
 - 对已有持仓，使用 `ctx.protect_position(plan, long=True, quantity=3, average=2998)` 并移除 `cancel_entry`。仅可分配已核实、尚未受保护的可平量。一个退出条件独立监控，多个退出条件互斥。
-- `ctx.conditional_detail(group_id)` 读取当前账户的组状态、发送意图、成交和审计，包括已结束组。`ctx.cancel_protection(group_id)` 仅允许本次执行撤销尚未触发退出且主单已核清的保护。
+- `ctx.conditional_detail(group_id)` 读取当前账户的组状态、发送意图、成交和审计。保护组结束且关联委托与成交核清后，账户立即删除运行记录，保留按组编号查询的审计和接管关系。已结束组不再恢复监控，原编号不能重用。`ctx.cancel_protection(group_id)` 仅允许本次执行撤销尚未触发退出且主单已核清的保护。
 
 每组只绑定一笔开仓委托。改价或另发新单时不能假定新委托也受原组保护。账户离线期间不能保证价格触发，详见[查看本地条件单](/guide/activity#查看本地条件单)。
 
