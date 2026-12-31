@@ -1,6 +1,7 @@
 use super::*;
 use crate::runtime::{
     broker::{Broker, QuoteUse},
+    ledger::Ledger,
     price::validation::Validation,
 };
 use axile_accounting::activity;
@@ -58,13 +59,17 @@ impl Book {
                 continue;
             }
             // 与发送登记共用保护锁。只在内存中锁定触发，柜台回调不写数据库、不报撤单。
-            let mut next = g.clone();
-            if next.entry_done {
-                next.observe(at, sample.stamp, sample.price);
+            let mut next = if g.entry_done {
+                let Some(next) = g.decision(at, Some((sample.stamp, sample.price))) else {
+                    continue;
+                };
+                next
             } else {
                 // 同批新成交可能改变止损线，沿用回放时的逐笔边界。
-                next.apply_prices(a, at, VecDeque::from([sample]));
-            }
+                let mut next = g.clone();
+                next.apply_prices(&a.ledger, &a.key, at, VecDeque::from([sample]));
+                next
+            };
             if next.blocks_orders(at) {
                 let run = a.execution_frame();
                 if run.kind != "clear_positions" {
@@ -83,17 +88,23 @@ impl Book {
 }
 
 impl Group {
-    fn apply_prices(&mut self, a: &Account, now: i64, mut prices: VecDeque<Observation>) {
-        if self.bound_key != a.key {
+    fn apply_prices(
+        &mut self,
+        ledger: &Ledger,
+        account_key: &str,
+        now: i64,
+        mut prices: VecDeque<Observation>,
+    ) {
+        if self.bound_key != account_key {
             self.block(now, "账户连接配置已变更，请核对保护归属");
             return;
         }
         if prices.len() > PRICE_LIMIT {
             self.block(now, "本组行情积压超限，需重新核对触发条件");
         }
-        self.reconcile_with_prices(&a.ledger.lock(), now, &mut prices);
+        self.reconcile_with_prices(&ledger.lock(), now, &mut prices);
         for p in prices {
-            self.observe(p.at, p.stamp, p.price);
+            self.evaluate(p.at, Some((p.stamp, p.price)));
         }
     }
 
@@ -129,7 +140,7 @@ impl Group {
                 let boundary = model::fill_ms(&time).unwrap_or(now);
                 while prices.front().is_some_and(|p| p.stamp < boundary) {
                     let p = prices.pop_front().unwrap();
-                    self.observe(p.at, p.stamp, p.price);
+                    self.evaluate(p.at, Some((p.stamp, p.price)));
                 }
             }
             self.fill(
@@ -544,7 +555,7 @@ impl Account {
             if clearing || !g.clear_id.is_empty() {
                 prices.clear();
             }
-            g.apply_prices(self, now, prices);
+            g.apply_prices(&self.ledger, &self.key, now, prices);
             let live = self.symbol_open(&g.symbol);
             if clearing && g.active() && g.clear_id.is_empty() {
                 g.clear_id = progress.execution_id.clone().unwrap_or_default();
@@ -580,7 +591,7 @@ impl Account {
                                 || (stamp == g.price_since && g.parent.is_empty())
                             {
                                 latest = Some(price);
-                                g.observe(now, stamp, price);
+                                g.evaluate(now, Some((stamp, price)));
                             } else if g.opened > EPS {
                                 warning = Some("等待成交后的有效行情".into());
                             }

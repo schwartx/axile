@@ -688,32 +688,32 @@ impl Group {
     fn can_monitor(&self) -> bool {
         self.active() && self.clear_id.is_empty() && self.reason.is_empty() && !self.imported
     }
-    pub fn observe(&mut self, now: i64, quote_ms: i64, price: f64) {
-        if quote_ms < self.price_since {
-            return;
-        }
-        self.evaluate(now, Some(price));
-        for o in &mut self.orders {
-            if o.triggered_ms == Some(now) && o.evidence.is_some() && o.quote_ms.is_none() {
-                o.quote_ms = Some(quote_ms);
-            }
+    pub fn evaluate(&mut self, now: i64, quote: Option<(i64, f64)>) {
+        if let Some(next) = self.decision(now, quote) {
+            *self = next;
         }
     }
-    pub fn evaluate(&mut self, now: i64, price: Option<f64>) {
-        if !self.can_monitor() || self.winner.is_some() {
-            return;
+
+    // 推送与回放共用一次判定。未命中时不复制历史成交、退出委托和日志。
+    pub fn decision(&self, now: i64, quote: Option<(i64, f64)>) -> Option<Self> {
+        if !self.can_monitor()
+            || self.winner.is_some()
+            || quote.is_some_and(|(stamp, _)| stamp < self.price_since)
+        {
+            return None;
         }
-        let expired = self.expires_ms.is_some_and(|t| now >= t);
-        if expired {
-            if self.entry_done {
-                self.finish(now, State::Expired, "保护有效期结束");
+        if self.expires_ms.is_some_and(|t| now >= t) {
+            if !self.entry_done {
+                return None;
             }
-            return;
+            let mut next = self.clone();
+            next.finish(now, State::Expired, "保护有效期结束");
+            return Some(next);
         }
+        let price = quote.map(|(_, price)| price);
+        let mut decision = None;
         let mut hits = Vec::new();
-        for i in 0..self.orders.len() {
-            let o = &mut self.orders[i];
-            let cancel = o.kind == Kind::CancelEntry;
+        for (i, o) in self.orders.iter().enumerate() {
             if o.state != State::Monitoring {
                 continue;
             }
@@ -737,31 +737,34 @@ impl Group {
             if !hit {
                 continue;
             }
-            o.state = State::Triggered;
-            o.triggered_ms = Some(now);
-            o.evidence = price;
-            let key = o.id.clone();
-            self.log(now, format!("{key} 已触发"));
-            if cancel {
-                continue;
+            let next = decision.get_or_insert_with(|| self.clone());
+            let order = &mut next.orders[i];
+            order.state = State::Triggered;
+            order.triggered_ms = Some(now);
+            order.evidence = price;
+            order.quote_ms = quote.map(|(stamp, _)| stamp);
+            next.log(now, format!("{} 已触发", o.id));
+            if o.kind != Kind::CancelEntry {
+                hits.push(i);
             }
-            hits.push(i);
         }
+        let mut next = decision?;
         // 同一个采样点保留全部命中证据。止损优先，其次定时退出，再按声明顺序。
         if let Some(i) = hits.into_iter().min_by_key(|&i| match self.orders[i].kind {
             Kind::StopLoss => 0,
             Kind::ExitAt => 1,
             _ => 2,
         }) {
-            self.winner = Some(i);
-            self.state = "exiting".into();
-            for (n, other) in self.orders.iter_mut().enumerate() {
+            next.winner = Some(i);
+            next.state = "exiting".into();
+            for (n, other) in next.orders.iter_mut().enumerate() {
                 if n != i && other.state.active() {
                     other.state = State::Invalidated
                 }
             }
-            self.reprice(now);
+            next.reprice(now);
         }
+        Some(next)
     }
     pub fn can_dispatch(&self, now: i64) -> bool {
         if !self.can_monitor()
