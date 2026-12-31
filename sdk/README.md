@@ -1,6 +1,6 @@
 # Axile 原生执行算法 SDK v1
 
-公共协议见 [axile_plugin.h](include/axile_plugin.h)。账户执行引擎和 sim 使用同一加载器、请求协议和插件二进制。Rust SDK 只依赖底层 ABI 声明，官方 [SINGLE-MAKER](../plugins/single-maker) 也按第三方插件方式构建。
+公共协议见 [axile_plugin.h](include/axile_plugin.h)。账户执行引擎和 sim 使用同一加载器、请求协议和插件二进制。Rust SDK 依赖底层 ABI 声明和 futures-util，官方 [SINGLE-MAKER](../plugins/single-maker) 也按第三方插件方式构建。
 
 ## 使用和回退
 
@@ -59,11 +59,31 @@ Schema 使用 JSON Schema 的对象子集。支持 properties、required、addit
 
 1. 宿主用 ABI 版本及结构容量初始化函数表，调用 axile_plugin_init 并核对全部必需函数、ID、版本。ABI v1 字段只允许在尾部追加。插件只能写入宿主声明的容量。每个库可以有多个实例。
 2. create 接收 UTF-8 参数 JSON、合约名和交易规则 JSON。首次 on_event 收到 AX_START，ticket 为零，包含买卖方向、开平、初始数量、目标、最小价位和宿主单调起点。
-3. 每次 on_event 用 host->request 提交一个后续动作并返回。宿主只在成功返回后执行动作。返回的 op 和 ticket 对应该次请求及当时的 token。请求可以立即完成，宿主仍在回调退出后才投递结果。每个实例至多一个挂起动作。
+3. 每次 on_event 可多次调用 host->submit 或 host->withdraw。回调成功退出后宿主才执行动作，立即完成的结果也排队交付。返回时必须明确 AX_FINISH 或至少保留一个未交付结果的请求。旧插件可继续使用 host->request，每次只提交一个动作，事件 ticket 回显当次 token。
 4. AX_QUOTE 返回买一、卖一、最新价和有效标志。报单关联原始决策帧。AX_PROGRESS 返回已成交、在途、剩余、可用量和持仓确认状态。position 数组依次为净仓、多仓、空仓、可平多、可平空，confirmed 为零时不可依赖这些数值。AX_ORDER 查询当前执行腿的逻辑委托。AX_TRADE 等待下一笔已核销成交。AX_WAIT_ORDER 可用 or_quote 同时观察新行情，status 包括 filled、cancelled、rejected、quote、timeout。AX_TIMER 和 AX_WAIT_QUOTE 使用同一宿主时钟。
 5. AX_LIMIT、AX_MARKET 和 AX_REPLACE 数量为零时由宿主按可用余量定量。先 AX_PREPARE_REPLACE，等待 cancelled 后重新读取行情，再用原句柄 AX_REPLACE。撤中成交、额度递延、成交归属、最小数量和发送授权由账户引擎处理。插件不得自行补算可报余额。deadline 使用绝对单调秒数，零不是无限等待。
 6. AX_TRACE 记录非敏感消息。AX_FINISH 正常结束，失败时填写 code、message、blocked。异步失败由宿主在事件中携带同类字段及 retry_after，负值表示没有重试建议。请求本身的负返回码表示无效输入、过期令牌、不支持能力或回调失败。扩展通过 extension 按编号和版本请求，v1 遇到未提供的能力返回 AX_UNSUPPORTED。
 7. 强制停止时宿主撤销挂起等待、失效令牌、调用 stop 并最终 destroy。主动完成后直接 destroy。交易侧清理与核销继续由宿主承担。库在全部实例销毁前保持加载。
+
+## 并发和取消
+
+清单 required 声明 concurrent，使用前核对宿主函数表、请求和事件的 size。C 示例见 [passive.c](examples/minimal-c/passive.c)，Rust 示例见 [concurrent.rs](rust/examples/concurrent.rs)。
+
+- token 仅在当前线程的本次回调中有效。submit 的 request_id 由插件分配，必须非零且不能与未完成请求重复。事件回显 request_id 和 op。Driver 的内部票据由宿主维护。每实例最多 4096 个未完成请求，每轮连续同步动作上限 4096。
+- 按提交顺序向同一个 Driver 登记操作。各等待有独立截止时间，同一笔成交只交付给一个 AX_TRADE 等待者。AX_WAIT_QUOTE 成功时附带最新盘口。宿主按 Driver 完成顺序交付，单实例回调始终串行。
+- withdraw(token, request_id) 抑制尚未交付的结果，包括同批已就绪的结果。同次回调内提交后又撤回的动作不会进入 Driver。已交付或已撤回的编号返回 AX_STALE。撤回订单等待保留原挂单，撤销挂单需要 AX_CANCEL。撤回报单请求时，未发送部分丢弃，已进入柜台的部分由 Driver 等待回执并按归属收回。
+- 各独立决策分支使用不同的 quote_scope（0 到 4095）。每个分支用自己最后读取的行情作为下次报单依据，报单时消费该快照。Rust 默认使用 0，可用 ctx.branch(1) 等创建独立行情上下文。clone 共享同一编号。
+- Rust SDK 提供 join!、try_join! 和 select_biased!。使用 FutureExt::fuse() 组合等待，丢弃未完成的请求 Future 自动触发撤回。next_quote、next_trade、until 接受宿主绝对单调秒数，sleep 接受相对秒数。行情和成交等待超时返回 Ok(None)。
+
+```rust
+use axile_plugin_sdk::try_join;
+
+let deadline = ctx.now() + 5.;
+let (first, second) = try_join!(
+    ctx.wait(order_a, deadline, false),
+    ctx.wait(order_b, deadline, false)
+)?;
+```
 
 ## 所有权与信任边界
 
@@ -71,4 +91,4 @@ Schema 使用 JSON Schema 的对象子集。支持 properties、required、addit
 
 只安装受信任的本机代码。进程内动态库具有进程权限，错误的指针、死循环、abort 或未捕获的异常可破坏整个账户进程。令牌和订单归属校验只保护正常接口调用。SDK 使用 unwind 构建并捕获 Rust panic；自行构建的 panic=abort 产物无法恢复。
 
-Rust 开发者实现 axile_plugin_sdk::Algorithm 并调用 export_plugin!。SDK 在每次宿主回调内轮询一次 Future。只等待 Context 提供的操作，禁止依赖自行唤醒的异步运行时。所有 Future 和内存分配都留在插件内部。
+Rust 开发者实现 axile_plugin_sdk::Algorithm 并调用 export_plugin!。SDK 按请求唤醒对应 Future，并在交还宿主前处理组合器的同步唤醒。只等待 Context 提供的操作，禁止依赖自行唤醒的异步运行时。所有 Future 和内存分配都留在插件内部。

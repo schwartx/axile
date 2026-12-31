@@ -1,6 +1,5 @@
 use super::{
     abi::Request,
-    failure, receipt,
     task::{condition, Execution, Task, Yield},
     Plan,
 };
@@ -50,6 +49,13 @@ impl Execution for Leg {
     fn send(&mut self, intent: Intent, deadline: f64, q: Option<PriceData>) -> Result<u64> {
         self.feed.lock().unwrap().request(intent, Some(deadline), q)
     }
+    fn withdraw(&mut self, ticket: u64) {
+        self.run
+            .engine
+            .driver()
+            .withdraw(&self.run.key, self.command.leg, ticket);
+        self.feed.lock().unwrap().forget(ticket);
+    }
     fn watch(&mut self, r: &Request) -> Result<Watch> {
         // Consume/check/register under the same lock order as the Python adapter.
         let feed = self.feed.lock().unwrap();
@@ -72,13 +78,19 @@ impl Execution for Leg {
     }
 }
 
+#[derive(Default)]
+struct Running {
+    // One owner for each instance, irrespective of its number of tickets.
+    owners: HashMap<u64, u64>,
+    legs: HashMap<u64, (Leg, Task)>,
+}
 pub struct Router {
     python: Arc<dyn Algorithms>,
     uses_python: std::sync::atomic::AtomicBool,
     plans: Mutex<HashMap<String, Arc<Plan>>>,
     // Freeze a resolved implementation for every symbol using this configuration.
     cache: Mutex<HashMap<(Value, String, String), Arc<Plan>>>,
-    pending: Mutex<HashMap<u64, (Leg, Task)>>,
+    pending: Mutex<Running>,
 }
 impl Router {
     pub fn new(python: Arc<dyn Algorithms>) -> Self {
@@ -93,9 +105,12 @@ impl Router {
     fn resume(&self, mut leg: Leg, mut task: Task) -> Result<()> {
         let _trace = crate::runtime::trace::observe(leg.run.engine.trace_leg(leg.command.leg));
         match task.drive(&mut leg)? {
-            Yield::Pending(ticket) => {
+            Yield::Pending => {
                 leg.run.control.wake.notify_one();
-                self.pending.lock().unwrap().insert(ticket, (leg, task));
+                let mut running = self.pending.lock().unwrap();
+                let id = leg.command.leg;
+                running.owners.extend(task.tickets().map(|t| (t, id)));
+                running.legs.insert(id, (leg, task));
             }
             Yield::Finished(issue) => {
                 leg.feed.lock().unwrap().close();
@@ -145,18 +160,34 @@ impl Algorithms for Router {
     }
     fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
         let mut python = Vec::new();
-        for n in notices {
-            let pending = self.pending.lock().unwrap().remove(&n.ticket);
-            if let Some((leg, mut task)) = pending {
+        let mut ready = Vec::new();
+        {
+            let mut running = self.pending.lock().unwrap();
+            let mut touched = std::collections::HashSet::new();
+            for n in notices {
+                let Some(id) = running.owners.remove(&n.ticket) else {
+                    python.push(n);
+                    continue;
+                };
+                let (leg, task) = running.legs.get_mut(&id).unwrap();
                 leg.feed.lock().unwrap().forget(n.ticket);
-                receipt(&mut task.event, n.status, n.handle, n.trade.as_ref());
-                if let Some(f) = n.error {
-                    failure(&mut task.event, &f);
+                task.complete(&n)?;
+                if touched.insert(id) {
+                    ready.push(id);
                 }
-                self.resume(leg, task)?;
-            } else {
-                python.push(n)
             }
+        }
+        // Drain one leg at a time in first-notice order, outside the mutex.
+        for id in ready {
+            let (leg, task) = {
+                let mut running = self.pending.lock().unwrap();
+                let pair = running.legs.remove(&id).unwrap();
+                for t in pair.1.tickets() {
+                    running.owners.remove(&t);
+                }
+                pair
+            };
+            self.resume(leg, task)?;
         }
         if python.is_empty() || !self.uses_python.load(std::sync::atomic::Ordering::Acquire) {
             Ok(())
@@ -172,14 +203,9 @@ impl Algorithms for Router {
     }
     fn close(&self) -> Result<()> {
         let pending = std::mem::take(&mut *self.pending.lock().unwrap());
-        for (ticket, (leg, _task)) in pending {
-            leg.run
-                .engine
-                .driver()
-                .withdraw(&leg.run.key, leg.command.leg, ticket);
-            let mut feed = leg.feed.lock().unwrap();
-            feed.forget(ticket);
-            feed.close();
+        for (mut leg, mut task) in pending.legs.into_values() {
+            task.stop(&mut leg);
+            leg.feed.lock().unwrap().close();
         }
         if self.uses_python.load(std::sync::atomic::Ordering::Acquire) {
             self.python.close()

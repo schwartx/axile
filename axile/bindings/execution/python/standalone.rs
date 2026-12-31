@@ -28,7 +28,7 @@ pub(super) struct StandaloneExecution {
     tick: f64,
     pending: Option<Command>,
     plan: Option<Arc<native::Plan>>,
-    task: Option<(u64, std::sync::Mutex<Task>)>,
+    task: Option<std::sync::Mutex<Task>>,
 }
 
 #[pymethods]
@@ -89,47 +89,25 @@ impl StandaloneExecution {
         Ok(self.plan.as_ref().map(|p| p.identity.to_string()))
     }
     fn stop_plugin(&mut self) {
-        if let Some((ticket, _)) = self.task.take() {
-            self.withdraw(ticket)
+        if let Some(task) = self.task.take() {
+            for ticket in task.into_inner().unwrap().tickets() {
+                self.withdraw(ticket);
+            }
         }
         self.plan = None;
     }
-    #[pyo3(signature=(ctx,now,ticket,reply=None,issue=None))]
-    fn plugin_step(
-        &mut self,
-        ctx: &Bound<'_, PyAny>,
-        now: f64,
-        ticket: u64,
-        reply: Option<(&str, u64, Option<PyRef<'_, PyTrade>>)>,
-        issue: Option<Failure>,
-    ) -> PyResult<(u64, Option<Failure>)> {
-        let mut task = if ticket == 0 {
+
+    fn plugin_step(&mut self, ctx: &Bound<'_, PyAny>, now: f64) -> PyResult<()> {
+        let mut task = if let Some(task) = self.task.take() {
+            task.into_inner().unwrap()
+        } else {
             let plan = self
                 .plan
                 .take()
                 .ok_or_else(|| PyRuntimeError::new_err("插件尚未选择或已启动"))?;
             let symbol = ctx.getattr("symbol")?.extract::<String>()?;
             Task::start(plan, &symbol, b"{}", self.tick, self.progress()?.row).map_err(to_py)?
-        } else {
-            if self.task.as_ref().map(|t| t.0) != Some(ticket) {
-                return Err(PyRuntimeError::new_err("插件票据失效"));
-            }
-            self.task.take().unwrap().1.into_inner().unwrap()
         };
-        if let Some((status, handle, t)) = reply {
-            native::receipt(&mut task.event, status, handle, t.as_ref().map(|v| &v.row));
-        }
-        if let Some((code, message, blocked, retry_after)) = issue {
-            native::failure(
-                &mut task.event,
-                &axile_accounting::engine::Failure {
-                    code,
-                    message,
-                    blocked,
-                    retry_after,
-                },
-            );
-        }
         match task
             .drive(&mut Replay {
                 engine: self,
@@ -138,12 +116,13 @@ impl StandaloneExecution {
             })
             .map_err(to_py)?
         {
-            Yield::Pending(id) => {
-                self.task = Some((id, std::sync::Mutex::new(task)));
-                Ok((id, None))
-            }
-            Yield::Finished(f) => Ok((0, f.map(|f| (f.code, f.message, f.blocked, f.retry_after)))),
+            Yield::Pending => self.task = Some(std::sync::Mutex::new(task)),
+            Yield::Finished(issue) => self
+                .driver
+                .strategy_finished(RUN, self.leg, issue)
+                .map_err(error)?,
         }
+        Ok(())
     }
     fn advance(&mut self, py: Python<'_>, now: f64, ms: i64) -> PyResult<(Vec<Notice>, Py<PyAny>)> {
         let mut book = self.ledger.lock();
@@ -153,14 +132,17 @@ impl StandaloneExecution {
                 .driver
                 .advance(&mut book, &mut self.risk, RUN, now, ms)
                 .map_err(error)?;
-            notices.extend(batch.completed.into_iter().map(|n| {
-                (
+            for n in batch.completed {
+                if let Some(task) = self.task.as_mut() {
+                    task.get_mut().unwrap().complete(&n).map_err(to_py)?;
+                }
+                notices.push((
                     n.ticket,
                     (n.status, n.handle, n.trade.map(PyTrade::from)),
                     n.error
                         .map(|f| (f.code, f.message, f.blocked, f.retry_after)),
-                )
-            }));
+                ));
+            }
             debug_assert!(batch.commands.len() <= 1);
             let Some(cmd) = batch.commands.into_iter().next() else {
                 let state = if batch.finished { "finished" } else { "wait" };
@@ -485,6 +467,10 @@ impl Execution for Replay<'_, '_> {
                 .map_err(from_py)?;
         }
         Ok(ticket)
+    }
+    fn withdraw(&mut self, ticket: u64) {
+        self.engine.withdraw(ticket);
+        let _ = self.ctx.call_method1("_forget", (ticket,));
     }
     fn watch(&mut self, r: &Request) -> HostResult<Watch> {
         let unread = self

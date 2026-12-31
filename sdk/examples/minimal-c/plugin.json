@@ -1,6 +1,6 @@
 {
   "id":"example.passive", "version":"1.0.0", "kind":"algorithm", "method":"PASSIVE-C",
   "language":"c", "lifecycle":"task", "entry":"axile_plugin_init", "library":"passive",
-  "abi_min":1, "abi_max":1, "required":["quote","limit","trade","order","cancel"],
+  "abi_min":1, "abi_max":1, "required":["quote","limit","trade","order","cancel","timer","concurrent"],
   "schema":"params.schema.json"
 }

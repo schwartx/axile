@@ -159,6 +159,7 @@ name = "axile-plugin-sdk"
 version = "1.0.0"
 dependencies = [
  "axile-plugin-sys",
+ "futures-util",
 ]
 
 [[package]]

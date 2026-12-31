@@ -15,6 +15,7 @@ static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, con
     if (host->abi != AXILE_ABI || host->size < sizeof(*host) || e->size < sizeof(*e)) return AX_INVALID;
     AxileRequestV1 r = {0};
     r.size = sizeof(r);
+    r.request_id = e->request_id + 1;
     /* A token from the previous callback must never enqueue another action. */
     if (s->last_token && host->request(s->last_token, &r) != AX_STALE) return AX_FAILED;
     s->last_token = token;
@@ -37,9 +38,18 @@ static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, con
             break;
         case AX_LIMIT:
             s->order = e->handle;
+            /* Stop waiting on the first trade or a shorter timer. */
             r.op = AX_TRADE;
+            r.request_id = 10;
+            if (host->submit(token, &r) != AX_OK) return AX_FAILED;
+            r.request_id = 11;
+            r.op = AX_TIMER;
+            r.deadline = s->deadline - 0.25;
             break;
+        case AX_TIMER:
         case AX_TRADE:
+            if (host->withdraw(token, e->request_id == 10 ? 11 : 10) != AX_OK) return AX_FAILED;
+            r.request_id = 12;
             r.op = AX_ORDER;
             break;
         case AX_ORDER:
@@ -51,7 +61,7 @@ static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, con
             break;
         default: return AX_INVALID;
     }
-    return host->request(token, &r);
+    return host->submit(token, &r);
 }
 static void stop(void *instance) { (void)instance; }
 AXILE_EXPORT int32_t axile_plugin_init(AxilePluginV1 *out) {

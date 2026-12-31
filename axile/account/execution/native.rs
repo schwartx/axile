@@ -9,7 +9,8 @@ pub use axile_plugin_sys as abi;
 pub use loader::{catalog, set_paths, Plan};
 pub use router::Router;
 use std::{
-    cell::Cell,
+    cell::RefCell,
+    collections::HashSet,
     ffi::c_void,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -18,18 +19,70 @@ use std::{
 };
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+// Transfer the live ids into the callback scope. No plugin can retain a Rust
+// reference, and no driver/ledger lock is held while foreign code is running.
+#[derive(Default)]
+struct Callback {
+    token: u64,
+    ids: HashSet<u64>,
+    actions: Vec<Action>,
+    sealed: bool,
+}
+enum Action {
+    Submit(Box<Request>),
+    Withdraw(u64),
+}
 thread_local! {
- static TOKEN:Cell<u64>=const {Cell::new(0)};
- static OUTPUT:Cell<Option<Request>>=const {Cell::new(None)};
+    static CALLBACK: RefCell<Callback> = RefCell::default();
+}
+fn scoped(token: u64, f: impl FnOnce(&mut Callback) -> i32) -> i32 {
+    CALLBACK.with_borrow_mut(|c| {
+        if token == 0 || c.token != token || c.sealed {
+            STALE
+        } else if c.actions.len() >= 4096 {
+            FAILED
+        } else {
+            f(c)
+        }
+    })
+}
+unsafe extern "C" fn request(token: u64, r: *const Request) -> i32 {
+    scoped(token, |c| {
+        if !c.ids.is_empty() || !c.actions.is_empty() {
+            return INVALID;
+        }
+        // Legacy plugins may have been built before the concurrent tail was added.
+        const PREFIX: usize = std::mem::offset_of!(Request, request_id);
+        if r.is_null() || ((*r).size as usize) < PREFIX {
+            return INVALID;
+        }
+        let mut legacy = Request::default();
+        std::ptr::copy_nonoverlapping(
+            r.cast::<u8>(),
+            std::ptr::addr_of_mut!(legacy).cast::<u8>(),
+            PREFIX,
+        );
+        legacy.request_id = token;
+        let result = enqueue(c, legacy);
+        if result == 0 {
+            c.sealed = true;
+        }
+        result
+    })
 }
 unsafe extern "C" fn submit(token: u64, request: *const Request) -> i32 {
-    if token == 0 || TOKEN.get() != token {
-        return STALE;
-    }
-    if request.is_null() || (*request).size < std::mem::size_of::<Request>() as u32 {
+    scoped(token, |c| {
+        if request.is_null() || (*request).size < std::mem::size_of::<Request>() as u32 {
+            return INVALID;
+        }
+        enqueue(c, *request)
+    })
+}
+fn enqueue(c: &mut Callback, r: Request) -> i32 {
+    let id = r.request_id;
+    if id == 0 || c.ids.contains(&id) || c.ids.len() >= 4096 || r.quote_scope >= 4096 {
         return INVALID;
     }
-    let r = *request;
     if !(QUOTE..=FINISH).contains(&r.op) {
         return UNSUPPORTED;
     }
@@ -42,27 +95,45 @@ unsafe extern "C" fn submit(token: u64, request: *const Request) -> i32 {
     {
         return INVALID;
     }
-    TOKEN.set(0);
-    OUTPUT.set(Some(r));
+    c.sealed = r.op == FINISH;
+    c.ids.insert(id);
+    c.actions.push(Action::Submit(Box::new(r)));
     0
 }
+unsafe extern "C" fn withdraw(token: u64, id: u64) -> i32 {
+    scoped(token, |c| {
+        if !c.ids.remove(&id) {
+            return STALE;
+        }
+        // A request dropped before callback return must never reach the broker.
+        if let Some(i) = c
+            .actions
+            .iter()
+            .position(|a| matches!(a, Action::Submit(r) if r.request_id == id))
+        {
+            c.actions.remove(i);
+        } else {
+            c.actions.push(Action::Withdraw(id));
+        }
+        0
+    })
+}
 unsafe extern "C" fn extension(token: u64, _: u32, _: u32, _: *mut *const c_void) -> i32 {
-    if token == 0 || TOKEN.get() != token {
-        STALE
-    } else {
-        UNSUPPORTED
-    }
+    scoped(token, |_| UNSUPPORTED)
 }
 static HOST: Host = Host {
     abi: ABI,
     size: std::mem::size_of::<Host>() as u32,
-    request: Some(submit),
+    request: Some(request),
+    submit: Some(submit),
+    withdraw: Some(withdraw),
     extension: Some(extension),
 };
 pub struct Instance {
     plan: Arc<Plan>,
     ptr: *mut c_void,
-    expected: Option<(u64, u32)>,
+    ids: HashSet<u64>,
+    finished: bool,
 }
 // The v1 contract allows thread migration. Only &mut self can enter the plugin.
 unsafe impl Send for Instance {}
@@ -81,33 +152,36 @@ impl Instance {
         Ok(Self {
             plan,
             ptr,
-            expected: Some((0, START)),
+            ids: HashSet::new(),
+            finished: false,
         })
     }
-    pub fn step(&mut self, event: &Event) -> Result<(u64, Request)> {
-        if self.expected != Some((event.ticket, event.op)) {
-            return Err(Error::invalid("插件票据失效"));
+    fn step(&mut self, event: &Event) -> Result<Vec<Action>> {
+        if event.op != START && !self.ids.remove(&event.request_id) {
+            return Err(Error::invalid("插件请求已失效"));
         }
-        self.expected = None;
         let token = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        TOKEN.set(token);
+        let previous = CALLBACK.replace(Callback {
+            token,
+            ids: std::mem::take(&mut self.ids),
+            ..Default::default()
+        });
         let result = unsafe { self.plan.api.on_event.unwrap()(self.ptr, &HOST, token, event) };
-        TOKEN.set(0);
-        let output = OUTPUT.take();
+        let callback = CALLBACK.replace(previous);
         if result != 0 {
             return Err(Error::invalid(format!("插件回调失败 {result}")));
         }
-        let r = output.ok_or_else(|| Error::invalid("插件未提交后续动作"))?;
-        if r.op != FINISH {
-            self.expected = Some((token, r.op));
+        self.ids = callback.ids;
+        if self.ids.is_empty() {
+            return Err(Error::invalid("插件没有挂起请求且未结束"));
         }
-        Ok((token, r))
+        Ok(callback.actions)
     }
 }
 impl Drop for Instance {
     fn drop(&mut self) {
         unsafe {
-            if self.expected.is_some() {
+            if !self.finished {
                 self.plan.api.stop.unwrap()(self.ptr);
             }
             self.plan.api.destroy.unwrap()(self.ptr);

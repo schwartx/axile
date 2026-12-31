@@ -244,6 +244,7 @@ impl Plan {
                     | "cancel"
                     | "replace"
                     | "timer"
+                    | "concurrent"
                     | "trade"
                     | "trace"
             ) {
