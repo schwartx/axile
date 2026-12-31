@@ -681,6 +681,18 @@ impl Driver {
         self.stop.get_or_insert(cancel);
         Ok(())
     }
+
+    fn withdrawn(&self, book: &Resident, cmd: &Command) -> LedgerResult<bool> {
+        if cmd.leg == 0 {
+            return Ok(false);
+        }
+        let orders = &self.instance(cmd.leg)?.orders;
+        let key = match &cmd.action {
+            Action::Cancel(k, _) | Action::Reconcile(k) | Action::Trades(k) => Some(k),
+            _ => None,
+        };
+        Ok(orders.preempted() && !orders.cleaning(book, key))
+    }
     /// 报撤进入额度队列、重新获准和实际发送共用同一份意图。已终态的撤单无需再发。
     fn check_command(
         &self,
@@ -712,7 +724,7 @@ impl Driver {
                 "发送意图已失效",
             ));
         };
-        if job.orders.preempted()
+        if (job.orders.preempted() && !job.orders.cleaning(book, cancel))
             || (cancel.is_none() && (job.orders.returned || job.orders.retiring()))
         {
             return Err(Failure::blocked("COMMON.EXECUTION.CANCELLED", "策略已退出"));

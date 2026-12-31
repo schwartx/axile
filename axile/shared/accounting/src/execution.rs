@@ -380,6 +380,7 @@ impl Resident {
         }
         let reservation = Reservation {
             managed: None,
+            attached: false,
             leg,
             handle: order.handle,
             parent: order.parent.clone(),
@@ -457,6 +458,21 @@ impl Resident {
             None
         };
         Ok((order.qty, replacement))
+    }
+
+    /// 在发送登记前绑定到具体分片。柜台可能直到同步回执才返回委托编号。
+    pub fn attach_parent(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
+        let r = self
+            .session
+            .execution
+            .reservations
+            .get_mut(symbol)
+            .filter(|r| {
+                r.token == token && r.leg != 0 && r.opening && r.state == SendState::Reserved
+            })
+            .ok_or_else(|| runtime("保护主单与当前执行预留不符"))?;
+        r.attached = true;
+        Ok(())
     }
 
     /// 发送前按预留数量占用原单的剩余量，拆单共享同一额度。
@@ -681,6 +697,7 @@ pub struct BasePosition {
 
 pub(crate) struct Reservation {
     pub(crate) managed: Option<crate::managed::Managed>,
+    pub(crate) attached: bool,
     pub(crate) leg: u64,
     pub(crate) handle: u64,
     pub(crate) parent: Option<(String, f64)>,
@@ -810,8 +827,8 @@ impl Resident {
             let owner = self.session.execution.owned.get(&key);
             if info.direction != if r.buy { BUY } else { SELL }
                 || !same_fill(info.volume, r.qty)
-                // 空闲减仓没有 Driver 所有者。编号仍须与本次登记和账本提交标志同时匹配。
-                || owner.map(|o| o.seq) != (registered && r.managed.is_none() && (r.leg!=0 || self.session.execution.id.is_some())).then_some(token)
+                // 常驻和条件退出不属于执行腿，仍须与本次登记编号和账本提交标志同时匹配。
+                || owner.map(|o| o.seq) != (registered && r.leg != 0).then_some(token)
                 || self
                     .account
                     .orders

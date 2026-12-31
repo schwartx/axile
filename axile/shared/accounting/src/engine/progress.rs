@@ -561,7 +561,9 @@ impl Driver {
         let active = self
             .jobs
             .iter()
-            .filter(|j| j.run(self.stage) && j.instance.orders.id != 0)
+            .filter(|j| {
+                j.run(self.stage) && j.instance.orders.id != 0 && !j.instance.orders.preempted()
+            })
             .count();
         let mut capacity = self.parallel.saturating_sub(active);
         for job in &mut self.jobs {
@@ -637,7 +639,10 @@ impl Driver {
                 if next_leg && job.launch(book, now, batch) {
                     continue;
                 }
-                capacity += 1;
+                // 已中断算法的余单核对不再占用算法并发槽。
+                if !job.instance.orders.preempted() {
+                    capacity += 1;
+                }
                 if !job.instance.resting {
                     job.instance.orders.id = 0;
                 }

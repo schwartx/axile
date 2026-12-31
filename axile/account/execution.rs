@@ -102,6 +102,18 @@ impl Account {
         }
     }
 
+    pub(super) fn execution_cleaning(
+        &self,
+        run: &str,
+        key: &axile_accounting::resident::Key,
+    ) -> bool {
+        self.active_executor(run).is_ok_and(|(_, executor)| {
+            executor
+                .driver()
+                .cleaning_order(&executor.ledger.lock(), key)
+        })
+    }
+
     /// 仅供账户内已授权的触发源使用。执行编号必须与触发时观察到的编号相同。
     pub fn request_reduction(
         &self,

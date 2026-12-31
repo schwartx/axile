@@ -9,7 +9,7 @@ pub enum Cleanup {
 
 #[derive(Default)]
 pub(super) struct Shutdown {
-    symbols: VecDeque<String>,
+    symbols: VecDeque<(String, bool)>,
     orders: VecDeque<Key>,
     cancels: Vec<Cancellation>,
     unconfirmed: bool,
@@ -31,7 +31,7 @@ impl Shutdown {
         Self {
             symbols: jobs
                 .filter(|j| sent.contains(&j.symbol))
-                .map(|j| j.symbol.clone())
+                .map(|j| (j.symbol.clone(), j.orders.preempted()))
                 .collect(),
             ..Default::default()
         }
@@ -42,13 +42,22 @@ impl Shutdown {
                 self.orders.pop_front();
                 continue;
             }
+            if !self.cancels.last().is_some_and(|r| r.0 == *key) && book.session.cancel_sent(key) {
+                self.cancels.push((
+                    key.clone(),
+                    "submitted",
+                    "原撤单已发送，核对终态".into(),
+                    false,
+                    None,
+                ));
+            }
             if self.cancels.last().is_some_and(|r| r.0 == *key) {
                 return Action::Cleanup(Cleanup::Reconcile(key.clone()));
             }
             return Action::Cleanup(Cleanup::Cancel(key.clone()));
         }
-        if let Some(symbol) = self.symbols.pop_front() {
-            return Action::Cleanup(Cleanup::Query(symbol));
+        if let Some((symbol, _)) = self.symbols.front() {
+            return Action::Cleanup(Cleanup::Query(symbol.clone()));
         }
         self.finish(book)
     }
@@ -65,12 +74,17 @@ impl Shutdown {
             Cleanup::Query(symbol) => {
                 self.unconfirmed |= reply.failure.is_some() || book.unknown.contains(symbol);
                 let session = &book.session;
+                let (_, preempted) = self.symbols.pop_front().unwrap();
                 let mut orders: Vec<_> = session
                     .execution
                     .owned
-                    .keys()
-                    .filter(|k| k.0 == *symbol && session.get(k).is_some_and(|o| !o.terminal()))
-                    .cloned()
+                    .iter()
+                    .filter(|(k, owner)| {
+                        k.0 == *symbol
+                            && !(preempted && owner.attached)
+                            && session.get(k).is_some_and(|o| !o.terminal())
+                    })
+                    .map(|(k, _)| k.clone())
                     .collect();
                 orders.sort_unstable();
                 self.orders = orders.into();

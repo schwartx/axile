@@ -65,6 +65,10 @@ pub(super) struct Operation {
 }
 
 impl Operation {
+    fn cleanup(&self) -> bool {
+        self.ticket == 0 && self.cancel()
+    }
+
     fn new(ticket: u64, intent: Intent, deadline: f64) -> Self {
         Self {
             ticket,
@@ -83,6 +87,16 @@ impl Operation {
     }
     fn cancel(&self) -> bool {
         matches!(self.intent, Intent::Cancel(_) | Intent::PrepareReplace(_))
+    }
+}
+
+impl OrderSession {
+    // 抢占后唯一允许领取额度的操作是宿主清理本腿普通单。
+    pub(super) fn cleaning(&self, book: &Resident, key: Option<&Key>) -> bool {
+        self.operations.front().is_some_and(Operation::cleanup)
+            && key
+                .and_then(|k| book.session.execution.owned.get(k))
+                .is_some_and(|o| o.leg == self.id && !o.attached)
     }
 }
 
@@ -1017,10 +1031,13 @@ impl TradingInstance {
         if op.pieces.is_none() && op.intent.handle().is_some() {
             let handle = op.handle();
             let mut unresolved = None;
-            for (key, _) in book.leg_orders(self.orders.id, Some(handle)) {
+            for (key, owner) in book.leg_orders(self.orders.id, Some(handle)) {
+                if self.orders.preempted() && owner.attached {
+                    continue;
+                }
                 let order = book.account.orders[key].read();
                 if !order.terminal() {
-                    if op.cancels.insert(key.1.clone()) {
+                    if !book.session.cancel_sent(key) && op.cancels.insert(key.1.clone()) {
                         return Ok(Some(Action::Cancel(
                             key.clone(),
                             !matches!(op.intent, Intent::Cancel(_)) && op.cancels.len() == 1,
@@ -1244,14 +1261,17 @@ impl TradingInstance {
         }
         self.resolve_waits(book, now, batch);
         if self.orders.preempted() {
-            // 已派发操作先经 complete 收齐回执。未发出的改撤和自动清理都让给条件单。
-            for op in self.orders.operations.drain(..) {
+            // 已派发操作先收回执。丢弃插件意图，保留宿主对未移交挂单的撤单和补查。
+            self.orders.operations.retain(|op| {
+                if op.cleanup() {
+                    return true;
+                }
                 batch.reject(
                     op.ticket,
                     Failure::blocked("COMMON.EXECUTION.CANCELLED", "本合约已交给条件单"),
                 );
-            }
-            return Ok(self.orders.returned);
+                false
+            });
         }
         loop {
             if let Some(mut op) = self.orders.operations.pop_front() {
@@ -1320,12 +1340,17 @@ impl TradingInstance {
             }
             let mut cancel = None;
             for (key, owner) in book.leg_orders(self.orders.id, None) {
+                if self.orders.preempted() && owner.attached {
+                    continue;
+                }
                 let order = book.account.orders[key].read();
                 if order.terminal() && order.aligned() {
                     continue;
                 }
                 match self.orders.leave.get(&owner.handle) {
                     Some(LeaveOrder::CancelUnconfirmed) => continue,
+                    // 单独撤主单余量不取消显式留单。若随后触发退出，由保护组处理冲突。
+                    Some(LeaveOrder::Retain) if self.orders.preempted() => continue,
                     Some(LeaveOrder::Retain) if self.error.is_none() && !self.orders.retiring() => {
                         self.resting = true
                     }

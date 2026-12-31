@@ -412,6 +412,9 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
                 let driver = run.engine.driver();
                 let mut book = ledger.lock();
                 let _view = b.portfolio_orders(Some(symbol))?;
+                if group.is_some() {
+                    book.attach_parent(symbol, cmd.ticket)?;
+                }
                 driver
                     .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
                     .map_err(|f| Error::blocked(&f.code, f.message))

@@ -108,6 +108,16 @@ impl Account {
             return Ok(());
         }
         if let Action::Cancel(ref order) = action {
+            let key = (g.symbol.clone(), order.clone());
+            if g.entry_done
+                && progress
+                    .execution_id
+                    .as_deref()
+                    .is_some_and(|run| self.execution_cleaning(run, &key))
+            {
+                self.conditional_wait(&g.id, Some(format!("等待原执行腿收回普通委托 {order}")));
+                return Ok(());
+            }
             if let Some((id, until)) = &g.cancel_backoff {
                 if id == order && self.clock.ms() < *until {
                     self.conditional_wait(&g.id, Some(format!("等待重试撤单 {id}")));
@@ -115,7 +125,6 @@ impl Account {
                 }
             }
             self.conditional_wait(&g.id, None);
-            let key = (g.symbol.clone(), order.clone());
             let result = if g.cancel_sent.contains(order) {
                 // 重启也只查单，不重复撤销。
                 b.reconcile_order(&key, None)

@@ -346,21 +346,18 @@ impl Resident {
                     }
                 });
         }
-        if let Some(order) = run.reservations.get(&key.0).and_then(|r| r.managed.clone()) {
-            run.unclaimed.remove(&key);
-            self.session.managed.insert(key, order);
+        run.unclaimed.remove(&key);
+        // 账户级订单不随当前调仓移交。早到回报与同步回执均按同一笔预留认领。
+        if let Some(r) = run.reservations.get(&key.0).filter(|r| r.leg == 0) {
+            if let Some(order) = &r.managed {
+                self.session.managed.insert(key, order.clone());
+            } else {
+                debug_assert!(!r.opening);
+                self.session.protected_exits.insert(key);
+            }
             return;
         }
-        // 常驻委托已在上面认领。账户直接发出的减仓单由保护组核对，重算也不得扫掉。
-        if run
-            .reservations
-            .get(&key.0)
-            .is_some_and(|r| r.leg == 0 && !r.opening)
-        {
-            self.session.protected_exits.insert(key.clone());
-        }
         if run.id.is_some() {
-            run.unclaimed.remove(&key);
             let mut reserved = run.reservations.get_mut(&key.0);
             if let Some(r) = reserved.as_deref_mut() {
                 if r.leg != 0 && !self.session.identity_conflict {
@@ -378,6 +375,7 @@ impl Resident {
                 .unwrap_or_default();
             run.owned.entry(key).or_insert(session::Ownership {
                 direct: reserved.and_then(|r| r.direct()),
+                attached: reserved.is_some_and(|r| r.attached),
                 seq,
                 leg,
                 handle,

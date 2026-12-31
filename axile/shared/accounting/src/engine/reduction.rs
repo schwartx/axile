@@ -119,7 +119,7 @@ impl Driver {
         Ok(true)
     }
 
-    /// 仅中断原合约。保护组拥有撤冲突单和计算退出量的唯一权限，不创建减仓腿。
+    /// 仅中断原合约。保护组取得主单余量和退出权限，原执行腿收回未移交的普通挂单。
     pub fn preempt(&mut self, symbol: &str) {
         if self.clearing || self.stop.is_some() || self.stage == Stage::Stopping {
             return;
@@ -155,6 +155,19 @@ impl Driver {
         self.quota_watch = true;
     }
 
+    // 原腿可能已结束或留单。只有仍在运行的清理过程可以让保护组等待。
+    pub fn cleaning_order(&self, book: &Resident, key: &Key) -> bool {
+        let Some(owner) = book.session.execution.owned.get(key) else {
+            return false;
+        };
+        !owner.attached
+            && self.jobs.iter().any(|j| {
+                j.run(self.stage)
+                    && j.instance.orders.id == owner.leg
+                    && j.instance.orders.preempted()
+            })
+    }
+
     pub fn reductions(&self) -> impl Iterator<Item = &Reduction> {
         self.jobs.iter().filter_map(|j| j.reduction.as_ref())
     }
@@ -166,7 +179,9 @@ impl OrderSession {
             interrupts.push(self.id);
         }
         self.retirement = to;
-        self.leave.retain(|_, state| *state != LeaveOrder::Retain);
+        if to == Retirement::Reduction {
+            self.leave.retain(|_, state| *state != LeaveOrder::Retain);
+        }
     }
 }
 
