@@ -133,7 +133,7 @@ impl Execution for Leg {
                 quantity,
                 average,
                 tick,
-                plan,
+                (plan, account.instrument_exit_rules(self.symbol())?),
             )?;
         } else {
             let id = input["id"]

@@ -364,7 +364,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         .protection(symbol, cmd.leg, sub.intent)
         .map(|plan| {
             a.attach(
-                plan,
+                (plan, a.instrument_exit_rules(symbol)?),
                 Source::Execution(&run.key),
                 &algorithm,
                 symbol,

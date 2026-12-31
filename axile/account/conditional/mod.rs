@@ -682,44 +682,6 @@ impl Account {
             &self.config.lock().unwrap()["trade_rules"][symbol]["max_single_order_size"],
         )
     }
-    fn instrument_exit_rules(&self, symbol: &str) -> Result<ExitRules> {
-        use super::execution::pricing;
-        if self.instrument_kind() == "futures" {
-            let mut lots = ExitRules {
-                step: 1.,
-                minimum: 1.,
-                maximum: None,
-                trade_n: 0,
-                split: false,
-            };
-            if self.uses_catalog() {
-                let row = self
-                    .broker()?
-                    .specs(&[symbol.to_owned()])?
-                    .remove(symbol)
-                    .ok_or_else(|| Error::invalid("缺少合约规格"))?;
-                let config = self.config.lock().unwrap();
-                lots.split = pricing::close_policy(&config)?
-                    .resolve(symbol, &row.exchange)
-                    .split;
-                let (min, max) = row.bounds(false, false);
-                lots.minimum = min.unwrap_or(1) as f64;
-                lots.maximum = max.map(|v| v as f64);
-            }
-            return Ok(lots);
-        }
-        let header = self
-            .ledger
-            .assets(Some(symbol), self.execution_frame().execution_id.as_deref())?
-            .0;
-        pricing::Pricing::new(
-            self,
-            &header,
-            std::iter::once((symbol, 0.)),
-            &Default::default(),
-        )?
-        .exit_rules(symbol)
-    }
     // 账户内插件可保护已确认的持仓。数量必须由来源显式分配，不自动认领同合约底仓。
     pub(super) fn protect_position(
         &self,
@@ -729,7 +691,7 @@ impl Account {
         quantity: f64,
         average: f64,
         tick: f64,
-        plan: Plan,
+        (plan, lots): (Plan, ExitRules),
     ) -> Result<()> {
         let request = PositionPlan {
             symbol: symbol.to_owned(),
@@ -738,7 +700,9 @@ impl Account {
             average,
             plan,
         };
-        self.protect_batch(source, None, vec![(request, tick)])
+        self.current()?;
+        let g = self.position_group(source, source.id(), request, tick, lots)?;
+        self.register_groups(source, vec![g])
     }
 
     pub(super) fn protect_strategy(
@@ -759,38 +723,38 @@ impl Account {
             &symbols.into_iter().collect::<Vec<_>>(),
             super::broker::QuoteUse::Snapshot,
         )?;
-        let mut input = Vec::new();
+        self.current()?;
+        let owner = Source::Execution(run);
+        let source = format!("组合 {portfolio}");
+        let mut groups = Vec::with_capacity(requests.len());
         for r in requests {
             let tick = quotes
                 .get(&r.symbol)
                 .and_then(|q| q.price_tick)
                 .ok_or_else(|| Error::invalid("缺少组合保护最小价位"))?;
-            input.push((r, tick));
+            let lots = self.instrument_exit_rules(&r.symbol)?;
+            groups.push(self.position_group(owner, &source, r, tick, lots)?);
         }
-        self.protect_batch(Source::Execution(run), Some(portfolio), input)
+        self.register_groups(owner, groups)
     }
 
-    fn protect_batch(
+    fn position_group(
         &self,
         owner: Source<'_>,
-        portfolio: Option<i64>,
-        requests: Vec<(PositionPlan, f64)>,
-    ) -> Result<()> {
-        self.current()?;
-        let label = portfolio.map(|id| format!("组合 {id}"));
-        let source = label.as_deref().unwrap_or(owner.id());
-        let mut groups = Vec::with_capacity(requests.len());
-        for (r, tick) in requests {
-            if source.trim().is_empty()
-                || !super::orders::valid_symbol(&r.symbol)
-                || r.symbol.is_empty()
-                || !self.ready()?
-            {
-                return Err(Error::invalid("条件单来源、合约或账户状态无效"));
-            }
-            let lots = self.instrument_exit_rules(&r.symbol)?;
-            lots.check(&r.plan, r.quantity, self.exit_cap(&r.symbol)?)?;
-            let mut g = r.plan.prepare(Origin {
+        source: &str,
+        r: PositionPlan,
+        tick: f64,
+        lots: ExitRules,
+    ) -> Result<Group> {
+        if source.trim().is_empty()
+            || !super::orders::valid_symbol(&r.symbol)
+            || r.symbol.is_empty()
+            || !self.ready()?
+        {
+            return Err(Error::invalid("条件单来源、合约或账户状态无效"));
+        }
+        r.plan.prepare(
+            Origin {
                 now: self.clock.ms(),
                 market: self.market_schedule,
                 symbol: &r.symbol,
@@ -802,20 +766,30 @@ impl Account {
                 bound_key: &self.key,
                 quantity: r.quantity,
                 position_price: Some(r.average),
-            })?;
-            g.lots = Some(lots);
-            groups.push(g);
-        }
+            },
+            lots,
+            self.exit_cap(&r.symbol)?,
+        )
+    }
+
+    // 先在同一账本快照分配整批份额，再一次性落库。新主单要等回执，已有持仓立即监控。
+    fn register_groups(&self, owner: Source<'_>, mut groups: Vec<Group>) -> Result<()> {
         let writer = self.protection_writer();
         let b = writer.book();
+        let mut sending = Vec::new();
         for g in &groups {
             owner.check(&g.symbol)?;
+            if !g.entry_done {
+                sending.push(g.id.clone());
+            }
         }
         let changes = b.assign_groups(self, &mut groups)?;
-        drop(writer.commit_changes(b, groups, changes)?);
+        let mut b = writer.commit_changes(b, groups, changes)?;
+        b.sending.extend(sending);
         self.conditional.wake.notify_one();
         Ok(())
     }
+
     pub(super) fn cancel_protection(&self, source: Source<'_>, id: &str) -> Result<()> {
         self.current()?;
         let writer = self.protection_writer();
@@ -843,7 +817,7 @@ impl Account {
     }
     pub(super) fn attach(
         &self,
-        plan: Plan,
+        (plan, lots): (Plan, ExitRules),
         owner: Source<'_>,
         source: &str,
         symbol: &str,
@@ -853,30 +827,25 @@ impl Account {
         if sub.offset != "open" || sub.parent.is_some() {
             return Err(Error::invalid("只有新开仓主单可关联条件单"));
         }
-        let lots = self.instrument_exit_rules(symbol)?;
-        lots.check(&plan, sub.quantity, self.exit_cap(symbol)?)?;
-        let mut g = plan.prepare(Origin {
-            now: self.clock.ms(),
-            market: self.market_schedule,
-            symbol,
-            long: sub.buy,
-            tick,
-            execution: owner.id(),
-            resident: matches!(owner, Source::Resident(..)),
-            source,
-            bound_key: &self.key,
-            quantity: sub.quantity,
-            position_price: None,
-        })?;
-        g.lots = Some(lots);
+        let g = plan.prepare(
+            Origin {
+                now: self.clock.ms(),
+                market: self.market_schedule,
+                symbol,
+                long: sub.buy,
+                tick,
+                execution: owner.id(),
+                resident: matches!(owner, Source::Resident(..)),
+                source,
+                bound_key: &self.key,
+                quantity: sub.quantity,
+                position_price: None,
+            },
+            lots,
+            self.exit_cap(symbol)?,
+        )?;
         let id = g.id.clone();
-        let writer = self.protection_writer();
-        let b = writer.book();
-        owner.check(symbol)?;
-        let changes = b.assign_groups(self, std::slice::from_mut(&mut g))?;
-        let mut b = writer.commit_changes(b, vec![g], changes)?;
-        b.sending.insert(id.clone());
-        self.conditional.wake.notify_one();
+        self.register_groups(owner, vec![g])?;
         Ok(id)
     }
     fn with_takeovers<T>(

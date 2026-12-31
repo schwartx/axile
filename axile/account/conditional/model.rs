@@ -307,7 +307,7 @@ impl ExitRules {
         }
         Ok((send * self.step).min(total))
     }
-    pub fn check(&self, plan: &Plan, quantity: f64, cap: Option<u64>) -> Result<()> {
+    fn check(&self, plan: &Plan, quantity: f64, cap: Option<u64>) -> Result<()> {
         for q in std::iter::once(quantity).chain(plan.rules.iter().filter_map(|r| r.quantity)) {
             self.slice(q, q, cap)?;
         }
@@ -315,7 +315,8 @@ impl ExitRules {
     }
 }
 impl Plan {
-    pub fn prepare(self, ctx: Origin<'_>) -> Result<Group> {
+    pub fn prepare(self, ctx: Origin<'_>, lots: ExitRules, cap: Option<u64>) -> Result<Group> {
+        lots.check(&self, ctx.quantity, cap)?;
         let start = self.signal_ms.unwrap_or(ctx.now);
         let attached = ctx.position_price.is_none();
         if self.id.trim().is_empty()
@@ -436,7 +437,7 @@ impl Plan {
             takeovers: BTreeSet::new(),
             imported: false,
             price_since: ctx.now,
-            lots: None,
+            lots: Some(lots),
             assigned_today: None,
             cancel_backoff: None,
             cancel_rejected: false,

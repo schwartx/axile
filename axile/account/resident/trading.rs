@@ -2,7 +2,7 @@
 use super::{host::Assignment, *};
 use crate::runtime::{
     broker::{Broker, Placement, SendFailure},
-    conditional::{Plan, Source},
+    conditional::{ExitRules, Plan, Source},
     execution::pricing,
     ledger::snapshot,
     quota::{charge::Meter, session::Scope},
@@ -94,6 +94,7 @@ pub(super) struct Port<'a> {
 
 struct Prepared {
     direct: DirectPlan,
+    protection: Option<(Plan, ExitRules)>,
     tick: f64,
     instrument: String,
     multiplier: f64,
@@ -156,6 +157,7 @@ impl Port<'_> {
         side: OrderSide,
         quantity: f64,
         price: Option<f64>,
+        protection: Option<Plan>,
     ) -> Result<Prepared> {
         let a = self.account;
         let symbol = &self.assignment.symbol;
@@ -225,6 +227,13 @@ impl Port<'_> {
         if let Some(instrument) = &row {
             instrument.check_trading_day(a)?;
         }
+        // 附带保护的每一笔拆单使用主单取得的合约规格，进入发送区后不再查询柜台。
+        let protection = if let Some(plan) = protection {
+            let lots = pricing.exit_rules(symbol, row.as_ref())?;
+            Some((plan, lots))
+        } else {
+            None
+        };
         let band = self.assignment.base.as_ref().map(|base| BasePosition {
             net: base.target,
             opposite: if base.target > 0. {
@@ -273,6 +282,7 @@ impl Port<'_> {
         Ok(Prepared {
             risk_price: reference,
             direct,
+            protection,
             tick,
             instrument: row.map(|r| r.key()).unwrap_or_default(),
             multiplier,
@@ -295,9 +305,9 @@ impl Port<'_> {
             return Err(Error::invalid("委托需要稳定且不超过 128 字节的请求编号"));
         }
         let side = side(&json!(direction))?;
-        let prepared = self.prepare(b, side, quantity, price)?;
+        let prepared = self.prepare(b, side, quantity, price, protection)?;
         let pieces = &prepared.direct.pieces;
-        if let Some(group) = &protection {
+        if let Some((group, _)) = &prepared.protection {
             if let Some(base) = &self.assignment.base {
                 self.account.ledger.lock().check_increment(
                     &self.assignment.symbol,
@@ -318,14 +328,14 @@ impl Port<'_> {
         }
         let mut rows = Vec::new();
         for (i, piece) in pieces.iter().enumerate() {
-            let mut group = protection.clone();
-            if let Some(g) = group.as_mut().filter(|_| pieces.len() > 1) {
+            let mut group = prepared.protection.clone();
+            if let Some((g, _)) = group.as_mut().filter(|_| pieces.len() > 1) {
                 g.id = format!("{}-{}", g.id, i + 1);
             }
             let key = format!("{intent}:{i}");
             let detail = json!({"side":direction,"quantity":piece.quantity,"price":piece.price,"market":piece.market,
                 "offset":piece.offset,"unit_cost":prepared.unit_cost,"plugin":self.assignment.plugin,"base":self.assignment.base,
-                "intent":intent,"group_id":group.as_ref().map(|g|&g.id)});
+                "intent":intent,"group_id":group.as_ref().map(|(g,_)|&g.id)});
             let response = self.place(b, &prepared, piece, &key, &detail, group);
             match response {
                 Ok(id) => rows.push(
@@ -347,7 +357,7 @@ impl Port<'_> {
         sub: &Submission,
         key: &str,
         detail: &Value,
-        plan: Option<Plan>,
+        plan: Option<(Plan, ExitRules)>,
     ) -> Result<String> {
         let a = self.account;
         let Assignment { owner, symbol, .. } = self.assignment;
@@ -573,6 +583,7 @@ impl Port<'_> {
                             .map(|s| s.tick)
                     })
                     .ok_or_else(|| Error::invalid("缺少合约最小价位"))?;
+                let lots = a.instrument_exit_rules(symbol)?;
                 let _gate = a.host.gate.blocking_read();
                 if let Some(base) = &self.assignment.base {
                     a.ledger
@@ -584,7 +595,15 @@ impl Port<'_> {
                 }
                 let id = plan.id.clone();
                 self.check(false)?;
-                a.protect_position(self.source(), symbol, long, quantity, average, tick, plan)?;
+                a.protect_position(
+                    self.source(),
+                    symbol,
+                    long,
+                    quantity,
+                    average,
+                    tick,
+                    (plan, lots),
+                )?;
                 Ok(json!({"group_id":id}))
             }
             Command::CancelProtection { group_id } => {

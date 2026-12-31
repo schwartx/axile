@@ -1,7 +1,7 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
 use super::planning::{apply_bounds, volume_bounds, Bounds};
 use super::price::{validation::Validation, PriceData};
-use crate::runtime::catalog::InstrumentRules;
+use crate::runtime::{catalog::InstrumentRules, conditional::ExitRules};
 use crate::{futures_close::FuturesClosePolicy, pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
 use axile_accounting::engine::Rules;
@@ -50,6 +50,51 @@ pub(in crate::runtime) fn close_policy(
     config: &Value,
 ) -> crate::runtime::Result<FuturesClosePolicy> {
     Ok(Option::deserialize(&config["futures_close_policy"])?.unwrap_or_default())
+}
+
+impl Account {
+    pub(in crate::runtime) fn instrument_exit_rules(
+        &self,
+        symbol: &str,
+    ) -> crate::runtime::Result<ExitRules> {
+        use crate::runtime::Error;
+        if self.instrument_kind() == "futures" {
+            if !self.uses_catalog() {
+                return Ok(ExitRules::futures(None));
+            }
+            let row = self
+                .broker()?
+                .specs(&[symbol.to_owned()])?
+                .remove(symbol)
+                .ok_or_else(|| Error::invalid("缺少合约规格"))?;
+            return Ok(ExitRules::futures(Some(&row)));
+        }
+        let header = self
+            .ledger
+            .assets(Some(symbol), self.execution_frame().execution_id.as_deref())?
+            .0;
+        Pricing::new(
+            self,
+            &header,
+            std::iter::once((symbol, 0.)),
+            &Default::default(),
+        )?
+        .exit_rules(symbol, None)
+    }
+}
+
+impl ExitRules {
+    // 只保留交易所的平仓限制，账户上限在每次发送前另行读取。
+    fn futures(row: Option<&Instrument>) -> Self {
+        let (minimum, maximum) = row.map(|r| r.bounds(false, false)).unwrap_or_default();
+        Self {
+            step: 1.,
+            minimum: minimum.unwrap_or(1) as f64,
+            maximum: maximum.map(|n| n as f64),
+            trade_n: 0,
+            split: row.is_some_and(|r| crate::futures_close::split_positions(&r.exchange)),
+        }
+    }
 }
 
 impl Instrument {
@@ -397,8 +442,12 @@ impl<'a> Pricing<'a> {
     pub(in crate::runtime) fn exit_rules(
         &self,
         symbol: &str,
-    ) -> crate::runtime::Result<crate::runtime::conditional::ExitRules> {
-        use crate::runtime::{conditional::ExitRules, Error};
+        instrument: Option<&Instrument>,
+    ) -> crate::runtime::Result<ExitRules> {
+        use crate::runtime::Error;
+        if self.kind == "futures" {
+            return Ok(ExitRules::futures(instrument));
+        }
         if let Some((min, step)) = self.stock_lot(symbol) {
             return Ok(ExitRules {
                 step: step.into(),
