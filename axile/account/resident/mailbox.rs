@@ -25,6 +25,7 @@ pub(super) struct State {
     alarm: bool,
     phase: Phase,
     paused: bool,
+    subscribed: bool,
     queue: VecDeque<Pending>,
     peak: usize,
     coalesced: u64,
@@ -48,6 +49,7 @@ impl State {
             alarm: false,
             phase: Phase::Reconciling,
             paused: false,
+            subscribed: false,
             queue: VecDeque::new(),
             peak: 0,
             coalesced: 0,
@@ -65,7 +67,7 @@ impl State {
     fn live(&self) -> bool {
         !matches!(self.phase, Phase::Stopped | Phase::Failed)
     }
-    fn connected(&self) -> bool {
+    fn synchronized(&self) -> bool {
         matches!(self.phase, Phase::Running | Phase::Paused)
     }
     fn fresh(&self, spec: &Spec, now: i64) -> bool {
@@ -99,8 +101,8 @@ impl Slot {
             peak: s.peak,
             coalesced: s.coalesced,
             last_quote_us: s.last_us,
-            subscribed: s.connected(),
-            reconciled: s.connected() && s.checkpoint.processed >= s.barrier,
+            subscribed: s.subscribed,
+            reconciled: s.synchronized() && s.checkpoint.processed >= s.barrier,
             fresh: s.fresh(&self.spec, self.clock.time_us()),
             processed: s.checkpoint.processed,
             fault: s.fault.clone(),
@@ -118,6 +120,7 @@ impl Slot {
         } else {
             Phase::Stopped
         };
+        s.subscribed = false;
         s.alarm = fault.is_some();
         s.fault = fault;
         s.last_us = None;
@@ -200,7 +203,7 @@ impl Slot {
         }
         match &event {
             Event::Quote(q) => {
-                if !s.connected()
+                if !s.subscribed
                     || q.valid_until_us.is_some_and(|end| end <= now)
                     || s.last.as_ref().is_some_and(|prev| {
                         prev.timestamp > q.timestamp
@@ -211,18 +214,25 @@ impl Slot {
                 {
                     return;
                 }
+                // The stream continues while the ledger is unavailable.
+                // Remember its watermark so a duplicate cannot reopen trading.
+                s.last = Some(q.clone());
+                if !s.synchronized() {
+                    return;
+                }
                 if s.stale_at.is_some_and(|due| now >= due) {
                     s.epoch += 1;
                     self.enqueue(&mut s, Event::Stale, now);
                 }
                 let deadline = now.saturating_add(self.spec.quote_timeout_us);
                 s.stale_at = Some(q.valid_until_us.map_or(deadline, |end| end.min(deadline)));
-                s.last = Some(q.clone());
                 s.last_us = Some(now);
                 self.wake.notify_one();
             }
             Event::Position(p) => {
-                if s.position == Some(*p) {
+                // Asset and order queries can finish separately. Only the
+                // reconciled snapshot may restore a known position.
+                if !s.synchronized() || s.position == Some(*p) {
                     return;
                 }
                 if p.is_none() {
@@ -236,15 +246,34 @@ impl Slot {
         self.enqueue(&mut s, event, now);
     }
 
-    pub fn disconnect(&self) {
+    pub fn invalidate(&self) {
         let mut s = self.state.lock().unwrap();
-        if !s.connected() {
+        if !s.synchronized() {
             return;
         }
+        Self::suspend(&mut s);
+        if s.position != Some(None) {
+            s.position = Some(None);
+            self.enqueue(&mut s, Event::Position(None), self.clock.time_us());
+        }
+        self.dirty.notify_one();
+    }
+
+    pub fn disconnect(&self) {
+        let mut s = self.state.lock().unwrap();
+        if !s.subscribed {
+            return;
+        }
+        s.subscribed = false;
+        s.last = None;
+        Self::suspend(&mut s);
+        self.enqueue(&mut s, Event::Connection(false), self.clock.time_us());
+    }
+
+    fn suspend(s: &mut State) {
         s.epoch += 1;
         s.phase = Phase::Reconciling;
         s.last_us = None;
-        s.last = None;
         s.stale_at = None;
         // A queued timer hasn't run yet. Re-evaluate its original cutoff
         // after reconciliation instead of firing during the outage.
@@ -262,7 +291,6 @@ impl Slot {
                 s.timers.insert(key, timer);
             }
         }
-        self.enqueue(&mut s, Event::Connection(false), self.clock.time_us());
     }
 
     pub fn reconcile(&self, day: &str, position: PositionQuantities, open: &[OrderRow]) {
@@ -280,7 +308,10 @@ impl Slot {
         };
         s.stale_at = Some(now.saturating_add(self.spec.quote_timeout_us));
         let checkpoint = s.checkpoint.clone();
-        self.enqueue(&mut s, Event::Connection(true), now);
+        if !s.subscribed {
+            s.subscribed = true;
+            self.enqueue(&mut s, Event::Connection(true), now);
+        }
         self.enqueue(
             &mut s,
             Event::Reconciled {
@@ -305,7 +336,7 @@ impl Slot {
         }
         s.epoch += 1;
         s.paused = pause;
-        if s.connected() {
+        if s.synchronized() {
             s.phase = if pause { Phase::Paused } else { Phase::Running };
         }
         self.enqueue(
@@ -328,7 +359,7 @@ impl Slot {
             self.retire(&mut s, Some("常驻插件超时，已撤回权限".into()));
             return None;
         }
-        if !s.connected() {
+        if !s.synchronized() {
             return next;
         }
         if let Some(end) = s.stale_at {

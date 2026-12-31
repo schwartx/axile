@@ -444,7 +444,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                 a.session_changed();
             }
             "invalidate" => {
-                a.ledger.lock().invalidate();
+                a.ledger.invalidate_assets(a.ledger.lock());
                 a.balances_changed();
             }
             "cancel_rejected" => {

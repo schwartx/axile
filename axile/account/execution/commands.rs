@@ -269,11 +269,11 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
         };
         authorize(run, cmd, valuable)?;
         {
-            let mut book = a.ledger.lock();
+            let book = a.ledger.lock();
             book.require_execution(Some(&run.key))?;
             book.check_submission(symbol)?;
             charge.confirm()?;
-            book.invalidate();
+            a.ledger.invalidate_assets(book);
         }
         reference = Some(id.to_owned());
         a.balances_changed();

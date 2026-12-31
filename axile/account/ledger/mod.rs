@@ -130,11 +130,25 @@ impl Ledger {
         self.capture_invalidated(book);
     }
 
+    // Hold the book until all previous grants are revoked. Reconciliation
+    // takes the same lock before it can publish a replacement snapshot.
+    fn invalidate_residents(&self) {
+        if let Some(runtime) = self.inner.residents.get().and_then(|r| r.upgrade()) {
+            runtime.invalidate();
+        }
+    }
+
+    pub(super) fn invalidate_assets(&self, mut book: MutexGuard<'_, Resident>) {
+        book.invalidate();
+        self.invalidate_residents();
+    }
+
     pub fn invalidate_orders(&self, reason: &str) {
         let mut book = self.lock();
         let version = book.order_version();
         book.invalidate_orders(reason.into());
         if version != book.order_version() {
+            self.invalidate_residents();
             self.capture_invalidated(book);
         }
     }

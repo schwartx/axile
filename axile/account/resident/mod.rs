@@ -389,6 +389,15 @@ impl Runtime {
         self.wake.notify_one();
     }
 
+    /// Keep the market subscription and its revision. Only the account
+    /// snapshot needs to be rebuilt, independently of UI or execution work.
+    pub(in crate::runtime) fn invalidate(&self) {
+        let registry = self.registry.lock().unwrap();
+        for slot in registry.slots.values() {
+            slot.invalidate();
+        }
+    }
+
     pub fn disconnect(&self) {
         let registry = self.registry.lock().unwrap();
         self.revision.fetch_add(1, Ordering::AcqRel);

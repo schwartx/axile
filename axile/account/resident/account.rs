@@ -124,6 +124,17 @@ impl Account {
                 self.connect(false, false)?;
             }
         }
+        let reconciling = slots.iter().any(|s| s.health().phase == Phase::Reconciling);
+        // Real sessions clear order uncertainty during connection recovery.
+        // The local simulator has no login loop. A full order query must
+        // clear its ledger error before require_ready can succeed.
+        if reconciling
+            && self.plugin.manifest["signal"] == true
+            && self.ledger.read(|b| !b.complete() && b.error().is_some())
+        {
+            let _slot = self.reserve()?;
+            self.broker()?.refresh_orders(None, None)?;
+        }
         let broker = self
             .require_ready()
             .and_then(|broker| {
@@ -133,11 +144,14 @@ impl Account {
                 Ok(broker)
             })
             .inspect_err(|_| {
-                if slots.iter().any(|s| s.health().subscribed) {
+                if slots
+                    .iter()
+                    .any(|s| matches!(s.health().phase, Phase::Running | Phase::Paused))
+                {
                     self.residents.disconnect();
                 }
             })?;
-        if slots.iter().any(|s| s.health().phase == Phase::Reconciling) {
+        if reconciling {
             if self.ledger.read(|b| !b.valid() || !b.complete()) {
                 let _slot = self.reserve()?;
                 broker.assets(None, false)?;
