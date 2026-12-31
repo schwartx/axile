@@ -233,14 +233,18 @@ impl Session {
 
     // 同步快照可能已经包含部分冻结。按合约和方向补足已核清的挂单余量，只扣一次。
     pub(crate) fn apply_pending_closes(&self, positions: &mut [crate::assets::Detail]) {
+        if !self.has_outstanding() || positions.is_empty() {
+            return;
+        }
         let mut held = HashMap::<(&str, bool), f64>::new();
         for (key, report) in &self.reports {
             if !self.account_owned(key) {
                 continue;
             }
             let order = report.order.read();
-            if let Some(side) = order.close.filter(|_| !order.terminal()) {
-                *held.entry((&key.0, side > 0)).or_default() += order.frozen();
+            let frozen = order.frozen();
+            if let Some(side) = order.close.filter(|_| frozen > 0.) {
+                *held.entry((&key.0, side > 0)).or_default() += frozen;
             }
         }
         for (symbol, long, qty, free, .., facts) in positions {

@@ -81,8 +81,26 @@ impl Resident {
                 return Err(invalid("保护退出委托归属冲突"));
             }
         }
+        for key in &verified {
+            self.restore_close(key);
+        }
         self.session.protected_exits = verified;
         Ok(())
+    }
+
+    // 现货柜台可能只报告买卖。核清原指令后把平仓方向补回同一委托实体，
+    // 沿用首次查单的冻结差额，后续成交和撤单仍由回报释放。
+    fn restore_close(&mut self, key: &Key) {
+        let mut order = self.account.orders[key].write();
+        if order.terminal() || order.close.is_some() {
+            return;
+        }
+        let sign = crate::resident::sign(order.info.direction == SELL);
+        order.close = Some(sign);
+        let frozen = order.frozen();
+        drop(order);
+        self.account.adjust_frozen(&key.0, sign, frozen, true);
+        self.account.revision += 1;
     }
 
     fn verify_account_order(
@@ -122,7 +140,12 @@ impl Resident {
         if !unit_cost.is_finite() || unit_cost < 0. {
             return Err(invalid("常驻订单单位成本无效"));
         }
-        if !side.closing() && !crate::activity::terminal(&row.status) {
+        if self.session.protected_exits.contains(key) {
+            return Err(invalid("常驻委托与保护退出委托归属冲突"));
+        }
+        if side.closing() {
+            self.restore_close(key);
+        } else if !crate::activity::terminal(&row.status) {
             self.session
                 .cash_holds
                 .entry(key.clone())
