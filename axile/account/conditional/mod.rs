@@ -85,17 +85,18 @@ impl Book {
 
     fn can_publish_base(&self, symbol: &str, taken: &store::Takeovers, now: i64) -> bool {
         !taken.symbols.contains(symbol)
-            && self.require_decided(symbol, None).is_ok()
+            && self.require_decided(symbol, None, now).is_ok()
             && !self.blocks_orders(symbol, now)
     }
 
-    // 仅本次尚未授权的主单可跳过自身的排队行情，不能跳过其他组的保护。
-    fn require_decided(&self, symbol: &str, attached: Option<&str>) -> Result<()> {
+    // 待处理的行情和已到点的定时条件都由保护任务按顺序裁定。
+    // 尚未授权的主单只能跳过自身排队的行情，不能跳过撤余单或退出时间。
+    fn require_decided(&self, symbol: &str, attached: Option<&str>, now: i64) -> Result<()> {
         if self.unsaved.iter().any(|g| g.symbol == symbol)
             || self.groups.values().any(|g| {
                 g.symbol == symbol
-                    && Some(g.id.as_str()) != attached
-                    && self.prices.contains_key(&g.id)
+                    && ((Some(g.id.as_str()) != attached && self.prices.contains_key(&g.id))
+                        || g.decision(now, None).is_some())
             })
         {
             return Err(Error::unavailable("同合约保护决策尚未核清"));
@@ -825,7 +826,8 @@ impl Account {
             .cloned()
             .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
         source.check(&g.symbol)?;
-        b.require_decided(&g.symbol, None)?;
+        let now = self.clock.ms();
+        b.require_decided(&g.symbol, None, now)?;
         if g.execution != source.id()
             || b.recovering.contains_key(&g.symbol)
             || g.winner.is_some()
@@ -834,7 +836,7 @@ impl Account {
         {
             return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
         }
-        g.finish(self.clock.ms(), State::Cancelled, "来源实例撤销保护");
+        g.finish(now, State::Cancelled, "来源实例撤销保护");
         drop(writer.commit(b, g)?);
         self.conditional.wake.notify_one();
         Ok(())
@@ -967,17 +969,9 @@ impl Account {
         lock_driver: impl FnOnce() -> G,
         begin: impl FnOnce(G, &mut Resident) -> Result<()>,
     ) -> Result<()> {
-        // 保护写入完成后才能拿 Driver，随后在同一份账本上核对份额并登记发送。
-        let register = |reduction: Option<(&Book, &coordination::Side)>| {
-            let driver = lock_driver();
-            let mut ledger = self.ledger.lock();
-            if let Some((groups, key)) = reduction {
-                groups.check_reduction(&ledger, key, order, &self.key, self.clock.shanghai())?;
-            }
-            begin(driver, &mut ledger)
-        };
         if clear {
-            return register(None);
+            let driver = lock_driver();
+            return begin(driver, &mut self.ledger.lock());
         }
         let writer = self.protection_writer();
         if let Source::Execution(run) = source {
@@ -985,15 +979,14 @@ impl Account {
                 return Err(Error::unavailable("原任务已被条件单接管"));
             }
         }
-        let check = |b: &Book| {
-            b.require_decided(symbol, attached)?;
-            if b.blocks_orders(symbol, self.clock.ms()) {
+        let check = |b: &Book, now: i64| {
+            b.require_decided(symbol, attached, now)?;
+            if b.blocks_orders(symbol, now) {
                 return Err(Error::unavailable("条件单接管中，禁止继续报单"));
             }
             Ok(())
         };
         let mut b = writer.book();
-        check(&b)?;
         let reduction = (order.offset != "open")
             .then(|| (symbol.to_owned(), !order.buy))
             .filter(|key| b.allocations.contains_key(key));
@@ -1004,12 +997,13 @@ impl Account {
                 ));
             };
             if !b.allocations[key].credited.contains_key(run) {
+                check(&b, self.clock.ms())?;
                 let side = b.authorize_reduction(&self.ledger.lock(), key, run)?;
                 b = writer.commit_changes(b, vec![], [(key.clone(), side)].into())?;
-                check(&b)?;
             }
         }
         if let Some(key) = attached {
+            check(&b, self.clock.ms())?;
             let mut g = b
                 .groups
                 .get(key)
@@ -1018,11 +1012,16 @@ impl Account {
             g.parent = id.into();
             g.log(self.clock.ms(), format!("主单发送授权 {id}"));
             b = writer.commit(b, g)?;
-            // 授权落库期间其他组可能触发。最后一次检查与账本登记仍不可分割。
-            check(&b)?;
         }
-        // 触发决策和本地发送登记互斥。登记后释放锁，柜台调用及回报不持锁。
-        register(reduction.as_ref().map(|key| (&*b, key)))
+        // 落库、等待 Driver 和账本期间都可能到点。锁齐后核对同一时点的触发和份额。
+        let driver = lock_driver();
+        let mut ledger = self.ledger.lock();
+        let now = self.clock.shanghai();
+        check(&b, now.timestamp_millis())?;
+        if let Some(key) = &reduction {
+            b.check_reduction(&ledger, key, order, &self.key, now)?;
+        }
+        begin(driver, &mut ledger)
     }
     pub(super) fn parent_receipt(&self, id: &str, result: &SendResult) -> Result<()> {
         let saved = self.update_group(id, |g| {

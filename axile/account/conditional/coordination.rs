@@ -268,7 +268,7 @@ impl Book {
         let mut ids = HashSet::new();
         let mut sides = BTreeMap::new();
         for g in groups {
-            self.require_decided(&g.symbol, None)?;
+            self.require_decided(&g.symbol, None, a.clock.ms())?;
             if self.recovering.contains_key(&g.symbol) {
                 return Err(Error::unavailable("同合约保护尚未核清，暂不可分配"));
             }
@@ -428,7 +428,7 @@ impl Book {
 
     // 归属按整份合约核实。不同来源的保护、在途接管、积压行情都不能被调仓覆盖。
     pub(super) fn can_reclaim(&self, symbol: &str, owner: &str, key: &str, now: i64) -> bool {
-        self.require_decided(symbol, None).is_ok()
+        self.require_decided(symbol, None, now).is_ok()
             && !self.blocks_orders(symbol, now)
             && self
                 .groups
@@ -441,7 +441,6 @@ impl Book {
                         && g.bound_key == key
                         && !self.sending.contains(&g.id)
                         && g.exits.is_empty()
-                        && g.decision(now, None).is_none()
                 })
     }
 
