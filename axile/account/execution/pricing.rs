@@ -1,10 +1,12 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
-use super::planning::{volume_bounds, Bounds};
+use super::planning::{apply_bounds, volume_bounds, Bounds};
 use super::price::{validation::Validation, PriceData};
 use crate::runtime::catalog::InstrumentRules;
-use crate::{pb::Instrument, runtime::Account};
+use crate::{futures_close::FuturesClosePolicy, pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
+use axile_accounting::engine::Rules;
 use axile_accounting::sizing::{QuantityMinimum, Sizing, Specification};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
@@ -44,7 +46,29 @@ pub(in crate::runtime) fn order_cap(value: &Value) -> crate::runtime::Result<Opt
     Ok((limit > 0).then_some(limit as u64))
 }
 
+pub(in crate::runtime) fn close_policy(
+    config: &Value,
+) -> crate::runtime::Result<FuturesClosePolicy> {
+    Ok(Option::deserialize(&config["futures_close_policy"])?.unwrap_or_default())
+}
+
 impl Instrument {
+    pub(in crate::runtime) fn check_trading_day(
+        &self,
+        account: &Account,
+    ) -> crate::runtime::Result<()> {
+        let now = account.clock.shanghai();
+        if !self.current(&now.format("%Y%m%d").to_string())
+            || account.plugin.manifest["daily_limits"] == true
+                && self.limits_day != crate::runtime::schedule::trading_day(now)?
+        {
+            return Err(crate::runtime::Error::invalid(
+                "合约资料或涨跌停价已过期，请重新生成计划",
+            ));
+        }
+        Ok(())
+    }
+
     pub(in crate::runtime) fn bounds(&self, market: bool, opening: bool) -> Bounds {
         let positive = |n: Option<i32>| n.filter(|v| *v > 0).map(|v| v as u64);
         let (min, max, open_min, open_max) = if market {
@@ -401,17 +425,36 @@ impl<'a> Pricing<'a> {
             split: false,
         })
     }
-    pub(in crate::runtime) fn order_lots(
+    pub(in crate::runtime) fn order_rules(
         &self,
         symbol: &str,
-    ) -> Option<[axile_accounting::engine::OrderLots; 2]> {
+        model: &str,
+        tick: Option<f64>,
+        instrument: Option<&Instrument>,
+        cap: Option<u64>,
+        policy: &FuturesClosePolicy,
+    ) -> crate::runtime::Result<Rules> {
+        let mut rules = Rules {
+            stock: self.kind == "stock",
+            stock_lot: self.stock_lot(symbol),
+            lots: self.order_lots(symbol),
+            offset: model == "offset",
+            dual: model == "position_side",
+            tick,
+            ..Rules::default()
+        };
+        apply_bounds(symbol, &mut rules, instrument, cap, policy)?;
+        Ok(rules)
+    }
+
+    fn order_lots(&self, symbol: &str) -> Option<[axile_accounting::engine::OrderLots; 2]> {
         let row = self.session.get(symbol)?;
         (self.kind == "linear"
             && (row.market_quantity_step.is_some() || row.max_quantity.is_some()))
         .then(|| [row.lots(false), row.lots(true)])
     }
 
-    pub(in crate::runtime) fn stock_lot(&self, symbol: &str) -> Option<(u32, u32)> {
+    fn stock_lot(&self, symbol: &str) -> Option<(u32, u32)> {
         let row = self.securities.get(symbol)?;
         Some(match row.sec_type1 {
             8 => (10, 10),

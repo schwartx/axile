@@ -97,44 +97,17 @@ impl Leg {
 
     /// 自主实例显式给出买卖和开平，仍由 Feed 绑定行情证据、唤醒原执行器。
     pub fn submit_order(&self, order: OrderRequest, deadline: Option<f64>) -> Result<u64> {
-        self.submit_direct(order, deadline, None)
-    }
-
-    /// The adapter keeps the Leg private. Resident callbacks can only use
-    /// their own account's live grant, checked again after waiting for quota.
-    pub fn submit_resident(
-        &self,
-        permit: &crate::runtime::resident::Permit,
-        order: OrderRequest,
-        deadline: Option<f64>,
-    ) -> Result<u64> {
-        use axile_accounting::engine::OrderSide;
-        if !self.run.broker.account()?.residents.owns(permit) {
-            return Err(Error::invalid("常驻授权不属于当前账户"));
-        }
-        let opening = matches!(order.side, OrderSide::BuyOpen | OrderSide::SellOpen);
-        permit.check(self.symbol(), opening)?;
-        self.submit_direct(order, deadline, Some((permit.clone(), opening)))
-    }
-
-    fn submit_direct(
-        &self,
-        order: OrderRequest,
-        deadline: Option<f64>,
-        guard: Option<(crate::runtime::resident::Permit, bool)>,
-    ) -> Result<u64> {
         let quote = self
             .run
             .engine
             .quotes
             .get(self.symbol())
             .ok_or_else(|| Error::unavailable("执行缺少行情快照"))?;
-        let mut feed = self.feed.lock().unwrap();
-        let ticket = feed.request(Intent::Direct(order), deadline, Some(quote))?;
-        if let Some(guard) = guard {
-            feed.guards.insert(ticket, guard);
-        }
-        drop(feed);
+        let ticket =
+            self.feed
+                .lock()
+                .unwrap()
+                .request(Intent::Direct(order), deadline, Some(quote))?;
         self.run.control.wake.notify_one();
         Ok(ticket)
     }

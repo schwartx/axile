@@ -3,7 +3,7 @@ use crate::runtime::{
     broker::{Broker, QuoteUse},
     price::validation::Validation,
 };
-use axile_accounting::{activity, market::ProductSession};
+use axile_accounting::activity;
 use std::sync::Arc;
 
 impl Group {
@@ -225,13 +225,6 @@ impl Account {
             b.changed(self);
         }
     }
-    pub(in crate::runtime) fn conditional_open(&self, symbol: &str) -> Result<bool> {
-        let point = self.clock.shanghai();
-        self.market(point, true)
-            .product_session(symbol, point)
-            .map(|s| matches!(s, ProductSession::Open(_)))
-            .map_err(Error::unavailable)
-    }
     fn restore_protection(&self, broker: &Broker) -> Result<()> {
         let groups = self
             .conditional
@@ -370,7 +363,7 @@ impl Account {
             let symbols = w
                 .symbols
                 .iter()
-                .filter(|s| self.conditional_open(s).unwrap_or(false))
+                .filter(|s| self.symbol_open(s).unwrap_or(false))
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             if !symbols.is_empty() {
@@ -412,7 +405,7 @@ impl Account {
             if overflow {
                 g.block(now, "行情队列溢出，需重新核对触发条件")
             }
-            let live = self.conditional_open(&g.symbol);
+            let live = self.symbol_open(&g.symbol);
             let delayed = w.deferred.remove(&id).unwrap_or_default();
             let mut prices = VecDeque::new();
             if g.bound_key != self.key {
@@ -523,6 +516,12 @@ impl Account {
         if !changes.is_empty() {
             b.unsaved = changes;
             if let Err(e) = b.flush_decisions(self) {
+                // 即使落库失败，也不能让已触发合约沿用旧回调授权。恢复会同时检查未落库的决策。
+                self.residents.invalidate_decisions(|symbol| {
+                    b.unsaved
+                        .iter()
+                        .any(|g| g.symbol == symbol && g.blocks_orders(now))
+                });
                 let rows = b
                     .unsaved
                     .iter()

@@ -4,6 +4,7 @@ use super::{
     Plan,
 };
 use crate::runtime::{
+    conditional::Source,
     execution::{
         driver::{Algorithms, Leg},
         pricing,
@@ -126,7 +127,7 @@ impl Execution for Leg {
                 .ok_or_else(|| Error::invalid("缺少保护价格最小单位"))?;
             let (long, quantity, average, plan) = serde_json::from_value(input["request"].clone())?;
             account.protect_position(
-                self.execution_id(),
+                Source::Execution(self.execution_id()),
                 self.symbol(),
                 long,
                 quantity,
@@ -141,7 +142,7 @@ impl Execution for Leg {
             if op == super::abi::CONDITIONAL_DETAIL {
                 return Ok(account.conditional_detail(id)?.unwrap_or(Value::Null));
             }
-            account.cancel_protection(self.execution_id(), id)?;
+            account.cancel_protection(Source::Execution(self.execution_id()), id)?;
         }
         Ok(Value::Null)
     }

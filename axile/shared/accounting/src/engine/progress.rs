@@ -364,20 +364,7 @@ impl Driver {
                         ));
                         continue;
                     }
-                    rules.step = if rules.offset || rules.stock {
-                        Some(1.)
-                    } else if rules.side_targets.is_some() {
-                        plan.pricing.4.or(step)
-                    } else {
-                        step
-                    };
-                    rules.min_quantity = if rules.offset {
-                        Default::default()
-                    } else {
-                        plan.pricing.6
-                    };
-                    // 审计证据会折算计价币，发送校验必须与委托价格使用同一原币。
-                    rules.min_notional = plan.pricing.7.unwrap_or(0.);
+                    rules.apply_sizing(&plan.pricing, step);
                     sized.push((plan, target, position));
                 }
                 if !inputs.is_empty() {

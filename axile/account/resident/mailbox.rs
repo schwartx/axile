@@ -15,6 +15,7 @@ pub(super) struct Slot {
 struct Pending {
     input: Delivery,
     epoch: u64,
+    receipt: Option<Permit>,
 }
 
 pub(super) struct State {
@@ -183,6 +184,21 @@ impl Slot {
     }
 
     fn enqueue(&self, s: &mut State, event: Event, now: i64) {
+        self.queue(s, event, now, None);
+    }
+
+    // 回执保留原请求的期限和权限。等待额度或回报期间发生接管，仍交付结果，但不能借此重新下单。
+    pub(super) fn receipt(&self, request_id: u64, result: Value, permit: Permit) {
+        let mut s = self.state.lock().unwrap();
+        self.queue(
+            &mut s,
+            Event::Receipt { request_id, result },
+            self.clock.time_us(),
+            Some(permit),
+        );
+    }
+
+    fn queue(&self, s: &mut State, event: Event, now: i64, receipt: Option<Permit>) {
         if !s.live() {
             return;
         }
@@ -202,7 +218,11 @@ impl Slot {
         }
         s.sequence += 1;
         s.queue.push_back(Pending {
-            epoch: s.epoch,
+            epoch: receipt
+                .as_ref()
+                .filter(|p| p.epoch != 0)
+                .map_or(s.epoch, |p| p.epoch),
+            receipt,
             input: Delivery {
                 sequence: s.sequence,
                 time_us: now,
@@ -263,11 +283,7 @@ impl Slot {
                 }
                 s.position = *p;
             }
-            Event::Target { .. }
-            | Event::Outcome { .. }
-            | Event::Fill(_)
-            | Event::Order(_)
-            | Event::Receipt { .. } => (),
+            Event::Target { .. } | Event::Outcome { .. } | Event::Fill(_) | Event::Order(_) => (),
             _ => return,
         }
         self.enqueue(&mut s, event, now);
@@ -468,6 +484,7 @@ impl Slot {
             let Pending {
                 mut input,
                 mut epoch,
+                receipt,
             } = s.queue.pop_front().unwrap();
             let delivery_epoch = epoch;
             let start = self.clock.time_us();
@@ -505,11 +522,11 @@ impl Slot {
             }
             let mut context = Context {
                 slot: self.clone(),
-                permit: Permit {
+                permit: receipt.unwrap_or_else(|| Permit {
                     slot: Arc::downgrade(self),
                     expires_us,
                     epoch,
-                },
+                }),
                 timers: BTreeMap::new(),
                 checkpoint: None,
             };

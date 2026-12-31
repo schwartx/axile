@@ -7,7 +7,7 @@ use axile_accounting::{
     china_futures::{MARKET_WINDOWS, NIGHT},
     china_stock,
     engine::session_end,
-    market::{midnight, time, CalendarStatus, MarketSchedule, MarketSession},
+    market::{midnight, time, CalendarStatus, MarketSchedule, MarketSession, ProductSession},
 };
 use chrono::{Duration, NaiveDate};
 use serde_json::{json, Value};
@@ -100,6 +100,14 @@ impl Account {
         let holiday = calendar::is_trading_day(now.date_naive()) == Some(false);
         let (closed, next) = china_stock::valuation_window(time(now), holiday);
         (closed, midnight(now).timestamp() + i64::from(next) * 60)
+    }
+
+    pub(in crate::runtime) fn symbol_open(&self, symbol: &str) -> Result<bool> {
+        let point = self.clock.shanghai();
+        self.market(point, true)
+            .product_session(symbol, point)
+            .map(|s| matches!(s, ProductSession::Open(_)))
+            .map_err(Error::unavailable)
     }
 
     pub(crate) fn stock_auction(&self) -> bool {

@@ -110,6 +110,8 @@ pub struct Group {
     pub long: bool,
     pub tick: f64,
     pub execution: String,
+    #[serde(default)]
+    pub resident: bool,
     pub source: String,
     pub basis: Basis,
     pub expires_ms: Option<i64>,
@@ -240,6 +242,7 @@ pub struct Origin<'a> {
     pub long: bool,
     pub tick: f64,
     pub execution: &'a str,
+    pub resident: bool,
     pub source: &'a str,
     pub bound_key: &'a str,
     pub quantity: f64,
@@ -371,6 +374,7 @@ impl Plan {
             long: ctx.long,
             tick: ctx.tick,
             execution: ctx.execution.into(),
+            resident: ctx.resident,
             source: ctx.source.into(),
             basis: self.basis,
             expires_ms: self.expires_ms,
@@ -425,6 +429,9 @@ impl Group {
     }
     pub fn taken(&self) -> bool {
         self.winner.is_some() || !self.clear_id.is_empty() || !self.cancel_sent.is_empty()
+    }
+    pub fn blocks_orders(&self, now: i64) -> bool {
+        self.active() && (self.taken() || self.blocked() || self.cancel_due(now))
     }
     pub fn pending_reason(&self) -> Option<&str> {
         if let Some((msg, _)) = &self.retry_cancel {

@@ -110,6 +110,8 @@ impl<'a> Meter<'a> {
                 }
                 Progress::Complete(index) => return Ok(index),
                 Progress::Wait(delay) => {
+                    // 在注册等待者的锁内再查一次，避免恰好错过规则变更的唤醒。
+                    session.check_policy()?;
                     let entering = waiter.is_none();
                     let event = waiter.get_or_insert_with(|| {
                         let event = Arc::new(Notify::new());
@@ -188,6 +190,7 @@ impl Charge {
 
     pub fn confirm(&self) -> Result<()> {
         let s = &self.session;
+        s.check_policy()?;
         s.risk.lock().unwrap().confirm(
             &s.identity.instance_id,
             self.index,

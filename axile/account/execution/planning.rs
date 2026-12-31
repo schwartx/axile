@@ -16,6 +16,7 @@ pub(super) struct PreparedExecution {
     pub start: engine::Start,
     pub deadlines: Arc<engine::Deadlines>,
     pub all_closed: bool,
+    pub closed_exits: HashSet<String>,
 }
 
 pub(super) fn allows(deadlines: &engine::Deadlines, symbol: &str, now: f64) -> bool {
@@ -154,11 +155,18 @@ pub(super) fn prepare_plan(
         at: now,
     });
     let all_closed = !rows.is_empty() && deadlines.known.is_empty();
+    // 闭市合约没有定量结果。只认已明确清零或转入风控的目标。
+    let closed_exits = rows
+        .iter()
+        .filter(|(_, weight, risk, closed)| *closed && (*risk || *weight == 0.))
+        .map(|(symbol, ..)| symbol.clone())
+        .collect();
     targets.restrict(deadlines.clone(), rows);
     Ok(PreparedExecution {
         start: engine::Start { targets, clearing },
         deadlines,
         all_closed,
+        closed_exits,
     })
 }
 
@@ -267,7 +275,7 @@ fn stock_limits(
     })
 }
 
-pub(in crate::runtime) fn apply_bounds(
+pub(super) fn apply_bounds(
     symbol: &str,
     rules: &mut Rules,
     instrument: Option<&crate::pb::Instrument>,
@@ -291,7 +299,6 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
     let broker = &run.broker;
     let model = broker.state()?.parameter_model;
     let offset = model == "offset";
-    let dual = model == "position_side";
     let inputs = &run.inputs;
     let (_, header) = run.engine.ledger.lock().asset_basis(Some(&run.key))?;
     let account = broker.account()?;
@@ -406,17 +413,10 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
         let option =
             run.algorithms
                 .prepare(symbol, config, &run.session.identity.broker_type, &model)?;
-        let mut rules = Rules {
-            stock_lot: pricing.stock_lot(symbol),
-            lots: pricing.order_lots(symbol),
-            offset,
-            dual,
-            tick,
-            ..Rules::default()
-        };
-        apply_bounds(
+        let rules = pricing.order_rules(
             symbol,
-            &mut rules,
+            &model,
+            tick,
             instrument.as_ref(),
             cap,
             &inputs.futures_close_policy,

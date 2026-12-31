@@ -39,6 +39,12 @@ pub enum Role {
     Protection,
 }
 
+impl Role {
+    fn decides(self) -> bool {
+        matches!(self, Self::Strategy | Self::Enhancement)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quotes {
     Every,
@@ -341,12 +347,11 @@ impl Runtime {
         if registry.closed || registry.slots.get(&spec.id).is_some_and(|s| s.live()) {
             return Err(Error::busy("实例已存在或账户正在关闭"));
         }
-        if matches!(spec.role, Role::Strategy | Role::Enhancement)
-            && registry.slots.values().any(|s| {
-                s.live()
-                    && s.spec.symbol == spec.symbol
-                    && matches!(s.spec.role, Role::Strategy | Role::Enhancement)
-            })
+        if spec.role.decides()
+            && registry
+                .slots
+                .values()
+                .any(|s| s.live() && s.spec.symbol == spec.symbol && s.spec.role.decides())
         {
             return Err(Error::busy("同一合约仅可授权一个决策实例"));
         }
@@ -456,6 +461,17 @@ impl Runtime {
         let registry = self.registry.lock().unwrap();
         for slot in registry.slots.values() {
             slot.invalidate();
+        }
+    }
+
+    pub(in crate::runtime) fn invalidate_decisions(&self, affected: impl Fn(&str) -> bool) {
+        let registry = self.registry.lock().unwrap();
+        for slot in registry.slots.values() {
+            if slot.spec.role.decides() && affected(&slot.spec.symbol) {
+                slot.invalidate();
+                // 接管结束时实例可能仍在等待核对，也要唤醒维护任务。
+                self.refresh();
+            }
         }
     }
 

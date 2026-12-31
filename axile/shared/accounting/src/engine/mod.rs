@@ -304,6 +304,24 @@ struct Job {
 }
 
 impl Rules {
+    /// 组合使用定量后的步长，自主委托直接使用合约步长。两者共用数量和金额门槛。
+    pub fn apply_sizing(&mut self, spec: &crate::sizing::Specification, step: Option<f64>) {
+        self.step = if self.offset || self.stock {
+            Some(1.)
+        } else if self.side_targets.is_some() {
+            spec.4.or(step)
+        } else {
+            step
+        };
+        self.min_quantity = if self.offset {
+            Default::default()
+        } else {
+            spec.6
+        };
+        // 审计证据会折算计价币，发送校验必须与委托价格使用同一原币。
+        self.min_notional = spec.7.unwrap_or(0.);
+    }
+
     fn managed(&self) -> bool {
         self.offset && (self.clear || self.close.as_ref().is_some_and(|policy| policy.protect))
     }

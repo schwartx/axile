@@ -83,24 +83,13 @@ impl Streams {
         }
         feed.plans.get(&ticket).cloned()
     }
-    pub fn decision(
-        &self,
-        symbol: &str,
-        leg: u64,
-        ticket: u64,
-    ) -> Option<(PriceData, Option<(crate::runtime::resident::Permit, bool)>)> {
+    pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<PriceData> {
         let feed = self.get(symbol)?;
         let feed = feed.lock().unwrap();
         if feed.api.owner().instance.get() != leg {
             return None;
         }
-        if let Some((permit, opening)) = feed.guards.get(&ticket) {
-            permit.check(symbol, *opening).ok()?;
-        }
-        Some((
-            feed.decisions.get(&ticket)?.clone(),
-            feed.guards.get(&ticket).cloned(),
-        ))
+        feed.decisions.get(&ticket).cloned()
     }
     pub fn quote(&self, q: &PriceData, pushed: bool) {
         if let Some(feed) = self.get(&q.row.0) {
@@ -136,7 +125,6 @@ pub struct Feed {
     streams: HashMap<u64, VecDeque<PriceData>>,
     market: Option<VecDeque<MarketTrade>>,
     decisions: HashMap<u64, PriceData>,
-    pub(super) guards: HashMap<u64, (crate::runtime::resident::Permit, bool)>,
     plans: HashMap<u64, crate::runtime::conditional::Plan>,
 }
 
@@ -152,7 +140,6 @@ impl Feed {
             streams: HashMap::new(),
             market: None,
             decisions: HashMap::new(),
-            guards: HashMap::new(),
             plans: HashMap::new(),
         }
     }
@@ -300,6 +287,5 @@ impl Feed {
     pub fn forget(&mut self, ticket: u64) {
         self.plans.remove(&ticket);
         self.decisions.remove(&ticket);
-        self.guards.remove(&ticket);
     }
 }

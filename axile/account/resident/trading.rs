@@ -2,16 +2,15 @@
 use super::{host::Assignment, *};
 use crate::runtime::{
     broker::{Broker, Placement},
-    conditional::Plan,
-    execution::{planning, pricing},
+    conditional::{Plan, Source},
+    execution::pricing,
     ledger::snapshot,
-    price::validation::{self, Validation},
     quota::charge::Meter,
 };
 use axile_accounting::{
     assets::Conversion,
     engine::{
-        DirectPlan, DirectSpec, OrderPrice, OrderRequest, OrderSide, Rules, Submission, TradingApi,
+        DirectPlan, DirectSpec, OrderPrice, OrderRequest, OrderSide, Submission, TradingApi,
         TradingLimits,
     },
     execution::BasePosition,
@@ -105,12 +104,8 @@ struct Prepared {
 }
 
 impl Port<'_> {
-    fn gate(&self) -> Result<std::sync::RwLockReadGuard<'_, ()>> {
-        self.account
-            .host
-            .gate
-            .try_read()
-            .map_err(|_| Error::busy("常驻交易正在交接"))
+    fn source(&self) -> Source<'_> {
+        Source::Resident(&self.assignment.owner, &self.permit)
     }
 
     fn check(&self, opening: bool) -> Result<()> {
@@ -144,35 +139,15 @@ impl Port<'_> {
         self.permit.check(symbol, opening)
     }
 
-    fn quote(&self, b: &Broker, market: bool) -> Result<PriceData> {
+    fn check_market(&self, b: &Broker) -> Result<()> {
         let a = self.account;
-        let symbol = &self.assignment.symbol;
-        if !a.conditional_open(symbol)? || !b.state()?.market_available() || !a.ready()? {
+        if !a.symbol_open(&self.assignment.symbol)?
+            || !b.state()?.market_available()
+            || !a.ready()?
+        {
             return Err(Error::unavailable("行情连接、交易会话或合约时段不可用"));
         }
-        let live = b
-            .host
-            .quotes
-            .get(symbol)
-            .ok_or_else(|| Error::unavailable("行情尚未就绪"))?;
-        let validation = Validation::new(a);
-        for q in [self.quote, Some(&live)].into_iter().flatten() {
-            if q.valuation_reference || q.valid_until_us.is_some_and(|t| a.clock.time_us() >= t) {
-                return Err(Error::unavailable("常驻报价不可用于下单"));
-            }
-            if let Some(msg) = validation.error(
-                symbol,
-                Some(q),
-                if market && a.plugin.manifest["daily_limits"] != true {
-                    "sizing"
-                } else {
-                    "order"
-                },
-            ) {
-                return Err(Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", msg));
-            }
-        }
-        Ok(live)
+        Ok(())
     }
 
     fn prepare(
@@ -200,12 +175,18 @@ impl Port<'_> {
         {
             return Err(Error::invalid("当前柜台或交易时段不允许市价单"));
         }
-        let q = self.quote(b, market)?;
+        self.check_market(b)?;
+        let q = a.order_quote(b, symbol, self.quote, market)?;
         let mut specs = b.specs(std::slice::from_ref(symbol))?;
         let row = specs.remove(symbol);
         let model = b.state()?.parameter_model;
-        let config = a.config.lock().unwrap().clone();
-        let rule = pricing::rules(config["trade_rules"].get(symbol), true);
+        let (rule, policy) = {
+            let config = a.config.lock().unwrap();
+            (
+                pricing::rules(config["trade_rules"].get(symbol), true).into_owned(),
+                pricing::close_policy(&config)?,
+            )
+        };
         let cap = pricing::order_cap(&rule["max_single_order_size"])?;
         let header = a
             .ledger
@@ -238,37 +219,11 @@ impl Port<'_> {
         let tick = tick
             .filter(|t| t.is_finite() && *t > 0.)
             .ok_or_else(|| Error::invalid("缺少有效最小价位"))?;
-        let stock = a.instrument_kind() == "stock";
-        let offset = model == "offset";
-        let mut rules = Rules {
-            offset,
-            dual: model == "position_side",
-            stock,
-            tick: Some(tick),
-            step: if stock || offset { Some(1.) } else { spec.4 },
-            min_quantity: spec.6,
-            min_notional: spec.7.unwrap_or_default(),
-            lots: pricing.order_lots(symbol),
-            stock_lot: pricing.stock_lot(symbol),
-            ..Default::default()
-        };
-        let policy: Option<crate::futures_close::FuturesClosePolicy> =
-            serde_json::from_value(config["futures_close_policy"].clone())?;
-        planning::apply_bounds(
-            symbol,
-            &mut rules,
-            row.as_ref(),
-            cap,
-            &policy.unwrap_or_default(),
-        )?;
+        let mut rules =
+            pricing.order_rules(symbol, &model, Some(tick), row.as_ref(), cap, &policy)?;
+        rules.apply_sizing(&spec, spec.4);
         if let Some(instrument) = &row {
-            let now = a.clock.shanghai();
-            if !instrument.current(&now.format("%Y%m%d").to_string())
-                || a.plugin.manifest["daily_limits"] == true
-                    && instrument.limits_day != crate::runtime::schedule::trading_day(now)?
-            {
-                return Err(Error::invalid("合约资料或涨跌停价已过期"));
-            }
+            instrument.check_trading_day(a)?;
         }
         let band = self.assignment.base.as_ref().map(|base| BasePosition {
             net: base.target,
@@ -402,7 +357,7 @@ impl Port<'_> {
             .primary()
             .ok_or_else(|| Error::unavailable("额度会话已过期"))?;
         let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
-        let _gate = self.gate()?;
+        let _gate = a.host.gate.read().unwrap();
         self.check(opening)?;
         let (ticket, day) = {
             let mut book = a.ledger.lock();
@@ -429,7 +384,7 @@ impl Port<'_> {
             Ok(())
         };
         let group = match plan
-            .map(|g| a.attach(g, owner, owner, symbol, p.tick, sub))
+            .map(|g| a.attach(g, self.source(), owner, symbol, p.tick, sub))
             .transpose()
         {
             Ok(group) => group,
@@ -455,19 +410,8 @@ impl Port<'_> {
         let before = |id: &str| {
             self.check(opening)?;
             a.current()?;
-            let live = self.quote(b, sub.market)?;
-            if live.price_tick.is_some_and(|v| (v - p.tick).abs() > 1e-9)
-                || (!sub.market
-                    && a.plugin.manifest["daily_limits"] == true
-                    && !validation::price_in_bounds(
-                        sub.price,
-                        p.tick,
-                        live.lower_limit_price,
-                        live.upper_limit_price,
-                    ))
-            {
-                return Err(Error::invalid("委托价格已超出涨跌停或交易单位已变化"));
-            }
+            self.check_market(b)?;
+            let live = a.submission_quote(b, symbol, self.quote, sub, p.tick)?;
             if sub.market
                 && opening
                 && live.upper_limit_price.max(live.reference_price()) > p.risk_price + 1e-9
@@ -477,9 +421,8 @@ impl Port<'_> {
             if !id.is_empty() {
                 receipt(Some(id), "sending", None)?;
             }
-            // 接管按单次意图判定。旧保护已经退出后，常驻实例可以处理新的信号。
             a.authorize_parent(
-                &format!("{owner}/{key}"),
+                self.source(),
                 symbol,
                 false,
                 group.as_deref(),
@@ -523,7 +466,6 @@ impl Port<'_> {
 
     fn cancel(&self, b: &Broker, id: String) -> Result<Value> {
         let a = self.account;
-        let _gate = self.gate()?;
         let key = (self.assignment.symbol.clone(), id);
         let mut before = || {
             self.check(false)?;
@@ -605,8 +547,9 @@ impl Port<'_> {
                 average,
                 plan,
             } => {
-                let tick = self
-                    .quote(&b, false)?
+                self.check_market(&b)?;
+                let tick = a
+                    .order_quote(&b, symbol, self.quote, false)?
                     .price_tick
                     .or_else(|| {
                         b.specs(std::slice::from_ref(symbol))
@@ -615,7 +558,7 @@ impl Port<'_> {
                             .map(|s| s.tick)
                     })
                     .ok_or_else(|| Error::invalid("缺少合约最小价位"))?;
-                let _gate = self.gate()?;
+                let _gate = a.host.gate.read().unwrap();
                 if let Some(base) = &self.assignment.base {
                     a.ledger
                         .lock()
@@ -626,13 +569,13 @@ impl Port<'_> {
                 }
                 let id = plan.id.clone();
                 self.check(false)?;
-                a.protect_position(owner, symbol, long, quantity, average, tick, plan)?;
+                a.protect_position(self.source(), symbol, long, quantity, average, tick, plan)?;
                 Ok(json!({"group_id":id}))
             }
             Command::CancelProtection { group_id } => {
-                let _gate = self.gate()?;
+                let _gate = a.host.gate.read().unwrap();
                 self.check(false)?;
-                a.cancel_protection(owner, &group_id)?;
+                a.cancel_protection(self.source(), &group_id)?;
                 Ok(json!({"group_id":group_id}))
             }
             _ => Err(Error::invalid("不是交易指令")),

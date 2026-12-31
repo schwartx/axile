@@ -1,24 +1,74 @@
 use super::{Account, Error, Result};
 use crate::runtime::{broker::Broker, Topic};
-use axile_accounting::session::OrderMetadata;
+use axile_accounting::{resident::Key, session::OrderMetadata};
 use axile_storage::resident as store;
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::atomic::Ordering};
+use std::{
+    collections::BTreeMap,
+    sync::{atomic::Ordering, RwLockWriteGuard},
+};
 
 impl Account {
-    // 调用方持有交接写锁。恢复只认发送前持久化的柜台编号，不靠价格、方向或时间猜单。
-    pub(in crate::runtime) fn recover_resident_orders(
+    // 只在读取当前持久化意图和认领账本委托时排斥发送。补查期间允许其他合约继续报撤单。
+    // 返回的写锁让调仓可以在同一个快照上确认交接。
+    pub(super) fn recover_resident_orders(
         &self,
         broker: &Broker,
-        query: bool,
-    ) -> Result<()> {
+        background: bool,
+    ) -> Result<RwLockWriteGuard<'_, ()>> {
+        let lock = || {
+            if background {
+                self.host
+                    .gate
+                    .try_write()
+                    .map_err(|_| Error::busy("等待常驻委托回执"))
+            } else {
+                Ok(self.host.gate.write().unwrap())
+            }
+        };
+        let gate = lock()?;
+        let missing = self.restore_resident_orders()?;
+        if missing.is_empty() {
+            return Ok(gate);
+        }
+        // 配置交接和调仓已占用账户操作槽。后台查询不借用正在执行的调仓会话。
+        let _slot = if background {
+            let Ok(slot) = self.reserve() else {
+                // 仍让其他已核清的合约完成恢复。缺单合约保留在 waiting 中，下轮再查。
+                return Ok(gate);
+            };
+            Some(slot)
+        } else {
+            None
+        };
+        drop(gate);
+        self.risk.scoped(self, "order_query", || {
+            for key in missing {
+                if let Err(e) = broker
+                    .reconcile_order(&key, None)
+                    .and_then(|_| broker.repair_order_trades(&key, None))
+                {
+                    // @trace 常驻委托补查未完成，按最新账本逐合约判断
+                    trace!(symbol = key.0, order = key.1, e.message);
+                }
+            }
+            Ok(())
+        })?;
+        let gate = lock()?;
+        // 查询期间可能有新的委托、终态回报或交易日切换。不得按旧列表覆盖等待状态。
+        self.restore_resident_orders()?;
+        Ok(gate)
+    }
+
+    fn restore_resident_orders(&self) -> Result<Vec<Key>> {
+        let mut missing = Vec::new();
         if !self.host.orders.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(missing);
         }
         let mut waiting = BTreeMap::new();
         let mut live = false;
         for row in store::live_orders(&self.path, self.account_id)? {
-            match self.recover_one(broker, &row, query) {
+            match self.recover_one(&row, &mut missing) {
                 Ok(active) => live |= active,
                 Err(e) => {
                     live = true;
@@ -32,13 +82,25 @@ impl Account {
         self.host.orders.store(live, Ordering::Release);
         let mut old = self.host.waiting.lock().unwrap();
         if *old != waiting {
+            let blocked = waiting
+                .keys()
+                .filter(|s| !old.contains_key(*s))
+                .cloned()
+                .collect::<Vec<_>>();
             *old = waiting;
+            drop(old);
+            for symbol in blocked {
+                self.residents
+                    .publish(&symbol, super::Event::Position(None));
+            }
+            self.residents.refresh();
             self.notify(Topic::Basic);
         }
-        Ok(())
+        Ok(missing)
     }
 
-    fn recover_one(&self, b: &Broker, row: &Value, query: bool) -> Result<bool> {
+    // 只认发送前持久化的柜台编号，不靠价格、方向或时间猜单。
+    fn recover_one(&self, row: &Value, missing: &mut Vec<Key>) -> Result<bool> {
         let get = |k: &str| {
             row[k].as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
                 Error::unavailable(format!("常驻委托缺少 {k}，发送结果待核对，禁止重报"))
@@ -60,18 +122,12 @@ impl Account {
             .as_f64()
             .ok_or_else(|| Error::invalid("开仓资金依据缺失"))?;
         let day = row["day"].as_str().unwrap_or_default();
-        let missing = self.ledger.read(|book| book.order(&key).is_none());
-        if query && missing {
-            self.risk.scoped(self, "order_query", || {
-                b.reconcile_order(&key, None)?;
-                b.repair_order_trades(&key, None)
-            })?;
-        }
         let done = {
             let mut book = self.ledger.lock();
-            let order = book
-                .order(&key)
-                .ok_or_else(|| Error::unavailable(format!("未查到常驻委托 {id}，禁止重报")))?;
+            let Some(order) = book.order(&key) else {
+                missing.push(key);
+                return Err(Error::unavailable(format!("未查到常驻委托 {id}，禁止重报")));
+            };
             let actual = if order.info.trading_day.is_empty() {
                 book.current_trading_day()
             } else {

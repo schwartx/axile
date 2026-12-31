@@ -355,6 +355,8 @@ impl Broker {
         let mut result = with_session(&a, false, |s| {
             let charge =
                 Meter::new(s).acquire("cancel_order", Some(&key.0), Some(&key.1), ticket)?;
+            // 常驻撤单与报单一样，等到额度后再进入交接保护区，临发时由 before 复核归属。
+            let _gate = (s.operation_source() == "resident").then(|| a.host.gate.read().unwrap());
             let identity = book
                 .lock()
                 .session

@@ -7,6 +7,7 @@ use super::{
 use crate::runtime::trace::observe;
 use crate::runtime::{
     broker::Placement,
+    conditional::Source,
     price::{validation, PriceData},
     quota::charge::Meter,
     Account, Error, Result,
@@ -290,13 +291,7 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
     result
 }
 
-fn check_order(
-    run: &Run,
-    cmd: &Command,
-    sub: &Submission,
-    a: &Account,
-    tick: f64,
-) -> Result<Option<(crate::runtime::resident::Permit, bool)>> {
+fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f64) -> Result<()> {
     let symbol = &cmd.symbol;
     run.checkpoint()?;
     if !super::planning::allows(
@@ -309,68 +304,30 @@ fn check_order(
             axile_accounting::conclusion::CLOSED_MESSAGE,
         ));
     }
-    let validation = validation::Validation::new(a);
-    if validation.stock {
-        if sub.market && a.stock_auction() {
-            return Err(Error::blocked(
-                axile_accounting::conclusion::CLOSED,
-                "集合竞价仅允许限价委托",
-            ));
-        }
-        if !sub.buy {
-            let available = a
-                .ledger
-                .lock()
-                .execution_position(symbol, Some(&run.key))?
-                .ok_or_else(|| Error::unavailable("卖平前持仓未核清，请重新查询可平数量"))?
-                .3;
-            trace!(available, sub.quantity);
-            if available + 1e-9 < sub.quantity {
-                return Err(Error::invalid(format!(
-                    "{symbol} 卖出数量 {} 超过可卖数量 {available}",
-                    sub.quantity
-                )));
-            }
+    if a.market_schedule == axile_accounting::market::MarketSchedule::CnStock && !sub.buy {
+        let available = a
+            .ledger
+            .lock()
+            .execution_position(symbol, Some(&run.key))?
+            .ok_or_else(|| Error::unavailable("卖平前持仓未核清，请重新查询可平数量"))?
+            .3;
+        trace!(available, sub.quantity);
+        if available + 1e-9 < sub.quantity {
+            return Err(Error::invalid(format!(
+                "{symbol} 卖出数量 {} 超过可卖数量 {available}",
+                sub.quantity
+            )));
         }
     }
-    let (quote, guard) = run
+    let quote = run
         .broker
         .host
         .streams
         .decision(symbol, cmd.leg, sub.intent)
         .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
-    let purpose = if sub.market && sub.parent.is_none() {
-        "sizing"
-    } else {
-        "order"
-    };
-    if let Some(reason) = validation.error(symbol, Some(&quote), purpose) {
-        return Err(Error::blocked(
-            "COMMON.MARKET_DATA.UNAVAILABLE",
-            format!("发送前决策报价校验失败，{reason}"),
-        ));
-    }
-    // 决策时的报价不能代替排队后的盘口，断流清空行情后尤其如此。
-    let limits = a.plugin.manifest["daily_limits"] == true;
-    let live = current_quote(
-        run,
-        &validation,
-        symbol,
-        if limits { "order" } else { purpose },
-    )?;
-    if limits && !sub.market {
-        let valid = validation::price_in_bounds(
-            sub.price,
-            tick,
-            live.lower_limit_price,
-            live.upper_limit_price,
-        );
-        if !valid {
-            return Err(Error::invalid("委托价格不符合最小变价单位或涨跌停范围"));
-        }
-    }
+    a.submission_quote(&run.broker, symbol, Some(&quote), sub, tick)?;
     authorize(run, cmd, None)?;
-    Ok(guard)
+    Ok(())
 }
 
 fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
@@ -390,13 +347,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         )
     };
     let (contract, multiplier) = if let Some((row, cap)) = &instrument {
-        let now = a.clock.shanghai();
-        if !row.current(&now.format("%Y%m%d").to_string())
-            || (a.plugin.manifest["daily_limits"] == true
-                && row.limits_day != crate::runtime::schedule::trading_day(now)?)
-        {
-            return Err(Error::invalid("合约资料已过期，请重新生成计划"));
-        }
+        row.check_trading_day(&a)?;
         let (min, max) = row.bounds(sub.market, sub.offset == "open");
         trace!(sub.quantity, sub.market, min, max, cap);
         pricing::check_volume((min, max), sub.quantity, *cap)?;
@@ -415,7 +366,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         .map(|plan| {
             a.attach(
                 plan,
-                &run.key,
+                Source::Execution(&run.key),
                 &algorithm,
                 symbol,
                 tick.ok_or_else(|| Error::invalid("缺少保护价格最小单位"))?,
@@ -449,9 +400,9 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             control_seconds = admitted - queued,
             send_wait_seconds = clock.monotonic() - admitted
         );
-        let guard = check_order(run, cmd, sub, &a, tick)?;
+        check_order(run, cmd, sub, &a, tick)?;
         a.authorize_parent(
-            &run.key,
+            Source::Execution(&run.key),
             symbol,
             run.inputs.trigger == "empty_positions",
             group.as_deref(),
@@ -461,16 +412,9 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
                 let driver = run.engine.driver();
                 let mut book = ledger.lock();
                 let _view = b.portfolio_orders(Some(symbol))?;
-                let mut begin = || {
-                    driver
-                        .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
-                        .map_err(|f| Error::blocked(&f.code, f.message))
-                };
-                if let Some((permit, opening)) = guard {
-                    permit.with_authority(symbol, opening, begin)
-                } else {
-                    begin()
-                }
+                driver
+                    .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
+                    .map_err(|f| Error::blocked(&f.code, f.message))
             },
         )
     };

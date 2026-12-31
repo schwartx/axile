@@ -21,8 +21,7 @@ impl Account {
 
     // 整户清仓和停用后的首轮执行在旧单扫描之前取回全部常驻委托。
     pub(in crate::runtime) fn prepare_portfolio(&self, clear: bool) -> Result<()> {
-        let _gate = self.host.gate.write().unwrap();
-        self.recover_resident_orders(self.require_ready()?.as_ref(), true)?;
+        let _gate = self.recover_resident_orders(self.require_ready()?.as_ref(), false)?;
         if !self.host.waiting.lock().unwrap().is_empty() {
             return Err(Error::unavailable("仍有未核清的常驻委托，不能开始调仓"));
         }
@@ -36,6 +35,23 @@ impl Account {
             }
         }
         self.ledger.lock().preserve_managed(&owners);
+        Ok(())
+    }
+
+    // 在冻结输入后、全闭市返回前撤权。余单留待开市后由 Driver 核对和接管。
+    pub(in crate::runtime) fn retire_closed_bases(
+        &self,
+        exits: &std::collections::HashSet<String>,
+    ) -> Result<()> {
+        if exits.is_empty() {
+            return Ok(());
+        }
+        let _gate = self.host.gate.write().unwrap();
+        for a in self.host.assignments() {
+            if a.base.is_some() && exits.contains(&a.symbol) {
+                self.retire_resident(&a)?;
+            }
+        }
         Ok(())
     }
 
@@ -53,12 +69,6 @@ impl Account {
         }
         for (symbol, weight, risk, closed) in candidates {
             if *closed {
-                // 闭市时不能撤平，已清零或转入风控的旧授权不能在开市后自行复活。
-                if *risk || same(*weight, 0.) {
-                    if let Some(a) = continuing(symbol) {
-                        self.retire_resident(a)?;
-                    }
-                }
                 continue;
             }
             let target = run.engine.driver().base_target(symbol);

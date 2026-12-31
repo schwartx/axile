@@ -96,17 +96,19 @@ impl Host {
     }
 
     pub(super) fn current(&self, assignment: &Assignment) -> bool {
-        !self
+        if self
             .waiting
             .lock()
             .unwrap()
             .contains_key(&assignment.symbol)
-            && self
-                .instances
-                .lock()
-                .unwrap()
-                .get(&assignment.symbol)
-                .is_some_and(|e| e.assignment.owner == assignment.owner)
+        {
+            return false;
+        }
+        self.instances
+            .lock()
+            .unwrap()
+            .get(&assignment.symbol)
+            .is_some_and(|e| e.assignment.owner == assignment.owner)
     }
 
     pub(super) fn assignments(&self) -> Vec<Assignment> {
@@ -145,6 +147,8 @@ impl Account {
         if matches!(&handoff, Handoff::Contracts(symbols) if symbols.is_empty()) {
             return Ok(());
         }
+        // 配置队列和终止锁已经挡住新指令。先收齐旧回执，再释放交接锁查询柜台。
+        drop(self.host.gate.write().unwrap());
         if self
             .conditional
             .symbols()
@@ -165,7 +169,7 @@ impl Account {
             broker.refresh_orders(None, None)?;
             broker.assets(None, false).map(drop)
         })?;
-        self.recover_resident_orders(&broker, true)?;
+        let _gate = self.recover_resident_orders(&broker, false)?;
         match &handoff {
             Handoff::Account => broker.check_portfolio_orders(None)?,
             Handoff::Contracts(symbols) => {

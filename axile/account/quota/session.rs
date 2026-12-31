@@ -6,7 +6,10 @@ use axile_storage::account::{parse_override, resolve, EffectiveAccountControlPol
 use axile_storage::quota::Snapshot;
 use std::{
     cell::RefCell,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 pub type Session = Arc<Guard>;
 thread_local! {
@@ -18,6 +21,7 @@ pub struct Guard {
     pub runtime: tokio::runtime::Handle,
     pub(crate) risk: Shared,
     pub account: Option<AccountSession>,
+    retired: AtomicBool,
 }
 pub struct AccountSession {
     pub policy: EffectiveAccountControlPolicy,
@@ -67,9 +71,17 @@ impl Guard {
             runtime,
             risk,
             account: None,
+            retired: AtomicBool::new(false),
         }))
     }
+    pub(super) fn check_policy(&self) -> Result<()> {
+        if self.retired.load(Ordering::Acquire) {
+            return Err(Error::unavailable("账户控制规则已更新，原额度会话已失效"));
+        }
+        Ok(())
+    }
     pub fn checkpoint(&self) -> Result<()> {
+        self.check_policy()?;
         if let Some(account) = &self.account {
             if let Some(control) = &account.control {
                 account
@@ -161,6 +173,7 @@ impl Risk {
             clock: account.clock.clone(),
             runtime: account.runtime.clone(),
             risk: self.native.clone(),
+            retired: AtomicBool::new(false),
             account: Some(AccountSession {
                 policy,
                 stream: account.quota.clone(),
@@ -332,7 +345,10 @@ impl Risk {
         } else {
             let current = self.state.lock().unwrap().background.clone();
             let guard = match current {
-                Some(g) => g,
+                Some(g) => {
+                    g.check_policy()?;
+                    g
+                }
                 None => self.create(account, &id(), Some("resident"), None)?,
             };
             let mut state = self.state.lock().unwrap();
@@ -352,10 +368,30 @@ impl Risk {
         let mut state = self.state.lock().unwrap();
         state.users -= 1;
         if state.users == 0 {
+            drop(state);
+            if guard.retired.load(Ordering::Acquire) {
+                self.maintain(account)?;
+            }
             account.wake();
         }
         Ok(())
     }
+
+    // 新请求不能借用旧规则。唤醒仍在等额度的请求，已扣额的操作在最后一份租约归还后一起结算。
+    pub(in crate::runtime) fn policy_changed(&self, account: &Account) -> Result<()> {
+        {
+            let _init = self.opening.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            let Some(guard) = &state.background else {
+                return Ok(());
+            };
+            guard.retired.store(true, Ordering::Release);
+            state.due = account.clock.monotonic();
+        }
+        self.native.lock().unwrap().wake();
+        self.maintain(account).map(drop)
+    }
+
     pub fn maintain(&self, account: &Account) -> Result<Option<f64>> {
         let _init = self.opening.lock().unwrap();
         let guard = {

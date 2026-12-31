@@ -59,7 +59,7 @@ impl Account {
         plugin: impl Plugin,
     ) -> Result<Handle> {
         self.require_active()?;
-        if matches!(spec.role, Role::Strategy | Role::Enhancement) {
+        if spec.role.decides() {
             let strategy = self.config.lock().unwrap()["decision"]["mode"] == "strategy";
             if strategy != (spec.role == Role::Strategy) {
                 return Err(Error::invalid("常驻实例不属于当前账户模式"));
@@ -214,18 +214,7 @@ impl Account {
         // A single unavailable order query must not prevent another
         // symbol with a complete ledger from becoming ready.
         if self.host.orders.load(Ordering::Acquire) {
-            let _gate = self
-                .host
-                .gate
-                .try_write()
-                .map_err(|_| Error::busy("等待常驻委托回执"))?;
-            self.recover_resident_orders(&broker, !symbols.is_empty())?;
-            let waiting = self.host.waiting.lock().unwrap().clone();
-            for slot in &slots {
-                if waiting.contains_key(&slot.spec.symbol) {
-                    slot.invalidate();
-                }
-            }
+            drop(self.recover_resident_orders(&broker, true)?);
         }
         let repair = self.repair_resident_orders(&symbols, &broker);
         let revision = {
@@ -237,6 +226,8 @@ impl Account {
         };
         // Keep the account snapshot and its position in each FIFO atomic with
         // report delivery. No broker access or plugin code under either lock.
+        // 接管判断和重新授权必须互斥。锁顺序与条件单发送相同，先条件单、再账本。
+        let groups = self.conditional.book.lock().unwrap();
         let book = self.ledger.lock();
         let read_only = broker.host.read_only_orders.lock().unwrap();
         let _registry = runtime.registry.lock().unwrap();
@@ -249,6 +240,10 @@ impl Account {
                 continue;
             }
             let symbol = &slot.spec.symbol;
+            if slot.spec.role.decides() && groups.blocks_orders(symbol, self.clock.ms()) {
+                // 解除接管时由条件单唤醒，无需在这里轮询。
+                continue;
+            }
             if self.host.waiting.lock().unwrap().contains_key(symbol) {
                 pending = true;
                 continue;

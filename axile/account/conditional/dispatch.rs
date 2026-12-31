@@ -3,7 +3,6 @@ use super::{coordination::Action, *};
 use crate::runtime::{
     broker::{Broker, Placement},
     execution::pricing,
-    price::validation::Validation,
     quota::charge::Meter,
 };
 use axile_accounting::engine::Submission;
@@ -33,7 +32,7 @@ impl Account {
             None
         };
         self.current()?;
-        if !self.ready()? || !self.conditional_open(&g.symbol)? {
+        if !self.ready()? || !self.symbol_open(&g.symbol)? {
             return Ok(());
         }
         let split = b.state()?.split_positions;
@@ -162,17 +161,13 @@ impl Account {
                 )),
             )
         };
-        let Some(q) = b.host.quotes.get(&g.symbol) else {
+        let Ok(q) = self.order_quote(b, &g.symbol, None, false) else {
             wait_book();
             return Ok(());
         };
         if !b.state()?.market_available()
             || q.timestamp < g.price_since
-            || q.valuation_reference
             || q.price_tick.is_some_and(|n| (n - g.tick).abs() > EPS)
-            || Validation::new(self)
-                .error(&g.symbol, Some(&q), "order")
-                .is_some()
         {
             wait_book();
             return Ok(());
@@ -190,26 +185,18 @@ impl Account {
                 .specs(std::slice::from_ref(&g.symbol))?
                 .remove(&g.symbol)
                 .ok_or_else(|| Error::unavailable("缺少合约规格"))?;
-            let now = self.clock.shanghai();
-            if (row.tick - g.tick).abs() > EPS
-                || !row.current(&now.format("%Y%m%d").to_string())
-                || (self.plugin.manifest["daily_limits"] == true
-                    && row.limits_day != crate::runtime::schedule::trading_day(now)?)
-            {
-                return Err(Error::unavailable("合约规格或交易日已变化"));
+            row.check_trading_day(self)?;
+            if (row.tick - g.tick).abs() > EPS {
+                return Err(Error::unavailable("合约最小价位已变化"));
             }
-            let policy = {
-                let config = self.config.lock().unwrap();
-                let policy: Option<crate::futures_close::FuturesClosePolicy> =
-                    serde_json::from_value(config["futures_close_policy"].clone())?;
-                policy.unwrap_or_default().resolve(&g.symbol, &row.exchange)
-            };
+            let policy = pricing::close_policy(&self.config.lock().unwrap())?
+                .resolve(&g.symbol, &row.exchange);
             let limits = row.bounds(false, false);
             if let Some(max) = limits.1 {
                 qty = qty.min(max as f64)
             }
             if policy.split {
-                let day = crate::runtime::schedule::trading_day(now)?;
+                let day = crate::runtime::schedule::trading_day(self.clock.shanghai())?;
                 let (today, yesterday) = g.buckets(&day)?;
                 let today_first = policy
                     .today_first
@@ -364,29 +351,13 @@ impl Account {
             if matches!(sub.offset, "close_today" | "close_yesterday") {
                 self.validate_bucket(g, sub.quantity, sub.offset == "close_today")?;
             }
-            let live = b.host.quotes.get(symbol);
+            let live = self.submission_quote(b, symbol, None, &sub, g.tick)?;
             let state = b.state()?;
             if !self.ready()?
-                || !self.conditional_open(symbol)?
+                || !self.symbol_open(symbol)?
                 || (self.plugin.manifest["signal"] != true && !state.market_available())
-                || live.as_ref().is_some_and(|q| {
-                    q.timestamp < g.price_since
-                        || q.valuation_reference
-                        || q.price_tick.is_some_and(|n| (n - g.tick).abs() > EPS)
-                })
+                || live.timestamp < g.price_since
                 || self.exit_quantity(g, sub.price, state.split_positions)? + EPS < sub.quantity
-                || Validation::new(self)
-                    .error(symbol, live.as_ref(), "order")
-                    .is_some()
-                || (self.plugin.manifest["daily_limits"] == true
-                    && !live.is_some_and(|q| {
-                        crate::runtime::price::validation::price_in_bounds(
-                            sub.price,
-                            g.tick,
-                            q.lower_limit_price,
-                            q.upper_limit_price,
-                        )
-                    }))
             {
                 return Err(Error::unavailable("临发时行情、持仓或交易时段已变化"));
             }

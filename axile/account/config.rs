@@ -195,8 +195,8 @@ impl Account {
             &mut patch,
             self.uses_catalog(),
         )?;
-        let _gate = self.host.gate.write().unwrap();
         self.check_handoff(&current, &patch, &accept)?;
+        let _gate = self.host.gate.write().unwrap();
         let data = patch.as_object().unwrap();
         if data.get("broker_type").unwrap_or(&current["broker_type"]) == "rebalance_signal"
             && (data.contains_key("account_config") || data.contains_key("market"))
@@ -249,7 +249,7 @@ impl Account {
             self.host.disarm();
         }
         if !retire {
-            self.reload(scheduling, recording, target)
+            self.reload(&current, scheduling, recording, target)
                 .inspect_err(|_| self.stop(false))?;
         }
         // @trace 账户配置已保存
@@ -257,9 +257,26 @@ impl Account {
         Ok((json!({"account":result["account"]}), retire))
     }
 
-    fn reload(&self, scheduling: bool, recording: bool, target: bool) -> Result<()> {
+    fn reload(
+        &self,
+        previous: &Value,
+        scheduling: bool,
+        recording: bool,
+        target: bool,
+    ) -> Result<()> {
         let config = db::account_get(&self.path, &json!({"account_id":self.account_id}))?;
+        let controls = ["account_control_preset", "account_control_override"]
+            .iter()
+            .any(|k| previous[*k] != config[*k]);
+        let close = previous["futures_close_policy"] != config["futures_close_policy"];
+        // 持有交接写锁。按实际保存的配置撤回旧授权，等待额度的旧拆单也必须重新决策。
+        self.residents.invalidate_decisions(|symbol| {
+            controls || close || previous["trade_rules"][symbol] != config["trade_rules"][symbol]
+        });
         *self.config.lock().unwrap() = config;
+        if controls {
+            self.risk.policy_changed(self)?;
+        }
         if scheduling {
             self.configure()?;
             self.configure_instances()?;

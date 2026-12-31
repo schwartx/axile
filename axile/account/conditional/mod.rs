@@ -19,6 +19,28 @@ use std::{
 };
 use tokio::sync::Notify;
 
+// 单轮执行被接管后永久失效。常驻实例复用归属编号，每次命令只认当前回调的授权。
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    Execution(&'a str),
+    Resident(&'a str, &'a super::resident::Permit),
+}
+
+impl<'a> Source<'a> {
+    fn id(self) -> &'a str {
+        match self {
+            Self::Execution(id) | Self::Resident(id, _) => id,
+        }
+    }
+
+    fn check(self, symbol: &str) -> Result<()> {
+        match self {
+            Self::Execution(_) => Ok(()),
+            Self::Resident(_, permit) => permit.check(symbol, false),
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct PositionPlan {
     symbol: String,
@@ -29,7 +51,7 @@ pub(super) struct PositionPlan {
 }
 
 #[derive(Default)]
-struct Book {
+pub(super) struct Book {
     groups: BTreeMap<String, Group>,
     allocations: Allocations,
     sending: HashSet<String>,
@@ -44,6 +66,13 @@ struct Book {
     reason: String,
 }
 impl Book {
+    pub(super) fn blocks_orders(&self, symbol: &str, now: i64) -> bool {
+        self.groups
+            .values()
+            .chain(&self.unsaved)
+            .any(|g| g.symbol == symbol && g.blocks_orders(now))
+    }
+
     fn restore(path: &str, id: i64) -> Result<Self> {
         let mut b = Self {
             status: "recovering".into(),
@@ -54,6 +83,8 @@ impl Book {
             // 直接从 JSON 读取两份类型。启用 arbitrary_precision 时不能用
             // serde 的 flatten 缓冲区反序列化保护组内的小数。
             let mut g: Group = serde_json::from_str(&data)?;
+            // 旧记录只在归属编号中标记了常驻来源。
+            g.resident |= g.execution.starts_with("resident-");
             if !g.imported {
                 let saved: SavedAllocation = serde_json::from_str(&data)?;
                 let side = b.allocations.entry(g.side()).or_default();
@@ -237,7 +268,16 @@ impl Book {
         }
         store::commit(&a.path, a.account_id, &rows)?;
         self.allocations.extend(changes);
+        let now = a.clock.ms();
         for g in groups {
+            // 与 authorize_parent 和恢复使用同一把锁。接管前排队的请求不能跨越保护终态。
+            let old = self.groups.get(&g.id);
+            if old.is_some_and(|previous| previous.blocks_orders(now)) != g.blocks_orders(now)
+                || g.taken() && !old.is_some_and(Group::taken)
+            {
+                a.residents
+                    .invalidate_decisions(|symbol| symbol == g.symbol);
+            }
             if g.taken() {
                 self.taken_symbols.insert(g.symbol.clone());
             }
@@ -275,7 +315,7 @@ pub fn offline(path: &str, id: i64, detail: bool) -> Result<pb::AccountUpdate> {
 }
 
 pub struct Engine {
-    book: Mutex<Book>,
+    pub(super) book: Mutex<Book>,
     active: AtomicBool,
     overflow: AtomicBool,
     queue: Mutex<VecDeque<PriceData>>,
@@ -316,7 +356,7 @@ impl Engine {
             .unwrap()
             .groups
             .values()
-            .filter(|g| !g.imported && g.active() && g.execution.starts_with("resident-"))
+            .filter(|g| !g.imported && g.resident)
             .map(|g| g.symbol.clone())
             .collect()
     }
@@ -414,10 +454,7 @@ impl Account {
                     .remove(symbol)
                     .ok_or_else(|| Error::invalid("缺少合约规格"))?;
                 let config = self.config.lock().unwrap();
-                let policy: Option<crate::futures_close::FuturesClosePolicy> =
-                    serde_json::from_value(config["futures_close_policy"].clone())?;
-                lots.split = policy
-                    .unwrap_or_default()
+                lots.split = pricing::close_policy(&config)?
                     .resolve(symbol, &row.exchange)
                     .split;
                 let (min, max) = row.bounds(false, false);
@@ -439,9 +476,9 @@ impl Account {
         .exit_rules(symbol)
     }
     // 账户内插件可保护已确认的持仓。数量必须由来源显式分配，不自动认领同合约底仓。
-    pub fn protect_position(
+    pub(super) fn protect_position(
         &self,
-        source: &str,
+        source: Source<'_>,
         symbol: &str,
         long: bool,
         quantity: f64,
@@ -485,18 +522,18 @@ impl Account {
                 .ok_or_else(|| Error::invalid("缺少组合保护最小价位"))?;
             input.push((r, tick));
         }
-        self.protect_batch(run, Some(portfolio), input)
+        self.protect_batch(Source::Execution(run), Some(portfolio), input)
     }
 
     fn protect_batch(
         &self,
-        run: &str,
+        owner: Source<'_>,
         portfolio: Option<i64>,
         requests: Vec<(PositionPlan, f64)>,
     ) -> Result<()> {
         self.current()?;
         let label = portfolio.map(|id| format!("组合 {id}"));
-        let source = label.as_deref().unwrap_or(run);
+        let source = label.as_deref().unwrap_or(owner.id());
         let mut groups = Vec::with_capacity(requests.len());
         for (r, tick) in requests {
             if source.trim().is_empty()
@@ -514,7 +551,8 @@ impl Account {
                 symbol: &r.symbol,
                 long: r.long,
                 tick,
-                execution: run,
+                execution: owner.id(),
+                resident: matches!(owner, Source::Resident(..)),
                 source,
                 bound_key: &self.key,
                 quantity: r.quantity,
@@ -523,18 +561,19 @@ impl Account {
             g.lots = Some(lots);
             groups.push(g);
         }
-        self.conditional
-            .book
-            .lock()
-            .unwrap()
-            .register(self, groups, portfolio.is_some())?;
+        let mut b = self.conditional.book.lock().unwrap();
+        for g in &groups {
+            owner.check(&g.symbol)?;
+        }
+        b.register(self, groups, portfolio.is_some())?;
         self.conditional.wake.notify_one();
         Ok(())
     }
-    pub fn cancel_protection(&self, source: &str, id: &str) -> Result<()> {
+    pub(super) fn cancel_protection(&self, source: Source<'_>, id: &str) -> Result<()> {
         self.current()?;
         self.update_group(id, |g| {
-            if g.execution != source
+            source.check(&g.symbol)?;
+            if g.execution != source.id()
                 || g.winner.is_some()
                 || !g.reconciled()
                 || !g.clear_id.is_empty()
@@ -550,7 +589,7 @@ impl Account {
     pub(super) fn attach(
         &self,
         plan: Plan,
-        run: &str,
+        owner: Source<'_>,
         source: &str,
         symbol: &str,
         tick: f64,
@@ -567,7 +606,8 @@ impl Account {
             symbol,
             long: sub.buy,
             tick,
-            execution: run,
+            execution: owner.id(),
+            resident: matches!(owner, Source::Resident(..)),
             source,
             bound_key: &self.key,
             quantity: sub.quantity,
@@ -576,6 +616,7 @@ impl Account {
         g.lots = Some(lots);
         let id = g.id.clone();
         let mut b = self.conditional.book.lock().unwrap();
+        owner.check(symbol)?;
         b.register(self, vec![g], false)?;
         b.sending.insert(id.clone());
         self.conditional.wake.notify_one();
@@ -593,7 +634,7 @@ impl Account {
     }
     pub(super) fn authorize_parent(
         &self,
-        run: &str,
+        source: Source<'_>,
         symbol: &str,
         clear: bool,
         attached: Option<&str>,
@@ -608,14 +649,14 @@ impl Account {
         if !b.unsaved.is_empty() {
             return Err(Error::unavailable("触发记录尚未落库，禁止新增报单"));
         }
-        if b.taken_symbols.contains(symbol)
-            && store::taken(&self.path, self.account_id, symbol, run)?
-        {
-            return Err(Error::unavailable("原任务已被条件单接管"));
+        if let Source::Execution(run) = source {
+            if b.taken_symbols.contains(symbol)
+                && store::taken(&self.path, self.account_id, symbol, run)?
+            {
+                return Err(Error::unavailable("原任务已被条件单接管"));
+            }
         }
-        if b.groups.values().any(|g| {
-            g.symbol == symbol && (g.taken() || g.blocked() || g.cancel_due(self.clock.ms()))
-        }) {
+        if b.blocks_orders(symbol, self.clock.ms()) {
             return Err(Error::unavailable("条件单接管中，禁止继续报单"));
         }
         if resident_close.is_some_and(|long| {

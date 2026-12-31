@@ -3,7 +3,6 @@ use super::{db, Account, Control, Error, Result};
 use super::{driver, planning};
 use axile_accounting::conclusion;
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -369,6 +368,7 @@ impl<'a> Trade<'a> {
         )?;
         self.checkpoint()?;
         account.progress(self.key, "planning");
+        account.retire_closed_bases(&plan.closed_exits)?;
         let raw = if plan.all_closed {
             account.ledger.closed_result(account.clock.time_us())?
         } else {
@@ -384,8 +384,7 @@ impl<'a> Trade<'a> {
                 algorithm: self.facts["algorithm"].clone(),
                 product_algorithms: self.facts["product_algorithms"].clone(),
                 trade_rules: self.facts["trade_rules"].clone(),
-                futures_close_policy: Option::deserialize(&self.facts["futures_close_policy"])?
-                    .unwrap_or_default(),
+                futures_close_policy: super::pricing::close_policy(&self.facts)?,
                 stock_session: (!self.clear && market.schedule == MarketSchedule::CnStock)
                     .then_some((market.phase, market.day)),
             };

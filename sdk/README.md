@@ -107,7 +107,7 @@ Rust 实现 [Resident](rust/src/resident.rs) 并调用 `axile_plugin_sdk::export
 
 - 首次及重连后交付 `reconciled`，包含 `day`、`position`、`orders`、`checkpoint`、`processed` 和 `timers`。持仓依次为净仓、多仓、空仓、可平多和可平空。核对事件只用于恢复，等待新行情再发单。
 - `quote` 包含 `last_price`、`bids` 和 `asks` 等账户行情字段。可选 `bar` 返回 `start_us`、`end_us`、`open`、`high`、`low`、`close` 和有效推送数 `ticks`。其他事件包括 `order`、`fill`、`position`、`timer`、`target`、`outcome`、`connection`、`stale`、`paused` 和 `resumed`。
-- 交易与查询返回请求编号，稍后的 `receipt.data` 包含 `request_id` 和 `result`。成功时读取 `ok` 和 `value`，失败时读取 `code`、`message` 和已受理子单 `accepted`。受理与成交分别处理。不要在当前回调里等回执。
+- 交易与查询返回请求编号，稍后的 `receipt.data` 包含 `request_id` 和 `result`。成功时读取 `ok` 和 `value`，失败时读取 `code`、`message` 和已受理子单 `accepted`。回执继承请求的交易授权和截止时间。原授权已失效的回执仍可用于核单，不能据此继续报撤单。受理与成交分别处理。不要在当前回调里等回执。
 - Python [TradingApi](../axile/algorithms/resident.py) 的 `api.buy_open(1, price, intent=key)` 对应 `{"command":"submit","side":"buy_open","quantity":1,"price":2300,"intent":"signal-42"}`。支持 `buy_open`、`sell_open`、`buy_close`、`sell_close`。支持市价的柜台允许价格为空。业务编号在同一实例内唯一，重启仍有效。用 `cancel(order_id)` 撤单。
 - `snapshot()` 获取核清的持仓和本实例未结单，`order(order_id)` 读取当前账本的委托和成交，`intent(key)` 查询持久化的子单和成交汇总。原生请求分别为 `snapshot`、`order` 和 `intent`。Rust 的 `TradingApi::send` 也接受相同的 JSON 命令。
 - 开仓可附 `protection`，已有仓位可用 `protect_position`。规则沿用条件单 Plan。用 `conditional_detail(group_id)` 查询或 `cancel_protection(group_id)` 撤回本实例尚可取消的保护。保护组由账户独立监控。

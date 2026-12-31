@@ -1,6 +1,10 @@
 //! 每个来源先取得额度和账本占用，再交给同一条报单和回执路径。
 //! 只有临发授权与业务落账由来源负责。柜台可在返回回执前同步推送回报。
 use super::*;
+use crate::runtime::price::{
+    validation::{price_in_bounds, Validation},
+    PriceData,
+};
 use axile_accounting::{assets::Conversion, engine::Submission, session::OrderMetadata};
 
 pub(in crate::runtime) struct Placement<'a> {
@@ -18,6 +22,82 @@ pub(in crate::runtime) struct Placement<'a> {
 }
 
 impl Account {
+    // 决策快照和临发盘口分别校验。估值行情、已过有效期的推送都不能作为报单依据。
+    pub(in crate::runtime) fn order_quote(
+        &self,
+        broker: &Broker,
+        symbol: &str,
+        decision: Option<&PriceData>,
+        reference_only: bool,
+    ) -> Result<PriceData> {
+        let checks = Validation::new(self);
+        let live = broker
+            .host
+            .quotes
+            .get(symbol)
+            .ok_or_else(|| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", "行情未就绪"))?;
+        let purpose = if reference_only && self.plugin.manifest["daily_limits"] != true {
+            "sizing"
+        } else {
+            "order"
+        };
+        for (label, q) in [("决策报价", decision), ("最新行情", Some(&live))] {
+            let Some(q) = q else { continue };
+            let error = if q.valuation_reference
+                || q.valid_until_us.is_some_and(|t| self.clock.time_us() >= t)
+            {
+                Some("报价仅供估值或已过期")
+            } else {
+                checks.error(symbol, Some(q), purpose)
+            };
+            if let Some(reason) = error {
+                return Err(Error::blocked(
+                    "COMMON.MARKET_DATA.UNAVAILABLE",
+                    format!("{label}校验失败，{reason}"),
+                ));
+            }
+        }
+        Ok(live)
+    }
+
+    pub(in crate::runtime) fn submission_quote(
+        &self,
+        broker: &Broker,
+        symbol: &str,
+        decision: Option<&PriceData>,
+        order: &Submission,
+        tick: f64,
+    ) -> Result<PriceData> {
+        if order.market && self.instrument_kind() == "stock" && self.stock_auction() {
+            return Err(Error::blocked(
+                axile_accounting::conclusion::CLOSED,
+                "集合竞价仅允许限价委托",
+            ));
+        }
+        let live = self.order_quote(
+            broker,
+            symbol,
+            decision,
+            order.market && order.parent.is_none(),
+        )?;
+        if tick > 0.
+            && live
+                .price_tick
+                .is_some_and(|v| !v.is_finite() || (v - tick).abs() > 1e-9)
+            || !order.market
+                && self.plugin.manifest["daily_limits"] == true
+                && !price_in_bounds(
+                    order.price,
+                    tick,
+                    live.lower_limit_price,
+                    live.upper_limit_price,
+                )
+        {
+            return Err(Error::invalid("委托价格不符合最小变价单位或涨跌停范围"));
+        }
+        Ok(live)
+    }
+
     pub(in crate::runtime) fn place_order<T>(
         &self,
         broker: &Broker,
