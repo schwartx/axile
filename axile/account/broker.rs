@@ -85,6 +85,15 @@ pub(super) struct BrokerState {
     pub parameter_model: String,
 }
 
+impl BrokerState {
+    pub(super) fn market_available(&self) -> bool {
+        !matches!(
+            self.market_status.as_deref(),
+            Some("disconnected" | "error" | "recovering")
+        )
+    }
+}
+
 pub struct Broker {
     api: AxBrokerApi,
     handle: Ptr,

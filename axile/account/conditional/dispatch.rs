@@ -161,10 +161,8 @@ impl Account {
             wait_book();
             return Ok(());
         };
-        if matches!(
-            b.state()?.market_status.as_deref(),
-            Some("disconnected" | "error" | "recovering")
-        ) || q.timestamp < g.price_since
+        if !b.state()?.market_available()
+            || q.timestamp < g.price_since
             || q.valuation_reference
             || q.price_tick.is_some_and(|n| (n - g.tick).abs() > EPS)
             || Validation::new(self)
@@ -364,11 +362,7 @@ impl Account {
             let live = b.host.quotes.get(symbol);
             if !self.ready()?
                 || !self.conditional_open(symbol)?
-                || (self.plugin.manifest["signal"] != true
-                    && matches!(
-                        b.state()?.market_status.as_deref(),
-                        Some("disconnected" | "error" | "recovering")
-                    ))
+                || (self.plugin.manifest["signal"] != true && !b.state()?.market_available())
                 || live.as_ref().is_some_and(|q| {
                     q.timestamp < g.price_since
                         || q.valuation_reference

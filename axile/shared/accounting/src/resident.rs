@@ -409,10 +409,37 @@ impl Resident {
         self.require_run(execution)
     }
 
-    pub fn check_submission(&self, symbol: &str) -> LedgerResult<()> {
+    fn check_symbol_orders(&self, symbol: &str) -> LedgerResult<()> {
         if self.unknown.contains(symbol) {
             return Err(runtime("上次发送结果未确认"));
         }
+        if self
+            .session
+            .unconfirmed_orders(Some(symbol))
+            .next()
+            .is_some()
+        {
+            return Err(runtime("未结委托状态未知，等待核对原委托"));
+        }
+        Ok(())
+    }
+
+    /// A readable position alone does not establish that the symbol can resume.
+    /// Known working orders are allowed. Clearing additionally requires no working orders.
+    pub fn reconciled_position(&self, symbol: &str) -> Option<PositionQuantities> {
+        if !self.complete()
+            || self.error().is_some()
+            || self.session.identity_conflict
+            || self.pending_fill_keys().any(|key| key.0 == symbol)
+        {
+            return None;
+        }
+        self.check_symbol_orders(symbol).ok()?;
+        self.position_quantities(symbol).ok()
+    }
+
+    pub fn check_submission(&self, symbol: &str) -> LedgerResult<()> {
+        self.check_symbol_orders(symbol)?;
         self.require_run(None)?;
         let aligned = if self.execution().is_some() || self.session.basis.is_some() {
             self.readable(Some(symbol))

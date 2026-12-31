@@ -22,9 +22,7 @@ pub(super) struct State {
     sequence: u64,
     barrier: u64,
     stale_at: Option<i64>,
-    alarm: bool,
     phase: Phase,
-    paused: bool,
     subscribed: bool,
     queue: VecDeque<Pending>,
     peak: usize,
@@ -32,11 +30,11 @@ pub(super) struct State {
     active_since: Option<i64>,
     last: Option<Arc<PriceData>>,
     last_us: Option<i64>,
-    position: Option<Option<PositionQuantities>>,
+    position: Option<PositionQuantities>,
     fault: Option<String>,
     subscription_error: Option<String>,
     pub checkpoint: Arc<Checkpoint>,
-    timers: BTreeMap<String, Timer>,
+    queued_timers: std::collections::BTreeSet<String>,
 }
 
 impl State {
@@ -46,9 +44,7 @@ impl State {
             sequence: checkpoint.processed,
             barrier: u64::MAX,
             stale_at: None,
-            alarm: false,
             phase: Phase::Reconciling,
-            paused: checkpoint.paused,
             subscribed: false,
             queue: VecDeque::new(),
             peak: 0,
@@ -59,9 +55,45 @@ impl State {
             position: None,
             fault: None,
             subscription_error: None,
-            timers: checkpoint.timers.clone(),
+            queued_timers: Default::default(),
             checkpoint: Arc::new(checkpoint),
         }
+    }
+
+    fn commit(&mut self, input: &Delivery, context: Context, fired: Option<&String>) -> Result<()> {
+        let saved = Arc::make_mut(&mut self.checkpoint);
+        if !context.timers.is_empty() {
+            let retained = saved
+                .timers
+                .keys()
+                .filter(|k| Some(*k) != fired && !context.timers.contains_key(*k))
+                .count();
+            if retained + context.timers.values().filter(|t| t.is_some()).count()
+                > context.slot.spec.capacity
+            {
+                return Err(Error::invalid("计时器数量超过上限"));
+            }
+            self.queue.retain(|p| !matches!(&p.input.event, Event::Timer { key, .. } if context.timers.contains_key(key)));
+        }
+        if let Some(key) = fired {
+            saved.timers.remove(key);
+        }
+        for (key, value) in context.timers {
+            self.queued_timers.remove(&key);
+            if let Some(timer) = value {
+                saved.timers.insert(key, timer);
+            } else {
+                saved.timers.remove(&key);
+            }
+        }
+        saved.processed = input.sequence;
+        if let Event::Reconciled { day, .. } = &input.event {
+            saved.day.clone_from(day);
+        }
+        if let Some(value) = context.checkpoint {
+            saved.payload = value;
+        }
+        Ok(())
     }
 
     fn live(&self) -> bool {
@@ -80,7 +112,6 @@ impl State {
         self.epoch == epoch
             && self.phase == Phase::Running
             && self.checkpoint.processed >= self.barrier
-            && self.position.is_some_and(|p| p.is_some())
             && (!opening || self.fresh(spec, now))
             && self
                 .active_since
@@ -121,11 +152,12 @@ impl Slot {
             Phase::Stopped
         };
         s.subscribed = false;
-        s.alarm = fault.is_some();
         s.fault = fault;
         s.last_us = None;
+        s.last = None;
+        s.stale_at = None;
         s.queue.clear();
-        s.timers.clear();
+        s.queued_timers.clear();
         self.ready.notify_one();
         self.dirty.notify_one();
         self.wake.notify_one();
@@ -138,18 +170,9 @@ impl Slot {
 
     pub fn subscription_error(&self, reason: Option<&str>) {
         let mut s = self.state.lock().unwrap();
-        if s.live() {
-            s.subscription_error = reason.map(String::from);
-        }
-    }
-
-    pub fn take_alarm(&self) -> Option<String> {
-        let mut s = self.state.lock().unwrap();
-        if std::mem::take(&mut s.alarm) {
-            s.fault.clone()
-        } else {
-            None
-        }
+        s.subscription_error = reason
+            .filter(|_| s.phase == Phase::Reconciling)
+            .map(String::from);
     }
 
     pub fn stop(&self) {
@@ -235,10 +258,10 @@ impl Slot {
             Event::Position(p) => {
                 // Asset and order queries can finish separately. Only the
                 // reconciled snapshot may restore a known position.
-                if !s.synchronized() || s.position == Some(*p) {
+                if !s.synchronized() || s.position == *p {
                     return;
                 }
-                s.position = Some(*p);
+                s.position = *p;
             }
             Event::Target { .. } | Event::Outcome { .. } | Event::Fill(_) | Event::Order(_) => (),
             _ => return,
@@ -252,10 +275,7 @@ impl Slot {
             return;
         }
         Self::suspend(&mut s);
-        if s.position != Some(None) {
-            s.position = Some(None);
-            self.enqueue(&mut s, Event::Position(None), self.clock.time_us());
-        }
+        self.enqueue(&mut s, Event::Position(None), self.clock.time_us());
         self.dirty.notify_one();
     }
 
@@ -265,7 +285,8 @@ impl Slot {
             return;
         }
         s.subscribed = false;
-        s.last = None;
+        // Keep the watermark across reconnects. A replay of the final
+        // pre-disconnect quote cannot establish freshness.
         Self::suspend(&mut s);
         self.enqueue(&mut s, Event::Connection(false), self.clock.time_us());
     }
@@ -273,24 +294,18 @@ impl Slot {
     fn suspend(s: &mut State) {
         s.epoch += 1;
         s.phase = Phase::Reconciling;
+        s.position = None;
         s.last_us = None;
         s.stale_at = None;
         // A queued timer hasn't run yet. Re-evaluate its original cutoff
         // after reconciliation instead of firing during the outage.
-        let mut waiting = Vec::new();
-        s.queue.retain(|p| {
-            if let Event::Timer { key, .. } = &p.input.event {
-                waiting.push(key.clone());
-                false
-            } else {
-                true
+        s.queue.retain(|pending| {
+            if let Event::Timer { key, .. } = &pending.input.event {
+                s.queued_timers.remove(key);
+                return false;
             }
+            true
         });
-        for key in waiting {
-            if let Some(timer) = s.checkpoint.timers.get(&key).cloned() {
-                s.timers.insert(key, timer);
-            }
-        }
     }
 
     pub fn reconcile(&self, day: &str, position: PositionQuantities, open: &[OrderRow]) {
@@ -300,8 +315,8 @@ impl Slot {
         }
         let now = self.clock.time_us();
         s.epoch += 1;
-        s.position = Some(Some(position));
-        s.phase = if s.paused {
+        s.position = Some(position);
+        s.phase = if s.checkpoint.paused {
             Phase::Paused
         } else {
             Phase::Running
@@ -331,11 +346,10 @@ impl Slot {
         if !s.live() {
             return Err(Error::unavailable("常驻实例已退出"));
         }
-        if s.paused == pause {
+        if s.checkpoint.paused == pause {
             return Ok(());
         }
         s.epoch += 1;
-        s.paused = pause;
         Arc::make_mut(&mut s.checkpoint).paused = pause;
         if s.synchronized() {
             s.phase = if pause { Phase::Paused } else { Phase::Running };
@@ -374,7 +388,10 @@ impl Slot {
             }
         }
         let mut due = Vec::new();
-        for (key, timer) in &s.timers {
+        for (key, timer) in &s.checkpoint.timers {
+            if s.queued_timers.contains(key) {
+                continue;
+            }
             if timer.due_us <= now {
                 due.push((
                     timer.due_us,
@@ -387,7 +404,7 @@ impl Slot {
         }
         due.sort();
         for (due_us, key, expired) in due {
-            s.timers.remove(&key);
+            s.queued_timers.insert(key.clone());
             self.enqueue(
                 &mut s,
                 Event::Timer {
@@ -429,7 +446,14 @@ impl Slot {
             let mut expires_us = None;
             match &mut input.event {
                 Event::Timer { key, expired, .. } => {
-                    expires_us = s.checkpoint.timers.get(key).and_then(|t| t.expires_us);
+                    // A callback can send before it returns. From this point a
+                    // checkpoint reader may only restore a non-trading expiry
+                    // notice for this key, never another live order opportunity.
+                    let Some(timer) = Arc::make_mut(&mut s.checkpoint).timers.get_mut(key) else {
+                        s.queued_timers.remove(key);
+                        continue;
+                    };
+                    expires_us = timer.expires_us.replace(timer.due_us);
                     *expired |= expires_us.is_some_and(|end| start >= end);
                     if *expired {
                         epoch = 0;
@@ -466,56 +490,21 @@ impl Slot {
             if self.clock.time_us().saturating_sub(start) >= self.spec.callback_timeout_us {
                 return Err(Error::unavailable("常驻插件超时"));
             }
-            // A callback can straddle disconnect/reconciliation. Never install
-            // deferred work from an old generation into the new one.
-            if delivery_epoch != s.epoch {
-                context.timers.clear();
-                context.checkpoint = None;
-            }
             let fired = if let Event::Timer { key, .. } = &input.event {
+                s.queued_timers.remove(key);
                 Some(key)
             } else {
                 None
             };
-            if !context.timers.is_empty() {
-                let retained = s
-                    .checkpoint
-                    .timers
-                    .keys()
-                    .filter(|k| Some(*k) != fired && !context.timers.contains_key(*k))
-                    .count();
-                if retained + context.timers.values().filter(|t| t.is_some()).count()
-                    > self.spec.capacity
-                {
-                    return Err(Error::invalid("计时器数量超过上限"));
-                }
-                s.queue.retain(|p|!matches!(&p.input.event,Event::Timer{key,..} if context.timers.contains_key(key)));
-            }
-            if let Event::Timer { key, .. } = &input.event {
-                Arc::make_mut(&mut s.checkpoint).timers.remove(key);
-            }
-            for (key, value) in context.timers {
-                if let Some(t) = value {
-                    Arc::make_mut(&mut s.checkpoint)
-                        .timers
-                        .insert(key.clone(), t.clone());
-                    s.timers.insert(key, t);
-                } else {
-                    Arc::make_mut(&mut s.checkpoint).timers.remove(&key);
-                    s.timers.remove(&key);
-                }
-            }
-            let saved = Arc::make_mut(&mut s.checkpoint);
-            saved.processed = input.sequence;
-            if let Event::Reconciled { day, .. } = &input.event {
-                saved.day = day.clone();
-            }
-            if let Some(value) = context.checkpoint {
-                saved.payload = value;
+            // Commit the payload, timer changes and processed sequence together.
+            // Discard a stale result even when reconciliation raced the callback.
+            let committed = delivery_epoch == s.epoch;
+            if committed {
+                s.commit(&input, context, fired)?;
             }
             drop(s);
             self.wake.notify_one();
-            self.record(&input);
+            self.record(&input, committed);
         }
     }
 }

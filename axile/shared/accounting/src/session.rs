@@ -210,6 +210,22 @@ impl Session {
         self.reports.len() != self.terminal.len()
     }
 
+    // An order missing from an open-order snapshot still occupies its position.
+    // A terminal report, not disappearance from the list, releases it.
+    pub fn unconfirmed_orders<'a>(
+        &'a self,
+        symbol: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a Key> {
+        self.reports.iter().filter_map(move |(key, report)| {
+            if symbol.is_some_and(|s| key.0 != s) {
+                return None;
+            }
+            let order = report.order.read();
+            (!order.terminal() && (report.missing || !crate::activity::active(order.status())))
+                .then_some(key)
+        })
+    }
+
     pub fn has_active(&self, symbol: &str) -> bool {
         self.reports
             .iter()

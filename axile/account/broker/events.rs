@@ -27,7 +27,16 @@ impl Host {
         if next.rows != view.rows || next.error != view.error {
             next.revision = view.revision + 1;
             *view = next;
+            // Serialize the snapshot with resident re-arming. These orders
+            // cannot be represented in the ordinary execution ledger.
+            for symbol in a.residents.symbols() {
+                if view.check(Some(&symbol)).is_err() {
+                    a.residents
+                        .publish(&symbol, crate::runtime::resident::Event::Position(None));
+                }
+            }
             drop(view);
+            a.residents.refresh();
             a.notify(Topic::Orders);
         }
         Ok(())
@@ -438,7 +447,9 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                 }
             }
             "market_changed" => {
-                a.residents.refresh();
+                // ABI v1 carries no status. Revoke before returning to the
+                // broker. Account maintenance checks the new market state.
+                a.residents.disconnect();
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);
             }

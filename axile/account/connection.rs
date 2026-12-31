@@ -489,7 +489,7 @@ impl Account {
         }
         let wallet = self.plugin.descriptor()["valuation"] == "wallet";
         if !wallet {
-            broker.confirm_missing_orders(self)?;
+            broker.confirm_missing_orders(self, |_| true)?;
         }
         if self.plugin.manifest["history_trades"] == true {
             let issues = self.sync_activity(&broker, "", false, true)?;

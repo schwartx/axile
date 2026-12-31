@@ -10,14 +10,13 @@ use std::collections::{HashMap, HashSet};
 
 type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
 
-impl Broker {
+impl ReadOnlyOrders {
     /// 组合查询只支持标准委托，不能把未建模的委托解释为空。
-    pub fn check_portfolio_orders(&self, symbol: Option<&str>) -> Result<()> {
-        let view = self.host.read_only_orders.lock().unwrap();
-        if let Some(message) = &view.error {
+    pub(in crate::runtime) fn check(&self, symbol: Option<&str>) -> Result<()> {
+        if let Some(message) = &self.error {
             return Err(Error::unavailable(message.clone()));
         }
-        if view
+        if self
             .rows
             .iter()
             .any(|row| symbol.is_none_or(|s| s == row.symbol))
@@ -27,6 +26,12 @@ impl Broker {
             ));
         }
         Ok(())
+    }
+}
+
+impl Broker {
+    pub fn check_portfolio_orders(&self, symbol: Option<&str>) -> Result<()> {
+        self.host.read_only_orders.lock().unwrap().check(symbol)
     }
 
     pub fn specs(&self, keys: &[String]) -> Result<crate::instrument::Rows> {

@@ -1,8 +1,9 @@
 //! Serialize replacement subscriptions, never called from a vendor callback.
 //! Valuation (valuation=true / signal_hold) already has its own broker lease.
 use super::*;
-use crate::runtime::broker::QuoteUse;
+use crate::runtime::broker::{Broker, QuoteUse};
 use serde_json::json;
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Subscriptions {
@@ -119,7 +120,7 @@ impl Account {
         Ok(revision)
     }
 
-    fn prepare_residents(&self, slots: &[Arc<Slot>]) -> Result<()> {
+    fn prepare_residents(&self, slots: &[Arc<Slot>], reconciling: bool) -> Result<Arc<Broker>> {
         // Bootstrap once on explicit registration. An explicit account
         // disconnect must not be undone by a background subscription retry.
         if self.broker().is_err() && slots.iter().any(|s| s.initializing()) {
@@ -134,7 +135,6 @@ impl Account {
                 self.connect(false, false)?;
             }
         }
-        let reconciling = slots.iter().any(|s| s.health().phase == Phase::Reconciling);
         // Real sessions clear order uncertainty during connection recovery.
         // The local simulator has no login loop. A full order query must
         // clear its ledger error before require_ready can succeed.
@@ -148,10 +148,9 @@ impl Account {
         if reconciling && self.ledger.read(|b| b.error().is_some()) {
             self.maintenance.notify_one();
         }
-        let broker = self
-            .require_ready()
+        self.require_ready()
             .and_then(|broker| {
-                if broker.state()?.market_status.as_deref() == Some("disconnected") {
+                if !broker.state()?.market_available() {
                     return Err(Error::unavailable("行情连接未恢复"));
                 }
                 Ok(broker)
@@ -163,14 +162,23 @@ impl Account {
                 {
                     self.residents.disconnect();
                 }
-            })?;
-        if reconciling {
+            })
+    }
+
+    fn repair_resident_orders(&self, symbols: &HashSet<&str>, broker: &Broker) -> Result<()> {
+        // Reuse connection recovery for orders and fills. A missing order
+        // need not imply a broken connection or an invalid asset snapshot.
+        if !symbols.is_empty()
+            && self.ledger.read(|book| {
+                symbols
+                    .iter()
+                    .any(|s| book.reconciled_position(s).is_none())
+            })
+        {
+            let _slot = self.reserve()?;
+            broker.repair_order_gaps(self, |symbol| symbols.contains(symbol))?;
             if self.ledger.read(|b| !b.valid() || !b.complete()) {
-                let _slot = self.reserve()?;
                 broker.assets(None, false)?;
-            }
-            for slot in slots.iter().filter(|s| s.live()) {
-                broker.check_portfolio_orders(Some(&slot.spec.symbol))?;
             }
         }
         Ok(())
@@ -178,32 +186,25 @@ impl Account {
 
     fn sync_residents(&self) -> Result<()> {
         let runtime = &self.residents;
+        runtime.reap();
         let slots = runtime.slots();
-        for slot in &slots {
-            if let Some(reason) = slot.take_alarm() {
-                let generation = slot.generation;
-                // @trace 常驻实例异常，已阻断意图，需要核对后重建
-                trace!(generation, reason);
-                if let Some(replay) = self.ledger.replay() {
-                    let processed = slot.health().processed;
-                    replay.observe("/resident", |_| {
-                        Some(json!({
-                            "instance":slot.spec.id, "generation":generation,
-                            "symbol":slot.spec.symbol, "phase":"failed", "processed":processed
-                        }))
-                    });
-                }
-            }
-        }
-        if slots.is_empty() {
-            return Ok(());
-        }
+        // Even the last instance has a depth lease to release.
         let before = runtime.revision.load(Ordering::Acquire);
-        if slots.iter().any(|s| s.live()) {
-            self.prepare_residents(&slots)?;
-        } else if self.broker().is_err() {
+        let symbols = slots
+            .iter()
+            .filter(|s| s.health().phase == Phase::Reconciling)
+            .map(|s| s.spec.symbol.as_str())
+            .collect::<HashSet<_>>();
+        let broker = if slots.iter().any(|s| s.live()) {
+            self.prepare_residents(&slots, !symbols.is_empty())?
+        } else if let Ok(broker) = self.broker() {
+            broker
+        } else {
             return Ok(());
-        }
+        };
+        // A single unavailable order query must not prevent another
+        // symbol with a complete ledger from becoming ready.
+        let repair = self.repair_resident_orders(&symbols, &broker);
         let revision = {
             let mut leases = runtime.subscriptions.lock().unwrap();
             if leases.applied.is_empty() && slots.iter().all(|s| !s.live()) {
@@ -214,6 +215,7 @@ impl Account {
         // Keep the account snapshot and its position in each FIFO atomic with
         // report delivery. No broker access or plugin code under either lock.
         let book = self.ledger.lock();
+        let read_only = broker.host.read_only_orders.lock().unwrap();
         let _registry = runtime.registry.lock().unwrap();
         if before != revision || revision != runtime.revision.load(Ordering::Acquire) {
             return Err(Error::unavailable("订阅期间账户会话已变化"));
@@ -224,23 +226,18 @@ impl Account {
                 continue;
             }
             let symbol = &slot.spec.symbol;
-            let open = book.session.active(Some(symbol), true);
-            if book.complete()
-                && book.error().is_none()
-                && !book.unknown.contains(symbol)
-                && open
-                    .iter()
-                    .all(|o| axile_accounting::activity::active(&o.status))
-                && !book.pending_fill_keys().any(|key| &key.0 == symbol)
+            if let Some(position) = book
+                .reconciled_position(symbol)
+                .filter(|_| read_only.check(Some(symbol)).is_ok())
             {
-                if let Ok(position) = book.position_quantities(symbol) {
-                    slot.reconcile(book.current_trading_day(), position, &open);
-                    continue;
-                }
+                let open = book.session.active(Some(symbol), true);
+                slot.reconcile(book.current_trading_day(), position, &open);
+                continue;
             }
             pending = true;
         }
         if pending {
+            repair?;
             return Err(Error::unavailable("常驻实例等待持仓和委托核对"));
         }
         Ok(())

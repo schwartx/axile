@@ -41,14 +41,31 @@ impl Delivery {
 }
 
 impl Slot {
-    pub fn record(&self, input: &Delivery) {
+    pub fn report_failure(&self) {
+        let health = self.health();
+        if let Some(reason) = health.fault {
+            let generation = self.generation;
+            // @trace 常驻实例异常，已阻断意图，需要核对后重建
+            trace!(generation, reason);
+            if let Some(replay) = self.ledger.as_ref().and_then(|ledger| ledger.replay()) {
+                replay.observe("/resident", |_| {
+                    Some(json!({
+                        "instance":self.spec.id, "generation":generation,
+                        "symbol":self.spec.symbol, "phase":"failed", "processed":health.processed
+                    }))
+                });
+            }
+        }
+    }
+
+    pub fn record(&self, input: &Delivery, committed: bool) {
         let Some(replay) = self.ledger.as_ref().and_then(|ledger| ledger.replay()) else {
             return;
         };
         replay.observe("/resident", |_| {
             Some(json!({
                 "instance":self.spec.id,"symbol":self.spec.symbol,"generation":self.generation,
-                "sequence":input.sequence,"time_us":input.time_us,"event":input.fact()
+                "sequence":input.sequence,"time_us":input.time_us,"event":input.fact(),"committed":committed
             }))
         });
     }

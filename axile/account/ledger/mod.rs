@@ -247,17 +247,11 @@ impl Ledger {
         if let Some((runtime, since)) = before.2 {
             use super::resident::Event;
             let (orders, fills) = book.finish_events(since);
-            if !book.valid() || !book.complete() || book.error().is_some() {
-                runtime.invalidate();
-            }
-            // Revoke before publishing a report that exposes a gap. Deliver
-            // readable positions after their corresponding orders and fills.
+            // Use the same ledger verdict to revoke and resume. Publish the
+            // withdrawal before the report and the new position after it.
             let mut positions = Vec::new();
             for symbol in runtime.symbols() {
-                let position = book.position_quantities(&symbol).ok().filter(|_| {
-                    !book.unknown.contains(&symbol)
-                        && !book.pending_fill_keys().any(|key| key.0 == symbol)
-                });
+                let position = book.reconciled_position(&symbol);
                 if let Some(position) = position {
                     positions.push((symbol, position));
                 } else {

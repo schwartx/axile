@@ -380,7 +380,7 @@ impl Account {
         }
         self.conditional_status("running", "");
         let v = Validation::new(self);
-        let market = broker.state()?.market_status;
+        let healthy = broker.state()?.market_available();
         let (incoming, overflow) = {
             let mut queue = self.conditional.queue.lock().unwrap();
             (
@@ -414,10 +414,6 @@ impl Account {
                 g.block(now, "行情队列溢出，需重新核对触发条件")
             }
             let live = self.conditional_open(&g.symbol);
-            let healthy = !matches!(
-                market.as_deref(),
-                Some("disconnected" | "error" | "recovering")
-            );
             let delayed = w.deferred.remove(&id).unwrap_or_default();
             let mut prices = VecDeque::new();
             if g.bound_key != self.key {
@@ -441,15 +437,9 @@ impl Account {
             if !g.clear_id.is_empty() && !clearing && g.active() && progress.execution_id.is_none()
             {
                 let book = self.ledger.lock();
-                let verified = book.complete()
-                    && book.error().is_none()
-                    && !book.unknown.contains(&g.symbol)
-                    && !book.pending_fill_keys().any(|key| key.0 == g.symbol)
-                    && book.session.active(Some(&g.symbol), true).is_empty();
                 let held = book
-                    .position_quantities(&g.symbol)
-                    .ok()
-                    .filter(|_| verified)
+                    .reconciled_position(&g.symbol)
+                    .filter(|_| !book.session.has_active(&g.symbol))
                     .map(|(_, l, s, ..)| if g.long { l } else { s });
                 g.confirm_clear(now, held);
             }

@@ -89,8 +89,9 @@ pub struct Health {
     pub subscription_error: Option<String>,
 }
 
-/// Checkpoints contain only the last successfully handled input. Host code
-/// restores one for the same account, plugin and symbol after reconciling.
+/// The payload and sequence describe the last committed input. A timer whose
+/// callback has started is disarmed for recovery until the callback commits.
+/// Restore only for the same account, plugin and symbol after reconciling.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Checkpoint {
     pub account: Option<i64>,
@@ -321,6 +322,7 @@ impl Runtime {
             }
             Timer::at(timer.due_us, timer.expires_us)?;
         }
+        self.reap();
         let mut registry = self.registry.lock().unwrap();
         if registry.closed || registry.slots.get(&spec.id).is_some_and(|s| s.live()) {
             return Err(Error::busy("实例已存在或账户正在关闭"));
@@ -340,12 +342,36 @@ impl Runtime {
             .name(format!("resident-{}", slot.generation))
             .spawn(move || worker.run(plugin))
             .map_err(|e| Error::internal(e.to_string()))?;
-        registry.slots.insert(slot.spec.id.clone(), slot.clone());
+        let previous = registry.slots.insert(slot.spec.id.clone(), slot.clone());
+        drop(registry);
+        if let Some(previous) = previous {
+            previous.report_failure();
+        }
         self.dirty.notify_one();
         Ok(Handle(slot))
     }
 
+    // The registry owns live slots. Handles can still inspect a retired
+    // generation without retaining it on the account's dispatch path.
+    fn reap(&self) {
+        let retired = self
+            .registry
+            .lock()
+            .unwrap()
+            .slots
+            .extract_if(.., |_, slot| !slot.live())
+            .map(|(_, slot)| slot)
+            .collect::<Vec<_>>();
+        for slot in retired {
+            slot.report_failure();
+        }
+    }
+
     fn slots(&self) -> Vec<Arc<Slot>> {
+        if self.binding.is_none() {
+            // Standalone runtimes have no account maintenance task.
+            self.reap();
+        }
         self.registry
             .lock()
             .unwrap()

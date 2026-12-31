@@ -142,28 +142,47 @@ impl Broker {
         Ok(())
     }
 
-    pub(in crate::runtime) fn confirm_missing_orders(&self, a: &Account) -> Result<()> {
-        for row in a.ledger.read(|book| book.session.active(None, true)) {
-            if !axile_accounting::activity::active(&row.status) {
-                self.reconcile_order(&row.key, None)?;
-            }
+    pub(in crate::runtime) fn confirm_missing_orders(
+        &self,
+        a: &Account,
+        includes: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        let keys = a.ledger.read(|book| {
+            book.session
+                .unconfirmed_orders(None)
+                .filter(|key| includes(&key.0))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        for key in keys {
+            self.reconcile_order(&key, None)?;
         }
         Ok(())
     }
 
     // 断线时成交的旧委托可能已从在途列表消失。近期成交只补活动明细，
     // 需按原委托补齐账本逐笔，再用柜台绝对持仓校准，不能在快照后重复增减。
-    fn repair_wallet_gaps(&self, a: &Account) -> Result<()> {
-        self.confirm_missing_orders(a)?;
+    pub(in crate::runtime) fn repair_order_gaps(
+        &self,
+        a: &Account,
+        includes: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        self.confirm_missing_orders(a, &includes)?;
         let missing = a.ledger.read(|book| {
             book.missing_orders()
                 .into_iter()
+                .filter(|(symbol, _)| includes(symbol))
                 .map(|(symbol, id)| (symbol.to_owned(), id.to_owned()))
                 .collect::<Vec<_>>()
         });
         for key in missing {
             self.repair_order_trades(&key, None)?;
         }
+        Ok(())
+    }
+
+    fn repair_wallet_gaps(&self, a: &Account) -> Result<()> {
+        self.repair_order_gaps(a, |_| true)?;
         if !a.ledger.read(|book| book.settled() && !book.blocked()) {
             return Err(Error::unavailable(
                 "委托累计与逐笔成交尚未核清，无法校准钱包",
