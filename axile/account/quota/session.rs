@@ -1,7 +1,7 @@
 //! 主会话、人工操作与后台查询共用账户计数器。
 use super::counters::{Counters, Identity, Shared};
-use crate::runtime::ledger::Ledger;
 use crate::runtime::{clock::Clock, id, pb, quota::QuotaStream, Account, Control, Error, Result};
+use crate::runtime::{ledger::Ledger, resident::Permit};
 use axile_storage::account::{parse_override, resolve, EffectiveAccountControlPolicy};
 use axile_storage::quota::Snapshot;
 use std::{
@@ -12,8 +12,37 @@ use std::{
     },
 };
 pub type Session = Arc<Guard>;
+
+// 额度会话可以共享，常驻授权只属于发起本次操作的回调。柜台嵌套查询沿用同一来源。
+#[derive(Clone)]
+pub(in crate::runtime) enum Scope {
+    Account(String),
+    Resident(Permit),
+    Conditional,
+}
+
+impl Scope {
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Self::Account(name) => name,
+            Self::Resident(_) => "resident",
+            Self::Conditional => "conditional",
+        }
+    }
+
+    pub(in crate::runtime) fn background(&self) -> bool {
+        matches!(self, Self::Resident(_) | Self::Conditional)
+    }
+}
+
+impl From<&str> for Scope {
+    fn from(name: &str) -> Self {
+        Self::Account(name.to_owned())
+    }
+}
+
 thread_local! {
-    static SCOPED:RefCell<Option<(Session,String)>>=const{RefCell::new(None)};
+    static SCOPED: RefCell<Option<(Session, Scope)>> = const { RefCell::new(None) };
 }
 pub struct Guard {
     pub identity: Identity,
@@ -92,12 +121,15 @@ impl Guard {
         Ok(())
     }
     pub fn operation_source(&self) -> String {
+        self.scope().name().to_owned()
+    }
+    pub(in crate::runtime) fn scope(&self) -> Scope {
         SCOPED.with_borrow(|scope| {
             scope
                 .as_ref()
                 .filter(|(g, _)| g.identity.instance_id == self.identity.instance_id)
                 .map_or_else(
-                    || self.identity.source.clone(),
+                    || Scope::Account(self.identity.source.clone()),
                     |(_, source)| source.clone(),
                 )
         })
@@ -298,34 +330,34 @@ impl Risk {
         Ok(())
     }
 
-    pub fn scoped<T>(
+    pub(in crate::runtime) fn scoped<T>(
         &self,
         account: &Account,
-        source: &str,
+        scope: impl Into<Scope>,
         call: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        let scope = scope.into();
+        let background = scope.background();
         // 常驻交易与保护共用账户计数器，生命周期独立于调仓的停止和截止时间。
-        if matches!(source, "resident" | "conditional") {
-            let guard = self.lease(account, false)?;
-            let previous = SCOPED.replace(Some((guard.clone(), source.into())));
-            let result = call();
-            SCOPED.set(previous);
-            self.release_lease(account, guard, false)?;
-            return result;
-        }
-        let existing = self.state.lock().unwrap().primary.clone();
-        let borrowed = existing.is_some();
-        let guard = match existing {
-            Some(guard) => guard,
-            None => {
-                let _init = self.opening.lock().unwrap();
-                self.create(account, &format!("orders-{}", id()), Some(source), None)?
+        let (guard, borrowed) = if background {
+            (self.lease(account, false)?, false)
+        } else {
+            let existing = self.state.lock().unwrap().primary.clone();
+            match existing {
+                Some(guard) => (guard, true),
+                None => {
+                    let _init = self.opening.lock().unwrap();
+                    let run = format!("orders-{}", id());
+                    (self.create(account, &run, Some(scope.name()), None)?, false)
+                }
             }
         };
-        let previous = SCOPED.replace(Some((guard.clone(), source.into())));
+        let previous = SCOPED.replace(Some((guard.clone(), scope)));
         let result = call();
         SCOPED.set(previous);
-        if borrowed {
+        if background {
+            self.release_lease(account, guard, false)?;
+        } else if borrowed {
             self.flush(account, &guard, false)?;
         } else {
             self.release(account, guard, false)?;

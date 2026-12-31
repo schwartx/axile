@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::quota::charge::{Attempt, Waiting};
+use crate::runtime::quota::session::Scope;
 use crate::runtime::{broker::Broker, ledger::Ledger, price::validation::Validation};
 use axile_accounting::activity;
 use std::{collections::BTreeSet, sync::Arc};
@@ -567,7 +568,7 @@ impl Account {
             w.repaired = Some(self.restore_protection(broker, generation, false)?);
         }
         if !keys.is_empty() {
-            self.risk.scoped(self, "conditional", || {
+            self.risk.scoped(self, Scope::Conditional, || {
                 for key in keys {
                     let result = if self.ledger.read(|book| book.missing_trades(&key)) {
                         broker.repair_order_trades(&key, None)

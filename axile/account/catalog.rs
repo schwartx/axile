@@ -173,11 +173,8 @@ impl Account {
 
     fn fetch(self: &Arc<Self>, keys: Vec<String>) -> Result<Vec<Instrument>> {
         let session = self.risk.primary();
-        // 保护任务已在后台线程，沿用其非阻塞流控。另开会话可能排在本组的平仓请求后面。
-        if session
-            .as_ref()
-            .is_some_and(|s| s.operation_source() == "conditional")
-        {
+        // 当前工作线程持有常驻授权或保护组的非阻塞流控，换线程会丢掉这些约束。
+        if session.as_ref().is_some_and(|s| s.scope().background()) {
             return self.download(keys, false);
         }
         self.runtime.block_on(async {

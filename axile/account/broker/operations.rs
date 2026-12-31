@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::quota::session::Scope;
 use crate::runtime::{
     execution::pricing::{self, Price},
     pb,
@@ -395,13 +396,14 @@ impl Broker {
         let event = manual_event.map_or_else(crate::runtime::id, str::to_owned);
         let mut authorized = false;
         let mut result = with_session(&a, false, |s| {
-            if s.operation_source() == "conditional" && book.lock().session.cancel_sent(key) {
+            let scope = s.scope();
+            if matches!(scope, Scope::Conditional) && book.lock().session.cancel_sent(key) {
                 // 接管前原算法已经撤过。保护组已持久化撤单意图，后续只查终态和成交。
                 return Ok(());
             }
             let charge = acquire(s)?;
             // 常驻撤单与报单一样，等到额度后再进入交接保护区，临发时由 before 复核归属。
-            let _gate = (s.operation_source() == "resident").then(|| a.host.gate.read().unwrap());
+            let _gate = matches!(scope, Scope::Resident(_)).then(|| a.host.gate.read().unwrap());
             let identity = book
                 .lock()
                 .session

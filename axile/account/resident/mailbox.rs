@@ -8,6 +8,7 @@ pub(super) struct Slot {
     pub state: Mutex<State>,
     pub clock: Arc<Clock>,
     pub ready: Condvar,
+    pub revoked: Notify,
     pub wake: Arc<Notify>,
     pub dirty: Arc<Notify>,
 }
@@ -142,11 +143,16 @@ impl Slot {
         }
     }
 
+    fn revoke(&self, s: &mut State) {
+        s.epoch += 1;
+        self.revoked.notify_waiters();
+    }
+
     fn retire(&self, s: &mut State, fault: Option<String>) {
         if !s.live() {
             return;
         }
-        s.epoch += 1;
+        self.revoke(s);
         s.phase = if fault.is_some() {
             Phase::Failed
         } else {
@@ -267,7 +273,7 @@ impl Slot {
                     return;
                 }
                 if s.stale_at.is_some_and(|due| now >= due) {
-                    s.epoch += 1;
+                    self.revoke(&mut s);
                     self.enqueue(&mut s, Event::Stale, now);
                 }
                 let deadline = now.saturating_add(self.spec.quote_timeout_us);
@@ -295,13 +301,13 @@ impl Slot {
             // 解除接管时可能仍在核对。期间到期的信号同样只能交付过期通知。
             Arc::make_mut(&mut s.checkpoint).expire_through(cutoff);
             if s.phase == Phase::Reconciling {
-                s.epoch += 1;
+                self.revoke(&mut s);
             }
         }
         if !s.synchronized() {
             return;
         }
-        Self::suspend(&mut s);
+        self.suspend(&mut s);
         self.enqueue(&mut s, Event::Position(None), self.clock.time_us());
         self.dirty.notify_one();
     }
@@ -314,12 +320,12 @@ impl Slot {
         s.subscribed = false;
         // Keep the watermark across reconnects. A replay of the final
         // pre-disconnect quote cannot establish freshness.
-        Self::suspend(&mut s);
+        self.suspend(&mut s);
         self.enqueue(&mut s, Event::Connection(false), self.clock.time_us());
     }
 
-    fn suspend(s: &mut State) {
-        s.epoch += 1;
+    fn suspend(&self, s: &mut State) {
+        self.revoke(s);
         s.phase = Phase::Reconciling;
         s.position = None;
         s.last_us = None;
@@ -341,7 +347,7 @@ impl Slot {
             return;
         }
         let now = self.clock.time_us();
-        s.epoch += 1;
+        self.revoke(&mut s);
         s.position = Some(position);
         s.phase = if s.checkpoint.paused {
             Phase::Paused
@@ -376,7 +382,7 @@ impl Slot {
         if s.checkpoint.paused == pause {
             return Ok(());
         }
-        s.epoch += 1;
+        self.revoke(&mut s);
         Arc::make_mut(&mut s.checkpoint).paused = pause;
         if s.synchronized() {
             s.phase = if pause { Phase::Paused } else { Phase::Running };
@@ -406,7 +412,7 @@ impl Slot {
         }
         if let Some(end) = s.stale_at {
             if end <= now {
-                s.epoch += 1;
+                self.revoke(&mut s);
                 s.stale_at = None;
                 s.last_us = None;
                 self.enqueue(&mut s, Event::Stale, now);

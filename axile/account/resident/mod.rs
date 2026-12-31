@@ -185,6 +185,25 @@ impl Permit {
         self.with_authority(symbol, opening, || Ok(()))
     }
 
+    // 先订阅撤权，再核对当前代次。撤权或信号到期时，即使额度一直未释放也能退队。
+    pub(in crate::runtime) async fn wait_for_quota(
+        &self,
+        wait: impl std::future::Future<Output = ()>,
+    ) -> Result<()> {
+        let slot = self
+            .slot
+            .upgrade()
+            .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
+        let revoked = slot.revoked.notified();
+        self.check(&slot.spec.symbol, false)?;
+        tokio::select! {
+            _ = wait => (),
+            _ = revoked => (),
+            _ = slot.clock.wait_until(self.expires_us.unwrap_or_default()), if self.expires_us.is_some() => (),
+        }
+        self.check(&slot.spec.symbol, false)
+    }
+
     // Serialize the driver's local transition with revocation. No broker I/O here.
     pub(in crate::runtime) fn with_authority(
         &self,
@@ -362,6 +381,7 @@ impl Runtime {
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             clock: self.clock.clone(),
             ready: Condvar::new(),
+            revoked: Notify::new(),
             wake: self.wake.clone(),
             dirty: self.dirty.clone(),
         });

@@ -5,7 +5,7 @@ use crate::runtime::{
     conditional::{Plan, Source},
     execution::pricing,
     ledger::snapshot,
-    quota::charge::Meter,
+    quota::{charge::Meter, session::Scope},
 };
 use axile_accounting::{
     assets::Conversion,
@@ -536,7 +536,8 @@ impl Port<'_> {
         self.check(false)?;
         a.current()?;
         let b = a.require_ready()?;
-        a.risk.scoped(a, "resident", || match command {
+        let scope = Scope::Resident(self.permit.clone());
+        a.risk.scoped(a, scope, || match command {
             Command::Submit {
                 intent,
                 side,

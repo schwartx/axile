@@ -1,5 +1,9 @@
 //! 每次柜台请求扣额一次。下单和撤单还须在实际发送前消费许可。
-use super::{counters::Counters, dispatch::current_command, session::Session};
+use super::{
+    counters::Counters,
+    dispatch::current_command,
+    session::{Scope, Session},
+};
 use crate::runtime::{execution::executor::Executor, Account, Error, Result};
 use axile_accounting::{
     control::{Progress, Ticket},
@@ -45,7 +49,7 @@ pub(in crate::runtime) struct Attempt<'a> {
 pub struct Meter<'a> {
     session: &'a Session,
     command: Option<(Arc<Executor>, Arc<Command>)>,
-    source: String,
+    scope: Scope,
 }
 
 impl<'a> Meter<'a> {
@@ -53,7 +57,7 @@ impl<'a> Meter<'a> {
         Self {
             session,
             command: current_command(&session.identity.instance_id),
-            source: session.operation_source(),
+            scope: session.scope(),
         }
     }
 
@@ -98,7 +102,7 @@ impl<'a> Meter<'a> {
                 key,
                 op,
                 symbol,
-                &self.source,
+                self.scope.name(),
                 order,
                 ms,
                 session.clock.monotonic(),
@@ -144,7 +148,7 @@ impl<'a> Meter<'a> {
             let mut state = session.risk.lock().unwrap();
             match state
                 .flow
-                .progress_operation(id, key, &self.source, order, ms, now)?
+                .progress_operation(id, key, self.scope.name(), order, ms, now)?
             {
                 Progress::Timeout => {
                     return Err(Error::new(
@@ -154,7 +158,9 @@ impl<'a> Meter<'a> {
                 }
                 Progress::Complete(index) => return Ok(index),
                 // 条件单补查按时钟重试，只有报撤动作需要跨轮排队。
-                Progress::Wait(_) if attempt.is_none() && self.source == "conditional" => {
+                Progress::Wait(_)
+                    if attempt.is_none() && matches!(self.scope, Scope::Conditional) =>
+                {
                     return Err(Error::busy("条件单等待账户流控额度"));
                 }
                 Progress::Wait(delay) => {
@@ -180,11 +186,12 @@ impl<'a> Meter<'a> {
                         retry.waiting = Some(request);
                         return Err(Error::busy("条件单等待账户流控额度"));
                     }
-                    session.runtime.block_on(Counters::wait(
-                        &event,
-                        &session.clock,
-                        delay.map(|d| now + d),
-                    ));
+                    let wait = Counters::wait(&event, &session.clock, delay.map(|d| now + d));
+                    if let Scope::Resident(permit) = &self.scope {
+                        session.runtime.block_on(permit.wait_for_quota(wait))?;
+                    } else {
+                        session.runtime.block_on(wait);
+                    }
                 }
             }
         }
@@ -325,7 +332,7 @@ pub fn with_session<T>(
     f: impl FnOnce(&Session) -> Result<T>,
 ) -> Result<T> {
     if let Some(s) = account.risk.primary() {
-        if !catalog || s.operation_source() == "conditional" {
+        if !catalog || s.scope().background() {
             return f(&s);
         }
     }

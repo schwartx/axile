@@ -1,6 +1,7 @@
 //! 条件单只有减仓权限。交易接口调用不持有条件单锁；授权前已落库，回执不明时只核对。
 use super::{coordination::Action, *};
 use crate::runtime::clock::Local;
+use crate::runtime::quota::session::Scope;
 use crate::runtime::{
     broker::{Broker, Placement},
     execution::pricing,
@@ -130,7 +131,7 @@ impl Account {
                 self.conditional_wait(&g.id, Some(format!("等待原执行腿收回普通委托 {order}")));
                 return Ok(());
             }
-            return self.risk.scoped(self, "conditional", || {
+            return self.risk.scoped(self, Scope::Conditional, || {
                 // 撤单意图及其待查身份必须一起落库。恢复旧记录也只加入补查，不能再次撤单。
                 let session = self
                     .risk
@@ -201,7 +202,7 @@ impl Account {
         if !g.entry_done || g.winner.is_none() || g.remaining <= EPS {
             return Ok(());
         }
-        self.risk.scoped(self, "conditional", || {
+        self.risk.scoped(self, Scope::Conditional, || {
             self.dispatch_exit(b, g, split, attempt)
         })
     }
