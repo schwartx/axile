@@ -142,9 +142,6 @@ pub struct Group {
     #[serde(default)]
     pub unknown_send: bool,
     pub state: String,
-    pub floor: f64,
-    #[serde(default)]
-    pub floor_reduced: Option<f64>,
     pub bound_key: String,
     pub takeover: String,
     #[serde(default)]
@@ -245,7 +242,6 @@ pub struct Origin<'a> {
     pub execution: &'a str,
     pub source: &'a str,
     pub bound_key: &'a str,
-    pub floor: f64,
     pub quantity: f64,
     pub position_price: Option<f64>,
 }
@@ -403,8 +399,6 @@ impl Plan {
             exit_issue: None,
             unknown_send: false,
             state: if attached { "pending" } else { "active" }.into(),
-            floor: ctx.floor,
-            floor_reduced: None,
             bound_key: ctx.bound_key.into(),
             takeover: String::new(),
             imported: false,

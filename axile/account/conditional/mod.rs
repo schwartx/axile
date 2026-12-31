@@ -4,7 +4,9 @@ mod dispatch;
 mod model;
 mod worker;
 use super::{pb, price::PriceData, Account, Error, Result, Topic};
+use axile_accounting::resident::Resident;
 use axile_storage::conditional as store;
+use coordination::{Allocations, SavedAllocation};
 pub(in crate::runtime) use model::ExitRules;
 pub use model::{Basis, Kind, Plan, Rule};
 use model::{Group, Origin, State, EPS};
@@ -29,6 +31,7 @@ pub(super) struct PositionPlan {
 #[derive(Default)]
 struct Book {
     groups: BTreeMap<String, Group>,
+    allocations: Allocations,
     sending: HashSet<String>,
     unsaved: Vec<Group>,
     taken_symbols: HashSet<String>,
@@ -48,7 +51,19 @@ impl Book {
             ..Default::default()
         };
         for data in store::load_active(path, id)? {
+            // 直接从 JSON 读取两份类型。启用 arbitrary_precision 时不能用
+            // serde 的 flatten 缓冲区反序列化保护组内的小数。
             let mut g: Group = serde_json::from_str(&data)?;
+            if !g.imported {
+                let saved: SavedAllocation = serde_json::from_str(&data)?;
+                let side = b.allocations.entry(g.side()).or_default();
+                // 老版本同向组可能记录不同的底仓，按最保守的值恢复。
+                side.floor = side.floor.max(saved.floor);
+                if let Some(closed) = saved.floor_reduced {
+                    let credited = side.credited.entry(g.execution.clone()).or_default();
+                    *credited = credited.max(closed);
+                }
+            }
             if g.price_since == 0 {
                 g.price_since = g
                     .fills
@@ -76,6 +91,12 @@ impl Book {
             reason: self.reason.clone(),
             ..Default::default()
         };
+        let mut assigned = HashMap::new();
+        if detail {
+            for g in self.groups.values().filter(|g| !g.imported) {
+                *assigned.entry(g.side()).or_insert(0.) += g.opened - g.closed;
+            }
+        }
         for g in self.groups.values() {
             s.groups += 1;
             let warn = self.waits.get(&g.id).or_else(|| self.warnings.get(&g.id));
@@ -113,13 +134,7 @@ impl Book {
                 let mut row: pb::ConditionalGroup =
                     serde_json::from_value(serde_json::to_value(g)?)?;
                 row.latest = self.latest.get(&g.id).copied();
-                row.assigned = Some(
-                    self.groups
-                        .values()
-                        .filter(|x| x.symbol == g.symbol && x.long == g.long)
-                        .map(|x| x.opened - x.closed)
-                        .sum(),
-                );
+                row.assigned = assigned.get(&g.side()).copied();
                 if g.winner.is_some() && g.pending <= EPS && !g.blocked() {
                     row.state = "triggered".into();
                 }
@@ -152,23 +167,60 @@ impl Book {
         self.commit_groups(a, vec![g])
     }
     fn commit_groups(&mut self, a: &Account, groups: Vec<Group>) -> Result<()> {
+        self.commit_changes(a, groups, Allocations::new())
+    }
+    fn commit_changes(
+        &mut self,
+        a: &Account,
+        mut groups: Vec<Group>,
+        changes: Allocations,
+    ) -> Result<()> {
+        // 仅持久化时投影到底层组记录。同向组共享一次版本校验和事务。
+        if !changes.is_empty() {
+            let mut updates = groups
+                .into_iter()
+                .map(|g| (g.id.clone(), g))
+                .collect::<BTreeMap<_, _>>();
+            for g in self.groups.values().filter(|g| !g.imported) {
+                let key = g.side();
+                let Some(next) = changes.get(&key) else {
+                    continue;
+                };
+                if self.allocations.get(&key) == Some(next) {
+                    continue;
+                }
+                updates
+                    .entry(g.id.clone())
+                    .or_insert_with(|| g.clone())
+                    .log(
+                        a.clock.ms(),
+                        format!("核对同向保护后保留底仓 {}", next.floor),
+                    );
+            }
+            groups = updates.into_values().collect();
+        }
         if groups
             .iter()
             .any(|g| self.unsaved.iter().any(|pending| pending.id == g.id))
         {
             return Err(Error::unavailable("触发记录等待落库，暂停变更"));
         }
-        self.write_groups(a, groups)
+        self.write_groups(a, groups, changes)
     }
     fn flush_decisions(&mut self, a: &Account) -> Result<()> {
         if self.unsaved.is_empty() {
             return Ok(());
         }
-        self.write_groups(a, self.unsaved.clone())?;
+        self.write_groups(a, self.unsaved.clone(), Allocations::new())?;
         self.unsaved.clear();
         Ok(())
     }
-    fn write_groups(&mut self, a: &Account, mut groups: Vec<Group>) -> Result<()> {
+    fn write_groups(
+        &mut self,
+        a: &Account,
+        mut groups: Vec<Group>,
+        changes: Allocations,
+    ) -> Result<()> {
         let mut rows = Vec::with_capacity(groups.len());
         for g in &mut groups {
             g.revision += 1;
@@ -180,10 +232,11 @@ impl Book {
                 execution: &g.execution,
                 taken: g.taken(),
                 takeover: &g.takeover,
-                document: serde_json::to_string(g)?,
+                document: serde_json::to_string(&self.snapshot(g, Some(&changes))?)?,
             });
         }
         store::commit(&a.path, a.account_id, &rows)?;
+        self.allocations.extend(changes);
         for g in groups {
             if g.taken() {
                 self.taken_symbols.insert(g.symbol.clone());
@@ -195,6 +248,7 @@ impl Book {
                 self.groups.insert(g.id.clone(), g);
             } else {
                 self.groups.remove(&g.id);
+                self.release_allocation(&g);
                 self.latest.remove(&g.id);
                 self.warnings.remove(&g.id);
                 self.waits.remove(&g.id);
@@ -292,7 +346,11 @@ impl Account {
         {
             let b = self.conditional.book.lock().unwrap();
             if let Some(g) = b.groups.get(id) {
-                let mut detail = serde_json::to_value(g)?;
+                let mut detail = if g.imported {
+                    serde_json::to_value(g)?
+                } else {
+                    serde_json::to_value(b.snapshot(g, None)?)?
+                };
                 if g.blocked() {
                     detail["state"] = "blocked".into();
                 }
@@ -428,7 +486,7 @@ impl Account {
         self.current()?;
         let label = portfolio.map(|id| format!("组合 {id}"));
         let source = label.as_deref().unwrap_or(run);
-        let mut prepared = Vec::new();
+        let mut groups = Vec::with_capacity(requests.len());
         for (r, tick) in requests {
             if source.trim().is_empty()
                 || !super::orders::valid_symbol(&r.symbol)
@@ -439,86 +497,26 @@ impl Account {
             }
             let lots = self.instrument_exit_rules(&r.symbol)?;
             lots.check(&r.plan, r.quantity, self.exit_cap(&r.symbol)?)?;
-            prepared.push((r, tick, lots));
-        }
-        let mut book = self.conditional.book.lock().unwrap();
-        let mut b = Book {
-            groups: book.groups.clone(),
-            sending: book.sending.clone(),
-            ..Default::default()
-        };
-        for (
-            PositionPlan {
-                symbol,
-                long,
-                quantity,
-                average,
-                plan,
-            },
-            tick,
-            lots,
-        ) in prepared
-        {
-            let symbol = symbol.as_str();
-            if b.groups.contains_key(&plan.id) {
-                return Err(Error::invalid("条件单编号已存在"));
-            }
-            let (held, free, assigned) = b.allocation(self, symbol, long)?;
-            let siblings = b
-                .groups
-                .values()
-                .filter(|g| g.symbol == symbol && g.long == long)
-                .collect::<Vec<_>>();
-            let allocated_free = siblings.iter().try_fold(0., |sum, row| {
-                row.sellable(self.clock.shanghai()).map(|qty| sum + qty)
-            })?;
-            if quantity + assigned > held + EPS || quantity + allocated_free > free + EPS {
-                return Err(Error::invalid("保护数量超过尚未分配的可平量"));
-            }
-            let mut g = plan.prepare(Origin {
+            let mut g = r.plan.prepare(Origin {
                 now: self.clock.ms(),
                 market: self.market_schedule,
-                symbol,
-                long,
+                symbol: &r.symbol,
+                long: r.long,
                 tick,
                 execution: run,
                 source,
                 bound_key: &self.key,
-                floor: held - quantity - assigned,
-                quantity,
-                position_price: Some(average),
+                quantity: r.quantity,
+                position_price: Some(r.average),
             })?;
-            // 组合在执行开始前声明保护。算法中途声明的持仓已经包含此前的成交。
-            if portfolio.is_some() {
-                g.floor_reduced = Some(0.);
-            }
-            if lots.split {
-                g.assigned_today = Some(b.allocate_split(self, &g)?);
-            }
             g.lots = Some(lots);
-            // 显式分配已有持仓时，新的份额可能曾是旧组的底仓。旧组与新组必须一起落库。
-            let mut changes = vec![];
-            for existing in siblings {
-                if existing.floor > g.floor + EPS {
-                    let mut updated = existing.clone();
-                    updated.floor = g.floor;
-                    updated.log(
-                        self.clock.ms(),
-                        format!("分配持仓给 {} 后保留底仓 {}", g.id, g.floor),
-                    );
-                    changes.push(updated);
-                }
-            }
-            for row in changes.into_iter().chain(std::iter::once(g)) {
-                b.groups.insert(row.id.clone(), row);
-            }
+            groups.push(g);
         }
-        let updates = b
-            .groups
-            .into_values()
-            .filter(|g| book.groups.get(&g.id) != Some(g))
-            .collect();
-        book.commit_groups(self, updates)?;
+        self.conditional
+            .book
+            .lock()
+            .unwrap()
+            .register(self, groups, portfolio.is_some())?;
         self.conditional.wake.notify_one();
         Ok(())
     }
@@ -552,9 +550,6 @@ impl Account {
         }
         let lots = self.instrument_exit_rules(symbol)?;
         lots.check(&plan, sub.quantity, self.exit_cap(symbol)?)?;
-        let mut b = self.conditional.book.lock().unwrap();
-        let (held, _, assigned) = b.allocation(self, symbol, sub.buy)?;
-        let floor = (held - assigned).max(0.);
         let mut g = plan.prepare(Origin {
             now: self.clock.ms(),
             market: self.market_schedule,
@@ -564,13 +559,13 @@ impl Account {
             execution: run,
             source,
             bound_key: &self.key,
-            floor,
             quantity: sub.quantity,
             position_price: None,
         })?;
         g.lots = Some(lots);
         let id = g.id.clone();
-        b.commit(self, g)?;
+        let mut b = self.conditional.book.lock().unwrap();
+        b.register(self, vec![g], false)?;
         b.sending.insert(id.clone());
         self.conditional.wake.notify_one();
         Ok(id)

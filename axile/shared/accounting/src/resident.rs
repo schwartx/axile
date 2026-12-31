@@ -830,6 +830,10 @@ impl Resident {
         self.session.metadata.get(key)?.leg.map(|leg| leg.get())
     }
 
+    pub fn awaiting_receipt(&self, symbol: &str) -> bool {
+        self.session.execution.reservations.contains_key(symbol)
+    }
+
     /// Only count deduplicated fills attached to this execution's closing legs.
     pub fn execution_closed(&self, execution: &str, symbol: &str, long: bool) -> f64 {
         self.session

@@ -18,7 +18,6 @@ pub(super) struct Coverage {
 impl Coverage {
     fn include(&mut self, g: &Group) {
         self.assigned += g.opened - g.closed;
-        self.floor = self.floor.max(g.floor);
         self.in_flight += g.pending;
     }
 
@@ -29,7 +28,7 @@ impl Coverage {
         Some(format!(
             "同向持仓 {held}，保护量 {}，保护缺口 {}，保留底仓 {}，请核对减仓归属",
             self.assigned,
-            (self.assigned - held).max(0.),
+            (self.assigned + self.floor - held).max(0.),
             self.floor
         ))
     }
@@ -47,56 +46,216 @@ impl Coverage {
     }
 }
 
+// 同一账户、合约和方向只有一份底仓。组合减仓按执行编号累计，不能按保护组重复抵扣。
+type Side = (String, bool);
+pub(super) type Allocations = HashMap<Side, Allocation>;
+
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Allocation {
+    pub floor: f64,
+    pub credited: BTreeMap<String, f64>,
+}
+
+// 保持 0060 恢复文档兼容。只有在读写边界才把账户底仓投影到保护组。
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct SavedAllocation {
+    pub floor: f64,
+    pub floor_reduced: Option<f64>,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct Snapshot<'a> {
+    #[serde(flatten)]
+    group: &'a Group,
+    #[serde(flatten)]
+    allocation: SavedAllocation,
+}
+
+impl Group {
+    pub(super) fn side(&self) -> Side {
+        (self.symbol.clone(), self.long)
+    }
+}
+
+impl Allocation {
+    fn credit(&mut self, closed: impl Fn(&str) -> f64) -> bool {
+        let mut changed = false;
+        for (run, credited) in &mut self.credited {
+            let total = closed(run);
+            if total > *credited + EPS {
+                self.floor = (self.floor - (total - *credited)).max(0.);
+                *credited = total;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
 impl Book {
-    // 主单回执可能早于下一轮保护任务。分配时使用与持仓同一份账本中的逐笔成交，
-    // 避免把上一组刚成交的部分重复记作底仓，或再次分给新组。
-    pub(super) fn allocation(
+    fn allocation(&self, key: &Side) -> Result<&Allocation> {
+        self.allocations
+            .get(key)
+            .ok_or_else(|| Error::unavailable("保护底仓尚未核清"))
+    }
+
+    pub(super) fn snapshot<'a>(
         &self,
-        account: &Account,
-        symbol: &str,
-        long: bool,
-    ) -> Result<(f64, f64, f64)> {
-        let ledger = account.ledger.lock();
-        let (_, l, s, fl, fs) = ledger.position_quantities(symbol)?;
-        let (held, free) = if long { (l, fl) } else { (s, fs) };
-        let mut assigned = 0.;
-        let mut floor: f64 = 0.;
+        g: &'a Group,
+        changes: Option<&Allocations>,
+    ) -> Result<Snapshot<'a>> {
+        let key = g.side();
+        let side = match changes.and_then(|c| c.get(&key)) {
+            Some(side) => side,
+            None => self.allocation(&key)?,
+        };
+        Ok(Snapshot {
+            group: g,
+            allocation: SavedAllocation {
+                floor: side.floor,
+                floor_reduced: side.credited.get(&g.execution).copied(),
+            },
+        })
+    }
+
+    pub(super) fn release_allocation(&mut self, g: &Group) {
+        let key = g.side();
+        let mut siblings = self
+            .groups
+            .values()
+            .filter(|s| !s.imported && s.symbol == g.symbol && s.long == g.long)
+            .peekable();
+        if siblings.peek().is_none() {
+            self.allocations.remove(&key);
+        } else if !siblings.any(|s| s.execution == g.execution) {
+            if let Some(side) = self.allocations.get_mut(&key) {
+                side.credited.remove(&g.execution);
+            }
+        }
+    }
+
+    // 保护已有持仓和随主单挂保护走同一分配路径。未成交的主单不认领已有持仓。
+    pub(super) fn register(
+        &mut self,
+        a: &Account,
+        mut groups: Vec<Group>,
+        portfolio: bool,
+    ) -> Result<()> {
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let mut ids = HashSet::new();
+        let mut sides = BTreeMap::new();
+        for g in &mut groups {
+            if self.groups.contains_key(&g.id) || !ids.insert(g.id.clone()) {
+                return Err(Error::invalid("条件单编号已存在"));
+            }
+            sides.entry(g.side()).or_insert_with(Vec::new).push(g);
+        }
+        let mut changes = Allocations::new();
+        {
+            let ledger = a.ledger.lock();
+            for (key, additions) in sides {
+                let side = self.assign(a, &ledger, &key, additions, portfolio)?;
+                changes.insert(key, side);
+            }
+        }
+        self.commit_changes(a, groups, changes)
+    }
+
+    fn assign(
+        &self,
+        a: &Account,
+        ledger: &Resident,
+        key: &Side,
+        additions: Vec<&mut Group>,
+        portfolio: bool,
+    ) -> Result<Allocation> {
+        let (symbol, long) = key;
+        let (_, l, s, fl, fs) = ledger
+            .reconciled_position(symbol)
+            .ok_or_else(|| Error::unavailable("保护组与持仓尚未核清"))?;
+        let (mut held, mut free) = if *long { (l, fl) } else { (s, fs) };
+        let now = a.clock.shanghai();
+        let mut split = if additions
+            .iter()
+            .any(|g| g.opened > EPS && g.lots.as_ref().is_some_and(|r| r.split))
+        {
+            let (td, yd) = ledger
+                .account
+                .futures(symbol, Some(*long))
+                .and_then(|p| p.available_split(*long))
+                .map_err(Error::unavailable)?;
+            Some((crate::runtime::schedule::trading_day(now)?, td, yd))
+        } else {
+            None
+        };
+        // 可能已有成交回报而保护任务还没处理。已分配量、可卖量和今昨仓必须使用同一快照。
         for prior in self
             .groups
             .values()
-            .filter(|s| s.symbol == symbol && s.long == long)
+            .filter(|g| &g.symbol == symbol && g.long == *long)
         {
             let mut g = prior.clone();
             if !g.entry_done && !g.parent.is_empty() {
-                g.reconcile(&ledger, account.clock.ms());
+                g.reconcile(ledger, a.clock.ms());
             }
-            if g.blocked()
-                || g.taken()
-                || self.sending.contains(&g.id)
-                || g.bound_key != account.key
-            {
+            if g.blocked() || g.taken() || self.sending.contains(&g.id) || g.bound_key != a.key {
                 return Err(Error::unavailable(
                     "同向保护正在退出或持仓未核清，暂不可分配",
                 ));
             }
-            assigned += g.opened - g.closed;
-            floor = floor.max(g.floor);
+            held -= g.opened - g.closed;
+            free -= g.sellable(now)?;
+            if let Some((day, td, yd)) = &mut split {
+                let (today, yesterday) = g.buckets(day)?;
+                *td -= today;
+                *yd -= yesterday;
+            }
         }
-        if floor + assigned > held + EPS {
+        let mut side = self.allocations.get(key).cloned().unwrap_or_default();
+        side.credit(|run| ledger.execution_closed(run, symbol, *long));
+        if held + EPS < side.floor {
             return Err(Error::unavailable("保护组与持仓尚未核清"));
         }
-        Ok((held, free, assigned))
+        for g in additions {
+            if g.opened > EPS {
+                if g.opened > held.min(free) + EPS {
+                    return Err(Error::invalid("保护数量超过尚未分配的可平量"));
+                }
+                if let Some((day, td, yd)) = &mut split {
+                    if *td < 0. || *yd < 0. || *td + *yd < g.opened {
+                        return Err(Error::invalid("无法确定可分配今昨仓"));
+                    }
+                    let today = (g.opened - *yd).max(0.);
+                    g.assigned_today = Some((day.clone(), today));
+                    *td -= today;
+                    *yd -= g.opened - today;
+                }
+                held -= g.opened;
+                free -= g.opened;
+            }
+            if portfolio {
+                side.credited.entry(g.execution.clone()).or_default();
+            }
+        }
+        side.floor = held.max(0.);
+        Ok(side)
     }
-    pub(super) fn coverage(&self, g: &Group) -> Coverage {
-        let mut c = Coverage::default();
+
+    pub(super) fn coverage(&self, g: &Group) -> Result<Coverage> {
+        let mut c = Coverage {
+            floor: self.allocation(&g.side())?.floor,
+            ..Default::default()
+        };
         for s in self
             .groups
             .values()
-            .filter(|s| s.symbol == g.symbol && s.long == g.long)
+            .filter(|s| !s.imported && s.symbol == g.symbol && s.long == g.long)
         {
             c.include(s);
         }
-        c
+        Ok(c)
     }
 
     // 只有柜台分方向、主单已核对、双方限价不会相交时，才允许另一组未触发的开仓继续挂单。
@@ -199,82 +358,53 @@ impl Book {
     }
 }
 
-// 组合在调仓前分配保护。相同方向的多组共享底仓，逐笔减仓只抵扣一次。
-// 不用持仓差推断成交，其他来源的减仓仍按缺口处理。
-fn reconcile_floor(
-    groups: &[&Group],
-    held: f64,
-    now: i64,
-    closed: impl Fn(&str) -> f64,
-) -> Vec<Group> {
-    let mut coverage = Coverage::default();
-    let mut reductions = HashMap::new();
-    for g in groups {
-        coverage.include(g);
-        if let Some(credited) = g.floor_reduced.filter(|_| g.floor > EPS) {
-            reductions
-                .entry(&g.execution)
-                .or_insert_with(|| (closed(&g.execution) - credited).max(0.));
-        }
-    }
-    let reduction: f64 = reductions.values().sum();
-    coverage.floor = (coverage.floor - reduction).max(0.);
-    let shortage = coverage.shortfall(held + coverage.in_flight);
-    if reduction <= EPS && shortage.is_none() {
-        return Vec::new();
-    }
-    let mut changes = Vec::new();
-    for g in groups {
-        let mut row = (*g).clone();
-        if reduction > EPS && row.floor > EPS {
-            row.floor = (row.floor - reduction).max(0.);
-            if let Some(credited) = &mut row.floor_reduced {
-                *credited += reductions.get(&row.execution).copied().unwrap_or_default();
-            }
-            row.log(now, format!("核实本轮减仓后保留底仓 {}", row.floor));
-            row.shortfall = None;
-        }
-        if let Some(reason) = &shortage {
-            if row.shortfall.as_ref() != Some(reason) {
-                row.shortfall = Some(reason.clone());
-                row.log(now, reason);
-            }
-        }
-        if &row != *g {
-            changes.push(row);
-        }
-    }
-    changes
-}
-
 impl Account {
     pub(super) fn check_coverage(&self, now: i64) -> Result<()> {
         let mut b = self.conditional.book.lock().unwrap();
         let mut sides = HashMap::new();
-        for group in b.groups.values().filter(|g| !g.imported) {
-            sides
-                .entry((&group.symbol, group.long))
-                .or_insert_with(Vec::new)
-                .push(group);
+        for g in b.groups.values().filter(|g| !g.imported) {
+            sides.entry(g.side()).or_insert_with(Vec::new).push(g);
         }
-        let mut changes = vec![];
+        let mut updates = vec![];
+        let mut changes = Allocations::new();
         {
             let ledger = self.ledger.lock();
-            for ((symbol, long), groups) in sides {
-                if groups.iter().any(|g| !g.clear_id.is_empty()) {
+            for (key, groups) in sides {
+                let (symbol, long) = &key;
+                // 同步成交可以先于回执和归属。等本次发送落账后再判定缺口。
+                if groups.iter().any(|g| !g.clear_id.is_empty()) || ledger.awaiting_receipt(symbol)
+                {
                     continue;
                 }
-                let Ok((_, l, s, ..)) = ledger.position_quantities(symbol) else {
+                let Some((_, l, s, ..)) = ledger.reconciled_position(symbol) else {
                     continue;
                 };
-                let held = if long { l } else { s };
-                changes.extend(reconcile_floor(&groups, held, now, |run| {
-                    ledger.execution_closed(run, symbol, long)
-                }));
+                let held = if *long { l } else { s };
+                let mut side = b.allocation(&key)?.clone();
+                let credited = side.credit(|run| ledger.execution_closed(run, symbol, *long));
+                let mut coverage = Coverage {
+                    floor: side.floor,
+                    ..Default::default()
+                };
+                for g in &groups {
+                    coverage.include(g);
+                }
+                // 只记录已证实的缺口。后来加仓、其他批次减仓都不能证明旧缺口的归属。
+                if let Some(reason) = coverage.shortfall(held + coverage.in_flight) {
+                    for g in groups.into_iter().filter(|g| g.shortfall.is_none()) {
+                        let mut row = g.clone();
+                        row.shortfall = Some(reason.clone());
+                        row.log(now, &reason);
+                        updates.push(row);
+                    }
+                }
+                if credited {
+                    changes.insert(key, side);
+                }
             }
         }
-        if !changes.is_empty() {
-            b.commit_groups(self, changes)?;
+        if !updates.is_empty() || !changes.is_empty() {
+            b.commit_changes(self, updates, changes)?;
         }
         Ok(())
     }
@@ -358,32 +488,5 @@ impl Group {
             return Err(Error::unavailable("今昨仓归属异常"));
         }
         Ok((today, yesterday))
-    }
-}
-
-impl Book {
-    pub(super) fn allocate_split(&self, a: &Account, g: &Group) -> Result<(String, f64)> {
-        let day = crate::runtime::schedule::trading_day(a.clock.shanghai())?;
-        let book = a.ledger.lock();
-        let (mut today, mut yesterday) = book
-            .account
-            .futures(&g.symbol, Some(g.long))
-            .and_then(|p| p.available_split(g.long))
-            .map_err(Error::unavailable)?;
-        for prior in self
-            .groups
-            .values()
-            .filter(|p| p.symbol == g.symbol && p.long == g.long)
-        {
-            let mut row = prior.clone();
-            row.reconcile(&book, a.clock.ms());
-            let (td, yd) = row.buckets(&day)?;
-            today -= td;
-            yesterday -= yd;
-        }
-        if today < 0. || yesterday < 0. || today + yesterday < g.opened {
-            return Err(Error::invalid("无法确定可分配今昨仓"));
-        }
-        Ok((day, (g.opened - yesterday).max(0.)))
     }
 }

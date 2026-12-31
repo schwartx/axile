@@ -292,7 +292,7 @@ impl Account {
             .as_ref()
             .ok_or_else(|| Error::unavailable("缺少退出交易规则"))?;
         let groups = self.conditional.book.lock().unwrap();
-        let coverage = groups.coverage(g);
+        let coverage = groups.coverage(g)?;
         let ledger = self.ledger.lock();
         ledger.check_submission(&g.symbol)?;
         if ledger

@@ -3,7 +3,7 @@ use crate::runtime::{
     broker::{Broker, QuoteUse},
     price::validation::Validation,
 };
-use axile_accounting::{activity, market::ProductSession, resident::Resident};
+use axile_accounting::{activity, market::ProductSession};
 use std::sync::Arc;
 
 impl Group {
@@ -523,7 +523,13 @@ impl Account {
                     .unsaved
                     .iter()
                     .filter(|g| g.active())
-                    .map(|g| Ok((g.id.clone(), g.revision, serde_json::to_string(g)?)))
+                    .map(|g| {
+                        Ok((
+                            g.id.clone(),
+                            g.revision,
+                            serde_json::to_string(&b.snapshot(g, None)?)?,
+                        ))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 // 即使磁盘不可写，也保留内存决策并禁止发单，下一轮先重试原事务。
                 let _ = store::stage(&self.path, self.account_id, &rows);
