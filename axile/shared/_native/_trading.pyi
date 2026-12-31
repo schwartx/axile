@@ -1,7 +1,10 @@
+from pathlib import Path
 from typing import Any, Final, final
 
 from axile.shared.constants.trading import TargetSizingStatus
 
+def plugin_paths(paths: list[Path]) -> None: ...
+def plugin_catalog() -> list[dict[str, Any]]: ...
 def __getattr__(name: str) -> Any: ...
 
 @final

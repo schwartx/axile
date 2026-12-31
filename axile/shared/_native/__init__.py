@@ -2,11 +2,20 @@
 
 import sys
 from importlib import import_module
+from pathlib import Path
 
 _core = import_module("axile.shared._native._core")
 Instrument = _core.Instrument
 _trading = _core._trading
 sys.modules[f"{__name__}._trading"] = _trading
+
+
+def configure_plugins(directories=()):
+    """内置插件限定在安装目录，外部目录由应用显式提供。"""
+    _trading.plugin_paths([Path(__file__).resolve().parent / "plugins", *directories])
+
+
+configure_plugins()
 
 
 def _bind():

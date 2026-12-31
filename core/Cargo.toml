@@ -12,6 +12,7 @@ name = "axile-validate"
 path = "../axile/main/validate.rs"
 
 [dependencies]
+axile-plugin-sys = { path = "../sdk/sys" }
 libc = "0.2"
 axile-broker-abi = { path = "../axile/brokers/abi" }
 libloading = { version = "0.8" }

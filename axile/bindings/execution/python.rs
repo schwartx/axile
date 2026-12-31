@@ -42,14 +42,16 @@ struct Algorithms {
 }
 
 pub(crate) fn session(factory: Arc<Py<PyAny>>) -> Arc<dyn super::driver::Algorithms> {
-    Arc::new(Algorithms {
-        factory,
-        cache: Mutex::default(),
-        plans: Mutex::default(),
-        rule_views: PyOnceLock::new(),
-        legs: Mutex::default(),
-        runner: PyOnceLock::new(),
-    })
+    Arc::new(axile_core::runtime::execution::native::Router::new(
+        Arc::new(Algorithms {
+            factory,
+            cache: Mutex::default(),
+            plans: Mutex::default(),
+            rule_views: PyOnceLock::new(),
+            legs: Mutex::default(),
+            runner: PyOnceLock::new(),
+        }),
+    ))
 }
 
 #[pyclass(frozen, name = "OrderState", module = "axile.shared._native._trading")]
@@ -194,9 +196,22 @@ pub(super) fn is_success_status(status: &str) -> bool {
     conclusion::success(status)
 }
 
+#[pyfunction]
+fn plugin_paths(paths: Vec<std::path::PathBuf>) {
+    axile_core::runtime::execution::native::set_paths(paths);
+}
+#[pyfunction]
+fn plugin_catalog(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let docs =
+        axile_core::runtime::execution::native::catalog().map_err(crate::bindings::error::to_py)?;
+    axile_storage::python::json_to_py(py, &Value::Array(docs))
+}
+
 pub(in crate::bindings) fn register(
     m: &pyo3::Bound<'_, pyo3::types::PyModule>,
 ) -> pyo3::PyResult<()> {
+    m.add_function(wrap_pyfunction!(plugin_paths, m)?)?;
+    m.add_function(wrap_pyfunction!(plugin_catalog, m)?)?;
     m.add_function(wrap_pyfunction!(execution_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(is_success_status, m)?)?;
     m.add_function(wrap_pyfunction!(position_targets, m)?)?;

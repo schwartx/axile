@@ -14,6 +14,7 @@ account/execution/commands.rs
 account/execution/control.rs
 account/execution/driver.rs
 account/execution/executor.rs
+account/execution/native/task.rs
 account/execution/planning.rs
 account/execution/records.rs
 account/execution/trade.rs

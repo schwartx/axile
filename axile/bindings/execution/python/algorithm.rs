@@ -165,6 +165,9 @@ impl axile_core::runtime::execution::driver::Algorithms for Algorithms {
 
     fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
         Python::attach(|py| {
+            let Some(runner) = self.runner.get(py) else {
+                return Ok(());
+            };
             let batch = PyList::new(
                 py,
                 notices.into_iter().map(|n| {
@@ -175,10 +178,7 @@ impl axile_core::runtime::execution::driver::Algorithms for Algorithms {
                     (n.ticket, result, error)
                 }),
             )?;
-            self.runner
-                .get(py)
-                .unwrap()
-                .call_method1(py, "deliver", (batch,))?;
+            runner.call_method1(py, "deliver", (batch,))?;
             Ok(())
         })
         .map_err(from_py)

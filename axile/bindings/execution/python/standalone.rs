@@ -27,6 +27,8 @@ pub(super) struct StandaloneExecution {
     step: f64,
     tick: f64,
     pending: Option<Command>,
+    plan: Option<Arc<native::Plan>>,
+    task: Option<(u64, std::sync::Mutex<Task>)>,
 }
 
 #[pymethods]
@@ -72,9 +74,77 @@ impl StandaloneExecution {
             step,
             tick,
             pending: None,
+            plan: None,
+            task: None,
         })
     }
 
+    fn select_plugin(&mut self, config: &str) -> PyResult<Option<String>> {
+        if self.leg != 0 {
+            return Err(PyRuntimeError::new_err("执行中禁止切换插件"));
+        }
+        let value =
+            serde_json::from_str(config).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        self.plan = native::Plan::resolve(&value, "sim", "directional").map_err(to_py)?;
+        Ok(self.plan.as_ref().map(|p| p.identity.to_string()))
+    }
+    fn stop_plugin(&mut self) {
+        if let Some((ticket, _)) = self.task.take() {
+            self.withdraw(ticket)
+        }
+        self.plan = None;
+    }
+    #[pyo3(signature=(ctx,now,ticket,reply=None,issue=None))]
+    fn plugin_step(
+        &mut self,
+        ctx: &Bound<'_, PyAny>,
+        now: f64,
+        ticket: u64,
+        reply: Option<(&str, u64, Option<PyRef<'_, PyTrade>>)>,
+        issue: Option<Failure>,
+    ) -> PyResult<(u64, Option<Failure>)> {
+        let mut task = if ticket == 0 {
+            let plan = self
+                .plan
+                .take()
+                .ok_or_else(|| PyRuntimeError::new_err("插件尚未选择或已启动"))?;
+            let symbol = ctx.getattr("symbol")?.extract::<String>()?;
+            Task::start(plan, &symbol, b"{}", self.tick, self.progress()?.row).map_err(to_py)?
+        } else {
+            if self.task.as_ref().map(|t| t.0) != Some(ticket) {
+                return Err(PyRuntimeError::new_err("插件票据失效"));
+            }
+            self.task.take().unwrap().1.into_inner().unwrap()
+        };
+        if let Some((status, handle, t)) = reply {
+            native::receipt(&mut task.event, status, handle, t.as_ref().map(|v| &v.row));
+        }
+        if let Some((code, message, blocked, retry_after)) = issue {
+            native::failure(
+                &mut task.event,
+                &axile_accounting::engine::Failure {
+                    code,
+                    message,
+                    blocked,
+                    retry_after,
+                },
+            );
+        }
+        match task
+            .drive(&mut Replay {
+                engine: self,
+                ctx,
+                now,
+            })
+            .map_err(to_py)?
+        {
+            Yield::Pending(id) => {
+                self.task = Some((id, std::sync::Mutex::new(task)));
+                Ok((id, None))
+            }
+            Yield::Finished(f) => Ok((0, f.map(|f| (f.code, f.message, f.blocked, f.retry_after)))),
+        }
+    }
     fn advance(&mut self, py: Python<'_>, now: f64, ms: i64) -> PyResult<(Vec<Notice>, Py<PyAny>)> {
         let mut book = self.ledger.lock();
         let mut notices = Vec::new();
@@ -362,4 +432,74 @@ fn charge(
     let session = risk.controls.get_mut(RUN).unwrap();
     risk.quota.confirm(session, index, ms, now).map_err(error)?;
     session.outcome(index, false, None).map_err(error)
+}
+
+use crate::bindings::error::{from_py, to_py};
+use axile_accounting::engine::{OrderView, PositionView};
+use axile_core::runtime::{
+    execution::native::{
+        self,
+        abi::Request,
+        task::{self, Execution, Task, Yield},
+    },
+    price::PriceData,
+    Result as HostResult,
+};
+use std::sync::Arc;
+
+struct Replay<'a, 'py> {
+    engine: &'a mut StandaloneExecution,
+    ctx: &'a Bound<'py, PyAny>,
+    now: f64,
+}
+impl Execution for Replay<'_, '_> {
+    fn now(&self) -> f64 {
+        self.now
+    }
+    fn position(&self) -> HostResult<PositionView> {
+        let x = &self.engine;
+        Ok(x.driver.strategy_position(&x.ledger.lock(), RUN, x.leg)?)
+    }
+    fn order(&self, h: u64) -> HostResult<OrderView> {
+        let x = &self.engine;
+        Ok(x.driver.strategy_order(&x.ledger.lock(), RUN, x.leg, h)?)
+    }
+    fn quote(&mut self) -> HostResult<PriceData> {
+        self.ctx
+            .call_method0("_latest")
+            .and_then(|q| Ok(q.extract::<super::price::PriceData>()?))
+            .map(|q| q.0)
+            .map_err(|e| {
+                axile_core::runtime::Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", e.to_string())
+            })
+    }
+    fn send(&mut self, intent: Intent, deadline: f64, q: Option<PriceData>) -> HostResult<u64> {
+        let x = &mut self.engine;
+        let ticket = x
+            .driver
+            .request(&mut x.ledger.lock(), RUN, x.leg, intent, Some(deadline))?;
+        if let Some(q) = q {
+            self.ctx
+                .getattr("evidence")
+                .and_then(|d| d.set_item(ticket, super::price::PriceData::from(q)))
+                .map_err(from_py)?;
+        }
+        Ok(ticket)
+    }
+    fn watch(&mut self, r: &Request) -> HostResult<Watch> {
+        let unread = self
+            .ctx
+            .call_method0("_unread")
+            .and_then(|x| x.extract())
+            .map_err(from_py)?;
+        let x = &mut self.engine;
+        Ok(x.driver.watch(
+            &mut x.ledger.lock(),
+            RUN,
+            x.leg,
+            task::condition(r, unread),
+            Some(r.deadline),
+            Some(self.now),
+        )?)
+    }
 }

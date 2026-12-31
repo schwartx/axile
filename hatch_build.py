@@ -109,6 +109,17 @@ class NativeAnalysisBuildHook(BuildHookInterface):
         native_dir = Path(self.root) / "axile" / "shared" / "_native"
         extension = native_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
         identity, _ = verify_native_extension(extension)
+        plugin = native_dir / "plugins" / "single-maker"
+        binary = {"win32": "axile_single_maker.dll", "darwin": "libaxile_single_maker.dylib"}.get(
+            sys.platform, "libaxile_single_maker.so"
+        )
+        for name in ("plugin.json", "params.schema.json", binary):
+            artifact = plugin / name
+            if not artifact.is_file():
+                raise RuntimeError(f"Missing SINGLE-MAKER plugin artifact: {artifact}")
+            build_data.setdefault("force_include", {})[str(artifact)] = artifact.relative_to(self.root).as_posix()
+        header = Path(self.root) / "sdk/include/axile_plugin.h"
+        build_data["force_include"][str(header)] = "axile/sdk/include/axile_plugin.h"
         self._trace_temp = tempfile.TemporaryDirectory(prefix="axile-trace-")
         local = native_dir / "brokers" / "rebalance_signal"
         library = next((p for p in local.glob("*") if p.suffix in {".so", ".dll", ".dylib"}), None)

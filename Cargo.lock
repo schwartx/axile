@@ -128,6 +128,7 @@ dependencies = [
  "async-stream",
  "axile-accounting",
  "axile-broker-abi",
+ "axile-plugin-sys",
  "axile-replay",
  "axile-storage",
  "axile-trace",
@@ -152,6 +153,17 @@ dependencies = [
  "uuid",
  "zstd",
 ]
+
+[[package]]
+name = "axile-plugin-sdk"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sys",
+]
+
+[[package]]
+name = "axile-plugin-sys"
+version = "1.0.0"
 
 [[package]]
 name = "axile-rebalance-signal"
@@ -181,6 +193,16 @@ dependencies = [
  "sha2",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "axile-single-maker"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sdk",
+ "rust_decimal",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

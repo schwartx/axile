@@ -56,12 +56,35 @@ def main() -> None:
             if not args.debug:
                 command.append("--release")
             subprocess.run(command, check=True, cwd=ROOT, timeout=args.timeout)
+            subprocess.run(
+                [
+                    "cargo",
+                    "build",
+                    "--locked",
+                    "-p",
+                    "axile-single-maker",
+                    "--profile",
+                    "plugin",
+                    "--target-dir",
+                    str(target_dir),
+                ],
+                check=True,
+                cwd=ROOT,
+                timeout=args.timeout,
+            )
         library = {"win32": "axile_trading.dll", "darwin": "libaxile_trading.dylib"}.get(
             sys.platform, "libaxile_trading.so"
         )
         staged = temporary_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
         shutil.copy2(target_dir / profile / library, staged)
         verify(staged)
+        plugin = native / "plugins" / "single-maker"
+        plugin.mkdir(parents=True, exist_ok=True)
+        binary = library.replace("axile_trading", "axile_single_maker")
+        for name in ("plugin.json", "params.schema.json"):
+            shutil.copy2(ROOT / "plugins" / "single-maker" / name, plugin / name)
+        shutil.copy2(target_dir / "plugin" / binary, temporary_dir / binary)
+        (temporary_dir / binary).replace(plugin / binary)
         staged.replace(native / staged.name)
         print(f"Staged native extension: {native / staged.name}")
     finally:

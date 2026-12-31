@@ -1,0 +1,177 @@
+{
+  "title": "SingleMakerParams",
+  "description": "报价、追单与到期改价规则。",
+  "type": "object",
+  "properties": {
+    "chase_enabled": {
+      "title": "追单",
+      "description": "开启后按条件撤单追价；关闭时保留下面的追单配置。",
+      "x-order": 50,
+      "type": "boolean",
+      "default": false
+    },
+    "chase_ticks": {
+      "title": "偏离跳数",
+      "description": "触发追价的价格偏离，不是每次加价幅度。开启追单后生效。",
+      "x-unit": "跳",
+      "x-order": 60,
+      "x-control": "stepper",
+      "type": "integer",
+      "minimum": 0,
+      "default": 1
+    },
+    "max_chase_count": {
+      "title": "最大追单次数",
+      "description": "单笔委托最多追价次数。开启追单后生效。",
+      "x-unit": "次",
+      "x-order": 70,
+      "x-control": "stepper",
+      "type": "integer",
+      "minimum": 0,
+      "default": 5
+    },
+    "chase_interval": {
+      "title": "追单间隔",
+      "description": "两次追价的最小间隔。开启追单后生效。",
+      "x-unit": "秒",
+      "x-order": 80,
+      "x-control": "stepper",
+      "type": "number",
+      "minimum": 0.0,
+      "default": 5.0
+    },
+    "market_fallback_enabled": {
+      "title": "追单市价兜底",
+      "description": "开启追单且达到追单次数上限后，允许对未成交部分请求市价单。关闭后继续等待限价单成交至超时。",
+      "x-order": 90,
+      "type": "boolean",
+      "default": true
+    },
+    "price_strategy": {
+      "title": "报价方式",
+      "description": "本方挂单等成交；对手价优先成交并承担点差。",
+      "x-control": "choice",
+      "x-order": 10,
+      "x-enum-labels": {
+        "PASSIVE": "本方挂单",
+        "ACTIVE": "对手价"
+      },
+      "enum": [
+        "PASSIVE",
+        "ACTIVE"
+      ],
+      "default": "ACTIVE",
+      "type": "string"
+    },
+    "close_order_type": {
+      "title": "平仓订单",
+      "x-control": "choice",
+      "x-order": 11,
+      "x-enum-labels": {
+        "LIMIT": "限价",
+        "MARKET": "市价"
+      },
+      "enum": [
+        "LIMIT",
+        "MARKET"
+      ],
+      "default": "LIMIT",
+      "type": "string"
+    },
+    "open_order_type": {
+      "title": "开仓订单",
+      "x-control": "choice",
+      "x-order": 12,
+      "x-enum-labels": {
+        "LIMIT": "限价",
+        "MARKET": "市价"
+      },
+      "enum": [
+        "LIMIT",
+        "MARKET"
+      ],
+      "default": "LIMIT",
+      "type": "string"
+    },
+    "max_wait_seconds": {
+      "title": "最大等待",
+      "description": "本轮等待成交的上限，不保证到时完成。",
+      "x-unit": "秒",
+      "x-order": 20,
+      "x-control": "stepper",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600,
+      "default": 60
+    },
+    "deadline_reprice_enabled": {
+      "title": "到期前改报对手价",
+      "description": "本方限价挂单在截止前确认撤单后，以对手限价补报一次。仅在买卖价差为一跳时生效。",
+      "x-controls": [
+        "order_scope",
+        "lead_seconds",
+        "max_slippage_ticks"
+      ],
+      "x-order": 21,
+      "type": "boolean",
+      "default": false
+    },
+    "order_scope": {
+      "title": "适用订单",
+      "x-enum-labels": {
+        "open": "开仓（含加仓）",
+        "close": "平仓（含减仓）"
+      },
+      "type": "array",
+      "items": {
+        "enum": [
+          "close",
+          "open"
+        ]
+      },
+      "default": [
+        "close"
+      ]
+    },
+    "lead_seconds": {
+      "title": "提前多久改报",
+      "x-unit": "秒",
+      "x-control": "stepper",
+      "type": "integer",
+      "minimum": 1,
+      "default": 10
+    },
+    "max_slippage_ticks": {
+      "title": "相对首次挂价最多让价",
+      "x-unit": "跳",
+      "x-control": "stepper",
+      "type": "integer",
+      "minimum": 0,
+      "default": 1
+    },
+    "on_missing_book": {
+      "title": "盘口缺失处理",
+      "description": "所需盘口缺失时可跳过、用最新成交价挂限价单或请求市价单。",
+      "x-control": "cards",
+      "x-option-descriptions": {
+        "skip": "跳过本次下单。",
+        "last": "按最新成交价提交限价单。",
+        "market": "提交市价单，成交价格由市场决定。"
+      },
+      "x-order": 30,
+      "x-enum-labels": {
+        "skip": "跳过",
+        "last": "最新成交价",
+        "market": "市价单"
+      },
+      "enum": [
+        "skip",
+        "last",
+        "market"
+      ],
+      "default": "skip",
+      "type": "string"
+    }
+  },
+  "required": []
+}
