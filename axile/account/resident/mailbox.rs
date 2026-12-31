@@ -106,6 +106,9 @@ impl State {
     fn synchronized(&self) -> bool {
         matches!(self.phase, Phase::Running | Phase::Paused)
     }
+    fn bar_deadline(&self) -> Option<i64> {
+        self.bars.as_ref().and_then(bars::Bars::deadline)
+    }
     fn fresh(&self, spec: &Spec, now: i64) -> bool {
         self.stale_at.is_some_and(|end| now < end)
             && self
@@ -271,8 +274,11 @@ impl Slot {
                 .as_deref()
                 .is_some_and(|q| bars::quote_price(q).is_none())
         {
+            let previous = s.bar_deadline();
             self.sample(&mut s, time_ms, Some(price), now);
-            self.wake.notify_one();
+            if previous != s.bar_deadline() {
+                self.wake.notify_one();
+            }
         }
     }
 
@@ -454,11 +460,7 @@ impl Slot {
         if let Some(bar) = s.bars.as_mut().and_then(|bars| bars.seal(now)) {
             self.enqueue(&mut s, Event::Bar(bar), now);
         }
-        for end in s
-            .stale_at
-            .into_iter()
-            .chain(s.bars.as_ref().and_then(bars::Bars::deadline))
-        {
+        for end in s.stale_at.into_iter().chain(s.bar_deadline()) {
             next = Some(next.map_or(end, |n| n.min(end)));
         }
         let mut due = Vec::new();

@@ -26,7 +26,33 @@ pub(super) struct Bars {
     schedule: MarketSchedule,
     width_us: i64,
     observed_from: i64,
-    current: Option<Bar>,
+    current: Option<Window>,
+}
+
+// 逐笔与盘口可能交错到达。只有未封口的窗口需要记住首尾样本时间。
+struct Window {
+    bar: Bar,
+    first_us: i64,
+    last_us: i64,
+}
+
+impl Window {
+    fn observe(&mut self, us: i64, price: f64) {
+        if us < self.bar.start_us {
+            return;
+        }
+        if us < self.first_us {
+            self.first_us = us;
+            self.bar.open = price;
+        }
+        if us >= self.last_us {
+            self.last_us = us;
+            self.bar.close = price;
+        }
+        self.bar.high = self.bar.high.max(price);
+        self.bar.low = self.bar.low.min(price);
+        self.bar.ticks += 1;
+    }
 }
 
 impl Bars {
@@ -45,11 +71,11 @@ impl Bars {
     }
 
     pub fn deadline(&self) -> Option<i64> {
-        self.current.as_ref().map(|bar| bar.end_us)
+        self.current.as_ref().map(|w| w.bar.end_us)
     }
 
     pub fn seal(&mut self, now: i64) -> Option<Bar> {
-        let bar = self.current.take_if(|b| now >= b.end_us)?;
+        let bar = self.current.take_if(|w| now >= w.bar.end_us)?.bar;
         self.observed_from = bar.end_us;
         Some(bar)
     }
@@ -63,13 +89,8 @@ impl Bars {
         let Some(price) = price.filter(|p| p.is_finite() && *p > 0.) else {
             return Ok(closed);
         };
-        if let Some(bar) = &mut self.current {
-            if us >= bar.start_us {
-                bar.high = bar.high.max(price);
-                bar.low = bar.low.min(price);
-                bar.close = price;
-                bar.ticks += 1;
-            }
+        if let Some(window) = &mut self.current {
+            window.observe(us, price);
             return Ok(closed);
         }
         let start = us / self.width_us * self.width_us;
@@ -86,14 +107,18 @@ impl Bars {
             .map_err(Error::invalid)?
         {
             let limit = start + self.width_us;
-            self.current = Some(Bar {
-                start_us: start,
-                end_us: end.map_or(limit, |s| (s * 1_000_000).min(limit)),
-                open: price,
-                high: price,
-                low: price,
-                close: price,
-                ticks: 1,
+            self.current = Some(Window {
+                first_us: us,
+                last_us: us,
+                bar: Bar {
+                    start_us: start,
+                    end_us: end.map_or(limit, |s| (s * 1_000_000).min(limit)),
+                    open: price,
+                    high: price,
+                    low: price,
+                    close: price,
+                    ticks: 1,
+                },
             });
         }
         Ok(closed)
