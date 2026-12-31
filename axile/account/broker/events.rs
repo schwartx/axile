@@ -61,6 +61,30 @@ impl Host {
         }
         // 查询快照可以更新参考价，不能重复推送或重复计入市场增量。
         self.streams.quote(&q, pushed);
+        if pushed && a.residents.interested(&q.row.0) {
+            use crate::runtime::price::validation::{market_data_error, FUTURE, MAX_AGE};
+            let now = a.clock.time_us() as f64 / 1e6;
+            let stock = a.market_schedule == axile_accounting::market::MarketSchedule::CnStock;
+            // Validation::new queries broker state for equities. Never call
+            // back into the vendor from its own push thread.
+            let issue = if a.plugin.manifest["daily_limits"] == true {
+                crate::runtime::price::validation::ctp_market_data_error(
+                    Some(&q),
+                    now,
+                    a.ledger.lock().current_trading_day(),
+                    "sizing",
+                )
+            } else {
+                q.freshness_error(now)
+                    .or_else(|| market_data_error(Some(&q), now, MAX_AGE, "sizing", stock, FUTURE))
+            };
+            if issue.is_none() {
+                a.residents.publish(
+                    &q.row.0,
+                    crate::runtime::resident::Event::Quote(Arc::new(q.clone())),
+                );
+            }
+        }
         // 钱包按标记价估值，盘口推送不会改变权益。
         if a.plugin.descriptor()["valuation"] != "wallet" {
             a.notify(Topic::Estimate);
@@ -78,6 +102,7 @@ impl Host {
 }
 
 fn disconnect(a: &Account, reason: &str) {
+    a.residents.disconnect();
     a.ledger.disconnect(Some(reason.into()), a.clock.now());
     a.disconnect_execution(reason.into());
     a.risk.interrupt();
@@ -339,6 +364,9 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
             }
             Ok("clear_books") => {
                 target.host.quotes.clear_books();
+                if let Ok(a) = target.account() {
+                    a.residents.disconnect();
+                }
                 return 0;
             }
             _ => return 0,
@@ -405,6 +433,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
                 }
             }
             "market_changed" => {
+                a.residents.refresh();
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);
             }
@@ -453,6 +482,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
             }
             "clear_books" => {
                 host.quotes.clear_books();
+                a.residents.disconnect();
                 host.streams.volume_lost(false);
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);

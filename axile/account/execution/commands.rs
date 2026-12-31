@@ -6,7 +6,6 @@ use super::{
 };
 use crate::runtime::trace::observe;
 use crate::runtime::{
-    broker::QuoteUse,
     price::{validation, PriceData},
     quota::charge::Meter,
     Account, Error, Result,
@@ -54,19 +53,7 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
     let ticket = Some(cmd.ticket);
     match &cmd.action {
         Action::Subscribe(symbols) => {
-            if let Some(stream) = &run.market_stream {
-                stream.request(
-                    "signal_subscribe",
-                    &serde_json::json!({"symbols":symbols}),
-                    None,
-                    None,
-                )?;
-            } else {
-                b.quotes(
-                    &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
-                    QuoteUse::Execution,
-                )?;
-            }
+            b.account()?.set_execution_symbols(symbols)?;
             let mut strategies = run.strategies.lock().unwrap();
             for symbol in symbols {
                 let strategy = strategies
@@ -249,7 +236,8 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
         if option.underlying.is_empty() {
             return Err(Error::invalid("缺少期权标的"));
         }
-        b.quotes(&[symbol, &option.underlying], QuoteUse::Execution)?;
+        b.account()?
+            .extend_execution_symbols(&[symbol, &option.underlying])?;
     }
     let a = b.account()?;
     let charge = Meter::new(&run.session).acquire(op, Some(symbol), None, None)?;

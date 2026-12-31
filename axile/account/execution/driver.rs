@@ -97,17 +97,44 @@ impl Leg {
 
     /// 自主实例显式给出买卖和开平，仍由 Feed 绑定行情证据、唤醒原执行器。
     pub fn submit_order(&self, order: OrderRequest, deadline: Option<f64>) -> Result<u64> {
+        self.submit_direct(order, deadline, None)
+    }
+
+    /// The adapter keeps the Leg private. Resident callbacks can only use
+    /// their own account's live grant, checked again after waiting for quota.
+    pub fn submit_resident(
+        &self,
+        permit: &crate::runtime::resident::Permit,
+        order: OrderRequest,
+        deadline: Option<f64>,
+    ) -> Result<u64> {
+        use axile_accounting::engine::OrderSide;
+        if !self.run.broker.account()?.residents.owns(permit) {
+            return Err(Error::invalid("常驻授权不属于当前账户"));
+        }
+        let opening = matches!(order.side, OrderSide::BuyOpen | OrderSide::SellOpen);
+        permit.check(self.symbol(), opening)?;
+        self.submit_direct(order, deadline, Some((permit.clone(), opening)))
+    }
+
+    fn submit_direct(
+        &self,
+        order: OrderRequest,
+        deadline: Option<f64>,
+        guard: Option<(crate::runtime::resident::Permit, bool)>,
+    ) -> Result<u64> {
         let quote = self
             .run
             .engine
             .quotes
             .get(self.symbol())
             .ok_or_else(|| Error::unavailable("执行缺少行情快照"))?;
-        let ticket =
-            self.feed
-                .lock()
-                .unwrap()
-                .request(Intent::Direct(order), deadline, Some(quote))?;
+        let mut feed = self.feed.lock().unwrap();
+        let ticket = feed.request(Intent::Direct(order), deadline, Some(quote))?;
+        if let Some(guard) = guard {
+            feed.guards.insert(ticket, guard);
+        }
+        drop(feed);
         self.run.control.wake.notify_one();
         Ok(ticket)
     }
@@ -293,6 +320,20 @@ impl Run {
                 self.control.clock.monotonic(),
             )?;
             if let Action::Plan(candidates) = &cmd.action {
+                if let Ok(account) = self.broker.account() {
+                    for (symbol, _) in super::planning::tradable(candidates) {
+                        if let Some((initial, target)) = driver.planned_position(symbol) {
+                            account.residents.publish(
+                                symbol,
+                                crate::runtime::resident::Event::Target {
+                                    execution: self.key.clone(),
+                                    initial,
+                                    target,
+                                },
+                            );
+                        }
+                    }
+                }
                 if let Some(replay) = self.engine.ledger.replay() {
                     let strategies = self.strategies.lock().unwrap();
                     for (symbol, _) in super::planning::tradable(candidates) {
@@ -549,14 +590,7 @@ pub(super) fn drive(
     }
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
-        let args = serde_json::json!({"symbols":[],"contracts":{}});
-        let result = match &run.market_stream {
-            Some(stream) => stream.request("signal_subscribe", &args, None, None),
-            None => run.broker.request("subscribe", &args, None, None),
-        };
-        if run.market_stream.is_some() {
-            run.broker.host.quotes.clear_books();
-        }
+        let result = account.set_execution_symbols(&[]);
         if result.is_err() {
             // @trace 结束执行行情订阅失败
             trace!();
@@ -584,5 +618,14 @@ pub(super) fn drive(
         };
         (summary, assets)
     };
+    for (row, _, _) in &summary.rows {
+        account.residents.publish(
+            &row.0,
+            crate::runtime::resident::Event::Outcome {
+                execution: key.into(),
+                status: row.1.into(),
+            },
+        );
+    }
     super::output::result(&run, summary, assets)
 }

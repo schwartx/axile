@@ -1,0 +1,55 @@
+//! Record the consumed stream (including coalescing and actual timer expiry).
+//! Broker facts stay in their existing streams. Never log plugin checkpoint data.
+use super::*;
+use serde_json::json;
+
+impl Delivery {
+    fn fact(&self) -> Value {
+        match &self.event {
+            Event::Reconciled {
+                day,
+                position,
+                open,
+                checkpoint,
+            } => json!({
+                "day":day,"position":position,"restored":checkpoint.processed,
+                "orders":open.iter().map(|o|&o.key.1).collect::<Vec<_>>()
+            }),
+            Event::Connection(connected) => json!({"connected":connected}),
+            Event::Quote(q) => {
+                json!({"timestamp":q.timestamp,"seq":q.sim_seq,"book":q.row.as_ref()})
+            }
+            Event::Order(o) => json!({"order_id":o.key.1,"status":o.status,"filled":o.filled}),
+            Event::Fill(f) => json!({"fill_key":f.0,"fill":f.1}),
+            Event::Position(p) => json!({"position":p}),
+            Event::Target {
+                execution,
+                initial,
+                target,
+            } => json!({"execution":execution,"initial":initial,"target":target}),
+            Event::Outcome { execution, status } => json!({"execution":execution,"outcome":status}),
+            Event::Timer {
+                key,
+                due_us,
+                expired,
+            } => json!({"timer":key,"due_us":due_us,"expired":expired}),
+            Event::Stale => json!("stale"),
+            Event::Paused => json!("paused"),
+            Event::Resumed => json!("resumed"),
+        }
+    }
+}
+
+impl Slot {
+    pub fn record(&self, input: &Delivery) {
+        let Some(replay) = self.ledger.as_ref().and_then(|ledger| ledger.replay()) else {
+            return;
+        };
+        replay.observe("/resident", |_| {
+            Some(json!({
+                "instance":self.spec.id,"symbol":self.spec.symbol,"generation":self.generation,
+                "sequence":input.sequence,"time_us":input.time_us,"event":input.fact()
+            }))
+        });
+    }
+}

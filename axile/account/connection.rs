@@ -168,6 +168,11 @@ impl Account {
                 "label":last["label"],"error":last["error"],"can_connect_account":last["can_connect_account"] == true});
         }
         drop(state);
+        if matches!(status, "error" | "cooldown" | "recovering" | "disconnected") {
+            self.residents.disconnect();
+        } else if kind == "session" && status == "ok" {
+            self.residents.refresh();
+        }
         if kind == "session" {
             let post_close =
                 observation["error"]["trader_disconnected"] == true && self.after_close();
@@ -335,6 +340,7 @@ impl Account {
 
     pub(super) fn trading_day(&self, day: String) -> Result<()> {
         if self.ledger.trading_day(day)? {
+            self.residents.disconnect();
             self.connection.lock().unwrap().revision = None;
             self.disconnect_execution("交易日切换，等待账户同步".into());
             self.risk.interrupt();
@@ -575,6 +581,7 @@ impl Account {
     }
 
     fn release_session(&self) -> Result<()> {
+        self.residents.disconnect();
         let saved = self.close_broker();
         self.replay_connection(false);
         self.ledger.disconnect(None, self.clock.now());

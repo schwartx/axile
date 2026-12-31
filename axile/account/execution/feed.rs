@@ -76,6 +76,9 @@ impl Streams {
         if feed.api.owner().instance.get() != leg {
             return None;
         }
+        if let Some((permit, opening)) = feed.guards.get(&ticket) {
+            permit.check(symbol, *opening).ok()?;
+        }
         feed.decisions.get(&ticket).cloned()
     }
     pub fn quote(&self, q: &PriceData, pushed: bool) {
@@ -112,6 +115,7 @@ pub struct Feed {
     streams: HashMap<u64, VecDeque<PriceData>>,
     market: Option<VecDeque<MarketTrade>>,
     decisions: HashMap<u64, PriceData>,
+    pub(super) guards: HashMap<u64, (crate::runtime::resident::Permit, bool)>,
 }
 
 impl Feed {
@@ -126,6 +130,7 @@ impl Feed {
             streams: HashMap::new(),
             market: None,
             decisions: HashMap::new(),
+            guards: HashMap::new(),
         }
     }
     fn notify(&self, trade: bool) {
@@ -260,5 +265,6 @@ impl Feed {
     }
     pub fn forget(&mut self, ticket: u64) {
         self.decisions.remove(&ticket);
+        self.guards.remove(&ticket);
     }
 }

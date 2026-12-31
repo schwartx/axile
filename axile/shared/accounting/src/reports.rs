@@ -74,7 +74,7 @@ pub struct Account {
     // 快照先于委托时只保留成交索引，不能凭一笔历史成交虚构待报单。
     unbound: HashMap<OrderKey, Vec<FillKey>>,
     pub(crate) trades: HashMap<FillKey, Shared<Trade>>,
-    booked_count: usize,
+    pub(crate) booked_count: usize,
     // 只保留尚未取走的实体引用，补查不会推进记账序号。
     pub(crate) changed_trades: HashMap<FillKey, Shared<Trade>>,
     // 柜台已返回更高的当日累计量，但无法取得覆盖明细时仍要拒绝后续旧快照。

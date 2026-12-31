@@ -14,6 +14,7 @@ pub struct Ledger {
 }
 
 struct State {
+    residents: std::sync::OnceLock<std::sync::Weak<super::resident::Runtime>>,
     resident: Mutex<Resident>,
     sender: Mutex<Option<Arc<axile_storage::TradeSender>>>,
     replay: Mutex<Option<Arc<crate::runtime::replay::Binding>>>,
@@ -28,6 +29,7 @@ impl Ledger {
     pub fn new(started: Option<String>) -> Self {
         Self {
             inner: Arc::new(State {
+                residents: Default::default(),
                 resident: Mutex::new(Resident::new(started)),
                 sender: Default::default(),
                 replay: Default::default(),
@@ -35,6 +37,10 @@ impl Ledger {
             }),
         }
     }
+    pub(super) fn attach_residents(&self, residents: std::sync::Weak<super::resident::Runtime>) {
+        self.inner.residents.set(residents).unwrap();
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Resident> {
         self.inner.resident.lock().unwrap()
     }
@@ -181,14 +187,25 @@ impl From<OrderRow> for OrderData {
     }
 }
 
-pub(in crate::runtime) type Cursor = ((u64, u64, bool), replay::Cursor);
+pub(in crate::runtime) type Cursor = (
+    (u64, u64, bool),
+    replay::Cursor,
+    Option<(Arc<super::resident::Runtime>, usize)>,
+);
 
 impl Ledger {
     // 从读取变更前状态到录制回报都持有同一份账本，防止另一条回报提前覆盖它。
     pub fn begin_report(&self) -> (MutexGuard<'_, Resident>, Cursor) {
-        let book = self.lock();
+        let mut book = self.lock();
         let pending = self.replay().map(|r| r.cursor(&book)).unwrap_or_default();
-        let before = (book.change_cursor(), pending);
+        let events = self
+            .inner
+            .residents
+            .get()
+            .and_then(|r| r.upgrade())
+            .filter(|r| r.watching())
+            .map(|r| (r, book.begin_events()));
+        let before = (book.change_cursor(), pending, events);
         (book, before)
     }
 
@@ -212,6 +229,25 @@ impl Ledger {
     ) -> Result<bool> {
         if let Some(replay) = self.replay() {
             replay.capture_resolved(&book, before.1);
+        }
+        if let Some((runtime, since)) = before.2 {
+            use super::resident::Event;
+            let (orders, fills) = book.finish_events(since);
+            for row in orders {
+                let row = Arc::new(row);
+                runtime.publish(&row.key.0, Event::Order(row.clone()));
+            }
+            for row in fills {
+                let row = Arc::new(row);
+                runtime.publish(&row.0 .0, Event::Fill(row.clone()));
+            }
+            for symbol in runtime.symbols() {
+                let position = book
+                    .position_quantities(&symbol)
+                    .ok()
+                    .filter(|_| !book.unknown.contains(&symbol));
+                runtime.publish(&symbol, Event::Position(position));
+            }
         }
         let result = self.publish_trades(&mut book);
         let changed = book.change_cursor() != before.0;

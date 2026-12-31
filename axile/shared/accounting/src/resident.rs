@@ -919,6 +919,40 @@ impl Resident {
         rows
     }
 
+    /// Track effective order changes and the ledger booking watermark for
+    /// one atomic report. Corrections to already booked trades are not fills.
+    pub fn begin_events(&mut self) -> usize {
+        self.session.published = Some(Vec::new());
+        self.account.booked_count
+    }
+
+    pub fn finish_events(&mut self, since: usize) -> (Vec<OrderRow>, Vec<TradeRow>) {
+        let mut seen = std::collections::HashSet::new();
+        let orders = self
+            .session
+            .published
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|k| seen.insert(k.clone()))
+            .filter_map(|k| self.order(&k))
+            .collect();
+        let mut fills: Vec<_> = self
+            .account
+            .changed_trades
+            .iter()
+            .filter_map(|(key, entity)| {
+                let trade = entity.read();
+                trade
+                    .booked
+                    .filter(|&i| i >= since)
+                    .map(|i| (i, trade.row(key)))
+            })
+            .collect();
+        fills.sort_unstable_by_key(|(i, _)| *i);
+        (orders, fills.into_iter().map(|(_, row)| row).collect())
+    }
+
     pub fn booked_trade(&self, key: &session::FillKey) -> Option<TradeRow> {
         let trade = self.account.trades.get(key)?.read();
         trade.booked.map(|_| trade.row(key))

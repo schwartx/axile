@@ -12,6 +12,7 @@ pub mod ledger;
 pub mod price;
 pub mod quotes;
 pub mod replay;
+pub mod resident;
 pub(crate) use execution::Control;
 pub mod history;
 mod orders;
@@ -68,6 +69,7 @@ pub struct Account {
     mark_pending: AtomicBool,
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
+    residents: Arc<resident::Runtime>,
     pub risk: Risk,
     replay: Mutex<Replay>,
     resources: Mutex<()>,
@@ -180,6 +182,12 @@ impl Account {
                 .lock()
                 .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
         }
+        let residents = Arc::new(resident::Runtime::for_account(
+            clock.clone(),
+            account_id,
+            ledger.clone(),
+        ));
+        ledger.attach_residents(Arc::downgrade(&residents));
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),
@@ -200,6 +208,7 @@ impl Account {
             notify_timeout,
             strategy,
             ledger,
+            residents,
             risk: Risk::default(),
             replay: Mutex::default(),
             resources: Mutex::new(()),
@@ -257,6 +266,7 @@ impl Account {
             self.lost.store(true, Ordering::Release);
         }
         self.closing.store(true, Ordering::Release);
+        self.residents.shutdown();
         self.shutdown.notify_one();
     }
 
@@ -328,14 +338,20 @@ impl Account {
         writer: ledger::TradeWriter,
         _lock: File,
     ) -> Result<()> {
+        let mut resident_clock = tokio::spawn(self.residents.clone().drive_clock());
+        let mut subscriptions = tokio::spawn(self.clone().maintain_residents());
         let mut maintenance = tokio::spawn(self.clone().maintain());
         let mut timer = tokio::spawn(self.clone().schedule());
         tokio::select! {
             _ = self.shutdown.notified()=>(),
             _ = &mut maintenance=>(),
+            _ = &mut resident_clock=>(),
+            _ = &mut subscriptions=>(),
             _ = &mut timer=>(),
         }
         self.stop(false);
+        resident_clock.abort();
+        subscriptions.abort();
         maintenance.abort();
         timer.abort();
         if self.lost.load(Ordering::Acquire) {

@@ -129,6 +129,7 @@ pub(crate) struct PendingFill {
 pub struct Session {
     pub execution: Execution,
     reports: HashMap<Key, Report>,
+    pub(crate) published: Option<Vec<Key>>,
     pub(crate) exchange_orders: HashMap<Key, String>,
     // 合约、交易日、交易所、柜台委托号共同定位本地委托。
     pub(crate) order_ids: HashMap<(String, String, String, String), String>,
@@ -326,6 +327,9 @@ impl Resident {
         let order = self.account.orders[&key].clone();
         let terminal = order.read().terminal();
         let session = &mut self.session;
+        if let Some(keys) = &mut session.published {
+            keys.push(key.clone());
+        }
         session.version += 1;
         session.sampled = sampled;
         session.activity.observe(key.clone(), order.clone());
