@@ -38,6 +38,18 @@ impl Group {
             );
         }
         let Some(row) = book.terminal_order(&key) else {
+            // 发送超时后取得真实在途回报才恢复跟踪。预登记编号本身不是柜台回执。
+            if self.unknown_send
+                && book.order(&key).is_some_and(|row| {
+                    matches!(
+                        row.status.as_str(),
+                        activity::PENDING | activity::PARTIALLY_FILLED
+                    ) && row.info.direction == expected
+                })
+            {
+                self.unknown_send = false;
+                self.log(now, format!("已核实在途委托 {id}"));
+            }
             return false;
         };
         let sum: f64 = self
@@ -55,11 +67,13 @@ impl Group {
             return false;
         }
         if !opening && row.status != activity::FILLED && self.remaining > EPS {
-            self.block(now, "退出委托未全部成交，剩余保护待核对")
+            let reason = format!("退出委托 {id} 未全部成交，剩余 {} 待核对", self.remaining);
+            self.log(now, &reason);
+            self.exit_issue = Some(reason);
         }
         true
     }
-    fn reconcile(&mut self, book: &Resident, now: i64) {
+    pub(super) fn reconcile(&mut self, book: &Resident, now: i64) {
         self.awaiting_fills = false;
         if let Some(id) = &self.uncertain_cancel {
             if book
@@ -76,6 +90,7 @@ impl Group {
                 return;
             }
             if self.collect(book, now, &self.parent.clone(), true) {
+                self.unknown_send = false;
                 self.entry_terminal(now)
             }
         }
@@ -97,6 +112,7 @@ impl Group {
                 (intent.quantity - filled).max(0.)
             };
             if done {
+                self.unknown_send = false;
                 self.exits.last_mut().unwrap().terminal = true
             }
             if self.closed > EPS && self.reason.is_empty() {
@@ -215,6 +231,22 @@ impl Account {
                     }
                 }
             }
+            // 未知发送尚无柜台回报时，资产快照无法消除本次占用。
+            // 保持阻断，下一次恢复继续查单，避免重复申请无效的资金查询额度。
+            {
+                let ledger = self.ledger.lock();
+                if !ledger.valid()
+                    && groups.iter().any(|g| {
+                        g.unknown_send
+                            && ledger.unknown.contains(&g.symbol)
+                            && g.live_ids()
+                                .iter()
+                                .any(|id| ledger.order(&(g.symbol.clone(), id.clone())).is_none())
+                    })
+                {
+                    return Err(Error::unavailable("发送结果未知，等待柜台确认关联委托"));
+                }
+            }
             broker.assets(None, false)?;
             Ok(())
         })?;
@@ -228,35 +260,16 @@ impl Account {
                     .iter()
                     .any(|id| ledger.order(&(g.symbol.clone(), id.clone())).is_none())
                 {
-                    g.block(self.clock.ms(), "恢复未找到关联委托，禁止重发")
+                    if !g.unknown_send && g.uncertain_cancel.is_none() {
+                        g.block(self.clock.ms(), "恢复未找到关联委托，禁止重发")
+                    }
                 } else {
                     g.reconcile(&ledger, self.clock.ms())
                 }
                 Ok(())
             })?;
         }
-        // 逐笔和资产查询均完成后校验同向总量，不能将底仓或其他组的持仓认作本组。
-        let mut book = self.conditional.book.lock().unwrap();
-        let mut required = HashMap::new();
-        for g in book.groups.values() {
-            *required.entry((g.symbol.clone(), g.long)).or_insert(0.) += g.opened - g.closed;
-        }
-        let groups = book.groups.values().cloned().collect::<Vec<_>>();
-        for mut g in groups {
-            if g.blocked() || !g.clear_id.is_empty() || !g.entry_done || !g.live_ids().is_empty() {
-                continue;
-            }
-            let (_, long, short, ..) = self.ledger.lock().position_quantities(&g.symbol)?;
-            let held = if g.long { long } else { short };
-            if held + EPS < required[&(g.symbol.clone(), g.long)] + g.floor {
-                g.block(
-                    self.clock.ms(),
-                    "恢复持仓不足以覆盖底仓和保护组，禁止自动退出",
-                );
-                book.commit(self, g)?;
-            }
-        }
-        Ok(())
+        self.check_coverage(self.clock.ms())
     }
     fn protect_cycle(&self, w: &mut Worker) -> Result<()> {
         let generation = self.generation.load(Ordering::Acquire);
@@ -331,6 +344,7 @@ impl Account {
                 .cloned()
                 .collect::<Vec<_>>()
         };
+        let mut queue = Vec::new();
         for id in ids {
             let Some(mut g) = self
                 .conditional
@@ -360,13 +374,12 @@ impl Account {
             if !g.clear_id.is_empty() && !clearing && g.active() && progress.execution_id.is_none()
             {
                 let book = self.ledger.lock();
-                g.clear_pending = !book.pending(Some(&g.symbol)).is_empty()
-                    || !book
+                let flat = book.settled()
+                    && book.pending(Some(&g.symbol)).is_empty()
+                    && book
                         .position_quantities(&g.symbol)
                         .is_ok_and(|(_, l, s, ..)| l + s <= EPS);
-                if !g.clear_pending {
-                    g.finish(now, State::Invalidated, "已核实整户清仓结果")
-                }
+                g.confirm_clear(now, flat);
             }
             let live = self.conditional_open(&g.symbol);
             let mut warning = None;
@@ -408,10 +421,6 @@ impl Account {
                     .clone()
                     .unwrap_or_else(|| g.takeover.clone())
             }
-            let dispatch = g.active()
-                && !g.blocked()
-                && g.clear_id.is_empty()
-                && (g.cancel_due(now) || g.winner.is_some());
             {
                 let mut b = self.conditional.book.lock().unwrap();
                 if b.groups.get(&id).is_none_or(|g| g.revision != version) {
@@ -431,15 +440,37 @@ impl Account {
                         b.latest.insert(id.clone(), price);
                     }
                 }
-                b.commit(self, g.clone())?;
-            }
-            if dispatch && self.active() {
-                if let Err(e) = self.dispatch_protection(&broker, &g) {
-                    self.update_group(&id, |g| {
-                        g.block(self.clock.ms(), e.message);
-                        Ok(())
-                    })?;
+                if g.active() && g.clear_id.is_empty() && (g.cancel_due(now) || g.winner.is_some())
+                {
+                    queue.push((g.entry_done, id));
                 }
+                b.commit(self, g)?;
+            }
+        }
+        // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
+        self.check_coverage(now)?;
+        queue.sort_by_key(|(entry_done, _)| *entry_done);
+        for (_, id) in queue {
+            if !self.active() {
+                break;
+            }
+            let g = self
+                .conditional
+                .book
+                .lock()
+                .unwrap()
+                .groups
+                .get(&id)
+                .cloned();
+            let Some(g) = g else { continue };
+            if !g.can_dispatch(now) {
+                continue;
+            }
+            if let Err(e) = self.dispatch_protection(&broker, &g) {
+                self.update_group(&id, |g| {
+                    g.block(self.clock.ms(), e.message);
+                    Ok(())
+                })?;
             }
         }
         if w.dirty && now >= w.next_sample {
@@ -516,9 +547,14 @@ impl Account {
             if let Err(e) = status {
                 w.generation = None;
                 self.conditional_status("degraded", &e.message);
-                tokio::select! {
-                  _=self.conditional.wake.notified()=>(),
-                  _=self.clock.wait_until(self.clock.time_us()+1_000_000)=>(),
+                // 恢复查询本身会发布活动事件。失败时不能被自己的通知唤醒反复抢占账户。
+                let retry = self.clock.time_us() + 1_000_000;
+                while self.active() && self.clock.time_us() < retry && self.conditional.has_active()
+                {
+                    tokio::select! {
+                        _=self.conditional.wake.notified()=>(),
+                        _=self.clock.wait_until(retry)=>break,
+                    }
                 }
             } else {
                 tokio::select! {

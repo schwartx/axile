@@ -94,6 +94,8 @@ pub struct Intent {
     pub price: f64,
     pub order_id: Option<String>,
     pub terminal: bool,
+    #[serde(default)]
+    pub not_sent: bool,
     pub created_ms: i64,
 }
 
@@ -129,6 +131,12 @@ pub struct Group {
     pub clear_id: String,
     #[serde(default)]
     pub clear_pending: bool,
+    #[serde(default)]
+    pub shortfall: Option<String>,
+    #[serde(default)]
+    pub exit_issue: Option<String>,
+    #[serde(default)]
+    pub unknown_send: bool,
     pub state: String,
     pub floor: f64,
     pub bound_key: String,
@@ -326,6 +334,9 @@ impl Plan {
             reason: String::new(),
             clear_id: String::new(),
             clear_pending: false,
+            shortfall: None,
+            exit_issue: None,
+            unknown_send: false,
             state: if attached { "pending" } else { "active" }.into(),
             floor: ctx.floor,
             bound_key: ctx.bound_key.into(),
@@ -349,11 +360,15 @@ impl Group {
     pub fn taken(&self) -> bool {
         self.winner.is_some() || !self.clear_id.is_empty() || !self.cancel_sent.is_empty()
     }
-    pub fn pending_reason(&self) -> Option<&'static str> {
+    pub fn pending_reason(&self) -> Option<&str> {
         if self.awaiting_fills {
             Some("委托已终结，等待核对逐笔成交")
         } else if self.uncertain_cancel.is_some() {
             Some("撤单结果未知，保留保护并禁止重复退出")
+        } else if self.unknown_send {
+            Some("报单结果未知，等待核对，禁止重发")
+        } else if let Some(reason) = self.exit_issue.as_deref().or(self.shortfall.as_deref()) {
+            Some(reason)
         } else if self.clear_pending {
             Some("整户清仓后仍有余量或在途，需核对清仓结果")
         } else {
@@ -375,14 +390,45 @@ impl Group {
         }
     }
     // 对手方的终态、逐笔成交和撤单结果必须全部核清，持仓为零本身不足以结束保护。
-    pub fn reconciled(&self) -> bool {
+    fn settled(&self) -> bool {
         self.entry_done
-            && !self.blocked()
+            && self.reason.is_empty()
+            && !self.unknown_send
+            && !self.awaiting_fills
+            && self.uncertain_cancel.is_none()
             && self.pending <= EPS
-            && self
-                .exits
-                .iter()
-                .all(|e| e.terminal && e.order_id.as_ref().is_some_and(|id| !id.is_empty()))
+            && self.exits.iter().all(|e| {
+                e.terminal && (e.not_sent || e.order_id.as_ref().is_some_and(|id| !id.is_empty()))
+            })
+    }
+    pub fn reconciled(&self) -> bool {
+        self.settled() && !self.blocked()
+    }
+    pub fn confirm_clear(&mut self, now: i64, flat: bool) {
+        if self.clear_id.is_empty() {
+            return;
+        }
+        self.clear_pending = !flat;
+        if !flat || !self.settled() {
+            return;
+        }
+        // 只消除已经由清仓解决的余量风险，不能覆盖回报冲突或未知发送。
+        self.shortfall = None;
+        self.exit_issue = None;
+        self.finish(now, State::Invalidated, "已核实整户清仓结果");
+    }
+    pub fn failed_exit(&mut self, now: i64, unknown: bool, why: &str) {
+        if unknown {
+            self.unknown_send = true;
+            self.log(now, format!("退出发送待核对 · {why}"));
+        } else if let Some(e) = self.exits.last_mut().filter(|e| !e.terminal) {
+            e.terminal = true;
+            e.not_sent = true;
+            self.pending = 0.;
+            let msg = format!("退出未发送或已拒绝，保留剩余风险 · {why}");
+            self.log(now, &msg);
+            self.exit_issue = Some(msg);
+        }
     }
     pub fn finish(&mut self, now: i64, state: State, why: &str) {
         if !self.reconciled()
@@ -513,8 +559,17 @@ impl Group {
             self.finish(now, State::Expired, "主单零成交，不激活保护")
         }
     }
+    // 数量缺口可以阻止新的平仓，但不应阻止锁定触发、撤销自己的剩余开仓。
+    fn can_monitor(&self) -> bool {
+        self.active()
+            && self.clear_id.is_empty()
+            && self.reason.is_empty()
+            && !self.unknown_send
+            && !self.awaiting_fills
+            && self.uncertain_cancel.is_none()
+    }
     pub fn evaluate(&mut self, now: i64, price: Option<f64>) {
-        if !self.active() || self.blocked() || self.winner.is_some() || !self.clear_id.is_empty() {
+        if !self.can_monitor() || self.winner.is_some() {
             return;
         }
         let expired = self.expires_ms.is_some_and(|t| now >= t);
@@ -524,6 +579,7 @@ impl Group {
             }
             return;
         }
+        let mut hits = Vec::new();
         for i in 0..self.orders.len() {
             let o = &mut self.orders[i];
             let cancel = o.kind == Kind::CancelEntry;
@@ -558,6 +614,14 @@ impl Group {
             if cancel {
                 continue;
             }
+            hits.push(i);
+        }
+        // 同一个采样点保留全部命中证据。止损优先，其次定时退出，再按声明顺序。
+        if let Some(i) = hits.into_iter().min_by_key(|&i| match self.orders[i].kind {
+            Kind::StopLoss => 0,
+            Kind::ExitAt => 1,
+            _ => 2,
+        }) {
             self.winner = Some(i);
             self.state = "exiting".into();
             for (n, other) in self.orders.iter_mut().enumerate() {
@@ -566,8 +630,14 @@ impl Group {
                 }
             }
             self.reprice(now);
-            break;
         }
+    }
+    pub fn can_dispatch(&self, now: i64) -> bool {
+        if !self.can_monitor() {
+            return false;
+        }
+        self.cancel_due(now)
+            || (!self.blocked() && self.winner.is_some() && self.exits.iter().all(|e| e.terminal))
     }
     pub fn cancel_due(&self, now: i64) -> bool {
         !self.entry_done
@@ -602,6 +672,7 @@ impl Group {
             price,
             order_id: None,
             terminal: false,
+            not_sent: false,
             created_ms: now,
         });
         self.orders[idx].state = State::Executing;

@@ -1,4 +1,4 @@
-"""重启后即使无人打开页面，账户也必须按实际保护量退出且仅退出一次。"""
+"""重启后即使无人打开页面，同合约两组必须各退出一次，并保留未保护底仓。"""
 
 import asyncio
 import json
@@ -13,8 +13,12 @@ from tests.workflows.test_execution_lifecycle import snapshot
 from tests.workflows.test_virtual_broker import assets, finish
 from tests.workflows.test_virtual_broker import portfolio as portfolio
 
+submit_entry = AlgorithmContext.submit
+
 
 async def protected_buy(ctx, **kwargs):
+    kwargs["quantity"] = 2
+    await submit_entry(ctx, **kwargs)
     plan = {
         "id": "protected-buy",
         "rules": [
@@ -23,18 +27,20 @@ async def protected_buy(ctx, **kwargs):
             {"kind": "exit_at", "trading_minutes": 1},
         ],
     }
-    return await ctx.submit_protected(plan, **kwargs)
+    kwargs["quantity"] = 3
+    await ctx.submit_protected(plan, **kwargs)
+    kwargs["quantity"] = 5
+    return await ctx.submit_protected(dict(plan, id="second"), **kwargs)
 
 
-async def activated_group(stub, clock):
+async def activated_groups(stub, clock):
     async with asyncio.timeout(6):
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_DETAIL)
-        while frame.conditional_summary.monitoring != 3:
+        while frame.conditional_summary.monitoring != 6:
             clock.advance_to(clock.time_us() + 100_000)
             await asyncio.sleep(0.01)
             frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_DETAIL)
-    (group,) = frame.conditional_groups
-    return group
+    return sorted(frame.conditional_groups, key=lambda g: g.id)
 
 
 @pytest.mark.anyio
@@ -45,8 +51,9 @@ async def test_protection_survives_account_restart_without_client_sync(portfolio
             await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
             buy = pb.ExecuteRequest(command_id="buy", kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
             await finish(stub, clock, await stub.Execute(buy))
-            group = await activated_group(stub, clock)
-            assert (group.remaining, group.average, group.relation) == (10, 10, "OTOCO")
+            group, second = await activated_groups(stub, clock)
+            assert (group.remaining, group.average, group.relation) == (3, 10, "OTOCO")
+            assert second.remaining == 5
             assert [order.level for order in group.orders[:2]] == pytest.approx([10.03, 9.95])
 
     async with account_rpc(portfolio) as (stub, _, clock, _):
@@ -55,11 +62,13 @@ async def test_protection_survives_account_restart_without_client_sync(portfolio
             while rows(portfolio, "conditional_group"):
                 clock.advance_to(clock.time_us() + 300_000)
                 await asyncio.sleep(0.02)
-        (row,) = rows(portfolio, "conditional_audit")
-        audit = json.loads(row["document"])
-        assert (row["group_id"], row["taken"], audit["state"]) == ("protected-buy", 1, "closed")
-        assert (len(audit["exits"]), audit["closed"]) == (1, 10)
-        assert not (await assets(stub)).positions
+        audits = sorted(rows(portfolio, "conditional_audit"), key=lambda row: row["group_id"])
+        assert [r["group_id"] for r in audits] == ["protected-buy", "second"]
+        assert [r["taken"] for r in audits] == [1, 1]
+        docs = [json.loads(r["document"]) for r in audits]
+        assert [(len(g["exits"]), g["closed"]) for g in docs] == [(1, 3), (1, 5)]
+        (base,) = (await assets(stub)).positions
+        assert base.volume == 2
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_SUMMARY)
         assert frame.HasField("conditional_summary")
         assert frame.conditional_summary.active == 0

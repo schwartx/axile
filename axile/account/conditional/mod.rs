@@ -1,4 +1,5 @@
 //! 账户持有条件单。柜台回调只投递行情或唤醒，所有交易副作用都在账户工作线程执行。
+mod coordination;
 mod dispatch;
 mod model;
 mod worker;
@@ -21,6 +22,7 @@ struct Book {
     sending: HashSet<String>,
     taken_symbols: HashSet<String>,
     latest: HashMap<String, f64>,
+    waits: HashMap<String, String>,
     warnings: HashMap<String, String>,
     status: String,
     revision: u64,
@@ -35,7 +37,11 @@ impl Book {
             ..Default::default()
         };
         for data in store::load_active(path, id)? {
-            let g: Group = serde_json::from_str(&data)?;
+            let mut g: Group = serde_json::from_str(&data)?;
+            // 旧版将部分退出记录为永久阻断。只迁移这个已知可通过整户清仓核清的原因。
+            if g.reason == "退出委托未全部成交，剩余保护待核对" {
+                g.exit_issue = Some(std::mem::take(&mut g.reason));
+            }
             b.updated = b.updated.max(g.events.last().map_or(0, |e| e.at));
             b.groups.insert(g.id.clone(), g);
         }
@@ -51,7 +57,11 @@ impl Book {
         };
         for g in self.groups.values() {
             s.groups += 1;
-            let warn = self.warnings.get(&g.id);
+            let warn = self.waits.get(&g.id).or_else(|| self.warnings.get(&g.id));
+            if g.blocked() && s.state == "running" {
+                s.state = "degraded".into();
+                s.reason = g.pending_reason().unwrap_or(&g.reason).to_string();
+            }
             if let Some(reason) = warn {
                 if s.state == "running" {
                     s.state = "degraded".into()
@@ -125,11 +135,15 @@ impl Book {
                 self.taken_symbols.insert(g.symbol.clone());
             }
             if g.active() {
+                if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
+                    self.waits.remove(&g.id);
+                }
                 self.groups.insert(g.id.clone(), g);
             } else {
                 self.groups.remove(&g.id);
                 self.latest.remove(&g.id);
                 self.warnings.remove(&g.id);
+                self.waits.remove(&g.id);
             }
         }
         a.conditional
@@ -204,18 +218,39 @@ impl Engine {
 impl Account {
     pub(super) fn conditional_clear(&self, execution: &str) -> Result<()> {
         let mut b = self.conditional.book.lock().unwrap();
-        let groups = b.groups.values().cloned().collect::<Vec<_>>();
-        for mut g in groups {
+        let mut changes = vec![];
+        for mut g in b.groups.values().cloned() {
             if g.clear_id == execution {
                 continue;
             }
             g.clear_id = execution.to_string();
             g.log(self.clock.ms(), format!("整户清仓接管 {execution}"));
-            b.commit(self, g)?;
+            changes.push(g);
+        }
+        if !changes.is_empty() {
+            b.commit_groups(self, changes)?;
         }
         Ok(())
     }
     pub fn conditional_detail(&self, id: &str) -> Result<Option<serde_json::Value>> {
+        {
+            let b = self.conditional.book.lock().unwrap();
+            if let Some(g) = b.groups.get(id) {
+                let mut detail = serde_json::to_value(g)?;
+                if g.blocked() {
+                    detail["state"] = "blocked".into();
+                }
+                if g.reason.is_empty() {
+                    if let Some(reason) = g
+                        .pending_reason()
+                        .or_else(|| b.waits.get(id).map(String::as_str))
+                    {
+                        detail["reason"] = reason.into();
+                    }
+                }
+                return Ok(Some(detail));
+            }
+        }
         store::detail(&self.path, self.account_id, id)?
             .as_deref()
             .map(|s| serde_json::from_str(s).map_err(Into::into))
@@ -252,22 +287,12 @@ impl Account {
             return Err(Error::invalid("条件单来源、合约或账户状态无效"));
         }
         let mut b = self.conditional.book.lock().unwrap();
-        let (_, l, s, fl, fs) = self.ledger.lock().position_quantities(symbol)?;
-        let (held, free) = if long { (l, fl) } else { (s, fs) };
+        let (held, free, assigned) = b.allocation(self, symbol, long)?;
         let siblings = b
             .groups
             .values()
             .filter(|g| g.symbol == symbol && g.long == long)
             .collect::<Vec<_>>();
-        let assigned: f64 = siblings.iter().map(|g| g.opened - g.closed).sum();
-        if siblings
-            .iter()
-            .any(|g| g.blocked() || g.taken() || g.floor + assigned > held + EPS)
-        {
-            return Err(Error::unavailable(
-                "同向保护正在退出或持仓未核清，暂不可分配",
-            ));
-        }
         if quantity + assigned > free + EPS {
             return Err(Error::invalid("保护数量超过尚未分配的可平量"));
         }
@@ -331,17 +356,8 @@ impl Account {
             return Err(Error::invalid("只有新开仓主单可关联条件单"));
         }
         let mut b = self.conditional.book.lock().unwrap();
-        let (_, l, s, ..) = self.ledger.lock().position_quantities(symbol)?;
-        let assigned: f64 = b
-            .groups
-            .values()
-            .filter(|g| g.symbol == symbol && g.long == sub.buy)
-            .map(|g| g.opened - g.closed)
-            .sum();
-        let floor = (if sub.buy { l } else { s }) - assigned;
-        if floor < -EPS {
-            return Err(Error::unavailable("保护组与持仓尚未核清"));
-        }
+        let (held, _, assigned) = b.allocation(self, symbol, sub.buy)?;
+        let floor = (held - assigned).max(0.);
         let g = plan.prepare(Origin {
             now: self.clock.ms(),
             market: self.market_schedule,
@@ -417,10 +433,13 @@ impl Account {
                     g.parent = order.clone();
                     g.log(self.clock.ms(), format!("主单回执 {order}"))
                 }
-                Err(e) if unknown => g.block(
-                    self.clock.ms(),
-                    format!("主单结果未知，禁止重发 · {}", e.message),
-                ),
+                Err(e) if unknown => {
+                    g.unknown_send = true;
+                    g.log(
+                        self.clock.ms(),
+                        format!("主单结果未知，禁止重发 · {}", e.message),
+                    );
+                }
                 Err(e) => {
                     // 账本已确认未发送或明确拒绝，没有待查主单。
                     g.entry_done = true;

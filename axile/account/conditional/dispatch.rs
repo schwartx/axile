@@ -1,5 +1,5 @@
 //! 条件单只有减仓权限。交易接口调用不持有条件单锁；授权前已落库，回执不明时只核对。
-use super::*;
+use super::{coordination::Action, *};
 use crate::runtime::{
     broker::Broker, execution::pricing, price::validation::Validation, quota::charge::Meter,
 };
@@ -30,84 +30,69 @@ impl Account {
         if !self.ready()? || !self.conditional_open(&g.symbol)? {
             return Ok(());
         }
-        if g.exits.iter().any(|e| !e.terminal) {
+        let action = {
+            let mut groups = self.conditional.book.lock().unwrap();
+            if groups
+                .groups
+                .get(&g.id)
+                .is_none_or(|row| row.revision != g.revision)
+            {
+                return Ok(());
+            }
+            let action = {
+                let book = self.ledger.lock();
+                let rows = book.pending(Some(&g.symbol));
+                groups.route(
+                    g,
+                    rows.iter()
+                        .map(|r| (r.key.1.as_str(), book.order_execution(&r.key))),
+                    progress.execution_id.as_deref(),
+                )
+            };
+            let wait = match &action {
+                Action::Wait(reason) => Some(reason),
+                _ => None,
+            };
+            if groups.waits.get(&g.id) != wait {
+                if let Some(reason) = wait {
+                    groups.waits.insert(g.id.clone(), reason.clone());
+                } else {
+                    groups.waits.remove(&g.id);
+                }
+                groups.changed(self);
+            }
+            action
+        };
+        if matches!(action, Action::Wait(_)) {
             return Ok(());
         }
-        let mut cancel = vec![];
-        {
-            let groups = self.conditional.book.lock().unwrap();
-            // 同合约上一组可能已经在柜台全成，等到账本与保护组都扣减后再算本组可平量。
-            if groups.groups.values().any(|other| {
-                other.id != g.id
-                    && other.symbol == g.symbol
-                    && other.exits.iter().any(|exit| !exit.terminal)
-            }) {
-                return Ok(());
-            }
-            let book = self.ledger.lock();
-            if !g.entry_done {
-                if !book
-                    .pending(Some(&g.symbol))
-                    .iter()
-                    .any(|r| r.key.1 == g.parent)
-                {
-                    return Err(Error::unavailable("主单终态或成交未核清，暂停退出"));
-                }
-                cancel.push(g.parent.clone());
-            }
-            if g.winner.is_some() {
-                for row in book.pending(Some(&g.symbol)) {
-                    if row.key.1 == g.parent {
-                        continue;
-                    }
-                    if groups.groups.values().any(|other| {
-                        other.id != g.id
-                            && other.symbol == g.symbol
-                            && (other.parent == row.key.1
-                                || other
-                                    .exits
-                                    .iter()
-                                    .any(|e| e.order_id.as_ref() == Some(&row.key.1)))
-                    }) {
-                        // 其他保护组的主单和退出单只能由所属组撤销。
-                        return Ok(());
-                    }
-                    let owner = book.order_execution(&row.key);
-                    if owner.is_none()
-                        || (owner != progress.execution_id.as_deref()
-                            && owner != Some(&g.execution))
-                    {
-                        return Err(Error::unavailable(
-                            "同合约存在其他来源的在途委托，禁止跨组撤平",
-                        ));
-                    }
-                    cancel.push(row.key.1);
-                }
-            }
-        }
-        if let Some(order) = cancel.first() {
+        if let Action::Cancel(ref order) = action {
             let key = (g.symbol.clone(), order.clone());
-            if g.cancel_sent.contains(order) {
-                b.reconcile_order(&key, None)?;
-                b.repair_order_trades(&key, None)?;
-                if self.ledger.lock().terminal_order(&key).is_none() {
-                    return self.update_group(&g.id, |row| {
-                        row.uncertain_cancel = Some(order.clone());
-                        row.log(self.clock.ms(), format!("等待确认撤单终态 {order}"));
-                        Ok(())
-                    });
-                }
-                self.conditional.wake.notify_one();
-                return Ok(());
+            let result = if g.cancel_sent.contains(order) {
+                // 重启也只查单，不重复撤销。
+                b.reconcile_order(&key, None)
+                    .and_then(|_| b.repair_order_trades(&key, None))
+            } else {
+                self.update_group(&g.id, |row| {
+                    row.cancel_sent.insert(order.clone());
+                    row.log(self.clock.ms(), format!("撤销冲突余单 {order}"));
+                    Ok(())
+                })?;
+                self.risk.scoped(self, "conditional", || {
+                    b.cancel_order(&key, None, None, &mut || self.current())
+                })
+            };
+            if result.is_err() || g.cancel_sent.contains(order) {
+                self.update_group(&g.id, |row| {
+                    row.uncertain_cancel = Some(order.clone());
+                    let reason = result.err().map(|e| e.message).unwrap_or_default();
+                    row.log(
+                        self.clock.ms(),
+                        format!("等待确认撤单终态 {order} {reason}"),
+                    );
+                    Ok(())
+                })?;
             }
-            self.update_group(&g.id, |row| {
-                row.cancel_sent.insert(order.clone());
-                row.log(self.clock.ms(), format!("撤销冲突余单 {order}"));
-                Ok(())
-            })?;
-            self.risk.scoped(self, "conditional", || {
-                b.cancel_order(&key, None, None, &mut || self.current())
-            })?;
             self.conditional.wake.notify_one();
             return Ok(());
         }
@@ -197,12 +182,7 @@ impl Account {
 
     fn exit_quantity(&self, g: &Group) -> Result<f64> {
         let groups = self.conditional.book.lock().unwrap();
-        let required: f64 = groups
-            .groups
-            .values()
-            .filter(|x| x.symbol == g.symbol && x.long == g.long)
-            .map(|x| x.opened - x.closed)
-            .sum();
+        let coverage = groups.coverage(g);
         let ledger = self.ledger.lock();
         ledger.check_submission(&g.symbol)?;
         if !ledger.pending(Some(&g.symbol)).is_empty() {
@@ -210,10 +190,7 @@ impl Account {
         }
         let (_, l, s, fl, fs) = ledger.position_quantities(&g.symbol)?;
         let (held, free) = if g.long { (l, fl) } else { (s, fs) };
-        if held + EPS < required + g.floor || free <= EPS {
-            return Err(Error::unavailable("底仓、冻结或可平量与保护归属不符"));
-        }
-        Ok(g.remaining.min(free))
+        coverage.capacity(g, held, free)
     }
 
     fn send_exit(
@@ -231,6 +208,9 @@ impl Account {
         let symbol = g.symbol.as_str();
         let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
         let intent = self.update_group(&g.id, |row| {
+            if row.revision != g.revision {
+                return Err(Error::unavailable("平仓前保护组已变化"));
+            }
             row.reserve(self.clock.ms(), sub.quantity, sub.price)
         })?;
         let request = AxOrderRequest {
@@ -246,7 +226,11 @@ impl Account {
             tick: g.tick,
             execution_id: S::borrow(&intent),
         };
-        let token = self.ledger.lock().reserve_reduction(symbol, &sub)?;
+        let reservation = self.ledger.lock().reserve_reduction(symbol, &sub);
+        let token = match reservation {
+            Ok(token) => token,
+            Err(e) => return self.exit_failure(g, false, e.into()),
+        };
         let mut authorized = false;
         let mut before = |id: &str| {
             self.current()?;
@@ -324,10 +308,21 @@ impl Account {
         let recorded = self.ledger.finish_report(book, cursor);
         self.orders_changed();
         let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
-        failed?;
+        if let Err(e) = result {
+            let unknown = !matches!(failed, Ok(Some(false)));
+            self.exit_failure(g, unknown, e)?;
+            recorded?;
+            return charged;
+        }
         self.record_exit_id(g, &result?)?;
         recorded?;
         charged
+    }
+    fn exit_failure(&self, g: &Group, unknown: bool, e: Error) -> Result<()> {
+        self.update_group(&g.id, |row| {
+            row.failed_exit(self.clock.ms(), unknown, &e.message);
+            Ok(())
+        })
     }
     fn record_exit_id(&self, g: &Group, id: &str) -> Result<()> {
         self.update_group(&g.id, |row| {
