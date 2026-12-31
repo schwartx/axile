@@ -153,6 +153,12 @@ impl Driver {
         usage: &ControlSession,
         window: &crate::control::Window,
     ) -> Result<bool, Failure> {
+        if cmd.leg != 0 && self.instance(cmd.leg)?.orders.preempted() {
+            return Err(Failure::blocked(
+                "COMMON.EXECUTION.CANCELLED",
+                "本合约已交给条件单",
+            ));
+        }
         match &cmd.action {
             Action::QueryOrders | Action::Trades(_) | Action::Reconcile(_) => {
                 if self.stop.is_some() {
@@ -210,22 +216,23 @@ impl Driver {
         self.quota_deadline = None;
         for (&key, cmd) in &self.quota_waits {
             let deadline = self.command_deadline(cmd)?;
-            let obsolete = match &cmd.action {
-                Action::Submit(_) => {
-                    let leg = &self.instance(cmd.leg)?.orders;
-                    leg.returned || leg.retiring
-                }
-                Action::Cancel(k, _) => book.session.is_terminal(k),
-                Action::Trades(k) => book
-                    .session
-                    .get(k)
-                    .is_none_or(|o| o.gap() != Some(Gap::Trades)),
-                Action::Reconcile(k) => book
-                    .session
-                    .get(k)
-                    .is_some_and(|o| o.terminal() && o.gap() != Some(Gap::Report)),
-                _ => false,
-            };
+            let obsolete = cmd.leg != 0 && self.instance(cmd.leg)?.orders.preempted()
+                || match &cmd.action {
+                    Action::Submit(_) => {
+                        let leg = &self.instance(cmd.leg)?.orders;
+                        leg.returned || leg.retiring()
+                    }
+                    Action::Cancel(k, _) => book.session.is_terminal(k),
+                    Action::Trades(k) => book
+                        .session
+                        .get(k)
+                        .is_none_or(|o| o.gap() != Some(Gap::Trades)),
+                    Action::Reconcile(k) => book
+                        .session
+                        .get(k)
+                        .is_some_and(|o| o.terminal() && o.gap() != Some(Gap::Report)),
+                    _ => false,
+                };
             if self.stop.is_some() || obsolete || deadline.is_some_and(|t| now >= t) {
                 stale.push(key);
             } else {

@@ -340,10 +340,16 @@ impl<'a> Writer<'a> {
     ) -> Result<Locked<'a>> {
         let a = self.account;
         let mut rows = Vec::with_capacity(groups.len());
+        let mut preemptions = Vec::new();
         let now_us = a.clock.time_us();
         let now = now_us.div_euclid(1000);
         for g in &mut groups {
             let old = b.groups.get(&g.id);
+            for run in &g.takeovers {
+                if !old.is_some_and(|p| p.takeovers.contains(run)) {
+                    preemptions.push((run.as_str(), g.symbol.as_str()));
+                }
+            }
             let revoke = old.is_some_and(|previous| previous.blocks_orders(now))
                 != g.blocks_orders(now)
                 || g.taken() && !old.is_some_and(Group::taken);
@@ -367,6 +373,11 @@ impl<'a> Writer<'a> {
         }
         drop(b);
         let committed = store::commit(&a.path, a.account_id, &rows);
+        if committed.is_ok() {
+            for (run, symbol) in preemptions {
+                a.preempt_execution(run, symbol);
+            }
+        }
         let mut b = self.book();
         for row in &rows {
             if b.prices.get(row.id).is_some_and(VecDeque::is_empty) {

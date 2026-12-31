@@ -246,17 +246,34 @@ struct Leg {
     side_goal: Option<f64>,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Retirement {
+    #[default]
+    Active,
+    Reduction,
+    Protection,
+}
+
 /// 实例独占的委托、等待与逐笔游标，不包含调仓目标和定量规则。
 #[derive(Default)]
 struct OrderSession {
     id: u64,
     returned: bool,
-    retiring: bool,
+    retirement: Retirement,
     leave: std::collections::HashMap<u64, LeaveOrder>,
     waits: Vec<orders::Wait>,
     operations: VecDeque<orders::Operation>,
     fills_read: HashSet<usize>,
     next_check: Option<f64>,
+}
+
+impl OrderSession {
+    fn retiring(&self) -> bool {
+        self.retirement != Retirement::Active
+    }
+    fn preempted(&self) -> bool {
+        self.retirement == Retirement::Protection
+    }
 }
 
 struct TradingInstance {
@@ -628,7 +645,7 @@ impl Driver {
         instance.orders.waits.clear();
         let pending = instance.pending.is_some();
         if let Some(f) = failure {
-            if instance.orders.retiring {
+            if instance.orders.retiring() {
                 if let Some(r) = self
                     .jobs
                     .iter_mut()
@@ -680,7 +697,9 @@ impl Driver {
                 "发送意图已失效",
             ));
         };
-        if cancel.is_none() && (job.orders.returned || job.orders.retiring) {
+        if job.orders.preempted()
+            || (cancel.is_none() && (job.orders.returned || job.orders.retiring()))
+        {
             return Err(Failure::blocked("COMMON.EXECUTION.CANCELLED", "策略已退出"));
         }
         let remaining = Self::budget(op.deadline.min(limit), now)?;

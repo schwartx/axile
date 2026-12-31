@@ -23,6 +23,16 @@ impl Account {
         if progress.kind == "clear_positions" || !self.idle() {
             return Ok(());
         }
+        if let Some(run) = progress.execution_id.as_deref() {
+            if !g.takeovers.contains(run) {
+                // 触发决定和派发之间可能换轮。先持久化新归属、停旧腿，再按新版本派发。
+                self.update_group(&g.id, |row| {
+                    row.record_takeover(self.clock.ms(), Some(run));
+                    Ok(())
+                })?;
+                return Ok(());
+            }
+        }
         let _slot = if progress.execution_id.is_none() {
             let Ok(slot) = self.slot.try_lock() else {
                 return Ok(());
@@ -72,7 +82,6 @@ impl Account {
                     g,
                     rows.iter()
                         .map(|r| (r.key.1.as_str(), book.order_execution(&r.key))),
-                    progress.execution_id.as_deref(),
                     &independent,
                 )
             };

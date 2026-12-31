@@ -16,6 +16,7 @@ pub type Fill = (String, String, f64, f64, f64);
 struct Report {
     order: Shared<Order>,
     missing: bool,
+    cancel_sent: bool,
     changed: u64,
 }
 
@@ -188,6 +189,17 @@ impl Session {
         }
     }
 
+    /// 接管时沿用本连接已发送或结果未知的撤单，直到收到终态。未发出和明确拒绝不占用。
+    pub fn cancel_sent(&self, key: &Key) -> bool {
+        self.reports.get(key).is_some_and(|r| r.cancel_sent)
+    }
+
+    pub fn mark_cancel_sent(&mut self, key: &Key) {
+        if let Some(r) = self.reports.get_mut(key) {
+            r.cancel_sent = true;
+        }
+    }
+
     pub fn missing(&self, key: &Key) -> bool {
         self.reports.get(key).is_some_and(|r| r.missing)
     }
@@ -334,6 +346,9 @@ impl Resident {
             if let Some(report) = self.session.reports.remove(&old) {
                 self.session.terminal.remove(&report.changed);
                 self.publish(key.clone(), self.session.sampled.clone());
+                if report.cancel_sent {
+                    self.session.mark_cancel_sent(key);
+                }
             }
             let run = &mut self.session.execution;
             if let Some(reservation) = run.reservations.get_mut(&key.0) {
@@ -366,11 +381,13 @@ impl Resident {
         session.sampled = sampled;
         session.activity.observe(key.clone(), order.clone());
         let changed = session.version;
+        let cancel_sent = session.cancel_sent(&key);
         let old = session.reports.insert(
             key.clone(),
             Report {
                 order,
                 missing: false,
+                cancel_sent,
                 changed,
             },
         );

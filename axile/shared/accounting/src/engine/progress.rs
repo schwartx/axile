@@ -472,10 +472,11 @@ impl Driver {
             && self.jobs.iter().all(|job| {
                 let task = &job.target.plan;
                 let symbol = &job.instance.symbol;
-                task.goal().is_none_or(|goal| {
-                    book.position_quantities(symbol)
-                        .is_ok_and(|p| same(p.0, goal) && task.sides_reached(p))
-                })
+                job.instance.orders.preempted()
+                    || task.goal().is_none_or(|goal| {
+                        book.position_quantities(symbol)
+                            .is_ok_and(|p| same(p.0, goal) && task.sides_reached(p))
+                    })
             })
             && book.execution_orders().iter().all(|(symbol, rows)| {
                 book.settlement(
@@ -508,10 +509,9 @@ impl Driver {
                     .position_quantities(symbol)
                     .is_ok_and(|p| p.1 == 0. && p.2 == 0.)
         });
-        let failed = self
-            .jobs
-            .iter()
-            .any(|j| j.instance.error.is_some() || j.instance.resting);
+        let failed = self.jobs.iter().any(|j| {
+            !j.instance.orders.preempted() && (j.instance.error.is_some() || j.instance.resting)
+        });
         if unplanned || failed || self.refresh_error.is_some() || !self.ready_for_opening(book) {
             // @trace $开仓检查
             trace!(
@@ -593,7 +593,9 @@ impl Driver {
             }
             if job.instance.progress(book, now, batch, Some(&job.target))? {
                 // 算法返回、在途回执和撤单核对都完成，旧腿此时才可释放。
-                if job.instance.orders.retiring && job.instance.error.is_none() {
+                if job.instance.orders.retirement == Retirement::Reduction
+                    && job.instance.error.is_none()
+                {
                     job.instance.orders = OrderSession::default();
                     if active > self.parallel {
                         // 旧留单核清不占用新的算法槽，待有空位时再启动。
@@ -640,7 +642,7 @@ impl Driver {
                     job.instance.orders.id = 0;
                 }
                 job.queue = match job.queue {
-                    Queue::Reduce(true) => Queue::Open,
+                    Queue::Reduce(true) if !job.instance.orders.preempted() => Queue::Open,
                     _ => Queue::Finished,
                 };
             }

@@ -300,7 +300,6 @@ impl Book {
         &self,
         g: &Group,
         mut pending: impl Iterator<Item = (&'a str, Option<&'a str>)>,
-        current: Option<&str>,
         independent: &[&str],
     ) -> Action {
         // 撤本组主单不会多占可平量。不能先等待另一组退出或撤单。
@@ -333,7 +332,7 @@ impl Book {
                     other.id, g.remaining
                 ));
             }
-            if owner.is_some() && (owner == current || owner == Some(&g.execution)) {
+            if owner.is_some_and(|run| run == g.execution || g.takeovers.contains(run)) {
                 return Action::Cancel(id.into());
             }
             return Action::Wait(format!(

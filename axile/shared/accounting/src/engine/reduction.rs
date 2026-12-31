@@ -106,26 +106,67 @@ impl Driver {
             return Err(invalid("该方向无仓位或在途任务"));
         }
         job.protect(request, held_at_trigger);
-        if job.instance.orders.id != 0 {
-            job.instance.orders.retiring = true;
+        if job.instance.orders.id == 0 {
+            self.subscription_dirty = true;
+        } else {
             job.instance
                 .orders
-                .leave
-                .retain(|_, state| *state != LeaveOrder::Retain);
-            if !job.instance.orders.returned {
-                self.interrupts.push(job.instance.orders.id);
-            }
+                .retire(Retirement::Reduction, &mut self.interrupts);
             self.quota_watch = true;
-        } else {
-            self.subscription_dirty = true;
         }
         // 同一并发上限下优先使用释放的槽，保持其余合约之间的顺序。
         self.jobs[..=i].rotate_right(1);
         Ok(true)
     }
 
+    /// 仅中断原合约。保护组拥有撤冲突单和计算退出量的唯一权限，不创建减仓腿。
+    pub fn preempt(&mut self, symbol: &str) {
+        if self.clearing || self.stop.is_some() || self.stage == Stage::Stopping {
+            return;
+        }
+        let instance = if let Some(job) = self.jobs.iter_mut().find(|j| j.instance.symbol == symbol)
+        {
+            // 重定价回执必须先匹配原开仓队列，定量完成后账户会重放接管记录。
+            if self.stage == Stage::Reprice && self.pending.is_some() {
+                return;
+            }
+            if job.instance.orders.id == 0 || !job.run(self.stage) {
+                job.queue = Queue::Finished;
+            }
+            &mut job.instance
+        } else if let Some(d) = self.direct.iter_mut().find(|d| d.instance.symbol == symbol) {
+            &mut d.instance
+        } else {
+            return;
+        };
+        if instance.orders.preempted() {
+            return;
+        }
+        instance.resting = false;
+        instance.error.get_or_insert_with(|| {
+            Failure::blocked(
+                "COMMON.TARGET.PREEMPTED",
+                format!("条件单已接管 {symbol}，原任务停止"),
+            )
+        });
+        instance
+            .orders
+            .retire(Retirement::Protection, &mut self.interrupts);
+        self.quota_watch = true;
+    }
+
     pub fn reductions(&self) -> impl Iterator<Item = &Reduction> {
         self.jobs.iter().filter_map(|j| j.reduction.as_ref())
+    }
+}
+
+impl OrderSession {
+    fn retire(&mut self, to: Retirement, interrupts: &mut Vec<u64>) {
+        if self.id != 0 && !self.returned && !self.retiring() {
+            interrupts.push(self.id);
+        }
+        self.retirement = to;
+        self.leave.retain(|_, state| *state != LeaveOrder::Retain);
     }
 }
 

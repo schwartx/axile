@@ -296,20 +296,25 @@ impl Run {
                 drop(risk);
                 drop(book);
                 drop(driver);
-                self.broker.account()?.route_bases(self, candidates)?;
+                let account = self.broker.account()?;
+                account.route_bases(self, candidates)?;
+                // 规划前已接管、撤单后重算和同一补发链，都不能再启动该合约的算法。
+                for (symbol, _) in super::planning::tradable(candidates) {
+                    if account.protection_took_over(&self.key, symbol)? {
+                        self.engine.driver().preempt(symbol);
+                    }
+                }
                 let driver = self.engine.driver();
-                if let Ok(account) = self.broker.account() {
-                    for (symbol, _) in super::planning::tradable(candidates) {
-                        if let Some((initial, target)) = driver.planned_position(symbol) {
-                            account.residents.publish(
-                                symbol,
-                                crate::runtime::resident::Event::Target {
-                                    execution: self.key.clone(),
-                                    initial,
-                                    target,
-                                },
-                            );
-                        }
+                for (symbol, _) in super::planning::tradable(candidates) {
+                    if let Some((initial, target)) = driver.planned_position(symbol) {
+                        account.residents.publish(
+                            symbol,
+                            crate::runtime::resident::Event::Target {
+                                execution: self.key.clone(),
+                                initial,
+                                target,
+                            },
+                        );
                     }
                 }
                 if let Some(replay) = self.engine.ledger.replay() {

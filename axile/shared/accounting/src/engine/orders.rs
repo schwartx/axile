@@ -372,7 +372,7 @@ impl OrderSession {
         active: bool,
     ) -> LedgerResult<Watch> {
         let leg = self.id;
-        if self.returned || self.retiring || deadline.is_some_and(|v| !v.is_finite()) {
+        if self.returned || self.retiring() || deadline.is_some_and(|v| !v.is_finite()) {
             return Err(invalid("等待请求无效"));
         }
         let deadline = deadline.unwrap_or(f64::INFINITY);
@@ -437,7 +437,7 @@ impl OrderSession {
         no_retain: bool,
     ) -> LedgerResult<u64> {
         let intent = &op.intent;
-        if self.returned || self.retiring {
+        if self.returned || self.retiring() {
             return Err(runtime("策略已退出"));
         }
         if let Some(h) = intent.handle() {
@@ -584,11 +584,11 @@ impl TradingInstance {
 
     pub(super) fn resolve_waits(&mut self, book: &Resident, now: f64, batch: &mut Batch) {
         let leg = &mut self.orders;
-        if leg.retiring {
+        if leg.retiring() {
             for wait in leg.waits.drain(..) {
                 batch.reject(
                     wait.ticket,
-                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本腿已被减仓请求接管"),
+                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本腿已被接管"),
                 );
             }
             return;
@@ -959,14 +959,15 @@ impl TradingInstance {
             op.result = Some(Ok("sent"));
             return Ok(None);
         }
-        if self.orders.retiring && matches!(op.intent, Intent::Replace(..)) && op.pieces.is_none() {
+        if self.orders.retiring() && matches!(op.intent, Intent::Replace(..)) && op.pieces.is_none()
+        {
             // 改报已经发出撤单时继续等待同一份终态，绝不补报或再撤一次。
             op.intent = Intent::Cancel(op.handle());
         }
-        if self.orders.retiring && !op.cancel() {
+        if self.orders.retiring() && !op.cancel() {
             return Err(Failure::blocked(
                 "COMMON.EXECUTION.CANCELLED",
-                "本腿已被减仓请求接管",
+                "本腿已被接管",
             ));
         }
         // 意图可在前一笔撤单或审计失败前入队，出队时仍须服从失败状态。
@@ -1242,6 +1243,16 @@ impl TradingInstance {
             ));
         }
         self.resolve_waits(book, now, batch);
+        if self.orders.preempted() {
+            // 已派发操作先经 complete 收齐回执。未发出的改撤和自动清理都让给条件单。
+            for op in self.orders.operations.drain(..) {
+                batch.reject(
+                    op.ticket,
+                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本合约已交给条件单"),
+                );
+            }
+            return Ok(self.orders.returned);
+        }
         loop {
             if let Some(mut op) = self.orders.operations.pop_front() {
                 if op.result.is_none() {
@@ -1297,7 +1308,7 @@ impl TradingInstance {
                 }
                 continue;
             }
-            if !self.orders.returned && !self.orders.retiring && !book.account.invalid {
+            if !self.orders.returned && !self.orders.retiring() && !book.account.invalid {
                 let Some(request) = self.repair_action(book) else {
                     self.orders.next_check = None;
                     return Ok(false);
@@ -1315,7 +1326,7 @@ impl TradingInstance {
                 }
                 match self.orders.leave.get(&owner.handle) {
                     Some(LeaveOrder::CancelUnconfirmed) => continue,
-                    Some(LeaveOrder::Retain) if self.error.is_none() && !self.orders.retiring => {
+                    Some(LeaveOrder::Retain) if self.error.is_none() && !self.orders.retiring() => {
                         self.resting = true
                     }
                     _ => {

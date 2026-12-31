@@ -76,12 +76,7 @@ impl Command {
 }
 
 impl Account {
-    /// 仅供账户内已授权的触发源使用。执行编号必须与触发时观察到的编号相同。
-    pub fn request_reduction(
-        &self,
-        key: &str,
-        request: axile_accounting::engine::ExecutionRequest,
-    ) -> Result<bool> {
+    fn active_executor(&self, key: &str) -> Result<(Arc<Control>, Arc<executor::Executor>)> {
         let control = self
             .execution
             .lock()
@@ -96,6 +91,24 @@ impl Account {
             .unwrap()
             .upgrade()
             .ok_or_else(|| Error::busy("执行尚未启动或已经结束"))?;
+        Ok((control, executor))
+    }
+
+    // 若定量还没结束，由该轮计划回执根据同一份持久化记录补交。
+    pub(super) fn preempt_execution(&self, key: &str, symbol: &str) {
+        if let Ok((control, executor)) = self.active_executor(key) {
+            executor.driver().preempt(symbol);
+            control.wake.notify_one();
+        }
+    }
+
+    /// 仅供账户内已授权的触发源使用。执行编号必须与触发时观察到的编号相同。
+    pub fn request_reduction(
+        &self,
+        key: &str,
+        request: axile_accounting::engine::ExecutionRequest,
+    ) -> Result<bool> {
+        let (control, executor) = self.active_executor(key)?;
         let mut driver = executor.driver();
         let book = executor.ledger.lock();
         control.checkpoint(book.interruption())?;
