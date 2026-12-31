@@ -102,7 +102,7 @@ impl Book {
                 continue;
             }
             // 与发送登记共用保护锁。只在内存中锁定触发，柜台回调不写数据库、不报撤单。
-            let mut next = if g.entry_done {
+            let next = if g.entry_done {
                 let Some(next) = g.decision(at, Some((sample.stamp, sample.price))) else {
                     continue;
                 };
@@ -117,14 +117,7 @@ impl Book {
                 }
                 next
             };
-            if next.blocks_orders(at) {
-                let run = a.execution_frame();
-                if run.kind != "clear_positions" {
-                    next.record_takeover(at, run.execution_id.as_deref());
-                }
-                self.unsaved.push(next);
-                revoke = true;
-            }
+            revoke |= next.lock_decision(a, at, &mut self.unsaved);
         }
         if revoke {
             a.residents
@@ -132,9 +125,45 @@ impl Book {
         }
         a.conditional.wake.notify_one();
     }
+
+    // 版本或主单回执已确定，立即按到达顺序判断暂存行情。下一笔拆单只需等真正未核清的组。
+    pub(super) fn resume_prices(&mut self, a: &Account, g: &Group) {
+        if !self.prices.contains_key(&g.id) || self.sending.contains(&g.id) {
+            return;
+        }
+        self.price_session(a.generation.load(Ordering::Acquire));
+        let now = a.clock.ms();
+        if self.recovering.contains_key(&g.symbol) || g.blocks_orders(now) {
+            return;
+        }
+        let Some(mut prices) = self.prices.remove(&g.id).filter(|q| !q.is_empty()) else {
+            return;
+        };
+        let mut next = g.clone();
+        next.apply_prices(&a.ledger, &a.key, now, &mut prices);
+        if !prices.is_empty() {
+            self.prices.insert(g.id.clone(), prices);
+        }
+        if next.lock_decision(a, now, &mut self.unsaved) {
+            a.residents
+                .invalidate_decisions(|s| s == g.symbol, Some(a.clock.time_us()));
+        }
+    }
 }
 
 impl Group {
+    fn lock_decision(mut self, a: &Account, at: i64, pending: &mut Vec<Group>) -> bool {
+        if !self.blocks_orders(at) {
+            return false;
+        }
+        let run = a.execution_frame();
+        if run.kind != "clear_positions" {
+            self.record_takeover(at, run.execution_id.as_deref());
+        }
+        pending.push(self);
+        true
+    }
+
     fn apply_prices(
         &mut self,
         ledger: &Ledger,

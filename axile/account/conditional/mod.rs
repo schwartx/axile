@@ -418,6 +418,7 @@ impl<'a> Writer<'a> {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
                     b.waits.remove(&g.id);
                 }
+                b.resume_prices(a, &g);
                 b.groups.insert(g.id.clone(), g);
             } else {
                 b.groups.remove(&g.id);
@@ -993,28 +994,32 @@ impl Account {
         begin(driver, &mut ledger)
     }
     pub(super) fn parent_receipt(&self, id: &str, result: &SendResult) -> Result<()> {
-        let saved = self.update_group(id, |g| {
-            match result {
-                Ok(order) => {
-                    g.parent = order.clone();
-                    g.log(self.clock.ms(), format!("主单回执 {order}"))
-                }
-                Err((SendFailure::Unknown, e)) => {
-                    g.unknown_send = true;
-                    g.log(
-                        self.clock.ms(),
-                        format!("主单结果未知，禁止重发 · {}", e.message),
-                    );
-                }
-                Err((_, e)) => {
-                    // 账本已确认未发送或明确拒绝，没有待查主单。
-                    g.entry_done = true;
-                    g.finish(self.clock.ms(), State::Invalidated, &e.message);
-                }
+        let writer = self.protection_writer();
+        let mut b = writer.book();
+        // 回执移交给同一个写入方。落库期间的行情和此前等待回执的行情共用一条队列。
+        b.sending.remove(id);
+        let mut g = b
+            .groups
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::missing("主单保护已失效"))?;
+        let now = self.clock.ms();
+        match result {
+            Ok(order) => {
+                g.parent = order.clone();
+                g.log(now, format!("主单回执 {order}"))
             }
-            Ok(())
-        });
-        self.conditional.book.lock().unwrap().sending.remove(id);
+            Err((SendFailure::Unknown, e)) => {
+                g.unknown_send = true;
+                g.log(now, format!("主单结果未知，禁止重发 · {}", e.message));
+            }
+            Err((_, e)) => {
+                // 账本已确认未发送或明确拒绝，没有待查主单。
+                g.entry_done = true;
+                g.finish(now, State::Invalidated, &e.message);
+            }
+        }
+        let saved = writer.commit(b, g).map(drop);
         self.conditional.wake.notify_one();
         saved
     }
