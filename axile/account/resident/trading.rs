@@ -1,7 +1,7 @@
 //! 每个事件的命令都经过同一份可撤回授权。插件没有账户、柜台或账本的句柄。
 use super::{host::Assignment, *};
 use crate::runtime::{
-    broker::{Broker, Placement},
+    broker::{Broker, Placement, SendFailure},
     conditional::{Plan, Source},
     execution::pricing,
     ledger::snapshot,
@@ -444,20 +444,24 @@ impl Port<'_> {
                 },
             )
         };
-        let result = a.place_order(b, charge, placement, before, |result, unknown| {
+        let result = a.place_order(b, charge, placement, before, |result| {
             let saved = match &result {
                 Ok(id) => receipt(Some(id), "working", None),
-                Err(e) => receipt(
+                Err((kind, e)) => receipt(
                     None,
-                    if unknown { "unknown" } else { "rejected" },
+                    if *kind == SendFailure::Unknown {
+                        "unknown"
+                    } else {
+                        "rejected"
+                    },
                     Some(&e.message),
                 ),
             };
             if let Some(group) = &group {
-                a.parent_receipt(group, &result, unknown)?;
+                a.parent_receipt(group, &result)?;
             }
             saved?;
-            result
+            result.map_err(|(_, e)| e)
         });
         a.residents.refresh();
         a.notify(crate::runtime::Topic::Basic);

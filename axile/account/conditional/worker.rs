@@ -14,17 +14,22 @@ const PRICE_LIMIT: usize = 8192;
 
 impl Book {
     // 不依赖柜台在途列表。已撤委托可能先从列表消失，必须保留精确编号直到逐笔也核清。
-    fn pending_checks(&self, account_key: &str) -> BTreeSet<axile_accounting::resident::Key> {
+    fn pending_checks(
+        &self,
+        account_key: &str,
+        now: i64,
+    ) -> BTreeSet<axile_accounting::resident::Key> {
         let mut keys = BTreeSet::new();
         for g in self.groups.values() {
-            if g.imported
+            if !g.active()
+                || g.imported
                 || g.bound_key != account_key
                 || self.sending.contains(&g.id)
                 || self.recovering.contains_key(&g.symbol)
             {
                 continue;
             }
-            if g.unknown_send || g.awaiting_fills {
+            if g.unknown_send || g.awaiting_fills || g.overdue_exit(now).is_some() {
                 keys.extend(g.live_ids().into_iter().map(|id| (g.symbol.clone(), id)));
             } else if let Some(id) = &g.uncertain_cancel {
                 keys.insert((g.symbol.clone(), id.clone()));
@@ -291,6 +296,11 @@ impl Group {
             self.finish(now, State::Invalidated, "保护数量已平仓")
         }
     }
+    fn overdue_exit(&self, now: i64) -> Option<&model::Intent> {
+        self.exits
+            .last()
+            .filter(|e| !e.terminal && now - e.created_ms >= 30_000)
+    }
     fn live_ids(&self) -> Vec<String> {
         let mut ids = vec![];
         if !self.entry_done && !self.parent.is_empty() {
@@ -513,7 +523,7 @@ impl Account {
             let b = self.conditional.book.lock().unwrap();
             (
                 execution.is_none() && !b.recovering.is_empty(),
-                b.pending_checks(&self.key),
+                b.pending_checks(&self.key, self.clock.ms()),
             )
         };
         if !recovering && keys.is_empty() {
@@ -688,11 +698,7 @@ impl Account {
             if !g.awaiting_fills {
                 g.evaluate(now, None);
             }
-            if let Some(exit) = g
-                .exits
-                .last()
-                .filter(|e| !e.terminal && now - e.created_ms >= 30_000)
-            {
+            if let Some(exit) = g.overdue_exit(now) {
                 warning = Some(format!(
                     "退出委托 {} 已等待 {} 秒，仍在核对",
                     exit.order_id.as_ref().unwrap_or(&exit.id),

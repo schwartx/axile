@@ -1,5 +1,5 @@
 //! 纯状态机。所有时间由账户传入，状态转移本身不访问数据库或柜台。
-use super::{pb, Error, Result};
+use super::{pb, Error, Result, SendFailure};
 use axile_accounting::{
     china_futures,
     market::{MarketSchedule, ProductSession},
@@ -530,15 +530,31 @@ impl Group {
         self.exit_issue = None;
         self.finish(now, State::Invalidated, "已核实整户清仓结果");
     }
-    pub fn failed_exit(&mut self, now: i64, unknown: bool, why: &str) {
-        if unknown {
+    pub(super) fn failed_exit(&mut self, now: i64, kind: SendFailure, why: &str) {
+        if kind == SendFailure::Unknown {
             self.unknown_send = true;
             self.log(now, format!("退出发送待核对 · {why}"));
         } else if let Some(e) = self.exits.last_mut().filter(|e| !e.terminal) {
             e.terminal = true;
             e.not_sent = true;
             self.pending = 0.;
-            let msg = format!("退出未发送或已拒绝，保留剩余风险 · {why}");
+            if matches!(kind, SendFailure::Blocked { retryable: true }) {
+                if let Some(i) = self.winner {
+                    self.orders[i].state = if self.closed > EPS {
+                        State::Partial
+                    } else {
+                        State::Triggered
+                    };
+                }
+                self.log(now, format!("退出未发出，等待重新校验 · {why}"));
+                return;
+            }
+            let cause = if kind == SendFailure::Rejected {
+                "柜台拒绝退出"
+            } else {
+                "退出未发出"
+            };
+            let msg = format!("{cause}，保留剩余风险 · {why}");
             self.log(now, &msg);
             self.exit_issue = Some(msg);
         }
@@ -775,7 +791,13 @@ impl Group {
             return false;
         }
         self.cancel_due(now)
-            || (!self.blocked() && self.winner.is_some() && self.exits.iter().all(|e| e.terminal))
+            || (!self.blocked()
+                && self.winner.is_some()
+                && self.exits.iter().all(|e| e.terminal)
+                && !self
+                    .exits
+                    .last()
+                    .is_some_and(|e| e.not_sent && now - e.created_ms < 5000))
     }
     pub fn cancel_due(&self, now: i64) -> bool {
         !self.entry_done

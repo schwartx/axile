@@ -383,21 +383,12 @@ impl Account {
             book.sending(symbol, token, id, unit)?;
             Ok(())
         };
-        self.place_order(
-            b,
-            charge,
-            placement,
-            before,
-            |result, unknown| match result {
-                Ok(id) => self.record_exit_id(g, &id),
-                Err(e) => self.exit_failure(g, unknown, e),
-            },
-        )
-    }
-    fn exit_failure(&self, g: &Group, unknown: bool, e: Error) -> Result<()> {
-        self.update_group(&g.id, |row| {
-            row.failed_exit(self.clock.ms(), unknown, &e.message);
-            Ok(())
+        self.place_order(b, charge, placement, before, |result| match result {
+            Ok(id) => self.record_exit_id(g, &id),
+            Err((kind, e)) => self.update_group(&g.id, |row| {
+                row.failed_exit(self.clock.ms(), kind, &e.message);
+                Ok(())
+            }),
         })
     }
     fn record_exit_id(&self, g: &Group, id: &str) -> Result<()> {

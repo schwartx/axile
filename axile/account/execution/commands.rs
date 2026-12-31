@@ -421,10 +421,10 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             },
         )
     };
-    a.place_order(b, charge, placement, before, |result, unknown| {
+    a.place_order(b, charge, placement, before, |result| {
         if let Some(group) = &group {
-            a.parent_receipt(group, &result, unknown)?;
+            a.parent_receipt(group, &result)?;
         }
-        result
+        result.map_err(|(_, e)| e)
     })
 }

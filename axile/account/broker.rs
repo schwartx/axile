@@ -5,7 +5,7 @@ mod events;
 mod operations;
 mod probe;
 mod submission;
-pub(super) use submission::Placement;
+pub(super) use submission::{Placement, SendFailure, SendResult};
 mod validation;
 pub use validation::run_validation_worker;
 pub mod public;

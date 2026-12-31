@@ -7,6 +7,16 @@ use crate::runtime::price::{
 };
 use axile_accounting::{assets::Conversion, engine::Submission, session::OrderMetadata};
 
+// 由临发授权和账本共同裁定。调用方不能单凭柜台错误码决定是否重发。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) enum SendFailure {
+    Blocked { retryable: bool },
+    Rejected,
+    Unknown,
+}
+
+pub(in crate::runtime) type SendResult = std::result::Result<String, (SendFailure, Error)>;
+
 pub(in crate::runtime) struct Placement<'a> {
     pub symbol: &'a str,
     pub order: &'a Submission,
@@ -104,7 +114,7 @@ impl Account {
         charge: Charge,
         placement: Placement<'_>,
         mut authorize: impl FnMut(&str) -> Result<()> + Send,
-        complete: impl FnOnce(Result<String>, bool) -> Result<T>,
+        complete: impl FnOnce(SendResult) -> Result<T>,
     ) -> Result<T> {
         let Placement {
             symbol,
@@ -175,33 +185,44 @@ impl Account {
             }
             Ok(key.1)
         });
-        let failure = if let Err(e) = &result {
+        let mut failure = Ok(false);
+        let result = result.map_err(|e| {
             let rejected = e.details["order_rejected"] == true;
-            let failure = book.fail_send(symbol, ticket, !authorized || rejected);
+            failure = book.fail_send(symbol, ticket, !authorized || rejected);
             // 同步拒单也可能与已收到的回报冲突，必须以账本核对结果为准。
-            let outcome = match &failure {
-                Ok(false) if !authorized => "blocked",
-                Ok(false) if rejected => "rejected",
-                _ => "unknown",
+            let (outcome, label) = match &failure {
+                Ok(false) if rejected => (SendFailure::Rejected, "rejected"),
+                Ok(false) if !authorized => {
+                    let retryable = matches!(
+                        e.code,
+                        tonic::Code::FailedPrecondition
+                            | tonic::Code::Unavailable
+                            | tonic::Code::Aborted
+                            | tonic::Code::DeadlineExceeded
+                    );
+                    (SendFailure::Blocked { retryable }, "blocked")
+                }
+                _ => (SendFailure::Unknown, "unknown"),
             };
             book.record_failure((
                 crate::runtime::id(),
                 "place_order".into(),
-                outcome.into(),
+                label.into(),
                 symbol.into(),
                 None,
                 e.message.clone(),
                 self.clock.now(),
             ));
-            failure
-        } else {
-            Ok(false)
-        };
+            (outcome, e)
+        });
         let recorded = self.ledger.finish_report(book, cursor);
         self.orders_changed();
         // 三处都要完成。回执已入账后，持久化失败不能再次撤销发送占用。
-        let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
-        let completed = complete(result, !matches!(failure, Ok(false)));
+        let charged = charge.finish(
+            result.as_ref().err().map(|(_, e)| e),
+            result.as_ref().ok().cloned(),
+        );
+        let completed = complete(result);
         recorded?;
         charged?;
         failure?;

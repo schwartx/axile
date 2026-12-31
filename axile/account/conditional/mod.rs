@@ -3,7 +3,12 @@ mod coordination;
 mod dispatch;
 mod model;
 mod worker;
-use super::{pb, price::PriceData, Account, Error, Result, Topic};
+use super::{
+    broker::{SendFailure, SendResult},
+    pb,
+    price::PriceData,
+    Account, Error, Result, Topic,
+};
 use axile_accounting::resident::Resident;
 use axile_storage::conditional as store;
 use coordination::{Allocations, SavedAllocation};
@@ -931,26 +936,21 @@ impl Account {
         // 触发决策和本地发送登记互斥。登记后释放锁，柜台调用及回报不持锁。
         begin()
     }
-    pub(super) fn parent_receipt(
-        &self,
-        id: &str,
-        result: &Result<String>,
-        unknown: bool,
-    ) -> Result<()> {
+    pub(super) fn parent_receipt(&self, id: &str, result: &SendResult) -> Result<()> {
         let saved = self.update_group(id, |g| {
             match result {
                 Ok(order) => {
                     g.parent = order.clone();
                     g.log(self.clock.ms(), format!("主单回执 {order}"))
                 }
-                Err(e) if unknown => {
+                Err((SendFailure::Unknown, e)) => {
                     g.unknown_send = true;
                     g.log(
                         self.clock.ms(),
                         format!("主单结果未知，禁止重发 · {}", e.message),
                     );
                 }
-                Err(e) => {
+                Err((_, e)) => {
                     // 账本已确认未发送或明确拒绝，没有待查主单。
                     g.entry_done = true;
                     g.finish(self.clock.ms(), State::Invalidated, &e.message);
