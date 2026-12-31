@@ -730,14 +730,15 @@ impl Account {
         portfolio: i64,
         requests: Vec<PositionPlan>,
     ) -> Result<()> {
-        let symbols = requests
-            .iter()
-            .map(|r| r.symbol.as_str())
-            .collect::<HashSet<_>>();
-        let quotes = self.broker()?.quotes(
-            &symbols.into_iter().collect::<Vec<_>>(),
-            super::broker::QuoteUse::Snapshot,
-        )?;
+        let mut keys: Vec<_> = requests.iter().map(|r| r.symbol.clone()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let symbols: Vec<_> = keys.iter().map(String::as_str).collect();
+        let broker = self.broker()?;
+        let instruments = broker.specs(&keys)?;
+        let quotes =
+            broker.request_quotes(&symbols, super::broker::QuoteUse::Snapshot, &instruments)?;
+        let contracts = super::execution::pricing::Contracts::load(self, symbols.into_iter())?;
         self.current()?;
         let owner = Source::Execution(run);
         let source = format!("组合 {portfolio}");
@@ -746,7 +747,8 @@ impl Account {
             let quote = quotes
                 .get(&r.symbol)
                 .ok_or_else(|| Error::invalid("缺少组合保护行情"))?;
-            let (tick, lots) = self.instrument_exit_rules(&r.symbol, quote.price_tick)?;
+            let (tick, lots) =
+                contracts.exit(&r.symbol, instruments.get(&r.symbol), quote.price_tick)?;
             groups.push(self.position_group(owner, &source, r, tick, lots)?);
         }
         self.register_groups(owner, groups)

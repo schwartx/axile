@@ -334,15 +334,21 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let (conversion, instrument, algorithm, tick, reduction_id) = {
+    let plan = b.host.streams.protection(symbol, cmd.leg, sub.intent);
+    let (conversion, instrument, algorithm, tick, reduction_id, protection) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
+        let protection = match plan {
+            Some(plan) => Some((plan, s.exit_rules()?.1)),
+            None => None,
+        };
         (
             s.conversion.as_deref().cloned(),
             s.instrument.clone(),
             s.name.clone(),
             s.tick,
             s.reduction_id.clone(),
+            protection,
         )
     };
     let (contract, multiplier) = if let Some((row, cap)) = &instrument {
@@ -358,20 +364,19 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let queued = clock.monotonic();
     let charge =
         Meter::new(&run.session).acquire("place_order", Some(symbol), None, Some(cmd.ticket))?;
-    let (group, tick) = if let Some(plan) = b.host.streams.protection(symbol, cmd.leg, sub.intent) {
-        let (tick, lots) = a.instrument_exit_rules(symbol, tick)?;
-        let id = a.attach(
-            (plan, lots),
-            Source::Execution(&run.key),
-            &algorithm,
-            symbol,
-            tick,
-            sub,
-        )?;
-        (Some(id), tick)
-    } else {
-        (None, tick.unwrap_or_default())
-    };
+    let tick = tick.unwrap_or_default();
+    let group = protection
+        .map(|p| {
+            a.attach(
+                p,
+                Source::Execution(&run.key),
+                &algorithm,
+                symbol,
+                tick,
+                sub,
+            )
+        })
+        .transpose()?;
     let admitted = clock.monotonic();
     let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
     if let Some(id) = reduction_id {

@@ -58,40 +58,8 @@ impl Account {
         symbol: &str,
         known_tick: Option<f64>,
     ) -> crate::runtime::Result<(f64, ExitRules)> {
-        use crate::runtime::Error;
-        // 盘口可能只推送价格。最小价位与平仓限制取自同一份合约资料。
-        let (tick, lots) = if self.uses_catalog() {
-            let row = self
-                .broker()?
-                .specs(&[symbol.to_owned()])?
-                .remove(symbol)
-                .ok_or_else(|| Error::invalid("缺少合约规格"))?;
-            (Some(row.tick), ExitRules::futures(Some(&row)))
-        } else {
-            let header = self
-                .ledger
-                .read(|book| book.asset_basis(book.execution()).map(|(_, h)| h))?;
-            let pricing = Pricing::new(
-                self,
-                &header,
-                std::iter::once((symbol, 0.)),
-                &Default::default(),
-            )?;
-            let tick = pricing
-                .securities
-                .get(symbol)
-                .map(|r| r.price_tick)
-                .or_else(|| pricing.session.get(symbol)?.instrument.tick);
-            (tick, pricing.exit_rules(symbol, None)?)
-        };
-        let tick = tick
-            .or(known_tick)
-            .filter(|n| n.is_finite() && *n > 0.)
-            .ok_or_else(|| Error::invalid("缺少保护最小价位"))?;
-        if known_tick.is_some_and(|n| !n.is_finite() || (tick - n).abs() > 1e-9) {
-            return Err(Error::invalid("保护最小价位与当前合约规格不一致"));
-        }
-        Ok((tick, lots))
+        let rows = self.broker()?.specs(&[symbol.to_owned()])?;
+        Contracts::load(self, std::iter::once(symbol))?.exit(symbol, rows.get(symbol), known_tick)
     }
 }
 
@@ -222,6 +190,11 @@ pub struct Pricing<'a> {
     account: &'a Account,
     assets: &'a Header,
     checks: Validation,
+    pub(in crate::runtime) contracts: Contracts<'a>,
+}
+
+// 合约资料按本批实际需要的标的读取。读取交易限制不依赖资产、目标或报价。
+pub(in crate::runtime) struct Contracts<'a> {
     kind: &'a str,
     signal: bool,
     securities: HashMap<String, axile_storage::instrument_catalog::securities::Security>,
@@ -380,12 +353,10 @@ fn rejected(
     )
 }
 
-impl<'a> Pricing<'a> {
-    pub fn new<'s>(
+impl<'a> Contracts<'a> {
+    pub(in crate::runtime) fn load<'s>(
         account: &'a Account,
-        assets: &'a Header,
-        symbols: impl Iterator<Item = (&'s str, f64)>,
-        quotes: &Quotes,
+        symbols: impl Iterator<Item = &'s str>,
     ) -> crate::runtime::Result<Self> {
         let signal = account.plugin.manifest["signal"] == true;
         let kind = account.instrument_kind();
@@ -393,7 +364,7 @@ impl<'a> Pricing<'a> {
         let mut securities = HashMap::new();
         let mut star_board = None;
         if kind == "stock" {
-            let mut names: Vec<_> = symbols.map(|(symbol, _)| symbol.to_owned()).collect();
+            let mut names: Vec<_> = symbols.map(str::to_owned).collect();
             // 掘金不同版本的板块编号未固定，使用同一资料源里的代表证券校对。
             names.extend(["688001.SH".to_owned(), "600000.SH".to_owned()]);
             if signal {
@@ -423,12 +394,7 @@ impl<'a> Pricing<'a> {
                 })
                 .map(|s| s.board);
         } else if kind == "linear" || kind == "spot" || (signal && kind == "futures") {
-            // 缺行情的品种逐项拒绝，不让模拟合约再次查询或中断整批。
-            let requested: Vec<_> = symbols
-                .filter_map(|(symbol, weight)| {
-                    (weight == 0. || quotes.contains_key(symbol)).then_some(symbol)
-                })
-                .collect();
+            let requested: Vec<_> = symbols.collect();
             if !requested.is_empty() {
                 session = account
                     .broker()?
@@ -436,9 +402,6 @@ impl<'a> Pricing<'a> {
             }
         }
         Ok(Self {
-            account,
-            assets,
-            checks: Validation::new(account),
             securities,
             star_board,
             kind,
@@ -451,17 +414,39 @@ impl<'a> Pricing<'a> {
         self.session.get(symbol).is_some_and(|r| r.reduce_only)
     }
 
-    pub(in crate::runtime) fn exit_rules(
+    pub(in crate::runtime) fn exit(
         &self,
         symbol: &str,
         instrument: Option<&Instrument>,
-    ) -> crate::runtime::Result<ExitRules> {
+        known_tick: Option<f64>,
+    ) -> crate::runtime::Result<(f64, ExitRules)> {
         use crate::runtime::Error;
+        let tick = instrument
+            .map(|r| r.tick)
+            .or_else(|| self.securities.get(symbol).map(|r| r.price_tick))
+            .or_else(|| self.session.get(symbol)?.instrument.tick)
+            .or(known_tick)
+            .filter(|n| n.is_finite() && *n > 0.)
+            .ok_or_else(|| Error::invalid("缺少保护最小价位"))?;
+        if known_tick.is_some_and(|n| !n.is_finite() || (tick - n).abs() > 1e-9) {
+            return Err(Error::invalid("保护最小价位与当前合约规格不一致"));
+        }
+        let lots = self
+            .exit_lots(symbol, instrument)
+            .ok_or_else(|| Error::invalid("缺少退出交易规则"))?;
+        Ok((tick, lots))
+    }
+
+    pub(super) fn exit_lots(
+        &self,
+        symbol: &str,
+        instrument: Option<&Instrument>,
+    ) -> Option<ExitRules> {
         if crate::instrument::is_domestic_future(self.kind) {
-            return Ok(ExitRules::futures(instrument));
+            return Some(ExitRules::futures(instrument));
         }
         if let Some((min, step)) = self.stock_lot(symbol) {
-            return Ok(ExitRules {
+            return Some(ExitRules {
                 step: step.into(),
                 minimum: min.into(),
                 maximum: None,
@@ -469,12 +454,9 @@ impl<'a> Pricing<'a> {
                 split: false,
             });
         }
-        let row = self
-            .session
-            .get(symbol)
-            .ok_or_else(|| Error::invalid("缺少退出交易规则"))?;
+        let row = self.session.get(symbol)?;
         let lots = row.lots(false);
-        Ok(ExitRules {
+        Some(ExitRules {
             step: lots.step,
             minimum: lots
                 .minimum
@@ -486,6 +468,7 @@ impl<'a> Pricing<'a> {
             split: false,
         })
     }
+
     pub(in crate::runtime) fn order_rules(
         &self,
         symbol: &str,
@@ -529,6 +512,27 @@ impl<'a> Pricing<'a> {
                 (200, 1)
             }
             _ => (100, 100),
+        })
+    }
+}
+
+impl<'a> Pricing<'a> {
+    pub fn new<'s>(
+        account: &'a Account,
+        assets: &'a Header,
+        symbols: impl Iterator<Item = (&'s str, f64)>,
+        quotes: &Quotes,
+    ) -> crate::runtime::Result<Self> {
+        let stock = account.instrument_kind() == "stock";
+        // 缺行情的品种逐项拒绝，不让模拟合约再次查询或中断整批。
+        let requested = symbols.filter_map(|(symbol, weight)| {
+            (stock || weight == 0. || quotes.contains_key(symbol)).then_some(symbol)
+        });
+        Ok(Self {
+            account,
+            assets,
+            contracts: Contracts::load(account, requested)?,
+            checks: Validation::new(account),
         })
     }
 
@@ -584,13 +588,13 @@ impl<'a> Pricing<'a> {
         };
         if let Some(row) = instrument {
             return Ok(Price::Ready(
-                row.specification(self.kind, rule, price)?,
+                row.specification(self.contracts.kind, rule, price)?,
                 None,
                 Some(row.tick),
             ));
         }
-        if self.kind == "stock" {
-            let (stock, tick) = if self.signal {
+        if self.contracts.kind == "stock" {
+            let (stock, tick) = if self.contracts.signal {
                 (
                     Stock::Local,
                     quote
@@ -602,8 +606,8 @@ impl<'a> Pricing<'a> {
                 (Stock::Gm, None)
             };
             let mut spec = stock.specification(symbol, rule, price)?;
-            if let Some((_, step)) = self.stock_lot(symbol) {
-                if !self.signal && rule.get("一手数量").is_some() {
+            if let Some((_, step)) = self.contracts.stock_lot(symbol) {
+                if !self.contracts.signal && rule.get("一手数量").is_some() {
                     let configured = rule["一手数量"].as_u64().unwrap_or(0);
                     if configured == 0 || configured % u64::from(step) != 0 {
                         return Err(crate::runtime::Error::invalid(format!(
@@ -613,7 +617,7 @@ impl<'a> Pricing<'a> {
                 } else {
                     spec.4 = Some(f64::from(step));
                 }
-            } else if !self.signal {
+            } else if !self.contracts.signal {
                 return Ok(rejected(
                     mode(rule),
                     weight,
@@ -626,16 +630,22 @@ impl<'a> Pricing<'a> {
                     "{symbol} 缺少证券资料，请在高级设置中下载"
                 )));
             }
-            let tick = self.securities.get(symbol).map(|r| r.price_tick).or(tick);
+            let tick = self
+                .contracts
+                .securities
+                .get(symbol)
+                .map(|r| r.price_tick)
+                .or(tick);
             return Ok(Price::Ready(spec, None, tick));
         }
         let rule_set = self
+            .contracts
             .session
             .get(symbol)
             .ok_or_else(|| crate::runtime::Error::invalid(format!("缺少合约资料: {symbol}")))?;
         let row = &rule_set.instrument;
         let notional = if weight == 0. { None } else { row.min_notional };
-        if self.kind == "linear" {
+        if self.contracts.kind == "linear" {
             if rule_set.tradable == Some(false) {
                 return Ok(rejected(
                     mode(rule),
@@ -676,7 +686,7 @@ impl<'a> Pricing<'a> {
                 )));
             }
             let spec = (
-                self.kind.into(),
+                self.contracts.kind.into(),
                 mode(rule).into(),
                 converted,
                 row.multiplier,
@@ -702,7 +712,7 @@ impl<'a> Pricing<'a> {
             return Ok(Price::Ready(spec, Some(Box::new(evidence)), row.tick));
         }
         // 本地线性合约已由柜台把折算率纳入乘数，沿用线性合约的开平仓定量。
-        if self.signal && self.kind == "spot" {
+        if self.contracts.signal && self.contracts.kind == "spot" {
             let lots = rule_set.lots(false);
             if lots.step <= 0. {
                 return Ok(rejected(
@@ -738,7 +748,7 @@ impl<'a> Pricing<'a> {
             );
             return Ok(Price::Ready(spec, None, row.tick));
         }
-        let (step, precision) = if self.signal {
+        let (step, precision) = if self.contracts.signal {
             (row.quantity_step, None)
         } else {
             (
@@ -747,7 +757,7 @@ impl<'a> Pricing<'a> {
             )
         };
         let spec = (
-            self.kind.into(),
+            self.contracts.kind.into(),
             mode(rule).into(),
             price,
             row.multiplier,

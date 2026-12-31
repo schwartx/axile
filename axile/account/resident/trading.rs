@@ -200,7 +200,7 @@ impl Port<'_> {
             std::iter::once((symbol.as_str(), quantity)),
             &quotes,
         )?;
-        if opening && pricing.reduce_only(symbol) {
+        if opening && pricing.contracts.reduce_only(symbol) {
             return Err(Error::invalid("该合约当前只允许减仓"));
         }
         let priced = pricing.price(
@@ -221,15 +221,21 @@ impl Port<'_> {
         let tick = tick
             .filter(|t| t.is_finite() && *t > 0.)
             .ok_or_else(|| Error::invalid("缺少有效最小价位"))?;
-        let mut rules =
-            pricing.order_rules(symbol, &model, Some(tick), row.as_ref(), cap, &policy)?;
+        let mut rules = pricing.contracts.order_rules(
+            symbol,
+            &model,
+            Some(tick),
+            row.as_ref(),
+            cap,
+            &policy,
+        )?;
         rules.apply_sizing(&spec, spec.4);
         if let Some(instrument) = &row {
             instrument.check_trading_day(a)?;
         }
         // 附带保护的每一笔拆单使用主单取得的合约规格，进入发送区后不再查询柜台。
         let protection = if let Some(plan) = protection {
-            let lots = pricing.exit_rules(symbol, row.as_ref())?;
+            let (_, lots) = pricing.contracts.exit(symbol, row.as_ref(), Some(tick))?;
             Some((plan, lots))
         } else {
             None

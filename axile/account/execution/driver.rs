@@ -1,11 +1,12 @@
 //! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
 use super::{executor::Executor, planning::Inputs, Control};
 use crate::runtime::{
+    conditional::ExitRules,
     quota::{counters::Counters, session::Session},
     Account, Error, Result,
 };
 use axile_accounting::engine::{
-    Action, Command, ExecutionMode, Failure, Notice, OrderRequest, Reply, TradingPermission,
+    Action, Command, Failure, Notice, OrderRequest, Reply, Start, TradingPermission,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -23,7 +24,16 @@ pub(super) struct AlgorithmState {
     pub rejection: Option<axile_accounting::sizing::Sizing>,
     pub option: Option<(String, String)>,
     pub tick: Option<f64>,
+    pub exit_lots: Option<ExitRules>,
     pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
+}
+
+impl AlgorithmState {
+    pub(super) fn exit_rules(&self) -> Result<(f64, ExitRules)> {
+        self.tick
+            .zip(self.exit_lots.clone())
+            .ok_or_else(|| Error::invalid("当前合约缺少保护最小价位或退出交易规则"))
+    }
 }
 
 pub enum Response {
@@ -469,7 +479,7 @@ pub(super) fn drive(
     account: &Account,
     key: &str,
     control: Arc<Control>,
-    start: impl Into<ExecutionMode>,
+    start: Start,
     inputs: Inputs,
 ) -> Result<Value> {
     let session = account
@@ -479,56 +489,6 @@ pub(super) fn drive(
     let broker = account.broker()?;
     let market_stream = account.simulation_stream();
     let algorithms = (account.strategy.algorithms)();
-    let mut start = start.into();
-    let mut strategies = HashMap::new();
-    if let ExecutionMode::Direct(specs) = &mut start {
-        let keys = specs.iter().map(|s| s.symbol.clone()).collect::<Vec<_>>();
-        let mut instruments = broker.specs(&keys)?;
-        let model = broker.state()?.parameter_model;
-        let config = &inputs.algorithm;
-        let name = config["method"]
-            .as_str()
-            .ok_or_else(|| Error::invalid("缺少自主策略名称"))?;
-        for spec in specs {
-            let symbol = &spec.symbol;
-            if !super::planning::allows(
-                &inputs.deadlines,
-                symbol,
-                control.clock.time_us() as f64 / 1e6,
-            ) {
-                return Err(Error::invalid(format!("{symbol} 不在交易时段")));
-            }
-            let instrument = instruments.remove(symbol);
-            let rules = &mut spec.rules;
-            rules.offset = model == "offset";
-            rules.dual = model == "position_side";
-            rules.stock = account.instrument_kind() == "stock";
-            if let Some(row) = &instrument {
-                rules.tick = Some(row.tick);
-            }
-            let rule = super::pricing::rules(inputs.trade_rules.get(symbol), true);
-            let cap = super::pricing::order_cap(&rule["max_single_order_size"])?;
-            super::planning::apply_bounds(
-                symbol,
-                rules,
-                instrument.as_ref(),
-                cap,
-                &inputs.futures_close_policy,
-            )?;
-            if algorithms.prepare(symbol, config, &session.identity.broker_type, &model)? {
-                return Err(Error::invalid("自主交易不支持行权"));
-            }
-            strategies.insert(
-                symbol.clone(),
-                AlgorithmState {
-                    name: name.into(),
-                    tick: rules.tick,
-                    instrument: instrument.map(|row| (row, cap)),
-                    ..Default::default()
-                },
-            );
-        }
-    }
     let engine = Executor::start(
         account,
         broker.host.quotes.clone(),
@@ -546,7 +506,7 @@ pub(super) fn drive(
         session,
         control,
         completed: Default::default(),
-        strategies: Mutex::new(strategies),
+        strategies: Default::default(),
         algorithms,
     });
     let engine = &run.engine;

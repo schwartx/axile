@@ -14,26 +14,11 @@
 
 ## 自主交易
 
-启动时账户选择一种执行模式。组合调仓沿用 `Start`，等价于 `ExecutionMode::Portfolio(start)`。自主策略使用 `ExecutionMode::Direct(specs)`，不创建调仓 Job、目标或差额，不触发组合换算、补零或全账户撤单。两种模式共用同一账户执行权，无法同时运行。
+账户启动时决定由组合还是独立策略下单。组合调仓和整户清仓将 `Start` 交给单轮 Driver。独立策略和组合增强由[常驻运行时](resident-runtime.md)订阅行情，收到信号后直接调用 `TradingApi::plan_direct`。它们不创建调仓 Job，不触发组合换算、补零或全账户撤单。
 
-1. 宿主打开账户执行会话和流控会话，确认账本和起始持仓可用。为每个合约传入 `DirectSpec { symbol, rules, limits }`。合约不可重复，数量不能超过并发上限，已有未核清委托时拒绝启动。
-2. 调用 `Driver::start_engine` 并推进 `advance`。处理 `Subscribe` 后，每个合约收到一次 `Launch`。宿主以执行编号和实例票号取得 `driver.trading_api(run, cmd.leg)`。空仓和成交后都可以继续等待行情。
-3. 收到信号时，用 `api.submit` 提交 `OrderRequest { side, quantity, price }`。方向为 `BuyOpen`、`SellOpen`、`BuyClose` 或 `SellClose`。价格为 `Limit(price)` 或带参考价的 `Market { reference }`。返回票号用于等待发送回执，成交通过订单和逐笔确认。
-4. 策略退出时调用 `strategy_finished`。引擎收回未完成挂单、核对成交与持仓，结算保留起始仓、实际仓和按成交推算的仓位，目标字段为空。
+常驻插件提供方向、数量、价格和稳定的业务编号。宿主按 `DirectSpec` 和账本校验额度、拆单并提交给柜台。投递的 `receipt` 返回受理结果，`order` 和 `fill` 交付实际委托与成交。Python 和原生插件使用[同一事件协议](../../sdk/README.md#常驻算法和事件策略)。
 
-### Python 插件示例
-
-以下函数演示高 4 回踩信号到达后如何买开一手。信号判定由插件传入。自主策略使用 `DirectContext`，与调仓算法共享行情、等待、委托句柄和成交接口。盘口的买卖方向由策略选择。
-
-```python
-async def enter_on_pullback(ctx, triggered):
-    async for quote in ctx.quotes():
-        if ctx.position.net == 0 and triggered(quote):
-            order = await ctx.buy_open(1, price=quote.ask)
-            return await order.wait(timeout=5)
-```
-
-直接委托必须给出数量。可用 `sell_close` 平多，用 `sell_open`、`buy_close` 开平空仓。改价按句柄沿用原委托方向、开平与未成交余量。独立仿真通过 `StandaloneExecution.direct(reports, policy, symbol, step, tick, max_order, max_position, deadline)` 启动，使用 `send_order("BUY_OPEN", 1, price, None)` 等限价委托，沿用原来的时钟推进和回报接口。
+独立仿真仍可通过 `StandaloneExecution.direct(reports, policy, symbol, step, tick, max_order, max_position, deadline)` 启动。它使用交易引擎的 `ExecutionMode::Direct`，并通过 `send_order("BUY_OPEN", 1, price, None)` 等接口提交限价委托，沿用仿真时钟和回报接口。
 
 ### 授权与边界
 

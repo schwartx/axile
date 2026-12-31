@@ -413,7 +413,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
         let option =
             run.algorithms
                 .prepare(symbol, config, &run.session.identity.broker_type, &model)?;
-        let rules = pricing.order_rules(
+        let rules = pricing.contracts.order_rules(
             symbol,
             &model,
             tick,
@@ -425,6 +425,8 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.get_mut(symbol).unwrap();
             strategy.tick = rules.tick;
+            // 与价格、开平限制一起随定量更新。普通委托不要求合约支持条件退出。
+            strategy.exit_lots = pricing.contracts.exit_lots(symbol, instrument.as_ref());
             strategy.instrument = instrument.map(|row| (row, cap));
         }
         plans.push(Plan {

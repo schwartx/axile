@@ -123,7 +123,14 @@ impl Execution for Leg {
         let account = self.run.broker.account()?;
         if op == super::abi::PROTECT_POSITION {
             let (long, quantity, average, plan) = serde_json::from_value(input["request"].clone())?;
-            let (tick, lots) = account.instrument_exit_rules(self.symbol(), self.tick_size())?;
+            let (tick, lots) = {
+                let strategies = self.run.strategies.lock().unwrap();
+                let state = &strategies[self.symbol()];
+                if let Some((row, _)) = &state.instrument {
+                    row.check_trading_day(&account)?;
+                }
+                state.exit_rules()?
+            };
             account.protect_position(
                 Source::Execution(self.execution_id()),
                 self.symbol(),
