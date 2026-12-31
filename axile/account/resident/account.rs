@@ -89,11 +89,6 @@ impl Account {
         self.apply_depth(&mut leases, true).map(drop)
     }
 
-    pub(in crate::runtime) fn refresh_depth(&self) -> Result<()> {
-        self.apply_depth(&mut self.residents.subscriptions.lock().unwrap(), true)
-            .map(drop)
-    }
-
     fn monitored_symbols(&self) -> Vec<String> {
         let mut symbols = self.residents.symbols();
         symbols.extend(self.conditional.symbols());
@@ -119,7 +114,10 @@ impl Account {
     fn apply_depth(&self, leases: &mut Subscriptions, force: bool) -> Result<u64> {
         let revision = self.residents.revision.load(Ordering::Acquire);
         let symbols = leases.union(self.monitored_symbols());
-        if !force && symbols == leases.applied && revision == leases.revision {
+        if !force
+            && symbols == leases.applied
+            && (symbols.is_empty() || revision == leases.revision)
+        {
             return Ok(revision);
         }
         let broker = self.broker()?;
@@ -221,15 +219,15 @@ impl Account {
             .filter(|s| s.health().phase == Phase::Reconciling)
             .map(|s| s.spec.symbol.as_str())
             .collect::<HashSet<_>>();
-        let broker = if slots.iter().any(|s| s.live()) {
+        let broker = if self.conditional.has_active() || slots.iter().any(|s| s.live()) {
             self.prepare_residents(&slots, !symbols.is_empty())?
         } else if let Ok(broker) = self.broker() {
             broker
         } else {
             return Ok(());
         };
-        // A single unavailable order query must not prevent another
-        // symbol with a complete ledger from becoming ready.
+        // 保护组不依赖策略的委托修复。先合并订阅，订阅失败时仍要继续核对已发出的委托。
+        let revision = self.apply_depth(&mut runtime.subscriptions.lock().unwrap(), false);
         // 迟到的终态或最后一组保护解除也能完成清仓交接，不需要下一次调仓。
         let retiring =
             self.host.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
@@ -240,13 +238,10 @@ impl Account {
             }
         }
         let repair = self.repair_resident_orders(&symbols, &broker);
-        let revision = {
-            let mut leases = runtime.subscriptions.lock().unwrap();
-            if leases.applied.is_empty() && slots.iter().all(|s| !s.live()) {
-                return Ok(());
-            }
-            self.apply_depth(&mut leases, false)?
-        };
+        let revision = revision?;
+        if slots.is_empty() {
+            return Ok(());
+        }
         // Keep the account snapshot and its position in each FIFO atomic with
         // report delivery. No broker access or plugin code under either lock.
         // 接管判断和重新授权必须互斥。锁顺序与条件单发送相同，先条件单、再账本。

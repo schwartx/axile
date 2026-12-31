@@ -505,9 +505,8 @@ impl Runtime {
         for s in registry.slots.values() {
             s.disconnect();
         }
-        if !registry.slots.is_empty() {
-            self.refresh();
-        }
+        // 最后一个实例退出后，保护组或执行仍可能持有同一份订阅。
+        self.refresh();
     }
 
     pub fn reconcile(

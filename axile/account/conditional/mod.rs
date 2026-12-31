@@ -413,19 +413,17 @@ impl<'a> Writer<'a> {
                     .invalidate_decisions(|symbol| symbol == row.symbol, Some(cutoff));
             }
         }
+        let mut membership_changed = false;
         for g in groups {
             if g.active() {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
                     b.waits.remove(&g.id);
                 }
                 b.resume_prices(a, &g);
-                b.groups.insert(g.id.clone(), g);
+                membership_changed |= b.groups.insert(g.id.clone(), g).is_none();
             } else {
-                b.groups.remove(&g.id);
+                membership_changed |= b.groups.remove(&g.id).is_some();
                 b.prices.remove(&g.id);
-                if g.resident {
-                    a.residents.refresh();
-                }
                 if b.recovering.contains_key(&g.symbol)
                     && !b
                         .groups
@@ -433,7 +431,6 @@ impl<'a> Writer<'a> {
                         .any(|other| !other.imported && other.symbol == g.symbol)
                 {
                     b.recovering.remove(&g.symbol);
-                    a.residents.refresh();
                 }
                 b.release_allocation(&g);
                 b.latest.remove(&g.id);
@@ -441,8 +438,10 @@ impl<'a> Writer<'a> {
                 b.waits.remove(&g.id);
             }
         }
-        let active = !b.groups.is_empty();
-        if a.conditional.active.swap(active, Ordering::AcqRel) != active {
+        if membership_changed {
+            a.conditional
+                .active
+                .store(!b.groups.is_empty(), Ordering::Release);
             a.residents.refresh();
         }
         b.changed(a);

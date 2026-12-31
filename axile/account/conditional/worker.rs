@@ -410,7 +410,6 @@ struct Recovery {
 #[derive(Default)]
 struct Worker {
     generation: Option<u64>,
-    symbols: Vec<String>,
     waiting: HashMap<String, Waiting>,
     next_sample: i64,
     next_repair: i64,
@@ -656,16 +655,8 @@ impl Account {
             w.repaired = Some(self.restore_protection(&broker, generation, true)?);
             w.next_repair = self.clock.ms() + 1000;
             w.generation = Some(generation);
-            w.symbols.clear();
-        }
-        let keys = self.conditional.symbols();
-        if w.symbols != keys && self.execution_frame().execution_id.is_none() {
-            w.waiting.clear();
-            let Ok(_slot) = self.reserve() else {
-                return Ok(());
-            };
-            self.refresh_depth()?;
-            w.symbols = keys;
+            // 恢复的保护组没有新增事件。会话就绪后由账户补齐共享订阅。
+            self.residents.refresh();
         }
         let now = self.clock.ms();
         self.conditional_status("running", "");
@@ -851,7 +842,7 @@ impl Account {
             ..Default::default()
         };
         while self.active() {
-            if !self.conditional.has_active() && w.symbols.is_empty() {
+            if !self.conditional.has_active() {
                 self.conditional.wake.notified().await;
                 // 空账本唤醒后的第一组属于当前连接，不能等到执行结束才开始保护。
                 w.generation = Some(self.generation.load(Ordering::Acquire));
@@ -868,27 +859,15 @@ impl Account {
                 break;
             };
             w = worker;
-            if status.is_err() || !self.conditional.has_active() {
-                w.waiting.clear();
-            }
             if !self.active() {
                 break;
             }
             if !self.conditional.has_active() {
-                if w.symbols.is_empty() || self.execution_frame().execution_id.is_some() {
-                    w.symbols.clear();
-                } else if status.is_err() {
-                    // 失去连接时无需为已结束的保护组重建会话。
-                    w.symbols.clear();
-                } else {
-                    tokio::select! {
-                        _=self.conditional.wake.notified()=>(),
-                        _=self.clock.wait_until(self.clock.time_us()+250_000)=>(),
-                    }
-                }
+                w.waiting.clear();
                 continue;
             }
             if let Err(e) = status {
+                w.waiting.clear();
                 w.generation = None;
                 self.conditional_status("degraded", &e.message);
                 // 恢复查询本身会发布活动事件。失败时不能被自己的通知唤醒反复抢占账户。
@@ -903,7 +882,7 @@ impl Account {
             } else {
                 tokio::select! {
                   _=self.conditional.wake.notified()=>(),
-                  _=self.clock.wait_until(self.clock.time_us()+250_000),if self.conditional.active.load(Ordering::Acquire)=>(),
+                  _=self.clock.wait_until(self.clock.time_us()+250_000)=>(),
                 }
             }
         }
