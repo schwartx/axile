@@ -13,7 +13,7 @@ from weakref import ref
 
 import axile.trace as trace_context
 from axile.algorithms.core.base import _readonly, resolve_algorithm_metadata
-from axile.algorithms.core.context import AlgorithmContext, ExecutionError
+from axile.algorithms.core.context import AlgorithmContext, DirectContext, ExecutionError
 from axile.algorithms.exceptions import AlgorithmParamsError, execution_error_message
 from axile.shared._native import _trading
 from axile.shared.market_data import MarketDataUnavailableError
@@ -145,7 +145,8 @@ class Session:
             self.memory = self.read("memory")["data"]
             self.saved = to_payload(self.memory)
             try:
-                await AlgorithmContext(self, start)._invoke()
+                context = DirectContext if start["data"].get("direct") else AlgorithmContext
+                await context(self, start)._invoke()
             finally:
                 if not self.closed:
                     self._flush_memory()

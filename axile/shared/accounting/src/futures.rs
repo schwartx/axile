@@ -173,6 +173,10 @@ impl FuturesPosition {
         side.check_close_volume(volume)
     }
 
+    pub fn available_split(&self, sell: bool) -> Result<Quantities, &'static str> {
+        self.closing(sell).available_split()
+    }
+
     pub fn validate_split(&self, sell: bool, volume: f64, today: bool) -> Result<(), &'static str> {
         let (td, yd) = self.closing(sell).available_split()?;
         let available = if today { td } else { yd };

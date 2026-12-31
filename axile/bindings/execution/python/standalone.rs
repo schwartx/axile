@@ -6,7 +6,10 @@ use crate::bindings::{
 };
 use axile_accounting::{
     control::{ControlSession, Risk},
-    engine::{Action, Cleanup, Command, Driver, Intent, Plan, Reply, Rules, Start, Watch},
+    engine::{
+        Action, Cleanup, Command, DirectSpec, Driver, ExecutionMode, Intent, Plan, Reply, Rules,
+        Start, TradingLimits, Watch,
+    },
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -39,40 +42,66 @@ impl StandaloneExecution {
         tick: f64,
         deadline: f64,
     ) -> PyResult<Self> {
-        let mut risk = Risk::default();
-        let session =
-            ControlSession::from_policy(axile_storage::flow_input(policy)?, "algorithm".into())
-                .map_err(error)?;
-        risk.controls.insert(RUN.into(), session);
-        let ledger = reports.ledger.clone();
         let mut input = axile_accounting::engine::Input::default();
         input.0.push((symbol, delta));
         let start = Start {
             targets: input.into(),
             clearing: false,
         };
-        let driver = Driver::start_engine(
-            &mut ledger.lock(),
-            &risk,
-            RUN,
-            Some(deadline),
-            true,
-            1,
-            start,
-            RUN.into(),
-        )
-        .map_err(error)?;
-        Ok(Self {
-            driver,
-            ledger,
-            risk,
-            leg: 0,
+        Self::start(reports, policy, start.into(), step, tick, deadline)
+    }
+
+    #[staticmethod]
+    fn direct(
+        reports: &StandaloneReports,
+        policy: &Bound<'_, PyAny>,
+        symbol: String,
+        step: f64,
+        tick: f64,
+        max_order: f64,
+        max_position: f64,
+        deadline: f64,
+    ) -> PyResult<Self> {
+        let spec = DirectSpec {
+            symbol,
+            rules: Rules {
+                step: Some(step),
+                tick: Some(tick),
+                ..Default::default()
+            },
+            limits: TradingLimits {
+                max_order,
+                max_position,
+            },
+        };
+        Self::start(
+            reports,
+            policy,
+            ExecutionMode::Direct(vec![spec]),
             step,
             tick,
-            pending: None,
-            plan: None,
-            task: None,
-        })
+            deadline,
+        )
+    }
+
+    fn send_order(
+        &mut self,
+        side: &str,
+        quantity: f64,
+        price: f64,
+        deadline: Option<f64>,
+    ) -> PyResult<u64> {
+        let request = super::direct_order(side, quantity, price, false)?;
+        let api = self.driver.trading_api(RUN, self.leg).map_err(error)?;
+        api.submit(&mut self.driver, &mut self.ledger.lock(), request, deadline)
+            .map_err(error)
+    }
+
+    fn position(&self) -> PyResult<super::PyQuantities> {
+        let api = self.driver.trading_api(RUN, self.leg).map_err(error)?;
+        api.position(&self.driver, &self.ledger.lock())
+            .map(|row| super::PyQuantities { row })
+            .map_err(error)
     }
 
     fn select_plugin(&mut self, config: &str) -> PyResult<String> {
@@ -444,5 +473,45 @@ impl Execution for Replay<'_, '_> {
             r.deadline(),
             Some(self.now),
         )?)
+    }
+}
+
+impl StandaloneExecution {
+    fn start(
+        reports: &StandaloneReports,
+        policy: &Bound<'_, PyAny>,
+        mode: ExecutionMode,
+        step: f64,
+        tick: f64,
+        deadline: f64,
+    ) -> PyResult<Self> {
+        let mut risk = Risk::default();
+        let session =
+            ControlSession::from_policy(axile_storage::flow_input(policy)?, "algorithm".into())
+                .map_err(error)?;
+        risk.controls.insert(RUN.into(), session);
+        let ledger = reports.ledger.clone();
+        let driver = Driver::start_engine(
+            &mut ledger.lock(),
+            &risk,
+            RUN,
+            Some(deadline),
+            true,
+            1,
+            mode,
+            RUN.into(),
+        )
+        .map_err(error)?;
+        Ok(Self {
+            driver,
+            ledger,
+            risk,
+            leg: 0,
+            step,
+            tick,
+            pending: None,
+            plan: None,
+            task: None,
+        })
     }
 }

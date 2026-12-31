@@ -424,6 +424,21 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let clock = &run.control.clock;
     let queued = clock.monotonic();
     let charge = Meter::new(&run.session).acquire("place_order", Some(symbol), None, ticket)?;
+    let group = b
+        .host
+        .streams
+        .protection(symbol, cmd.leg, sub.intent)
+        .map(|plan| {
+            a.attach(
+                plan,
+                &run.key,
+                &algorithm,
+                symbol,
+                tick.ok_or_else(|| Error::invalid("缺少保护价格最小单位"))?,
+                sub,
+            )
+        })
+        .transpose()?;
     let admitted = clock.monotonic();
     let mut authorized = false;
     let mut before = |id: &str| {
@@ -434,6 +449,13 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             send_wait_seconds = clock.monotonic() - admitted
         );
         let guard = check_order(run, cmd, sub, &a, request.tick)?;
+        a.authorize_parent(
+            &run.key,
+            symbol,
+            run.inputs.trigger == "empty_positions",
+            group.as_deref(),
+            id,
+        )?;
         {
             let driver = run.engine.driver();
             let mut book = ledger.lock();
@@ -509,6 +531,9 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     a.orders_changed();
     // 柜台回执已经入账。写入失败不能再次撤销发送占用。
     let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
+    if let Some(group) = group {
+        a.parent_receipt(&group, &result, !matches!(failure, Ok(false)))?;
+    }
     recorded?;
     charged?;
     failure?;

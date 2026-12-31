@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod clock;
 mod config;
 pub use config::prepare_creation;
+pub mod conditional;
 mod connection;
 pub use connection::connection_checks;
 mod error;
@@ -70,6 +71,7 @@ pub struct Account {
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
     residents: Arc<resident::Runtime>,
+    pub conditional: conditional::Engine,
     pub risk: Risk,
     replay: Mutex<Replay>,
     resources: Mutex<()>,
@@ -188,6 +190,7 @@ impl Account {
             ledger.clone(),
         ));
         ledger.attach_residents(Arc::downgrade(&residents));
+        let conditional = conditional::Engine::load(&database, account_id)?;
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),
@@ -209,6 +212,7 @@ impl Account {
             strategy,
             ledger,
             residents,
+            conditional,
             risk: Risk::default(),
             replay: Mutex::default(),
             resources: Mutex::new(()),
@@ -340,7 +344,11 @@ impl Account {
     ) -> Result<()> {
         let mut resident_clock = tokio::spawn(self.residents.clone().drive_clock());
         let mut subscriptions = tokio::spawn(self.clone().maintain_residents());
+        if self.conditional.has_active() {
+            self.maintenance.notify_one();
+        }
         let mut maintenance = tokio::spawn(self.clone().maintain());
+        let mut protection = tokio::spawn(self.clone().conditional_worker());
         let mut timer = tokio::spawn(self.clone().schedule());
         tokio::select! {
             _ = self.shutdown.notified()=>(),
@@ -348,10 +356,15 @@ impl Account {
             _ = &mut resident_clock=>(),
             _ = &mut subscriptions=>(),
             _ = &mut timer=>(),
+            _ = &mut protection=>(),
         }
         self.stop(false);
         resident_clock.abort();
         subscriptions.abort();
+        self.conditional.wake.notify_one();
+        if !protection.is_finished() {
+            let _ = protection.await;
+        }
         maintenance.abort();
         timer.abort();
         if self.lost.load(Ordering::Acquire) {
@@ -385,6 +398,7 @@ impl Account {
     }
 
     fn activity_changed(&self) {
+        self.conditional.wake.notify_one();
         self.notify(Topic::Orders);
         self.notify(Topic::Activity);
     }

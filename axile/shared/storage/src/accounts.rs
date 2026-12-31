@@ -876,6 +876,7 @@ pub fn account_delete(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 "账户正在执行，暂时无法删除",
             ));
         }
+        crate::conditional::require_inactive(&connection, account_id)?;
         // 先将独立摘要与执行记录解绑，再由外键级联清理账户拥有的全部状态。
         crate::execution_ops::delete_account_executions(&connection, account_id)?;
         connection
@@ -896,6 +897,9 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
         let account = require_on(&connection, account_id)?;
         if !account["archived_at"].is_null() == archive {
             return Ok(account);
+        }
+        if archive {
+            crate::conditional::require_inactive(&connection, account_id)?;
         }
         if archive
             && (account["is_started"] == true

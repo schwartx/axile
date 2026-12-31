@@ -287,6 +287,14 @@ impl<'a> Trade<'a> {
             self.facts["stock_session"] =
                 json!({"phase":market.phase,"trading_day":market.day.to_string()});
         }
+        if let Some(requests) = raw.get("protections") {
+            self.checkpoint()?;
+            account.protect_strategy(
+                self.key,
+                portfolio,
+                serde_json::from_value(requests.clone())?,
+            )?;
+        }
         Ok(snapshot)
     }
 

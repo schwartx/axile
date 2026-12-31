@@ -70,6 +70,19 @@ impl Streams {
     fn get(&self, symbol: &str) -> Option<SharedFeed> {
         self.0.lock().unwrap().get(symbol).cloned()
     }
+    pub fn protection(
+        &self,
+        symbol: &str,
+        leg: u64,
+        ticket: u64,
+    ) -> Option<crate::runtime::conditional::Plan> {
+        let feed = self.get(symbol)?;
+        let feed = feed.lock().unwrap();
+        if feed.api.owner().instance.get() != leg {
+            return None;
+        }
+        feed.plans.get(&ticket).cloned()
+    }
     pub fn decision(
         &self,
         symbol: &str,
@@ -124,6 +137,7 @@ pub struct Feed {
     market: Option<VecDeque<MarketTrade>>,
     decisions: HashMap<u64, PriceData>,
     pub(super) guards: HashMap<u64, (crate::runtime::resident::Permit, bool)>,
+    plans: HashMap<u64, crate::runtime::conditional::Plan>,
 }
 
 impl Feed {
@@ -139,6 +153,7 @@ impl Feed {
             market: None,
             decisions: HashMap::new(),
             guards: HashMap::new(),
+            plans: HashMap::new(),
         }
     }
     fn notify(&self, trade: bool) {
@@ -271,7 +286,19 @@ impl Feed {
         }
         Ok(ticket)
     }
+    pub fn protected(
+        &mut self,
+        order: axile_accounting::engine::QuoteRequest,
+        deadline: Option<f64>,
+        quote: PriceData,
+        plan: crate::runtime::conditional::Plan,
+    ) -> crate::runtime::Result<u64> {
+        let ticket = self.request(Intent::Submit(order), deadline, Some(quote))?;
+        self.plans.insert(ticket, plan);
+        Ok(ticket)
+    }
     pub fn forget(&mut self, ticket: u64) {
+        self.plans.remove(&ticket);
         self.decisions.remove(&ticket);
         self.guards.remove(&ticket);
     }

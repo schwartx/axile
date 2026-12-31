@@ -82,9 +82,16 @@ impl Account {
         self.apply_depth(&mut leases, true).map(drop)
     }
 
+    pub(in crate::runtime) fn refresh_depth(&self) -> Result<()> {
+        self.apply_depth(&mut self.residents.subscriptions.lock().unwrap(), true)
+            .map(drop)
+    }
+
     fn apply_depth(&self, leases: &mut Subscriptions, force: bool) -> Result<u64> {
         let revision = self.residents.revision.load(Ordering::Acquire);
-        let symbols = leases.union(self.residents.symbols());
+        let mut shared = self.residents.symbols();
+        shared.extend(self.conditional.symbols());
+        let symbols = leases.union(shared);
         if !force && symbols == leases.applied && revision == leases.revision {
             return Ok(revision);
         }

@@ -23,6 +23,13 @@ impl Execution for Leg {
         Leg::now(self)
     }
     fn position(&self) -> Result<PositionView> {
+        if self.direct() {
+            return Ok((
+                Some(self.holdings()?),
+                Default::default(),
+                Default::default(),
+            ));
+        }
         Ok(Leg::position(self)?)
     }
     fn order(&self, h: u64) -> Result<OrderView> {
@@ -97,6 +104,46 @@ impl Execution for Leg {
     }
     fn send(&mut self, intent: Intent, deadline: Option<f64>, q: Option<PriceData>) -> Result<u64> {
         self.feed.lock().unwrap().request(intent, deadline, q)
+    }
+    fn protected(
+        &mut self,
+        order: axile_accounting::engine::QuoteRequest,
+        deadline: Option<f64>,
+        quote: PriceData,
+        input: Value,
+    ) -> Result<u64> {
+        let plan = serde_json::from_value(input["plan"].clone())?;
+        self.feed
+            .lock()
+            .unwrap()
+            .protected(order, deadline, quote, plan)
+    }
+    fn protection(&self, op: u32, input: Value) -> Result<Value> {
+        let account = self.run.broker.account()?;
+        if op == super::abi::PROTECT_POSITION {
+            let tick = self
+                .tick_size()
+                .ok_or_else(|| Error::invalid("缺少保护价格最小单位"))?;
+            let (long, quantity, average, plan) = serde_json::from_value(input["request"].clone())?;
+            account.protect_position(
+                self.execution_id(),
+                self.symbol(),
+                long,
+                quantity,
+                average,
+                tick,
+                plan,
+            )?;
+        } else {
+            let id = input["id"]
+                .as_str()
+                .ok_or_else(|| Error::invalid("缺少保护组编号"))?;
+            if op == super::abi::CONDITIONAL_DETAIL {
+                return Ok(account.conditional_detail(id)?.unwrap_or(Value::Null));
+            }
+            account.cancel_protection(self.execution_id(), id)?;
+        }
+        Ok(Value::Null)
     }
     fn withdraw(&mut self, ticket: u64) {
         self.run
@@ -213,13 +260,26 @@ impl Algorithms for Router {
             leg.symbol(),
             &serde_json::to_vec(&rules)?,
             leg.tick_size().unwrap_or_default(),
-            leg.position()?,
+            Execution::position(&leg)?,
         )?;
         if let Some(memory) = self.memory.lock().unwrap().get(leg.symbol()) {
             task.memory = memory.clone();
         }
         task.attach(&leg)?;
         self.resume(leg, task)
+    }
+    fn interrupt(&self, id: u64) -> Result<()> {
+        let pair = {
+            let mut pending = self.pending.lock().unwrap();
+            pending.owners.retain(|_, owner| *owner != id);
+            pending.legs.remove(&id)
+        };
+        if let Some((mut leg, mut task)) = pair {
+            task.stop(&mut leg);
+            leg.feed.lock().unwrap().close();
+            leg.finish(None);
+        }
+        Ok(())
     }
     fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
         let mut ready = Vec::new();

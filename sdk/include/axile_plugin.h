@@ -17,7 +17,8 @@ enum AxileOperation { AX_START=0, AX_QUOTE=1, AX_PROGRESS=2, AX_ORDER=3, AX_LIMI
        AX_CANCEL=6, AX_PREPARE_REPLACE=7, AX_REPLACE=8, AX_WAIT_ORDER=9,
        AX_WAIT_QUOTE=10, AX_TIMER=11, AX_TRADE=12, AX_TRACE=13, AX_FINISH=14,
        AX_ORDERS=15, AX_TRADES=16, AX_STREAM_OPEN=17, AX_STREAM_CLOSE=18,
-       AX_MARKET_TRADE=19, AX_VOLUME=20, AX_MEMORY=21, AX_CLOCK=22, AX_EXERCISE=23, AX_WAKE=24 };
+       AX_MARKET_TRADE=19, AX_VOLUME=20, AX_MEMORY=21, AX_CLOCK=22, AX_EXERCISE=23, AX_WAKE=24,
+       AX_PROTECTED=25, AX_PROTECT_POSITION=26, AX_CANCEL_PROTECTION=27, AX_CONDITIONAL_DETAIL=28, AX_DIRECT=29 };
 /* UTF-8 spans are borrowed for one call. Fixed strings are NUL-terminated.
    has_quantity=0 requires quantity=0 and selects all available. Explicit quantities must be positive. Deadlines are absolute host monotonic seconds.
    A replacement refers to the original logical order handle. */
@@ -55,7 +56,7 @@ typedef struct {
    ends the instance and withdraws all outstanding requests. */
 typedef struct {
     uint32_t abi, size;
-    /* JSON object for MEMORY writes, EXERCISE and structured TRACE, empty otherwise.
+    /* JSON object for MEMORY writes, EXERCISE, conditional operations and structured TRACE, empty otherwise.
        on_event returns borrowed JSON for variable-length results (see SDK). */
     int32_t (*submit)(uint64_t token, const AxileRequestV1 *, AxileBytes json);
     int32_t (*withdraw)(uint64_t token, uint64_t request_id);

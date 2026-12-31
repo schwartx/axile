@@ -590,6 +590,7 @@ pub(super) fn drive(
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
         let result = account.set_execution_symbols(&[]);
+        account.conditional.wake.notify_one();
         if result.is_err() {
             // @trace 结束执行行情订阅失败
             trace!();

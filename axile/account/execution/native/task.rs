@@ -30,6 +30,18 @@ pub trait Execution {
         deadline: Option<f64>,
         quote: Option<PriceData>,
     ) -> Result<u64>;
+    fn protected(
+        &mut self,
+        _order: axile_accounting::engine::QuoteRequest,
+        _deadline: Option<f64>,
+        _quote: PriceData,
+        _plan: Value,
+    ) -> Result<u64> {
+        Err(Error::unsupported("离线回放不支持账户保护"))
+    }
+    fn protection(&self, _op: u32, _input: Value) -> Result<Value> {
+        Err(Error::unsupported("离线回放不支持账户保护"))
+    }
     fn withdraw(&mut self, ticket: u64);
     fn watch(&mut self, r: &Request) -> Result<Watch>;
 }
@@ -78,6 +90,7 @@ impl Task {
     pub(super) fn attach(&mut self, leg: &crate::runtime::execution::driver::Leg) -> Result<()> {
         self.instance.register(leg.run.control.wake.clone());
         if let Some((_, Payload::Data(meta))) = self.ready.front_mut() {
+            meta["direct"] = json!(leg.direct());
             meta["leg"] = json!(leg.command.leg);
             meta["stock_session"] = json!(leg
                 .run
@@ -259,7 +272,10 @@ impl Task {
         input: Value,
         quote: Option<Box<PriceData>>,
     ) -> Result<()> {
-        if matches!(r.op, LIMIT | MARKET | PREPARE_REPLACE | CANCEL | REPLACE) {
+        if matches!(
+            r.op,
+            LIMIT | MARKET | DIRECT | PROTECTED | PREPARE_REPLACE | CANCEL | REPLACE
+        ) {
             let (op, handle, quantity, price, deadline) =
                 (r.op, r.handle, r.quantity, r.price, r.deadline);
             // @trace 原生算法提交交易请求或退出
@@ -318,6 +334,9 @@ impl Task {
         let e = &mut self.event;
         match r.op {
             CLOCK => (),
+            PROTECT_POSITION | CANCEL_PROTECTION | CONDITIONAL_DETAIL => {
+                *data = host.protection(r.op, input)?
+            }
             EXERCISE if self.instance.plan.exercise => {
                 let (action, qty, check, interval) =
                     serde_json::from_value(input["request"].clone())?;
@@ -379,18 +398,47 @@ impl Task {
                 }
                 order(e, &row);
             }
-            LIMIT | MARKET | REPLACE => {
+            LIMIT | MARKET | DIRECT | PROTECTED | REPLACE => {
                 let quote = match quote {
                     Some(q) => *q,
                     None => host.quote()?,
                 };
-                let market = r.op == MARKET || r.op == REPLACE && r.market != 0;
+                let market =
+                    r.op == MARKET || matches!(r.op, REPLACE | DIRECT | PROTECTED) && r.market != 0;
+                if r.op == DIRECT {
+                    use axile_accounting::engine::{OrderPrice, OrderRequest, OrderSide};
+                    let side = match input["side"].as_str() {
+                        Some("BUY_OPEN") => OrderSide::BuyOpen,
+                        Some("BUY_CLOSE") => OrderSide::BuyClose,
+                        Some("SELL_OPEN") => OrderSide::SellOpen,
+                        Some("SELL_CLOSE") => OrderSide::SellClose,
+                        _ => return Err(Error::invalid("自主委托必须指定买卖和开平")),
+                    };
+                    let price = if market {
+                        OrderPrice::Market {
+                            reference: quote.row.1,
+                        }
+                    } else {
+                        OrderPrice::Limit(r.price)
+                    };
+                    let request = OrderRequest {
+                        side,
+                        quantity: r.quantity,
+                        price,
+                    };
+                    return host
+                        .send(Intent::Direct(request), r.deadline(), Some(quote))
+                        .map(Some);
+                }
                 let order = (
                     (r.has_quantity != 0).then_some(r.quantity),
                     if market { quote.row.1 } else { r.price },
                     market,
                     r.retain != 0,
                 );
+                if r.op == PROTECTED {
+                    return host.protected(order, r.deadline(), quote, input).map(Some);
+                }
                 let intent = if r.op == REPLACE {
                     Intent::Replace(r.handle, order)
                 } else {

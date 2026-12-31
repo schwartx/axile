@@ -85,6 +85,9 @@ impl Host {
                 );
             }
         }
+        if pushed {
+            a.conditional.quote(&q);
+        }
         // 钱包按标记价估值，盘口推送不会改变权益。
         if a.plugin.descriptor()["valuation"] != "wallet" {
             a.notify(Topic::Estimate);

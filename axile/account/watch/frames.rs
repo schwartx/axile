@@ -39,6 +39,19 @@ impl Account {
         let mut sequence = 0;
         let args = || json!({"account_id":self.account_id});
         match topic {
+            Topic::ConditionalSummary | Topic::ConditionalDetail => {
+                self.conditional
+                    .view(&mut frame, topic == Topic::ConditionalDetail)?;
+                if topic == Topic::ConditionalDetail && self.ready()? {
+                    let ledger = self.ledger.lock();
+                    for row in &mut frame.conditional_groups {
+                        if let Ok((_, l, s, fl, fs)) = ledger.position_quantities(&row.symbol) {
+                            row.available = Some(if row.long { fl } else { fs });
+                            row.held = Some(if row.long { l } else { s });
+                        }
+                    }
+                }
+            }
             Topic::Connection => {
                 let mut connection = self.connection_frame()?;
                 connection.sampled_at_ms = 0;

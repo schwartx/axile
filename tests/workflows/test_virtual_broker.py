@@ -36,10 +36,10 @@ def quotes(code, symbols, starts=None, *, ask=10.0):
 
 
 @pytest.fixture
-def portfolio(native_database, monkeypatch):
+def portfolio(native_database, monkeypatch, request):
     code = "def calculate_portfolio(context): return {'rb2705': 1000 / context.account.total_asset}"
     create_portfolio(native_database, "cn_futures", code)
-    signal_account(native_database, portfolio_id=1)
+    signal_account(native_database, portfolio_id=1, **getattr(request, "param", {}))
     monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", quotes)
     rules = native_database.parent / f"{native_database.name}.product-rules"
     rules.mkdir(exist_ok=True)

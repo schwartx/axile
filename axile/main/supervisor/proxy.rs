@@ -130,7 +130,29 @@ impl Reply {
                     self.send(Some(payload), Code::Ok, false);
                     unavailable = false;
                 } else if !unavailable {
-                    self.send(None, Code::Ok, false);
+                    use crate::pb::{watch_request::Topic, WatchRequest};
+                    let topic = WatchRequest::decode(data.clone()).ok().map(|r| r.topic());
+                    let fallback = if matches!(
+                        topic,
+                        Some(Topic::ConditionalSummary | Topic::ConditionalDetail)
+                    ) {
+                        let path = owner.options.database.clone();
+                        let id = self.key.0;
+                        tokio::task::spawn_blocking(move || {
+                            crate::runtime::conditional::offline(
+                                &path,
+                                id,
+                                topic == Some(Topic::ConditionalDetail),
+                            )
+                        })
+                        .await
+                        .map_err(internal)?
+                        .ok()
+                        .map(|row| row.encode_to_vec().into())
+                    } else {
+                        None
+                    };
+                    self.send(fallback, Code::Ok, false);
                     unavailable = true;
                 }
                 if status != 0 {

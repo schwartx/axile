@@ -211,6 +211,9 @@ impl Account {
                 trace!(clear);
                 let result = account
                     .blocking(move |account| {
+                        if clear {
+                            account.conditional_clear(&key)?;
+                        }
                         account.run_execution(&key, market, control)?;
                         account.skip_busy_schedule()
                     })
@@ -230,6 +233,7 @@ impl Account {
     }
 
     fn execution_changed(&self) {
+        self.conditional.wake.notify_one();
         self.watch.notify(Topic::Execution);
         self.wake();
     }

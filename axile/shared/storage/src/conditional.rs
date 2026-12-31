@@ -1,0 +1,223 @@
+//! 一个组合是最小提交单位，子单、逐笔归属、执行意图和审计随组一起提交。
+//! 运行表仅供恢复。核清后同一事务移入只读审计，组编号和接管关系继续生效。
+use crate::{error::AnalysisError, storage_connection::open_reader, writer_scope};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+
+fn sql(e: rusqlite::Error) -> AnalysisError {
+    AnalysisError::caused_by("CONDITIONAL_STORAGE", e)
+}
+
+pub const SCHEMA: &str = "
+CREATE TABLE conditional_group (
+ account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+ group_id TEXT NOT NULL, revision INTEGER NOT NULL, active INTEGER NOT NULL,
+ symbol TEXT NOT NULL, execution_id TEXT NOT NULL, taken INTEGER NOT NULL, takeover TEXT NOT NULL,
+ document TEXT NOT NULL, PRIMARY KEY(account_id,group_id)
+);
+CREATE INDEX ix_conditional_active ON conditional_group(account_id,active);
+CREATE INDEX ix_conditional_taken ON conditional_group(account_id,symbol,execution_id) WHERE taken=1;";
+
+// 版本升级与实时收尾共用同一份投影。审计保留条件、触发证据、委托与成交关联、终态和事件，
+// 不保留连接指纹、底仓占用、等待标志等恢复现场。
+const ARCHIVE: &str = "
+INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,taken,takeover,document)
+SELECT account_id,group_id,revision,symbol,execution_id,taken,takeover,
+       json_remove(document, '$.bound_key', '$.floor', '$.entry_done', '$.awaiting_fills',
+                   '$.uncertain_cancel', '$.cancel_rejected', '$.retry_cancel', '$.clear_pending', '$.pending', '$.remaining')
+FROM conditional_group";
+
+pub(crate) fn split_audit(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(&format!("
+        CREATE TABLE conditional_audit (
+            account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+            group_id TEXT NOT NULL, revision INTEGER NOT NULL, symbol TEXT NOT NULL,
+            execution_id TEXT NOT NULL, taken INTEGER NOT NULL, takeover TEXT NOT NULL,
+            document TEXT NOT NULL CHECK(json_extract(document,'$.state') IS 'closed'),
+            PRIMARY KEY(account_id,group_id)
+        );
+        CREATE INDEX ix_conditional_audit_taken ON conditional_audit(account_id,symbol,execution_id) WHERE taken=1;
+        {ARCHIVE} WHERE active=0;
+        DELETE FROM conditional_group WHERE active=0;
+        DROP INDEX ix_conditional_active;
+        ALTER TABLE conditional_group DROP COLUMN active;
+        CREATE VIEW conditional_takeover AS
+            SELECT account_id,symbol,execution_id,takeover FROM conditional_group WHERE taken=1
+            UNION ALL
+            SELECT account_id,symbol,execution_id,takeover FROM conditional_audit WHERE taken=1;
+    "))
+}
+
+pub(crate) fn merge_audit(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch("
+        DROP VIEW conditional_takeover;
+        ALTER TABLE conditional_group ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
+        INSERT INTO conditional_group(account_id,group_id,revision,symbol,execution_id,taken,takeover,document,active)
+        SELECT account_id,group_id,revision,symbol,execution_id,taken,takeover,document,0 FROM conditional_audit;
+        CREATE INDEX ix_conditional_active ON conditional_group(account_id,active);
+        DROP TABLE conditional_audit;
+    ")
+}
+
+pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), AnalysisError> {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conditional_group WHERE account_id=?1)",
+        [account],
+        |r| r.get::<_, bool>(0),
+    )
+    .map_err(sql)?
+    {
+        return Err(AnalysisError::new(
+            "ACCOUNT_CONFLICT",
+            "存在未核清的条件单，请先处理保护组和关联委托",
+        ));
+    }
+    Ok(())
+}
+
+pub fn load_active(path: &str, account: i64) -> Result<Vec<String>, AnalysisError> {
+    let conn = open_reader(Path::new(path))?;
+    // 旧接收库中的活动副本不得恢复执行权。保留原文，便于核查历史发送。
+    let received = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='transfer_rows')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)?;
+    let imported = if received {
+        "EXISTS(SELECT 1 FROM transfer_rows WHERE table_name='conditional_group' AND row_key=json_array(g.account_id,g.group_id))"
+    } else {
+        "0"
+    };
+    let mut query = conn
+        .prepare(&format!("SELECT CASE WHEN {imported} THEN json_set(document,'$.reason','历史传送副本，禁止执行','$.imported',json('true'))
+        ELSE coalesce(json_extract(document,'$.pending_decision'),document) END
+        FROM conditional_group g WHERE account_id=?1 AND NOT EXISTS(
+            SELECT 1 FROM conditional_audit a WHERE a.account_id=g.account_id AND a.group_id=g.group_id)"))
+        .map_err(sql)?;
+    let rows = query.query_map([account], |r| r.get(0)).map_err(sql)?;
+    rows.collect::<Result<_, _>>().map_err(sql)
+}
+
+pub fn detail(path: &str, account: i64, id: &str) -> Result<Option<String>, AnalysisError> {
+    let conn = open_reader(Path::new(path))?;
+    conn.query_row(
+        "SELECT document FROM conditional_group WHERE account_id=?1 AND group_id=?2
+         UNION ALL SELECT document FROM conditional_audit WHERE account_id=?1 AND group_id=?2",
+        params![account, id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(sql)
+}
+
+pub struct Record<'a> {
+    pub id: &'a str,
+    pub revision: i64,
+    pub active: bool,
+    pub symbol: &'a str,
+    pub execution: &'a str,
+    pub taken: bool,
+    pub takeover: &'a str,
+    pub document: String,
+}
+
+fn require_one(count: usize) -> Result<(), AnalysisError> {
+    if count != 1 {
+        return Err(AnalysisError::new(
+            "CONFLICT",
+            "条件单编号已存在或状态已变更",
+        ));
+    }
+    Ok(())
+}
+
+// 主事务写入失败时，尽力保存原始决策。版本保持不变，重启后仍须完成正式提交。
+pub fn stage(
+    path: &str,
+    account: i64,
+    rows: &[(String, i64, String)],
+) -> Result<(), AnalysisError> {
+    let c = writer_scope::open_writer(Path::new(path))?;
+    writer_scope::immediate(&c, || {
+        for (id, rev, doc) in rows {
+            require_one(c.execute("UPDATE conditional_group SET document=json_set(document,'$.pending_decision',json(?4))
+            WHERE account_id=?1 AND group_id=?2 AND revision=?3",params![account,id,rev,doc]).map_err(sql)?)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), AnalysisError> {
+    let c = writer_scope::open_writer(Path::new(path))?;
+    writer_scope::immediate(&c, || {
+        for row in rows {
+            let statement = if row.revision == 1 {
+                "INSERT OR IGNORE INTO conditional_group(
+                    account_id,group_id,revision,symbol,execution_id,taken,takeover,document
+                 ) SELECT ?1,?2,?3,?4,?5,?6,?7,?8
+                   WHERE NOT EXISTS (SELECT 1 FROM conditional_audit WHERE account_id=?1 AND group_id=?2)
+                   AND EXISTS(SELECT 1 FROM account WHERE id=?1 AND archived_at_us IS NULL)"
+            } else {
+                "UPDATE conditional_group SET revision=?3,taken=?6,takeover=?7,document=?8
+                 WHERE account_id=?1 AND group_id=?2 AND revision=?3-1
+                   AND symbol=?4 AND execution_id=?5"
+            };
+            require_one(
+                c.execute(
+                    statement,
+                    params![
+                        account,
+                        row.id,
+                        row.revision,
+                        row.symbol,
+                        row.execution,
+                        row.taken,
+                        row.takeover,
+                        row.document
+                    ],
+                )
+                .map_err(sql)?,
+            )?;
+            if !row.active {
+                // 先检查版本并写入最后一笔成交，再归档。任一步失败，整组恢复到上次提交。
+                let archive = format!("{ARCHIVE} WHERE account_id=?1 AND group_id=?2");
+                require_one(c.execute(&archive, params![account, row.id]).map_err(sql)?)?;
+                require_one(
+                    c.execute(
+                        "DELETE FROM conditional_group WHERE account_id=?1 AND group_id=?2",
+                        params![account, row.id],
+                    )
+                    .map_err(sql)?,
+                )?;
+            }
+        }
+        Ok(())
+    })
+}
+
+pub fn taken_symbols(path: &str, account: i64) -> Result<Vec<String>, AnalysisError> {
+    let c = open_reader(Path::new(path))?;
+    let mut query = c
+        .prepare("SELECT DISTINCT symbol FROM conditional_takeover WHERE account_id=?1")
+        .map_err(sql)?;
+    let rows = query.query_map([account], |r| r.get(0)).map_err(sql)?;
+    rows.collect::<Result<_, _>>().map_err(sql)
+}
+
+// 同一补发链的后续步骤也不能恢复已经被接管的合约。
+pub fn taken(path: &str, account: i64, symbol: &str, run: &str) -> Result<bool, AnalysisError> {
+    let c = open_reader(Path::new(path))?;
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM conditional_takeover c WHERE c.account_id=?1 AND c.symbol=?2
+      AND (c.execution_id=?3 OR c.takeover=?3 OR c.takeover IN
+      (SELECT a.execution_id FROM supplement_step a JOIN supplement_step b ON a.group_id=b.group_id
+       WHERE b.execution_id=?3) OR c.execution_id IN
+      (SELECT a.execution_id FROM supplement_step a JOIN supplement_step b ON a.group_id=b.group_id
+       WHERE b.execution_id=?3)))",
+        params![account, symbol, run],
+        |r| r.get(0),
+    )
+    .map_err(sql)
+}

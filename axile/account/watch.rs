@@ -21,7 +21,7 @@ use tokio_stream::{StreamExt, StreamMap, StreamNotifyClose};
 use tonic::{Status, Streaming};
 
 pub(super) struct Topics {
-    channels: [watch::Sender<()>; Topic::Target as usize + 1],
+    channels: [watch::Sender<()>; Topic::ConditionalDetail as usize + 1],
     revision: AtomicU64,
     pending: Mutex<BTreeSet<&'static str>>,
     committed: Notify,

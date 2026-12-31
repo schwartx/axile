@@ -50,7 +50,7 @@ def signal_account(path, *, opening=None, **overrides):
         path,
         broker_type="rebalance_signal",
         account_config=dict(quote_source=dict(kind="custom", code="test"), manual_assets=opening),
-        algorithm={"method": "SINGLE-MAKER", "params": {}},
+        algorithm=overrides.pop("algorithm", {"method": "SINGLE-MAKER", "params": {}}),
         **overrides,
     )
 

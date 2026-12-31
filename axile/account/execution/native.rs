@@ -94,8 +94,10 @@ unsafe extern "C" fn submit(token: u64, request: *const Request, json: Bytes) ->
         let data = if json.len == 0 {
             serde_json::Value::Null
         } else {
-            if !matches!((*request).op, MEMORY | TRACE | EXERCISE)
-                || json.data.is_null()
+            if !matches!(
+                (*request).op,
+                MEMORY | TRACE | EXERCISE | PROTECTED..=DIRECT
+            ) || json.data.is_null()
                 || json.len > 1_048_576
             {
                 return INVALID;
@@ -113,7 +115,7 @@ fn enqueue(c: &mut Callback, r: Request, data: serde_json::Value) -> i32 {
     if id == 0 || c.ids.contains(&id) || c.ids.len() >= 4096 {
         return INVALID;
     }
-    if !(QUOTE..=EXERCISE).contains(&r.op) {
+    if !matches!(r.op, QUOTE..=EXERCISE | PROTECTED..=DIRECT) {
         return UNSUPPORTED;
     }
     if !r.valid_input() {
@@ -123,7 +125,7 @@ fn enqueue(c: &mut Callback, r: Request, data: serde_json::Value) -> i32 {
     let quote = if r.quote_id == 0 {
         None
     } else {
-        if !matches!(r.op, LIMIT | MARKET | REPLACE) {
+        if !matches!(r.op, LIMIT | MARKET | PROTECTED | DIRECT | REPLACE) {
             return INVALID;
         }
         let Some(q) = c.quotes.get(&r.quote_id) else {

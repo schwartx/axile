@@ -135,7 +135,7 @@ class Quote:
 class OrderHandle:
     """一次意图产生的委托组。拆单和改价沿用同一逻辑句柄。"""
 
-    _ctx: AlgorithmContext
+    _ctx: _TradingContext
     _handle: int
 
     def snapshot(self) -> _trading.OrderState:
@@ -270,7 +270,7 @@ class OrderHandle:
         return ExecutionError(code, f"撤单后重挂失败，委托组剩余 {remaining:g} 未成交，{reason}", True)
 
 
-class AlgorithmContext:
+class _TradingContext:
     """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
     def __init__(self, session, start):
@@ -283,11 +283,10 @@ class AlgorithmContext:
         stock = start["data"].get("stock_session")
         self.stock_session = _trading.StockSession(stock[0], date.fromisoformat(stock[1])) if stock else None
         self.memory = session.memory
-        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = start["setup"]
+        self.start = start["setup"][2]
         self._evidence: ContextVar[Quote | None] = ContextVar("quote", default=None)
 
     async def _invoke(self):
-        trace(self.symbol, self.initial, self.target, self.buy, self.closing, self.clearing)
         try:
             await self._bridge.meta.func(self)
         except ExecutionError as exc:
@@ -335,32 +334,6 @@ class AlgorithmContext:
         if values is None:
             raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "持仓与成交尚未核清", True)
         return values
-
-    # 单项访问读取最新进度。需要同一时点的多项数据时，策略直接调用一次 progress()。
-    @property
-    def filled(self) -> float:
-        """本腿已核对的有效成交量。"""
-        return self.progress().filled
-
-    @property
-    def pending(self) -> float:
-        """尚未释放的委托量。"""
-        return self.progress().pending
-
-    @property
-    def remaining(self) -> float:
-        """尚需成交的数量，含在途部分。"""
-        return self.progress().remaining
-
-    @property
-    def available(self) -> float:
-        """扣除在途量、冻结和数量步长约束后的可发量。"""
-        return self.progress().available
-
-    @property
-    def finished(self) -> bool:
-        """当前执行腿已核清且达到目标。"""
-        return self.progress().finished
 
     @property
     def orders(self) -> list[OrderHandle]:
@@ -459,6 +432,95 @@ class AlgorithmContext:
         trace(ident, result)
         return result
 
+    async def compute[T](self, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        """在算法事件循环外运行同步推理。异步服务可直接 await。"""
+        return await asyncio.get_running_loop().run_in_executor(
+            _models, copy_context().run, partial(function, *args, **kwargs)
+        )
+
+
+class DirectContext(_TradingContext):
+    """自主交易只接收持仓和显式买卖开平权限。"""
+
+    def __init__(self, session, start):
+        super().__init__(session, start)
+        self.start = self.now
+        self.buy = None
+
+    async def _direct(self, side, quantity, price, market, deadline) -> OrderHandle:
+        if quantity is None or market == (price is not None):
+            raise OrderInputValidationError("必须指定数量，并选择限价或市价")
+        price, quote = self._order_price(quantity, price, market)
+        event = await self._bridge.wait(
+            "direct",
+            quantity=quantity,
+            price=None if market else price,
+            market=market,
+            quote=quote._lease.ident,
+            deadline=deadline,
+            data={"side": side},
+        )
+        return OrderHandle(self, event["handle"])
+
+    async def buy_open(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """买入开多仓，返回可撤销和改价的委托句柄。"""
+        return await self._direct("BUY_OPEN", quantity, price, market, deadline)
+
+    async def sell_open(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """卖出开空仓，返回可撤销和改价的委托句柄。"""
+        return await self._direct("SELL_OPEN", quantity, price, market, deadline)
+
+    async def buy_close(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """买入平空仓，返回可撤销和改价的委托句柄。"""
+        return await self._direct("BUY_CLOSE", quantity, price, market, deadline)
+
+    async def sell_close(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """卖出平多仓，返回可撤销和改价的委托句柄。"""
+        return await self._direct("SELL_CLOSE", quantity, price, market, deadline)
+
+
+class AlgorithmContext(_TradingContext):
+    """按目标执行调仓的算法接口。"""
+
+    def __init__(self, session, start):
+        super().__init__(session, start)
+        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = start["setup"]
+        trace(self.symbol, self.initial, self.target, self.buy, self.closing, self.clearing)
+
+    # 单项访问读取最新进度。需要同一时点的多项数据时，策略直接调用一次 progress()。
+    @property
+    def filled(self) -> float:
+        """本腿已核对的有效成交量。"""
+        return self.progress().filled
+
+    @property
+    def pending(self) -> float:
+        """尚未释放的委托量。"""
+        return self.progress().pending
+
+    @property
+    def remaining(self) -> float:
+        """尚需成交的数量，含在途部分。"""
+        return self.progress().remaining
+
+    @property
+    def available(self) -> float:
+        """扣除在途量、冻结和数量步长约束后的可发量。"""
+        return self.progress().available
+
+    @property
+    def finished(self) -> bool:
+        """当前执行腿已核清且达到目标。"""
+        return self.progress().finished
+
     async def limit(
         self, price: float, *, quantity: float | None = None, deadline: float | None = None, retain: bool = False
     ) -> OrderHandle:
@@ -484,15 +546,47 @@ class AlgorithmContext:
         trace(quantity, price, market, retain, deadline)
         return OrderHandle(self, await self._send(0, request, quote, deadline))
 
+    async def submit_protected(
+        self,
+        protection: dict[str, Any],
+        *,
+        price: float | None = None,
+        quantity: float | None = None,
+        market: bool = False,
+        retain: bool = False,
+        deadline: float | None = None,
+    ) -> OrderHandle:
+        """先持久化保护组，再发送开仓主单。保护组由账户持续监控。"""
+        price, quote = self._order_price(quantity, price, market)
+        event = await self._bridge.wait(
+            "protected",
+            quantity=quantity,
+            price=None if market else price,
+            market=market,
+            retain=retain,
+            quote=quote._lease.ident,
+            deadline=deadline,
+            data={"plan": protection},
+        )
+        return OrderHandle(self, event["handle"])
+
+    def protect_position(self, protection: dict[str, Any], *, long: bool, quantity: float, average: float) -> None:
+        """给当前合约已核实的可平持仓添加独立保护。"""
+        if isinstance(quantity, bool) or isinstance(average, bool):
+            raise OrderInputValidationError("持仓数量和均价不能是布尔值")
+        self._bridge.read("protect_position", data={"request": [long, quantity, average, protection]})
+
+    def cancel_protection(self, group_id: str) -> None:
+        """撤销本次执行创建且尚未触发退出的保护。"""
+        self._bridge.read("cancel_protection", data={"id": group_id})
+
+    def conditional_detail(self, group_id: str) -> dict[str, Any] | None:
+        """读取当前账户的运行中保护组或已结束组的审计记录。"""
+        return self._bridge.read("conditional_detail", data={"id": group_id})["data"]
+
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交交易接口期权指令并等待柜台终态。"""
         trace(action, self.target, check_value, interval, timeout)
         await self._bridge.wait(
             "exercise", data={"request": [action, int(self.target), check_value, interval]}, deadline=self.now + timeout
-        )
-
-    async def compute[T](self, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-        """在算法事件循环外运行同步推理。异步服务可直接 await。"""
-        return await asyncio.get_running_loop().run_in_executor(
-            _models, copy_context().run, partial(function, *args, **kwargs)
         )

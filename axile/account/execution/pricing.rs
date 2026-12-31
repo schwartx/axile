@@ -45,7 +45,7 @@ pub(in crate::runtime) fn order_cap(value: &Value) -> crate::runtime::Result<Opt
 }
 
 impl Instrument {
-    pub(super) fn bounds(&self, market: bool, opening: bool) -> Bounds {
+    pub(in crate::runtime) fn bounds(&self, market: bool, opening: bool) -> Bounds {
         let positive = |n: Option<i32>| n.filter(|v| *v > 0).map(|v| v as u64);
         let (min, max, open_min, open_max) = if market {
             (
@@ -366,6 +366,37 @@ impl<'a> Pricing<'a> {
         })
     }
 
+    pub(in crate::runtime) fn exit_rules(
+        &self,
+        symbol: &str,
+    ) -> crate::runtime::Result<crate::runtime::conditional::ExitRules> {
+        use crate::runtime::{conditional::ExitRules, Error};
+        if let Some((min, step)) = self.stock_lot(symbol) {
+            return Ok(ExitRules {
+                step: step.into(),
+                minimum: min.into(),
+                maximum: None,
+                trade_n: self.securities[symbol].trade_n,
+                split: false,
+            });
+        }
+        let row = self
+            .session
+            .get(symbol)
+            .ok_or_else(|| Error::invalid("缺少退出交易规则"))?;
+        let lots = row.lots(false);
+        Ok(ExitRules {
+            step: lots.step,
+            minimum: lots
+                .minimum
+                .reduce
+                .or(lots.minimum.standard)
+                .unwrap_or(lots.step),
+            maximum: lots.max,
+            trade_n: 0,
+            split: false,
+        })
+    }
     pub(super) fn order_lots(
         &self,
         symbol: &str,

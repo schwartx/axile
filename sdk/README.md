@@ -128,6 +128,10 @@ submit 的最后一个参数为 AxileBytes。不传数据使用 (AxileBytes){0}�
 |---|---|---|
 | AX_START | identity | 插件标识、版本、ABI 与声明能力。账户模式还提供 leg 和 stock_session |
 | AX_CLOCK | exchange | 读取事件的 now，单位为宿主单调秒 |
+| AX_DIRECT | exchange | 自主执行腿传入 `{"side":"BUY_OPEN"}`，方向可选 BUY_OPEN、SELL_OPEN、BUY_CLOSE、SELL_CLOSE。必须给定数量。market 为 0 时指定限价 |
+| AX_PROTECTED | exchange | 开仓主单附带 `{"plan":保护组对象}`，沿用委托数量、价格、行情引用和截止时间。保护组写入成功后才允许发送主单 |
+| AX_PROTECT_POSITION | exchange | 传入 `{"request":[long,quantity,average,保护组对象]}`，为本合约已有持仓分配保护数量 |
+| AX_CANCEL_PROTECTION、AX_CONDITIONAL_DETAIL | exchange | 传入 `{"id":"保护组编号"}`。撤销仅限当前执行来源。查询返回账户内保护组或审计记录 |
 | AX_EXERCISE | exchange | 插件导出 axile_algorithm_features 并返回 1 时使用 Driver 的行权模式。请求附带 `{"request":[action,quantity,check_value,interval]}` |
 | AX_QUOTE、AX_WAIT_QUOTE | snapshot、next_frame | timestamp 为毫秒。volume_known 和 volume_is_cumulative 说明成交量口径。details=1 返回含 bids、asks 的行情对象，每档为价格、数量对 |
 | AX_STREAM_OPEN、AX_STREAM_CLOSE | open_stream、close_stream | 非零 stream 逐帧读取，独立排队。关闭前先撤回该流的等待。零表示合并为最新行情 |
