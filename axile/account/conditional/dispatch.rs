@@ -3,12 +3,18 @@ use super::{coordination::Action, *};
 use crate::runtime::{
     broker::{Broker, Placement},
     execution::pricing,
-    quota::charge::Meter,
+    quota::charge::{Attempt, Charge, Meter},
 };
 use axile_accounting::engine::Submission;
 
 impl Account {
-    pub(super) fn dispatch_protection(&self, b: &Broker, generation: u64, g: &Group) -> Result<()> {
+    pub(super) fn dispatch_protection(
+        &self,
+        b: &Broker,
+        generation: u64,
+        g: &Group,
+        attempt: &mut Attempt<'_>,
+    ) -> Result<()> {
         let Ok(_admission) = self.admission.try_lock() else {
             return Ok(());
         };
@@ -146,11 +152,11 @@ impl Account {
                     let send = row.cancel_sent.insert(order.clone());
                     // 仅试取一次。额度不足时丢弃本次草稿，不写撤单意图，也不进入结果未知。
                     let charge = if send && !self.ledger.lock().session.cancel_sent(&key) {
-                        Some(Meter::new(&session).acquire(
+                        Some(Meter::new(&session).poll(
+                            attempt,
                             "cancel_order",
-                            Some(&key.0),
+                            &key.0,
                             Some(&key.1),
-                            None,
                         )?)
                     } else {
                         None
@@ -194,6 +200,18 @@ impl Account {
         if !g.entry_done || g.winner.is_none() || g.remaining <= EPS {
             return Ok(());
         }
+        self.risk.scoped(self, "conditional", || {
+            self.dispatch_exit(b, g, split, attempt)
+        })
+    }
+
+    fn dispatch_exit(
+        &self,
+        b: &Broker,
+        g: &Group,
+        split: bool,
+        attempt: &mut Attempt<'_>,
+    ) -> Result<()> {
         b.check_portfolio_orders(Some(&g.symbol))?;
         let wait_book = || {
             self.conditional_wait(
@@ -285,9 +303,12 @@ impl Account {
             handle: 0,
             intent: 0,
         };
-        self.risk.scoped(self, "conditional", || {
-            self.send_exit(b, g, order, &contract, unit)
-        })
+        let session = self
+            .risk
+            .primary()
+            .ok_or_else(|| Error::unavailable("额度会话不可用"))?;
+        let charge = Meter::new(&session).poll(attempt, "place_order", &g.symbol, None)?;
+        self.send_exit(b, g, order, &contract, unit, charge)
     }
 
     fn validate_bucket(&self, g: &Group, qty: f64, today: bool) -> Result<()> {
@@ -351,13 +372,9 @@ impl Account {
         sub: Submission,
         contract: &str,
         unit: Option<f64>,
+        charge: Charge,
     ) -> Result<()> {
-        let session = self
-            .risk
-            .primary()
-            .ok_or_else(|| Error::unavailable("额度会话不可用"))?;
         let symbol = g.symbol.as_str();
-        let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
         self.conditional_wait(&g.id, None);
         // 原执行可能先取得同合约的发送占用。此时只等待，
         // 不能把一次本地竞争记成柜台拒单，或持久化并不存在的退出意图。

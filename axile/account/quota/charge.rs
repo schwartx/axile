@@ -2,7 +2,7 @@
 use super::{counters::Counters, dispatch::current_command, session::Session};
 use crate::runtime::{execution::executor::Executor, Account, Error, Result};
 use axile_accounting::{
-    control::Progress,
+    control::{Progress, Ticket},
     engine::{Action, Command},
 };
 use std::sync::Arc;
@@ -12,6 +12,38 @@ pub struct Charge {
     session: Session,
     index: usize,
     finished: std::sync::atomic::AtomicBool,
+}
+
+// 只保留排队顺序，不保留额度、交易权限或待发送的指令。未再次申请即释放。
+pub(in crate::runtime) struct Waiting {
+    session: Session,
+    key: Ticket,
+    op: String,
+    symbol: Option<String>,
+    order: Option<String>,
+}
+
+fn release(session: &Session, key: Ticket) {
+    let mut state = session.risk.lock().unwrap();
+    let next = state.flow.quota.release(key, session.clock.ms());
+    let waited = state.waiters.remove(&key.1).is_some();
+    state.signal(next);
+    drop(state);
+    if let Some(account) = session.account.as_ref().filter(|_| waited) {
+        account.stream.queue_changed();
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        release(&self.session, self.key);
+    }
+}
+
+pub(in crate::runtime) struct Attempt<'a> {
+    pub previous: Option<Waiting>,
+    pub waiting: Option<Waiting>,
+    pub wake: &'a Arc<Notify>,
 }
 
 // 在发起请求的线程捕获来源和执行命令。柜台可在自己的线程上调用 meter。
@@ -36,6 +68,7 @@ impl<'a> Meter<'a> {
         symbol: Option<&str>,
         order: Option<&str>,
         ticket: Option<u64>,
+        mut attempt: Option<&mut Attempt<'_>>,
     ) -> Result<usize> {
         if !axile_storage::operations().any(|name| name == op) {
             return Err(Error::invalid(format!("未知账户指令: {op}")));
@@ -79,12 +112,24 @@ impl<'a> Meter<'a> {
             return Ok(result?);
         }
         let mut ms = session.clock.ms();
-        let key = session
-            .risk
-            .lock()
-            .unwrap()
-            .flow
-            .enqueue_operation(id, op, symbol, ms, deadline)?;
+        let mut previous = attempt
+            .as_mut()
+            .and_then(|a| a.previous.take())
+            .filter(|q| {
+                Arc::ptr_eq(&q.session, session)
+                    && q.op == op
+                    && q.symbol.as_deref() == symbol
+                    && q.order.as_deref() == order
+            });
+        let key = match &previous {
+            Some(q) => q.key,
+            None => session
+                .risk
+                .lock()
+                .unwrap()
+                .flow
+                .enqueue_operation(id, op, symbol, ms, deadline)?,
+        };
         let queue_changed = || {
             if let Some(account) = &session.account {
                 account.stream.queue_changed();
@@ -109,8 +154,26 @@ impl<'a> Meter<'a> {
                     ))
                 }
                 Progress::Complete(index) => return Ok(index),
-                // 保护任务按业务时钟轮询。释放本次队列位置和账户操作锁，下一轮重新裁决。
-                Progress::Wait(_) if self.source == "conditional" => {
+                // 条件单后台不在这里阻塞。仅报撤动作保留队列位置，补查按时钟重试。
+                Progress::Wait(_) if attempt.is_some() || self.source == "conditional" => {
+                    if let Some(retry) = attempt.as_mut() {
+                        let entering = previous.is_none();
+                        if entering {
+                            state.waiters.insert(key.1, retry.wake.clone());
+                        }
+                        state.signal_next(ms);
+                        drop(state);
+                        retry.waiting = Some(previous.take().unwrap_or_else(|| Waiting {
+                            session: session.clone(),
+                            key,
+                            op: op.into(),
+                            symbol: symbol.map(str::to_owned),
+                            order: order.map(str::to_owned),
+                        }));
+                        if entering {
+                            queue_changed();
+                        }
+                    }
                     return Err(Error::busy("条件单等待账户流控额度"));
                 }
                 Progress::Wait(delay) => {
@@ -135,15 +198,22 @@ impl<'a> Meter<'a> {
                 }
             }
         })();
-        let mut state = session.risk.lock().unwrap();
-        let next = state.flow.quota.release(key, ms);
-        state.waiters.remove(&key.1);
-        state.signal(next);
-        drop(state);
-        if waiter.is_some() {
-            queue_changed();
+        // 已排队的请求由 Waiting 释放，或移交下一次轮询。
+        if previous.is_none() && !attempt.is_some_and(|a| a.waiting.is_some()) {
+            release(session, key);
         }
         result
+    }
+
+    pub(in crate::runtime) fn poll(
+        &self,
+        attempt: &mut Attempt<'_>,
+        op: &str,
+        symbol: &str,
+        order: Option<&str>,
+    ) -> Result<Charge> {
+        let index = self.reserve(op, Some(symbol), order, None, Some(attempt))?;
+        self.charge(index, op, Some(symbol), order)
     }
 
     pub fn acquire(
@@ -153,9 +223,19 @@ impl<'a> Meter<'a> {
         order: Option<&str>,
         ticket: Option<u64>,
     ) -> Result<Charge> {
+        let index = self.reserve(op, symbol, order, ticket, None)?;
+        self.charge(index, op, symbol, order)
+    }
+
+    fn charge(
+        &self,
+        index: usize,
+        op: &str,
+        symbol: Option<&str>,
+        order: Option<&str>,
+    ) -> Result<Charge> {
         let session = self.session;
         let identity = &session.identity;
-        let index = self.reserve(op, symbol, order, ticket)?;
         let charge = Charge {
             session: session.clone(),
             index,
@@ -259,8 +339,8 @@ pub fn with_session<T>(
     catalog: bool,
     f: impl FnOnce(&Session) -> Result<T>,
 ) -> Result<T> {
-    if !catalog {
-        if let Some(s) = account.risk.primary() {
+    if let Some(s) = account.risk.primary() {
+        if !catalog || s.operation_source() == "conditional" {
             return f(&s);
         }
     }

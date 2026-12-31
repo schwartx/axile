@@ -173,6 +173,13 @@ impl Account {
 
     fn fetch(self: &Arc<Self>, keys: Vec<String>) -> Result<Vec<Instrument>> {
         let session = self.risk.primary();
+        // 保护任务已在后台线程，沿用其非阻塞流控。另开会话可能排在本组的平仓请求后面。
+        if session
+            .as_ref()
+            .is_some_and(|s| s.operation_source() == "conditional")
+        {
+            return self.download(keys, false);
+        }
         self.runtime.block_on(async {
             let task = self.blocking(move |a| a.download(keys, false));
             tokio::pin!(task);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::quota::charge::{Attempt, Waiting};
 use crate::runtime::{broker::Broker, ledger::Ledger, price::validation::Validation};
 use axile_accounting::activity;
 use std::{collections::BTreeSet, sync::Arc};
@@ -380,6 +381,7 @@ struct Recovery {
 struct Worker {
     generation: Option<u64>,
     symbols: Vec<String>,
+    waiting: HashMap<String, Waiting>,
     next_sample: i64,
     next_repair: i64,
     repaired: Option<Recovery>,
@@ -558,6 +560,9 @@ impl Account {
         };
         self.check_protection_generation(generation)?;
         w.next_repair = now + 1000;
+        if recovering || refresh {
+            w.waiting.clear();
+        }
         if recovering {
             w.repaired = Some(self.restore_protection(broker, generation, false)?);
         }
@@ -613,6 +618,7 @@ impl Account {
             return Err(Error::unavailable("交易连接中断或正在核对"));
         }
         if w.generation != Some(generation) {
+            w.waiting.clear();
             if self.execution_frame().execution_id.is_some() {
                 return Err(Error::unavailable("当前执行收尾后核对保护组"));
             }
@@ -624,6 +630,7 @@ impl Account {
         }
         let keys = self.conditional.symbols();
         if w.symbols != keys && self.execution_frame().execution_id.is_none() {
+            w.waiting.clear();
             let Ok(_slot) = self.reserve() else {
                 return Ok(());
             };
@@ -760,6 +767,8 @@ impl Account {
         }
         drop(b);
         drop(writer);
+        // 每轮重新路由。只有仍在等待相同动作的组能续用旧排队位置。
+        let mut previous = std::mem::take(&mut w.waiting);
         queue.sort_by_key(|(entry_done, _)| *entry_done);
         for (_, id) in queue {
             if !self.active() {
@@ -777,11 +786,20 @@ impl Account {
             if !g.can_dispatch(now) {
                 continue;
             }
-            if let Err(e) = self.dispatch_protection(&broker, generation, &g) {
+            let mut attempt = Attempt {
+                previous: previous.remove(&id),
+                waiting: None,
+                wake: &self.conditional.wake,
+            };
+            if let Err(e) = self.dispatch_protection(&broker, generation, &g, &mut attempt) {
                 // 尚未取得发送意图的临时错误可重新检查。已取得意图由账本核对，不重发。
                 self.conditional_wait(&id, Some(e.message));
             }
+            if let Some(entry) = attempt.waiting {
+                w.waiting.insert(id, entry);
+            }
         }
+        drop(previous);
         // 先处理已核清合约的触发和退出，再用同一业务时钟补查尚未确认的订单。
         if now >= w.next_repair && !clearing {
             self.repair_protection(w, &broker, generation, progress.execution_id.as_deref())?;
@@ -820,6 +838,9 @@ impl Account {
                 break;
             };
             w = worker;
+            if status.is_err() || !self.conditional.has_active() {
+                w.waiting.clear();
+            }
             if !self.active() {
                 break;
             }

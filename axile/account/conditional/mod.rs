@@ -455,7 +455,7 @@ pub struct Engine {
     pub(super) book: Mutex<Book>,
     writer: Mutex<()>,
     active: AtomicBool,
-    pub(super) wake: Notify,
+    pub(super) wake: std::sync::Arc<Notify>,
 }
 impl Engine {
     pub(super) fn load(path: &str, id: i64) -> Result<Self> {
@@ -496,7 +496,7 @@ impl Engine {
             active: AtomicBool::new(!book.groups.is_empty()),
             book: Mutex::new(book),
             writer: Mutex::new(()),
-            wake: Notify::new(),
+            wake: Default::default(),
         })
     }
     pub(super) fn view(&self, frame: &mut pb::AccountUpdate, detail: bool) -> Result<()> {
