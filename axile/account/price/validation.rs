@@ -211,6 +211,7 @@ pub struct Validation {
     now: f64,
     trading_day: Option<String>,
     disconnected: bool,
+    simulated_contract: bool,
 }
 
 impl Validation {
@@ -218,6 +219,8 @@ impl Validation {
         Self {
             stock: account.market_schedule == MarketSchedule::CnStock,
             now: account.clock.time_us() as f64 / 1e6,
+            simulated_contract: account.plugin.manifest["signal"] == true
+                && account.market_schedule != MarketSchedule::CnStock,
             trading_day: (account.plugin.manifest["daily_limits"] == true)
                 .then(|| account.ledger.lock().current_trading_day().to_owned()),
             disconnected: account.market_schedule == MarketSchedule::CnStock
@@ -236,6 +239,19 @@ impl Validation {
             // @trace 行情品种不匹配
             trace!(symbol, received);
             return Some("行情品种不匹配");
+        }
+        // 合约模拟撮合要求买一低于卖一。锁盘时仍能触发保护，等有效盘口再退出。
+        if self.simulated_contract
+            && purpose == "order"
+            && quote.is_some_and(|q| {
+                q.row
+                    .2
+                    .first()
+                    .zip(q.row.3.first())
+                    .is_some_and(|(bid, ask)| bid.0 == ask.0)
+            })
+        {
+            return Some("合约模拟盘口锁定");
         }
         if let Some(day) = &self.trading_day {
             return ctp_market_data_error(quote, self.now, day, purpose);

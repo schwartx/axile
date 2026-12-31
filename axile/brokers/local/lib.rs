@@ -235,8 +235,10 @@ impl Local {
         for i in pending {
             let row = book.records[i].clone();
             // 行情线程可依次撮合多笔挂单。仅在本轮结算中恢复各自的下单归属。
-            let (fill, forced) =
-                axile_broker_abi::trace::resume(row.trace_owner, || self.settle(book, &row))?;
+            let (fill, forced) = axile_broker_abi::trace::resume(row.trace_owner, || {
+                let matched = self.match_order(book, &row)?;
+                self.settle(book, matched)
+            })?;
             drop(row);
             if fill.volume == 0. && fill.rejection.is_empty() {
                 continue;
@@ -503,11 +505,12 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             trades: vec![],
             fill: Fill::default(),
         };
+        let matched = local.match_order(&mut book, &row)?;
         ensure!(
             c.authorize.unwrap()(c.ctx, S::borrow(&row.id)) == 0,
             "委托未获授权"
         );
-        let (fill, forced) = local.settle(&mut book, &row)?;
+        let (fill, forced) = local.settle(&mut book, matched)?;
         row.apply(
             fill,
             now.to_rfc3339(),
