@@ -5,6 +5,7 @@ mod model;
 mod worker;
 use super::{pb, price::PriceData, Account, Error, Result, Topic};
 use axile_storage::conditional as store;
+pub(in crate::runtime) use model::ExitRules;
 pub use model::{Basis, Kind, Plan, Rule};
 use model::{Group, Origin, State, EPS};
 use std::{
@@ -16,10 +17,20 @@ use std::{
 };
 use tokio::sync::Notify;
 
+#[derive(serde::Deserialize)]
+pub(super) struct PositionPlan {
+    symbol: String,
+    long: bool,
+    quantity: f64,
+    average: f64,
+    plan: Plan,
+}
+
 #[derive(Default)]
 struct Book {
     groups: BTreeMap<String, Group>,
     sending: HashSet<String>,
+    unsaved: Vec<Group>,
     taken_symbols: HashSet<String>,
     latest: HashMap<String, f64>,
     waits: HashMap<String, String>,
@@ -38,6 +49,16 @@ impl Book {
         };
         for data in store::load_active(path, id)? {
             let mut g: Group = serde_json::from_str(&data)?;
+            if g.price_since == 0 {
+                g.price_since = g
+                    .fills
+                    .iter()
+                    .filter(|f| f.opening)
+                    .filter_map(|f| model::fill_ms(&f.time))
+                    .max()
+                    .or_else(|| g.events.first().map(|e| e.at))
+                    .unwrap_or(0);
+            }
             // 旧版将部分退出记录为永久阻断。只迁移这个已知可通过整户清仓核清的原因。
             if g.reason == "退出委托未全部成交，剩余保护待核对" {
                 g.exit_issue = Some(std::mem::take(&mut g.reason));
@@ -79,6 +100,8 @@ impl Book {
                 match o.state {
                     State::Waiting => s.waiting += 1,
                     State::Monitoring => s.monitoring += 1,
+                    State::Triggered => s.triggered += 1,
+                    State::Partial if g.pending <= EPS => s.triggered += 1,
                     _ => s.executing += 1,
                 }
             }
@@ -86,6 +109,16 @@ impl Book {
                 let mut row: pb::ConditionalGroup =
                     serde_json::from_value(serde_json::to_value(g)?)?;
                 row.latest = self.latest.get(&g.id).copied();
+                row.assigned = Some(
+                    self.groups
+                        .values()
+                        .filter(|x| x.symbol == g.symbol && x.long == g.long)
+                        .map(|x| x.opened - x.closed)
+                        .sum(),
+                );
+                if g.winner.is_some() && g.pending <= EPS && !g.blocked() {
+                    row.state = "triggered".into();
+                }
                 if g.blocked() && row.state != "closed" {
                     row.state = "blocked".into();
                 }
@@ -114,7 +147,24 @@ impl Book {
         }
         self.commit_groups(a, vec![g])
     }
-    fn commit_groups(&mut self, a: &Account, mut groups: Vec<Group>) -> Result<()> {
+    fn commit_groups(&mut self, a: &Account, groups: Vec<Group>) -> Result<()> {
+        if groups
+            .iter()
+            .any(|g| self.unsaved.iter().any(|pending| pending.id == g.id))
+        {
+            return Err(Error::unavailable("触发记录等待落库，暂停变更"));
+        }
+        self.write_groups(a, groups)
+    }
+    fn flush_decisions(&mut self, a: &Account) -> Result<()> {
+        if self.unsaved.is_empty() {
+            return Ok(());
+        }
+        self.write_groups(a, self.unsaved.clone())?;
+        self.unsaved.clear();
+        Ok(())
+    }
+    fn write_groups(&mut self, a: &Account, mut groups: Vec<Group>) -> Result<()> {
         let mut rows = Vec::with_capacity(groups.len());
         for g in &mut groups {
             g.revision += 1;
@@ -207,6 +257,7 @@ impl Engine {
         let mut keys = b
             .groups
             .values()
+            .filter(|g| !g.imported)
             .map(|g| g.symbol.clone())
             .collect::<Vec<_>>();
         keys.sort();
@@ -218,9 +269,10 @@ impl Engine {
 impl Account {
     pub(super) fn conditional_clear(&self, execution: &str) -> Result<()> {
         let mut b = self.conditional.book.lock().unwrap();
+        b.flush_decisions(self)?;
         let mut changes = vec![];
         for mut g in b.groups.values().cloned() {
-            if g.clear_id == execution {
+            if g.imported || g.clear_id == execution {
                 continue;
             }
             g.clear_id = execution.to_string();
@@ -267,6 +319,49 @@ impl Account {
         b.commit(self, g)?;
         Ok(output)
     }
+    fn exit_rules(&self, symbol: &str) -> Result<ExitRules> {
+        use super::execution::pricing;
+        if self.instrument_kind() == "futures" {
+            let mut lots = ExitRules {
+                step: 1.,
+                minimum: 1.,
+                maximum: None,
+                trade_n: 0,
+                split: false,
+            };
+            if self.uses_catalog() {
+                let row = self
+                    .broker()?
+                    .specs(&[symbol.to_owned()])?
+                    .remove(symbol)
+                    .ok_or_else(|| Error::invalid("缺少合约规格"))?;
+                let config = self.config.lock().unwrap();
+                let policy: Option<crate::futures_close::FuturesClosePolicy> =
+                    serde_json::from_value(config["futures_close_policy"].clone())?;
+                lots.split = policy
+                    .unwrap_or_default()
+                    .resolve(symbol, &row.exchange)
+                    .split;
+                let (min, max) = row.bounds(false, false);
+                lots.minimum = min.unwrap_or(1) as f64;
+                let cap =
+                    pricing::order_cap(&config["trade_rules"][symbol]["max_single_order_size"])?;
+                lots.maximum = max.into_iter().chain(cap).min().map(|v| v as f64);
+            }
+            return Ok(lots);
+        }
+        let header = self
+            .ledger
+            .assets(Some(symbol), self.execution_frame().execution_id.as_deref())?
+            .0;
+        pricing::Pricing::new(
+            self,
+            &header,
+            std::iter::once((symbol, 0.)),
+            &Default::default(),
+        )?
+        .exit_rules(symbol)
+    }
     // 账户内插件可保护已确认的持仓。数量必须由来源显式分配，不自动认领同合约底仓。
     pub fn protect_position(
         &self,
@@ -278,52 +373,139 @@ impl Account {
         tick: f64,
         plan: Plan,
     ) -> Result<()> {
-        self.current()?;
-        if source.trim().is_empty()
-            || !super::orders::valid_symbol(symbol)
-            || symbol.is_empty()
-            || !self.ready()?
-        {
-            return Err(Error::invalid("条件单来源、合约或账户状态无效"));
-        }
-        let mut b = self.conditional.book.lock().unwrap();
-        let (held, free, assigned) = b.allocation(self, symbol, long)?;
-        let siblings = b
-            .groups
-            .values()
-            .filter(|g| g.symbol == symbol && g.long == long)
-            .collect::<Vec<_>>();
-        if quantity + assigned > free + EPS {
-            return Err(Error::invalid("保护数量超过尚未分配的可平量"));
-        }
-        let g = plan.prepare(Origin {
-            now: self.clock.ms(),
-            market: self.market_schedule,
-            symbol,
+        let request = PositionPlan {
+            symbol: symbol.to_owned(),
             long,
-            tick,
-            execution: source,
-            source,
-            bound_key: &self.key,
-            floor: held - quantity - assigned,
             quantity,
-            position_price: Some(average),
-        })?;
-        // 显式分配已有持仓时，新的份额可能曾是旧组的底仓。旧组与新组必须一起落库。
-        let mut changes = vec![];
-        for existing in siblings {
-            if existing.floor > g.floor + EPS {
-                let mut updated = existing.clone();
-                updated.floor = g.floor;
-                updated.log(
-                    self.clock.ms(),
-                    format!("分配持仓给 {} 后保留底仓 {}", g.id, g.floor),
-                );
-                changes.push(updated);
+            average,
+            plan,
+        };
+        self.protect_batch(source, source, vec![(request, tick)])
+    }
+
+    pub(super) fn protect_strategy(
+        &self,
+        run: &str,
+        portfolio: i64,
+        requests: Vec<PositionPlan>,
+    ) -> Result<()> {
+        if !self.risk.executing(run) || self.execution_frame().execution_id.as_deref() != Some(run)
+        {
+            return Err(Error::invalid("只能在本次正式执行中提交组合保护"));
+        }
+        let symbols = requests
+            .iter()
+            .map(|r| r.symbol.as_str())
+            .collect::<HashSet<_>>();
+        let quotes = self.broker()?.quotes(
+            &symbols.into_iter().collect::<Vec<_>>(),
+            super::broker::QuoteUse::Snapshot,
+        )?;
+        let mut input = Vec::new();
+        for r in requests {
+            let tick = quotes
+                .get(&r.symbol)
+                .and_then(|q| q.price_tick)
+                .ok_or_else(|| Error::invalid("缺少组合保护最小价位"))?;
+            input.push((r, tick));
+        }
+        self.protect_batch(run, &format!("组合 {portfolio}"), input)
+    }
+
+    fn protect_batch(
+        &self,
+        run: &str,
+        source: &str,
+        requests: Vec<(PositionPlan, f64)>,
+    ) -> Result<()> {
+        self.current()?;
+        let mut prepared = Vec::new();
+        for (r, tick) in requests {
+            if source.trim().is_empty()
+                || !super::orders::valid_symbol(&r.symbol)
+                || r.symbol.is_empty()
+                || !self.ready()?
+            {
+                return Err(Error::invalid("条件单来源、合约或账户状态无效"));
+            }
+            let lots = self.exit_rules(&r.symbol)?;
+            lots.check(&r.plan, r.quantity)?;
+            prepared.push((r, tick, lots));
+        }
+        let mut book = self.conditional.book.lock().unwrap();
+        let mut b = Book {
+            groups: book.groups.clone(),
+            sending: book.sending.clone(),
+            ..Default::default()
+        };
+        for (
+            PositionPlan {
+                symbol,
+                long,
+                quantity,
+                average,
+                plan,
+            },
+            tick,
+            lots,
+        ) in prepared
+        {
+            let symbol = symbol.as_str();
+            if b.groups.contains_key(&plan.id) {
+                return Err(Error::invalid("条件单编号已存在"));
+            }
+            let (held, free, assigned) = b.allocation(self, symbol, long)?;
+            let siblings = b
+                .groups
+                .values()
+                .filter(|g| g.symbol == symbol && g.long == long)
+                .collect::<Vec<_>>();
+            let allocated_free = siblings.iter().try_fold(0., |sum, row| {
+                row.sellable(self.clock.shanghai()).map(|qty| sum + qty)
+            })?;
+            if quantity + assigned > held + EPS || quantity + allocated_free > free + EPS {
+                return Err(Error::invalid("保护数量超过尚未分配的可平量"));
+            }
+            let mut g = plan.prepare(Origin {
+                now: self.clock.ms(),
+                market: self.market_schedule,
+                symbol,
+                long,
+                tick,
+                execution: run,
+                source,
+                bound_key: &self.key,
+                floor: held - quantity - assigned,
+                quantity,
+                position_price: Some(average),
+            })?;
+            if lots.split {
+                g.assigned_today = Some(b.allocate_split(self, &g)?);
+            }
+            g.lots = Some(lots);
+            // 显式分配已有持仓时，新的份额可能曾是旧组的底仓。旧组与新组必须一起落库。
+            let mut changes = vec![];
+            for existing in siblings {
+                if existing.floor > g.floor + EPS {
+                    let mut updated = existing.clone();
+                    updated.floor = g.floor;
+                    updated.log(
+                        self.clock.ms(),
+                        format!("分配持仓给 {} 后保留底仓 {}", g.id, g.floor),
+                    );
+                    changes.push(updated);
+                }
+            }
+            for row in changes.into_iter().chain(std::iter::once(g)) {
+                b.groups.insert(row.id.clone(), row);
             }
         }
-        changes.push(g);
-        b.commit_groups(self, changes)?;
+        let updates = b
+            .groups
+            .into_values()
+            .filter(|g| book.groups.get(&g.id) != Some(g))
+            .collect();
+        book.commit_groups(self, updates)?;
         self.conditional.wake.notify_one();
         Ok(())
     }
@@ -355,10 +537,12 @@ impl Account {
         if sub.offset != "open" || sub.parent.is_some() {
             return Err(Error::invalid("只有新开仓主单可关联条件单"));
         }
+        let lots = self.exit_rules(symbol)?;
+        lots.check(&plan, sub.quantity)?;
         let mut b = self.conditional.book.lock().unwrap();
         let (held, _, assigned) = b.allocation(self, symbol, sub.buy)?;
         let floor = (held - assigned).max(0.);
-        let g = plan.prepare(Origin {
+        let mut g = plan.prepare(Origin {
             now: self.clock.ms(),
             market: self.market_schedule,
             symbol,
@@ -371,6 +555,7 @@ impl Account {
             quantity: sub.quantity,
             position_price: None,
         })?;
+        g.lots = Some(lots);
         let id = g.id.clone();
         b.commit(self, g)?;
         b.sending.insert(id.clone());
@@ -399,6 +584,9 @@ impl Account {
             return Ok(());
         }
         let mut b = self.conditional.book.lock().unwrap();
+        if !b.unsaved.is_empty() {
+            return Err(Error::unavailable("触发记录尚未落库，禁止新增报单"));
+        }
         if b.taken_symbols.contains(symbol)
             && store::taken(&self.path, self.account_id, symbol, run)?
         {

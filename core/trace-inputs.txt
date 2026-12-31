@@ -7,6 +7,7 @@ account/broker/probe.rs
 account/broker/public.rs
 account/broker/validation.rs
 account/catalog.rs
+account/conditional/coordination.rs
 account/conditional/dispatch.rs
 account/conditional/mod.rs
 account/conditional/model.rs

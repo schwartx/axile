@@ -232,6 +232,12 @@ impl AccountWorker {
 
 #[pymethods]
 impl StrategyAccount {
+    fn conditional_detail(&self, py: Python<'_>, id: &str) -> PyResult<Option<String>> {
+        let account = self.owner()?;
+        py.detach(|| account.conditional_detail(id))
+            .map(|v| v.map(|doc| doc.to_string()))
+            .map_err(to_py)
+    }
     fn checkpoint(&self) -> PyResult<()> {
         let session = self
             .owner()?

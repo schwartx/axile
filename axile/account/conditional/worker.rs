@@ -7,16 +7,25 @@ use axile_accounting::{activity, market::ProductSession, resident::Resident};
 use std::sync::Arc;
 
 impl Group {
-    fn collect(&mut self, book: &Resident, now: i64, id: &str, opening: bool) -> bool {
+    fn collect(
+        &mut self,
+        book: &Resident,
+        now: i64,
+        id: &str,
+        opening: bool,
+        prices: &mut VecDeque<(i64, f64)>,
+    ) -> bool {
         let key = (self.symbol.clone(), id.to_owned());
         let expected = if opening == self.long {
             activity::BUY
         } else {
             activity::SELL
         };
-        for ((_, day, exchange, trade), (order, time, quantity, price, _), info) in
-            book.order_trades(key.clone())
-        {
+        let mut trades = book.order_trades(key.clone());
+        if opening && !prices.is_empty() {
+            trades.sort_by_key(|(_, (_, time, ..), _)| model::fill_ms(time));
+        }
+        for ((_, day, exchange, trade), (order, time, quantity, price, _), info) in trades {
             if order != id
                 || info.weak_identity
                 || (!info.direction.is_empty() && info.direction != expected)
@@ -24,6 +33,14 @@ impl Group {
             {
                 self.block(now, "成交归属或方向未核清");
                 return false;
+            }
+            // 同批中较早的行情属于上一次成交均价，先判定它，再重算阈值。
+            if opening && !prices.is_empty() {
+                let boundary = model::fill_ms(&time).unwrap_or(now);
+                while prices.front().is_some_and(|(stamp, _)| *stamp < boundary) {
+                    let (stamp, p) = prices.pop_front().unwrap();
+                    self.observe(now, stamp, p);
+                }
             }
             self.fill(
                 now,
@@ -74,6 +91,14 @@ impl Group {
         true
     }
     pub(super) fn reconcile(&mut self, book: &Resident, now: i64) {
+        self.reconcile_with_prices(book, now, &mut VecDeque::new())
+    }
+    fn reconcile_with_prices(
+        &mut self,
+        book: &Resident,
+        now: i64,
+        prices: &mut VecDeque<(i64, f64)>,
+    ) {
         self.awaiting_fills = false;
         if let Some(id) = &self.uncertain_cancel {
             if book
@@ -82,6 +107,7 @@ impl Group {
             {
                 self.log(now, format!("已确认撤单终态 {id}"));
                 self.uncertain_cancel = None;
+                self.cancel_rejected = false;
             }
         }
         if !self.entry_done {
@@ -89,7 +115,7 @@ impl Group {
                 self.block(now, "主单回执未知，禁止重发");
                 return;
             }
-            if self.collect(book, now, &self.parent.clone(), true) {
+            if self.collect(book, now, &self.parent.clone(), true, prices) {
                 self.unknown_send = false;
                 self.entry_terminal(now)
             }
@@ -99,7 +125,7 @@ impl Group {
                 self.block(now, "退出委托回执未知，禁止重发");
                 return;
             };
-            let done = self.collect(book, now, &id, false);
+            let done = self.collect(book, now, &id, false, prices);
             let filled: f64 = self
                 .fills
                 .iter()
@@ -176,9 +202,21 @@ struct Worker {
     next_sample: i64,
     next_quote: i64,
     dirty: bool,
+    deferred: HashMap<String, VecDeque<PriceData>>,
 }
 
 impl Account {
+    pub(super) fn conditional_wait(&self, id: &str, reason: Option<String>) {
+        let mut b = self.conditional.book.lock().unwrap();
+        if b.waits.get(id) != reason.as_ref() {
+            if let Some(reason) = reason {
+                b.waits.insert(id.into(), reason);
+            } else {
+                b.waits.remove(id);
+            }
+            b.changed(self);
+        }
+    }
     fn conditional_status(&self, state: &str, reason: &str) {
         let mut b = self.conditional.book.lock().unwrap();
         if b.status != state || b.reason != reason {
@@ -211,7 +249,7 @@ impl Account {
         self.risk.scoped(self, "order_query", || {
             broker.refresh_orders(None, None)?;
             for g in &groups {
-                if g.bound_key != self.key {
+                if g.imported || g.bound_key != self.key {
                     continue;
                 }
                 for id in g.live_ids() {
@@ -220,14 +258,10 @@ impl Account {
                         .reconcile_order(&key, None)
                         .and_then(|_| broker.repair_order_trades(&key, None))
                     {
-                        self.update_group(&g.id, |row| {
-                            row.block(
-                                self.clock.ms(),
-                                format!("恢复时无法核对委托 {} · {}", key.1, e.message),
-                            );
-                            Ok(())
-                        })?;
-                        break;
+                        return Err(Error::unavailable(format!(
+                            "恢复时无法核对委托 {} · {}",
+                            key.1, e.message
+                        )));
                     }
                 }
             }
@@ -251,7 +285,18 @@ impl Account {
             Ok(())
         })?;
         for g in groups {
+            if g.imported {
+                continue;
+            }
+            let lots = if g.lots.is_none() {
+                Some(self.exit_rules(&g.symbol)?)
+            } else {
+                None
+            };
             self.update_group(&g.id, |g| {
+                if let Some(lots) = lots {
+                    g.lots = Some(lots);
+                }
                 let ledger = self.ledger.lock();
                 if g.bound_key != self.key {
                     g.block(self.clock.ms(), "账户连接配置已变更，请核对保护归属")
@@ -272,6 +317,11 @@ impl Account {
         self.check_coverage(self.clock.ms())
     }
     fn protect_cycle(&self, w: &mut Worker) -> Result<()> {
+        self.conditional
+            .book
+            .lock()
+            .unwrap()
+            .flush_decisions(self)?;
         let generation = self.generation.load(Ordering::Acquire);
         let simulation = self.plugin.manifest["signal"] == true;
         if simulation && self.broker().is_err() {
@@ -280,10 +330,12 @@ impl Account {
         let broker = self.broker()?;
         if !(simulation && w.generation != Some(generation)) && !self.ready()? {
             w.generation = None;
+            w.deferred.clear();
             self.conditional.queue.lock().unwrap().clear();
             return Err(Error::unavailable("交易连接中断或正在核对"));
         }
         if w.generation != Some(generation) {
+            w.deferred.clear();
             self.conditional.queue.lock().unwrap().clear();
             if self.execution_frame().execution_id.is_some() {
                 return Err(Error::unavailable("当前执行收尾后核对保护组"));
@@ -328,6 +380,7 @@ impl Account {
         }
         self.conditional_status("running", "");
         let v = Validation::new(self);
+        let market = broker.state()?.market_status;
         let (incoming, overflow) = {
             let mut queue = self.conditional.queue.lock().unwrap();
             (
@@ -335,37 +388,51 @@ impl Account {
                 self.conditional.overflow.swap(false, Ordering::AcqRel),
             )
         };
-        let market = broker.state()?.market_status;
-        let ids = {
-            let b = self.conditional.book.lock().unwrap();
-            b.groups
-                .keys()
-                .filter(|i| !b.sending.contains(*i))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
         let mut queue = Vec::new();
+        let mut changes = Vec::new();
+        // 一轮决策与分配、清仓接管互斥，不能在版本竞争时丢掉已经取出的行情。
+        let mut b = self.conditional.book.lock().unwrap();
+        w.deferred.retain(|id, _| b.groups.contains_key(id));
+        let ids = b.groups.keys().cloned().collect::<Vec<_>>();
         for id in ids {
-            let Some(mut g) = self
-                .conditional
-                .book
-                .lock()
-                .unwrap()
-                .groups
-                .get(&id)
-                .cloned()
-            else {
+            let mut g = b.groups[&id].clone();
+            if b.sending.contains(&id) {
+                let delayed = w.deferred.entry(id).or_default();
+                for q in incoming.iter().filter(|q| q.row.0 == g.symbol) {
+                    if delayed.len() >= 8192 {
+                        self.conditional.overflow.store(true, Ordering::Release);
+                        break;
+                    }
+                    delayed.push_back(q.clone());
+                }
                 continue;
-            };
-            let version = g.revision;
-            let previous_opened = g.opened;
+            }
+            if g.imported {
+                continue;
+            }
             if overflow {
                 g.block(now, "行情队列溢出，需重新核对触发条件")
             }
+            let live = self.conditional_open(&g.symbol);
+            let healthy = !matches!(
+                market.as_deref(),
+                Some("disconnected" | "error" | "recovering")
+            );
+            let delayed = w.deferred.remove(&id).unwrap_or_default();
+            let mut prices = VecDeque::new();
             if g.bound_key != self.key {
                 g.block(now, "账户连接配置已变更，请核对保护归属")
             } else {
-                g.reconcile(&self.ledger.lock(), now)
+                if matches!(live, Ok(true)) && healthy && !clearing {
+                    prices.extend(
+                        delayed
+                            .iter()
+                            .chain(incoming.iter())
+                            .filter(|q| q.row.0 == g.symbol)
+                            .filter_map(|q| g.checked_price(q, &v).ok().map(|p| (q.timestamp, p))),
+                    );
+                }
+                g.reconcile_with_prices(&self.ledger.lock(), now, &mut prices);
             }
             if clearing && g.active() && g.clear_id.is_empty() {
                 g.clear_id = progress.execution_id.clone().unwrap_or_default();
@@ -381,32 +448,31 @@ impl Account {
                         .is_ok_and(|(_, l, s, ..)| l + s <= EPS);
                 g.confirm_clear(now, flat);
             }
-            let live = self.conditional_open(&g.symbol);
             let mut warning = None;
             let mut latest = None;
             if matches!(live, Ok(true)) {
-                if matches!(
-                    market.as_deref(),
-                    Some("disconnected" | "error" | "recovering")
-                ) {
+                if !healthy {
                     warning = Some("行情订阅中断".to_string());
                 } else {
-                    for q in &incoming {
-                        // 成交激活或均价变化前排队的旧行情不能套用新阈值。
-                        if previous_opened != g.opened || q.row.0 != g.symbol {
-                            continue;
-                        }
-                        if let Ok(price) = g.checked_price(q, &v) {
-                            g.evaluate(now, Some(price))
-                        }
+                    for (stamp, price) in prices {
+                        g.observe(now, stamp, price);
                     }
                     match broker
                         .host
                         .quotes
                         .get(&g.symbol)
-                        .map(|q| g.checked_price(&q, &v))
+                        .map(|q| g.checked_price(&q, &v).map(|price| (q.timestamp, price)))
                     {
-                        Some(Ok(price)) => latest = Some(price),
+                        Some(Ok((stamp, price))) => {
+                            if stamp > g.price_since
+                                || (stamp == g.price_since && g.parent.is_empty())
+                            {
+                                latest = Some(price);
+                                g.observe(now, stamp, price);
+                            } else if g.opened > EPS {
+                                warning = Some("等待成交后的有效行情".into());
+                            }
+                        }
                         Some(Err(e)) => warning = Some(e.message),
                         None => warning = Some("等待有效行情".into()),
                     }
@@ -414,7 +480,18 @@ impl Account {
             } else if let Err(e) = live {
                 warning = Some(e.message)
             }
-            g.evaluate(now, latest);
+            g.evaluate(now, None);
+            if let Some(exit) = g
+                .exits
+                .last()
+                .filter(|e| !e.terminal && now - e.created_ms >= 30_000)
+            {
+                warning = Some(format!(
+                    "退出委托 {} 已等待 {} 秒，仍在核对",
+                    exit.order_id.as_ref().unwrap_or(&exit.id),
+                    (now - exit.created_ms) / 1000
+                ));
+            }
             if (g.taken() || g.cancel_due(now)) && g.takeover.is_empty() {
                 g.takeover = progress
                     .execution_id
@@ -422,10 +499,6 @@ impl Account {
                     .unwrap_or_else(|| g.takeover.clone())
             }
             {
-                let mut b = self.conditional.book.lock().unwrap();
-                if b.groups.get(&id).is_none_or(|g| g.revision != version) {
-                    continue;
-                }
                 if b.warnings.get(&id) != warning.as_ref() {
                     b.warnings.remove(&id);
                     if let Some(reason) = warning {
@@ -444,9 +517,26 @@ impl Account {
                 {
                     queue.push((g.entry_done, id));
                 }
-                b.commit(self, g)?;
+                if b.groups.get(&g.id) != Some(&g) {
+                    changes.push(g);
+                }
             }
         }
+        if !changes.is_empty() {
+            b.unsaved = changes;
+            if let Err(e) = b.flush_decisions(self) {
+                let rows = b
+                    .unsaved
+                    .iter()
+                    .filter(|g| g.active())
+                    .map(|g| Ok((g.id.clone(), g.revision, serde_json::to_string(g)?)))
+                    .collect::<Result<Vec<_>>>()?;
+                // 即使磁盘不可写，也保留内存决策并禁止发单，下一轮先重试原事务。
+                let _ = store::stage(&self.path, self.account_id, &rows);
+                return Err(e);
+            }
+        }
+        drop(b);
         // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
         self.check_coverage(now)?;
         queue.sort_by_key(|(entry_done, _)| *entry_done);
@@ -467,10 +557,8 @@ impl Account {
                 continue;
             }
             if let Err(e) = self.dispatch_protection(&broker, &g) {
-                self.update_group(&id, |g| {
-                    g.block(self.clock.ms(), e.message);
-                    Ok(())
-                })?;
+                // 尚未取得发送意图的临时错误可重新检查。已取得意图由账本核对，不重发。
+                self.conditional_wait(&id, Some(e.message));
             }
         }
         if w.dirty && now >= w.next_sample {

@@ -496,6 +496,7 @@ message ConditionalSummary {
   int64 updated_ms = 8;
   uint64 revision = 9;
   string reason = 10;
+  uint32 triggered = 11;
 }
 message ConditionalOrder {
   string id = 1;
@@ -506,6 +507,7 @@ message ConditionalOrder {
   optional double quantity = 6;
   optional int64 triggered_ms = 7;
   optional double evidence = 8;
+  optional int64 quote_ms = 9;
 }
 message ConditionalEvent { int64 at = 1; string message = 2; }
 message ConditionalFill {
@@ -522,6 +524,9 @@ message ConditionalGroup {
   repeated ConditionalFill fills = 16;
   string basis = 17; optional int64 expires_ms = 18;
   string relation = 19; string clear_id = 20;
+  optional double available = 21;
+  optional double held = 22;
+  optional double assigned = 23;
 }
 message AccountUpdate {
   ConditionalSummary conditional_summary = 37;

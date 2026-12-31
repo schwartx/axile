@@ -24,7 +24,7 @@ const ARCHIVE: &str = "
 INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,taken,takeover,document)
 SELECT account_id,group_id,revision,symbol,execution_id,taken,takeover,
        json_remove(document, '$.bound_key', '$.floor', '$.entry_done', '$.awaiting_fills',
-                   '$.uncertain_cancel', '$.clear_pending', '$.pending', '$.remaining')
+                   '$.uncertain_cancel', '$.cancel_rejected', '$.retry_cancel', '$.clear_pending', '$.pending', '$.remaining')
 FROM conditional_group";
 
 pub(crate) fn split_audit(c: &Connection) -> rusqlite::Result<()> {
@@ -59,10 +59,42 @@ pub(crate) fn merge_audit(c: &Connection) -> rusqlite::Result<()> {
     ")
 }
 
+pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), AnalysisError> {
+    if c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conditional_group WHERE account_id=?1)",
+        [account],
+        |r| r.get::<_, bool>(0),
+    )
+    .map_err(sql)?
+    {
+        return Err(AnalysisError::new(
+            "ACCOUNT_CONFLICT",
+            "存在未核清的条件单，请先处理保护组和关联委托",
+        ));
+    }
+    Ok(())
+}
+
 pub fn load_active(path: &str, account: i64) -> Result<Vec<String>, AnalysisError> {
     let conn = open_reader(Path::new(path))?;
+    // 旧接收库中的活动副本不得恢复执行权。保留原文，便于核查历史发送。
+    let received = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='transfer_rows')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(sql)?;
+    let imported = if received {
+        "EXISTS(SELECT 1 FROM transfer_rows WHERE table_name='conditional_group' AND row_key=json_array(g.account_id,g.group_id))"
+    } else {
+        "0"
+    };
     let mut query = conn
-        .prepare("SELECT document FROM conditional_group WHERE account_id=?1")
+        .prepare(&format!("SELECT CASE WHEN {imported} THEN json_set(document,'$.reason','历史传送副本，禁止执行','$.imported',json('true'))
+        ELSE coalesce(json_extract(document,'$.pending_decision'),document) END
+        FROM conditional_group g WHERE account_id=?1 AND NOT EXISTS(
+            SELECT 1 FROM conditional_audit a WHERE a.account_id=g.account_id AND a.group_id=g.group_id)"))
         .map_err(sql)?;
     let rows = query.query_map([account], |r| r.get(0)).map_err(sql)?;
     rows.collect::<Result<_, _>>().map_err(sql)
@@ -101,6 +133,22 @@ fn require_one(count: usize) -> Result<(), AnalysisError> {
     Ok(())
 }
 
+// 主事务写入失败时，尽力保存原始决策。版本保持不变，重启后仍须完成正式提交。
+pub fn stage(
+    path: &str,
+    account: i64,
+    rows: &[(String, i64, String)],
+) -> Result<(), AnalysisError> {
+    let c = writer_scope::open_writer(Path::new(path))?;
+    writer_scope::immediate(&c, || {
+        for (id, rev, doc) in rows {
+            require_one(c.execute("UPDATE conditional_group SET document=json_set(document,'$.pending_decision',json(?4))
+            WHERE account_id=?1 AND group_id=?2 AND revision=?3",params![account,id,rev,doc]).map_err(sql)?)?;
+        }
+        Ok(())
+    })
+}
+
 pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), AnalysisError> {
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
@@ -109,7 +157,8 @@ pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), Analy
                 "INSERT OR IGNORE INTO conditional_group(
                     account_id,group_id,revision,symbol,execution_id,taken,takeover,document
                  ) SELECT ?1,?2,?3,?4,?5,?6,?7,?8
-                   WHERE NOT EXISTS (SELECT 1 FROM conditional_audit WHERE account_id=?1 AND group_id=?2)"
+                   WHERE NOT EXISTS (SELECT 1 FROM conditional_audit WHERE account_id=?1 AND group_id=?2)
+                   AND EXISTS(SELECT 1 FROM account WHERE id=?1 AND archived_at_us IS NULL)"
             } else {
                 "UPDATE conditional_group SET revision=?3,taken=?6,takeover=?7,document=?8
                  WHERE account_id=?1 AND group_id=?2 AND revision=?3-1

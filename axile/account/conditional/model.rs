@@ -85,6 +85,8 @@ pub struct Order {
     pub quantity: Option<f64>,
     pub triggered_ms: Option<i64>,
     pub evidence: Option<f64>,
+    #[serde(default)]
+    pub quote_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -97,6 +99,8 @@ pub struct Intent {
     #[serde(default)]
     pub not_sent: bool,
     pub created_ms: i64,
+    #[serde(default)]
+    pub offset: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -141,6 +145,24 @@ pub struct Group {
     pub floor: f64,
     pub bound_key: String,
     pub takeover: String,
+    #[serde(default)]
+    pub price_since: i64,
+    #[serde(default)]
+    pub imported: bool,
+    #[serde(default)]
+    pub lots: Option<ExitRules>,
+    #[serde(default)]
+    pub assigned_today: Option<(String, f64)>,
+    #[serde(default)]
+    pub retry_cancel: Option<(String, i64)>,
+    #[serde(default)]
+    pub cancel_rejected: bool,
+}
+
+pub fn fill_ms(time: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(time)
+        .ok()
+        .map(|t| t.timestamp_millis())
 }
 
 fn valid(n: f64) -> bool {
@@ -225,6 +247,41 @@ pub struct Origin<'a> {
     pub quantity: f64,
     pub position_price: Option<f64>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ExitRules {
+    pub step: f64,
+    pub minimum: f64,
+    pub maximum: Option<f64>,
+    pub trade_n: u8,
+    pub split: bool,
+}
+
+impl ExitRules {
+    pub fn slice(&self, total: f64, free: f64) -> Result<f64> {
+        if !aligned(total, self.step) || total + EPS < self.minimum {
+            return Err(Error::invalid("退出数量不符合最小数量或交易步长"));
+        }
+        let max_steps = (self.maximum.unwrap_or(total) / self.step + EPS).floor();
+        let min_steps = (self.minimum / self.step - EPS).ceil().max(1.);
+        let units = (total / self.step).round();
+        let available = (free / self.step + EPS).floor().min(max_steps).min(units);
+        if available < min_steps {
+            return Err(Error::unavailable("本组可平量不足最小数量"));
+        }
+        let more = ((units - available) / max_steps).ceil();
+        let send = available.min(units - more * min_steps);
+        if send < min_steps {
+            return Err(Error::invalid("退出拆分尾量不足"));
+        }
+        Ok((send * self.step).min(total))
+    }
+    pub fn check(&self, plan: &Plan, quantity: f64) -> Result<()> {
+        for q in std::iter::once(quantity).chain(plan.rules.iter().filter_map(|r| r.quantity)) {
+            self.slice(q, q)?;
+        }
+        Ok(())
+    }
+}
 impl Plan {
     pub fn prepare(self, ctx: Origin<'_>) -> Result<Group> {
         let start = self.signal_ms.unwrap_or(ctx.now);
@@ -293,6 +350,7 @@ impl Plan {
                 quantity: r.quantity,
                 triggered_ms: None,
                 evidence: None,
+                quote_ms: None,
             });
         }
         if exits == 0 {
@@ -341,6 +399,12 @@ impl Plan {
             floor: ctx.floor,
             bound_key: ctx.bound_key.into(),
             takeover: String::new(),
+            imported: false,
+            price_since: ctx.now,
+            lots: None,
+            assigned_today: None,
+            retry_cancel: None,
+            cancel_rejected: false,
         };
         g.log(ctx.now, "创建保护组");
         g.reprice(ctx.now);
@@ -361,8 +425,12 @@ impl Group {
         self.winner.is_some() || !self.clear_id.is_empty() || !self.cancel_sent.is_empty()
     }
     pub fn pending_reason(&self) -> Option<&str> {
-        if self.awaiting_fills {
+        if let Some((msg, _)) = &self.retry_cancel {
+            Some(msg)
+        } else if self.awaiting_fills {
             Some("委托已终结，等待核对逐笔成交")
+        } else if self.cancel_rejected {
+            Some("柜台拒绝撤单，请核对原委托，等待终态前不重复撤单")
         } else if self.uncertain_cancel.is_some() {
             Some("撤单结果未知，保留保护并禁止重复退出")
         } else if self.unknown_send {
@@ -519,6 +587,7 @@ impl Group {
             return;
         }
         if f.opening {
+            self.price_since = self.price_since.max(fill_ms(&f.time).unwrap_or(now));
             self.average = Some(
                 (self.average.unwrap_or_default() * self.opened + f.price * f.quantity)
                     / (self.opened + f.quantity),
@@ -545,6 +614,7 @@ impl Group {
             return;
         }
         self.entry_done = true;
+        self.retry_cancel = None;
         for o in &mut self.orders {
             if o.kind == Kind::CancelEntry && o.state.active() {
                 o.state = if o.triggered_ms.is_some() {
@@ -561,12 +631,18 @@ impl Group {
     }
     // 数量缺口可以阻止新的平仓，但不应阻止锁定触发、撤销自己的剩余开仓。
     fn can_monitor(&self) -> bool {
-        self.active()
-            && self.clear_id.is_empty()
-            && self.reason.is_empty()
-            && !self.unknown_send
-            && !self.awaiting_fills
-            && self.uncertain_cancel.is_none()
+        self.active() && self.clear_id.is_empty() && self.reason.is_empty() && !self.imported
+    }
+    pub fn observe(&mut self, now: i64, quote_ms: i64, price: f64) {
+        if quote_ms < self.price_since {
+            return;
+        }
+        self.evaluate(now, Some(price));
+        for o in &mut self.orders {
+            if o.triggered_ms == Some(now) && o.evidence.is_some() && o.quote_ms.is_none() {
+                o.quote_ms = Some(quote_ms);
+            }
+        }
     }
     pub fn evaluate(&mut self, now: i64, price: Option<f64>) {
         if !self.can_monitor() || self.winner.is_some() {
@@ -633,10 +709,19 @@ impl Group {
         }
     }
     pub fn can_dispatch(&self, now: i64) -> bool {
-        if !self.can_monitor() {
+        if !self.can_monitor()
+            || self.unknown_send
+            || self.awaiting_fills
+            || self.uncertain_cancel.is_some()
+            || self
+                .retry_cancel
+                .as_ref()
+                .is_some_and(|(_, until)| now < *until)
+        {
             return false;
         }
         self.cancel_due(now)
+            || self.retry_cancel.is_some()
             || (!self.blocked() && self.winner.is_some() && self.exits.iter().all(|e| e.terminal))
     }
     pub fn cancel_due(&self, now: i64) -> bool {
@@ -674,6 +759,7 @@ impl Group {
             terminal: false,
             not_sent: false,
             created_ms: now,
+            offset: String::new(),
         });
         self.orders[idx].state = State::Executing;
         self.pending = qty;

@@ -987,7 +987,7 @@ class PositionDelta(_message.Message):
     def __init__(self, base_revision: _Optional[int] = ..., indices: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class ConditionalSummary(_message.Message):
-    __slots__ = ("state", "active", "groups", "executing", "blocked", "waiting", "monitoring", "updated_ms", "revision", "reason")
+    __slots__ = ("state", "active", "groups", "executing", "blocked", "waiting", "monitoring", "updated_ms", "revision", "reason", "triggered")
     STATE_FIELD_NUMBER: _ClassVar[int]
     ACTIVE_FIELD_NUMBER: _ClassVar[int]
     GROUPS_FIELD_NUMBER: _ClassVar[int]
@@ -998,6 +998,7 @@ class ConditionalSummary(_message.Message):
     UPDATED_MS_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
     REASON_FIELD_NUMBER: _ClassVar[int]
+    TRIGGERED_FIELD_NUMBER: _ClassVar[int]
     state: str
     active: int
     groups: int
@@ -1008,10 +1009,11 @@ class ConditionalSummary(_message.Message):
     updated_ms: int
     revision: int
     reason: str
-    def __init__(self, state: _Optional[str] = ..., active: _Optional[int] = ..., groups: _Optional[int] = ..., executing: _Optional[int] = ..., blocked: _Optional[int] = ..., waiting: _Optional[int] = ..., monitoring: _Optional[int] = ..., updated_ms: _Optional[int] = ..., revision: _Optional[int] = ..., reason: _Optional[str] = ...) -> None: ...
+    triggered: int
+    def __init__(self, state: _Optional[str] = ..., active: _Optional[int] = ..., groups: _Optional[int] = ..., executing: _Optional[int] = ..., blocked: _Optional[int] = ..., waiting: _Optional[int] = ..., monitoring: _Optional[int] = ..., updated_ms: _Optional[int] = ..., revision: _Optional[int] = ..., reason: _Optional[str] = ..., triggered: _Optional[int] = ...) -> None: ...
 
 class ConditionalOrder(_message.Message):
-    __slots__ = ("id", "kind", "state", "level", "due_ms", "quantity", "triggered_ms", "evidence")
+    __slots__ = ("id", "kind", "state", "level", "due_ms", "quantity", "triggered_ms", "evidence", "quote_ms")
     ID_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
@@ -1020,6 +1022,7 @@ class ConditionalOrder(_message.Message):
     QUANTITY_FIELD_NUMBER: _ClassVar[int]
     TRIGGERED_MS_FIELD_NUMBER: _ClassVar[int]
     EVIDENCE_FIELD_NUMBER: _ClassVar[int]
+    QUOTE_MS_FIELD_NUMBER: _ClassVar[int]
     id: str
     kind: str
     state: str
@@ -1028,7 +1031,8 @@ class ConditionalOrder(_message.Message):
     quantity: float
     triggered_ms: int
     evidence: float
-    def __init__(self, id: _Optional[str] = ..., kind: _Optional[str] = ..., state: _Optional[str] = ..., level: _Optional[float] = ..., due_ms: _Optional[int] = ..., quantity: _Optional[float] = ..., triggered_ms: _Optional[int] = ..., evidence: _Optional[float] = ...) -> None: ...
+    quote_ms: int
+    def __init__(self, id: _Optional[str] = ..., kind: _Optional[str] = ..., state: _Optional[str] = ..., level: _Optional[float] = ..., due_ms: _Optional[int] = ..., quantity: _Optional[float] = ..., triggered_ms: _Optional[int] = ..., evidence: _Optional[float] = ..., quote_ms: _Optional[int] = ...) -> None: ...
 
 class ConditionalEvent(_message.Message):
     __slots__ = ("at", "message")
@@ -1055,7 +1059,7 @@ class ConditionalFill(_message.Message):
     def __init__(self, order_id: _Optional[str] = ..., trade_id: _Optional[str] = ..., quantity: _Optional[float] = ..., price: _Optional[float] = ..., opening: bool = ..., time: _Optional[str] = ...) -> None: ...
 
 class ConditionalGroup(_message.Message):
-    __slots__ = ("id", "source", "symbol", "long", "state", "remaining", "average", "latest", "closed", "pending", "reason", "execution", "parent", "orders", "events", "fills", "basis", "expires_ms", "relation", "clear_id")
+    __slots__ = ("id", "source", "symbol", "long", "state", "remaining", "average", "latest", "closed", "pending", "reason", "execution", "parent", "orders", "events", "fills", "basis", "expires_ms", "relation", "clear_id", "available", "held", "assigned")
     ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_FIELD_NUMBER: _ClassVar[int]
     SYMBOL_FIELD_NUMBER: _ClassVar[int]
@@ -1076,6 +1080,9 @@ class ConditionalGroup(_message.Message):
     EXPIRES_MS_FIELD_NUMBER: _ClassVar[int]
     RELATION_FIELD_NUMBER: _ClassVar[int]
     CLEAR_ID_FIELD_NUMBER: _ClassVar[int]
+    AVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    HELD_FIELD_NUMBER: _ClassVar[int]
+    ASSIGNED_FIELD_NUMBER: _ClassVar[int]
     id: str
     source: str
     symbol: str
@@ -1096,7 +1103,10 @@ class ConditionalGroup(_message.Message):
     expires_ms: int
     relation: str
     clear_id: str
-    def __init__(self, id: _Optional[str] = ..., source: _Optional[str] = ..., symbol: _Optional[str] = ..., long: bool = ..., state: _Optional[str] = ..., remaining: _Optional[float] = ..., average: _Optional[float] = ..., latest: _Optional[float] = ..., closed: _Optional[float] = ..., pending: _Optional[float] = ..., reason: _Optional[str] = ..., execution: _Optional[str] = ..., parent: _Optional[str] = ..., orders: _Optional[_Iterable[_Union[ConditionalOrder, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[ConditionalEvent, _Mapping]]] = ..., fills: _Optional[_Iterable[_Union[ConditionalFill, _Mapping]]] = ..., basis: _Optional[str] = ..., expires_ms: _Optional[int] = ..., relation: _Optional[str] = ..., clear_id: _Optional[str] = ...) -> None: ...
+    available: float
+    held: float
+    assigned: float
+    def __init__(self, id: _Optional[str] = ..., source: _Optional[str] = ..., symbol: _Optional[str] = ..., long: bool = ..., state: _Optional[str] = ..., remaining: _Optional[float] = ..., average: _Optional[float] = ..., latest: _Optional[float] = ..., closed: _Optional[float] = ..., pending: _Optional[float] = ..., reason: _Optional[str] = ..., execution: _Optional[str] = ..., parent: _Optional[str] = ..., orders: _Optional[_Iterable[_Union[ConditionalOrder, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[ConditionalEvent, _Mapping]]] = ..., fills: _Optional[_Iterable[_Union[ConditionalFill, _Mapping]]] = ..., basis: _Optional[str] = ..., expires_ms: _Optional[int] = ..., relation: _Optional[str] = ..., clear_id: _Optional[str] = ..., available: _Optional[float] = ..., held: _Optional[float] = ..., assigned: _Optional[float] = ...) -> None: ...
 
 class AccountUpdate(_message.Message):
     __slots__ = ("conditional_summary", "conditional_groups", "position_delta", "account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets", "activity", "current_orders", "basic", "schedule", "observation", "performance", "result", "target", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")

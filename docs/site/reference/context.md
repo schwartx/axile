@@ -15,6 +15,23 @@ def calculate_portfolio(context):
 
 需要自行分配目标数量时，可调用 `context.size_weights(weights)`。它按本次调用的行情和读取时的账本状态返回换算证据，不冻结资金或持仓。零权重无需行情。缺少行情或交易规则会中止换算，返回结果时仍应检查每项的 `status` 和 `target_quantity`。每项都是只读快照。状态为 `SIZED` 时，目标数量可以是零。状态为 `UNAVAILABLE` 时，目标数量为 `None`，可查看 `reason_code`。提交数量目标后，执行引擎按最新账户状态重新检查。仅提供独立行情或示例快照的试跑环境没有交易账本。
 
+## 为已有持仓设置保护
+
+正式调仓时，组合函数可以为已核实的可平持仓声明保护。下例假定账户已有 3 手多头，均价为 2998。请为每笔保护保存独立的 `group_id`，后续计算时先查询，已结束的编号也不能重用。
+
+```python
+if context.conditional_detail(group_id) is None:
+    context.protect_position(
+        "rb2705",
+        {"id": group_id, "rules": [{"kind": "stop_loss", "ticks": 5}]},
+        long=True,
+        quantity=3,
+        average=2998,
+    )
+```
+
+查询需要选定账户。声明不会开仓，正式执行校验目标后才整批提交，试跑和预览不创建保护。主单成交后才激活的保护请使用[算法条件单](/reference/algorithms#账户条件单)。
+
 ## 查询方法
 
 | 字段或方法 | 返回类型 | 含义 |

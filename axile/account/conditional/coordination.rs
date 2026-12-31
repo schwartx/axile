@@ -101,11 +101,49 @@ impl Book {
         c
     }
 
+    // 只有柜台分方向、主单已核对、双方限价不会相交时，才允许另一组未触发的开仓继续挂单。
+    pub(super) fn independent(
+        &self,
+        g: &Group,
+        row: &axile_accounting::activity::OrderRow,
+        price: f64,
+        split: bool,
+    ) -> bool {
+        use axile_accounting::activity::{BUY, LIMIT_ORDER, SELL};
+        let info = &row.info;
+        if !split
+            || info.order_type != LIMIT_ORDER
+            || !model::aligned(info.price, g.tick)
+            || !model::aligned(price, g.tick)
+        {
+            return false;
+        }
+        let passive = if g.long {
+            info.direction == BUY && info.price < price - EPS
+        } else {
+            info.direction == SELL && info.price > price + EPS
+        };
+        passive
+            && self.groups.values().any(|s| {
+                s.id != g.id
+                    && s.symbol == g.symbol
+                    && s.long == g.long
+                    && s.parent == row.key.1
+                    && s.bound_key == g.bound_key
+                    && !s.entry_done
+                    && !s.blocked()
+                    && !s.taken()
+                    && !self.sending.contains(&s.id)
+                    && (row.filled - s.opened).abs() <= EPS
+            })
+    }
+
     pub(super) fn route<'a>(
         &self,
         g: &Group,
         mut pending: impl Iterator<Item = (&'a str, Option<&'a str>)>,
         current: Option<&str>,
+        independent: &[&str],
     ) -> Action {
         // 撤本组主单不会多占可平量。不能先等待另一组退出或撤单。
         if !g.entry_done {
@@ -125,7 +163,7 @@ impl Book {
                 ));
             }
         }
-        if let Some((id, owner)) = pending.next() {
+        if let Some((id, owner)) = pending.find(|(id, _)| !independent.contains(id)) {
             if let Some(other) = self.groups.values().find(|s| {
                 s.symbol == g.symbol
                     && (s.parent == id
@@ -149,7 +187,7 @@ impl Book {
         if let Some(other) = self.groups.values().find(|s| {
             s.symbol == g.symbol
                 && s.id != g.id
-                && (!s.entry_done
+                && ((!s.entry_done && !independent.contains(&s.parent.as_str()))
                     || s.uncertain_cancel.is_some()
                     || s.unknown_send
                     || s.awaiting_fills)
@@ -211,5 +249,113 @@ impl Account {
             b.commit_groups(self, changes)?;
         }
         Ok(())
+    }
+}
+
+// 证券解冻按每笔归属成交计算，跨周末和节假日只累计交易日。
+impl Group {
+    pub(super) fn sellable(&self, now: crate::runtime::clock::Local) -> Result<f64> {
+        let wait = self
+            .lots
+            .as_ref()
+            .ok_or_else(|| Error::unavailable("缺少退出交易规则"))?
+            .trade_n;
+        if wait == 0 || self.parent.is_empty() {
+            return Ok(self.opened - self.closed);
+        }
+        let mut unlocked = 0.;
+        for fill in self.fills.iter().filter(|f| f.opening) {
+            let ms = model::fill_ms(&fill.time)
+                .ok_or_else(|| Error::unavailable("买入成交日期未核清"))?;
+            let mut date = crate::runtime::clock::local(ms * 1000).date_naive();
+            for _ in 0..wait {
+                date = axile_accounting::calendar::next_trading_day(date)
+                    .ok_or_else(|| Error::unavailable("可卖日期超出交易日历"))?;
+            }
+            if date <= now.date_naive() {
+                unlocked += fill.quantity;
+            }
+        }
+        Ok((unlocked - self.closed).max(0.))
+    }
+
+    // 旧仓分配时记下今仓份额。跨交易日后它和此前的成交一起转为昨仓。
+    pub(super) fn buckets(&self, day: &str) -> Result<(f64, f64)> {
+        let mut today = if self.parent.is_empty() {
+            let (date, n) = self
+                .assigned_today
+                .as_ref()
+                .ok_or_else(|| Error::unavailable("旧保护未记录今昨仓归属"))?;
+            if date == day {
+                *n
+            } else {
+                0.
+            }
+        } else {
+            0.
+        };
+        for f in &self.fills {
+            if f.opening {
+                let trade_day = f.trade_id.split('/').next().unwrap_or_default();
+                let date = if trade_day.is_empty() {
+                    let ms = model::fill_ms(&f.time)
+                        .ok_or_else(|| Error::unavailable("成交交易日未核清"))?;
+                    crate::runtime::schedule::trading_day(crate::runtime::clock::local(ms * 1000))?
+                } else {
+                    trade_day.replace('-', "")
+                };
+                if date == day {
+                    today += f.quantity;
+                }
+            } else {
+                let exit = self
+                    .exits
+                    .iter()
+                    .find(|i| i.order_id.as_ref() == Some(&f.order_id))
+                    .ok_or_else(|| Error::unavailable("退出归属未核清"))?;
+                if exit.offset.is_empty() {
+                    return Err(Error::unavailable("退出今昨仓未核清"));
+                }
+                if exit.offset == "close_today"
+                    && crate::runtime::schedule::trading_day(crate::runtime::clock::local(
+                        exit.created_ms * 1000,
+                    ))? == day
+                {
+                    today -= f.quantity;
+                }
+            }
+        }
+        let yesterday = self.opened - self.closed - today;
+        if today < 0. || yesterday < 0. {
+            return Err(Error::unavailable("今昨仓归属异常"));
+        }
+        Ok((today, yesterday))
+    }
+}
+
+impl Book {
+    pub(super) fn allocate_split(&self, a: &Account, g: &Group) -> Result<(String, f64)> {
+        let day = crate::runtime::schedule::trading_day(a.clock.shanghai())?;
+        let book = a.ledger.lock();
+        let (mut today, mut yesterday) = book
+            .account
+            .futures(&g.symbol, Some(g.long))
+            .and_then(|p| p.available_split(g.long))
+            .map_err(Error::unavailable)?;
+        for prior in self
+            .groups
+            .values()
+            .filter(|p| p.symbol == g.symbol && p.long == g.long)
+        {
+            let mut row = prior.clone();
+            row.reconcile(&book, a.clock.ms());
+            let (td, yd) = row.buckets(&day)?;
+            today -= td;
+            yesterday -= yd;
+        }
+        if today < 0. || yesterday < 0. || today + yesterday < g.opened {
+            return Err(Error::invalid("无法确定可分配今昨仓"));
+        }
+        Ok((day, (g.opened - yesterday).max(0.)))
     }
 }

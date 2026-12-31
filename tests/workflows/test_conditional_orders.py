@@ -7,6 +7,7 @@ import pytest
 
 from axile.algorithms.core.context import AlgorithmContext
 from axile_protocol import account_pb2 as pb
+from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows
 from tests.workflows.test_account_rpc import account_rpc, when_idle
 from tests.workflows.test_execution_lifecycle import snapshot
@@ -45,17 +46,21 @@ async def activated_groups(stub, clock):
 
 @pytest.mark.anyio
 async def test_protection_survives_account_restart_without_client_sync(portfolio, monkeypatch):
-    with monkeypatch.context() as patch:
-        patch.setattr(AlgorithmContext, "submit", protected_buy)
-        async with account_rpc(portfolio) as (stub, _, clock, _):
-            await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
-            buy = pb.ExecuteRequest(command_id="buy", kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
-            await finish(stub, clock, await stub.Execute(buy))
-            group, second = await activated_groups(stub, clock)
-            assert (group.remaining, group.average, group.relation) == (3, 10, "OTOCO")
-            assert second.remaining == 5
-            assert [order.level for order in group.orders[:2]] == pytest.approx([10.03, 9.95])
+    monkeypatch.setattr(AlgorithmContext, "submit", protected_buy)
+    async with account_rpc(portfolio) as (stub, _, clock, _):
+        await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
+        buy = pb.ExecuteRequest(command_id="buy", kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
+        await finish(stub, clock, await when_idle(stub.Execute, buy))
+        group, second = await activated_groups(stub, clock)
+        assert (group.remaining, group.average, group.relation) == (3, 10, "OTOCO")
+        assert second.remaining == 5
+        assert [order.level for order in group.orders[:2]] == pytest.approx([10.03, 9.95])
 
+    # 只有源账户能恢复执行。传送的快照一旦带走活动组，接收端启动也会报单。
+    history = portfolio.with_name("history.db")
+    request = dict(action="export", snapshot=str(history), end_us=1_898_000_000_000_000)
+    native_store_call(portfolio, "transfer_data", request)
+    assert not rows(history, "conditional_group")
     async with account_rpc(portfolio) as (stub, _, clock, _):
         clock.advance_to(clock.time_us() + 62_000_000)
         async with asyncio.timeout(6):
@@ -70,5 +75,4 @@ async def test_protection_survives_account_restart_without_client_sync(portfolio
         (base,) = (await assets(stub)).positions
         assert base.volume == 2
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_SUMMARY)
-        assert frame.HasField("conditional_summary")
-        assert frame.conditional_summary.active == 0
+        assert frame.HasField("conditional_summary") and frame.conditional_summary.active == 0

@@ -28,8 +28,9 @@ function status(s: ConditionalSummary, stale: boolean) {
   if (s.state === 'offline') return '监控已中断'
   if (s.blocked) return `${s.blocked} 个阻断`
   if (s.state === 'recovering') return '恢复核对中'
+  if (s.triggered) return `${s.triggered} 个已触发待处理`
   if (s.state !== 'running') return '监控异常'
-  if (s.executing) return `${s.executing} 个执行中`
+  if (s.executing) return `${s.executing} 个已报在途`
   return s.monitoring ? '监控中' : '等待激活'
 }
 
@@ -57,7 +58,7 @@ function Group({ group: g, initial, paused }: { group: ConditionalGroup; initial
     {expanded && <div className="pb-1 sm:pl-7">
       <p className="flex flex-wrap gap-x-2 break-all"><span>{g.source}</span><span>{g.relation}</span><span>{g.id}</span></p>
       <dl className="my-3 grid grid-cols-2 gap-y-2 sm:grid-cols-4">
-        {([['成交均价', g.average], [basis[g.basis], paused ? undefined : g.latest], ['已平', g.closed], ['退出在途', g.pending]] as const).map(([label, value]) =>
+        {([['成交均价', g.average], [basis[g.basis], paused ? undefined : g.latest], ['已平', g.closed], ['退出在途', g.pending], ['同向持仓', g.held], ['同向可平', g.available], ['各组占用', g.assigned]] as const).map(([label, value]) =>
           <div key={label}><dt>{label}</dt><dd className="mt-0.5 text-sm font-medium text-ink-1">{show(value)}</dd></div>)}
       </dl>
       <div className="grid grid-cols-[1fr_1.65fr_1fr_1fr] gap-x-2 border-b border-line py-1.5">
@@ -77,6 +78,7 @@ function Group({ group: g, initial, paused }: { group: ConditionalGroup; initial
         {g.clearId && <p>清仓执行 {g.clearId}</p>}
         {g.expiresMs && <p>有效期至 {time(g.expiresMs)}</p>}
         {order.triggeredMs && <p>触发于 {time(order.triggeredMs)}　触发时行情 {show(order.evidence)}</p>}
+        {order.quoteMs && <p>触发行情时间 {time(order.quoteMs)}</p>}
         {g.fills.map(fill => <p key={fill.orderId + '/' + fill.tradeId}>
           {fill.opening ? '开仓' : '平仓'}成交 {show(fill.quantity)} × {show(fill.price)}　委托 {fill.orderId} · 成交 {fill.tradeId}
         </p>)}
@@ -100,12 +102,12 @@ export function ConditionalOrders({ accountId }: { accountId: number }) {
   }), [accountId, open])
   const summary = view?.frame.conditionalSummary
   if (!view || !summary || (!summary.active && !open)) return null
-  const warning = view.stale || summary.blocked > 0 || summary.state !== 'running'
+  const warning = view.stale || summary.triggered > 0 || summary.blocked > 0 || summary.state !== 'running'
   const Icon = warning ? TriangleAlert : Radar
   const label = status(summary, view.stale)
   return <>
     <button type="button" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${warning ? 'border-warn/40 bg-warn/10 text-warn hover:bg-warn/15' : 'border-accent/30 bg-accent/10 text-accent hover:bg-accent/15'}`}>
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${warning ? 'border-warn/40 bg-warn-tint text-warn hover:bg-warn/15' : 'border-accent/30 bg-accent/10 text-accent hover:bg-accent/15'}`}>
       <Icon aria-hidden size={14} />条件单 {summary.active} 个 · {label}
     </button>
     <CenteredModal open={open} onClose={() => setOpen(false)} title="条件单" widthClassName="w-[640px]"
@@ -115,7 +117,7 @@ export function ConditionalOrders({ accountId }: { accountId: number }) {
         {warning && <p role="status" className="mb-2 break-words text-warn">{summary.reason || label} · 最近更新 {time(summary.updatedMs)}</p>}
         {!summary.active ? <p className="py-5 text-center">暂无未结束的条件单</p> : !view.detail
           ? <p className="py-5 text-center">{view.stale ? '连接恢复后更新明细' : '正在读取明细…'}</p>
-          : view.frame.conditionalGroups.map((g, i) => <Group group={g} key={g.id} initial={i === 0} paused={view.stale || ['offline', 'recovering'].includes(summary.state) || (summary.state === 'degraded' && !g.reason && !!summary.reason)} />)}
+          : view.frame.conditionalGroups.map((g, i) => <Group group={g} key={g.id} initial={i === 0} paused={view.stale || ['offline', 'recovering'].includes(summary.state) || (summary.state === 'degraded' && !view.frame.conditionalGroups.some(row => row.reason))} />)}
       </div>
     </CenteredModal>
   </>

@@ -14,6 +14,10 @@ impl Account {
         let Ok(_orders) = self.orders.try_lock() else {
             return Ok(());
         };
+        // 调仓收尾会同时关闭流控会话和账本执行上下文，不能在派发中途切换。
+        let Ok(_resources) = self.resources.try_lock() else {
+            return Ok(());
+        };
         let progress = self.execution_frame();
         if progress.kind == "clear_positions" || !self.idle() {
             return Ok(());
@@ -30,8 +34,21 @@ impl Account {
         if !self.ready()? || !self.conditional_open(&g.symbol)? {
             return Ok(());
         }
+        let split = b.state()?.split_positions;
+        let price_hint = b
+            .host
+            .quotes
+            .get(&g.symbol)
+            .and_then(|q| {
+                if g.long {
+                    q.row.2.first().map(|l| l.0)
+                } else {
+                    q.row.3.first().map(|l| l.0)
+                }
+            })
+            .unwrap_or_default();
         let action = {
-            let mut groups = self.conditional.book.lock().unwrap();
+            let groups = self.conditional.book.lock().unwrap();
             if groups
                 .groups
                 .get(&g.id)
@@ -42,31 +59,43 @@ impl Account {
             let action = {
                 let book = self.ledger.lock();
                 let rows = book.pending(Some(&g.symbol));
+                let independent = rows
+                    .iter()
+                    .filter(|r| groups.independent(g, r, price_hint, split))
+                    .map(|r| r.key.1.as_str())
+                    .collect::<Vec<_>>();
                 groups.route(
                     g,
                     rows.iter()
                         .map(|r| (r.key.1.as_str(), book.order_execution(&r.key))),
                     progress.execution_id.as_deref(),
+                    &independent,
                 )
             };
-            let wait = match &action {
-                Action::Wait(reason) => Some(reason),
-                _ => None,
-            };
-            if groups.waits.get(&g.id) != wait {
-                if let Some(reason) = wait {
-                    groups.waits.insert(g.id.clone(), reason.clone());
-                } else {
-                    groups.waits.remove(&g.id);
-                }
-                groups.changed(self);
-            }
             action
         };
-        if matches!(action, Action::Wait(_)) {
+        if let Action::Wait(reason) = action {
+            let held = self
+                .ledger
+                .lock()
+                .position_quantities(&g.symbol)
+                .ok()
+                .map(|(_, _, _, l, s)| if g.long { l } else { s });
+            let free = held.map_or_else(|| "待核对".into(), |n| n.to_string());
+            let elapsed = g
+                .winner
+                .and_then(|i| g.orders[i].triggered_ms)
+                .map_or(0, |at| (self.clock.ms() - at) / 1000);
+            let alert = if elapsed >= 30 {
+                " · 等待已超过 30 秒"
+            } else {
+                ""
+            };
+            self.conditional_wait(&g.id, Some(format!("{reason} · 同向可平 {free}{alert}")));
             return Ok(());
         }
         if let Action::Cancel(ref order) = action {
+            self.conditional_wait(&g.id, None);
             let key = (g.symbol.clone(), order.clone());
             let result = if g.cancel_sent.contains(order) {
                 // 重启也只查单，不重复撤销。
@@ -74,6 +103,7 @@ impl Account {
                     .and_then(|_| b.repair_order_trades(&key, None))
             } else {
                 self.update_group(&g.id, |row| {
+                    row.retry_cancel = None;
                     row.cancel_sent.insert(order.clone());
                     row.log(self.clock.ms(), format!("撤销冲突余单 {order}"));
                     Ok(())
@@ -84,6 +114,24 @@ impl Account {
             };
             if result.is_err() || g.cancel_sent.contains(order) {
                 self.update_group(&g.id, |row| {
+                    if let Err(e) = &result {
+                        if !g.cancel_sent.contains(order) && e.details["cancel_rejected"] == true {
+                            row.cancel_rejected = true;
+                            row.uncertain_cancel = Some(order.clone());
+                            row.log(
+                                self.clock.ms(),
+                                format!("柜台拒绝撤单 {order} · {}", e.message),
+                            );
+                            return Ok(());
+                        }
+                        if !g.cancel_sent.contains(order) && e.details["cancel_unknown"] != true {
+                            row.cancel_sent.remove(order);
+                            let msg = format!("撤单未发出 {} · {}", order, e.message);
+                            row.log(self.clock.ms(), &msg);
+                            row.retry_cancel = Some((msg, self.clock.ms() + 5000));
+                            return Ok(());
+                        }
+                    }
                     row.uncertain_cancel = Some(order.clone());
                     let reason = result.err().map(|e| e.message).unwrap_or_default();
                     row.log(
@@ -100,22 +148,34 @@ impl Account {
             return Ok(());
         }
         b.check_portfolio_orders(Some(&g.symbol))?;
+        let wait_book = || {
+            self.conditional_wait(
+                &g.id,
+                Some(format!(
+                    "已触发，等待有效{}和盘口，尚未报单",
+                    if g.long { "买一" } else { "卖一" }
+                )),
+            )
+        };
         let Some(q) = b.host.quotes.get(&g.symbol) else {
+            wait_book();
             return Ok(());
         };
         if matches!(
             b.state()?.market_status.as_deref(),
             Some("disconnected" | "error" | "recovering")
-        ) || q.valuation_reference
+        ) || q.timestamp < g.price_since
+            || q.valuation_reference
             || q.price_tick.is_some_and(|n| (n - g.tick).abs() > EPS)
             || Validation::new(self)
                 .error(&g.symbol, Some(&q), "order")
                 .is_some()
         {
+            wait_book();
             return Ok(());
         }
         let price = if g.long { q.row.2[0].0 } else { q.row.3[0].0 };
-        let mut qty = self.exit_quantity(g)?;
+        let mut qty = self.exit_quantity(g, price, split)?;
         let state = b.state()?;
         let dual = state.parameter_model == "position_side";
         let offset_model = state.parameter_model == "offset";
@@ -148,17 +208,37 @@ impl Account {
             if let Some(max) = limits.1.into_iter().chain(cap).min() {
                 qty = qty.min(max as f64)
             }
-            (qty, offset) = axile_accounting::futures::plan_close(
-                &self.ledger.lock(),
-                &g.symbol,
-                g.long,
-                qty,
-                &policy,
-            )
-            .map_err(Error::unavailable)?
-            .first()
-            .copied()
-            .ok_or_else(|| Error::unavailable("没有可平数量"))?;
+            if policy.split {
+                let day = crate::runtime::schedule::trading_day(now)?;
+                let (today, yesterday) = g.buckets(&day)?;
+                let today_first = policy
+                    .today_first
+                    .ok_or_else(|| Error::invalid("平仓顺序无效"))?;
+                let use_today = if today_first {
+                    today > 0.
+                } else {
+                    yesterday <= 0.
+                };
+                qty = qty.min(if use_today { today } else { yesterday });
+                offset = if use_today {
+                    "close_today"
+                } else {
+                    "close_yesterday"
+                };
+                self.validate_bucket(g, qty, use_today)?;
+            } else {
+                (qty, offset) = axile_accounting::futures::plan_close(
+                    &self.ledger.lock(),
+                    &g.symbol,
+                    g.long,
+                    qty,
+                    &policy,
+                )
+                .map_err(Error::unavailable)?
+                .first()
+                .copied()
+                .ok_or_else(|| Error::unavailable("没有可平数量"))?;
+            }
             pricing::check_volume(limits, qty, cap)?;
             unit = Some(row.multiplier);
             contract = row.key();
@@ -175,22 +255,61 @@ impl Account {
             handle: 0,
             intent: 0,
         };
+        self.conditional_wait(&g.id, None);
         self.risk.scoped(self, "conditional", || {
             self.send_exit(b, g, order, &contract, unit)
         })
     }
 
-    fn exit_quantity(&self, g: &Group) -> Result<f64> {
+    fn validate_bucket(&self, g: &Group, qty: f64, today: bool) -> Result<()> {
+        let day = crate::runtime::schedule::trading_day(self.clock.shanghai())?;
+        let groups = self.conditional.book.lock().unwrap();
+        let mut assigned = (0., 0.);
+        for row in groups
+            .groups
+            .values()
+            .filter(|r| r.symbol == g.symbol && r.long == g.long)
+        {
+            let (t, y) = row.buckets(&day)?;
+            assigned.0 += t;
+            assigned.1 += y;
+        }
+        let (td, yd) = self
+            .ledger
+            .lock()
+            .account
+            .futures(&g.symbol, Some(g.long))
+            .and_then(|p| p.available_split(g.long))
+            .map_err(Error::unavailable)?;
+        let own = g.buckets(&day)?;
+        if td < assigned.0 || yd < assigned.1 || qty > if today { own.0 } else { own.1 } {
+            return Err(Error::unavailable("今昨仓可平量与各组份额尚未核清"));
+        }
+        Ok(())
+    }
+    fn exit_quantity(&self, g: &Group, price: f64, split: bool) -> Result<f64> {
         let groups = self.conditional.book.lock().unwrap();
         let coverage = groups.coverage(g);
         let ledger = self.ledger.lock();
         ledger.check_submission(&g.symbol)?;
-        if !ledger.pending(Some(&g.symbol)).is_empty() {
+        if ledger
+            .pending(Some(&g.symbol))
+            .iter()
+            .any(|row| !groups.independent(g, row, price, split))
+        {
             return Err(Error::unavailable("仍有冲突委托未核清"));
         }
         let (_, l, s, fl, fs) = ledger.position_quantities(&g.symbol)?;
         let (held, free) = if g.long { (l, fl) } else { (s, fs) };
-        coverage.capacity(g, held, free)
+        let available = g.sellable(self.clock.shanghai())?;
+        if available <= EPS {
+            return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
+        }
+        let capacity = coverage.capacity(g, held, free.min(available))?;
+        g.lots
+            .as_ref()
+            .ok_or_else(|| Error::unavailable("缺少退出交易规则"))?
+            .slice(g.remaining - g.pending, capacity)
     }
 
     fn send_exit(
@@ -211,7 +330,9 @@ impl Account {
             if row.revision != g.revision {
                 return Err(Error::unavailable("平仓前保护组已变化"));
             }
-            row.reserve(self.clock.ms(), sub.quantity, sub.price)
+            let id = row.reserve(self.clock.ms(), sub.quantity, sub.price)?;
+            row.exits.last_mut().unwrap().offset = sub.offset.into();
+            Ok(id)
         })?;
         let request = AxOrderRequest {
             symbol: S::borrow(symbol),
@@ -234,6 +355,9 @@ impl Account {
         let mut authorized = false;
         let mut before = |id: &str| {
             self.current()?;
+            if matches!(sub.offset, "close_today" | "close_yesterday") {
+                self.validate_bucket(g, sub.quantity, sub.offset == "close_today")?;
+            }
             let live = b.host.quotes.get(symbol);
             if !self.ready()?
                 || !self.conditional_open(symbol)?
@@ -243,9 +367,12 @@ impl Account {
                         Some("disconnected" | "error" | "recovering")
                     ))
                 || live.as_ref().is_some_and(|q| {
-                    q.valuation_reference || q.price_tick.is_some_and(|n| (n - g.tick).abs() > EPS)
+                    q.timestamp < g.price_since
+                        || q.valuation_reference
+                        || q.price_tick.is_some_and(|n| (n - g.tick).abs() > EPS)
                 })
-                || self.exit_quantity(g)? + EPS < sub.quantity
+                || self.exit_quantity(g, sub.price, b.state()?.split_positions)? + EPS
+                    < sub.quantity
                 || Validation::new(self)
                     .error(symbol, live.as_ref(), "order")
                     .is_some()
