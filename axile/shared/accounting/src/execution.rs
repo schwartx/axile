@@ -186,12 +186,88 @@ impl SymbolExecution {
     }
 }
 impl Resident {
+    pub(crate) fn check_direct_budget(
+        &self,
+        symbol: &str,
+        side: crate::engine::OrderSide,
+        qty: f64,
+        limits: crate::engine::TradingLimits,
+        hedged: bool,
+        position: crate::resident::PositionQuantities,
+    ) -> LedgerResult<()> {
+        let (buy, opening) = (side.buy(), !side.closing());
+        let (_, long, short, free_long, free_short) = position;
+        let mut pending = 0.;
+        for (key, owner) in &self.session.execution.owned {
+            if key.0 != symbol {
+                continue;
+            }
+            let Some(original) = owner.direct else {
+                return Err(runtime("自主委托归属不明"));
+            };
+            let remainder = self.account.outstanding(key, original.buy());
+            if !hedged && opening && !original.closing() && original.buy() != buy && remainder > 0.
+            {
+                return Err(runtime("净仓账户存在相反方向的开仓挂单"));
+            }
+            if original == side {
+                pending += remainder;
+            }
+        }
+        let capacity = if opening {
+            if !hedged && (if buy { short } else { long }) > 0. {
+                return Err(runtime("净仓账户必须先平反向持仓"));
+            }
+            limits.max_position - if buy { long } else { short }
+        } else if buy {
+            free_short
+        } else {
+            free_long
+        };
+        if !qty.is_finite()
+            || qty <= 0.
+            || qty > limits.max_order
+            || !capacity.is_finite()
+            || qty + pending > capacity + 1e-9
+        {
+            return Err(runtime("自主委托超过持仓授权或可平余量"));
+        }
+        Ok(())
+    }
+
     fn check_budget(&self, symbol: &str, order: &Reservation) -> LedgerResult<()> {
-        let (buy, qty, opening, target) = (order.buy, order.qty, order.opening, order.target);
-        let (current, long, short, free_long, free_short) = self.position_quantities(symbol)?;
+        let (buy, qty, opening) = (order.buy, order.qty, order.opening);
+        let position = self.position_quantities(symbol)?;
+        let (current, long, short, free_long, free_short) = position;
         if !opening && qty > (if buy { free_short } else { free_long }) + 1e-9 {
             return Err(runtime("平仓量超过该方向可平持仓"));
         }
+        let remaining = match order.limit {
+            VolumeLimit::ClearSides => {
+                if buy {
+                    short
+                } else {
+                    long
+                }
+            }
+            VolumeLimit::Target(target) => {
+                if buy {
+                    target - current
+                } else {
+                    current - target
+                }
+            }
+            VolumeLimit::Direct { limits, hedged } => {
+                return self.check_direct_budget(
+                    symbol,
+                    crate::engine::OrderSide::from_order(buy, !opening),
+                    qty,
+                    limits,
+                    hedged,
+                    position,
+                )
+            }
+        };
         let pending: f64 = self
             .session
             .execution
@@ -200,17 +276,6 @@ impl Resident {
             .filter(|k| k.0 == symbol)
             .map(|k| self.account.outstanding(k, buy))
             .sum();
-        let remaining = if order.clear_sides {
-            if buy {
-                short
-            } else {
-                long
-            }
-        } else if buy {
-            target - current
-        } else {
-            current - target
-        };
         if !qty.is_finite()
             || qty <= 0.
             || !remaining.is_finite()
@@ -226,19 +291,26 @@ impl Resident {
         self.serial
     }
 }
+#[derive(Clone, Copy)]
+pub(crate) enum VolumeLimit {
+    Target(f64),
+    ClearSides,
+    Direct {
+        limits: crate::engine::TradingLimits,
+        hedged: bool,
+    },
+}
+
+pub(crate) struct SubmissionBudget {
+    pub limit: VolumeLimit,
+    pub protect: Option<bool>,
+}
+
 impl SymbolExecution {
-    pub(crate) fn reserve(
+    pub(crate) fn budget(
         &self,
-        book: &mut Resident,
-        symbol: &str,
         order: &crate::engine::Submission,
-        token: u64,
-        leg: u64,
-    ) -> LedgerResult<()> {
-        book.check_submission(symbol)?;
-        if book.session.execution.reservations.contains_key(symbol) {
-            return Err(runtime("同品种正在发送委托"));
-        }
+    ) -> LedgerResult<SubmissionBudget> {
         if self.clear_sides && order.side != Some(if order.buy { "SHORT" } else { "LONG" }) {
             return Err(runtime("双向清仓委托方向与持仓不一致"));
         }
@@ -251,13 +323,36 @@ impl SymbolExecution {
                 return Err(runtime("订单开平意图与期货执行计划不一致"));
             }
         }
+        Ok(SubmissionBudget {
+            limit: if self.clear_sides {
+                VolumeLimit::ClearSides
+            } else {
+                VolumeLimit::Target(target)
+            },
+            protect: self.futures.as_ref().and_then(|p| p.protect),
+        })
+    }
+}
+
+impl Resident {
+    pub(crate) fn reserve(
+        &mut self,
+        symbol: &str,
+        order: &crate::engine::Submission,
+        budget: SubmissionBudget,
+        token: u64,
+        leg: u64,
+    ) -> LedgerResult<()> {
+        self.check_submission(symbol)?;
+        if self.session.execution.reservations.contains_key(symbol) {
+            return Err(runtime("同品种正在发送委托"));
+        }
         let reservation = Reservation {
             leg,
             handle: order.handle,
             parent: order.parent.clone(),
-            target,
-            clear_sides: self.clear_sides,
-            protect: self.futures.as_ref().and_then(|p| p.protect),
+            limit: budget.limit,
+            protect: budget.protect,
             token,
             buy: order.buy,
             qty: order.quantity,
@@ -272,8 +367,8 @@ impl SymbolExecution {
             state: SendState::Reserved,
             early_traces: Vec::new(),
         };
-        book.validate_reservation(symbol, &reservation)?;
-        book.session
+        self.validate_reservation(symbol, &reservation)?;
+        self.session
             .execution
             .reservations
             .insert(symbol.into(), reservation);
@@ -543,8 +638,7 @@ pub(crate) struct Reservation {
     pub(crate) leg: u64,
     pub(crate) handle: u64,
     pub(crate) parent: Option<(String, f64)>,
-    target: f64,
-    clear_sides: bool,
+    limit: VolumeLimit,
     protect: Option<bool>,
     pub(crate) token: u64,
     buy: bool,
@@ -560,6 +654,11 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
+    pub(crate) fn direct(&self) -> Option<crate::engine::OrderSide> {
+        matches!(self.limit, VolumeLimit::Direct { .. })
+            .then(|| crate::engine::OrderSide::from_order(self.buy, !self.opening))
+    }
+
     pub(crate) fn release_replacement(&self, symbol: &str, account: &crate::Account) {
         if let Some((id, _)) = &self.parent {
             account.orders[&(symbol.to_owned(), id.clone())]
@@ -729,14 +828,12 @@ impl Resident {
         orders
     }
     // 读仓失败只影响本品种的确认。成交证据和明确的策略错误仍应交付。
-    pub(crate) fn settlement(
+    pub(crate) fn settlement_position(
         &self,
         symbol: &str,
-        task: Option<&SymbolExecution>,
-        rows: &[Evidence],
         degraded: bool,
-    ) -> (f64, crate::execution::Outcome) {
-        let position = if degraded
+    ) -> Option<crate::resident::PositionQuantities> {
+        if degraded
             || self.interruption().is_some()
             || self.blocked()
             || self.session.basis.as_ref().is_some_and(|b| b.degraded)
@@ -744,7 +841,16 @@ impl Resident {
             None
         } else {
             self.position_quantities(symbol).ok()
-        };
+        }
+    }
+    pub(crate) fn settlement(
+        &self,
+        symbol: &str,
+        task: Option<&SymbolExecution>,
+        rows: &[Evidence],
+        degraded: bool,
+    ) -> (f64, crate::execution::Outcome) {
+        let position = self.settlement_position(symbol, degraded);
         let net = position.map_or(f64::NAN, |p| p.0);
         let start = task.and_then(|t| t.baseline).unwrap_or(f64::NAN);
         let target = task.and_then(|t| t.goal());

@@ -16,7 +16,10 @@ pub(super) struct Shutdown {
 }
 
 impl Shutdown {
-    pub(super) fn new(jobs: &[Job], book: &Resident) -> Self {
+    pub(super) fn new<'a>(
+        jobs: impl Iterator<Item = &'a TradingInstance>,
+        book: &Resident,
+    ) -> Self {
         let run = &book.session.execution;
         let sent: HashSet<_> = run
             .owned
@@ -27,7 +30,6 @@ impl Shutdown {
             .collect();
         Self {
             symbols: jobs
-                .iter()
                 .filter(|j| sent.contains(&j.symbol))
                 .map(|j| j.symbol.clone())
                 .collect(),

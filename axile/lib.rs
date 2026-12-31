@@ -36,7 +36,11 @@ use axile_core::runtime;
 mod supervisor;
 pub use account::{settle_follow, settle_stock_fills, Request, Summary};
 #[cfg(all(feature = "runtime", not(feature = "python")))]
-pub use axile_accounting::engine::{Failure, Notice, PositionView, QuoteRequest};
+pub use axile_accounting::engine::{
+    DirectSpec, ExecutionMode, ExecutionRequest, Failure, Notice, OrderOwner, OrderPrice,
+    OrderRequest, OrderSide, PluginInstanceId, PositionSide, PositionView, QuoteRequest,
+    TargetUpdate, TradingApi, TradingEvent, TradingLimits, TradingPermission,
+};
 pub use exchange::{Exchange, Fill, Order};
 pub use market::{Book as OrderBook, Quote, Side, SCALE};
 #[cfg(all(feature = "runtime", not(feature = "python")))]

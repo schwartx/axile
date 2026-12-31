@@ -11,6 +11,7 @@ pub type Input = (
 
 #[derive(Default)]
 pub struct Targets {
+    pub(super) reduction: Option<ExecutionRequest>,
     sides: Option<std::collections::BTreeMap<String, [f64; 2]>>,
     current: Vec<(String, f64)>,
     closed: HashSet<String>,
@@ -25,6 +26,7 @@ impl From<Input> for Targets {
         // 只有按交易所限定的品种（如 DCE.m）需要额外匹配整类合约。
         let product_controls = futures && forbidden.iter().chain(&risk).any(|s| s.contains('.'));
         Self {
+            reduction: None,
             sides: None,
             current,
             closed,
@@ -71,6 +73,16 @@ impl Deadlines {
 }
 
 impl Targets {
+    pub(super) fn scope_reduction(&mut self, request: ExecutionRequest) -> LedgerResult<()> {
+        if self.excluded(&request.symbol) || self.matches(&request.symbol, &self.risk) {
+            return Err(invalid("合约已禁用或需由强制清仓接管"));
+        }
+        self.current = vec![(request.symbol.clone(), 0.)];
+        self.sides = None;
+        self.reduction = Some(request);
+        Ok(())
+    }
+
     pub fn set_sides(&mut self, pairs: std::collections::BTreeMap<String, [f64; 2]>) {
         // 每个合约只请求一次行情。两侧都需按相同规格各自定量，不以净额判断是否需要行情。
         self.current = pairs
@@ -123,7 +135,11 @@ impl Targets {
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         let mut append = |symbol, weight| {
-            if !include(symbol) || !seen.insert(symbol) || self.excluded(symbol) {
+            if self.reduction.as_ref().is_some_and(|r| r.symbol != symbol)
+                || !include(symbol)
+                || !seen.insert(symbol)
+                || self.excluded(symbol)
+            {
                 return;
             }
             let risk = self.matches(symbol, &self.risk);
@@ -154,13 +170,13 @@ impl Targets {
 impl Driver {
     pub(super) fn plan(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
         let opening = (self.stage == Stage::Reprice).then_some(self.jobs.as_slice());
-        let mut rows = self.targets.candidates(&book.held_symbols()?, |symbol| {
+        let mut rows = self.targets()?.candidates(&book.held_symbols()?, |symbol| {
             opening.is_none_or(|jobs| {
                 jobs.iter()
-                    .any(|j| j.symbol == symbol && j.queue == Queue::Open)
+                    .any(|j| j.instance.symbol == symbol && j.queue == Queue::Open)
             })
         });
-        if let Some(deadlines) = &self.targets.deadlines {
+        if let Some(deadlines) = &self.targets()?.deadlines {
             for (symbol, _, _, closed) in &mut rows {
                 if !*closed {
                     *closed = matches!(

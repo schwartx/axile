@@ -75,6 +75,34 @@ impl Command {
 }
 
 impl Account {
+    /// 仅供账户内已授权的触发源使用。执行编号必须与触发时观察到的编号相同。
+    pub fn request_reduction(
+        &self,
+        key: &str,
+        request: axile_accounting::engine::ExecutionRequest,
+    ) -> Result<bool> {
+        let control = self
+            .execution
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|e| e.progress.execution_id.as_deref() == Some(key))
+            .map(|e| e.control.clone())
+            .ok_or_else(|| Error::busy("执行已切换"))?;
+        let executor = control
+            .executor
+            .lock()
+            .unwrap()
+            .upgrade()
+            .ok_or_else(|| Error::busy("执行尚未启动或已经结束"))?;
+        let mut driver = executor.driver();
+        let book = executor.ledger.lock();
+        control.checkpoint(book.interruption())?;
+        let new = driver.request_reduction(&book, key, request)?;
+        control.wake.notify_one();
+        Ok(new)
+    }
+
     pub(super) fn receipt(&self, key: &str) -> Result<Value> {
         let row = db::lookup(
             &self.path,

@@ -4,7 +4,9 @@ use crate::runtime::{
     quota::{counters::Counters, session::Session},
     Account, Error, Result,
 };
-use axile_accounting::engine::{Action, Command, Failure, Notice, Reply, Start};
+use axile_accounting::engine::{
+    Action, Command, ExecutionMode, Failure, Notice, OrderRequest, Reply, TradingPermission,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -13,6 +15,8 @@ use tokio::task::JoinSet;
 #[derive(Default)]
 pub(super) struct AlgorithmState {
     pub name: String,
+    pub previous_algorithm: Option<String>,
+    pub reduction_id: Option<String>,
     pub initial: Option<super::price::PriceData>,
     pub reference: Option<(f64, i64)>,
     pub conversion: Option<Box<axile_accounting::assets::Conversion>>,
@@ -50,6 +54,10 @@ pub trait Algorithms: Send + Sync {
         Ok(false)
     }
     fn launch(self: Arc<Self>, leg: Leg) -> Result<()>;
+    /// 旧宿主仍可通过等待取消通知退出。异步宿主应主动唤醒执行中的任务。
+    fn interrupt(&self, _leg: u64) -> Result<()> {
+        Ok(())
+    }
     fn deliver(&self, notices: Vec<Notice>) -> Result<()>;
     fn close(&self) -> Result<()> {
         Ok(())
@@ -60,6 +68,7 @@ pub trait Algorithms: Send + Sync {
 }
 
 pub struct Leg {
+    pub api: axile_accounting::engine::TradingApi,
     pub run: Arc<Run>,
     pub command: Arc<Command>,
     pub feed: super::feed::SharedFeed,
@@ -71,6 +80,39 @@ impl Leg {
         self.run.control.clock.monotonic()
     }
 
+    pub fn direct(&self) -> bool {
+        matches!(
+            self.api.permission(&self.run.engine.driver()),
+            Ok(TradingPermission::Direct(_))
+        )
+    }
+
+    pub fn holdings(
+        &self,
+    ) -> axile_accounting::resident::LedgerResult<axile_accounting::resident::PositionQuantities>
+    {
+        let engine = &self.run.engine;
+        self.api.position(&engine.driver(), &engine.ledger.lock())
+    }
+
+    /// 自主实例显式给出买卖和开平，仍由 Feed 绑定行情证据、唤醒原执行器。
+    pub fn submit_order(&self, order: OrderRequest, deadline: Option<f64>) -> Result<u64> {
+        let quote = self
+            .run
+            .engine
+            .quotes
+            .get(self.symbol())
+            .ok_or_else(|| Error::unavailable("执行缺少行情快照"))?;
+        let ticket =
+            self.feed
+                .lock()
+                .unwrap()
+                .request(Intent::Direct(order), deadline, Some(quote))?;
+        self.run.control.wake.notify_one();
+        Ok(ticket)
+    }
+
+    /// 仅调仓算法可读取目标执行进度。
     pub fn position(
         &self,
     ) -> axile_accounting::resident::LedgerResult<axile_accounting::engine::PositionView> {
@@ -201,7 +243,7 @@ impl Run {
         let _trace = crate::runtime::trace::observe(self.engine.trace_leg(cmd.leg));
         let launch = matches!(cmd.action, Action::Launch);
         if launch {
-            self.broker.host.streams.remove(&cmd.symbol);
+            self.broker.host.streams.remove(&cmd.symbol, cmd.leg);
         }
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
@@ -268,6 +310,24 @@ impl Run {
         }
         Ok(())
     }
+    fn prepare_reduction(&self, symbol: &str, id: &str) -> Result<()> {
+        let model = self.broker.state()?.parameter_model;
+        let config = serde_json::json!({"method":"SINGLE-MAKER","params":{"price_strategy":"ACTIVE","close_order_type":"LIMIT"}});
+        if self
+            .algorithms
+            .prepare(symbol, &config, &self.session.identity.broker_type, &model)?
+        {
+            return Err(Error::invalid("减仓不能使用行权算法"));
+        }
+        let mut plans = self.strategies.lock().unwrap();
+        let plan = plans
+            .get_mut(symbol)
+            .ok_or_else(|| Error::internal("减仓合约缺少执行规则"))?;
+        plan.reduction_id = Some(id.into());
+        plan.previous_algorithm = Some(std::mem::replace(&mut plan.name, "SINGLE-MAKER".into()));
+        Ok(())
+    }
+
     fn advance(&self) -> Result<(axile_accounting::engine::Batch, bool)> {
         let _trace = crate::runtime::trace::observe(self.engine.owner);
         let mut driver = self.engine.driver();
@@ -327,6 +387,9 @@ impl Run {
             if activity_changed {
                 account.activity_changed();
             }
+            for leg in batch.interrupts {
+                run.algorithms.interrupt(leg)?;
+            }
             if !batch.completed.is_empty() {
                 run.algorithms.deliver(batch.completed)?;
             }
@@ -334,8 +397,17 @@ impl Run {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
                     run.trace_owner(cmd.leg);
-                    let feed = run.broker.host.streams.register(run, &cmd);
+                    let api = run.engine.driver().trading_api(&run.key, cmd.leg)?;
+                    if let Some(id) = &api.owner().request_id {
+                        if let Err(e) = run.prepare_reduction(&cmd.symbol, id) {
+                            run.respond(&cmd, Response::Failed(e.clone(), Failure::from(&e)))?;
+                            run.control.wake.notify_one();
+                            continue;
+                        }
+                    }
+                    let feed = run.broker.host.streams.register(run, api.clone());
                     run.algorithms.clone().launch(Leg {
+                        api,
                         run: run.clone(),
                         command: cmd,
                         feed,
@@ -375,7 +447,7 @@ pub(super) fn drive(
     account: &Account,
     key: &str,
     control: Arc<Control>,
-    start: Start,
+    start: impl Into<ExecutionMode>,
     inputs: Inputs,
 ) -> Result<Value> {
     let session = account
@@ -384,6 +456,51 @@ pub(super) fn drive(
         .ok_or_else(|| Error::internal("缺少账户额度"))?;
     let broker = account.broker()?;
     let market_stream = account.simulation_stream();
+    let algorithms = (account.strategy.algorithms)();
+    let mut start = start.into();
+    let mut strategies = HashMap::new();
+    if let ExecutionMode::Direct(specs) = &mut start {
+        let keys = specs.iter().map(|s| s.symbol.clone()).collect::<Vec<_>>();
+        let mut instruments = broker.specs(&keys)?;
+        let model = broker.state()?.parameter_model;
+        let config = &inputs.algorithm;
+        let name = config["method"]
+            .as_str()
+            .ok_or_else(|| Error::invalid("缺少自主策略名称"))?;
+        for spec in specs {
+            let symbol = &spec.symbol;
+            if !super::planning::allows(
+                &inputs.deadlines,
+                symbol,
+                control.clock.time_us() as f64 / 1e6,
+            ) {
+                return Err(Error::invalid(format!("{symbol} 不在交易时段")));
+            }
+            let instrument = instruments.remove(symbol);
+            let rules = &mut spec.rules;
+            rules.offset = model == "offset";
+            rules.dual = model == "position_side";
+            rules.stock = account.instrument_kind() == "stock";
+            if let Some(row) = &instrument {
+                rules.tick = Some(row.tick);
+            }
+            let rule = super::pricing::rules(inputs.trade_rules.get(symbol), true);
+            let cap = super::pricing::order_cap(&rule["max_single_order_size"])?;
+            super::planning::apply_bounds(symbol, rules, instrument.as_ref(), cap, &inputs)?;
+            if algorithms.prepare(symbol, config, &session.identity.broker_type, &model)? {
+                return Err(Error::invalid("自主交易不支持行权"));
+            }
+            strategies.insert(
+                symbol.clone(),
+                AlgorithmState {
+                    name: name.into(),
+                    tick: rules.tick,
+                    instrument: instrument.map(|row| (row, cap)),
+                    ..Default::default()
+                },
+            );
+        }
+    }
     let engine = Executor::start(
         account,
         broker.host.quotes.clone(),
@@ -401,10 +518,11 @@ pub(super) fn drive(
         session,
         control,
         completed: Default::default(),
-        strategies: Default::default(),
-        algorithms: (account.strategy.algorithms)(),
+        strategies: Mutex::new(strategies),
+        algorithms,
     });
     let engine = &run.engine;
+    *run.control.executor.lock().unwrap() = Arc::downgrade(engine);
     run.trace_owner(engine.owner);
     engine.risk.lock().unwrap().executor = Some(run.control.wake.clone());
     let outcome = account.runtime.block_on(async {

@@ -385,7 +385,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let symbol = &cmd.symbol;
     let a = b.account()?;
     let ledger = &a.ledger;
-    let (conversion, instrument, algorithm, tick) = {
+    let (conversion, instrument, algorithm, tick, reduction_id) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
         (
@@ -393,6 +393,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             s.instrument.clone(),
             s.name.clone(),
             s.tick,
+            s.reduction_id.clone(),
         )
     };
     let (contract, multiplier) = if let Some((row, cap)) = &instrument {
@@ -439,8 +440,17 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             send_wait_seconds = clock.monotonic() - admitted
         );
         check_order(run, cmd, sub, &a, request.tick)?;
-        let mut book = ledger.lock();
-        book.sending(symbol, cmd.ticket, id, multiplier)?;
+        run.engine
+            .driver()
+            .begin_send(
+                &mut ledger.lock(),
+                &run.key,
+                cmd,
+                id,
+                multiplier,
+                clock.monotonic(),
+            )
+            .map_err(|f| Error::blocked(&f.code, f.message))?;
         charge.confirm()?;
         authorized = true;
         Ok(())
@@ -459,7 +469,10 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         let key = receipt.key.clone();
         receipt.info.conversion = conversion;
         book.submitted(symbol, ticket, receipt, a.clock.now())?;
-        let context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
+        let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
+        if let Some(id) = reduction_id {
+            context["reduction_id"] = json!(id);
+        }
         book.remember_metadata(key.clone(), OrderMetadata {
             leg: std::num::NonZeroU64::new(cmd.leg),
             execution_id: Some(run.key.clone()),

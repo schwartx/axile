@@ -32,6 +32,32 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+fn direct_order(
+    side: &str,
+    quantity: f64,
+    price: f64,
+    market: bool,
+) -> PyResult<engine::OrderRequest> {
+    use engine::{OrderPrice, OrderSide::*};
+    let side = match side {
+        "BUY_OPEN" => BuyOpen,
+        "SELL_OPEN" => SellOpen,
+        "BUY_CLOSE" => BuyClose,
+        "SELL_CLOSE" => SellClose,
+        _ => return Err(PyValueError::new_err("必须明确买卖和开平")),
+    };
+    let price = if market {
+        OrderPrice::Market { reference: price }
+    } else {
+        OrderPrice::Limit(price)
+    };
+    Ok(engine::OrderRequest {
+        side,
+        quantity,
+        price,
+    })
+}
+
 struct Algorithms {
     factory: Arc<Py<PyAny>>,
     cache: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
@@ -93,40 +119,33 @@ facts::view! { PyProgress {
 }
 
 impl Callbacks {
-    fn strategy_orders(&self, run: &str, leg: u64) -> PyResult<Vec<u64>> {
-        self.engine
-            .driver()
-            .strategy_orders(&self.engine.ledger.lock(), run, leg)
+    fn strategy_orders(&self) -> PyResult<Vec<u64>> {
+        self.0
+            .api
+            .orders(&self.engine.driver(), &self.engine.ledger.lock())
             .map_err(error)
     }
-    fn strategy_trades(&self, run: &str, leg: u64, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
-        self.engine
-            .driver()
-            .strategy_trades(&self.engine.ledger.lock(), run, leg, handle)
+    fn strategy_trades(&self, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
+        self.0
+            .api
+            .trades(&self.engine.driver(), &self.engine.ledger.lock(), handle)
             .map(views)
             .map_err(error)
     }
-    fn strategy_order(&self, run: &str, leg: u64, handle: u64) -> PyResult<PyOrderState> {
-        self.engine
-            .driver()
-            .strategy_order(&self.engine.ledger.lock(), run, leg, handle)
+    fn strategy_order(&self, handle: u64) -> PyResult<PyOrderState> {
+        self.0
+            .api
+            .order(&self.engine.driver(), &self.engine.ledger.lock(), handle)
             .map(|row| PyOrderState { row })
             .map_err(error)
     }
-    fn request_exercise(
-        &self,
-        run: &str,
-        leg: u64,
-        request: (String, u64, bool, f64),
-        deadline: f64,
-    ) -> PyResult<u64> {
+    fn request_exercise(&self, request: (String, u64, bool, f64), deadline: f64) -> PyResult<u64> {
         let (action, qty, check, interval) = request;
-        self.engine
-            .driver()
+        self.0
+            .api
             .request(
+                &mut self.engine.driver(),
                 &mut self.engine.ledger.lock(),
-                run,
-                leg,
                 Intent::Exercise(action, qty, check, interval),
                 Some(deadline),
             )

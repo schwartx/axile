@@ -57,15 +57,8 @@ impl Leg {
                 .stop_requested(book.interruption())
                 .is_none()
                 .then(|| run.control.clock.monotonic());
-            driver
-                .watch(
-                    &mut book,
-                    &run.key,
-                    self.id,
-                    condition(&feed),
-                    deadline,
-                    now,
-                )
+            feed.api
+                .watch(&mut driver, &mut book, condition(&feed), deadline, now)
                 .map_err(super::ledger::error)?
         };
         match watch {
@@ -261,17 +254,25 @@ impl Leg {
             .map(|row| PyProgress { row })
             .map_err(super::ledger::error)
     }
+    fn _position(&self) -> PyResult<super::PyQuantities> {
+        self.run
+            .get()
+            .0
+            .holdings()
+            .map(|row| super::PyQuantities { row })
+            .map_err(super::ledger::error)
+    }
     fn _orders(&self) -> PyResult<Vec<u64>> {
         let r = self.run.get();
-        r.strategy_orders(&r.key, self.id)
+        r.strategy_orders()
     }
     fn _order(&self, handle: u64) -> PyResult<PyOrderState> {
         let r = self.run.get();
-        r.strategy_order(&r.key, self.id, handle)
+        r.strategy_order(handle)
     }
     fn _trades(&self, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
         let r = self.run.get();
-        r.strategy_trades(&r.key, self.id, handle)
+        r.strategy_trades(handle)
     }
     fn _open_stream(&self) -> PyResult<u64> {
         self.check()?;
@@ -332,6 +333,19 @@ impl Leg {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.wait(py, deadline, |_| Condition::Trade)
     }
+    fn _submit_direct<'py>(
+        &self,
+        py: Python<'py>,
+        side: &str,
+        quantity: f64,
+        price: f64,
+        market: bool,
+        quote: Py<PriceData>,
+        deadline: Option<f64>,
+    ) -> PyResult<(u64, Bound<'py, PyAny>)> {
+        let order = super::direct_order(side, quantity, price, market)?;
+        self.request(py, Intent::Direct(order), deadline, Some(quote))
+    }
     fn _submit<'py>(
         &self,
         py: Python<'py>,
@@ -382,7 +396,7 @@ impl Leg {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.check()?;
         let r = self.run.get();
-        let ticket = r.request_exercise(&r.key, self.id, request, deadline)?;
+        let ticket = r.request_exercise(request, deadline)?;
         Callbacks::suspend(self.run.bind(py), ticket, self.id)
     }
 }

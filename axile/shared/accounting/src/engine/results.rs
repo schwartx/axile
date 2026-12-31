@@ -179,15 +179,18 @@ impl Driver {
             ));
         }
         for job in &self.jobs {
-            let (orders, evidence) = book.result_orders(Some(&job.symbol));
-            let task = job.plan.baseline.map(|_| &job.plan);
-            let start = job.plan.baseline;
-            let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
-            let (net, outcome) = book.settlement(&job.symbol, task, &evidence, degraded);
+            let (orders, evidence) = book.result_orders(Some(&job.instance.symbol));
+            let task = job.target.plan.baseline.map(|_| &job.target.plan);
+            let start = job.target.plan.baseline;
+            let previous = job.reduction.as_ref().and_then(|r| r.original_target);
+            let target = previous
+                .or(job.opening)
+                .or_else(|| task.and_then(|t| t.goal()));
+            let (net, outcome) = book.settlement(&job.instance.symbol, task, &evidence, degraded);
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
-            let mut failure = job.error.clone();
-            let resting = job.resting && !terminal;
+            let mut failure = job.instance.error.clone();
+            let resting = job.instance.resting && !terminal;
             if failure.is_none() {
                 failure = if rejected {
                     Some(Failure::failed("报单被拒绝"))
@@ -198,19 +201,21 @@ impl Driver {
                     ))
                 } else if !terminal {
                     Some(Failure::failed("订单最终状态尚未确认（含撤单结果未知）"))
-                } else if job.option {
-                    (!job.leg.exercise_done && target.is_some_and(|v| v > 0.))
+                } else if job.instance.option {
+                    (!job.instance.exercise_done && target.is_some_and(|v| v > 0.))
                         .then(|| Failure::failed("期权指令未确认"))
                 } else if confirmed == Some(false) || actual.is_none() {
                     Some(refresh.cloned().unwrap_or_else(|| {
                         Failure::blocked("COMMON.POSITION.UNCONFIRMED", "最终持仓尚未确认")
                     }))
                 } else if !reached || job.opening.is_some() {
+                    let effective = job.opening.or_else(|| task.and_then(|t| t.goal()));
                     Some(Failure::blocked(
                         "COMMON.TARGET.NOT_REACHED",
-                        match (actual, target) {
-                            (Some(_), Some(0.0)) if job.plan.clear_sides => {
-                                let (_, long, short, ..) = book.position_quantities(&job.symbol)?;
+                        match (actual, effective) {
+                            (Some(_), Some(0.0)) if job.target.plan.clear_sides => {
+                                let (_, long, short, ..) =
+                                    book.position_quantities(&job.instance.symbol)?;
                                 format!("清仓未完成，剩余多仓 {long}，空仓 {short}")
                             }
                             (Some(net), Some(goal)) => {
@@ -219,12 +224,17 @@ impl Driver {
                             _ => "目标未完成".to_owned(),
                         },
                     ))
+                } else if previous.is_some() {
+                    Some(Failure::blocked(
+                        "COMMON.TARGET.PREEMPTED",
+                        "原调仓目标已被接管，减仓目标已完成",
+                    ))
                 } else {
                     None
                 };
             }
             let status = match &failure {
-                None if orders.is_empty() && !job.leg.exercise_done => "NOOP",
+                None if orders.is_empty() && !job.instance.exercise_done => "NOOP",
                 None => "SUCCEEDED",
                 Some(_) if progress && task.is_some() => "PARTIAL",
                 Some(f)
@@ -234,24 +244,67 @@ impl Driver {
                 }
                 Some(_) => "FAILED",
             };
-            let quantities = if job.option {
+            let quantities = if job.instance.option {
                 (None, target, None, None, None)
             } else {
                 (start, target, actual, expected, confirmed)
             };
             rows.push((
-                job.symbol.clone(),
+                job.instance.symbol.clone(),
                 status,
                 quantities,
                 failure.map(|f| (f.code, f.message)),
                 orders,
             ));
         }
+        for direct in &self.direct {
+            let instance = &direct.instance;
+            let symbol = &instance.symbol;
+            let (orders, evidence) = book.result_orders(Some(symbol));
+            let net = book
+                .settlement_position(symbol, degraded)
+                .map_or(f64::NAN, |p| p.0);
+            let (expected, confirmed, terminal, progress, rejected, _) =
+                crate::execution::outcome(direct.baseline, net, None, &evidence);
+            let failure = instance.error.clone().or_else(|| {
+                if rejected {
+                    Some(Failure::failed("自主委托被拒绝"))
+                } else if !terminal || !net.is_finite() || confirmed == Some(false) {
+                    Some(Failure::blocked(
+                        "COMMON.POSITION.UNCONFIRMED",
+                        "自主交易终态或持仓未核清",
+                    ))
+                } else {
+                    None
+                }
+            });
+            let status = match &failure {
+                None if orders.is_empty() => "NOOP",
+                None => "SUCCEEDED",
+                Some(_) if progress => "PARTIAL",
+                Some(f) if f.blocked => "BLOCKED",
+                Some(_) => "FAILED",
+            };
+            rows.push((
+                symbol.clone(),
+                status,
+                (
+                    Some(direct.baseline),
+                    None,
+                    (net.is_finite() && confirmed != Some(false)).then_some(net),
+                    expected,
+                    confirmed,
+                ),
+                failure.map(|f| (f.code, f.message)),
+                orders,
+            ));
+        }
         if self.clearing && refresh.is_none() {
+            let targets = self.targets()?;
             let mut remaining: Vec<_> = book
                 .held_symbols()?
                 .into_iter()
-                .filter(|s| !self.targets.excluded(s) && !rows.iter().any(|r| &r.0 == s))
+                .filter(|s| !targets.excluded(s) && !rows.iter().any(|r| &r.0 == s))
                 .collect();
             remaining.sort_unstable();
             for s in remaining {
@@ -287,11 +340,14 @@ impl Driver {
             .into_iter()
             .map(|row| {
                 let plan = self.evidence.get(&row.0);
-                let decision = crate::conclusion::decision(
+                let mut decision = crate::conclusion::decision(
                     &row,
-                    plan.is_some_and(|p| p.strategy),
+                    !self.direct.is_empty() || plan.is_some_and(|p| p.strategy),
                     plan.is_some(),
                 );
+                if !self.direct.is_empty() {
+                    decision.confirmation = false;
+                }
                 let sizing = plan
                     .and_then(|p| p.sizing.as_ref())
                     .filter(|s| s.mode != "delta")

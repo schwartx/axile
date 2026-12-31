@@ -1,7 +1,7 @@
 //! 交易算法订阅的逐笔行情与决策快照。
 use super::{driver::Run, executor::Executor};
 use crate::runtime::price::PriceData;
-use axile_accounting::engine::{Command, Intent};
+use axile_accounting::engine::{Intent, TradingApi, TradingEvent};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 type MarketTrade = (i64, f64, f64, bool);
@@ -49,16 +49,20 @@ pub type SharedFeed = Arc<Mutex<Feed>>;
 pub struct Streams(Mutex<HashMap<String, SharedFeed>>);
 
 impl Streams {
-    pub fn register(&self, run: &Run, cmd: &Command) -> SharedFeed {
-        let feed = Arc::new(Mutex::new(Feed::new(run, cmd)));
-        self.0
-            .lock()
-            .unwrap()
-            .insert(cmd.symbol.clone(), feed.clone());
+    pub fn register(&self, run: &Run, api: TradingApi) -> SharedFeed {
+        let symbol = api.owner().symbol.clone();
+        let feed = Arc::new(Mutex::new(Feed::new(run, api)));
+        self.0.lock().unwrap().insert(symbol, feed.clone());
         feed
     }
-    pub fn remove(&self, symbol: &str) {
-        self.0.lock().unwrap().remove(symbol);
+    pub fn remove(&self, symbol: &str, leg: u64) {
+        let mut feeds = self.0.lock().unwrap();
+        if feeds
+            .get(symbol)
+            .is_some_and(|f| f.lock().unwrap().api.owner().instance.get() == leg)
+        {
+            feeds.remove(symbol);
+        }
     }
     pub fn clear(&self) {
         self.0.lock().unwrap().clear();
@@ -69,7 +73,7 @@ impl Streams {
     pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<PriceData> {
         let feed = self.get(symbol)?;
         let feed = feed.lock().unwrap();
-        if feed.leg != leg {
+        if feed.api.owner().instance.get() != leg {
             return None;
         }
         feed.decisions.get(&ticket).cloned()
@@ -99,9 +103,7 @@ impl Streams {
 
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
 pub struct Feed {
-    run: String,
-    leg: u64,
-    symbol: String,
+    pub api: TradingApi,
     engine: Arc<Executor>,
     wake: Arc<tokio::sync::Notify>,
     unread: bool,
@@ -113,11 +115,9 @@ pub struct Feed {
 }
 
 impl Feed {
-    fn new(run: &Run, cmd: &Command) -> Self {
+    fn new(run: &Run, api: TradingApi) -> Self {
         Self {
-            run: run.key.clone(),
-            leg: cmd.leg,
-            symbol: cmd.symbol.clone(),
+            api,
             engine: run.engine.clone(),
             wake: run.control.wake.clone(),
             unread: false,
@@ -129,16 +129,17 @@ impl Feed {
         }
     }
     fn notify(&self, trade: bool) {
-        if self
-            .engine
-            .driver()
-            .market_event(&self.run, self.leg, trade)
-        {
+        let event = if trade {
+            TradingEvent::MarketTrade
+        } else {
+            TradingEvent::Quote
+        };
+        if self.api.notify(&mut self.engine.driver(), event) {
             self.wake.notify_one();
         }
     }
     fn quote(&mut self, data: &PriceData, pushed: bool) {
-        debug_assert_eq!(data.row.0, self.symbol);
+        debug_assert_eq!(data.row.0, self.api.owner().symbol);
         self.volume.observe(data, pushed);
         if !pushed {
             return;
@@ -166,7 +167,7 @@ impl Feed {
     }
     pub fn latest(&mut self) -> Option<PriceData> {
         self.unread = false;
-        self.engine.quotes.get(&self.symbol)
+        self.engine.quotes.get(&self.api.owner().symbol)
     }
     pub fn open_stream(&mut self) -> u64 {
         self.serial += 1;
@@ -219,7 +220,7 @@ impl Feed {
         let q = self
             .engine
             .quotes
-            .get(&self.symbol)
+            .get(&self.api.owner().symbol)
             .ok_or("无市场量观测起点")?;
         self.volume = if q.volume_is_cumulative {
             let Some(n) = q.known_volume().filter(|n| *n >= 0.) else {
@@ -246,10 +247,9 @@ impl Feed {
         deadline: Option<f64>,
         quote: Option<PriceData>,
     ) -> crate::runtime::Result<u64> {
-        let ticket = self.engine.driver().request(
+        let ticket = self.api.request(
+            &mut self.engine.driver(),
             &mut self.engine.ledger.lock(),
-            &self.run,
-            self.leg,
             intent,
             deadline,
         )?;

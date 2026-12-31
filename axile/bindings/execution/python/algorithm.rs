@@ -89,8 +89,19 @@ impl Algorithms {
 
 #[pymethods]
 impl Callbacks {
+    #[getter]
+    fn direct(&self) -> bool {
+        self.0.direct()
+    }
+    #[getter]
+    fn instance_id(&self) -> u64 {
+        self.0.command.leg
+    }
     fn withdraw(&self, leg: u64, ticket: u64) {
-        self.engine.driver().withdraw(&self.key, leg, ticket);
+        if leg != self.0.command.leg {
+            return;
+        }
+        self.0.api.withdraw(&mut self.engine.driver(), ticket);
         self.control.wake.notify_one();
     }
     fn finished(&self, task: &Bound<'_, PyAny>) {
@@ -158,6 +169,16 @@ impl axile_core::runtime::execution::driver::Algorithms for Algorithms {
                 .get_or_try_init(py, || self.factory.call0(py))?
                 .clone_ref(py);
             runner.call_method1(py, "launch", (Callbacks(leg, self),))?;
+            Ok(())
+        })
+        .map_err(from_py)
+    }
+
+    fn interrupt(&self, leg: u64) -> Result<()> {
+        Python::attach(|py| {
+            if let Some(runner) = self.runner.get(py) {
+                runner.call_method1(py, "interrupt", (leg,))?;
+            }
             Ok(())
         })
         .map_err(from_py)
