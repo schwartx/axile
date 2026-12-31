@@ -57,7 +57,6 @@ impl Account {
         let mut authorized = false;
         let mut send = || {
             broker.send(charge.session(), &request, &mut |id| {
-                broker.check_portfolio_orders(Some(symbol))?;
                 authorize(id)?;
                 charge.confirm()?;
                 authorized = true;

@@ -31,7 +31,17 @@ impl ReadOnlyOrders {
 
 impl Broker {
     pub fn check_portfolio_orders(&self, symbol: Option<&str>) -> Result<()> {
-        self.host.read_only_orders.lock().unwrap().check(symbol)
+        self.portfolio_orders(symbol).map(drop)
+    }
+
+    // 临发时按账本、只读委托的顺序加锁，与常驻恢复相同。
+    pub(in crate::runtime) fn portfolio_orders(
+        &self,
+        symbol: Option<&str>,
+    ) -> Result<std::sync::MutexGuard<'_, ReadOnlyOrders>> {
+        let view = self.host.read_only_orders.lock().unwrap();
+        view.check(symbol)?;
+        Ok(view)
     }
 
     pub fn specs(&self, keys: &[String]) -> Result<crate::instrument::Rows> {

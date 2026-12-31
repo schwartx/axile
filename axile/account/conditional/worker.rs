@@ -438,7 +438,11 @@ impl Account {
                 let book = self.ledger.lock();
                 let held = book
                     .reconciled_position(&g.symbol)
-                    .filter(|_| !book.session.has_active(&g.symbol))
+                    .filter(|_| {
+                        !book.session.has_active(&g.symbol)
+                            && !book.awaiting_receipt(&g.symbol)
+                            && broker.check_portfolio_orders(Some(&g.symbol)).is_ok()
+                    })
                     .map(|(_, l, s, ..)| if g.long { l } else { s });
                 g.confirm_clear(now, held);
             }

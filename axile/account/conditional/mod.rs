@@ -587,9 +587,10 @@ impl Account {
         clear: bool,
         attached: Option<&str>,
         id: &str,
+        begin: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if clear {
-            return Ok(());
+            return begin();
         }
         let mut b = self.conditional.book.lock().unwrap();
         if !b.unsaved.is_empty() {
@@ -615,7 +616,8 @@ impl Account {
             g.log(self.clock.ms(), format!("主单发送授权 {id}"));
             b.commit(self, g)?;
         }
-        Ok(())
+        // 触发决策和本地发送登记互斥。登记后释放锁，柜台调用及回报不持锁。
+        begin()
     }
     pub(super) fn parent_receipt(
         &self,

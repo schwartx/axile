@@ -60,6 +60,9 @@ impl Account {
             }
             let action = {
                 let book = self.ledger.lock();
+                if book.awaiting_receipt(&g.symbol) {
+                    return Err(Error::unavailable("等待同合约报单回执"));
+                }
                 let rows = book.pending(Some(&g.symbol));
                 let independent = rows
                     .iter()
@@ -326,18 +329,22 @@ impl Account {
             .ok_or_else(|| Error::unavailable("额度会话不可用"))?;
         let symbol = g.symbol.as_str();
         let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
-        let intent = self.update_group(&g.id, |row| {
+        // 流控等待期间原执行可能先取得同合约的发送占用。此时只等待，
+        // 不能把一次本地竞争记成柜台拒单，或持久化并不存在的退出意图。
+        let token = self.ledger.lock().reserve_reduction(symbol, &sub)?;
+        let intent = match self.update_group(&g.id, |row| {
             if row.revision != g.revision {
                 return Err(Error::unavailable("平仓前保护组已变化"));
             }
             let id = row.reserve(self.clock.ms(), sub.quantity, sub.price)?;
             row.exits.last_mut().unwrap().offset = sub.offset.into();
             Ok(id)
-        })?;
-        let reservation = self.ledger.lock().reserve_reduction(symbol, &sub);
-        let token = match reservation {
-            Ok(token) => token,
-            Err(e) => return self.exit_failure(g, false, e.into()),
+        }) {
+            Ok(id) => id,
+            Err(e) => {
+                self.ledger.lock().fail_send(symbol, token, true)?;
+                return Err(e);
+            }
         };
         let placement = Placement {
             symbol,
@@ -358,16 +365,16 @@ impl Account {
                 self.validate_bucket(g, sub.quantity, sub.offset == "close_today")?;
             }
             let live = b.host.quotes.get(symbol);
+            let state = b.state()?;
             if !self.ready()?
                 || !self.conditional_open(symbol)?
-                || (self.plugin.manifest["signal"] != true && !b.state()?.market_available())
+                || (self.plugin.manifest["signal"] != true && !state.market_available())
                 || live.as_ref().is_some_and(|q| {
                     q.timestamp < g.price_since
                         || q.valuation_reference
                         || q.price_tick.is_some_and(|n| (n - g.tick).abs() > EPS)
                 })
-                || self.exit_quantity(g, sub.price, b.state()?.split_positions)? + EPS
-                    < sub.quantity
+                || self.exit_quantity(g, sub.price, state.split_positions)? + EPS < sub.quantity
                 || Validation::new(self)
                     .error(symbol, live.as_ref(), "order")
                     .is_some()
@@ -386,7 +393,9 @@ impl Account {
             if !id.is_empty() {
                 self.record_exit_id(g, id)?;
             }
-            self.ledger.lock().sending(symbol, token, id, unit)?;
+            let mut book = self.ledger.lock();
+            let _view = b.portfolio_orders(Some(symbol))?;
+            book.sending(symbol, token, id, unit)?;
             Ok(())
         };
         self.place_order(

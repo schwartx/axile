@@ -456,22 +456,22 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             run.inputs.trigger == "empty_positions",
             group.as_deref(),
             id,
-        )?;
-        {
-            let driver = run.engine.driver();
-            let mut book = ledger.lock();
-            let mut begin = || {
-                driver
-                    .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
-                    .map_err(|f| Error::blocked(&f.code, f.message))
-            };
-            if let Some((permit, opening)) = guard {
-                permit.with_authority(symbol, opening, begin)?;
-            } else {
-                begin()?;
-            }
-        }
-        Ok(())
+            || {
+                let driver = run.engine.driver();
+                let mut book = ledger.lock();
+                let _view = b.portfolio_orders(Some(symbol))?;
+                let mut begin = || {
+                    driver
+                        .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
+                        .map_err(|f| Error::blocked(&f.code, f.message))
+                };
+                if let Some((permit, opening)) = guard {
+                    permit.with_authority(symbol, opening, begin)
+                } else {
+                    begin()
+                }
+            },
+        )
     };
     a.place_order(b, charge, placement, before, |result, unknown| {
         if let Some(group) = &group {
