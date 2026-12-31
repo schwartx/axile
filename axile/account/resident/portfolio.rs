@@ -1,0 +1,150 @@
+//! 组合只发布定量后的基准。做 T 的浮动仓位不进入下一轮基准差额。
+use super::{
+    host::{Assignment, Base},
+    *,
+};
+use crate::runtime::execution::driver::Run;
+use axile_accounting::engine::{Candidate, Summary};
+use axile_accounting::execution::same;
+use axile_storage::resident::{Decision, Mode};
+use serde_json::json;
+
+impl Account {
+    pub(in crate::runtime) fn enhanced_symbols(&self) -> Vec<String> {
+        self.host
+            .assignments()
+            .into_iter()
+            .filter(|a| a.base.is_some())
+            .map(|a| a.symbol)
+            .collect()
+    }
+
+    // 整户清仓和停用后的首轮执行在旧单扫描之前取回全部常驻委托。
+    pub(in crate::runtime) fn prepare_portfolio(&self, clear: bool) -> Result<()> {
+        let _gate = self.host.gate.write().unwrap();
+        self.recover_resident_orders(self.require_ready()?.as_ref(), true)?;
+        if !self.host.waiting.lock().unwrap().is_empty() {
+            return Err(Error::unavailable("仍有未核清的常驻委托，不能开始调仓"));
+        }
+        let release = clear || self.config.lock().unwrap()["is_started"] != true;
+        let mut owners = Vec::new();
+        for a in self.host.assignments() {
+            if release {
+                self.retire_resident(&a)?;
+            } else {
+                owners.push(a.owner);
+            }
+        }
+        self.ledger.lock().preserve_managed(&owners);
+        Ok(())
+    }
+
+    pub(in crate::runtime) fn route_bases(
+        &self,
+        run: &Run,
+        candidates: &[Candidate],
+    ) -> Result<()> {
+        let _gate = self.host.gate.write().unwrap();
+        let entries = self.host.assignments();
+        let continuing = |symbol: &str| entries.iter().find(|a| a.symbol == symbol);
+        let protected = self.conditional.resident_symbols();
+        if entries.is_empty() && protected.is_empty() {
+            return Ok(());
+        }
+        for (symbol, weight, risk, closed) in candidates {
+            if *closed {
+                // 闭市时不能撤平，已清零或转入风控的旧授权不能在开市后自行复活。
+                if *risk || same(*weight, 0.) {
+                    if let Some(a) = continuing(symbol) {
+                        self.retire_resident(a)?;
+                    }
+                }
+                continue;
+            }
+            let target = run.engine.driver().base_target(symbol);
+            if let Some(a) = continuing(symbol) {
+                let Some(base) = &a.base else {
+                    continue;
+                };
+                if !risk
+                    && target
+                        .is_some_and(|(net, sides)| same(base.target, net) && base.sides == sides)
+                {
+                    run.engine
+                        .driver()
+                        .retain_base(&self.ledger.lock(), symbol)?;
+                    continue;
+                }
+                if target.is_none() && !risk && !same(*weight, 0.) {
+                    continue;
+                }
+                // 在任何柜台调用之前撤权并使旧检查点失效。只有需要交接的合约返回扫描范围。
+                self.retire_resident(a)?;
+                run.engine.driver().reclaim(&mut self.ledger.lock(), symbol);
+            }
+            if protected.contains(symbol) && run.inputs.trigger != "empty_positions" {
+                run.engine
+                    .driver()
+                    .defer_base(symbol, "现有条件单仍占用本合约，等待保护结束后重新调仓");
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::runtime) fn stage_bases(
+        &self,
+        run: &Run,
+        summary: &Summary,
+        execution: &str,
+    ) -> Result<Vec<Value>> {
+        let config = self.config.lock().unwrap().clone();
+        if config["is_started"] != true || summary.unavailable {
+            return Ok(Vec::new());
+        }
+        let d = Decision::parse(&config["decision"])?;
+        if d.mode != Mode::Portfolio || d.instances.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for (row, _, _) in &summary.rows {
+            let symbol = &row.0;
+            if !matches!(row.1, "NOOP" | "SUCCEEDED") || row.3.is_some() {
+                continue;
+            }
+            let Some(binding) = d.instances.get(symbol) else {
+                continue;
+            };
+            let Some((target, sides)) = run.engine.driver().base_target(symbol) else {
+                continue;
+            };
+            if same(target, 0.) || self.protection_took_over(execution, symbol)? {
+                continue;
+            }
+            let book = self.ledger.lock();
+            let Some((net, long, short, ..)) = book.reconciled_position(symbol) else {
+                continue;
+            };
+            if book.session.has_active(symbol)
+                || book.sending_on(symbol)
+                || !same(net, target)
+                || sides.is_some_and(|(l, s)| !same(l, long) || !same(s, short))
+            {
+                continue;
+            }
+            let assignment = Assignment {
+                owner: format!("resident-{}", crate::runtime::id()),
+                symbol: symbol.clone(),
+                plugin: binding.plugin.clone(),
+                base: Some(Base {
+                    version: execution.into(),
+                    target,
+                    long,
+                    short,
+                    sides,
+                }),
+            };
+            out.push(json!(assignment));
+        }
+        Ok(out)
+    }
+}

@@ -1,0 +1,409 @@
+//! 账户只保管插件授权和基准目标。行情与交易事实始终沿用账户的 Quotes 和 Ledger。
+use super::*;
+use crate::runtime::{execution::native, Topic};
+use axile_storage::resident::{self as store, Binding, Decision, Handoff, Mode};
+use serde_json::{json, Map};
+use std::sync::RwLock;
+
+pub(in crate::runtime) fn validate_config(
+    data: &Map<String, Value>,
+    current: &Value,
+) -> Result<()> {
+    let field = |k: &str| data.get(k).unwrap_or(&current[k]);
+    if field("decision").is_null() {
+        return Ok(());
+    }
+    let d = Decision::parse(field("decision")).map_err(|e| Error::invalid(e.to_string()))?;
+    d.validate(field("portfolio_id"), field("is_started") == true)
+        .map_err(|e| Error::invalid(e.to_string()))?;
+    if d.instances.is_empty()
+        || data.get("is_started") == Some(&Value::Bool(false)) && !data.contains_key("decision")
+    {
+        return Ok(());
+    }
+    let broker = field("broker_type").as_str().unwrap_or_default();
+    let market = field("market").as_str().unwrap_or_default();
+    let (model, _) = crate::broker_registry::algorithm_context(broker, market, vec![])?;
+    for binding in d.instances.values() {
+        native::validate_resident(
+            binding,
+            kind(d.mode),
+            broker,
+            model.as_deref().unwrap_or_default(),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn kind(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Strategy => "strategy",
+        Mode::Portfolio => "algorithm",
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Base {
+    pub version: String,
+    pub target: f64,
+    pub long: f64,
+    pub short: f64,
+    pub sides: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Assignment {
+    pub owner: String,
+    pub symbol: String,
+    pub plugin: String,
+    pub base: Option<Base>,
+}
+
+#[derive(Default)]
+pub(in crate::runtime) struct Host {
+    // 读锁只覆盖账户侧命令，不在调用外部插件时持有。交接取得写锁即已收齐发送回执。
+    pub(in crate::runtime) gate: RwLock<()>,
+    instances: Mutex<BTreeMap<String, Entry>>,
+    pub(super) waiting: Mutex<BTreeMap<String, String>>,
+    pub(in crate::runtime) orders: std::sync::atomic::AtomicBool,
+}
+
+struct Entry {
+    assignment: Assignment,
+    handle: Option<Handle>,
+    error: Option<String>,
+}
+
+impl Host {
+    pub(in crate::runtime) fn clear_assignments(&self) {
+        self.instances.lock().unwrap().clear();
+    }
+    pub(in crate::runtime) fn disarm(&self) {
+        for entry in self.instances.lock().unwrap().values_mut() {
+            if let Some(handle) = entry.handle.take() {
+                handle.stop();
+            }
+        }
+    }
+
+    pub(super) fn is_generation(&self, a: &Assignment, generation: u64) -> bool {
+        self.instances
+            .lock()
+            .unwrap()
+            .get(&a.symbol)
+            .and_then(|e| e.handle.as_ref())
+            .is_some_and(|h| h.0.generation == generation && h.0.live())
+    }
+
+    pub(super) fn current(&self, assignment: &Assignment) -> bool {
+        !self
+            .waiting
+            .lock()
+            .unwrap()
+            .contains_key(&assignment.symbol)
+            && self
+                .instances
+                .lock()
+                .unwrap()
+                .get(&assignment.symbol)
+                .is_some_and(|e| e.assignment.owner == assignment.owner)
+    }
+
+    pub(super) fn assignments(&self) -> Vec<Assignment> {
+        self.instances
+            .lock()
+            .unwrap()
+            .values()
+            .map(|e| e.assignment.clone())
+            .collect()
+    }
+}
+
+impl Account {
+    pub(in crate::runtime) fn require_portfolio(&self) -> Result<()> {
+        if self.config.lock().unwrap()["decision"]["mode"] == "strategy" {
+            return Err(Error::invalid("独立策略账户不受理组合调仓"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::runtime) fn check_handoff(
+        &self,
+        current: &Value,
+        patch: &Value,
+        accept: &Value,
+    ) -> Result<()> {
+        let old = Decision::parse(&current["decision"])?;
+        let next = Decision::parse(patch.get("decision").unwrap_or(&current["decision"]))?;
+        let changed = |key: &str| patch.get(key).is_some_and(|v| v != &current[key]);
+        let handoff = old.handoff(
+            &next,
+            ["broker_type", "market", "account_config", "portfolio_id"]
+                .iter()
+                .any(|k| changed(k)),
+        );
+        if matches!(&handoff, Handoff::Contracts(symbols) if symbols.is_empty()) {
+            return Ok(());
+        }
+        if self
+            .conditional
+            .symbols()
+            .iter()
+            .any(|s| handoff.includes(s))
+        {
+            return Err(Error::invalid("仍有生效的条件单，禁止切换交易归属"));
+        }
+        if self.plugin.manifest["signal"] == true {
+            if self.broker().is_err() {
+                self.load_simulation()?;
+            }
+        } else {
+            self.connect(false, false)?;
+        }
+        let broker = self.require_ready()?;
+        self.risk.scoped(self, "order_query", || {
+            broker.refresh_orders(None, None)?;
+            broker.assets(None, false).map(drop)
+        })?;
+        self.recover_resident_orders(&broker, true)?;
+        match &handoff {
+            Handoff::Account => broker.check_portfolio_orders(None)?,
+            Handoff::Contracts(symbols) => {
+                for symbol in symbols {
+                    broker.check_portfolio_orders(Some(symbol))?;
+                }
+            }
+        }
+        let book = self.ledger.lock();
+        let idle = match &handoff {
+            Handoff::Account => book.orders_idle(false) && book.unknown.is_empty(),
+            Handoff::Contracts(symbols) => symbols.iter().all(|s| {
+                !book.sending_on(s)
+                    && book.reconciled_position(s).is_some()
+                    && book.pending(Some(s)).is_empty()
+            }),
+        };
+        if !idle
+            || book.error().is_some()
+            || !book.readable(None)
+            || self
+                .host
+                .waiting
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|s| handoff.includes(s))
+        {
+            return Err(Error::invalid("交接前请核清所有在途委托、留单、成交和持仓"));
+        }
+        let mut held = BTreeMap::new();
+        for symbol in book.held_symbols()? {
+            if handoff.includes(&symbol) {
+                let (_, long, short, ..) = book.position_quantities(&symbol)?;
+                held.insert(symbol, [long, short]);
+            }
+        }
+        if !held.is_empty() || !accept.is_null() {
+            let confirmed = serde_json::from_value::<BTreeMap<String, [f64; 2]>>(accept.clone())
+                .ok()
+                .map(|mut positions| {
+                    positions.retain(|symbol, _| handoff.includes(symbol));
+                    positions
+                });
+            if confirmed.as_ref() != Some(&held) {
+                return Err(Error::invalid(format!(
+                    "请确认交接当前多空持仓 {}，不会自动清仓",
+                    json!(held)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn new_assignment(
+        &self,
+        symbol: &str,
+        binding: &Binding,
+        base: Option<Base>,
+    ) -> Result<Assignment> {
+        let assignment = Assignment {
+            owner: format!("resident-{}", crate::runtime::id()),
+            symbol: symbol.into(),
+            plugin: binding.plugin.clone(),
+            base,
+        };
+        store::assign(
+            &self.path,
+            self.account_id,
+            symbol,
+            &assignment.owner,
+            &json!(assignment),
+        )?;
+        Ok(assignment)
+    }
+
+    pub(super) fn retire_resident(&self, a: &Assignment) -> Result<()> {
+        if let Some(e) = self.host.instances.lock().unwrap().remove(&a.symbol) {
+            if let Some(h) = e.handle {
+                h.stop();
+            }
+        }
+        store::retire(&self.path, self.account_id, &a.owner)?;
+        self.notify(Topic::Basic);
+        Ok(())
+    }
+
+    pub(in crate::runtime) fn configure_instances(&self) -> Result<()> {
+        let config = self.config.lock().unwrap().clone();
+        let d = Decision::parse(&config["decision"])?;
+        let enabled = config["is_started"] == true;
+        d.validate(&config["portfolio_id"], enabled)?;
+        let mut saved = BTreeMap::new();
+        for row in store::states(&self.path, self.account_id)? {
+            let a: Assignment = serde_json::from_value(row["assignment"].clone())?;
+            saved.insert(a.symbol.clone(), (a, row["checkpoint"].clone()));
+        }
+        self.host.instances.lock().unwrap().retain(|s, e| {
+            let keep = saved
+                .get(s)
+                .is_some_and(|(a, _)| a.owner == e.assignment.owner);
+            if !keep || !enabled {
+                if let Some(h) = e.handle.take() {
+                    h.stop();
+                }
+            }
+            keep
+        });
+        for (symbol, binding) in d.instances {
+            let (assignment, checkpoint) = match saved.remove(&symbol) {
+                Some((a, c))
+                    if a.plugin == binding.plugin
+                        && (a.base.is_some() == (d.mode == Mode::Portfolio)) =>
+                {
+                    (a, c)
+                }
+                Some(_) => return Err(Error::invalid("常驻授权与配置不一致，需要核对")),
+                None if enabled && d.mode == Mode::Strategy => {
+                    (self.new_assignment(&symbol, &binding, None)?, Value::Null)
+                }
+                None => continue,
+            };
+            let mut entries = self.host.instances.lock().unwrap();
+            let entry = entries.entry(symbol.clone()).or_insert_with(|| Entry {
+                assignment: assignment.clone(),
+                handle: None,
+                error: None,
+            });
+            if !enabled {
+                continue;
+            }
+            if let Some(handle) = &entry.handle {
+                if handle.0.live() {
+                    if binding.paused {
+                        handle.pause()?;
+                    } else {
+                        handle.resume()?;
+                    }
+                } else if binding.paused {
+                    // 失败后由用户暂停再恢复重建。普通配置刷新不会隐式重启失败的插件。
+                    entry.handle = None;
+                    entry.error = None;
+                }
+                continue;
+            }
+            let role = if d.mode == Mode::Strategy {
+                Role::Strategy
+            } else {
+                Role::Enhancement
+            };
+            let mut saved: Option<Checkpoint> = serde_json::from_value(checkpoint)?;
+            if let Some(c) = saved.as_mut() {
+                c.paused = binding.paused;
+            }
+            let spec = Spec::new(&assignment.owner, &symbol, role);
+            let plugin =
+                super::plugin::Adapter::new(self.owner.clone(), assignment, binding.clone());
+            match self.start_resident(spec, saved, plugin) {
+                Ok(h) => {
+                    if binding.paused {
+                        h.pause()?;
+                    }
+                    entry.handle = Some(h);
+                    entry.error = None;
+                }
+                Err(e) => entry.error = Some(e.message),
+            }
+        }
+        self.residents.refresh();
+        self.notify(Topic::Basic);
+        Ok(())
+    }
+}
+
+impl Account {
+    /// 面板只读宿主和账本快照，不负责连接、续订行情或触发恢复。
+    pub(in crate::runtime) fn resident_view(&self, catalog: bool, recent: bool) -> Result<Value> {
+        let config = self.config.lock().unwrap().clone();
+        let decision = Decision::parse(&config["decision"])?;
+        let waiting = self.host.waiting.lock().unwrap().clone();
+        let mut rows = BTreeMap::new();
+        {
+            let entries = self.host.instances.lock().unwrap();
+            for (symbol, binding) in &decision.instances {
+                let entry = entries.get(symbol);
+                rows.insert(symbol, json!({
+                    "symbol": symbol, "plugin": binding.plugin,
+                    "owner": entry.map(|e| &e.assignment.owner),
+                    "base": entry.and_then(|e| e.assignment.base.as_ref()),
+                    "health": entry.and_then(|e| e.handle.as_ref()).map(Handle::health),
+                    "error": waiting.get(symbol).or_else(|| entry.and_then(|e| e.error.as_ref())),
+                }));
+            }
+        }
+        let mut held = BTreeMap::new();
+        let ready = {
+            let book = self.ledger.lock();
+            for (symbol, row) in &mut rows {
+                if let Some((net, long, short, free_long, free_short)) =
+                    book.reconciled_position(symbol)
+                {
+                    row["position"] = json!({"net": net,"long": long,"short": short,
+                                            "free_long": free_long,"free_short": free_short});
+                    if let Some(base) = row["base"]["target"].as_f64() {
+                        row["deviation"] = json!(net - base);
+                    }
+                }
+            }
+            book.error().is_none()
+                && book.readable(None)
+                && book.held_symbols().is_ok_and(|symbols| {
+                    symbols.into_iter().all(|s| {
+                        let Some((_, long, short, ..)) = book.reconciled_position(&s) else {
+                            return false;
+                        };
+                        held.insert(s, [long, short]);
+                        true
+                    })
+                })
+        };
+        let mut result = json!({"decision":decision,"is_started":config["is_started"],
+            "instances":rows.into_values().collect::<Vec<_>>(), "waiting":waiting,
+            "held":ready.then_some(held)});
+        if catalog {
+            let broker = self.plugin.id();
+            let market = config["market"].as_str().unwrap_or_default();
+            let plugins = crate::broker_registry::algorithm_context(broker, market, vec![])
+                .and_then(|(model, _)| {
+                    native::resident_catalog(broker, model.as_deref().unwrap_or_default())
+                });
+            match plugins {
+                Ok(list) => result["catalog"] = json!(list),
+                Err(e) => result["catalog_error"] = json!(e.message),
+            }
+        }
+        if recent {
+            result["orders"] = json!(store::history(&self.path, self.account_id, None)?);
+        }
+        Ok(result)
+    }
+}

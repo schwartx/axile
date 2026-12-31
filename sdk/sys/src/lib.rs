@@ -39,6 +39,7 @@ pub const PROTECTED: u32 = AX_PROTECTED as u32;
 pub const PROTECT_POSITION: u32 = AX_PROTECT_POSITION as u32;
 pub const CANCEL_PROTECTION: u32 = AX_CANCEL_PROTECTION as u32;
 pub const CONDITIONAL_DETAIL: u32 = AX_CONDITIONAL_DETAIL as u32;
+pub const RESIDENT: u32 = AX_RESIDENT as u32;
 pub const DIRECT: u32 = AX_DIRECT as u32;
 pub const WAKE: u32 = AX_WAKE as u32;
 impl Request {

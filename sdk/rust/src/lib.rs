@@ -1,4 +1,5 @@
 //! Concurrent futures polled exclusively by Axile's clock and execution notices.
+pub mod resident;
 use abi::*;
 pub use axile_plugin_sys as abi;
 pub use futures_util::{join, select_biased, try_join, FutureExt};

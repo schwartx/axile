@@ -50,6 +50,7 @@ service AccountService {
   rpc Watch(stream RuntimeFrame) returns (stream RuntimeFrame) { option (runtime_access) = STANDARD; }
   rpc Sync(SyncRequest) returns (SyncResult) { option (runtime_access) = STANDARD; }
   rpc CancelOrder(CancelRequest) returns (CancelReceipt) { option (runtime_access) = STANDARD; }
+  rpc GetResidents(ResidentQuery) returns (CommandResult) { option (runtime_access) = STANDARD; }
 }
 
 message Empty {}
@@ -462,6 +463,7 @@ message AccountBasic {
   optional int64 portfolio_id = 8;
   string updated_at = 9;
   repeated string forbidden_symbols = 10;
+  string decision_mode = 11;
 }
 message AccountSchedule {
   bool is_started = 1;
@@ -1009,4 +1011,9 @@ message ConversionReference {
 message SymbolControls {
   repeated string forbidden_symbols = 1;
   repeated string risk_symbols = 2;
+}
+
+message ResidentQuery {
+  bool catalog = 1;
+  bool recent = 2;
 }

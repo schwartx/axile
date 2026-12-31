@@ -919,7 +919,7 @@ class RepairProgress(_message.Message):
     def __init__(self, progress_id: _Optional[str] = ..., done: _Optional[int] = ..., total: _Optional[int] = ...) -> None: ...
 
 class AccountBasic(_message.Message):
-    __slots__ = ("name", "remark", "broker_type", "market", "currency", "long_leverage", "short_leverage", "portfolio_id", "updated_at", "forbidden_symbols")
+    __slots__ = ("name", "remark", "broker_type", "market", "currency", "long_leverage", "short_leverage", "portfolio_id", "updated_at", "forbidden_symbols", "decision_mode")
     NAME_FIELD_NUMBER: _ClassVar[int]
     REMARK_FIELD_NUMBER: _ClassVar[int]
     BROKER_TYPE_FIELD_NUMBER: _ClassVar[int]
@@ -930,6 +930,7 @@ class AccountBasic(_message.Message):
     PORTFOLIO_ID_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     FORBIDDEN_SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    DECISION_MODE_FIELD_NUMBER: _ClassVar[int]
     name: str
     remark: str
     broker_type: str
@@ -940,7 +941,8 @@ class AccountBasic(_message.Message):
     portfolio_id: int
     updated_at: str
     forbidden_symbols: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, name: _Optional[str] = ..., remark: _Optional[str] = ..., broker_type: _Optional[str] = ..., market: _Optional[str] = ..., currency: _Optional[str] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., portfolio_id: _Optional[int] = ..., updated_at: _Optional[str] = ..., forbidden_symbols: _Optional[_Iterable[str]] = ...) -> None: ...
+    decision_mode: str
+    def __init__(self, name: _Optional[str] = ..., remark: _Optional[str] = ..., broker_type: _Optional[str] = ..., market: _Optional[str] = ..., currency: _Optional[str] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., portfolio_id: _Optional[int] = ..., updated_at: _Optional[str] = ..., forbidden_symbols: _Optional[_Iterable[str]] = ..., decision_mode: _Optional[str] = ...) -> None: ...
 
 class AccountSchedule(_message.Message):
     __slots__ = ("is_started", "is_scheduled", "next_run_time")
@@ -1996,3 +1998,11 @@ class SymbolControls(_message.Message):
     forbidden_symbols: _containers.RepeatedScalarFieldContainer[str]
     risk_symbols: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, forbidden_symbols: _Optional[_Iterable[str]] = ..., risk_symbols: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class ResidentQuery(_message.Message):
+    __slots__ = ("catalog", "recent")
+    CATALOG_FIELD_NUMBER: _ClassVar[int]
+    RECENT_FIELD_NUMBER: _ClassVar[int]
+    catalog: bool
+    recent: bool
+    def __init__(self, catalog: bool = ..., recent: bool = ...) -> None: ...

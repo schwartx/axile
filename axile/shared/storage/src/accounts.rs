@@ -9,7 +9,7 @@ use rusqlite::{
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{error::AnalysisError, writer_scope};
+use crate::{error::AnalysisError, resident::Decision, writer_scope};
 
 const IDENTITY: &[&str] = &[
     "id",
@@ -37,6 +37,7 @@ const DEFAULT_CLEAR_TIMEOUT: u64 = 120;
 const MIN_WEIGHT_STEP: f64 = 0.000001;
 const WEIGHT_STEPS: [f64; 7] = [1.0, 0.1, 0.01, 0.001, 0.0001, 0.00001, MIN_WEIGHT_STEP];
 const EXECUTION: &[&str] = &[
+    "decision",
     "account_control_preset",
     "account_control_override",
     "weight_precision",
@@ -208,6 +209,9 @@ fn account_row(row: &Row<'_>, states: bool) -> Result<Value, AnalysisError> {
     }
     if data.get("product_algorithms").is_none_or(Value::is_null) {
         data.insert("product_algorithms".into(), json!({}));
+    }
+    if data.get("decision").is_none_or(Value::is_null) {
+        data.insert("decision".into(), json!(Decision::default()));
     }
     normalize_schedule(&mut data)?;
     data.entry("clear_timeout")
@@ -389,6 +393,7 @@ fn settings(data: &Value, fields: &[&str]) -> Value {
                     (*name).into(),
                     data.get(*name).cloned().unwrap_or_else(|| match *name {
                         "replay_recording_enabled" => json!(false),
+                        "decision" => json!(Decision::default()),
                         "clear_timeout" => json!(DEFAULT_CLEAR_TIMEOUT),
                         _ => Value::Null,
                     }),
@@ -407,6 +412,9 @@ fn insert_on(connection: &Connection, data: &Value, now: &str) -> Result<i64, An
     validate_replay_recording(data.get("replay_recording_enabled"), "ACCOUNT_INPUT")?;
     crate::control_policy::parse_override(data["account_control_override"].clone())
         .map_err(|error| AnalysisError::caused_by("ACCOUNT_INPUT", error))?;
+    if let Some(value) = data.get("decision") {
+        Decision::parse(value)?.validate(&data["portfolio_id"], data["is_started"] == true)?;
+    }
     let portfolio_id = data["portfolio_id"].as_i64();
     let signal_market = (data["broker_type"] == SIGNAL_BROKER).then_some(&data["market"]);
     validate_portfolio_on(connection, portfolio_id, signal_market)?;
@@ -782,7 +790,19 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
             data.get(*name)
                 .is_some_and(|value| value != &previous[*name])
         });
+        let effective = |key: &str| data.get(key).unwrap_or(&previous[key]);
+        let old = Decision::parse(&previous["decision"])?;
+        let new = Decision::parse(effective("decision"))?;
+        new.validate(effective("portfolio_id"), effective("is_started") == true)?;
+        old.handoff(
+            &new,
+            runtime_changed
+                || effective("portfolio_id") != &previous["portfolio_id"]
+                || effective("market") != &previous["market"],
+        )
+        .retire(&connection, account_id)?;
         let schedule_changed = [
+            "decision",
             "cron_expr",
             "supplement",
             "broker_options",
@@ -877,6 +897,7 @@ pub fn account_delete(path: &str, request: &Value) -> Result<Value, AnalysisErro
             ));
         }
         crate::conditional::require_inactive(&connection, account_id)?;
+        crate::resident::require_inactive(&connection, account_id)?;
         // 先将独立摘要与执行记录解绑，再由外键级联清理账户拥有的全部状态。
         crate::execution_ops::delete_account_executions(&connection, account_id)?;
         connection
@@ -900,6 +921,7 @@ pub fn account_archive(path: &str, request: &Value) -> Result<Value, AnalysisErr
         }
         if archive {
             crate::conditional::require_inactive(&connection, account_id)?;
+            crate::resident::require_inactive(&connection, account_id)?;
         }
         if archive
             && (account["is_started"] == true
@@ -990,6 +1012,13 @@ pub(crate) fn stop_for_clear(
     account_id: i64,
     now: &str,
 ) -> Result<(), AnalysisError> {
+    // 受理清仓即撤销常驻目标。保留发送身份，供撤单和重启对账使用。
+    connection
+        .execute(
+            "DELETE FROM resident_state WHERE account_id=?1",
+            [account_id],
+        )
+        .map_err(sql)?;
     crate::supplements::cancel_groups_in_connection(
         connection,
         account_id,

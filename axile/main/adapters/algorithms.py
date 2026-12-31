@@ -95,7 +95,7 @@ def list_registered_algorithms() -> list[dict[str, Any]]:
             "params_schema": plugin["params_schema"],
             "brokers": plugin.get("brokers") or None,
             "slots": None,
-            "builtin": plugin["id"] == "axile.single-maker.native",
+            "builtin": plugin["id"] in {"axile.single-maker.native", "axile.twap.native"},
         }
         entry = by_name.setdefault(name, {**item, "implementation": plugin["id"], "implementations": []})
         entry["implementations"].append(

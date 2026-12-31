@@ -4,7 +4,7 @@ use super::*;
 use serde_json::json;
 
 impl Delivery {
-    fn fact(&self) -> Value {
+    pub(super) fn fact(&self) -> Value {
         match &self.event {
             Event::Reconciled {
                 day,
@@ -28,6 +28,9 @@ impl Delivery {
                 target,
             } => json!({"execution":execution,"initial":initial,"target":target}),
             Event::Outcome { execution, status } => json!({"execution":execution,"outcome":status}),
+            Event::Receipt { request_id, result } => {
+                json!({"request_id":request_id,"result":result})
+            }
             Event::Timer {
                 key,
                 due_us,

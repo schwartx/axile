@@ -12,6 +12,7 @@ mod browser_feed;
 pub(crate) mod business_detail;
 pub(crate) mod business_facts_ops;
 pub mod conditional;
+pub mod resident;
 pub use business_facts_ops::result_trades::{
     conversion_reference, start_trade_writer, TradeSender,
 };

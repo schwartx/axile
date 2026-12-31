@@ -22,8 +22,8 @@ use crate::control::Risk;
 use crate::execution::same;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
 pub use orders::{
-    position_side, stock_order_quantity, Condition, Intent, OrderView, PositionView, QuoteRequest,
-    Submission, Watch,
+    position_side, stock_order_quantity, Condition, DirectPlan, Intent, OrderView, PositionView,
+    QuoteRequest, Submission, Watch,
 };
 pub use results::{ResultRow, Summary};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -354,6 +354,8 @@ pub struct Driver {
     owner: u64,
     stage: Stage,
     jobs: Vec<Job>,
+    retained: std::collections::BTreeMap<String, (f64, f64)>,
+    handoff: bool,
     direct: Vec<direct::DirectInstance>,
     pending: Option<u64>,
     deadline: Option<f64>,
@@ -468,6 +470,8 @@ impl Driver {
             stage,
             direct,
             jobs: vec![],
+            retained: Default::default(),
+            handoff: false,
             pending: None,
             deadline,
             parallel,
@@ -513,6 +517,57 @@ impl Driver {
         let size = self.evidence.get(symbol)?.sizing.as_ref()?;
         Some((size.values.3?, size.values.2?))
     }
+    /// 定量完成且未启动执行腿时，账户可把未变化的目标留给同合约增强实例。
+    pub fn base_target(&self, symbol: &str) -> Option<(f64, Option<(f64, f64)>)> {
+        let job = self.jobs.iter().find(|j| j.instance.symbol == symbol)?;
+        if self.clearing
+            || job.instance.rules.clear
+            || job.reduction.is_some()
+            || job.instance.option
+        {
+            return None;
+        }
+        let sides = job.instance.rules.side_targets;
+        let target = match sides {
+            Some((long, short)) => long - short,
+            None => self.evidence.get(symbol)?.sizing.as_ref()?.values.2?,
+        };
+        Some((target, sides))
+    }
+
+    pub fn retain_base(&mut self, book: &Resident, symbol: &str) -> LedgerResult<()> {
+        let (target, _) = self
+            .base_target(symbol)
+            .ok_or_else(|| invalid("缺少增强基准目标"))?;
+        self.retained
+            .insert(symbol.into(), (book.net(symbol)?, target));
+        self.jobs.retain(|j| j.instance.symbol != symbol);
+        Ok(())
+    }
+
+    /// 先撤回原插件权限，再把指定合约交还原有撤单、补查成交与重新定量流程。
+    pub fn reclaim(&mut self, book: &mut Resident, symbol: &str) {
+        book.session.execution.reclaim.insert(symbol.into());
+        self.prechecked = false;
+        self.sweep = None;
+        self.handoff = true;
+        self.stage = Stage::Sweep;
+    }
+
+    pub fn defer_base(&mut self, symbol: &str, reason: &str) {
+        if let Some(i) = self.jobs.iter().position(|j| j.instance.symbol == symbol) {
+            let target = self.base_target(symbol).map(|t| t.0);
+            self.jobs.remove(i);
+            self.rejections.push((
+                symbol.into(),
+                target,
+                "COMMON.TARGET.PREEMPTED".into(),
+                reason.into(),
+                true,
+            ));
+        }
+    }
+
     pub fn respond(
         &mut self,
         book: &mut Resident,

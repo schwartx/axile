@@ -320,6 +320,11 @@ impl Run {
                 self.control.clock.monotonic(),
             )?;
             if let Action::Plan(candidates) = &cmd.action {
+                drop(risk);
+                drop(book);
+                drop(driver);
+                self.broker.account()?.route_bases(self, candidates)?;
+                let driver = self.engine.driver();
                 if let Ok(account) = self.broker.account() {
                     for (symbol, _) in super::planning::tradable(candidates) {
                         if let Some((initial, target)) = driver.planned_position(symbol) {
@@ -526,7 +531,13 @@ pub(super) fn drive(
             }
             let rule = super::pricing::rules(inputs.trade_rules.get(symbol), true);
             let cap = super::pricing::order_cap(&rule["max_single_order_size"])?;
-            super::planning::apply_bounds(symbol, rules, instrument.as_ref(), cap, &inputs)?;
+            super::planning::apply_bounds(
+                symbol,
+                rules,
+                instrument.as_ref(),
+                cap,
+                &inputs.futures_close_policy,
+            )?;
             if algorithms.prepare(symbol, config, &session.identity.broker_type, &model)? {
                 return Err(Error::invalid("自主交易不支持行权"));
             }
@@ -627,5 +638,10 @@ pub(super) fn drive(
             },
         );
     }
-    super::output::result(&run, summary, assets)
+    let bases = account.stage_bases(&run, &summary, key)?;
+    let mut result = super::output::result(&run, summary, assets)?;
+    if !bases.is_empty() {
+        result["resident_bases"] = serde_json::Value::Array(bases);
+    }
+    Ok(result)
 }

@@ -60,9 +60,17 @@ pub(crate) fn merge_audit(c: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), AnalysisError> {
+    require_inactive_for(c, account, None)
+}
+
+pub(crate) fn require_inactive_for(
+    c: &Connection,
+    account: i64,
+    symbol: Option<&str>,
+) -> Result<(), AnalysisError> {
     if c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conditional_group WHERE account_id=?1)",
-        [account],
+        "SELECT EXISTS(SELECT 1 FROM conditional_group WHERE account_id=?1 AND (?2 IS NULL OR symbol=?2))",
+        params![account,symbol],
         |r| r.get::<_, bool>(0),
     )
     .map_err(sql)?

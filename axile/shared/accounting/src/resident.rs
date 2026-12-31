@@ -293,7 +293,11 @@ impl Resident {
     }
 
     fn set_execution(&mut self, id: Option<String>) {
+        // 账户级常驻委托和条件退出可以与短期 Driver 的收尾并发。
+        let mut reservations = std::mem::take(&mut self.session.execution.reservations);
+        reservations.retain(|_, r| r.leg == 0);
         self.session.execution = session::Execution {
+            reservations,
             id,
             ..Default::default()
         };
@@ -306,6 +310,39 @@ impl Resident {
 
     pub(crate) fn register_submission(&mut self, key: Key) {
         let run = &mut self.session.execution;
+        if let Some(r) = run.reservations.get(&key.0).filter(|r| r.opening) {
+            self.session
+                .cash_holds
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let unit_cost = r.managed.as_ref().map_or_else(
+                        || {
+                            // 普通算法没有费率证明，保守使用全额名义价值。
+                            let unit = self
+                                .account
+                                .orders
+                                .get(&key)
+                                .and_then(|e| e.read().unit)
+                                .unwrap_or(1.);
+                            if r.price > 0. {
+                                r.price * unit
+                            } else {
+                                f64::INFINITY
+                            }
+                        },
+                        |o| o.unit_cost,
+                    );
+                    crate::managed::CashHold {
+                        unit_cost,
+                        covered: 0.,
+                    }
+                });
+        }
+        if let Some(order) = run.reservations.get(&key.0).and_then(|r| r.managed.clone()) {
+            run.unclaimed.remove(&key);
+            self.session.managed.insert(key, order);
+            return;
+        }
         if run.id.is_some() {
             run.unclaimed.remove(&key);
             let mut reserved = run.reservations.get_mut(&key.0);
@@ -355,6 +392,10 @@ impl Resident {
         }
         self.account.invalidate();
         self.session.invalidate(message);
+    }
+
+    pub fn portfolio_idle(&self, reconciling: bool) -> bool {
+        !self.blocked() && self.session.portfolio_idle() && (reconciling || self.settled())
     }
 
     pub fn orders_idle(&self, reconciling: bool) -> bool {
@@ -446,7 +487,12 @@ impl Resident {
         } else {
             self.account.settled(Some(symbol))
         };
-        if !self.session.execution.cancelling.is_empty()
+        if self
+            .session
+            .execution
+            .cancelling
+            .keys()
+            .any(|key| key.0 == symbol)
             || !aligned
             || self.blocked()
             || self
@@ -552,6 +598,7 @@ impl Resident {
         if self.session.idle() && !basis.degraded && !self.blocked() {
             self.unknown.clear();
         }
+        self.cover_fills();
         self.session.basis = Some(basis);
         self.set_execution(execution);
         Ok(true)
@@ -857,7 +904,8 @@ impl Resident {
     }
 
     pub fn order_execution(&self, key: &Key) -> Option<&str> {
-        self.order_metadata(key)?.execution_id.as_deref()
+        self.managed_owner(key)
+            .or_else(|| self.order_metadata(key)?.execution_id.as_deref())
     }
 
     fn order_metadata(&self, key: &Key) -> Option<&OrderMetadata> {
@@ -1091,6 +1139,7 @@ impl Resident {
             .as_mut()
             .ok_or_else(|| invalid("账户持仓尚未初始化"))?;
         live.cash = cash;
+        self.cover_fills();
         self.account.revision += 1;
         Ok(())
     }
@@ -1145,7 +1194,9 @@ impl Resident {
         if delivered {
             if self.account.revision != revision {
                 self.session.record_fill(&key);
-                self.session.execution.external(key);
+                if !self.session.managed.contains_key(&key) {
+                    self.session.execution.external(key);
+                }
             }
             let booked = self.account.trades.get(&row.0).cloned();
             self.session.activity.trade(row, false, booked);

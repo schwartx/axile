@@ -178,7 +178,10 @@ impl Account {
             self.mark_pending
                 .store(true, std::sync::atomic::Ordering::Release);
         }
-        let cron = if enabled && !config["portfolio_id"].is_null() {
+        let cron = if enabled
+            && config["decision"]["mode"] != "strategy"
+            && !config["portfolio_id"].is_null()
+        {
             effective(&config, self.market_schedule)?
         } else {
             Cron::default()
@@ -205,6 +208,8 @@ impl Account {
         if let Some(time) = at {
             config["updated_at"] = json!(time);
         }
+        drop(config);
+        self.host.disarm();
         *self.schedule.lock().unwrap() = Schedule::default();
         self.watch.notify(Topic::Schedule);
         self.wake();

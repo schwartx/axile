@@ -63,9 +63,9 @@ impl Broker {
         {
             return Ok(a.ledger.assets(None, Some(key))?);
         }
-        if a.plugin.manifest["check_orders"] == true && !a.ledger.lock().orders_idle(true) {
+        if a.plugin.manifest["check_orders"] == true && !a.ledger.lock().portfolio_idle(true) {
             self.sweep(&a)?;
-            if !a.ledger.lock().orders_idle(true) {
+            if !a.ledger.lock().portfolio_idle(true) {
                 return Err(Error::unavailable("上轮委托或成交尚未核清，已阻断本次下单"));
             }
         }
@@ -89,7 +89,7 @@ impl Broker {
         // 旧单已终态且逐笔和持仓核清时重读一次。第二次变化仍按原规则拒绝。
         let settled = a.ledger.read(|book| {
             book.execution().is_none()
-                && book.orders_idle(false)
+                && book.portfolio_idle(false)
                 && book.error().is_none()
                 && book.readable(None)
                 && pending.iter().any(|(id, filled)| {

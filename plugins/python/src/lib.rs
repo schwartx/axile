@@ -9,6 +9,14 @@ use std::{
 };
 
 const MODULE: &str = "axile.algorithms.core.adapter";
+const RESIDENT_MODULE: &str = "axile.algorithms.resident";
+unsafe fn module(params: Bytes) -> &'static str {
+    if serde_json::from_slice::<Value>(params.read()).is_ok_and(|v| v["resident"].is_object()) {
+        RESIDENT_MODULE
+    } else {
+        MODULE
+    }
+}
 struct Instance(Py<PyAny>);
 
 // Only the wake capability survives the callback. It never carries a request.
@@ -25,6 +33,9 @@ impl Wake {
 }
 
 unsafe fn resolve(params: Bytes) -> PyResult<bool> {
+    if module(params) == RESIDENT_MODULE {
+        return Ok(false);
+    }
     Python::attach(|py| {
         py.import(MODULE)?
             .call_method1("validate", (PyBytes::new(py, params.read()),))?
@@ -60,7 +71,7 @@ unsafe extern "C" fn create(params: Bytes, symbol: Bytes, rules: Bytes) -> *mut 
                 PyBytes::new(py, symbol.read()),
                 PyBytes::new(py, rules.read()),
             );
-            let session = py.import(MODULE)?.getattr("Session")?.call1(args)?;
+            let session = py.import(module(params))?.getattr("Session")?.call1(args)?;
             Ok(Box::into_raw(Box::new(Instance(session.unbind()))).cast())
         })
     })
@@ -91,6 +102,7 @@ unsafe fn send(host: &Host, token: u64, v: &Value) -> i32 {
             return if rc == STALE { 0 } else { rc };
         }
         "release" => return host.quote_release.unwrap()(token, id),
+        "resident" => RESIDENT,
         "quote" => QUOTE,
         "progress" => PROGRESS,
         "order" => ORDER,
@@ -173,7 +185,11 @@ unsafe extern "C" fn step(
         };
         let actions = Python::attach(|py| -> PyResult<String> {
             let session = (*ptr.cast::<Instance>()).0.bind(py);
-            let payload = event(e, data.read()).to_string();
+            let payload = if e.op == RESIDENT {
+                String::from_utf8_lossy(data.read()).into_owned()
+            } else {
+                event(e, data.read()).to_string()
+            };
             session.call_method1("drive", (payload, wake))?.extract()
         });
         let Ok(actions) = actions else { return FAILED };

@@ -27,7 +27,7 @@ pub mod trace;
 mod watch;
 
 pub(crate) use crate::pb;
-pub const PROTOCOL_VERSION: u32 = 42;
+pub const PROTOCOL_VERSION: u32 = 43;
 
 use axile_storage::account as db;
 use broker::Broker;
@@ -71,6 +71,7 @@ pub struct Account {
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
     residents: Arc<resident::Runtime>,
+    host: resident::Host,
     pub conditional: conditional::Engine,
     pub risk: Risk,
     replay: Mutex<Replay>,
@@ -212,6 +213,7 @@ impl Account {
             strategy,
             ledger,
             residents,
+            host: Default::default(),
             conditional,
             risk: Risk::default(),
             replay: Mutex::default(),
@@ -241,6 +243,11 @@ impl Account {
         account.recover()?;
         if !diagnostic {
             account.configure()?;
+            account.configure_instances()?;
+            account.host.orders.store(
+                !axile_storage::resident::live_orders(&account.path, account_id)?.is_empty(),
+                Ordering::Release,
+            );
         }
         let weak = Arc::downgrade(&account);
         db::listen_database(&account.path, move |changes| {

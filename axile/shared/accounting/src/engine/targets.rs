@@ -127,6 +127,11 @@ impl Targets {
     }
 
     // 当前目标优先，补零项不能覆盖已有目标。
+    pub fn include_resident(&mut self, symbol: String) {
+        if !self.current.iter().any(|(s, _)| s == &symbol) {
+            self.current.push((symbol, 0.));
+        }
+    }
     pub fn candidates(
         &self,
         held: &HashSet<String>,

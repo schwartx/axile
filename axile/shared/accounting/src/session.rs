@@ -71,6 +71,7 @@ pub struct Execution {
     pub owned: HashMap<Key, Ownership>,
     pub(crate) reservations: HashMap<String, crate::execution::Reservation>,
     pub cancelling: HashMap<Key, f64>,
+    pub(crate) reclaim: HashSet<String>,
     pub unclaimed: HashSet<Key>,
     pub(crate) unknown_without_id: HashSet<String>,
 }
@@ -128,6 +129,8 @@ pub(crate) struct PendingFill {
 #[derive(Default)]
 pub struct Session {
     pub execution: Execution,
+    pub(crate) managed: HashMap<Key, crate::managed::Managed>,
+    pub(crate) cash_holds: HashMap<Key, crate::managed::CashHold>,
     reports: HashMap<Key, Report>,
     pub(crate) published: Option<Vec<Key>>,
     pub(crate) exchange_orders: HashMap<Key, String>,
@@ -202,6 +205,19 @@ impl Session {
             .map(|(key, _)| key)
     }
 
+    fn retained(&self, key: &Key) -> bool {
+        self.managed.get(key).is_some_and(|r| r.preserve)
+            && !self.execution.reclaim.contains(&key.0)
+    }
+
+    pub fn portfolio_idle(&self) -> bool {
+        self.complete
+            && self
+                .reports
+                .iter()
+                .all(|(k, r)| r.order.read().terminal() || (!r.missing && self.retained(k)))
+    }
+
     pub fn idle(&self) -> bool {
         self.complete && !self.has_outstanding()
     }
@@ -237,7 +253,7 @@ impl Session {
             .iter()
             .filter_map(|(key, report)| {
                 let order = report.order.read();
-                (!order.terminal()).then(|| (key.clone(), order.effective()))
+                (!order.terminal() && !self.retained(key)).then(|| (key.clone(), order.effective()))
             })
             .collect()
     }
@@ -615,6 +631,7 @@ impl Resident {
                     .adjust_frozen(&key.0, sign, delta, query && prior.3.is_none());
             }
             if !submitted
+                && !self.session.managed.contains_key(&key)
                 && (!terminal || (increased && !(query && self.account.order_ready(&key))))
             {
                 self.session.execution.external(key.clone());

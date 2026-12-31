@@ -36,6 +36,7 @@ impl Account {
         plan: bool,
     ) -> Result<pb::RebalancePlan> {
         self.current()?;
+        self.require_portfolio()?;
         let config = self.config.lock().unwrap().clone();
         let code = if let Some(source) = &request.draft_source {
             source.clone()

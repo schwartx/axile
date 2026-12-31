@@ -64,6 +64,8 @@ def main() -> None:
                     "-p",
                     "axile-single-maker",
                     "-p",
+                    "axile-twap",
+                    "-p",
                     "axile-algorithm-python",
                     "--profile",
                     "plugin",
@@ -82,6 +84,7 @@ def main() -> None:
         verify(staged)
         for folder, name, lib in (
             ("plugins", "single-maker", "single_maker"),
+            ("plugins", "twap", "twap"),
             ("adapters", "python", "algorithm_python"),
         ):
             plugin = native / folder / name

@@ -366,6 +366,10 @@ impl<'a> Pricing<'a> {
         })
     }
 
+    pub(in crate::runtime) fn reduce_only(&self, symbol: &str) -> bool {
+        self.session.get(symbol).is_some_and(|r| r.reduce_only)
+    }
+
     pub(in crate::runtime) fn exit_rules(
         &self,
         symbol: &str,
@@ -397,7 +401,7 @@ impl<'a> Pricing<'a> {
             split: false,
         })
     }
-    pub(super) fn order_lots(
+    pub(in crate::runtime) fn order_lots(
         &self,
         symbol: &str,
     ) -> Option<[axile_accounting::engine::OrderLots; 2]> {
@@ -407,7 +411,7 @@ impl<'a> Pricing<'a> {
         .then(|| [row.lots(false), row.lots(true)])
     }
 
-    pub(super) fn stock_lot(&self, symbol: &str) -> Option<(u32, u32)> {
+    pub(in crate::runtime) fn stock_lot(&self, symbol: &str) -> Option<(u32, u32)> {
         let row = self.securities.get(symbol)?;
         Some(match row.sec_type1 {
             8 => (10, 10),

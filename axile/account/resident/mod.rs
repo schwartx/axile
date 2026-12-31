@@ -1,6 +1,12 @@
 //! Account-scoped subscribers. No plugin call, broker request or checkpoint I/O
-//! runs under the mailbox lock. Resident orders go through the execution driver.
+//! runs under the mailbox lock. Direct orders use the shared trading API and broker.
 mod account;
+mod host;
+mod plugin;
+mod portfolio;
+mod recovery;
+mod trading;
+pub(super) use host::{validate_config, Host};
 mod mailbox;
 mod recording;
 mod timers;
@@ -64,7 +70,8 @@ impl Spec {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Phase {
     Reconciling,
     Running,
@@ -73,7 +80,7 @@ pub enum Phase {
     Stopped,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Health {
     pub generation: u64,
     pub phase: Phase,
@@ -128,6 +135,10 @@ pub enum Event {
         execution: String,
         status: String,
     },
+    Receipt {
+        request_id: u64,
+        result: Value,
+    },
     Timer {
         key: String,
         due_us: i64,
@@ -148,6 +159,9 @@ pub struct Delivery {
 /// A plugin lives on one dedicated thread. Language adapters own their state.
 pub trait Plugin: Send + 'static {
     fn on_event(&mut self, input: &Delivery, context: &mut Context) -> Result<()>;
+    fn persist(&mut self, _checkpoint: &Checkpoint, _generation: u64) -> Result<()> {
+        Ok(())
+    }
     fn on_stop(&mut self) {}
 }
 
@@ -326,6 +340,15 @@ impl Runtime {
         let mut registry = self.registry.lock().unwrap();
         if registry.closed || registry.slots.get(&spec.id).is_some_and(|s| s.live()) {
             return Err(Error::busy("实例已存在或账户正在关闭"));
+        }
+        if matches!(spec.role, Role::Strategy | Role::Enhancement)
+            && registry.slots.values().any(|s| {
+                s.live()
+                    && s.spec.symbol == spec.symbol
+                    && matches!(s.spec.role, Role::Strategy | Role::Enhancement)
+            })
+        {
+            return Err(Error::busy("同一合约仅可授权一个决策实例"));
         }
         let slot = Arc::new(Slot {
             ledger: self.binding.as_ref().map(|b| b.1.clone()),

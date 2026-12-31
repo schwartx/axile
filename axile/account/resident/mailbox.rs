@@ -263,7 +263,11 @@ impl Slot {
                 }
                 s.position = *p;
             }
-            Event::Target { .. } | Event::Outcome { .. } | Event::Fill(_) | Event::Order(_) => (),
+            Event::Target { .. }
+            | Event::Outcome { .. }
+            | Event::Fill(_)
+            | Event::Order(_)
+            | Event::Receipt { .. } => (),
             _ => return,
         }
         self.enqueue(&mut s, event, now);
@@ -428,6 +432,30 @@ impl Slot {
         plugin.on_stop();
     }
 
+    // 插件已返回后，宿主排队等额度、报单、核对回执的时间不计入插件回调预算。
+    // 期间断线、失效、停机、过期和队列上限仍然生效。仅供本模块受信任的适配器调用。
+    pub(super) fn host_call<T>(&self, call: impl FnOnce() -> T) -> Result<T> {
+        let used = {
+            let mut s = self.state.lock().unwrap();
+            let start = s
+                .active_since
+                .take()
+                .ok_or_else(|| Error::invalid("缺少活动回调"))?;
+            let used = self.clock.time_us().saturating_sub(start);
+            if !s.live() || used >= self.spec.callback_timeout_us {
+                return Err(Error::unavailable("常驻回调已失效"));
+            }
+            used
+        };
+        let result = call();
+        let mut s = self.state.lock().unwrap();
+        if s.live() {
+            s.active_since = Some(self.clock.time_us().saturating_sub(used));
+            self.wake.notify_one();
+        }
+        Ok(result)
+    }
+
     fn consume(self: &Arc<Self>, plugin: &mut impl Plugin) -> Result<()> {
         loop {
             let mut s = self.state.lock().unwrap();
@@ -469,8 +497,12 @@ impl Slot {
                 _ => (),
             }
             s.active_since = Some(start);
+            let disarmed = matches!(input.event, Event::Timer { .. }).then(|| s.checkpoint.clone());
             drop(s);
             self.wake.notify_one();
+            if let Some(c) = disarmed {
+                self.host_call(|| plugin.persist(&c, self.generation))??;
+            }
             let mut context = Context {
                 slot: self.clone(),
                 permit: Permit {
@@ -483,11 +515,11 @@ impl Slot {
             };
             plugin.on_event(&input, &mut context)?;
             let mut s = self.state.lock().unwrap();
-            s.active_since = None;
+            let active = s.active_since.take().unwrap_or(start);
             if !s.live() {
                 return Ok(());
             }
-            if self.clock.time_us().saturating_sub(start) >= self.spec.callback_timeout_us {
+            if self.clock.time_us().saturating_sub(active) >= self.spec.callback_timeout_us {
                 return Err(Error::unavailable("常驻插件超时"));
             }
             let fired = if let Event::Timer { key, .. } = &input.event {
@@ -499,10 +531,21 @@ impl Slot {
             // Commit the payload, timer changes and processed sequence together.
             // Discard a stale result even when reconciliation raced the callback.
             let committed = delivery_epoch == s.epoch;
+            let changed = fired.is_some()
+                || context.checkpoint.is_some()
+                || !context.timers.is_empty()
+                || matches!(
+                    input.event,
+                    Event::Reconciled { .. } | Event::Paused | Event::Resumed
+                );
             if committed {
                 s.commit(&input, context, fired)?;
             }
+            let durable = (committed && changed).then(|| s.checkpoint.clone());
             drop(s);
+            if let Some(c) = durable {
+                plugin.persist(&c, self.generation)?;
+            }
             self.wake.notify_one();
             self.record(&input, committed);
         }

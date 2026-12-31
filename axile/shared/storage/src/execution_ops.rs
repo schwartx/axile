@@ -102,12 +102,21 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
         {
             return Err(facts_error("暂存结果不属于本次账户执行"));
         }
-        connection
+        let finalized = connection
             .execute(
                 "UPDATE executerecord SET result_staged=0 WHERE id=?1 AND result_staged=1",
                 [id],
             )
             .map_err(sql)?;
+        if finalized == 1 {
+            for a in request["resident_bases"].as_array().into_iter().flatten() {
+                if a["base"]["version"] != request["execution_id"] {
+                    return Err(facts_error("增强目标不属于本次调仓"));
+                }
+                connection.execute("INSERT INTO resident_state(account_id,symbol,owner,assignment) VALUES(?1,?2,?3,?4)
+                    ON CONFLICT(account_id,symbol) DO NOTHING",rusqlite::params![integer(request,"account_id")?,a["symbol"].as_str(),a["owner"].as_str(),a.to_string()]).map_err(sql)?;
+            }
+        }
         Value::Object(row)
     } else if request["stage_only"] != true && crate::receipts::finished(connection, request)? {
         // 准备期补发可能已撤回且没有交易记录，迟到的收尾不能另写一份结果。

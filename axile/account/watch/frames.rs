@@ -151,6 +151,10 @@ impl Account {
             &self.plugin.descriptor()["currency"]
         };
         pb::AccountBasic {
+            decision_mode: data["decision"]["mode"]
+                .as_str()
+                .unwrap_or("portfolio")
+                .into(),
             name: data["name"].as_str().unwrap_or_default().into(),
             remark: data["remark"].as_str().map(String::from),
             broker_type: self.plugin.id().to_owned(),

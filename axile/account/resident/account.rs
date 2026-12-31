@@ -59,6 +59,12 @@ impl Account {
         plugin: impl Plugin,
     ) -> Result<Handle> {
         self.require_active()?;
+        if matches!(spec.role, Role::Strategy | Role::Enhancement) {
+            let strategy = self.config.lock().unwrap()["decision"]["mode"] == "strategy";
+            if strategy != (spec.role == Role::Strategy) {
+                return Err(Error::invalid("常驻实例不属于当前账户模式"));
+            }
+        }
         self.residents.start(spec, saved, plugin)
     }
 
@@ -207,6 +213,20 @@ impl Account {
         };
         // A single unavailable order query must not prevent another
         // symbol with a complete ledger from becoming ready.
+        if self.host.orders.load(Ordering::Acquire) {
+            let _gate = self
+                .host
+                .gate
+                .try_write()
+                .map_err(|_| Error::busy("等待常驻委托回执"))?;
+            self.recover_resident_orders(&broker, !symbols.is_empty())?;
+            let waiting = self.host.waiting.lock().unwrap().clone();
+            for slot in &slots {
+                if waiting.contains_key(&slot.spec.symbol) {
+                    slot.invalidate();
+                }
+            }
+        }
         let repair = self.repair_resident_orders(&symbols, &broker);
         let revision = {
             let mut leases = runtime.subscriptions.lock().unwrap();
@@ -229,6 +249,10 @@ impl Account {
                 continue;
             }
             let symbol = &slot.spec.symbol;
+            if self.host.waiting.lock().unwrap().contains_key(symbol) {
+                pending = true;
+                continue;
+            }
             if let Some(position) = book
                 .reconciled_position(symbol)
                 .filter(|_| read_only.check(Some(symbol)).is_ok())

@@ -95,7 +95,7 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
         }
         Action::CheckOrders => {
             run.checkpoint()?;
-            if !b.state()?.connected || !run.engine.ledger.lock().orders_idle(false) {
+            if !b.state()?.connected || !run.engine.ledger.lock().portfolio_idle(false) {
                 return Err(Error::unavailable("规划后出现未决委托或成交，请重新执行"));
             }
         }
@@ -456,6 +456,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             run.inputs.trigger == "empty_positions",
             group.as_deref(),
             id,
+            None,
             || {
                 let driver = run.engine.driver();
                 let mut book = ledger.lock();

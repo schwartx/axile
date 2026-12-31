@@ -185,12 +185,18 @@ impl Account {
     fn save_config(&self, mut patch: Value, version: Value) -> Result<(Value, bool)> {
         self.require_active()?;
         let current = self.config.lock().unwrap().clone();
+        let accept = patch
+            .as_object_mut()
+            .and_then(|p| p.remove("accept_positions"))
+            .unwrap_or_default();
         let dependent = patch::prepare(
             self.strategy.forms.as_ref(),
             &current,
             &mut patch,
             self.uses_catalog(),
         )?;
+        let _gate = self.host.gate.write().unwrap();
+        self.check_handoff(&current, &patch, &accept)?;
         let data = patch.as_object().unwrap();
         if data.get("broker_type").unwrap_or(&current["broker_type"]) == "rebalance_signal"
             && (data.contains_key("account_config") || data.contains_key("market"))
@@ -219,6 +225,7 @@ impl Account {
         }
         let changed = |names: &[&str]| names.iter().any(|k| data.contains_key(*k));
         let scheduling = changed(&[
+            "decision",
             "is_started",
             "cron_expr",
             "supplement",
@@ -238,6 +245,9 @@ impl Account {
         request["patch"] = patch;
         let result = db::account_update(&self.path, &request)?;
         let retire = result["instance_changed"] == true;
+        if retire {
+            self.host.disarm();
+        }
         if !retire {
             self.reload(scheduling, recording, target)
                 .inspect_err(|_| self.stop(false))?;
@@ -252,6 +262,7 @@ impl Account {
         *self.config.lock().unwrap() = config;
         if scheduling {
             self.configure()?;
+            self.configure_instances()?;
         }
         if recording {
             self.configure_replay();

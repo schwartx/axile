@@ -6,7 +6,7 @@ use crate::runtime::{price::PriceData, Error, Result};
 use abi::*;
 use axile_accounting::engine::{Failure, OrderView, PositionView};
 pub use axile_plugin_sys as abi;
-pub use loader::{catalog, set_adapter, set_paths, Plan};
+pub use loader::{catalog, resident_catalog, set_adapter, set_paths, validate_resident, Plan};
 pub use router::Router;
 use std::{
     cell::RefCell,
@@ -64,6 +64,7 @@ struct Callback {
     quotes: HashMap<u64, Evidence>,
     actions: Vec<Action>,
     sealed: bool,
+    resident: bool,
     wake_id: u64,
     armed: bool,
 }
@@ -96,7 +97,7 @@ unsafe extern "C" fn submit(token: u64, request: *const Request, json: Bytes) ->
         } else {
             if !matches!(
                 (*request).op,
-                MEMORY | TRACE | EXERCISE | PROTECTED..=DIRECT
+                MEMORY | TRACE | EXERCISE | PROTECTED..=DIRECT | RESIDENT
             ) || json.data.is_null()
                 || json.len > 1_048_576
             {
@@ -115,7 +116,11 @@ fn enqueue(c: &mut Callback, r: Request, data: serde_json::Value) -> i32 {
     if id == 0 || c.ids.contains(&id) || c.ids.len() >= 4096 {
         return INVALID;
     }
-    if !matches!(r.op, QUOTE..=EXERCISE | PROTECTED..=DIRECT) {
+    if c.resident {
+        if r.op != RESIDENT || !data.is_object() || r.quote_id != 0 {
+            return UNSUPPORTED;
+        }
+    } else if !matches!(r.op, QUOTE..=EXERCISE | PROTECTED..=DIRECT) {
         return UNSUPPORTED;
     }
     if !r.valid_input() {
@@ -244,13 +249,38 @@ impl Instance {
         self.quotes.insert(id, Evidence { price, refs: 1 });
         id
     }
+    pub(in crate::runtime) fn resident_event(
+        &mut self,
+        time_us: i64,
+        data: &serde_json::Value,
+    ) -> Result<Vec<(u64, serde_json::Value)>> {
+        let event = Event {
+            op: RESIDENT,
+            timestamp: time_us,
+            now: time_us as f64 / 1_000_000.,
+            ..Default::default()
+        };
+        let batch = self.step(&event, &serde_json::to_vec(data)?)?;
+        self.ids.clear();
+        // 常驻命令只在本次回调返回后串行执行。回调内撤回的请求没有副作用。
+        let mut submitted = Vec::new();
+        for action in batch {
+            match action {
+                Action::Submit(r, v, _) => submitted.push((r.request_id, v)),
+                Action::Withdraw(id) => submitted.retain(|(key, _)| *key != id),
+            }
+        }
+        Ok(submitted)
+    }
+
     fn step(&mut self, event: &Event, data: &[u8]) -> Result<Vec<Action>> {
-        if !matches!(event.op, START | WAKE) && !self.ids.remove(&event.request_id) {
+        if !matches!(event.op, START | WAKE | RESIDENT) && !self.ids.remove(&event.request_id) {
             return Err(Error::invalid("插件请求已失效"));
         }
         let token = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let previous = CALLBACK.replace(Callback {
             token,
+            resident: event.op == RESIDENT,
             wake_id: if event.op == START {
                 self.wake.as_ref().map_or(0, |w| w.0)
             } else {
@@ -275,7 +305,7 @@ impl Instance {
         self.ids = callback.ids;
         self.quotes = callback.quotes;
         self.armed |= callback.armed;
-        if self.ids.is_empty() && !self.armed {
+        if event.op != RESIDENT && self.ids.is_empty() && !self.armed {
             return Err(Error::invalid("插件没有挂起请求且未结束"));
         }
         Ok(callback.actions)

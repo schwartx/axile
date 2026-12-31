@@ -310,6 +310,17 @@ impl Engine {
         }
         self.wake.notify_one();
     }
+    pub(super) fn resident_symbols(&self) -> HashSet<String> {
+        self.book
+            .lock()
+            .unwrap()
+            .groups
+            .values()
+            .filter(|g| !g.imported && g.active() && g.execution.starts_with("resident-"))
+            .map(|g| g.symbol.clone())
+            .collect()
+    }
+
     pub(super) fn symbols(&self) -> Vec<String> {
         let b = self.book.lock().unwrap();
         let mut keys = b
@@ -587,6 +598,7 @@ impl Account {
         clear: bool,
         attached: Option<&str>,
         id: &str,
+        resident_close: Option<bool>,
         begin: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         if clear {
@@ -605,6 +617,15 @@ impl Account {
             g.symbol == symbol && (g.taken() || g.blocked() || g.cancel_due(self.clock.ms()))
         }) {
             return Err(Error::unavailable("条件单接管中，禁止继续报单"));
+        }
+        if resident_close.is_some_and(|long| {
+            b.groups
+                .values()
+                .any(|g| g.symbol == symbol && g.long == long && g.active())
+        }) {
+            return Err(Error::unavailable(
+                "该方向已有条件单保护，请先确认保护组归属",
+            ));
         }
         if let Some(key) = attached {
             let mut g = b

@@ -45,7 +45,14 @@ impl<'a> Trade<'a> {
                 .and_then(|_| self.run_open_market(&market))
         };
         match outcome {
-            Ok(Some(request)) => account.commit(&request),
+            Ok(Some(request)) => {
+                account.commit(&request)?;
+                if request["resident_bases"].is_array() {
+                    let _gate = account.host.gate.write().unwrap();
+                    account.configure_instances()?;
+                }
+                Ok(())
+            }
             Ok(None) => Ok(()),
             Err(mut error) => {
                 let current = account.receipt(self.key)?;
@@ -88,6 +95,7 @@ impl<'a> Trade<'a> {
         }]
         .as_i64()
         .unwrap_or_default();
+        account.prepare_portfolio(self.clear)?;
         self.control.start(timeout);
         self.checkpoint()?;
         let result = self.prepare(&config, market);
@@ -223,6 +231,7 @@ impl<'a> Trade<'a> {
 
     fn rebalance(&mut self, config: &Value, market: &MarketSession) -> Result<Value> {
         let account = self.account;
+        account.require_portfolio()?;
         let context = db::portfolio_operation(
             &account.path,
             &json!({"op":"bound_context","account_id":account.account_id}),
@@ -267,6 +276,7 @@ impl<'a> Trade<'a> {
         self.facts["strategy_target"] = raw["targets"].clone();
         self.facts["target_mode"] = mode.clone();
         self.facts["curr_target"] = normalized;
+        self.facts["enhanced_symbols"] = json!(account.enhanced_symbols());
         self.facts["signal_hedge"] = json!(hedge);
         self.facts["sizing_context"] =
             json!({"long_leverage":long,"short_leverage":short,"weight_precision":precision});

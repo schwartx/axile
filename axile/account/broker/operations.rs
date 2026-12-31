@@ -239,6 +239,59 @@ impl Broker {
             .collect())
     }
 
+    /// CTP 的 signal_rates 已叠加相对费率和交易所基准，同一连接、交易日内按合约复用。
+    pub(in crate::runtime) fn opening_cost(
+        &self,
+        symbol: &str,
+        buy: bool,
+        nominal: f64,
+    ) -> Result<f64> {
+        let account = self.account()?;
+        if account.plugin.manifest["settlement_queries"] != true {
+            return Ok(nominal);
+        }
+        let revision = self.state()?.revision;
+        let day = account.ledger.lock().current_trading_day().to_owned();
+        let cached = self
+            .opening_rates
+            .lock()
+            .unwrap()
+            .get(symbol)
+            .filter(|(rev, d, _)| *rev == revision && *d == day)
+            .map(|(_, _, rates)| rates.clone());
+        let rates = if let Some(r) = cached {
+            r
+        } else {
+            let r: pb::Rates = serde_json::from_value(self.rates("signal_rates", symbol)?)?;
+            if self.state()?.revision != revision
+                || account.ledger.lock().current_trading_day() != day
+            {
+                return Err(Error::unavailable("查询保证金率时柜台会话已切换"));
+            }
+            self.opening_rates
+                .lock()
+                .unwrap()
+                .insert(symbol.into(), (revision, day, r.clone()));
+            r
+        };
+        let (ratio, fixed) = if buy {
+            (rates.long_ratio, rates.long_per_lot)
+        } else {
+            (rates.short_ratio, rates.short_per_lot)
+        };
+        let margin = nominal * ratio.unwrap_or(0.) + fixed.unwrap_or(0.);
+        let fee = nominal * rates.open_ratio.unwrap_or(0.) + rates.open_per_lot.unwrap_or(0.);
+        if rates.is_relative == Some(true)
+            || !margin.is_finite()
+            || !fee.is_finite()
+            || margin <= 0.
+            || fee < 0.
+        {
+            return Err(Error::unavailable("无法确认合约实际保证金或开仓费率"));
+        }
+        Ok(margin + fee)
+    }
+
     pub fn rates(&self, name: &'static str, symbol: &str) -> Result<Value> {
         let spec = self
             .specs(&[symbol.into()])?

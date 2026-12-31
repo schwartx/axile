@@ -291,6 +291,15 @@ impl Risk {
         source: &str,
         call: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        // 常驻交易复用共享计数器，但不借用可能正被终止的调仓会话和截止时间。
+        if source == "resident" {
+            let guard = self.lease(account, false)?;
+            let previous = SCOPED.replace(Some((guard.clone(), source.into())));
+            let result = call();
+            SCOPED.set(previous);
+            self.release_lease(account, guard, false)?;
+            return result;
+        }
         let existing = self.state.lock().unwrap().primary.clone();
         let borrowed = existing.is_some();
         let guard = match existing {

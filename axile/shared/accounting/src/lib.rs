@@ -45,6 +45,7 @@ pub mod control;
 pub mod decision;
 pub mod engine;
 pub mod execution;
+mod managed;
 pub mod resident;
 pub mod session;
 

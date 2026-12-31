@@ -93,6 +93,7 @@ impl Driver {
     ) -> LedgerResult<()> {
         if !opening {
             self.jobs.clear();
+            self.retained.clear();
             self.rejections = std::mem::take(&mut rejected);
         }
         for (
@@ -393,12 +394,13 @@ impl Driver {
                     let eligible = dispatch
                         || (self.rejections.is_empty()
                             && self.jobs.iter().all(|j| j.instance.error.is_none()));
-                    self.stage =
-                        if eligible && (dispatch || self.prechecked || !book.session.idle()) {
-                            Stage::Sweep
-                        } else {
-                            Stage::AfterSweep
-                        };
+                    self.stage = if eligible
+                        && (dispatch || self.prechecked || !book.session.portfolio_idle())
+                    {
+                        Stage::Sweep
+                    } else {
+                        Stage::AfterSweep
+                    };
                 }
             }
             Action::CheckOrders => self.stage = Stage::AfterSweep,
@@ -477,7 +479,7 @@ impl Driver {
     }
     fn ready_for_opening(&self, book: &Resident) -> bool {
         book.interruption().is_none()
-            && book.session.idle()
+            && book.session.portfolio_idle()
             && book.account.readable(None)
             && book.session.basis.as_ref().is_some_and(|b| !b.degraded)
             && self.jobs.iter().all(|job| {
@@ -503,12 +505,18 @@ impl Driver {
             })
             && book.unknown.is_empty()
             && !book.blocked()
-            && book.session.execution.reservations.is_empty()
+            && book
+                .session
+                .execution
+                .reservations
+                .values()
+                .all(|r| r.managed.is_some())
     }
     fn open(&mut self, book: &Resident) {
         // 未能定量的持仓不会创建减仓任务。除按交易时段隔离的品种外，不能假定它无需减仓。
         let unplanned = self.rejections.iter().any(|(symbol, _, code, ..)| {
             code != results::CLOSED
+                && code != "COMMON.TARGET.PREEMPTED"
                 && !book
                     .position_quantities(symbol)
                     .is_ok_and(|p| p.1 == 0. && p.2 == 0.)
@@ -685,7 +693,11 @@ impl Driver {
                 Stage::Plan | Stage::Replan | Stage::Reprice => self.plan(book, &mut batch)?,
                 Stage::Sweep => self.sweep(book, &mut batch)?,
                 Stage::AfterSweep => {
-                    if self.settle_cancel(book)? {
+                    if std::mem::take(&mut self.handoff) {
+                        // 交接前最后一笔可能在定量后、开始撤单前成交，必须重新获取实际仓位。
+                        book.cancel_deltas();
+                        self.issue(book, Action::RefreshCash, &mut batch);
+                    } else if self.settle_cancel(book)? {
                         // 撤单期间有成交，重新定量前先核对整户资金和持仓。
                         self.issue(book, Action::RefreshCash, &mut batch);
                     } else {

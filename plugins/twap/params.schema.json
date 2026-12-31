@@ -1,0 +1,27 @@
+{
+  "title": "TwapParams",
+  "description": "按累计进度下单，前片未成交的数量滚入后片。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "total_duration": {
+      "title": "执行时长", "x-unit": "秒", "x-order": 10, "type": "integer",
+      "minimum": 1, "maximum": 86400, "default": 300, "x-presets": [60, 300, 600, 1800]
+    },
+    "slices": {
+      "title": "切片数量", "x-unit": "片", "x-order": 20, "type": "integer",
+      "minimum": 1, "maximum": 1000, "default": 10,
+      "description": "每片时长至少 0.1 秒。低于最小委托数量或金额的片段会跳过。"
+    },
+    "price_strategy": {
+      "title": "报价方式", "x-control": "choice", "x-order": 30, "type": "string",
+      "x-enum-labels": {"ACTIVE": "对手价", "PASSIVE": "本方挂单"},
+      "enum": ["ACTIVE", "PASSIVE"], "default": "ACTIVE"
+    },
+    "max_wait_seconds": {
+      "title": "单片最大等待", "x-unit": "秒", "x-order": 40, "type": "integer",
+      "minimum": 1, "maximum": 3600, "default": 60,
+      "description": "取此值与本片剩余时长中的较小值。"
+    }
+  }
+}

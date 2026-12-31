@@ -100,6 +100,7 @@ pub struct Broker {
     api: AxBrokerApi,
     handle: Ptr,
     pub(super) host: Box<Host>,
+    opening_rates: Mutex<std::collections::HashMap<String, (u64, String, crate::pb::Rates)>>,
 }
 
 // ABI v1 requires concurrent requests and synchronous, scoped AxCall replies.
@@ -343,7 +344,12 @@ impl Broker {
                 .error
                 .unwrap_or_else(|| Error::unavailable("交易接口初始化失败")));
         }
-        Ok(Self { api, handle, host })
+        Ok(Self {
+            api,
+            handle,
+            host,
+            opening_rates: Mutex::default(),
+        })
     }
     pub fn account(&self) -> Result<Arc<Account>> {
         self.host

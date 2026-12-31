@@ -326,6 +326,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "axile-twap"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

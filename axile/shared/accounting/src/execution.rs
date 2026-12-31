@@ -214,6 +214,18 @@ impl Resident {
                 pending += remainder;
             }
         }
+        for (key, order) in &self.session.managed {
+            if key.0 != symbol || order.side.closing() {
+                continue;
+            }
+            let remaining = self.managed_remaining(key);
+            if !hedged && opening && order.side.buy() != buy && remaining > 0. {
+                return Err(runtime("净仓账户存在相反方向的开仓挂单"));
+            }
+            if order.side == side {
+                pending += remaining;
+            }
+        }
         let capacity = if opening {
             if !hedged && (if buy { short } else { long }) > 0. {
                 return Err(runtime("净仓账户必须先平反向持仓"));
@@ -367,6 +379,7 @@ impl Resident {
             return Err(runtime("同品种正在发送委托"));
         }
         let reservation = Reservation {
+            managed: None,
             leg,
             handle: order.handle,
             parent: order.parent.clone(),
@@ -397,6 +410,9 @@ impl Resident {
 impl Resident {
     fn validate_reservation(&self, symbol: &str, order: &Reservation) -> LedgerResult<()> {
         self.check_budget(symbol, order)?;
+        if let Some(managed) = &order.managed {
+            self.check_managed(symbol, order.qty, Some(order.token), managed)?;
+        }
         if let Some(today) = order.split {
             self.account
                 .futures(symbol, Some(!order.buy))
@@ -488,6 +504,8 @@ impl Resident {
                 let key = (symbol.to_owned(), id.clone());
                 if self.account.not_sent(&key) {
                     self.session.execution.owned.remove(&key);
+                    self.session.managed.remove(&key);
+                    self.session.cash_holds.remove(&key);
                 } else {
                     // 回报已到，不能按同步拒单释放补单额度。
                     unknown = true;
@@ -653,7 +671,15 @@ pub(crate) enum SendState {
     Registered(String),
 }
 
+#[derive(Clone, Copy)]
+pub struct BasePosition {
+    pub net: f64,
+    pub opposite: f64,
+    pub max_reduce: f64,
+}
+
 pub(crate) struct Reservation {
+    pub(crate) managed: Option<crate::managed::Managed>,
     pub(crate) leg: u64,
     pub(crate) handle: u64,
     pub(crate) parent: Option<(String, f64)>,
@@ -663,8 +689,8 @@ pub(crate) struct Reservation {
     buy: bool,
     pub(crate) qty: f64,
     market: bool,
-    price: f64,
-    opening: bool,
+    pub(crate) price: f64,
+    pub(crate) opening: bool,
     split: Option<bool>,
     pub(crate) state: SendState,
     // Only until this send completes. Release all unmatched callback references
@@ -784,7 +810,7 @@ impl Resident {
             if info.direction != if r.buy { BUY } else { SELL }
                 || !same_fill(info.volume, r.qty)
                 // 空闲减仓没有 Driver 所有者。编号仍须与本次登记和账本提交标志同时匹配。
-                || owner.map(|o| o.seq) != (registered && (r.leg!=0 || self.session.execution.id.is_some())).then_some(token)
+                || owner.map(|o| o.seq) != (registered && r.managed.is_none() && (r.leg!=0 || self.session.execution.id.is_some())).then_some(token)
                 || self
                     .account
                     .orders

@@ -1,0 +1,247 @@
+//! 常驻订单跨越一次执行的起止。只豁免已经核清身份的具体订单，不能豁免整个合约。
+use crate::{
+    activity::BUY,
+    engine::OrderSide,
+    execution::BasePosition,
+    resident::{invalid, runtime, Key, LedgerResult, Resident},
+};
+#[derive(Clone)]
+pub(crate) struct Managed {
+    pub owner: String,
+    pub preserve: bool,
+    pub side: OrderSide,
+    pub unit_cost: f64,
+    pub band: Option<BasePosition>,
+    pub max_position: f64,
+}
+
+// 已发送但尚未进入可用资金快照的开仓。部分成交把占用从挂单转为成交，
+// 只有同一账本接受了新的绝对资金快照，成交部分才可以释放。
+pub(crate) struct CashHold {
+    pub unit_cost: f64,
+    pub covered: f64,
+}
+
+impl Resident {
+    pub(crate) fn cover_fills(&mut self) {
+        self.session.cash_holds.retain(|key, hold| {
+            let Some(entity) = self.account.orders.get(key) else {
+                return true;
+            };
+            let row = entity.read();
+            hold.covered = row.effective();
+            !row.terminal()
+        });
+    }
+
+    pub fn needs_cash_refresh(&self) -> bool {
+        self.session.cash_holds.iter().any(|(key, hold)| {
+            self.account
+                .orders
+                .get(key)
+                .is_some_and(|e| e.read().effective() > hold.covered)
+        })
+    }
+
+    pub(crate) fn managed_remaining(&self, key: &Key) -> f64 {
+        self.account.orders.get(key).map_or(0., |entity| {
+            let o = entity.read();
+            if o.terminal() {
+                0.
+            } else {
+                o.remaining()
+            }
+        })
+    }
+
+    pub fn preserve_managed(&mut self, owners: &[String]) {
+        for order in self.session.managed.values_mut() {
+            order.preserve = owners.contains(&order.owner);
+        }
+    }
+
+    pub fn managed_owner(&self, key: &Key) -> Option<&str> {
+        self.session.managed.get(key).map(|r| r.owner.as_str())
+    }
+
+    pub fn restore_managed(
+        &mut self,
+        key: &Key,
+        owner: &str,
+        side: OrderSide,
+        quantity: f64,
+        unit_cost: f64,
+    ) -> LedgerResult<()> {
+        let row = self
+            .order(key)
+            .ok_or_else(|| runtime("待恢复的常驻订单尚未核清"))?;
+        if (row.info.direction == BUY) != side.buy()
+            || !crate::execution::same_fill(row.info.volume, quantity)
+            || match row.info.offset.to_ascii_lowercase().as_str() {
+                "open" => side.closing(),
+                "close" | "close_today" | "close_yesterday" => !side.closing(),
+                "" | "none" => false,
+                _ => true,
+            }
+            || self.managed_owner(key).is_some_and(|id| id != owner)
+            || self.order_execution(key).is_some_and(|id| id != owner)
+            || !unit_cost.is_finite()
+            || unit_cost < 0.
+        {
+            return Err(invalid("常驻订单身份、方向或数量不符"));
+        }
+        if !side.closing() && !crate::activity::terminal(&row.status) {
+            self.session
+                .cash_holds
+                .entry(key.clone())
+                .or_insert(CashHold {
+                    unit_cost,
+                    covered: row.filled,
+                });
+        }
+        self.session.managed.insert(
+            key.clone(),
+            Managed {
+                preserve: true,
+                owner: owner.into(),
+                side,
+                unit_cost,
+                band: None,
+                max_position: 0.,
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn bind_direct(
+        &mut self,
+        symbol: &str,
+        owner: &str,
+        unit_cost: f64,
+        band: Option<BasePosition>,
+        max_position: f64,
+    ) -> LedgerResult<()> {
+        let r = self
+            .session
+            .execution
+            .reservations
+            .get_mut(symbol)
+            .ok_or_else(|| runtime("自主委托占用已失效"))?;
+        let side = r.direct().ok_or_else(|| invalid("缺少常驻委托方向"))?;
+        r.managed = Some(Managed {
+            preserve: true,
+            owner: owner.into(),
+            side,
+            unit_cost,
+            band,
+            max_position,
+        });
+        let ticket = r.token;
+        self.check_reservation(symbol, ticket).map(drop)
+    }
+
+    // 限制增强腿只在基准方向内变动。反向锁仓不计作可挪用的底仓。
+    pub(crate) fn check_managed(
+        &self,
+        symbol: &str,
+        qty: f64,
+        ticket: Option<u64>,
+        order: &Managed,
+    ) -> LedgerResult<()> {
+        let opening = !order.side.closing();
+        let buy = order.side.buy();
+        let (_, long, short, ..) = self
+            .reconciled_position(symbol)
+            .ok_or_else(|| runtime("常驻合约尚未核清"))?;
+        let mut closing = 0.;
+        let mut pending = 0.;
+        for key in self.session.active_keys().filter(|k| k.0 == symbol) {
+            let old = self
+                .session
+                .managed
+                .get(key)
+                .filter(|o| o.owner == order.owner)
+                .ok_or_else(|| runtime("同合约存在其他来源的委托"))?;
+            if old.side == order.side && !opening {
+                closing += self.managed_remaining(key);
+            } else if !old.side.closing() {
+                pending += self.managed_remaining(key);
+            }
+        }
+        if let Some(base) = order.band {
+            let positive = base.net > 0.;
+            let inverse = if positive { short } else { long };
+            let held = if positive { long } else { short };
+            if (buy == opening) != positive
+                || !crate::execution::same(inverse, base.opposite)
+                || !opening
+                    && held - inverse - closing - qty + 1e-9
+                        < (base.net.abs() - base.max_reduce).max(0.)
+            {
+                return Err(runtime("增强委托超出底仓方向或可减仓上限"));
+            }
+        } else if opening && long + short + pending + qty > order.max_position + 1e-9 {
+            return Err(runtime("多空持仓与未成交开仓合计超过策略上限"));
+        }
+        if opening {
+            let cost = order.unit_cost * qty;
+            if !cost.is_finite() || cost <= 0. {
+                return Err(runtime("无法确认开仓所需资金或保证金"));
+            }
+            let available = self.cash().ok_or_else(|| runtime("缺少可用资金"))?.1;
+            let mut used = cost;
+            for (key, hold) in &self.session.cash_holds {
+                let o = self
+                    .account
+                    .orders
+                    .get(key)
+                    .ok_or_else(|| runtime("在途开仓尚未核清"))?
+                    .read();
+                let unfilled = if o.terminal() { 0. } else { o.remaining() };
+                used += ((o.effective() - hold.covered).max(0.) + unfilled) * hold.unit_cost;
+            }
+            for p in self.session.execution.reservations.values() {
+                if Some(p.token) != ticket
+                    && p.opening
+                    && !matches!(p.state, crate::execution::SendState::Registered(_))
+                {
+                    let m = p
+                        .managed
+                        .as_ref()
+                        .ok_or_else(|| runtime("调仓正在报送开仓单，等待资金占用确认"))?;
+                    used += m.unit_cost * p.qty;
+                }
+            }
+            if !available.is_finite() || !used.is_finite() || used > available + 1e-9 {
+                return Err(runtime("可用资金不足以覆盖在途开仓与本笔保证金"));
+            }
+        }
+        Ok(())
+    }
+
+    /// 已持仓保护扣除尚未成交的减仓。附单时 quantity 为零，要求本次新开全部属于增量。
+    pub fn check_increment(&self, symbol: &str, target: f64, quantity: f64) -> LedgerResult<()> {
+        let (net, ..) = self
+            .reconciled_position(symbol)
+            .ok_or_else(|| runtime("增强合约尚未核清"))?;
+        let mut available = (net - target) * target.signum();
+        for key in self.session.active_keys().filter(|k| k.0 == symbol) {
+            let order = self
+                .session
+                .managed
+                .get(key)
+                .ok_or_else(|| runtime("同合约存在其他来源的委托"))?;
+            if order.side.closing() {
+                available -= self.managed_remaining(key);
+            }
+        }
+        if available + 1e-9 < quantity {
+            return Err(invalid("增强保护不能占用底仓或补回底仓的开仓单"));
+        }
+        Ok(())
+    }
+
+    pub fn sending_on(&self, symbol: &str) -> bool {
+        self.session.execution.reservations.contains_key(symbol)
+    }
+}

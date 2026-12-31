@@ -286,11 +286,12 @@ impl Account {
         } else {
             Value::Null
         };
+        let bases = raw.as_object_mut().and_then(|r| r.remove("resident_bases"));
         let request = json!({"account_id":self.account_id,"execution_id":key,"created_at":self.clock.now(),"raw_result":raw});
         let staged = axile_storage::stage_execution(&self.path, request)?;
         Ok((
             json!({"account_id":self.account_id,"execution_id":key,
-            "staged_id":staged["record_id"],"notification":fields}),
+            "staged_id":staged["record_id"],"notification":fields,"resident_bases":bases}),
             staged["status"].as_str().unwrap().to_owned(),
         ))
     }

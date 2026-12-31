@@ -156,6 +156,9 @@ impl Account {
         let (slot, _admission) = permits?;
         self.current()?;
         let clear = command.kind == "clear_positions";
+        if !clear {
+            self.require_portfolio()?;
+        }
         let key = id();
         let market = match scheduled {
             Some(m) => m,
@@ -181,6 +184,8 @@ impl Account {
             self.stamp_market(&market, &mut data);
             data["created_at"] = data["now"].clone();
         }
+        // 整户清仓先等已经进入发送区的常驻回执，撤销授权后才允许后续命令检查。
+        let gate = clear.then(|| self.host.gate.write().unwrap());
         match db::accept(&self.path, &data) {
             Ok(Value::Bool(true)) => (),
             Ok(_) => return Err(Error::busy("账户已有未收尾执行")),
@@ -196,7 +201,9 @@ impl Account {
         }
         if clear {
             self.stop_schedule(data["created_at"].as_str());
+            self.host.clear_assignments();
         }
+        drop(gate);
         *self.execution.lock().unwrap() = Some(Execution {
             progress,
             control: control.clone(),
@@ -365,6 +372,9 @@ impl Account {
     }
 
     pub(super) fn orders_changed(&self) {
+        if self.host.orders.load(std::sync::atomic::Ordering::Acquire) {
+            self.residents.refresh();
+        }
         self.activity_changed();
         self.balances_changed();
         if let Some(run) = self.execution.lock().unwrap().as_ref() {

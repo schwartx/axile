@@ -26,6 +26,7 @@ pub fn set_paths(paths: Vec<PathBuf>) {
 struct Manifest {
     id: String,
     version: String,
+    #[serde(default)]
     method: String,
     kind: String,
     language: String,
@@ -66,11 +67,11 @@ fn discover() -> Result<BTreeMap<String, (PathBuf, Manifest)>> {
                 .map_err(|e| Error::invalid(format!("{}: {e}", path.display())))?;
             let id = m.id.clone();
             if id.is_empty()
-                || m.method.is_empty()
+                || m.lifecycle == "task" && m.method.is_empty()
                 || m.language.is_empty()
                 || m.version.is_empty()
                 || matches!(id.as_str(), ADAPTER | "native" | "python")
-                || (index != 0 && id == BUILTIN)
+                || (index != 0 && matches!(id.as_str(), BUILTIN | "axile.twap.native"))
             {
                 return Err(Error::invalid(format!(
                     "{}: 无效或保留的插件标识 {id}",
@@ -140,7 +141,10 @@ pub fn catalog(filter: Option<(&str, &str)>) -> Result<Vec<Value>> {
     discover()?
         .into_values()
         .filter(|(_, m)| {
-            filter.is_none_or(|(broker, model)| compatible(m, &m.method, broker, model).is_ok())
+            m.lifecycle == "task"
+                && m.kind == "algorithm"
+                && filter
+                    .is_none_or(|(broker, model)| compatible(m, &m.method, broker, model).is_ok())
         })
         .map(|(path, m)| {
             let mut doc = read(&path)?;
@@ -149,6 +153,102 @@ pub fn catalog(filter: Option<(&str, &str)>) -> Result<Vec<Value>> {
         })
         .collect()
 }
+fn resident_compatible(m: &Manifest, kind: &str, broker: &str, model: &str) -> Result<()> {
+    let python = m.language == "python";
+    if m.kind != kind
+        || m.lifecycle != "resident"
+        || m.abi_min > ABI
+        || m.abi_max < ABI
+        || m.entry
+            != if python {
+                "create"
+            } else {
+                "axile_plugin_init"
+            }
+        || (!m.brokers.is_empty() && !m.brokers.iter().any(|b| b == broker))
+        || (!model.is_empty() && !m.models.is_empty() && !m.models.iter().any(|s| s == model))
+    {
+        return Err(Error::invalid(format!(
+            "常驻插件 {} 不兼容 {kind}/{broker}/{model} 或 ABI",
+            m.id
+        )));
+    }
+    for cap in &m.required {
+        if !matches!(
+            cap.as_str(),
+            "quote"
+                | "bar"
+                | "order"
+                | "trade"
+                | "position"
+                | "limit"
+                | "market"
+                | "cancel"
+                | "depth"
+                | "timer"
+                | "trace"
+                | "checkpoint"
+                | "conditional"
+                | "direct"
+                | "target"
+        ) || kind == "strategy" && cap == "target"
+            || broker == "sim" && cap == "market"
+        {
+            return Err(Error::invalid(format!(
+                "常驻插件 {} 要求不支持的能力 {cap}",
+                m.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 目录和参数校验不执行用户代码。路径仅取自受信目录中的清单。
+pub fn resident_catalog(broker: &str, model: &str) -> Result<Vec<Value>> {
+    discover()?
+        .into_values()
+        .filter(|(_, m)| {
+            matches!(m.kind.as_str(), "algorithm" | "strategy")
+                && resident_compatible(m, &m.kind, broker, model).is_ok()
+        })
+        .map(|(path, m)| {
+            Ok(
+                json!({"id":m.id,"version":m.version,"kind":m.kind,"language":m.language,
+                "required":m.required,"params_schema":read(&local(&path,&m.schema)?)?}),
+            )
+        })
+        .collect()
+}
+
+fn resident_manifest(
+    binding: &axile_storage::resident::Binding,
+    kind: &str,
+    broker: &str,
+    model: &str,
+) -> Result<(PathBuf, Manifest, Value)> {
+    let (path, m) = discover()?
+        .remove(&binding.plugin)
+        .ok_or_else(|| Error::invalid(format!("未安装或已禁用常驻插件 {}", binding.plugin)))?;
+    resident_compatible(&m, kind, broker, model)?;
+    if binding.bar_minutes.is_none() && m.required.iter().any(|c| c == "bar") {
+        return Err(Error::invalid("插件需要指定实时 K 线周期"));
+    }
+    let params = serde_json::from_slice(&params(
+        &json!({"params":binding.params}),
+        &read(&local(&path, &m.schema)?)?,
+    )?)?;
+    Ok((path, m, params))
+}
+
+pub fn validate_resident(
+    binding: &axile_storage::resident::Binding,
+    kind: &str,
+    broker: &str,
+    model: &str,
+) -> Result<()> {
+    resident_manifest(binding, kind, broker, model).map(drop)
+}
+
 fn check(key: &str, v: &Value, s: &Value) -> Result<()> {
     let valid = match s["type"].as_str() {
         Some("boolean") => v.is_boolean(),
@@ -228,6 +328,45 @@ pub struct Plan {
 unsafe impl Send for Plan {}
 unsafe impl Sync for Plan {}
 impl Plan {
+    pub fn resident(
+        binding: &axile_storage::resident::Binding,
+        kind: &str,
+        broker: &str,
+        model: &str,
+    ) -> Result<Arc<Self>> {
+        let (path, m, params) = resident_manifest(binding, kind, broker, model)?;
+        if m.language != "python" {
+            return Self::open(&path, m, &json!({"params":params}), broker).map(Arc::new);
+        }
+        let source = local(&path, &m.library)?.canonicalize()?;
+        if source.extension().is_none_or(|e| e != "py")
+            || source.parent() != path.canonicalize()?.parent()
+        {
+            return Err(Error::invalid("Python 常驻插件必须是清单同目录的 .py 文件"));
+        }
+        let adapter = ADAPTER_PATH
+            .read()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| Error::invalid("未安装 Python 适配器"))?
+            .join("plugin.json");
+        let doc = read(&adapter)?;
+        if doc["enabled"] == false || doc["id"] != ADAPTER {
+            return Err(Error::invalid("Python 适配器已停用或损坏"));
+        }
+        let config = json!({"params":{"method":m.id,"params":params,"broker":broker,"model":model,
+            "resident":{"source":source,"version":m.version}}});
+        let mut plan = Self::load(
+            &adapter,
+            serde_json::from_value(doc)?,
+            "*",
+            &config,
+            broker,
+            model,
+        )?;
+        plan.identity = json!({"id":m.id,"version":m.version,"abi":ABI,"implementation":"python"});
+        Ok(Arc::new(plan))
+    }
     /// Both account and replay must resolve an actual plugin before launching a leg.
     pub fn execution(config: &Value, broker: &str, model: &str) -> Result<Arc<Self>> {
         if let Some(plan) = Self::resolve(config, broker, model)? {
@@ -299,6 +438,9 @@ impl Plan {
         model: &str,
     ) -> Result<Self> {
         compatible(&m, method, broker, model)?;
+        Self::open(path, m, config, broker)
+    }
+    fn open(path: &Path, m: Manifest, config: &Value, broker: &str) -> Result<Self> {
         if broker == "sim"
             && config["volume_available"] == false
             && m.required.iter().any(|c| c == "volume")

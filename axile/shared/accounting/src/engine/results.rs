@@ -161,6 +161,16 @@ impl Driver {
         let refresh = self.refresh_error.as_ref().or(unavailable.as_ref());
         let degraded = refresh.is_some() && book.settled();
         let mut rows = Vec::new();
+        for (symbol, (start, base)) in &self.retained {
+            let actual = book.settlement_position(symbol, degraded).map(|p| p.0);
+            rows.push((
+                symbol.clone(),
+                "NOOP",
+                (Some(*start), Some(*base), actual, None, None),
+                None,
+                vec![],
+            ));
+        }
         for (symbol, target, code, message, blocked) in &self.rejections {
             let orders = book.session.active(Some(symbol), true);
             let status = if code == CLOSED && orders.is_empty() {
