@@ -2,7 +2,7 @@
 use super::*;
 use crate::runtime::trace;
 use crate::runtime::{price::PriceData, Topic};
-use axile_accounting::resident::TradeTerms;
+use axile_accounting::resident::{Resident, TradeTerms};
 use std::collections::HashSet;
 
 impl Host {
@@ -141,25 +141,36 @@ pub(super) fn check_day(book: &axile_accounting::resident::Resident, day: &str) 
     Ok(())
 }
 
+impl Account {
+    pub(super) fn apply_orders(
+        &self,
+        apply: impl FnOnce(&mut Resident, &mut crate::runtime::replay::Cursor) -> Result<()>,
+    ) -> Result<()> {
+        let ((), changed) = self.ledger.apply_report(apply)?;
+        if changed {
+            self.orders_changed();
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -> Result<()> {
-    let (mut book, before) = a.ledger.begin_report();
-    check_day(&book, &row.info.trading_day)?;
-    trace::report(
-        || book.report_leg(&row.key, trace::pending),
-        || {
-            // @trace 收到委托回报
-            trace!();
-        },
-    );
-    let snapshot = a.ledger.replay().map(|r| (r, row.key.clone()));
-    let accepted = book.accept_report(row, watermark, a.clock.now())?;
-    if let Some((r, key)) = snapshot.filter(|_| accepted) {
-        r.capture_order(&book, &key, None, "report");
-    }
-    if a.ledger.finish_report(book, before)? {
-        a.orders_changed();
-    }
-    Ok(())
+    a.apply_orders(|book, _| {
+        check_day(book, &row.info.trading_day)?;
+        trace::report(
+            || book.report_leg(&row.key, trace::pending),
+            || {
+                // @trace 收到委托回报
+                trace!();
+            },
+        );
+        let snapshot = a.ledger.replay().map(|r| (r, row.key.clone()));
+        let accepted = book.accept_report(row, watermark, a.clock.now())?;
+        if let Some((r, key)) = snapshot.filter(|_| accepted) {
+            r.capture_order(book, &key, None, "report");
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn accept_trade(
@@ -167,60 +178,58 @@ pub(super) fn accept_trade(
     Fill { row: fill, unit }: Fill,
     order: Option<OrderRow>,
 ) -> Result<()> {
-    let (mut book, mut before) = a.ledger.begin_report();
-    check_day(&book, &fill.0 .1)?;
-    if let Some(o) = &order {
-        check_day(&book, &o.info.trading_day)?;
-    }
-    trace::report(
-        || {
-            let id = book.trade_order(&fill)?;
-            let key = (fill.0 .0.clone(), id);
-            let current = book
-                .order_execution(&key)
-                .map(|owner| book.execution() == Some(owner));
-            let symbol = &key.0;
-            let maker = fill.2.is_maker;
-            // @trace $成交归属
-            trace!(symbol, current, maker);
-            book.report_leg(&key, trace::pending)
-        },
-        || {
-            // @trace 收到成交回报
-            trace!();
-        },
-    );
-    let terms = if a.plugin.descriptor()["valuation"] == "wallet" {
-        TradeTerms::Wallet(fill.2.quote_asset.clone())
-    } else {
-        if a.plugin.manifest["settlement_queries"] == true && fill.0 .2.is_empty() {
-            return Err(Error::invalid("成交缺少交易所编号"));
+    a.apply_orders(|book, cursor| {
+        check_day(book, &fill.0 .1)?;
+        if let Some(o) = &order {
+            check_day(book, &o.info.trading_day)?;
         }
-        TradeTerms::Instrument {
-            unit,
-            cash_stock: a.market_schedule == axile_accounting::market::MarketSchedule::CnStock,
-            require_close_split: a.plugin.manifest["settlement_queries"] == true,
+        trace::report(
+            || {
+                let id = book.trade_order(&fill)?;
+                let key = (fill.0 .0.clone(), id);
+                let current = book
+                    .order_execution(&key)
+                    .map(|owner| book.execution() == Some(owner));
+                let symbol = &key.0;
+                let maker = fill.2.is_maker;
+                // @trace $成交归属
+                trace!(symbol, current, maker);
+                book.report_leg(&key, trace::pending)
+            },
+            || {
+                // @trace 收到成交回报
+                trace!();
+            },
+        );
+        let terms = if a.plugin.descriptor()["valuation"] == "wallet" {
+            TradeTerms::Wallet(fill.2.quote_asset.clone())
+        } else {
+            if a.plugin.manifest["settlement_queries"] == true && fill.0 .2.is_empty() {
+                return Err(Error::invalid("成交缺少交易所编号"));
+            }
+            TradeTerms::Instrument {
+                unit,
+                cash_stock: a.market_schedule == axile_accounting::market::MarketSchedule::CnStock,
+                require_close_split: a.plugin.manifest["settlement_queries"] == true,
+            }
+        };
+        let snapshot = a
+            .ledger
+            .replay()
+            .map(|r| (r, fill.clone(), order.as_ref().map(|o| o.key.clone())));
+        let accepted = book.record_trade_with_trace(
+            fill,
+            terms,
+            order.map(|o| (o, a.clock.now())),
+            trace::pending,
+        )?;
+        // @trace 账本本次采纳成交回报 {accepted}
+        trace!(accepted);
+        if let Some((r, fill, order)) = snapshot {
+            r.capture_fill(book, &fill, order.as_ref(), None, accepted, cursor);
         }
-    };
-    let snapshot = a
-        .ledger
-        .replay()
-        .map(|r| (r, fill.clone(), order.as_ref().map(|o| o.key.clone())));
-    let accepted = book.record_trade_with_trace(
-        fill,
-        terms,
-        order.map(|o| (o, a.clock.now())),
-        trace::pending,
-    )?;
-    // @trace 账本本次采纳成交回报 {accepted}
-    trace!(accepted);
-    if let Some((r, fill, order)) = snapshot {
-        r.capture_fill(&book, &fill, order.as_ref(), None, accepted, &mut before.1);
-    }
-    if a.ledger.finish_report(book, before)? {
-        a.orders_changed();
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 unsafe extern "C" fn on_order(ctx: Ptr, r: *const AxOrder) -> i32 {
@@ -346,20 +355,22 @@ unsafe extern "C" fn on_wallet(ctx: Ptr, row: *const AxWalletUpdate) -> i32 {
         for change in changes {
             positions.push(rows::wallet_position(change)?);
         }
-        let (mut book, before) = a.ledger.begin_report();
-        if book.wallet_update(
-            &mut balances,
-            &mut positions,
-            row.timestamp_ms,
-            row.is_order == 1,
-        )? {
-            if let Some(r) = a.ledger.replay() {
-                r.capture_wallet(&positions, &balances);
+        let (updated, _) = a.ledger.apply_report(|book, _| {
+            let updated = book.wallet_update(
+                &mut balances,
+                &mut positions,
+                row.timestamp_ms,
+                row.is_order == 1,
+            )?;
+            if updated {
+                if let Some(r) = a.ledger.replay() {
+                    r.capture_wallet(&positions, &balances);
+                }
             }
-            a.ledger.finish_report(book, before)?;
+            Ok(updated)
+        })?;
+        if updated {
             a.balances_changed();
-        } else {
-            a.ledger.finish_report(book, before)?;
         }
         Ok(())
     })

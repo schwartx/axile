@@ -177,7 +177,10 @@ impl Account {
         {
             let _slot = self.reserve()?;
             broker.repair_order_gaps(self, |symbol| symbols.contains(symbol))?;
-            if self.ledger.read(|b| !b.valid() || !b.complete()) {
+            if self
+                .ledger
+                .read(|b| !b.valid() || !b.complete() || b.reconciling())
+            {
                 broker.assets(None, false)?;
             }
         }

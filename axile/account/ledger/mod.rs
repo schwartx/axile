@@ -236,6 +236,18 @@ impl Ledger {
         self.inner.replay.lock().unwrap().clone()
     }
 
+    // 部分回报会在返回错误或拒绝快照前改变账本状态。只要开始合并，
+    // 就必须在释放锁前交付已采纳的事实并撤销失效的授权。
+    pub(super) fn apply_report<T>(
+        &self,
+        apply: impl FnOnce(&mut Resident, &mut replay::Cursor) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        let (mut book, mut before) = self.begin_report();
+        let result = apply(&mut book, &mut before.1);
+        let changed = self.finish_report(book, before)?;
+        Ok((result?, changed))
+    }
+
     pub fn finish_report(
         &self,
         mut book: MutexGuard<'_, Resident>,

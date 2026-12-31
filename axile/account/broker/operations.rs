@@ -147,26 +147,24 @@ impl Broker {
     pub fn refresh_orders(&self, symbol: Option<&str>, ticket: Option<u64>) -> Result<()> {
         let a = self.account()?;
         let (r, watermark) = self.read("open_orders", symbol, None, ticket)?;
-        let (mut book, before) = a.ledger.begin_report();
-        let snapshot = a.ledger.replay().map(|replay| {
-            let keys: Vec<_> = r.orders.iter().map(|row| row.key.clone()).collect();
-            (replay, keys)
-        });
-        for row in &r.orders {
-            events::check_day(&book, &row.info.trading_day)?;
-        }
-        let (accepted, missing) =
-            book.reconcile_orders(r.orders, watermark, false, symbol, a.clock.now())?;
-        if let Some((replay, keys)) = snapshot {
-            for i in accepted {
-                replay.capture_order(&book, &keys[i], None, "report");
+        a.apply_orders(|book, _| {
+            let snapshot = a.ledger.replay().map(|replay| {
+                let keys: Vec<_> = r.orders.iter().map(|row| row.key.clone()).collect();
+                (replay, keys)
+            });
+            for row in &r.orders {
+                events::check_day(book, &row.info.trading_day)?;
             }
-            replay.capture_invalidated(&missing);
-        }
-        if a.ledger.finish_report(book, before)? {
-            a.orders_changed();
-        }
-        Ok(())
+            let (accepted, missing) =
+                book.reconcile_orders(r.orders, watermark, false, symbol, a.clock.now())?;
+            if let Some((replay, keys)) = snapshot {
+                for i in accepted {
+                    replay.capture_order(book, &keys[i], None, "report");
+                }
+                replay.capture_invalidated(&missing);
+            }
+            Ok(())
+        })
     }
 
     pub fn reconcile_order(&self, key: &Key, ticket: Option<u64>) -> Result<()> {
@@ -197,14 +195,14 @@ impl Broker {
         };
         if missing {
             let orders = self.recent_orders(symbol)?.orders;
-            let (mut book, before) = a.ledger.begin_report();
-            for o in orders {
-                events::check_day(&book, &o.info.trading_day)?;
-                book.session.associate_order(&o.key, &o.info)?;
-            }
-            book.settle_trades();
-            a.ledger.finish_report(book, before)?;
-            a.orders_changed();
+            a.apply_orders(|book, _| {
+                for o in orders {
+                    events::check_day(book, &o.info.trading_day)?;
+                    book.session.associate_order(&o.key, &o.info)?;
+                }
+                book.settle_trades();
+                Ok(())
+            })?;
         }
         let book = a.ledger.lock();
         for Fill { row, .. } in fills {
