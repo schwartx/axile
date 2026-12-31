@@ -613,7 +613,9 @@ impl Account {
         let broker = self.broker_state()?;
         let deadline = {
             let state = self.connection.lock().unwrap();
-            if (broker.is_none() && !state.failed) || state.status() == "disconnected" {
+            if (broker.is_none() && !state.failed && !self.conditional.has_active())
+                || state.status() == "disconnected"
+            {
                 return Ok(None);
             }
             state.cooldown.max(state.retry)

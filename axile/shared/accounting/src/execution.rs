@@ -186,6 +186,29 @@ impl SymbolExecution {
     }
 }
 impl Resident {
+    /// 账户条件单只可在已有方向上减仓，使用与执行腿相同的发送占用和临发复核。
+    pub fn reserve_reduction(
+        &mut self,
+        symbol: &str,
+        order: &crate::engine::Submission,
+    ) -> LedgerResult<u64> {
+        if order.offset == "open" || order.parent.is_some() {
+            return Err(runtime("条件单仅允许减仓"));
+        }
+        let token = self.ticket();
+        let current = self.position_quantities(symbol)?.0;
+        let mut plan = SymbolExecution::default();
+        plan.begin_phase(
+            current
+                + if order.buy {
+                    order.quantity
+                } else {
+                    -order.quantity
+                },
+        );
+        plan.reserve(self, symbol, order, token, 0)?;
+        Ok(token)
+    }
     fn check_budget(&self, symbol: &str, order: &Reservation) -> LedgerResult<()> {
         let (buy, qty, opening, target) = (order.buy, order.qty, order.opening, order.target);
         let (current, long, short, free_long, free_short) = self.position_quantities(symbol)?;
@@ -665,7 +688,8 @@ impl Resident {
             let owner = self.session.execution.owned.get(&key);
             if info.direction != if r.buy { BUY } else { SELL }
                 || !same_fill(info.volume, r.qty)
-                || owner.map(|o| o.seq) != registered.then_some(token)
+                // 空闲减仓没有 Driver 所有者。编号仍须与本次登记和账本提交标志同时匹配。
+                || owner.map(|o| o.seq) != (registered && (r.leg!=0 || self.session.execution.id.is_some())).then_some(token)
                 || self
                     .account
                     .orders

@@ -87,6 +87,16 @@ pub(super) fn result(
     for (row, decision, sizing) in summary.rows {
         let mut fields = symbol_fields(&row, &decision)?;
         let symbol = &row.0;
+        if fields["reason_code"] == "COMMON.TARGET.NOT_REACHED"
+            && run
+                .broker
+                .account()?
+                .protection_took_over(&run.key, symbol)?
+        {
+            let reason = format!("条件单已接管 {symbol}，原调仓目标未完成");
+            fields["outcome_reason"] = json!(reason);
+            fields["error"] = json!(reason);
+        }
         let strategy = strategies.get(symbol);
         fields["orders"] = Value::Array(
             row.4

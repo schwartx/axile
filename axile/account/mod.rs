@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod clock;
 mod config;
 pub use config::prepare_creation;
+pub mod conditional;
 mod connection;
 pub use connection::connection_checks;
 mod error;
@@ -68,6 +69,7 @@ pub struct Account {
     mark_pending: AtomicBool,
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
+    pub conditional: conditional::Engine,
     pub risk: Risk,
     replay: Mutex<Replay>,
     resources: Mutex<()>,
@@ -180,6 +182,7 @@ impl Account {
                 .lock()
                 .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
         }
+        let conditional = conditional::Engine::load(&database, account_id)?;
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),
@@ -200,6 +203,7 @@ impl Account {
             notify_timeout,
             strategy,
             ledger,
+            conditional,
             risk: Risk::default(),
             replay: Mutex::default(),
             resources: Mutex::new(()),
@@ -328,14 +332,23 @@ impl Account {
         writer: ledger::TradeWriter,
         _lock: File,
     ) -> Result<()> {
+        if self.conditional.has_active() {
+            self.maintenance.notify_one();
+        }
         let mut maintenance = tokio::spawn(self.clone().maintain());
+        let mut protection = tokio::spawn(self.clone().conditional_worker());
         let mut timer = tokio::spawn(self.clone().schedule());
         tokio::select! {
             _ = self.shutdown.notified()=>(),
             _ = &mut maintenance=>(),
             _ = &mut timer=>(),
+            _ = &mut protection=>(),
         }
         self.stop(false);
+        self.conditional.wake.notify_one();
+        if !protection.is_finished() {
+            let _ = protection.await;
+        }
         maintenance.abort();
         timer.abort();
         if self.lost.load(Ordering::Acquire) {
@@ -369,6 +382,7 @@ impl Account {
     }
 
     fn activity_changed(&self) {
+        self.conditional.wake.notify_one();
         self.notify(Topic::Orders);
         self.notify(Topic::Activity);
     }

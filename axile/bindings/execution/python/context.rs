@@ -332,6 +332,68 @@ impl Leg {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.wait(py, deadline, |_| Condition::Trade)
     }
+    fn _protected<'py>(
+        &self,
+        py: Python<'py>,
+        q: QuoteRequest,
+        quote: Py<PriceData>,
+        deadline: Option<f64>,
+        plan: &str,
+    ) -> PyResult<(u64, Bound<'py, PyAny>)> {
+        self.check()?;
+        let plan = serde_json::from_str(plan)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("条件单参数无效：{e}")))?;
+        let ticket = self
+            .feed
+            .lock()
+            .unwrap()
+            .protected(q, deadline, quote.get().0.clone(), plan)
+            .map_err(crate::bindings::error::to_py)?;
+        Ok((
+            ticket,
+            Callbacks::suspend(self.run.bind(py), ticket, self.id)?,
+        ))
+    }
+    fn _protect_position(
+        &self,
+        py: Python<'_>,
+        plan: &str,
+        long: bool,
+        quantity: f64,
+        average: f64,
+    ) -> PyResult<()> {
+        self.check()?;
+        let tick = self
+            .tick_size
+            .ok_or_else(|| PyRuntimeError::new_err("缺少保护价格最小单位"))?;
+        let plan = serde_json::from_str(plan)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("条件单参数无效：{e}")))?;
+        let run = self.run.get();
+        py.detach(|| {
+            run.broker.account()?.protect_position(
+                &run.key,
+                &self.symbol,
+                long,
+                quantity,
+                average,
+                tick,
+                plan,
+            )
+        })
+        .map_err(crate::bindings::error::to_py)
+    }
+    fn _cancel_protection(&self, py: Python<'_>, id: &str) -> PyResult<()> {
+        self.check()?;
+        let run = self.run.get();
+        py.detach(|| run.broker.account()?.cancel_protection(&run.key, id))
+            .map_err(crate::bindings::error::to_py)
+    }
+    fn _conditional_detail(&self, py: Python<'_>, id: &str) -> PyResult<Option<String>> {
+        self.check()?;
+        py.detach(|| self.run.get().broker.account()?.conditional_detail(id))
+            .map(|v| v.map(|x| x.to_string()))
+            .map_err(crate::bindings::error::to_py)
+    }
     fn _submit<'py>(
         &self,
         py: Python<'py>,

@@ -39,6 +39,9 @@ impl Account {
         let mut sequence = 0;
         let args = || json!({"account_id":self.account_id});
         match topic {
+            Topic::ConditionalSummary | Topic::ConditionalDetail => self
+                .conditional
+                .view(&mut frame, topic == Topic::ConditionalDetail)?,
             Topic::Connection => {
                 let mut connection = self.connection_frame()?;
                 connection.sampled_at_ms = 0;

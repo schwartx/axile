@@ -53,6 +53,10 @@ fn main() {
             "#[derive(serde::Deserialize)]",
         );
         for name in [
+            "ConditionalGroup",
+            "ConditionalOrder",
+            "ConditionalFill",
+            "ConditionalEvent",
             "Corrections",
             "QuoteEdit",
             "AssetEdit",

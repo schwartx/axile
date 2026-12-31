@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
@@ -449,6 +450,37 @@ class AlgorithmContext(_Leg):
         request = (quantity, price, market, retain)
         trace(quantity, price, market, retain, deadline)
         return OrderHandle(self, await self._receipt(self._submit(request, quote, deadline)))
+
+    async def submit_protected(
+        self,
+        protection: dict[str, Any],
+        *,
+        price: float | None = None,
+        quantity: float | None = None,
+        market: bool = False,
+        retain: bool = False,
+        deadline: float | None = None,
+    ) -> OrderHandle:
+        """先持久化保护组，再发送开仓主单。保护组由账户持续监控。"""
+        price, quote = self._order_price(quantity, price, market)
+        request = (quantity, price, market, retain)
+        pending = self._protected(request, quote, deadline, json.dumps(protection, allow_nan=False))
+        return OrderHandle(self, await self._receipt(pending))
+
+    def protect_position(self, protection: dict[str, Any], *, long: bool, quantity: float, average: float) -> None:
+        """给当前合约已核实的可平持仓添加独立保护。"""
+        if isinstance(quantity, bool) or isinstance(average, bool):
+            raise OrderInputValidationError("持仓数量和均价不能是布尔值")
+        self._protect_position(json.dumps(protection, allow_nan=False), long, quantity, average)
+
+    def cancel_protection(self, group_id: str) -> None:
+        """撤销本次执行创建且尚未触发退出的保护。"""
+        self._cancel_protection(group_id)
+
+    def conditional_detail(self, group_id: str) -> dict[str, Any] | None:
+        """读取当前账户的保护组和完整审计记录。"""
+        data = self._conditional_detail(group_id)
+        return json.loads(data) if data else None
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交交易接口期权指令并等待柜台终态。"""

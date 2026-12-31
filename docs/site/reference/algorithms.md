@@ -194,6 +194,35 @@ async def main(ctx: AlgorithmContext, params: Params):
 
 明确拒单和发送结果未知分别报告 `COMMON.ORDER.REJECTED` 和 `COMMON.ORDER.SEND_UNKNOWN`。未知发送或撤单未核清时不得直接重试。策略返回后引擎负责收尾，报表以账本核算为准。需要跨轮挂单时可在 `ctx.limit` 中传 `retain=True`，仅适用于有持久化审计的非清仓任务。
 
+### 账户条件单
+
+在账户执行腿中用 `submit_protected` 发送一笔带保护的开仓主单。组编号在账户内唯一，已结束的编号也不可重用。下例中 `signal_ms` 是信号的 Unix 毫秒时间，`group_id` 由调用方为本次委托生成并保存。
+
+```python
+plan = {
+    "id": group_id,
+    "signal_ms": signal_ms,
+    "basis": "last",
+    "rules": [
+        {"kind": "take_profit", "ticks": 3},
+        {"kind": "stop_loss", "ticks": 5},
+        {"kind": "cancel_entry", "trading_minutes": 5},
+        {"kind": "exit_at", "trading_minutes": 25, "before_close_seconds": 60},
+    ],
+}
+order = await ctx.submit_protected(plan, price=2999, quantity=10, retain=True)
+```
+
+账户先保存保护组，主单首笔成交后激活退出条件。多头以 2998 成交、最小价位为 1 时，止盈价为 3001，止损价为 2993。后续按归属成交加权均价更新，向上触发的阈值向上取整到整跳，向下触发的阈值向下取整。任一退出条件触发便锁定该组，撤销冲突余单并核对成交，再用对手一档限价减仓。成交不保证。
+
+- `basis` 可选最新价 `last`（默认）、买一 `bid`、卖一 `ask`。`above` 和 `below` 配合 `price` 表示大于等于、或小于等于指定价。
+- `cancel_entry` 到时只撤主单余量。交易分钟从信号时刻起算，未传 `signal_ms` 时从创建时起算，跳过休市。`exit_at` 取交易分钟截止和日盘收盘预留时间中较早者。可用绝对毫秒 `at_ms` 代替 `trading_minutes`。
+- 退出规则省略 `quantity` 时保护全部归属成交，也可指定数量上限。组级 `expires_ms` 限制未触发保护的有效期，到期本身不触发平仓。
+- 对已有持仓，使用 `ctx.protect_position(plan, long=True, quantity=3, average=2998)` 并移除 `cancel_entry`。仅可分配已核实、尚未受保护的可平量。一个退出条件独立监控，多个退出条件互斥。
+- `ctx.conditional_detail(group_id)` 读取当前账户的组状态、发送意图、成交和审计，包括已结束组。`ctx.cancel_protection(group_id)` 仅允许本次执行撤销尚未触发退出且主单已核清的保护。
+
+每组只绑定一笔开仓委托。改价或另发新单时不能假定新委托也受原组保护。账户离线期间不能保证价格触发，详见[查看本地条件单](/guide/activity#查看本地条件单)。
+
 ### 行情和时间
 
 - `ctx.quote.passive` 取本方一档，`ctx.quote.active` 取对手一档。方向随当前执行腿确定。`mid` 为中间价，`spread` 为卖一减买一。四者都需要有效双边盘口，可先用 `quote.book_valid` 判断。

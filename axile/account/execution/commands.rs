@@ -54,16 +54,22 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
     let ticket = Some(cmd.ticket);
     match &cmd.action {
         Action::Subscribe(symbols) => {
+            let mut all = symbols.clone();
+            for symbol in b.account()?.conditional.symbols() {
+                if !all.contains(&symbol) {
+                    all.push(symbol);
+                }
+            }
             if let Some(stream) = &run.market_stream {
                 stream.request(
                     "signal_subscribe",
-                    &serde_json::json!({"symbols":symbols}),
+                    &serde_json::json!({"symbols":all}),
                     None,
                     None,
                 )?;
             } else {
                 b.quotes(
-                    &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
+                    &all.iter().map(String::as_str).collect::<Vec<_>>(),
                     QuoteUse::Execution,
                 )?;
             }
@@ -429,6 +435,21 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let clock = &run.control.clock;
     let queued = clock.monotonic();
     let charge = Meter::new(&run.session).acquire("place_order", Some(symbol), None, ticket)?;
+    let group = b
+        .host
+        .streams
+        .protection(symbol, cmd.leg, sub.intent)
+        .map(|plan| {
+            a.attach(
+                plan,
+                &run.key,
+                &algorithm,
+                symbol,
+                tick.ok_or_else(|| Error::invalid("缺少保护价格最小单位"))?,
+                sub,
+            )
+        })
+        .transpose()?;
     let admitted = clock.monotonic();
     let mut authorized = false;
     let mut before = |id: &str| {
@@ -439,6 +460,13 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             send_wait_seconds = clock.monotonic() - admitted
         );
         check_order(run, cmd, sub, &a, request.tick)?;
+        a.authorize_parent(
+            &run.key,
+            symbol,
+            run.inputs.trigger == "empty_positions",
+            group.as_deref(),
+            id,
+        )?;
         let mut book = ledger.lock();
         book.sending(symbol, cmd.ticket, id, multiplier)?;
         charge.confirm()?;
@@ -499,6 +527,9 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     a.orders_changed();
     // 柜台回执已经入账。写入失败不能再次撤销发送占用。
     let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
+    if let Some(group) = group {
+        a.parent_receipt(&group, &result, !matches!(failure, Ok(false)))?;
+    }
     recorded?;
     charged?;
     failure?;

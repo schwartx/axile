@@ -22,7 +22,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0058";
+pub const PUBLIC_HEAD: &str = "0059";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -53,7 +53,8 @@ const MARKET_REVISION: u32 = 54;
 const REALIZED_REVISION: u32 = 55;
 const RATE_SOURCE_REVISION: u32 = 56;
 const ANALYSIS_SAMPLE_REVISION: u32 = 57;
-const PUBLIC_HEAD_NUMBER: u32 = 58;
+const CASH_INDEX_REVISION: u32 = 58;
+const PUBLIC_HEAD_NUMBER: u32 = 59;
 const TRADE_ROWS: &[(&str, &str)] = &[("account_trade", "account_id,trade_key")];
 const INCOME_ROWS: &[(&str, &str)] = &[("account_income_adjustment", "account_id,external_id")];
 
@@ -158,6 +159,7 @@ impl<'a> Policy<'a> {
                             | REALIZED_REVISION
                             | RATE_SOURCE_REVISION
                             | ANALYSIS_SAMPLE_REVISION
+                            | CASH_INDEX_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -181,11 +183,11 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0059, private base/axon_0001",
             )
         } else {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0059",
             )
         }
     }
@@ -744,7 +746,7 @@ fn move_public(
                 UPDATE account_analysis SET dirty_record=0, requested=1, source_version=source_version+1;").map_err(sql)?;
             current.public = ANALYSIS_SAMPLE_REVISION;
         }
-        if current.public == ANALYSIS_SAMPLE_REVISION && target >= PUBLIC_HEAD_NUMBER {
+        if current.public == ANALYSIS_SAMPLE_REVISION && target >= CASH_INDEX_REVISION {
             connection
                 .execute_batch(
                     "CREATE INDEX ix_account_cash_flow_manual_match
@@ -752,10 +754,32 @@ fn move_public(
                  WHERE source='manual' AND status='active';",
                 )
                 .map_err(sql)?;
+            current.public = CASH_INDEX_REVISION;
+        }
+        if current.public == CASH_INDEX_REVISION && target >= PUBLIC_HEAD_NUMBER {
+            connection
+                .execute_batch(crate::conditional::SCHEMA)
+                .map_err(sql)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
         if current.public == PUBLIC_HEAD_NUMBER && target < PUBLIC_HEAD_NUMBER {
+            if connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conditional_group)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql)?
+            {
+                return Err(invalid("旧版本无法保留条件单和执行审计"));
+            }
+            connection
+                .execute_batch("DROP TABLE conditional_group;")
+                .map_err(sql)?;
+            current.public = CASH_INDEX_REVISION;
+        }
+        if current.public == CASH_INDEX_REVISION && target < CASH_INDEX_REVISION {
             connection
                 .execute_batch("DROP INDEX ix_account_cash_flow_manual_match;")
                 .map_err(sql)?;
@@ -924,7 +948,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0058"));
+        return Err(invalid("supported migration paths: 0033 through 0059"));
     }
     current.public = target;
     stamp(
@@ -1203,7 +1227,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0059",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {

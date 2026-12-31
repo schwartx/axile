@@ -432,11 +432,18 @@ pub(super) fn drive(
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
         let args = serde_json::json!({"symbols":[],"contracts":{}});
-        let result = match &run.market_stream {
-            Some(stream) => stream.request("signal_subscribe", &args, None, None),
-            None => run.broker.request("subscribe", &args, None, None),
+        let keys = account.conditional.symbols();
+        let result = if keys.is_empty() {
+            match &run.market_stream {
+                Some(stream) => stream.request("signal_subscribe", &args, None, None),
+                None => run.broker.request("subscribe", &args, None, None),
+            }
+            .map(drop)
+        } else {
+            account.subscribe_protection(&run.broker, &keys)
         };
-        if run.market_stream.is_some() {
+        account.conditional.wake.notify_one();
+        if run.market_stream.is_some() && keys.is_empty() {
             run.broker.host.quotes.clear_books();
         }
         if result.is_err() {

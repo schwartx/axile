@@ -45,7 +45,7 @@ pub(in crate::runtime) fn order_cap(value: &Value) -> crate::runtime::Result<Opt
 }
 
 impl Instrument {
-    pub(super) fn bounds(&self, market: bool, opening: bool) -> Bounds {
+    pub(in crate::runtime) fn bounds(&self, market: bool, opening: bool) -> Bounds {
         let positive = |n: Option<i32>| n.filter(|v| *v > 0).map(|v| v as u64);
         let (min, max, open_min, open_max) = if market {
             (

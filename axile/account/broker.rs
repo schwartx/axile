@@ -445,7 +445,7 @@ impl Account {
             if cfg["account_config"]["quote_source"]["kind"] != "broker" {
                 return Ok(());
             }
-            cfg["is_started"] == true
+            cfg["is_started"] == true || self.conditional.has_active()
         };
         if !enabled {
             if let Some(stream) = self.simulation_stream() {

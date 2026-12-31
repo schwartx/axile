@@ -18,6 +18,7 @@ import { displayedEquity, useEquityEstimate, type Scope } from '@/features/accou
 import { AssetRefreshFeedback } from '@/features/account/AssetRefreshFeedback'
 import { AssetRefreshStatus } from '@/features/account/AssetRefreshStatus'
 import { AccountConnectionStatus } from '@/features/account/AccountConnectionStatus'
+import { ConditionalOrders } from '@/features/account/ConditionalOrders'
 import { AccountConnectionContext } from '@/lib/accountConnection'
 import { AccountControlSummary } from '@/features/account/ControlMonitor'
 import { CurrentOrdersButton, CurrentOrdersDialog } from '@/features/account/CurrentOrders'
@@ -341,6 +342,7 @@ export function AccountDetail({
           <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />
           {gate.gate === 'paused' && <Chip>{gate.label}</Chip>}
           {showConnection && <AccountConnectionStatus accountId={accountId} />}
+          <ConditionalOrders key={`conditions-${accountId}`} accountId={accountId} />
           <AccountChanges key={accountId} accountId={accountId} open={historyOpen} onClose={() => setHistoryOpen(false)} />
           <AccountActions
             onHistory={() => setHistoryOpen(true)}

@@ -1,0 +1,406 @@
+//! 账户持有条件单。柜台回调只投递行情或唤醒，所有交易副作用都在账户工作线程执行。
+mod dispatch;
+mod model;
+mod worker;
+use super::{pb, price::PriceData, Account, Error, Result, Topic};
+use axile_storage::conditional as store;
+pub use model::{Basis, Kind, Plan, Rule};
+use model::{Group, Origin, State, EPS};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+};
+use tokio::sync::Notify;
+
+#[derive(Default)]
+struct Book {
+    groups: BTreeMap<String, Group>,
+    sending: HashSet<String>,
+    taken_symbols: HashSet<String>,
+    latest: HashMap<String, f64>,
+    warnings: HashMap<String, String>,
+    status: String,
+    revision: u64,
+    updated: i64,
+    reason: String,
+}
+impl Book {
+    fn restore(path: &str, id: i64) -> Result<Self> {
+        let mut b = Self {
+            status: "recovering".into(),
+            taken_symbols: store::taken_symbols(path, id)?.into_iter().collect(),
+            ..Default::default()
+        };
+        for data in store::load(path, id, None)? {
+            let g: Group = serde_json::from_str(&data)?;
+            b.updated = b.updated.max(g.events.last().map_or(0, |e| e.at));
+            b.groups.insert(g.id.clone(), g);
+        }
+        Ok(b)
+    }
+    fn view(&self, frame: &mut pb::AccountUpdate, detail: bool) -> Result<()> {
+        let mut s = pb::ConditionalSummary {
+            state: self.status.clone(),
+            revision: self.revision,
+            updated_ms: self.updated,
+            reason: self.reason.clone(),
+            ..Default::default()
+        };
+        for g in self.groups.values() {
+            s.groups += 1;
+            let warn = self.warnings.get(&g.id);
+            if let Some(reason) = warn {
+                if s.state == "running" {
+                    s.state = "degraded".into()
+                }
+                if s.reason.is_empty() {
+                    s.reason = reason.clone()
+                }
+            }
+            for o in g.orders.iter().filter(|o| o.state.active()) {
+                s.active += 1;
+                if g.blocked() {
+                    s.blocked += 1;
+                    continue;
+                }
+                match o.state {
+                    State::Waiting => s.waiting += 1,
+                    State::Monitoring => s.monitoring += 1,
+                    _ => s.executing += 1,
+                }
+            }
+            if detail {
+                let mut row: pb::ConditionalGroup =
+                    serde_json::from_value(serde_json::to_value(g)?)?;
+                row.latest = self.latest.get(&g.id).copied();
+                if g.blocked() && row.state != "closed" {
+                    row.state = "blocked".into();
+                }
+                if row.reason.is_empty() {
+                    row.reason = g
+                        .pending_reason()
+                        .map(String::from)
+                        .or_else(|| warn.cloned())
+                        .unwrap_or_default()
+                }
+                frame.conditional_groups.push(row);
+            }
+        }
+        frame.conditional_summary = Some(s);
+        Ok(())
+    }
+    fn changed(&mut self, a: &Account) {
+        self.revision += 1;
+        self.updated = a.clock.ms();
+        a.notify(Topic::ConditionalSummary);
+        a.notify(Topic::ConditionalDetail);
+    }
+    fn commit(&mut self, a: &Account, mut g: Group) -> Result<()> {
+        if g.revision > 0 && self.groups.get(&g.id) == Some(&g) {
+            return Ok(());
+        }
+        g.revision += 1;
+        let document = serde_json::to_string(&g)?;
+        store::commit(
+            &a.path,
+            a.account_id,
+            store::Record {
+                id: &g.id,
+                revision: g.revision,
+                active: g.active(),
+                symbol: &g.symbol,
+                execution: &g.execution,
+                taken: g.taken(),
+                takeover: &g.takeover,
+                document: &document,
+            },
+        )?;
+        if g.taken() {
+            self.taken_symbols.insert(g.symbol.clone());
+        }
+        if g.active() {
+            self.groups.insert(g.id.clone(), g);
+        } else {
+            self.groups.remove(&g.id);
+            self.latest.remove(&g.id);
+            self.warnings.remove(&g.id);
+        }
+        a.conditional
+            .active
+            .store(!self.groups.is_empty(), Ordering::Release);
+        self.changed(a);
+        Ok(())
+    }
+}
+
+pub fn offline(path: &str, id: i64, detail: bool) -> Result<pb::AccountUpdate> {
+    let mut book = Book::restore(path, id)?;
+    book.status = "offline".into();
+    let mut view = pb::AccountUpdate {
+        account_id: id,
+        reset: true,
+        ..Default::default()
+    };
+    book.view(&mut view, detail)?;
+    Ok(view)
+}
+
+pub struct Engine {
+    book: Mutex<Book>,
+    active: AtomicBool,
+    overflow: AtomicBool,
+    queue: Mutex<VecDeque<PriceData>>,
+    pub(super) wake: Notify,
+}
+impl Engine {
+    pub(super) fn load(path: &str, id: i64) -> Result<Self> {
+        let book = Book::restore(path, id)?;
+        Ok(Self {
+            active: AtomicBool::new(!book.groups.is_empty()),
+            book: Mutex::new(book),
+            queue: Mutex::default(),
+            overflow: AtomicBool::new(false),
+            wake: Notify::new(),
+        })
+    }
+    pub(super) fn view(&self, frame: &mut pb::AccountUpdate, detail: bool) -> Result<()> {
+        self.book.lock().unwrap().view(frame, detail)
+    }
+    pub(super) fn has_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+    pub(super) fn quote(&self, q: &PriceData) {
+        if !self.has_active() {
+            return;
+        }
+        let mut queue = self.queue.lock().unwrap();
+        if queue.len() >= 8192 {
+            self.overflow.store(true, Ordering::Release)
+        } else {
+            queue.push_back(q.clone());
+        }
+        self.wake.notify_one();
+    }
+    pub(super) fn symbols(&self) -> Vec<String> {
+        let b = self.book.lock().unwrap();
+        let mut keys = b
+            .groups
+            .values()
+            .map(|g| g.symbol.clone())
+            .collect::<Vec<_>>();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+}
+
+impl Account {
+    pub(super) fn conditional_clear(&self, execution: &str) -> Result<()> {
+        let mut b = self.conditional.book.lock().unwrap();
+        let groups = b.groups.values().cloned().collect::<Vec<_>>();
+        for mut g in groups {
+            if g.clear_id == execution {
+                continue;
+            }
+            g.clear_id = execution.to_string();
+            g.log(self.clock.ms(), format!("整户清仓接管 {execution}"));
+            b.commit(self, g)?;
+        }
+        Ok(())
+    }
+    pub fn conditional_detail(&self, id: &str) -> Result<Option<serde_json::Value>> {
+        store::load(&self.path, self.account_id, Some(id))?
+            .first()
+            .map(|s| serde_json::from_str(s).map_err(Into::into))
+            .transpose()
+    }
+    fn update_group<T>(&self, id: &str, f: impl FnOnce(&mut Group) -> Result<T>) -> Result<T> {
+        let mut b = self.conditional.book.lock().unwrap();
+        let mut g = b
+            .groups
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
+        let output = f(&mut g)?;
+        b.commit(self, g)?;
+        Ok(output)
+    }
+    // 账户内插件可保护已确认的持仓。数量必须由来源显式分配，不自动认领同合约底仓。
+    pub fn protect_position(
+        &self,
+        source: &str,
+        symbol: &str,
+        long: bool,
+        quantity: f64,
+        average: f64,
+        tick: f64,
+        plan: Plan,
+    ) -> Result<()> {
+        self.current()?;
+        if source.trim().is_empty()
+            || !super::orders::valid_symbol(symbol)
+            || symbol.is_empty()
+            || !self.ready()?
+        {
+            return Err(Error::invalid("条件单来源、合约或账户状态无效"));
+        }
+        let mut b = self.conditional.book.lock().unwrap();
+        let (_, l, s, fl, fs) = self.ledger.lock().position_quantities(symbol)?;
+        let (held, free) = if long { (l, fl) } else { (s, fs) };
+        let assigned: f64 = b
+            .groups
+            .values()
+            .filter(|g| g.symbol == symbol && g.long == long)
+            .map(|g| g.opened - g.closed)
+            .sum();
+        if quantity + assigned > free + EPS {
+            return Err(Error::invalid("保护数量超过尚未分配的可平量"));
+        }
+        let g = plan.prepare(Origin {
+            now: self.clock.ms(),
+            market: self.market_schedule,
+            symbol,
+            long,
+            tick,
+            execution: source,
+            source,
+            bound_key: &self.key,
+            floor: held - quantity - assigned,
+            quantity,
+            position_price: Some(average),
+        })?;
+        b.commit(self, g)?;
+        self.conditional.wake.notify_one();
+        Ok(())
+    }
+    pub fn cancel_protection(&self, source: &str, id: &str) -> Result<()> {
+        self.current()?;
+        self.update_group(id, |g| {
+            if g.execution != source
+                || g.winner.is_some()
+                || !g.entry_done
+                || !g.clear_id.is_empty()
+            {
+                return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
+            }
+            g.finish(self.clock.ms(), State::Cancelled, "来源实例撤销保护");
+            Ok(())
+        })?;
+        self.conditional.wake.notify_one();
+        Ok(())
+    }
+    pub(super) fn attach(
+        &self,
+        plan: Plan,
+        run: &str,
+        source: &str,
+        symbol: &str,
+        tick: f64,
+        sub: &axile_accounting::engine::Submission,
+    ) -> Result<String> {
+        if sub.offset != "open" || sub.parent.is_some() {
+            return Err(Error::invalid("只有新开仓主单可关联条件单"));
+        }
+        let mut b = self.conditional.book.lock().unwrap();
+        let (_, l, s, ..) = self.ledger.lock().position_quantities(symbol)?;
+        let assigned: f64 = b
+            .groups
+            .values()
+            .filter(|g| g.symbol == symbol && g.long == sub.buy)
+            .map(|g| g.opened - g.closed)
+            .sum();
+        let floor = (if sub.buy { l } else { s }) - assigned;
+        if floor < -EPS {
+            return Err(Error::unavailable("保护组与持仓尚未核清"));
+        }
+        let g = plan.prepare(Origin {
+            now: self.clock.ms(),
+            market: self.market_schedule,
+            symbol,
+            long: sub.buy,
+            tick,
+            execution: run,
+            source,
+            bound_key: &self.key,
+            floor,
+            quantity: sub.quantity,
+            position_price: None,
+        })?;
+        let id = g.id.clone();
+        b.commit(self, g)?;
+        b.sending.insert(id.clone());
+        self.conditional.wake.notify_one();
+        Ok(id)
+    }
+    pub(super) fn protection_took_over(&self, run: &str, symbol: &str) -> Result<bool> {
+        let taken = self
+            .conditional
+            .book
+            .lock()
+            .unwrap()
+            .taken_symbols
+            .contains(symbol);
+        Ok(taken && store::taken(&self.path, self.account_id, symbol, run)?)
+    }
+    pub(super) fn authorize_parent(
+        &self,
+        run: &str,
+        symbol: &str,
+        clear: bool,
+        attached: Option<&str>,
+        id: &str,
+    ) -> Result<()> {
+        if clear {
+            return Ok(());
+        }
+        let mut b = self.conditional.book.lock().unwrap();
+        if b.taken_symbols.contains(symbol)
+            && store::taken(&self.path, self.account_id, symbol, run)?
+        {
+            return Err(Error::unavailable("原任务已被条件单接管"));
+        }
+        if b.groups.values().any(|g| {
+            g.symbol == symbol && (g.taken() || g.blocked() || g.cancel_due(self.clock.ms()))
+        }) {
+            return Err(Error::unavailable("条件单接管中，禁止继续报单"));
+        }
+        if let Some(key) = attached {
+            let mut g = b
+                .groups
+                .get(key)
+                .cloned()
+                .ok_or_else(|| Error::unavailable("主单保护已失效"))?;
+            g.parent = id.into();
+            g.log(self.clock.ms(), format!("主单发送授权 {id}"));
+            b.commit(self, g)?;
+        }
+        Ok(())
+    }
+    pub(super) fn parent_receipt(
+        &self,
+        id: &str,
+        result: &Result<String>,
+        unknown: bool,
+    ) -> Result<()> {
+        let saved = self.update_group(id, |g| {
+            match result {
+                Ok(order) => {
+                    g.parent = order.clone();
+                    g.log(self.clock.ms(), format!("主单回执 {order}"))
+                }
+                Err(e) if unknown => g.block(
+                    self.clock.ms(),
+                    format!("主单结果未知，禁止重发 · {}", e.message),
+                ),
+                Err(e) => g.finish(self.clock.ms(), State::Invalidated, &e.message),
+            }
+            Ok(())
+        });
+        self.conditional.book.lock().unwrap().sending.remove(id);
+        self.conditional.wake.notify_one();
+        saved
+    }
+}
