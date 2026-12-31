@@ -78,10 +78,16 @@ struct Entry {
 
 impl Host {
     pub(in crate::runtime) fn stop_for_clear(&self) {
-        self.instances.lock().unwrap().retain(|_, entry| {
+        for entry in self.instances.lock().unwrap().values_mut() {
             entry.assignment.retiring = true;
-            entry.assignment.base.is_some()
-        });
+        }
+    }
+    pub(super) fn has_retiring(&self) -> bool {
+        self.instances
+            .lock()
+            .unwrap()
+            .values()
+            .any(|entry| entry.assignment.retiring)
     }
     pub(in crate::runtime) fn disarm(&self) {
         for entry in self.instances.lock().unwrap().values_mut() {
@@ -96,6 +102,7 @@ impl Host {
             .lock()
             .unwrap()
             .get(&a.symbol)
+            .filter(|e| !e.assignment.retiring && e.assignment.owner == a.owner)
             .and_then(|e| e.handle.as_ref())
             .is_some_and(|h| h.0.generation == generation && h.0.live())
     }
@@ -407,7 +414,11 @@ impl Account {
                     "base": entry.and_then(|e| e.assignment.base.as_ref()),
                     "health": entry.and_then(|e| e.handle.as_ref()).map(Handle::health),
                     "error": waiting.get(symbol).map(String::as_str).or_else(|| entry.and_then(|e| {
-                        if e.assignment.retiring { Some("原增强已撤权，等待组合核清保护并接回合约") } else { e.error.as_deref() }
+                        match (e.assignment.retiring, e.assignment.base.is_some()) {
+                            (true, true) => Some("原增强已撤权，等待组合核清保护并接回合约"),
+                            (true, false) => Some("策略已停止，保留原归属核对委托和持仓"),
+                            _ => e.error.as_deref(),
+                        }
                     })),
                 }));
             }

@@ -253,7 +253,7 @@ impl Account {
                         }
                         account.run_execution(&key, market, control)?;
                         if clear {
-                            account.retire_cleared_bases()?;
+                            account.retire_cleared_assignments()?;
                         }
                         account.skip_busy_schedule()
                     })
@@ -266,6 +266,9 @@ impl Account {
                 *account.execution.lock().unwrap() = None;
                 drop(slot);
                 account.execution_changed();
+                if clear {
+                    account.residents.refresh();
+                }
             })
             .await
         });

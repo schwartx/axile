@@ -233,8 +233,14 @@ impl Account {
         };
         // A single unavailable order query must not prevent another
         // symbol with a complete ledger from becoming ready.
-        if self.host.orders.load(Ordering::Acquire) {
-            drop(self.recover_resident_orders(&broker, None)?);
+        // 迟到的终态或最后一组保护解除也能完成清仓交接，不需要下一次调仓。
+        let retiring =
+            self.host.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
+        if self.host.orders.load(Ordering::Acquire) || retiring {
+            let _gate = self.recover_resident_orders(&broker, None)?;
+            if retiring && self.execution_frame().execution_id.is_none() {
+                self.release_flat_assignments()?;
+            }
         }
         let repair = self.repair_resident_orders(&symbols, &broker);
         let revision = {

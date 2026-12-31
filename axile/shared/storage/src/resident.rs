@@ -126,29 +126,36 @@ pub fn assign(
 // 交接中仍需用原归属核对保护和迟到的成交，旧实例不能重新启动或落下新的意图。
 pub fn withdraw_base(path: &str, account: i64, owner: &str) -> Result<(), AnalysisError> {
     let db = writer_scope::open_writer(Path::new(path))?;
-    if withdraw_bases(&db, account, Some(owner))? != 1 {
+    if withdraw_assignments(&db, account, Some(owner))? != 1 {
         return Err(conflict());
     }
     Ok(())
 }
 
-fn withdraw_bases(
+fn withdraw_assignments(
     db: &Connection,
     account: i64,
     owner: Option<&str>,
 ) -> Result<usize, AnalysisError> {
     db.execute(
         "UPDATE resident_state SET assignment=json_set(assignment,'$.retiring',json('true')),checkpoint=NULL
-         WHERE account_id=?1 AND (?2 IS NULL OR owner=?2) AND json_type(assignment,'$.base')='object'",
+         WHERE account_id=?1 AND (?2 IS NULL OR (owner=?2 AND json_type(assignment,'$.base')='object'))",
         params![account,owner],
     ).map_err(sql)
 }
 
-// 与清仓受理同一事务。旧增强只保留归属，断电重启也不能凭旧检查点恢复交易。
+// 与清仓受理同一事务。策略和增强都保留原归属用于核单，旧回调和检查点一并失效。
 pub(crate) fn stop_for_clear(db: &Connection, account: i64) -> Result<(), AnalysisError> {
-    withdraw_bases(db, account, None)?;
+    withdraw_assignments(db, account, None)?;
+    Ok(())
+}
+
+// 配置交接已先移除换绑的归属。显式重启只恢复同一独立策略，增强必须由组合重新发布。
+pub(crate) fn resume_strategies(db: &Connection, account: i64) -> Result<(), AnalysisError> {
     db.execute(
-        "DELETE FROM resident_state WHERE account_id=?1 AND json_type(assignment,'$.base') IS NOT 'object'",
+        "UPDATE resident_state SET assignment=json_set(assignment,'$.retiring',json('false')),checkpoint=NULL
+         WHERE account_id=?1 AND json_extract(assignment,'$.retiring')=1
+           AND json_type(assignment,'$.base') IS NOT 'object'",
         [account],
     ).map_err(sql)?;
     Ok(())

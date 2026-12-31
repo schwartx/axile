@@ -240,21 +240,27 @@ impl Account {
 
     pub(super) fn commit(&self, request: &mut Value) -> Result<()> {
         loop {
-            // 结果暂存后仍可能触发保护。每次尝试发布底仓之前按本轮最新决定剔除接管合约。
-            if request["resident_bases"]
-                .as_array()
-                .is_some_and(|rows| !rows.is_empty())
-            {
-                let run = request["execution_id"]
-                    .as_str()
-                    .ok_or_else(|| Error::invalid("底仓缺少执行编号"))?;
-                let taken = self.protection_takeovers(run)?;
-                request["resident_bases"]
-                    .as_array_mut()
-                    .unwrap()
-                    .retain(|a| a["symbol"].as_str().is_some_and(|s| !taken.contains(s)));
-            }
-            match db::persist_execution_state(&self.path, request) {
+            db::await_execution_trades(&self.path, request)?;
+            let result = {
+                // 等待期间可以正常接管。提交时只保留尚未被接管且持仓未变的合约。
+                let _guard = if request["resident_bases"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    let run = request["execution_id"]
+                        .as_str()
+                        .ok_or_else(|| Error::invalid("底仓缺少执行编号"))?
+                        .to_owned();
+                    let bases = request["resident_bases"].as_array_mut().unwrap();
+                    let guard = self.guard_base_publication(&run, bases)?;
+                    self.retain_settled_bases(bases);
+                    Some(guard)
+                } else {
+                    None
+                };
+                db::commit_execution_state(&self.path, request)
+            };
+            match result {
                 Ok(_) => return Ok(()),
                 Err(error) if error.code == "EXECUTION_WRITE_BUSY" => {
                     self.clock.sleep(std::time::Duration::from_secs(1))

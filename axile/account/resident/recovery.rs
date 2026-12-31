@@ -59,7 +59,7 @@ impl Account {
         Ok(gate)
     }
 
-    fn restore_resident_orders(&self, scope: &store::Handoff) -> Result<Vec<Key>> {
+    pub(super) fn restore_resident_orders(&self, scope: &store::Handoff) -> Result<Vec<Key>> {
         let mut missing = Vec::new();
         if !self.host.orders.load(Ordering::Acquire) {
             return Ok(missing);

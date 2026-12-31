@@ -83,6 +83,12 @@ impl Book {
                 .any(|g| g.symbol == symbol && g.blocks_orders(now))
     }
 
+    fn can_publish_base(&self, symbol: &str, taken: &store::Takeovers, now: i64) -> bool {
+        !taken.symbols.contains(symbol)
+            && self.require_decided(symbol, None).is_ok()
+            && !self.blocks_orders(symbol, now)
+    }
+
     // 仅本次尚未授权的主单可跳过自身的排队行情，不能跳过其他组的保护。
     fn require_decided(&self, symbol: &str, attached: Option<&str>) -> Result<()> {
         if self.unsaved.iter().any(|g| g.symbol == symbol)
@@ -403,6 +409,9 @@ impl<'a> Writer<'a> {
             } else {
                 b.groups.remove(&g.id);
                 b.prices.remove(&g.id);
+                if g.resident {
+                    a.residents.refresh();
+                }
                 if b.recovering.contains_key(&g.symbol)
                     && !b
                         .groups
@@ -885,6 +894,26 @@ impl Account {
         let _book = writer.flush_decisions(writer.book())?;
         self.with_takeovers(run, |taken| taken.symbols.clone())
     }
+
+    // 底仓发布与保护组落库串行。行情只拿 book，不能把行情锁带进执行结果事务。
+    pub(super) fn guard_base_publication(
+        &self,
+        run: &str,
+        bases: &mut Vec<serde_json::Value>,
+    ) -> Result<MutexGuard<'_, ()>> {
+        let writer = self.protection_writer();
+        let b = writer.flush_decisions(writer.book())?;
+        let now = self.clock.ms();
+        self.with_takeovers(run, |taken| {
+            bases.retain(|base| {
+                base["symbol"]
+                    .as_str()
+                    .is_some_and(|s| b.can_publish_base(s, taken, now))
+            });
+        })?;
+        Ok(writer._serial)
+    }
+
     pub(super) fn authorize_parent(
         &self,
         source: Source<'_>,

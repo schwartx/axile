@@ -46,9 +46,18 @@ impl Account {
         self.preserve_portfolio_orders(&owners, false)
     }
 
-    // 清仓执行和保护组分开收尾。只要还有保护、待确认委托或仓位，就保留原基准供下轮接管。
-    pub(in crate::runtime) fn retire_cleared_bases(&self) -> Result<()> {
+    // 清仓执行和保护组分开收尾。只要还有保护、待确认委托或仓位，就保留原归属供核单和接管。
+    pub(in crate::runtime) fn retire_cleared_assignments(&self) -> Result<()> {
         let _gate = self.host.gate.write().unwrap();
+        self.restore_resident_orders(&Handoff::Account)?;
+        self.release_flat_assignments()
+    }
+
+    // 调用方在交接写锁内已按最新账本核过旧委托。
+    pub(super) fn release_flat_assignments(&self) -> Result<()> {
+        if self.config.lock().unwrap()["is_started"] == true || !self.host.has_retiring() {
+            return Ok(());
+        }
         let Ok(broker) = self.require_ready() else {
             return Ok(());
         };
@@ -157,6 +166,27 @@ impl Account {
         }
         self.retire_resident(a)?;
         Ok(true)
+    }
+
+    // 计划结束时冻结的多空数量在等待成交落库期间也可能变化。变化的合约留待下一轮定量。
+    pub(in crate::runtime) fn retain_settled_bases(&self, bases: &mut Vec<Value>) {
+        let Ok(broker) = self.require_ready() else {
+            bases.clear();
+            return;
+        };
+        let book = self.ledger.lock();
+        bases.retain(|a| {
+            let Some(symbol) = a["symbol"].as_str() else {
+                return false;
+            };
+            let base = &a["base"];
+            broker
+                .settled_holdings(&book, symbol)
+                .is_some_and(|(l, s)| {
+                    base["long"].as_f64().is_some_and(|n| same(n, l))
+                        && base["short"].as_f64().is_some_and(|n| same(n, s))
+                })
+        });
     }
 
     pub(in crate::runtime) fn stage_bases(

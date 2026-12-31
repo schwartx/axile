@@ -714,15 +714,11 @@ impl Account {
         // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
         let idle = progress.execution_id.is_none().then_some(broker.as_ref());
         let (updates, allocations) = b.check_coverage(self, now, idle)?;
-        let cleared = updates.iter().any(|g| !g.active() && g.resident);
         if !updates.is_empty() || !allocations.is_empty() {
             b = writer.commit_changes(b, updates, allocations)?;
         }
         drop(b);
         drop(writer);
-        if cleared {
-            self.retire_cleared_bases()?;
-        }
         queue.sort_by_key(|(entry_done, _)| *entry_done);
         for (_, id) in queue {
             if !self.active() {

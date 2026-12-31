@@ -801,6 +801,12 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
                 || effective("market") != &previous["market"],
         )
         .retire(&connection, account_id)?;
+        if new.mode == crate::resident::Mode::Strategy
+            && previous["is_started"] != true
+            && effective("is_started") == true
+        {
+            crate::resident::resume_strategies(&connection, account_id)?;
+        }
         let schedule_changed = [
             "decision",
             "cron_expr",
