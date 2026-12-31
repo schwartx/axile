@@ -27,6 +27,7 @@ use std::sync::Arc;
 pub(super) struct Execution {
     pub progress: pb::Progress,
     control: Arc<Control>,
+    pub(super) takeovers: axile_storage::conditional::Takeovers,
 }
 
 pub(super) struct Command {
@@ -94,10 +95,13 @@ impl Account {
         Ok((control, executor))
     }
 
-    // 若定量还没结束，由该轮计划回执根据同一份持久化记录补交。
-    pub(super) fn preempt_execution(&self, key: &str, symbol: &str) {
+    // 定量前尚无执行腿，计划回执会从本轮接管集合重放。
+    pub(super) fn preempt_execution(&self, key: &str, symbols: &[&str]) {
         if let Ok((control, executor)) = self.active_executor(key) {
-            executor.driver().preempt(symbol);
+            let mut driver = executor.driver();
+            for symbol in symbols {
+                driver.preempt(symbol);
+            }
             control.wake.notify_one();
         }
     }
@@ -232,6 +236,7 @@ impl Account {
         *self.execution.lock().unwrap() = Some(Execution {
             progress,
             control: control.clone(),
+            takeovers: axile_storage::conditional::Takeovers::new(&key),
         });
         self.execution_changed();
         let account = self.clone();

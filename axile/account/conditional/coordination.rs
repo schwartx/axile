@@ -301,7 +301,7 @@ impl Book {
         let mut changes = Vec::new();
         let mut coverage = Coverage::default();
         for prior in self.groups.values().filter(|g| g.symbol == symbol) {
-            if prior.long != (base > 0.) || prior.takeovers.contains(run) {
+            if prior.long != (base > 0.) {
                 return None;
             }
             let mut g = prior.clone();

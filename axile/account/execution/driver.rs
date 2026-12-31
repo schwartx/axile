@@ -297,15 +297,14 @@ impl Run {
                 drop(book);
                 drop(driver);
                 let account = self.broker.account()?;
-                account.route_bases(self, candidates)?;
+                let taken = account.protection_takeovers(&self.key)?;
+                account.route_bases(self, candidates, &taken)?;
                 // 规划前已接管、撤单后重算和同一补发链，都不能再启动该合约的算法。
+                let mut driver = self.engine.driver();
                 for (symbol, _) in super::planning::tradable(candidates) {
-                    if account.protection_took_over(&self.key, symbol)? {
-                        self.engine.driver().preempt(symbol);
+                    if taken.contains(symbol) {
+                        driver.preempt(symbol);
                     }
-                }
-                let driver = self.engine.driver();
-                for (symbol, _) in super::planning::tradable(candidates) {
                     if let Some((initial, target)) = driver.planned_position(symbol) {
                         account.residents.publish(
                             symbol,

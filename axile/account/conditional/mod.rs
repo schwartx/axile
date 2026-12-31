@@ -58,7 +58,6 @@ pub(super) struct Book {
     prices: HashMap<String, VecDeque<worker::Observation>>,
     price_generation: u64,
     unsaved: Vec<Group>,
-    taken_symbols: HashSet<String>,
     // 当前连接还未核清的合约。查询失败可重试，不写进保护组的永久阻断原因。
     recovering: BTreeMap<String, String>,
     latest: HashMap<String, f64>,
@@ -105,7 +104,6 @@ impl Book {
     fn restore(path: &str, id: i64) -> Result<Self> {
         let mut b = Self {
             status: "recovering".into(),
-            taken_symbols: store::taken_symbols(path, id)?.into_iter().collect(),
             ..Default::default()
         };
         for data in store::load_active(path, id)? {
@@ -340,27 +338,27 @@ impl<'a> Writer<'a> {
     ) -> Result<Locked<'a>> {
         let a = self.account;
         let mut rows = Vec::with_capacity(groups.len());
-        let mut preemptions = Vec::new();
+        let mut takeovers = Vec::new();
         let now_us = a.clock.time_us();
         let now = now_us.div_euclid(1000);
         for g in &mut groups {
             let old = b.groups.get(&g.id);
-            for run in &g.takeovers {
-                if !old.is_some_and(|p| p.takeovers.contains(run)) {
-                    preemptions.push((run.as_str(), g.symbol.as_str()));
-                }
-            }
             let revoke = old.is_some_and(|previous| previous.blocks_orders(now))
                 != g.blocks_orders(now)
                 || g.taken() && !old.is_some_and(Group::taken);
             g.revision += 1;
+            let taken = g.took_over();
+            if taken && old.is_none_or(|prior| !prior.took_over() || prior.takeovers != g.takeovers)
+            {
+                takeovers.push(&*g);
+            }
             rows.push(store::Record {
                 id: &g.id,
                 revision: g.revision,
                 active: g.active(),
                 symbol: &g.symbol,
                 execution: &g.execution,
-                taken: g.took_over(),
+                taken,
                 revoke_us: revoke.then_some(now_us),
                 document: serde_json::to_string(&b.snapshot(g, Some(&changes))?)?,
             });
@@ -373,10 +371,8 @@ impl<'a> Writer<'a> {
         }
         drop(b);
         let committed = store::commit(&a.path, a.account_id, &rows);
-        if committed.is_ok() {
-            for (run, symbol) in preemptions {
-                a.preempt_execution(run, symbol);
-            }
+        if committed.is_ok() && !takeovers.is_empty() {
+            a.record_takeovers(takeovers);
         }
         let mut b = self.book();
         for row in &rows {
@@ -394,9 +390,6 @@ impl<'a> Writer<'a> {
             }
         }
         for g in groups {
-            if g.took_over() {
-                b.taken_symbols.insert(g.symbol.clone());
-            }
             if g.active() {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
                     b.waits.remove(&g.id);
@@ -540,6 +533,9 @@ impl Account {
         let broker = self.require_ready()?;
         let writer = self.protection_writer();
         let b = writer.flush_decisions(writer.book())?;
+        if self.with_takeovers(run, |t| t.symbols.contains(symbol))? {
+            return Ok(false);
+        }
         let changes = {
             let ledger = self.ledger.lock();
             if broker.check_portfolio_orders(Some(symbol)).is_err() {
@@ -825,12 +821,64 @@ impl Account {
         self.conditional.wake.notify_one();
         Ok(id)
     }
-    pub(super) fn protection_took_over(&self, run: &str, symbol: &str) -> Result<bool> {
+    fn with_takeovers<T>(
+        &self,
+        run: &str,
+        f: impl FnOnce(&mut store::Takeovers) -> T,
+    ) -> Result<T> {
+        let mut current = self.execution.lock().unwrap();
+        let active = current
+            .as_mut()
+            .filter(|e| e.progress.execution_id.as_deref() == Some(run))
+            .ok_or_else(|| Error::busy("执行已切换"))?;
+        Ok(f(&mut active.takeovers))
+    }
+
+    // 普通执行的编号是新分配的。仅补发在计划开始前读取同链历史，和组提交串行，查询期间不锁行情。
+    pub(super) fn inherit_takeovers(&self, run: &str) -> Result<()> {
+        let _writer = self.protection_writer();
+        let history = store::supplement_takeovers(&self.path, self.account_id, run)?;
+        self.with_takeovers(run, |taken| {
+            taken.executions.extend(history.executions);
+            taken.symbols.extend(history.symbols);
+        })
+    }
+
+    // 调用方已提交这一批保护组。原执行、显式接管和补发步骤共用同一份判定，归档不能解禁。
+    fn record_takeovers(&self, groups: Vec<&Group>) {
+        let mut current = self.execution.lock().unwrap();
+        let Some(active) = current
+            .as_mut()
+            .filter(|e| e.progress.kind != "clear_positions")
+        else {
+            return;
+        };
+        let Some(run) = active.progress.execution_id.as_ref() else {
+            return;
+        };
+        let taken = &mut active.takeovers;
+        let mut added = Vec::new();
+        for g in groups {
+            if !taken.symbols.contains(&g.symbol)
+                && (taken.executions.contains(&g.execution)
+                    || g.takeovers.iter().any(|run| taken.executions.contains(run)))
+            {
+                taken.symbols.insert(g.symbol.clone());
+                added.push(g.symbol.as_str());
+            }
+        }
+        if !added.is_empty() {
+            let run = run.clone();
+            drop(current);
+            self.preempt_execution(&run, &added);
+        }
+    }
+
+    // 每批定量或底仓交接只在边界刷新一次。临发授权始终读取本轮最新集合。
+    pub(super) fn protection_takeovers(&self, run: &str) -> Result<HashSet<String>> {
         let writer = self.protection_writer();
-        let b = writer.flush_decisions(writer.book())?;
-        let taken = b.taken_symbols.contains(symbol);
-        drop(b);
-        Ok(taken && store::taken(&self.path, self.account_id, symbol, run)?)
+        let _book = writer.flush_decisions(writer.book())?;
+        self.with_takeovers(run, |taken| taken.symbols.clone())
     }
     pub(super) fn authorize_parent(
         &self,
@@ -847,8 +895,7 @@ impl Account {
         }
         let writer = self.protection_writer();
         if let Source::Execution(run) = source {
-            let taken = writer.book().taken_symbols.contains(symbol);
-            if taken && store::taken(&self.path, self.account_id, symbol, run)? {
+            if self.with_takeovers(run, |t| t.symbols.contains(symbol))? {
                 return Err(Error::unavailable("原任务已被条件单接管"));
             }
         }

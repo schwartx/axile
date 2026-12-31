@@ -194,7 +194,7 @@ impl Account {
                 "error":{"type":"RuntimeError","message":message}
             });
         }
-        self.commit(&request)?;
+        self.commit(&mut request)?;
         self.trace_termination(row, &request["raw_result"]["termination"]);
         Ok(())
     }
@@ -235,11 +235,25 @@ impl Account {
         }
         let mut request = record(row, result, error.is_none(), &self.clock.now());
         request["raw_input"] = json!(facts);
-        self.commit(&request)
+        self.commit(&mut request)
     }
 
-    pub(super) fn commit(&self, request: &Value) -> Result<()> {
+    pub(super) fn commit(&self, request: &mut Value) -> Result<()> {
         loop {
+            // 结果暂存后仍可能触发保护。每次尝试发布底仓之前按本轮最新决定剔除接管合约。
+            if request["resident_bases"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty())
+            {
+                let run = request["execution_id"]
+                    .as_str()
+                    .ok_or_else(|| Error::invalid("底仓缺少执行编号"))?;
+                let taken = self.protection_takeovers(run)?;
+                request["resident_bases"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|a| a["symbol"].as_str().is_some_and(|s| !taken.contains(s)));
+            }
             match db::persist_execution_state(&self.path, request) {
                 Ok(_) => return Ok(()),
                 Err(error) if error.code == "EXECUTION_WRITE_BUSY" => {

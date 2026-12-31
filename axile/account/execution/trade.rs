@@ -44,9 +44,12 @@ impl<'a> Trade<'a> {
                 .and_then(|_| self.run_open_market(&market))
         };
         match outcome {
-            Ok(Some(request)) => {
-                account.commit(&request)?;
-                if request["resident_bases"].is_array() {
+            Ok(Some(mut request)) => {
+                account.commit(&mut request)?;
+                if request["resident_bases"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+                {
                     let _gate = account.host.gate.write().unwrap();
                     account.configure_instances()?;
                 }
@@ -151,7 +154,8 @@ impl<'a> Trade<'a> {
         let configured = config["execution_notification_code"]
             .as_str()
             .is_some_and(|s| !s.is_empty());
-        let server_notification = configured || self.row["independent_request"] == 0;
+        let supplement = self.row["independent_request"] == 0;
+        let server_notification = configured || supplement;
         if server_notification {
             self.facts["server_notification"] = json!(true);
         }
@@ -202,6 +206,9 @@ impl<'a> Trade<'a> {
         start["started_at"] = start["now"].clone();
         if db::start(&account.path, &start)? != true {
             return Ok(None);
+        }
+        if supplement {
+            account.inherit_takeovers(self.key)?;
         }
         if let Some(mut snapshot) = snapshot {
             snapshot["calculated_at"] = json!(account.clock.now());

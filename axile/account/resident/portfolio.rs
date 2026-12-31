@@ -8,6 +8,7 @@ use axile_accounting::engine::{Candidate, Summary};
 use axile_accounting::execution::same;
 use axile_storage::resident::{Decision, Handoff, Mode};
 use serde_json::json;
+use std::collections::HashSet;
 
 impl Account {
     pub(in crate::runtime) fn enhanced_symbols(&self) -> Vec<String> {
@@ -68,10 +69,7 @@ impl Account {
     }
 
     // 在冻结输入后、全闭市返回前撤权。余单留待开市后由 Driver 核对和接管。
-    pub(in crate::runtime) fn retire_closed_bases(
-        &self,
-        exits: &std::collections::HashSet<String>,
-    ) -> Result<()> {
+    pub(in crate::runtime) fn retire_closed_bases(&self, exits: &HashSet<String>) -> Result<()> {
         if exits.is_empty() {
             return Ok(());
         }
@@ -93,6 +91,7 @@ impl Account {
         &self,
         run: &Run,
         candidates: &[Candidate],
+        taken: &HashSet<String>,
     ) -> Result<()> {
         let _gate = self.host.gate.write().unwrap();
         let entries = self.host.assignments();
@@ -129,7 +128,7 @@ impl Account {
                     continue;
                 }
                 self.withdraw_base(a)?;
-                if self.reclaim_protected_base(run, a, base)? {
+                if !taken.contains(symbol) && self.reclaim_protected_base(run, a, base)? {
                     continue;
                 }
             }
@@ -147,10 +146,7 @@ impl Account {
     fn reclaim_protected_base(&self, run: &Run, a: &Assignment, base: &Base) -> Result<bool> {
         let symbol = &a.symbol;
         let planned = run.engine.driver().can_accept_base(symbol);
-        if !planned
-            || !self.can_reclaim_protection(symbol, &a.owner)
-            || self.protection_took_over(&run.key, symbol)?
-        {
+        if !planned || !self.can_reclaim_protection(symbol, &a.owner) {
             return Ok(false);
         }
         if run.engine.driver().reclaim(&mut self.ledger.lock(), symbol) {
@@ -189,7 +185,7 @@ impl Account {
             let Some((target, sides)) = run.engine.driver().base_target(symbol) else {
                 continue;
             };
-            if same(target, 0.) || self.protection_took_over(execution, symbol)? {
+            if same(target, 0.) {
                 continue;
             }
             let book = self.ledger.lock();

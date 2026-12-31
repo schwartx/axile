@@ -2,7 +2,7 @@
 //! 运行表仅供恢复。核清后同一事务移入只读审计，组编号和接管关系继续生效。
 use crate::{error::AnalysisError, storage_connection::open_reader, writer_scope};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 fn sql(e: rusqlite::Error) -> AnalysisError {
     AnalysisError::caused_by("CONDITIONAL_STORAGE", e)
@@ -212,34 +212,53 @@ pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), Analy
     })
 }
 
-pub fn taken_symbols(path: &str, account: i64) -> Result<Vec<String>, AnalysisError> {
-    let c = open_reader(Path::new(path))?;
-    let mut query = c
-        .prepare("SELECT DISTINCT symbol FROM conditional_takeover WHERE account_id=?1")
-        .map_err(sql)?;
-    let rows = query.query_map([account], |r| r.get(0)).map_err(sql)?;
-    rows.collect::<Result<_, _>>().map_err(sql)
+pub struct Takeovers {
+    pub executions: HashSet<String>,
+    pub symbols: HashSet<String>,
 }
 
-// 同一补发链的后续步骤也不能恢复已经被接管的合约。
-pub fn taken(path: &str, account: i64, symbol: &str, run: &str) -> Result<bool, AnalysisError> {
+impl Takeovers {
+    pub fn new(run: &str) -> Self {
+        Self {
+            executions: HashSet::from([run.to_owned()]),
+            symbols: HashSet::new(),
+        }
+    }
+}
+
+// 补发步骤已受理。一次快照读出整条链及已接管的合约，包含归档和旧版单编号记录。
+pub fn supplement_takeovers(
+    path: &str,
+    account: i64,
+    run: &str,
+) -> Result<Takeovers, AnalysisError> {
     let c = open_reader(Path::new(path))?;
-    c.query_row(
-        // 运行表和审计表使用同一列投影。旧行是单个执行编号，新行是编号数组。
-        "WITH runs(id) AS (
-            SELECT ?3 UNION
-            SELECT a.execution_id FROM supplement_step a JOIN supplement_step b ON a.group_id=b.group_id
-            WHERE b.execution_id=?3
-        )
-        SELECT EXISTS (
-            SELECT 1 FROM conditional_takeover c WHERE c.account_id=?1 AND c.symbol=?2
+    let mut query = c
+        .prepare(
+            "WITH runs(id) AS (
+                SELECT ?2 UNION
+                SELECT a.execution_id FROM supplement_step a
+                JOIN supplement_step b ON a.group_id=b.group_id
+                WHERE b.execution_id=?2 AND a.execution_id IS NOT NULL
+            )
+            SELECT 0,id FROM runs
+            UNION ALL
+            SELECT 1,c.symbol FROM conditional_takeover c WHERE c.account_id=?1
             AND (c.execution_id IN runs OR c.takeover IN runs OR EXISTS (
                 SELECT 1 FROM json_each(CASE WHEN json_valid(c.takeover) THEN c.takeover ELSE '[]' END)
                 WHERE value IN runs
-            ))
-        )",
-        params![account, symbol, run],
-        |r| r.get(0),
-    )
-    .map_err(sql)
+            ))",
+        )
+        .map_err(sql)?;
+    let mut rows = query.query(params![account, run]).map_err(sql)?;
+    let mut taken = Takeovers::new(run);
+    while let Some(row) = rows.next().map_err(sql)? {
+        let target = if row.get::<_, bool>(0).map_err(sql)? {
+            &mut taken.symbols
+        } else {
+            &mut taken.executions
+        };
+        target.insert(row.get(1).map_err(sql)?);
+    }
+    Ok(taken)
 }
