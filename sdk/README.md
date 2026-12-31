@@ -22,6 +22,8 @@
 
 ## 编译、安装和发现
 
+Rust 宿主和插件与 Broker 一样，构建时通过 bindgen 从公共 C 头文件生成绑定。修改协议只需维护头文件。源码构建需要 libclang，运行时无需加载 libclang。
+
 源码构建使用 Axile 锁文件和工作树外的目标目录。运行 `python scripts/build_native_analysis.py` 会构建并暂存 Python 扩展与官方插件。独立构建插件使用以下命令。
 
 ```sh

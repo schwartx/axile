@@ -11,8 +11,8 @@
 extern "C" {
 #endif
 #define AXILE_ABI 1u
-enum { AX_OK=0, AX_INVALID=-1, AX_STALE=-2, AX_UNSUPPORTED=-3, AX_FAILED=-4 };
-enum { AX_START=0, AX_QUOTE=1, AX_PROGRESS=2, AX_ORDER=3, AX_LIMIT=4, AX_MARKET=5,
+enum AxileResult { AX_OK=0, AX_INVALID=-1, AX_STALE=-2, AX_UNSUPPORTED=-3, AX_FAILED=-4 };
+enum AxileOperation { AX_START=0, AX_QUOTE=1, AX_PROGRESS=2, AX_ORDER=3, AX_LIMIT=4, AX_MARKET=5,
        AX_CANCEL=6, AX_PREPARE_REPLACE=7, AX_REPLACE=8, AX_WAIT_ORDER=9,
        AX_WAIT_QUOTE=10, AX_TIMER=11, AX_TRADE=12, AX_TRACE=13, AX_FINISH=14 };
 /* UTF-8 spans are borrowed for one call. Fixed strings are NUL-terminated.
@@ -54,6 +54,7 @@ typedef struct {
 } AxilePluginV1;
 /* Host preinitializes abi and capacity. Never throw across the ABI.
    Calls for one instance are serialized but may move between threads. */
+typedef int32_t (*AxileInitV1)(AxilePluginV1 *);
 AXILE_EXPORT int32_t axile_plugin_init(AxilePluginV1 *);
 #ifdef __cplusplus
 }

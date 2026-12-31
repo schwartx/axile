@@ -271,7 +271,11 @@ impl Plan {
         // Only explicitly selected, trusted libraries may execute code in this process.
         let library = unsafe { Library::new(&file) }.map_err(loader)?;
         unsafe {
-            let init = library.get::<Init>(m.entry.as_bytes()).map_err(loader)?;
+            let init = library
+                .get::<Init>(m.entry.as_bytes())
+                .map_err(loader)?
+                .lift_option()
+                .ok_or_else(|| Error::invalid("插件入口为空"))?;
             if init(&mut api) != 0
                 || api.abi != ABI
                 || api.size < std::mem::size_of::<Plugin>() as u32

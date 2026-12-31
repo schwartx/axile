@@ -239,7 +239,10 @@ unsafe extern "C" fn step(ptr: *mut c_void, h: *const Host, token: u64, e: *cons
                 r
             }
         };
-        ((*h).request)(token, &r)
+        let Some(submit) = (*h).request else {
+            return INVALID;
+        };
+        submit(token, &r)
     }))
     .unwrap_or(FAILED)
 }

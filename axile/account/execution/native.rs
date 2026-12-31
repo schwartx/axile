@@ -56,8 +56,8 @@ unsafe extern "C" fn extension(token: u64, _: u32, _: u32, _: *mut *const c_void
 static HOST: Host = Host {
     abi: ABI,
     size: std::mem::size_of::<Host>() as u32,
-    request: submit,
-    extension,
+    request: Some(submit),
+    extension: Some(extension),
 };
 pub struct Instance {
     plan: Arc<Plan>,

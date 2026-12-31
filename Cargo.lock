@@ -164,6 +164,9 @@ dependencies = [
 [[package]]
 name = "axile-plugin-sys"
 version = "1.0.0"
+dependencies = [
+ "bindgen",
+]
 
 [[package]]
 name = "axile-rebalance-signal"
