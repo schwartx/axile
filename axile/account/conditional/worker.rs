@@ -444,7 +444,7 @@ impl Account {
         initial: bool,
     ) -> Result<Recovery> {
         let mut result = Recovery::default();
-        let mut orders = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut orders = BTreeMap::<String, (f64, BTreeSet<String>)>::new();
         {
             let mut b = self.conditional.book.lock().unwrap();
             if initial {
@@ -460,10 +460,15 @@ impl Account {
                         .failed
                         .insert(g.symbol.clone(), "等待主单回执".to_owned());
                 }
-                orders
+                let (tick, ids) = orders
                     .entry(g.symbol.clone())
-                    .or_default()
-                    .extend(g.live_ids());
+                    .or_insert_with(|| (g.tick, BTreeSet::new()));
+                if (*tick - g.tick).abs() > EPS {
+                    result
+                        .failed
+                        .insert(g.symbol.clone(), "同合约保护组最小价位不一致".into());
+                }
+                ids.extend(g.live_ids());
             }
         }
         if orders.is_empty() {
@@ -477,11 +482,11 @@ impl Account {
                 broker.refresh_orders(None, None)?;
             }
             for (symbol, id) in self.ledger.lock().order_gaps() {
-                if let Some(ids) = orders.get_mut(symbol) {
+                if let Some((_, ids)) = orders.get_mut(symbol) {
                     ids.insert(id.clone());
                 }
             }
-            for (symbol, ids) in &orders {
+            for (symbol, (_, ids)) in &orders {
                 if result.failed.contains_key(symbol) {
                     continue;
                 }
@@ -520,7 +525,7 @@ impl Account {
             }
             Ok(())
         })?;
-        for symbol in orders.into_keys() {
+        for (symbol, (tick, _)) in orders {
             if result.failed.contains_key(&symbol) {
                 continue;
             }
@@ -531,8 +536,8 @@ impl Account {
                 continue;
             }
             // 旧快照的单笔上限可能包含当时的账户配置。恢复时只取合约规格。
-            match self.instrument_exit_rules(&symbol) {
-                Ok(lots) => {
+            match self.instrument_exit_rules(&symbol, Some(tick)) {
+                Ok((_, lots)) => {
                     result.rules.insert(symbol, lots);
                 }
                 Err(e)

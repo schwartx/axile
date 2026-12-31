@@ -56,30 +56,42 @@ impl Account {
     pub(in crate::runtime) fn instrument_exit_rules(
         &self,
         symbol: &str,
-    ) -> crate::runtime::Result<ExitRules> {
+        known_tick: Option<f64>,
+    ) -> crate::runtime::Result<(f64, ExitRules)> {
         use crate::runtime::Error;
-        if self.instrument_kind() == "futures" {
-            if !self.uses_catalog() {
-                return Ok(ExitRules::futures(None));
-            }
+        // 盘口可能只推送价格。最小价位与平仓限制取自同一份合约资料。
+        let (tick, lots) = if self.uses_catalog() {
             let row = self
                 .broker()?
                 .specs(&[symbol.to_owned()])?
                 .remove(symbol)
                 .ok_or_else(|| Error::invalid("缺少合约规格"))?;
-            return Ok(ExitRules::futures(Some(&row)));
+            (Some(row.tick), ExitRules::futures(Some(&row)))
+        } else {
+            let header = self
+                .ledger
+                .read(|book| book.asset_basis(book.execution()).map(|(_, h)| h))?;
+            let pricing = Pricing::new(
+                self,
+                &header,
+                std::iter::once((symbol, 0.)),
+                &Default::default(),
+            )?;
+            let tick = pricing
+                .securities
+                .get(symbol)
+                .map(|r| r.price_tick)
+                .or_else(|| pricing.session.get(symbol)?.instrument.tick);
+            (tick, pricing.exit_rules(symbol, None)?)
+        };
+        let tick = tick
+            .or(known_tick)
+            .filter(|n| n.is_finite() && *n > 0.)
+            .ok_or_else(|| Error::invalid("缺少保护最小价位"))?;
+        if known_tick.is_some_and(|n| !n.is_finite() || (tick - n).abs() > 1e-9) {
+            return Err(Error::invalid("保护最小价位与当前合约规格不一致"));
         }
-        let header = self
-            .ledger
-            .assets(Some(symbol), self.execution_frame().execution_id.as_deref())?
-            .0;
-        Pricing::new(
-            self,
-            &header,
-            std::iter::once((symbol, 0.)),
-            &Default::default(),
-        )?
-        .exit_rules(symbol, None)
+        Ok((tick, lots))
     }
 }
 
@@ -445,7 +457,7 @@ impl<'a> Pricing<'a> {
         instrument: Option<&Instrument>,
     ) -> crate::runtime::Result<ExitRules> {
         use crate::runtime::Error;
-        if self.kind == "futures" {
+        if crate::instrument::is_domestic_future(self.kind) {
             return Ok(ExitRules::futures(instrument));
         }
         if let Some((min, step)) = self.stock_lot(symbol) {

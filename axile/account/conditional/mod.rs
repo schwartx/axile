@@ -728,11 +728,10 @@ impl Account {
         let source = format!("组合 {portfolio}");
         let mut groups = Vec::with_capacity(requests.len());
         for r in requests {
-            let tick = quotes
+            let quote = quotes
                 .get(&r.symbol)
-                .and_then(|q| q.price_tick)
-                .ok_or_else(|| Error::invalid("缺少组合保护最小价位"))?;
-            let lots = self.instrument_exit_rules(&r.symbol)?;
+                .ok_or_else(|| Error::invalid("缺少组合保护行情"))?;
+            let (tick, lots) = self.instrument_exit_rules(&r.symbol, quote.price_tick)?;
             groups.push(self.position_group(owner, &source, r, tick, lots)?);
         }
         self.register_groups(owner, groups)

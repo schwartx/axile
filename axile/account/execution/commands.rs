@@ -358,27 +358,25 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let queued = clock.monotonic();
     let charge =
         Meter::new(&run.session).acquire("place_order", Some(symbol), None, Some(cmd.ticket))?;
-    let group = b
-        .host
-        .streams
-        .protection(symbol, cmd.leg, sub.intent)
-        .map(|plan| {
-            a.attach(
-                (plan, a.instrument_exit_rules(symbol)?),
-                Source::Execution(&run.key),
-                &algorithm,
-                symbol,
-                tick.ok_or_else(|| Error::invalid("缺少保护价格最小单位"))?,
-                sub,
-            )
-        })
-        .transpose()?;
+    let (group, tick) = if let Some(plan) = b.host.streams.protection(symbol, cmd.leg, sub.intent) {
+        let (tick, lots) = a.instrument_exit_rules(symbol, tick)?;
+        let id = a.attach(
+            (plan, lots),
+            Source::Execution(&run.key),
+            &algorithm,
+            symbol,
+            tick,
+            sub,
+        )?;
+        (Some(id), tick)
+    } else {
+        (None, tick.unwrap_or_default())
+    };
     let admitted = clock.monotonic();
     let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
     if let Some(id) = reduction_id {
         context["reduction_id"] = json!(id);
     }
-    let tick = tick.unwrap_or_default();
     let placement = Placement {
         symbol,
         order: sub,

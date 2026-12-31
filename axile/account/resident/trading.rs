@@ -573,17 +573,8 @@ impl Port<'_> {
                 plan,
             } => {
                 self.check_market(&b)?;
-                let tick = a
-                    .order_quote(&b, symbol, self.quote, false)?
-                    .price_tick
-                    .or_else(|| {
-                        b.specs(std::slice::from_ref(symbol))
-                            .ok()?
-                            .get(symbol)
-                            .map(|s| s.tick)
-                    })
-                    .ok_or_else(|| Error::invalid("缺少合约最小价位"))?;
-                let lots = a.instrument_exit_rules(symbol)?;
+                let q = a.order_quote(&b, symbol, self.quote, false)?;
+                let (tick, lots) = a.instrument_exit_rules(symbol, q.price_tick)?;
                 let _gate = a.host.gate.blocking_read();
                 if let Some(base) = &self.assignment.base {
                     a.ledger

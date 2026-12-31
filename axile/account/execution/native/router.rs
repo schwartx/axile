@@ -122,10 +122,8 @@ impl Execution for Leg {
     fn protection(&self, op: u32, input: Value) -> Result<Value> {
         let account = self.run.broker.account()?;
         if op == super::abi::PROTECT_POSITION {
-            let tick = self
-                .tick_size()
-                .ok_or_else(|| Error::invalid("缺少保护价格最小单位"))?;
             let (long, quantity, average, plan) = serde_json::from_value(input["request"].clone())?;
+            let (tick, lots) = account.instrument_exit_rules(self.symbol(), self.tick_size())?;
             account.protect_position(
                 Source::Execution(self.execution_id()),
                 self.symbol(),
@@ -133,7 +131,7 @@ impl Execution for Leg {
                 quantity,
                 average,
                 tick,
-                (plan, account.instrument_exit_rules(self.symbol())?),
+                (plan, lots),
             )?;
         } else {
             let id = input["id"]
