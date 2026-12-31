@@ -166,30 +166,26 @@ impl Account {
         }
         let broker = self.require_ready()?;
         self.risk.scoped(self, "order_query", || {
+            if let Handoff::Contracts(symbols) = &handoff {
+                for symbol in symbols {
+                    broker.refresh_orders(Some(symbol), None)?;
+                }
+                broker.repair_order_gaps(self, |s| handoff.includes(s))?;
+                // 交易日和资产基准可信时，局部成交缺口由对应合约核对。
+                if self
+                    .ledger
+                    .read(|b| b.valid() && b.complete() && !b.reconciling())
+                {
+                    return Ok(());
+                }
+            }
             broker.refresh_orders(None, None)?;
             broker.assets(None, false).map(drop)
         })?;
-        let _gate = self.recover_resident_orders(&broker, false)?;
-        match &handoff {
-            Handoff::Account => broker.check_portfolio_orders(None)?,
-            Handoff::Contracts(symbols) => {
-                for symbol in symbols {
-                    broker.check_portfolio_orders(Some(symbol))?;
-                }
-            }
-        }
+        let _gate = self.recover_resident_orders(&broker, Some(&handoff))?;
         let book = self.ledger.lock();
-        let idle = match &handoff {
-            Handoff::Account => book.orders_idle(false) && book.unknown.is_empty(),
-            Handoff::Contracts(symbols) => symbols.iter().all(|s| {
-                !book.sending_on(s)
-                    && book.reconciled_position(s).is_some()
-                    && book.pending(Some(s)).is_empty()
-            }),
-        };
-        if !idle
-            || book.error().is_some()
-            || !book.readable(None)
+        let unresolved = || Error::invalid("交接前请核清涉及合约的委托、留单、成交和持仓");
+        if book.error().is_some()
             || self
                 .host
                 .waiting
@@ -198,13 +194,34 @@ impl Account {
                 .keys()
                 .any(|s| handoff.includes(s))
         {
-            return Err(Error::invalid("交接前请核清所有在途委托、留单、成交和持仓"));
+            return Err(unresolved());
         }
         let mut held = BTreeMap::new();
-        for symbol in book.held_symbols()? {
-            if handoff.includes(&symbol) {
-                let (_, long, short, ..) = book.position_quantities(&symbol)?;
-                held.insert(symbol, [long, short]);
+        let mut confirm = |symbol: &str| -> Result<()> {
+            let (_, long, short, ..) = book.reconciled_position(symbol).ok_or_else(unresolved)?;
+            if long > 0. || short > 0. {
+                held.insert(symbol.to_owned(), [long, short]);
+            }
+            Ok(())
+        };
+        match &handoff {
+            Handoff::Account => {
+                broker.check_portfolio_orders(None)?;
+                if !book.orders_idle(false) || !book.unknown.is_empty() {
+                    return Err(unresolved());
+                }
+                for symbol in book.held_symbols()? {
+                    confirm(&symbol)?;
+                }
+            }
+            Handoff::Contracts(symbols) => {
+                for symbol in symbols {
+                    broker.check_portfolio_orders(Some(symbol))?;
+                    if book.sending_on(symbol) || !book.pending(Some(symbol)).is_empty() {
+                        return Err(unresolved());
+                    }
+                    confirm(symbol)?;
+                }
             }
         }
         if !held.is_empty() || !accept.is_null() {
@@ -385,21 +402,29 @@ impl Account {
                     }
                 }
             }
-            book.error().is_none()
-                && book.readable(None)
-                && book.held_symbols().is_ok_and(|symbols| {
-                    symbols.into_iter().all(|s| {
-                        let Some((_, long, short, ..)) = book.reconciled_position(&s) else {
-                            return false;
-                        };
-                        held.insert(s, [long, short]);
-                        true
-                    })
-                })
+            // 未核清的合约不能按零仓展示。已核清的数量仍可用于局部交接。
+            let mut complete = book.complete() && book.error().is_none() && book.readable(None);
+            for symbol in book
+                .symbols()
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                match book.reconciled_position(symbol) {
+                    Some((_, long, short, ..)) if long > 0. || short > 0. => {
+                        held.insert(symbol.to_owned(), [long, short]);
+                    }
+                    None => complete = false,
+                    _ => {}
+                }
+            }
+            complete
         };
         let mut result = json!({"decision":decision,"is_started":config["is_started"],
             "instances":rows.into_values().collect::<Vec<_>>(), "waiting":waiting,
-            "held":ready.then_some(held)});
+            "held":null});
+        if ready || !held.is_empty() {
+            result[if ready { "held" } else { "partial_held" }] = json!(held);
+        }
         if catalog {
             let broker = self.plugin.id();
             let market = config["market"].as_str().unwrap_or_default();

@@ -6,7 +6,7 @@ use super::{
 use crate::runtime::execution::driver::Run;
 use axile_accounting::engine::{Candidate, Summary};
 use axile_accounting::execution::same;
-use axile_storage::resident::{Decision, Mode};
+use axile_storage::resident::{Decision, Handoff, Mode};
 use serde_json::json;
 
 impl Account {
@@ -21,7 +21,8 @@ impl Account {
 
     // 整户清仓和停用后的首轮执行在旧单扫描之前取回全部常驻委托。
     pub(in crate::runtime) fn prepare_portfolio(&self, clear: bool) -> Result<()> {
-        let _gate = self.recover_resident_orders(self.require_ready()?.as_ref(), false)?;
+        let _gate =
+            self.recover_resident_orders(self.require_ready()?.as_ref(), Some(&Handoff::Account))?;
         if !self.host.waiting.lock().unwrap().is_empty() {
             return Err(Error::unavailable("仍有未核清的常驻委托，不能开始调仓"));
         }

@@ -259,6 +259,7 @@ export interface ResidentView {
   decision: AccountDecision
   is_started: boolean
   held: Record<string, [number, number]> | null
+  partial_held?: Record<string, [number, number]>
   waiting: Record<string, string>
   catalog?: { id: string; kind: 'algorithm' | 'strategy'; language: string; version: string; required: string[]; params_schema: Record<string, unknown> }[]
   catalog_error?: string

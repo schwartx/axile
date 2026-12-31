@@ -99,6 +99,7 @@ export function AccountDecisionSettings({ accountId, account, onSaved, onSavingC
   }
   const reset = () => { setChanges(null); setAccepted(null) }
   const view = current.data
+  const held = view?.held ?? (switching ? null : view?.partial_held)
   let patch: AccountUpdatePayload | null = {}
   let problem = ''
   if (changes) {
@@ -109,7 +110,7 @@ export function AccountDecisionSettings({ accountId, account, onSaved, onSavingC
         patch.is_started = false
         if (mode === 'strategy') patch.portfolio_id = null
       }
-      if (accepted && JSON.stringify(accepted) === JSON.stringify(view?.held)) patch.accept_positions = accepted
+      if (accepted && JSON.stringify(accepted) === JSON.stringify(held)) patch.accept_positions = accepted
     } catch (e) {
       patch = null
       problem = (e as Error).message
@@ -141,10 +142,11 @@ export function AccountDecisionSettings({ accountId, account, onSaved, onSavingC
           change={value => update(rows.map(r => r === row ? { ...r, ...value } : r))} remove={() => update(rows.filter(r => r !== row))} />)}
       </div>
       {problem && <p role="alert" className="text-sm text-warn">{problem}</p>}
-      {changes && view?.held && !!Object.keys(view.held).length && <div data-setting="持仓交接" className="space-y-1 text-sm">
-        {Object.entries(view.held).map(([symbol, [long, short]]) => <p key={symbol}>{symbol} · 多 {long} · 空 {short}</p>)}
+      {changes && held && !!Object.keys(held).length && <div data-setting="持仓交接" className="space-y-1 text-sm">
+        {view?.partial_held && <p className="text-warn">仅列出已核清的持仓。其他合约需核清后才能交接。</p>}
+        {Object.entries(held).map(([symbol, [long, short]]) => <p key={symbol}>{symbol} · 多 {long} · 空 {short}</p>)}
         <label className="flex items-center gap-2"><input type="checkbox" checked={!!patch?.accept_positions}
-          onChange={e => setAccepted(e.target.checked ? view.held : null)} />若变更交易归属，确认交接以上持仓</label>
+          onChange={e => setAccepted(e.target.checked ? held : null)} />若变更交易归属，确认交接以上持仓</label>
       </div>}
     </AccountConfigDialog>
     <div className="space-y-2">

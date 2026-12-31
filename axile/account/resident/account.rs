@@ -214,7 +214,7 @@ impl Account {
         // A single unavailable order query must not prevent another
         // symbol with a complete ledger from becoming ready.
         if self.host.orders.load(Ordering::Acquire) {
-            drop(self.recover_resident_orders(&broker, true)?);
+            drop(self.recover_resident_orders(&broker, None)?);
         }
         let repair = self.repair_resident_orders(&symbols, &broker);
         let revision = {

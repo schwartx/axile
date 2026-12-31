@@ -14,8 +14,10 @@ impl Account {
     pub(super) fn recover_resident_orders(
         &self,
         broker: &Broker,
-        background: bool,
+        handoff: Option<&store::Handoff>,
     ) -> Result<RwLockWriteGuard<'_, ()>> {
+        let background = handoff.is_none();
+        let scope = handoff.unwrap_or(&store::Handoff::Account);
         let lock = || {
             if background {
                 self.host
@@ -27,7 +29,7 @@ impl Account {
             }
         };
         let gate = lock()?;
-        let missing = self.restore_resident_orders()?;
+        let missing = self.restore_resident_orders(scope)?;
         if missing.is_empty() {
             return Ok(gate);
         }
@@ -56,11 +58,11 @@ impl Account {
         })?;
         let gate = lock()?;
         // 查询期间可能有新的委托、终态回报或交易日切换。不得按旧列表覆盖等待状态。
-        self.restore_resident_orders()?;
+        self.restore_resident_orders(scope)?;
         Ok(gate)
     }
 
-    fn restore_resident_orders(&self) -> Result<Vec<Key>> {
+    fn restore_resident_orders(&self, scope: &store::Handoff) -> Result<Vec<Key>> {
         let mut missing = Vec::new();
         if !self.host.orders.load(Ordering::Acquire) {
             return Ok(missing);
@@ -68,6 +70,10 @@ impl Account {
         let mut waiting = BTreeMap::new();
         let mut live = false;
         for row in store::live_orders(&self.path, self.account_id)? {
+            if !scope.includes(row["symbol"].as_str().unwrap_or_default()) {
+                live = true;
+                continue;
+            }
             match self.recover_one(&row, &mut missing) {
                 Ok(active) => live |= active,
                 Err(e) => {
@@ -81,6 +87,12 @@ impl Account {
         }
         self.host.orders.store(live, Ordering::Release);
         let mut old = self.host.waiting.lock().unwrap();
+        // 局部交接不改变其他合约的认领和阻断状态。
+        waiting.extend(
+            old.iter()
+                .filter(|(s, _)| !scope.includes(s))
+                .map(|(s, reason)| (s.clone(), reason.clone())),
+        );
         if *old != waiting {
             let blocked = waiting
                 .keys()
