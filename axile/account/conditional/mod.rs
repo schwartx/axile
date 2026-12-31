@@ -540,6 +540,36 @@ impl Engine {
     }
 }
 
+impl Book {
+    fn claim_exits(
+        &self,
+        account_key: &str,
+        ledger: &mut Resident,
+        recovering: Option<&str>,
+    ) -> Result<()> {
+        let mut exits = Vec::new();
+        for g in self
+            .groups
+            .values()
+            .filter(|g| !g.imported && recovering.is_none_or(|s| g.symbol == s))
+        {
+            for exit in g.exits.iter().filter(|e| !e.terminal) {
+                let unknown = || Error::unavailable("保护退出委托归属尚未核清");
+                if g.winner.is_none()
+                    || g.bound_key != account_key
+                    || recovering.is_none() && self.recovering.contains_key(&g.symbol)
+                {
+                    return Err(unknown());
+                }
+                let key = (g.symbol.clone(), exit.order_id.clone().ok_or_else(unknown)?);
+                exits.push((key, exit.id.as_str(), g.long, exit.quantity));
+            }
+        }
+        ledger.preserve_exits(recovering, exits)?;
+        Ok(())
+    }
+}
+
 impl Account {
     fn protection_writer(&self) -> Writer<'_> {
         Writer {
@@ -548,27 +578,15 @@ impl Account {
         }
     }
 
-    // 只保留已确认归属的具体退出委托。整户清仓取得全部旧单，普通调仓不接管保护退出。
+    // 整户清仓取得全部旧单，普通调仓不接管保护退出。
     pub(super) fn preserve_portfolio_orders(&self, owners: &[String], clear: bool) -> Result<()> {
         let b = self.conditional.book.lock().unwrap();
-        let mut exits = Vec::new();
-        if !clear {
-            for g in b.groups.values().filter(|g| !g.imported) {
-                for exit in g.exits.iter().filter(|e| !e.terminal) {
-                    let unknown = || Error::unavailable("保护退出委托归属尚未核清，禁止扫描旧单");
-                    if g.winner.is_none()
-                        || g.bound_key != self.key
-                        || b.recovering.contains_key(&g.symbol)
-                    {
-                        return Err(unknown());
-                    }
-                    let key = (g.symbol.clone(), exit.order_id.clone().ok_or_else(unknown)?);
-                    exits.push((key, exit.id.as_str(), g.long, exit.quantity));
-                }
-            }
-        }
         let mut ledger = self.ledger.lock();
-        ledger.preserve_exits(exits)?;
+        if clear {
+            ledger.preserve_exits(None, [])?;
+        } else {
+            b.claim_exits(&self.key, &mut ledger, None)?;
+        }
         ledger.preserve_managed(owners);
         Ok(())
     }

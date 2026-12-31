@@ -64,9 +64,10 @@ impl Resident {
         self.session.managed.get(key).map(|r| r.owner.as_str())
     }
 
-    // 与常驻订单共用柜台事实核对。整批核清后再更新撤单扫描的保留范围。
+    // 连接恢复逐合约认领，调仓交接整户认领。范围内全部核清后才更新归属。
     pub fn preserve_exits<'a>(
         &mut self,
+        symbol: Option<&str>,
         exits: impl IntoIterator<Item = (Key, &'a str, bool, f64)>,
     ) -> LedgerResult<()> {
         let mut verified = std::collections::HashSet::new();
@@ -77,14 +78,22 @@ impl Resident {
                 OrderSide::BuyClose
             };
             self.verify_account_order(&key, intent, side, quantity)?;
-            if self.managed_owner(&key).is_some() || !verified.insert(key) {
+            if symbol.is_some_and(|s| s != key.0)
+                || self.managed_owner(&key).is_some()
+                || !verified.insert(key)
+            {
                 return Err(invalid("保护退出委托归属冲突"));
             }
         }
         for key in &verified {
             self.restore_close(key);
         }
-        self.session.protected_exits = verified;
+        if let Some(symbol) = symbol {
+            self.session.protected_exits.retain(|k| k.0 != symbol);
+            self.session.protected_exits.extend(verified);
+        } else {
+            self.session.protected_exits = verified;
+        }
         Ok(())
     }
 
@@ -113,7 +122,12 @@ impl Resident {
         let row = self
             .order(key)
             .ok_or_else(|| runtime("待恢复的账户委托尚未核清"))?;
+        let long = side.buy() != side.closing();
         if row.info.direction != if side.buy() { BUY } else { SELL }
+            || row
+                .info
+                .position_side
+                .eq_ignore_ascii_case(if long { "SHORT" } else { "LONG" })
             || !crate::execution::same_fill(row.info.volume, quantity)
             || match row.info.order_offset() {
                 OrderOffset::Open => side.closing(),

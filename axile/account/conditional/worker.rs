@@ -510,6 +510,15 @@ impl Account {
                         break;
                     }
                 }
+                // 先认领已核清的退出委托，资产校准才能正确保留其冻结量，无需等待下轮调仓。
+                if !ids.is_empty() && !result.failed.contains_key(symbol) {
+                    let groups = self.conditional.book.lock().unwrap();
+                    if let Err(e) =
+                        groups.claim_exits(&self.key, &mut self.ledger.lock(), Some(symbol))
+                    {
+                        result.failed.insert(symbol.clone(), e.message);
+                    }
+                }
             }
             // 整户资产读取要求所有委托逐笔对齐。单合约有缺口时，沿用其他合约已核清的账本。
             let refresh = {
