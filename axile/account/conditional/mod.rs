@@ -11,7 +11,7 @@ use super::{
 };
 use axile_accounting::resident::Resident;
 use axile_storage::conditional as store;
-use coordination::{Allocations, SavedAllocation};
+use coordination::Allocations;
 pub(in crate::runtime) use model::ExitRules;
 pub use model::{Basis, Kind, Plan, Rule};
 use model::{Group, Origin, State, EPS};
@@ -113,6 +113,15 @@ impl Book {
     }
 
     fn restore(path: &str, id: i64) -> Result<Self> {
+        // 0060 旧文档的减仓量只归属创建保护组的那轮执行。
+        #[derive(serde::Deserialize)]
+        struct SavedAllocation {
+            floor: f64,
+            #[serde(default)]
+            floor_credits: BTreeMap<String, f64>,
+            floor_reduced: Option<f64>,
+        }
+
         let mut b = Self {
             status: "recovering".into(),
             ..Default::default()

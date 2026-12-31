@@ -18,25 +18,20 @@ pub struct Charge {
 pub(in crate::runtime) struct Waiting {
     session: Session,
     key: Ticket,
-    op: String,
-    symbol: Option<String>,
+    // 队列已记录操作和合约，只有撤单目标需要额外核对。
     order: Option<String>,
-}
-
-fn release(session: &Session, key: Ticket) {
-    let mut state = session.risk.lock().unwrap();
-    let next = state.flow.quota.release(key, session.clock.ms());
-    let waited = state.waiters.remove(&key.1).is_some();
-    state.signal(next);
-    drop(state);
-    if let Some(account) = session.account.as_ref().filter(|_| waited) {
-        account.stream.queue_changed();
-    }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        release(&self.session, self.key);
+        let mut state = self.session.risk.lock().unwrap();
+        let next = state.flow.quota.release(self.key, self.session.clock.ms());
+        let waited = state.waiters.remove(&self.key.1).is_some();
+        state.signal(next);
+        drop(state);
+        if let Some(account) = self.session.account.as_ref().filter(|_| waited) {
+            account.stream.queue_changed();
+        }
     }
 }
 
@@ -111,36 +106,40 @@ impl<'a> Meter<'a> {
             state.signal_next(ms);
             return Ok(result?);
         }
-        let mut ms = session.clock.ms();
-        let mut previous = attempt
+        let previous = attempt
             .as_mut()
             .and_then(|a| a.previous.take())
             .filter(|q| {
                 Arc::ptr_eq(&q.session, session)
-                    && q.op == op
-                    && q.symbol.as_deref() == symbol
                     && q.order.as_deref() == order
+                    && session
+                        .risk
+                        .lock()
+                        .unwrap()
+                        .flow
+                        .quota
+                        .queued_for(q.key, id, op, symbol)
             });
-        let key = match &previous {
-            Some(q) => q.key,
-            None => session
-                .risk
-                .lock()
-                .unwrap()
-                .flow
-                .enqueue_operation(id, op, symbol, ms, deadline)?,
+        let request = match previous {
+            Some(q) => q,
+            None => Waiting {
+                session: session.clone(),
+                key: session.risk.lock().unwrap().flow.enqueue_operation(
+                    id,
+                    op,
+                    symbol,
+                    session.clock.ms(),
+                    deadline,
+                )?,
+                order: attempt.as_ref().and(order).map(str::to_owned),
+            },
         };
-        let queue_changed = || {
-            if let Some(account) = &session.account {
-                account.stream.queue_changed();
-            }
-        };
-        let mut waiter = None;
-        let result = (|| loop {
+        let key = request.key;
+        loop {
             if !cleanup {
                 session.checkpoint()?;
             }
-            ms = session.clock.ms();
+            let ms = session.clock.ms();
             let now = session.clock.monotonic();
             let mut state = session.risk.lock().unwrap();
             match state
@@ -154,55 +153,41 @@ impl<'a> Meter<'a> {
                     ))
                 }
                 Progress::Complete(index) => return Ok(index),
-                // 条件单后台不在这里阻塞。仅报撤动作保留队列位置，补查按时钟重试。
-                Progress::Wait(_) if attempt.is_some() || self.source == "conditional" => {
-                    if let Some(retry) = attempt.as_mut() {
-                        let entering = previous.is_none();
-                        if entering {
-                            state.waiters.insert(key.1, retry.wake.clone());
-                        }
-                        state.signal_next(ms);
-                        drop(state);
-                        retry.waiting = Some(previous.take().unwrap_or_else(|| Waiting {
-                            session: session.clone(),
-                            key,
-                            op: op.into(),
-                            symbol: symbol.map(str::to_owned),
-                            order: order.map(str::to_owned),
-                        }));
-                        if entering {
-                            queue_changed();
-                        }
-                    }
+                // 条件单补查按时钟重试，只有报撤动作需要跨轮排队。
+                Progress::Wait(_) if attempt.is_none() && self.source == "conditional" => {
                     return Err(Error::busy("条件单等待账户流控额度"));
                 }
                 Progress::Wait(delay) => {
                     // 在注册等待者的锁内再查一次，避免恰好错过规则变更的唤醒。
                     session.check_policy()?;
-                    let entering = waiter.is_none();
-                    let event = waiter.get_or_insert_with(|| {
-                        let event = Arc::new(Notify::new());
-                        state.waiters.insert(key.1, event.clone());
-                        event
-                    });
+                    let mut entering = false;
+                    let event = state
+                        .waiters
+                        .entry(key.1)
+                        .or_insert_with(|| {
+                            entering = true;
+                            attempt
+                                .as_ref()
+                                .map_or_else(|| Arc::new(Notify::new()), |a| a.wake.clone())
+                        })
+                        .clone();
                     state.signal_next(ms);
                     drop(state);
-                    if entering {
-                        queue_changed();
+                    if let Some(account) = session.account.as_ref().filter(|_| entering) {
+                        account.stream.queue_changed();
+                    }
+                    if let Some(retry) = attempt {
+                        retry.waiting = Some(request);
+                        return Err(Error::busy("条件单等待账户流控额度"));
                     }
                     session.runtime.block_on(Counters::wait(
-                        event,
+                        &event,
                         &session.clock,
                         delay.map(|d| now + d),
                     ));
                 }
             }
-        })();
-        // 已排队的请求由 Waiting 释放，或移交下一次轮询。
-        if previous.is_none() && !attempt.is_some_and(|a| a.waiting.is_some()) {
-            release(session, key);
         }
-        result
     }
 
     pub(in crate::runtime) fn poll(

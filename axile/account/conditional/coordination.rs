@@ -84,20 +84,11 @@ impl Coverage {
 type Side = (String, bool);
 pub(super) type Allocations = HashMap<Side, Allocation>;
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, serde::Serialize)]
 pub(super) struct Allocation {
     pub floor: f64,
+    #[serde(rename = "floor_credits", skip_serializing_if = "BTreeMap::is_empty")]
     pub credited: BTreeMap<String, f64>,
-}
-
-// 保持 0060 恢复文档兼容。只有在读写边界才把账户底仓投影到保护组。
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct SavedAllocation {
-    pub floor: f64,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub floor_credits: BTreeMap<String, f64>,
-    #[serde(skip_serializing)]
-    pub floor_reduced: Option<f64>,
 }
 
 #[derive(serde::Serialize)]
@@ -105,7 +96,7 @@ pub(super) struct Snapshot<'a> {
     #[serde(flatten)]
     group: &'a Group,
     #[serde(flatten)]
-    allocation: SavedAllocation,
+    allocation: &'a Allocation,
 }
 
 impl Group {
@@ -218,22 +209,18 @@ impl Book {
     }
 
     pub(super) fn snapshot<'a>(
-        &self,
+        &'a self,
         g: &'a Group,
-        changes: Option<&Allocations>,
+        changes: Option<&'a Allocations>,
     ) -> Result<Snapshot<'a>> {
         let key = g.side();
-        let side = match changes.and_then(|c| c.get(&key)) {
+        let allocation = match changes.and_then(|c| c.get(&key)) {
             Some(side) => side,
             None => self.allocation(&key)?,
         };
         Ok(Snapshot {
             group: g,
-            allocation: SavedAllocation {
-                floor: side.floor,
-                floor_credits: side.credited.clone(),
-                floor_reduced: None,
-            },
+            allocation,
         })
     }
 

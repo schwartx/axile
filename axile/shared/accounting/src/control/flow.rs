@@ -64,6 +64,10 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    fn matches(&self, id: &str, op: &str, symbol: Option<&str>) -> bool {
+        self.owner == id && self.request.2 == op && self.request.3.as_deref() == symbol
+    }
+
     fn remember(&mut self, now: i64, h: &Hit) {
         if !self
             .hits
@@ -356,6 +360,12 @@ impl Quota {
         self.ready.insert(key);
         key
     }
+    pub fn queued_for(&self, key: Ticket, id: &str, op: &str, symbol: Option<&str>) -> bool {
+        self.queue
+            .get(&key)
+            .is_some_and(|e| e.matches(id, op, symbol))
+    }
+
     pub fn waiting_entries(
         &self,
     ) -> impl ExactSizeIterator<Item = (&str, &Request, Option<&(i64, Hit)>)> {
@@ -747,7 +757,7 @@ impl Risk {
             .reservations
             .get(&key)
             .ok_or_else(|| invalid("流控请求已中断"))?;
-        if e.owner != id || e.request.2 != op || e.request.3.as_deref() != symbol {
+        if !e.matches(id, op, symbol) {
             return Err(invalid("流控请求与命令不匹配"));
         }
         let session = self
