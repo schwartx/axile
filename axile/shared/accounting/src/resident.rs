@@ -564,6 +564,10 @@ impl Resident {
                 }
             }
         }
+        let same_revision = revision.is_some() && settlement.is_none();
+        if same_revision && fills.is_none() {
+            self.session.apply_pending_closes(&mut basis.1);
+        }
         let book = snapshot(&mut basis, day)?;
         let totals = settlement.as_ref().and_then(|(totals, ..)| *totals);
         let mut fills = fills;
@@ -595,8 +599,8 @@ impl Resident {
             basis.0 .1,
             totals.map(|t| t.volume),
             confirmed,
-            revision.is_some() && settlement.is_none(),
-            &mut self.session.activity,
+            same_revision,
+            &mut self.session,
         ) {
             return Ok(false);
         }
@@ -694,18 +698,16 @@ impl Resident {
         {
             return Ok(false);
         }
+        self.session.apply_pending_closes(&mut basis.1);
         let book = snapshot(&mut basis, day)?;
         // 同一版本、所有成交均已入账且各方向数量一致时，才接受柜台的持仓。
-        if !self.account.sync(
-            book,
-            basis.0 .1,
-            None,
-            None,
-            true,
-            &mut self.session.activity,
-        ) {
+        if !self
+            .account
+            .sync(book, basis.0 .1, None, None, true, &mut self.session)
+        {
             return Ok(false);
         }
+        self.cover_fills();
         self.session.basis = Some(Basis::new(self.account.revision, basis));
         Ok(true)
     }

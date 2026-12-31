@@ -606,7 +606,7 @@ impl Account {
         traded: Option<f64>,
         confirmed: Option<Vec<ConfirmedFill>>,
         same_revision: bool,
-        activity: &mut Activity,
+        session: &mut crate::session::Session,
     ) -> bool {
         let total = traded.unwrap_or_default();
         if !book.balance.is_finite()
@@ -617,14 +617,14 @@ impl Account {
             return false;
         }
         let aligned = match confirmed {
-            Some(fills) => self.confirm(&book, traded, fills, activity),
-            // 同步撮合以同一修订的持仓校准。未决委托、未入账成交或持仓差异均不能放行。
+            Some(fills) => self.confirm(&book, traded, fills, &mut session.activity),
+            // 账户自己托管的已知挂单可以跨快照。未确认送达、缺逐笔和外部挂单仍阻止校准。
             None if same_revision => {
                 self.unbound.is_empty()
                     && self.trades.len() == self.booked_count
-                    && self.orders.values().all(|entity| {
+                    && self.orders.iter().all(|(key, entity)| {
                         let o = entity.read();
-                        o.terminal() && o.aligned()
+                        o.aligned() && (o.terminal() || session.confirmed_account_order(key))
                     })
                     && self.confirm_positions(&book, HashMap::new())
             }

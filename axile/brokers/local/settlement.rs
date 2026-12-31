@@ -203,8 +203,18 @@ impl Local {
         } else {
             let symbols: Vec<_> = book.quantities(false)?.into_keys().collect();
             if args["background"] != true {
-                book.quotes = json!({});
-                book.contracts = json!({});
+                // 持仓会重新估值，空仓挂单仍需用已准备的完整快照撮合下一帧盘口。
+                let pending = book
+                    .records
+                    .iter()
+                    .filter(|r| r.pending)
+                    .map(|r| r.symbol.as_str())
+                    .collect::<std::collections::HashSet<_>>();
+                for cache in [&mut book.quotes, &mut book.contracts] {
+                    if let Some(rows) = cache.as_object_mut() {
+                        rows.retain(|s, _| pending.contains(s.as_str()));
+                    }
+                }
             }
             self.fetch(book, &symbols)?;
             if self.stock() {

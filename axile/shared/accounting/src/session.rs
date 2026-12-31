@@ -224,6 +224,33 @@ impl Session {
         self.managed.contains_key(key) || self.protected_exits.contains(key)
     }
 
+    pub(crate) fn confirmed_account_order(&self, key: &Key) -> bool {
+        self.complete
+            && self.error.is_none()
+            && self.account_owned(key)
+            && self.reports.get(key).is_some_and(|r| !r.missing)
+    }
+
+    // 同步快照可能已经包含部分冻结。按合约和方向补足已核清的挂单余量，只扣一次。
+    pub(crate) fn apply_pending_closes(&self, positions: &mut [crate::assets::Detail]) {
+        let mut held = HashMap::<(&str, bool), f64>::new();
+        for (key, report) in &self.reports {
+            if !self.account_owned(key) {
+                continue;
+            }
+            let order = report.order.read();
+            if let Some(side) = order.close.filter(|_| !order.terminal()) {
+                *held.entry((&key.0, side > 0)).or_default() += order.frozen();
+            }
+        }
+        for (symbol, long, qty, free, .., facts) in positions {
+            if let Some(frozen) = held.get(&(symbol.as_str(), *long)) {
+                *free = free.min((*qty - frozen).max(0.));
+                facts.4 = Some(*qty - *free);
+            }
+        }
+    }
+
     fn retained(&self, key: &Key) -> bool {
         self.protected_exits.contains(key)
             || self.managed.get(key).is_some_and(|r| r.preserve)
