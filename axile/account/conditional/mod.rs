@@ -98,16 +98,17 @@ impl Book {
         a.notify(Topic::ConditionalSummary);
         a.notify(Topic::ConditionalDetail);
     }
-    fn commit(&mut self, a: &Account, mut g: Group) -> Result<()> {
+    fn commit(&mut self, a: &Account, g: Group) -> Result<()> {
         if g.revision > 0 && self.groups.get(&g.id) == Some(&g) {
             return Ok(());
         }
-        g.revision += 1;
-        let document = serde_json::to_string(&g)?;
-        store::commit(
-            &a.path,
-            a.account_id,
-            store::Record {
+        self.commit_groups(a, vec![g])
+    }
+    fn commit_groups(&mut self, a: &Account, mut groups: Vec<Group>) -> Result<()> {
+        let mut rows = Vec::with_capacity(groups.len());
+        for g in &mut groups {
+            g.revision += 1;
+            rows.push(store::Record {
                 id: &g.id,
                 revision: g.revision,
                 active: g.active(),
@@ -115,18 +116,21 @@ impl Book {
                 execution: &g.execution,
                 taken: g.taken(),
                 takeover: &g.takeover,
-                document: &document,
-            },
-        )?;
-        if g.taken() {
-            self.taken_symbols.insert(g.symbol.clone());
+                document: serde_json::to_string(g)?,
+            });
         }
-        if g.active() {
-            self.groups.insert(g.id.clone(), g);
-        } else {
-            self.groups.remove(&g.id);
-            self.latest.remove(&g.id);
-            self.warnings.remove(&g.id);
+        store::commit(&a.path, a.account_id, &rows)?;
+        for g in groups {
+            if g.taken() {
+                self.taken_symbols.insert(g.symbol.clone());
+            }
+            if g.active() {
+                self.groups.insert(g.id.clone(), g);
+            } else {
+                self.groups.remove(&g.id);
+                self.latest.remove(&g.id);
+                self.warnings.remove(&g.id);
+            }
         }
         a.conditional
             .active
@@ -250,12 +254,20 @@ impl Account {
         let mut b = self.conditional.book.lock().unwrap();
         let (_, l, s, fl, fs) = self.ledger.lock().position_quantities(symbol)?;
         let (held, free) = if long { (l, fl) } else { (s, fs) };
-        let assigned: f64 = b
+        let siblings = b
             .groups
             .values()
             .filter(|g| g.symbol == symbol && g.long == long)
-            .map(|g| g.opened - g.closed)
-            .sum();
+            .collect::<Vec<_>>();
+        let assigned: f64 = siblings.iter().map(|g| g.opened - g.closed).sum();
+        if siblings
+            .iter()
+            .any(|g| g.blocked() || g.taken() || g.floor + assigned > held + EPS)
+        {
+            return Err(Error::unavailable(
+                "同向保护正在退出或持仓未核清，暂不可分配",
+            ));
+        }
         if quantity + assigned > free + EPS {
             return Err(Error::invalid("保护数量超过尚未分配的可平量"));
         }
@@ -272,7 +284,21 @@ impl Account {
             quantity,
             position_price: Some(average),
         })?;
-        b.commit(self, g)?;
+        // 显式分配已有持仓时，新的份额可能曾是旧组的底仓。旧组与新组必须一起落库。
+        let mut changes = vec![];
+        for existing in siblings {
+            if existing.floor > g.floor + EPS {
+                let mut updated = existing.clone();
+                updated.floor = g.floor;
+                updated.log(
+                    self.clock.ms(),
+                    format!("分配持仓给 {} 后保留底仓 {}", g.id, g.floor),
+                );
+                changes.push(updated);
+            }
+        }
+        changes.push(g);
+        b.commit_groups(self, changes)?;
         self.conditional.wake.notify_one();
         Ok(())
     }

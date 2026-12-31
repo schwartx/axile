@@ -36,6 +36,14 @@ impl Account {
         let mut cancel = vec![];
         {
             let groups = self.conditional.book.lock().unwrap();
+            // 同合约上一组可能已经在柜台全成，等到账本与保护组都扣减后再算本组可平量。
+            if groups.groups.values().any(|other| {
+                other.id != g.id
+                    && other.symbol == g.symbol
+                    && other.exits.iter().any(|exit| !exit.terminal)
+            }) {
+                return Ok(());
+            }
             let book = self.ledger.lock();
             if !g.entry_done {
                 if !book

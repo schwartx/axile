@@ -41,24 +41,44 @@ pub struct Record<'a> {
     pub execution: &'a str,
     pub taken: bool,
     pub takeover: &'a str,
-    pub document: &'a str,
+    pub document: String,
 }
 
-pub fn commit(path: &str, account: i64, row: Record<'_>) -> Result<(), AnalysisError> {
+pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), AnalysisError> {
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
-        let count=c.execute(if row.revision==1{
-            "INSERT OR IGNORE INTO conditional_group(account_id,group_id,revision,active,symbol,execution_id,taken,document,takeover)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)"
-        }else{
-            "UPDATE conditional_group SET revision=?3,active=?4,taken=?7,document=?8,takeover=?9
-             WHERE account_id=?1 AND group_id=?2 AND revision=?3-1 AND symbol=?5 AND execution_id=?6 AND active=1"
-        }, params![account,row.id,row.revision,row.active,row.symbol,row.execution,row.taken,row.document,row.takeover]).map_err(sql)?;
-        if count != 1 {
-            return Err(AnalysisError::new(
-                "CONFLICT",
-                "条件单编号已存在或状态已变更",
-            ));
+        for row in rows {
+            let sql_text = if row.revision == 1 {
+                "INSERT OR IGNORE INTO conditional_group(
+                    account_id,group_id,revision,active,symbol,execution_id,taken,document,takeover
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+            } else {
+                "UPDATE conditional_group SET revision=?3,active=?4,taken=?7,document=?8,takeover=?9
+                 WHERE account_id=?1 AND group_id=?2 AND revision=?3-1
+                   AND symbol=?5 AND execution_id=?6 AND active=1"
+            };
+            let count = c
+                .execute(
+                    sql_text,
+                    params![
+                        account,
+                        row.id,
+                        row.revision,
+                        row.active,
+                        row.symbol,
+                        row.execution,
+                        row.taken,
+                        row.document,
+                        row.takeover
+                    ],
+                )
+                .map_err(sql)?;
+            if count != 1 {
+                return Err(AnalysisError::new(
+                    "CONFLICT",
+                    "条件单编号已存在或状态已变更",
+                ));
+            }
         }
         Ok(())
     })
