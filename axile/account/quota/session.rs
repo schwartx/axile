@@ -304,8 +304,8 @@ impl Risk {
         source: &str,
         call: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        // 常驻交易复用共享计数器，但不借用可能正被终止的调仓会话和截止时间。
-        if source == "resident" {
+        // 常驻交易与保护共用账户计数器，生命周期独立于调仓的停止和截止时间。
+        if matches!(source, "resident" | "conditional") {
             let guard = self.lease(account, false)?;
             let previous = SCOPED.replace(Some((guard.clone(), source.into())));
             let result = call();

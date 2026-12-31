@@ -543,7 +543,7 @@ impl Account {
             broker.assets(None, false)?;
         }
         if !keys.is_empty() {
-            self.risk.scoped(self, "order_query", || {
+            self.risk.scoped(self, "conditional", || {
                 for key in keys {
                     let result = if self.ledger.read(|book| book.missing_trades(&key)) {
                         broker.repair_order_trades(&key, None)

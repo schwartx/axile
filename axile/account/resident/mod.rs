@@ -502,6 +502,47 @@ impl Runtime {
         }
     }
 
+    // 同一批账户回报只快照一次订阅者。资产失效或缺失逐笔可能影响没有本次回报的合约。
+    pub(in crate::runtime) fn publish_report(
+        &self,
+        book: &axile_accounting::resident::Resident,
+        orders: Vec<OrderRow>,
+        fills: Vec<TradeRow>,
+    ) {
+        let slots = self.slots();
+        let mut recipients = BTreeMap::<&str, Vec<&Slot>>::new();
+        for slot in slots.iter().filter(|s| s.live()) {
+            recipients.entry(&slot.spec.symbol).or_default().push(slot);
+        }
+        let publish = |symbol: &str, event: Event| {
+            if let Some(targets) = recipients.get(symbol) {
+                for slot in targets {
+                    slot.push(event.clone());
+                }
+            }
+        };
+        // 撤权先于订单和成交，已核清的持仓最后交付。每个合约只向账本求值一次。
+        let mut positions = Vec::with_capacity(recipients.len());
+        for &symbol in recipients.keys() {
+            if let Some(position) = book.reconciled_position(symbol) {
+                positions.push((symbol, position));
+            } else {
+                publish(symbol, Event::Position(None));
+            }
+        }
+        for row in orders {
+            let row = Arc::new(row);
+            publish(&row.key.0, Event::Order(row.clone()));
+        }
+        for row in fills {
+            let row = Arc::new(row);
+            publish(&row.0 .0, Event::Fill(row.clone()));
+        }
+        for (symbol, position) in positions {
+            publish(symbol, Event::Position(Some(position)));
+        }
+    }
+
     /// Input for validated pushes or recorded events. Snapshots never enter here.
     pub fn publish(&self, symbol: &str, event: Event) {
         if matches!(event,Event::Quote(ref q) if q.row.0!=symbol)

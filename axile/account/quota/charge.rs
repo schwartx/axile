@@ -109,6 +109,10 @@ impl<'a> Meter<'a> {
                     ))
                 }
                 Progress::Complete(index) => return Ok(index),
+                // 保护任务按业务时钟轮询。释放本次队列位置和账户操作锁，下一轮重新裁决。
+                Progress::Wait(_) if self.source == "conditional" => {
+                    return Err(Error::busy("条件单等待账户流控额度"));
+                }
                 Progress::Wait(delay) => {
                     // 在注册等待者的锁内再查一次，避免恰好错过规则变更的唤醒。
                     session.check_policy()?;

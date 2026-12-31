@@ -122,57 +122,73 @@ impl Account {
                 self.conditional_wait(&g.id, Some(format!("等待原执行腿收回普通委托 {order}")));
                 return Ok(());
             }
-            // 撤单意图及其待查身份必须一起落库。恢复旧记录也只加入补查，不能再次撤单。
-            let send = self.update_group(group, |row| {
-                let now = self.clock.ms();
-                if !row.ready_to_act()
-                    || (group != &g.id && (row.entry_done || &row.parent != order))
-                {
-                    return Err(Error::unavailable("冲突委托归属已变化，等待重新核对"));
+            return self.risk.scoped(self, "conditional", || {
+                // 撤单意图及其待查身份必须一起落库。恢复旧记录也只加入补查，不能再次撤单。
+                let session = self
+                    .risk
+                    .primary()
+                    .ok_or_else(|| Error::unavailable("额度会话不可用"))?;
+                let charge = self.update_group(group, |row| {
+                    let now = self.clock.ms();
+                    if !row.ready_to_act()
+                        || (group != &g.id && (row.entry_done || &row.parent != order))
+                    {
+                        return Err(Error::unavailable("冲突委托归属已变化，等待重新核对"));
+                    }
+                    if row
+                        .cancel_backoff
+                        .as_ref()
+                        .is_some_and(|(id, until)| id == order && now < *until)
+                    {
+                        return Err(Error::unavailable(format!("等待重试撤单 {order}")));
+                    }
+                    let send = row.cancel_sent.insert(order.clone());
+                    // 仅试取一次。额度不足时丢弃本次草稿，不写撤单意图，也不进入结果未知。
+                    let charge = if send && !self.ledger.lock().session.cancel_sent(&key) {
+                        Some(Meter::new(&session).acquire(
+                            "cancel_order",
+                            Some(&key.0),
+                            Some(&key.1),
+                            None,
+                        )?)
+                    } else {
+                        None
+                    };
+                    row.cancel_backoff = None;
+                    row.uncertain_cancel = Some(order.clone());
+                    row.record_takeover(now, progress.execution_id.as_deref());
+                    if charge.is_some() {
+                        row.log(now, format!("撤销冲突余单 {order}"));
+                    }
+                    Ok(charge)
+                })?;
+                self.conditional_wait(&g.id, None);
+                if let Some(charge) = charge {
+                    let result =
+                        b.cancel_metered(&key, None, &mut || self.current(), |_| Ok(charge));
+                    if let Err(e) = result {
+                        self.update_group(group, |row| {
+                            let now = self.clock.ms();
+                            if e.details["cancel_rejected"] == true {
+                                row.cancel_rejected = true;
+                                row.log(now, format!("柜台拒绝撤单 {order} · {}", e.message));
+                            } else if e.details["cancel_unknown"] == true
+                                || self.ledger.lock().session.cancel_sent(&key)
+                            {
+                                row.log(now, format!("等待确认撤单终态 {order} · {}", e.message));
+                            } else {
+                                row.cancel_sent.remove(order);
+                                row.uncertain_cancel = None;
+                                row.cancel_backoff = Some((order.clone(), now + 5000));
+                                row.log(now, format!("撤单未发出 {order} · {}", e.message));
+                            }
+                            Ok(())
+                        })?;
+                    }
                 }
-                if row
-                    .cancel_backoff
-                    .as_ref()
-                    .is_some_and(|(id, until)| id == order && now < *until)
-                {
-                    return Err(Error::unavailable(format!("等待重试撤单 {order}")));
-                }
-                row.cancel_backoff = None;
-                row.uncertain_cancel = Some(order.clone());
-                let send = row.cancel_sent.insert(order.clone());
-                row.record_takeover(now, progress.execution_id.as_deref());
-                if send {
-                    row.log(now, format!("撤销冲突余单 {order}"));
-                }
-                Ok(send)
-            })?;
-            self.conditional_wait(&g.id, None);
-            if send {
-                let result = self.risk.scoped(self, "conditional", || {
-                    b.cancel_order(&key, None, None, &mut || self.current())
-                });
-                if let Err(e) = result {
-                    self.update_group(group, |row| {
-                        let now = self.clock.ms();
-                        if e.details["cancel_rejected"] == true {
-                            row.cancel_rejected = true;
-                            row.log(now, format!("柜台拒绝撤单 {order} · {}", e.message));
-                        } else if e.details["cancel_unknown"] == true
-                            || self.ledger.lock().session.cancel_sent(&key)
-                        {
-                            row.log(now, format!("等待确认撤单终态 {order} · {}", e.message));
-                        } else {
-                            row.cancel_sent.remove(order);
-                            row.uncertain_cancel = None;
-                            row.cancel_backoff = Some((order.clone(), now + 5000));
-                            row.log(now, format!("撤单未发出 {order} · {}", e.message));
-                        }
-                        Ok(())
-                    })?;
-                }
-            }
-            self.conditional.wake.notify_one();
-            return Ok(());
+                self.conditional.wake.notify_one();
+                Ok(())
+            });
         }
         if !g.entry_done || g.winner.is_none() || g.remaining <= EPS {
             return Ok(());
@@ -268,7 +284,6 @@ impl Account {
             handle: 0,
             intent: 0,
         };
-        self.conditional_wait(&g.id, None);
         self.risk.scoped(self, "conditional", || {
             self.send_exit(b, g, order, &contract, unit)
         })
@@ -342,7 +357,8 @@ impl Account {
             .ok_or_else(|| Error::unavailable("额度会话不可用"))?;
         let symbol = g.symbol.as_str();
         let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
-        // 流控等待期间原执行可能先取得同合约的发送占用。此时只等待，
+        self.conditional_wait(&g.id, None);
+        // 原执行可能先取得同合约的发送占用。此时只等待，
         // 不能把一次本地竞争记成柜台拒单，或持久化并不存在的退出意图。
         let token = self.ledger.lock().reserve_reduction(symbol, &sub)?;
         let intent = match self.update_group(&g.id, |row| {

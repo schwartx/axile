@@ -269,30 +269,8 @@ impl Ledger {
             replay.capture_resolved(&book, before.1);
         }
         if let Some((runtime, since)) = before.2 {
-            use super::resident::Event;
             let (orders, fills) = book.finish_events(since);
-            // Use the same ledger verdict to revoke and resume. Publish the
-            // withdrawal before the report and the new position after it.
-            let mut positions = Vec::new();
-            for symbol in runtime.symbols() {
-                let position = book.reconciled_position(&symbol);
-                if let Some(position) = position {
-                    positions.push((symbol, position));
-                } else {
-                    runtime.publish(&symbol, Event::Position(None));
-                }
-            }
-            for row in orders {
-                let row = Arc::new(row);
-                runtime.publish(&row.key.0, Event::Order(row.clone()));
-            }
-            for row in fills {
-                let row = Arc::new(row);
-                runtime.publish(&row.0 .0, Event::Fill(row.clone()));
-            }
-            for (symbol, position) in positions {
-                runtime.publish(&symbol, Event::Position(Some(position)));
-            }
+            runtime.publish_report(&book, orders, fills);
         }
         let result = self.publish_trades(&mut book);
         let changed = book.change_cursor() != before.0;

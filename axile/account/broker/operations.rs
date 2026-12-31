@@ -375,6 +375,18 @@ impl Broker {
         ticket: Option<u64>,
         before: &mut (dyn FnMut() -> Result<()> + Send),
     ) -> Result<()> {
+        self.cancel_metered(key, manual_event, before, |s| {
+            Meter::new(s).acquire("cancel_order", Some(&key.0), Some(&key.1), ticket)
+        })
+    }
+
+    pub(in crate::runtime) fn cancel_metered(
+        &self,
+        key: &Key,
+        manual_event: Option<&str>,
+        before: &mut (dyn FnMut() -> Result<()> + Send),
+        acquire: impl FnOnce(&Session) -> Result<Charge>,
+    ) -> Result<()> {
         let a = self.account()?;
         let book = &a.ledger;
         if !book.begin_cancel(key.clone()) {
@@ -387,8 +399,7 @@ impl Broker {
                 // 接管前原算法已经撤过。保护组已持久化撤单意图，后续只查终态和成交。
                 return Ok(());
             }
-            let charge =
-                Meter::new(s).acquire("cancel_order", Some(&key.0), Some(&key.1), ticket)?;
+            let charge = acquire(s)?;
             // 常驻撤单与报单一样，等到额度后再进入交接保护区，临发时由 before 复核归属。
             let _gate = (s.operation_source() == "resident").then(|| a.host.gate.read().unwrap());
             let identity = book
