@@ -257,6 +257,26 @@ fn stock_limits(
     })
 }
 
+pub(super) fn apply_bounds(
+    symbol: &str,
+    rules: &mut Rules,
+    instrument: Option<&crate::pb::Instrument>,
+    cap: Option<u64>,
+    inputs: &Inputs,
+) -> crate::runtime::Result<()> {
+    if rules.offset {
+        let row = instrument.ok_or_else(|| Error::invalid(format!("缺少合约资料: {symbol}")))?;
+        rules.close = Some(inputs.futures_close_policy.resolve(symbol, &row.exchange));
+        rules.limit = row.bounds(false, false);
+        rules.market = row.bounds(true, false);
+        rules.open_limit = row.bounds(false, true);
+        rules.open_market = row.bounds(true, true);
+    }
+    rules.limit = volume_bounds(rules.limit, cap).map_err(Error::invalid)?;
+    rules.market = volume_bounds(rules.market, cap).map_err(Error::invalid)?;
+    Ok(())
+}
+
 pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<engine::Reply> {
     let broker = &run.broker;
     let model = broker.state()?.parameter_model;
@@ -384,18 +404,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             tick,
             ..Rules::default()
         };
-        if offset {
-            let row = instrument
-                .as_ref()
-                .ok_or_else(|| Error::invalid(format!("缺少合约资料: {symbol}")))?;
-            rules.close = Some(inputs.futures_close_policy.resolve(symbol, &row.exchange));
-            rules.limit = row.bounds(false, false);
-            rules.market = row.bounds(true, false);
-            rules.open_limit = row.bounds(false, true);
-            rules.open_market = row.bounds(true, true);
-        }
-        rules.limit = volume_bounds(rules.limit, cap).map_err(Error::invalid)?;
-        rules.market = volume_bounds(rules.market, cap).map_err(Error::invalid)?;
+        apply_bounds(symbol, &mut rules, instrument.as_ref(), cap, inputs)?;
         {
             let mut strategies = run.strategies.lock().unwrap();
             let strategy = strategies.get_mut(symbol).unwrap();

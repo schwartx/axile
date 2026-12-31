@@ -170,13 +170,13 @@ impl Targets {
 impl Driver {
     pub(super) fn plan(&mut self, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
         let opening = (self.stage == Stage::Reprice).then_some(self.jobs.as_slice());
-        let mut rows = self.targets.candidates(&book.held_symbols()?, |symbol| {
+        let mut rows = self.targets()?.candidates(&book.held_symbols()?, |symbol| {
             opening.is_none_or(|jobs| {
                 jobs.iter()
-                    .any(|j| j.symbol == symbol && j.queue == Queue::Open)
+                    .any(|j| j.instance.symbol == symbol && j.queue == Queue::Open)
             })
         });
-        if let Some(deadlines) = &self.targets.deadlines {
+        if let Some(deadlines) = &self.targets()?.deadlines {
             for (symbol, _, _, closed) in &mut rows {
                 if !*closed {
                     *closed = matches!(

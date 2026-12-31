@@ -32,6 +32,32 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+fn direct_order(
+    side: &str,
+    quantity: f64,
+    price: f64,
+    market: bool,
+) -> PyResult<engine::OrderRequest> {
+    use engine::{OrderPrice, OrderSide::*};
+    let side = match side {
+        "BUY_OPEN" => BuyOpen,
+        "SELL_OPEN" => SellOpen,
+        "BUY_CLOSE" => BuyClose,
+        "SELL_CLOSE" => SellClose,
+        _ => return Err(PyValueError::new_err("必须明确买卖和开平")),
+    };
+    let price = if market {
+        OrderPrice::Market { reference: price }
+    } else {
+        OrderPrice::Limit(price)
+    };
+    Ok(engine::OrderRequest {
+        side,
+        quantity,
+        price,
+    })
+}
+
 struct Algorithms {
     factory: Arc<Py<PyAny>>,
     cache: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,

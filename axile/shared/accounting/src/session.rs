@@ -20,6 +20,7 @@ struct Report {
 }
 
 pub struct Ownership {
+    pub(crate) direct: Option<crate::engine::OrderSide>,
     pub seq: u64,
     pub leg: u64,
     pub handle: u64,

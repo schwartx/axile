@@ -89,25 +89,31 @@ impl Driver {
         let i = self
             .jobs
             .iter()
-            .position(|j| j.symbol == request.symbol)
+            .position(|j| j.instance.symbol == request.symbol)
             .ok_or_else(|| invalid("合约未通过本轮规划，禁止绕过交易范围"))?;
         let job = &mut self.jobs[i];
-        if job.reduction.is_some() || job.option || job.error.is_some() || job.rules.clear {
+        if job.reduction.is_some()
+            || job.instance.option
+            || job.instance.error.is_some()
+            || job.instance.rules.clear
+        {
             return Err(runtime("已有减仓请求或任务不可接管"));
         }
         let held_at_trigger = request.held(book)?;
-        let may_open = job.orders.id != 0 && job.leg.buy == (request.side == PositionSide::Long);
+        let may_open = job.instance.orders.id != 0
+            && job.target.leg.buy == (request.side == PositionSide::Long);
         if !may_open && same(held_at_trigger, 0.) {
             return Err(invalid("该方向无仓位或在途任务"));
         }
         job.protect(request, held_at_trigger);
-        if job.orders.id != 0 {
-            job.orders.retiring = true;
-            job.orders
+        if job.instance.orders.id != 0 {
+            job.instance.orders.retiring = true;
+            job.instance
+                .orders
                 .leave
                 .retain(|_, state| *state != LeaveOrder::Retain);
-            if !job.orders.returned {
-                self.interrupts.push(job.orders.id);
+            if !job.instance.orders.returned {
+                self.interrupts.push(job.instance.orders.id);
             }
             self.quota_watch = true;
         } else {
@@ -125,9 +131,9 @@ impl Driver {
 
 impl Job {
     pub(super) fn protect(&mut self, request: ExecutionRequest, held_at_trigger: f64) {
-        let previous_leg = (self.orders.id != 0).then_some(self.orders.id);
+        let previous_leg = (self.instance.orders.id != 0).then_some(self.instance.orders.id);
         self.reduction = Some(Reduction {
-            original_target: self.opening.take().or_else(|| self.plan.goal()),
+            original_target: self.opening.take().or_else(|| self.target.plan.goal()),
             request,
             held_at_trigger,
             held_at_handoff: None,
@@ -137,14 +143,7 @@ impl Job {
             previous_failure: None,
         });
         self.queue = Queue::Protect;
-        self.resting = false;
-    }
-
-    pub(super) fn permission(&self) -> TradingPermission {
-        match &self.reduction {
-            Some(r) if !self.orders.retiring => TradingPermission::ReduceOnly(r.request.side),
-            _ => TradingPermission::Target,
-        }
+        self.instance.resting = false;
     }
 
     pub(super) fn begin_reduction(&mut self, book: &Resident) -> LedgerResult<()> {
@@ -152,20 +151,20 @@ impl Job {
             .reduction
             .as_mut()
             .ok_or_else(|| runtime("缺少减仓请求"))?;
-        book.check_submission(&self.symbol)?;
+        book.check_submission(&self.instance.symbol)?;
         if !book.session.complete
-            || book.session.has_active(&self.symbol)
+            || book.session.has_active(&self.instance.symbol)
             || book
                 .session
                 .execution
                 .reservations
-                .contains_key(&self.symbol)
+                .contains_key(&self.instance.symbol)
             || book.blocked()
             || book.interruption().is_some()
         {
             return Err(runtime("委托、成交或发送占用未核清，禁止启动减仓腿"));
         }
-        let net = book.net(&self.symbol)?;
+        let net = book.net(&self.instance.symbol)?;
         let held = r.request.held(book)?;
         let qty = r.request.remaining(r.held_at_trigger, held);
         let target = match r.request.side {
@@ -174,8 +173,8 @@ impl Job {
         };
         r.held_at_handoff = Some(held);
         r.target_held = Some(held - qty);
-        self.plan.begin_phase(target);
-        self.rules.side_targets = None;
+        self.target.plan.begin_phase(target);
+        self.instance.rules.side_targets = None;
         if same(qty, 0.) {
             self.queue = Queue::Finished;
         }

@@ -138,7 +138,7 @@ impl Driver {
         }
         let mut until = self.deadline.unwrap_or(f64::INFINITY);
         if cmd.leg != 0 {
-            if let Some(op) = self.job(cmd.leg)?.orders.operations.front() {
+            if let Some(op) = self.instance(cmd.leg)?.orders.operations.front() {
                 until = until.min(op.deadline);
             }
         }
@@ -212,7 +212,7 @@ impl Driver {
             let deadline = self.command_deadline(cmd)?;
             let obsolete = match &cmd.action {
                 Action::Submit(_) => {
-                    let leg = &self.job(cmd.leg)?.orders;
+                    let leg = &self.instance(cmd.leg)?.orders;
                     leg.returned || leg.retiring
                 }
                 Action::Cancel(k, _) => book.session.is_terminal(k),

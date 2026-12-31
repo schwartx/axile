@@ -7,12 +7,41 @@
 | 接口 | 责任 |
 | --- | --- |
 | `OrderOwner`、`PluginInstanceId` | 执行编号、进程内代次、实例票号、合约和可选的减仓请求编号。新腿重新签发，重启后不能复用运行时票号。 |
-| `TradingApi` | 读取目标、持仓、归属委托和成交，提交、撤销、替换委托，登记等待或撤回等待。异步持有端口无需持有账本锁。 |
-| `TargetUpdate`、`TradingPermission` | 给出本腿起始净仓、目标净仓和权限。普通算法受调仓预算约束，减仓算法只可平指定方向。 |
+| `TradingApi` | 读取真实持仓、归属委托和成交，提交、撤销、替换委托，登记等待或撤回等待。异步持有端口无需持有账本锁。 |
+| `TargetUpdate`、`TradingPermission` | 仅调仓使用 `Driver::target_update` 读取起始净仓和目标。权限由实例持有，分为目标调仓、指定方向减仓与自主交易。 |
 | `TradingEvent`、`Condition`、`Notice` | 行情和市场逐笔从 Feed 唤醒，订单状态、自有成交和定时等待由 Driver 结算。通知按票号交付。 |
 | `ExecutionRequest` | 宿主传入请求编号、合约、持仓方向和数量。数量为空表示核清后平该方向全部持仓。 |
 
-## 两种入口
+## 自主交易
+
+启动时账户选择一种执行模式。组合调仓沿用 `Start`，等价于 `ExecutionMode::Portfolio(start)`。自主策略使用 `ExecutionMode::Direct(specs)`，不创建调仓 Job、目标或差额，不触发组合换算、补零或全账户撤单。两种模式共用同一账户执行权，无法同时运行。
+
+1. 宿主打开账户执行会话和流控会话，确认账本和起始持仓可用。为每个合约传入 `DirectSpec { symbol, rules, limits }`。合约不可重复，数量不能超过并发上限，已有未核清委托时拒绝启动。
+2. 调用 `Driver::start_engine` 并推进 `advance`。处理 `Subscribe` 后，每个合约收到一次 `Launch`。宿主以执行编号和实例票号取得 `driver.trading_api(run, cmd.leg)`。空仓和成交后都可以继续等待行情。
+3. 收到信号时，用 `api.submit` 提交 `OrderRequest { side, quantity, price }`。方向为 `BuyOpen`、`SellOpen`、`BuyClose` 或 `SellClose`。价格为 `Limit(price)` 或带参考价的 `Market { reference }`。返回票号用于等待发送回执，成交通过订单和逐笔确认。
+4. 策略退出时调用 `strategy_finished`。引擎收回未完成挂单、核对成交与持仓，结算保留起始仓、实际仓和按成交推算的仓位，目标字段为空。
+
+### Python 插件示例
+
+以下函数演示高 4 回踩信号到达后如何买开一手。信号判定由插件传入。自主策略使用 `DirectContext`，与调仓算法共享行情、等待、委托句柄和成交接口。盘口的买卖方向由策略选择。
+
+```python
+async def enter_on_pullback(ctx, triggered):
+    async for quote in ctx.quotes():
+        if ctx.position.net == 0 and triggered(quote):
+            order = await ctx.buy_open(1, price=quote.ask)
+            return await order.wait(timeout=5)
+```
+
+直接委托必须给出数量。可用 `sell_close` 平多，用 `sell_open`、`buy_close` 开平空仓。改价按句柄沿用原委托方向、开平与未成交余量。独立仿真通过 `StandaloneExecution.direct(reports, policy, symbol, step, tick, max_order, max_position, deadline)` 启动，使用 `send_order("BUY_OPEN", 1, price, None)` 等限价委托，沿用原来的时钟推进和回报接口。
+
+### 授权与边界
+
+- `TradingLimits.max_order` 限制拆单前单次请求量，`max_position` 限制单侧持仓加在途开仓量。平仓按该侧可平量扣除在途平仓单。净仓账户必须先平掉反向持仓，且不允许相反方向的开仓挂单并存。
+- 整笔校验后沿用交易所步长、拆单、今昨仓分配、额度排队与发送前复核。调仓和只减仓实例都不可借自主委托绕开原有权限。
+- 本层提供执行器和插件接口。账户常驻调度、策略注册配置、信号计算和断线恢复由宿主负责。现有账户调仓入口仍使用组合模式，无新增手工下单接口。
+
+## 单合约减仓的两种入口
 
 - 空闲时，宿主用带交易范围与交易时段的 `Targets` 调用 `Start::reduction`，按正常流程启动执行。只规划请求合约，不补零其他持仓，不执行全账户撤单。存在本合约未核清的旧单时阻断。
 - 调仓时，账户内的触发源调用 `Account::request_reduction`，传入观察到的执行编号。当前轮处于减仓或开仓阶段，且合约已通过规划时才允许接管，包括无差额、排队中、正在执行和已留单的合约。清仓、行权、已有错误或已被接管时拒绝。调用方应保留未受理的请求并核对状态。

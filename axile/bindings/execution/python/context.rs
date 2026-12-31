@@ -254,6 +254,14 @@ impl Leg {
             .map(|row| PyProgress { row })
             .map_err(super::ledger::error)
     }
+    fn _position(&self) -> PyResult<super::PyQuantities> {
+        self.run
+            .get()
+            .0
+            .holdings()
+            .map(|row| super::PyQuantities { row })
+            .map_err(super::ledger::error)
+    }
     fn _orders(&self) -> PyResult<Vec<u64>> {
         let r = self.run.get();
         r.strategy_orders()
@@ -324,6 +332,19 @@ impl Leg {
         deadline: Option<f64>,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.wait(py, deadline, |_| Condition::Trade)
+    }
+    fn _submit_direct<'py>(
+        &self,
+        py: Python<'py>,
+        side: &str,
+        quantity: f64,
+        price: f64,
+        market: bool,
+        quote: Py<PriceData>,
+        deadline: Option<f64>,
+    ) -> PyResult<(u64, Bound<'py, PyAny>)> {
+        let order = super::direct_order(side, quantity, price, market)?;
+        self.request(py, Intent::Direct(order), deadline, Some(quote))
     }
     fn _submit<'py>(
         &self,

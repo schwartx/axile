@@ -324,6 +324,7 @@ impl Resident {
                 .map(|r| (r.leg, r.handle, r.parent.as_ref().map(|p| p.0.clone())))
                 .unwrap_or_default();
             run.owned.entry(key).or_insert(session::Ownership {
+                direct: reserved.and_then(|r| r.direct()),
                 seq,
                 leg,
                 handle,

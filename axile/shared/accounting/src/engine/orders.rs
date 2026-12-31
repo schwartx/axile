@@ -21,6 +21,7 @@ fn repair_fill(key: &Key, order: &Order) -> Option<Action> {
 }
 
 pub enum Intent {
+    Direct(OrderRequest),
     Submit(QuoteRequest),
     Cancel(u64),
     Replace(u64, QuoteRequest),
@@ -54,6 +55,7 @@ pub struct Submission {
 pub(super) struct Operation {
     ticket: u64,
     intent: Intent,
+    side: Option<OrderSide>,
     pub deadline: f64,
     cancels: HashSet<String>,
     next_check: f64,
@@ -67,6 +69,7 @@ impl Operation {
         Self {
             ticket,
             intent,
+            side: None,
             deadline,
             cancels: HashSet::new(),
             next_check: 0.,
@@ -177,7 +180,12 @@ impl Resident {
         Some(row)
     }
 
-    fn order_view(&self, leg: u64, handle: u64, details: bool) -> LedgerResult<OrderView> {
+    pub(super) fn order_view(
+        &self,
+        leg: u64,
+        handle: u64,
+        details: bool,
+    ) -> LedgerResult<OrderView> {
         let mut keys = Vec::new();
         let mut initial_price = 0.;
         let (mut quantity, mut filled, mut pending, mut price) = (0., 0., 0., 0.);
@@ -233,7 +241,7 @@ impl Resident {
 impl Driver {
     pub fn strategy_orders(&self, book: &Resident, run: &str, leg: u64) -> LedgerResult<Vec<u64>> {
         self.require_owner(book, run)?;
-        self.job(leg)?;
+        self.instance(leg)?;
         let mut seen = HashSet::new();
         Ok(book
             .leg_orders(leg, None)
@@ -250,7 +258,7 @@ impl Driver {
         handle: Option<u64>,
     ) -> LedgerResult<Vec<TradeRow>> {
         self.require_owner(book, run)?;
-        self.job(leg)?;
+        self.instance(leg)?;
         let mut rows = Vec::new();
         for (key, _) in book.leg_orders(leg, handle) {
             let order = book.account.orders[key].read();
@@ -270,7 +278,8 @@ impl Driver {
         leg: u64,
     ) -> LedgerResult<PositionView> {
         self.require_owner(book, run)?;
-        self.job(leg)?.view(book)
+        let job = self.target_job(leg)?;
+        job.instance.view(book, &job.target)
     }
 
     pub fn strategy_order(
@@ -281,7 +290,7 @@ impl Driver {
         handle: u64,
     ) -> LedgerResult<OrderView> {
         self.require_owner(book, run)?;
-        self.job(leg)?;
+        self.instance(leg)?;
         book.order_view(leg, handle, true)
     }
 
@@ -296,7 +305,7 @@ impl Driver {
     ) -> LedgerResult<Watch> {
         self.require_owner(book, run)?;
         let active = self.stop.is_none() && !book.account.invalid;
-        let job = self.job_mut(leg)?;
+        let job = self.instance_mut(leg)?;
         job.orders.watch(book, condition, deadline, now, active)
     }
 
@@ -304,7 +313,9 @@ impl Driver {
         if self.run != run || ticket == 0 {
             return;
         }
-        let Ok(job) = self.job_mut(leg) else { return };
+        let Ok(job) = self.instance_mut(leg) else {
+            return;
+        };
         job.orders.withdraw(ticket, job.pending.is_some());
     }
 
@@ -312,7 +323,7 @@ impl Driver {
         if self.run != run {
             return false;
         }
-        let Ok(job) = self.job_mut(leg) else {
+        let Ok(job) = self.instance_mut(leg) else {
             return false;
         };
         job.orders.market_event(trade)
@@ -337,13 +348,16 @@ impl Driver {
         let deadline = deadline
             .unwrap_or(f64::INFINITY)
             .min(self.deadline.unwrap_or(f64::INFINITY));
-        let job = self.job_mut(leg)?;
+        let job = self.instance_mut(leg)?;
+        let (intent, side) = job.authorize_intent(book, intent)?;
+        let mut op = Operation::new(ticket, intent, deadline);
+        op.side = side;
         job.orders.enqueue(
             book,
-            Operation::new(ticket, intent, deadline),
+            op,
             job.error.as_ref(),
             job.option,
-            job.rules.clear || job.reduction.is_some(),
+            job.rules.clear || job.permission != TradingPermission::Target,
         )
     }
 }
@@ -465,25 +479,31 @@ pub fn position_side(buy: bool, closing: bool) -> &'static str {
     }
 }
 
-impl Job {
-    fn closing(&self, p: PositionQuantities) -> bool {
-        if self.plan.opening_leg(self.leg.buy) {
+impl TradingInstance {
+    fn closing(&self, p: PositionQuantities, target: &TargetExecution) -> bool {
+        if target.plan.opening_leg(target.leg.buy) {
             return false;
         }
         if self.rules.dual || self.rules.offset {
-            if self.leg.buy {
+            if target.leg.buy {
                 p.2 > 0.
             } else {
                 p.1 > 0.
             }
-        } else if self.leg.buy {
+        } else if target.leg.buy {
             p.0 < 0.
         } else {
             p.0 > 0.
         }
     }
-    fn orderable(&self, quantity: f64, position: PositionQuantities) -> LedgerResult<f64> {
-        let step = if self.closing(position) {
+    fn orderable(
+        &self,
+        quantity: f64,
+        position: PositionQuantities,
+        buy: bool,
+        closing: bool,
+    ) -> LedgerResult<f64> {
+        let step = if closing {
             self.rules.min_quantity.reduce_step.or(self.rules.step)
         } else {
             self.rules.step
@@ -496,7 +516,7 @@ impl Job {
             qty = stock_order_quantity(
                 &self.symbol,
                 qty,
-                !self.leg.buy && qty == position.1 && qty == position.3,
+                !buy && qty == position.1 && qty == position.3,
                 self.rules.stock_lot,
                 self.rules.limit.1,
             );
@@ -504,9 +524,9 @@ impl Job {
         Ok(qty)
     }
 
-    fn view(&self, book: &Resident) -> LedgerResult<PositionView> {
-        let leg = &self.leg;
-        let target = self.target();
+    fn view(&self, book: &Resident, execution: &TargetExecution) -> LedgerResult<PositionView> {
+        let leg = &execution.leg;
+        let target = execution.target();
         let mut filled = 0.;
         let mut pending = 0.;
         let mut terminal = true;
@@ -540,13 +560,13 @@ impl Job {
                 (filled, pending, remaining, 0., false),
             ));
         };
-        let closing = self.closing(p);
+        let closing = self.closing(p, execution);
         let residual = if leg.buy { target - p.0 } else { p.0 - target };
         let mut available = (residual.min(remaining) - pending).max(0.);
         if closing {
             available = available.min(if leg.buy { p.4 } else { p.3 });
         }
-        available = self.orderable(available, p)?;
+        available = self.orderable(available, p, leg.buy, closing)?;
         let finished = terminal && same(target, p.0) && same(remaining, 0.);
         Ok((
             Some(p),
@@ -697,12 +717,13 @@ impl OrderLots {
     }
 }
 
-impl Job {
+impl TradingInstance {
     fn split(
         &self,
         book: &Resident,
         q: QuoteRequest,
         op: &Operation,
+        target: Option<&TargetExecution>,
     ) -> Result<VecDeque<Submission>, Failure> {
         book.check_submission(&self.symbol)?;
         let (requested, mut price, market, _) = q;
@@ -718,13 +739,34 @@ impl Job {
             }
             price = aligned;
         }
-        let (position, (_, _, _, buy, closing, _), (_, _, _, available, _)) = self.view(book)?;
-        let left = match requested {
-            Some(qty) if qty < available => self.orderable(
-                qty,
-                position.ok_or_else(|| Failure::failed("无法确认委托持仓"))?,
-            )?,
-            _ => available,
+        let (buy, closing, available, left) = match op.side {
+            Some(side) => {
+                let qty = requested.ok_or_else(|| Failure::failed("自主委托缺少数量"))?;
+                let p = book.position_quantities(&self.symbol)?;
+                let aligned = self.orderable(qty, p, side.buy(), side.closing())?;
+                if !same(aligned, qty) || aligned <= 0. {
+                    return Err(Failure::blocked(
+                        "COMMON.SIZING.INVALID_QUANTITY",
+                        "自主委托数量不符合交易单位",
+                    ));
+                }
+                (side.buy(), side.closing(), qty, qty)
+            }
+            None => {
+                let execution = target.ok_or_else(|| Failure::failed("委托缺少开平方向"))?;
+                let (position, (_, _, _, buy, closing, _), (_, _, _, available, _)) =
+                    self.view(book, execution)?;
+                let left = match requested {
+                    Some(qty) if qty < available => self.orderable(
+                        qty,
+                        position.ok_or_else(|| Failure::failed("无法确认委托持仓"))?,
+                        buy,
+                        closing,
+                    )?,
+                    _ => available,
+                };
+                (buy, closing, available, left)
+            }
         };
         trace!(op.ticket, requested, available, self.rules.step, left,);
         if left <= 0. && available > 0. {
@@ -768,6 +810,17 @@ impl Job {
         let total = left.min(limits.iter().map(|(_, q)| q).sum());
         if total <= 0. {
             return Ok(pieces);
+        }
+        if let (TradingPermission::Direct(auth), Some(direction)) = (self.permission, op.side) {
+            // 先整笔校验，避免超限请求在拆单后部分发出。每一笔发送时仍按最新事实复核。
+            book.check_direct_budget(
+                &self.symbol,
+                direction,
+                total,
+                auth,
+                self.rules.dual || self.rules.offset,
+                book.position_quantities(&self.symbol)?,
+            )?;
         }
         // 所有原单共享同一批今昨仓，先按总可补量规划一次，再按原单额度切分。
         let mut legs = if closing && self.rules.offset {
@@ -848,18 +901,35 @@ impl Job {
         Ok(pieces)
     }
 
-    fn send(&mut self, action: Action, book: &mut Resident, batch: &mut Batch) -> LedgerResult<()> {
+    fn send(
+        &mut self,
+        action: Action,
+        book: &mut Resident,
+        batch: &mut Batch,
+        target: Option<&TargetExecution>,
+    ) -> LedgerResult<()> {
         let ticket = book.ticket();
         if let Action::Submit(piece) = &action {
-            let budget = match self.permission() {
-                TradingPermission::Target => self.plan.budget(piece)?,
+            let budget = match self.permission {
+                TradingPermission::Direct(limits) => crate::execution::SubmissionBudget {
+                    limit: crate::execution::VolumeLimit::Direct {
+                        limits,
+                        hedged: self.rules.dual || self.rules.offset,
+                    },
+                    protect: self.rules.managed().then_some(true),
+                },
+                TradingPermission::Target => target
+                    .ok_or_else(|| runtime("调仓委托缺少授权"))?
+                    .plan
+                    .budget(piece)?,
                 TradingPermission::ReduceOnly(side) => {
                     if piece.buy != (side == PositionSide::Short) || piece.offset == "open" {
                         return Err(runtime("减仓权限禁止开仓或反向平仓"));
                     }
                     crate::execution::SubmissionBudget {
-                        target: self.target(),
-                        clear_sides: false,
+                        limit: crate::execution::VolumeLimit::Target(
+                            target.ok_or_else(|| runtime("减仓缺少授权"))?.target(),
+                        ),
                         protect: self.rules.managed().then_some(true),
                     }
                 }
@@ -883,6 +953,7 @@ impl Job {
         op: &mut Operation,
         now: f64,
         batch: &mut Batch,
+        target: Option<&TargetExecution>,
     ) -> Result<Option<Action>, Failure> {
         if op.pieces.as_ref().is_some_and(VecDeque::is_empty) {
             op.result = Some(Ok("sent"));
@@ -929,7 +1000,8 @@ impl Job {
         }
         batch.by(op.deadline);
         if let Intent::Exercise(ref action, qty, check, _) = op.intent {
-            if !self.option || self.leg.exercise_done || qty as f64 != self.target() {
+            if !self.option || self.exercise_done || target.is_none_or(|t| qty as f64 != t.target())
+            {
                 return Err(Failure::failed("期权指令与本轮账户目标不符"));
             }
             if let Some(id) = op.exercise.as_ref() {
@@ -979,7 +1051,7 @@ impl Job {
         }
         if op.pieces.is_none() {
             let _leg = crate::decision::leg(self.orders.id);
-            let split = self.split(book, request, op);
+            let split = self.split(book, request, op, target);
             trace!(
                 op.ticket,
                 count = split.as_ref().ok().map(VecDeque::len),
@@ -1117,7 +1189,7 @@ impl Job {
                 }
                 match reply.exercise_status.as_deref() {
                     Some("executed" | "abandoned") => {
-                        self.leg.exercise_done = true;
+                        self.exercise_done = true;
                         op.result = Some(Ok("confirmed"));
                     }
                     Some("cancelled" | "failed") => {
@@ -1161,6 +1233,7 @@ impl Job {
         book: &mut Resident,
         now: f64,
         batch: &mut Batch,
+        target: Option<&TargetExecution>,
     ) -> LedgerResult<bool> {
         if book.account.invalid && self.error.is_none() {
             self.error = Some(Failure::blocked(
@@ -1172,8 +1245,8 @@ impl Job {
         loop {
             if let Some(mut op) = self.orders.operations.pop_front() {
                 if op.result.is_none() {
-                    match self.step(book, &mut op, now, batch) {
-                        Ok(Some(action)) => match self.send(action, book, batch) {
+                    match self.step(book, &mut op, now, batch, target) {
+                        Ok(Some(action)) => match self.send(action, book, batch, target) {
                             Ok(()) => {
                                 self.orders.operations.push_front(op);
                                 return Ok(false);
@@ -1223,7 +1296,7 @@ impl Job {
                     return Ok(false);
                 };
                 if let Some(action) = self.repair(request, now, batch) {
-                    self.send(action, book, batch)?;
+                    self.send(action, book, batch, target)?;
                 }
                 return Ok(false);
             }

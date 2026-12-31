@@ -145,7 +145,7 @@ async def _wait(result):
 class OrderHandle:
     """一次意图产生的委托组。拆单和改价沿用同一逻辑句柄。"""
 
-    _ctx: AlgorithmContext
+    _ctx: _TradingContext
     _handle: int
 
     def snapshot(self) -> _trading.OrderState:
@@ -284,47 +284,12 @@ else:
     _Leg = object
 
 
-class AlgorithmContext(_Leg):
-    """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
+class _TradingContext(_Leg):
+    """行情证据、等待、委托句柄和成交由两种插件共享。"""
 
     def __init__(self, leg):
-        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
         # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
         self._evidence: ContextVar[Quote | None] = ContextVar("quote", default=None)
-
-    @property
-    def position(self) -> _trading.PositionQuantities:
-        """当前可核清的净仓、双边数量及各自可平量。"""
-        values = self.progress().position
-        if values is None:
-            raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "持仓与成交尚未核清", True)
-        return values
-
-    # 单项访问读取最新进度。需要同一时点的多项数据时，策略直接调用一次 progress()。
-    @property
-    def filled(self) -> float:
-        """本腿已核对的有效成交量。"""
-        return self.progress().filled
-
-    @property
-    def pending(self) -> float:
-        """尚未释放的委托量。"""
-        return self.progress().pending
-
-    @property
-    def remaining(self) -> float:
-        """尚需成交的数量，含在途部分。"""
-        return self.progress().remaining
-
-    @property
-    def available(self) -> float:
-        """扣除在途量、冻结和数量步长约束后的可发量。"""
-        return self.progress().available
-
-    @property
-    def finished(self) -> bool:
-        """当前执行腿已核清且达到目标。"""
-        return self.progress().finished
 
     @property
     def orders(self) -> list[OrderHandle]:
@@ -425,6 +390,54 @@ class AlgorithmContext(_Leg):
             del pending, future
             self._forget(ident)
 
+    async def compute[T](self, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+        """在算法事件循环外运行同步推理。异步服务可直接 await。"""
+        return await asyncio.get_running_loop().run_in_executor(
+            _models, copy_context().run, partial(function, *args, **kwargs)
+        )
+
+
+class AlgorithmContext(_TradingContext):
+    """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
+
+    def __init__(self, leg):
+        super().__init__(leg)
+        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
+
+    @property
+    def position(self) -> _trading.PositionQuantities:
+        """当前可核清的净仓、双边数量及各自可平量。"""
+        values = self.progress().position
+        if values is None:
+            raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "持仓与成交尚未核清", True)
+        return values
+
+    # 单项访问读取最新进度。需要同一时点的多项数据时，策略直接调用一次 progress()。
+    @property
+    def filled(self) -> float:
+        """本腿已核对的有效成交量。"""
+        return self.progress().filled
+
+    @property
+    def pending(self) -> float:
+        """尚未释放的委托量。"""
+        return self.progress().pending
+
+    @property
+    def remaining(self) -> float:
+        """尚需成交的数量，含在途部分。"""
+        return self.progress().remaining
+
+    @property
+    def available(self) -> float:
+        """扣除在途量、冻结和数量步长约束后的可发量。"""
+        return self.progress().available
+
+    @property
+    def finished(self) -> bool:
+        """当前执行腿已核清且达到目标。"""
+        return self.progress().finished
+
     async def limit(
         self, price: float, *, quantity: float | None = None, deadline: float | None = None, retain: bool = False
     ) -> OrderHandle:
@@ -455,11 +468,54 @@ class AlgorithmContext(_Leg):
         trace(action, self.target, check_value, interval, timeout)
         await self._exercise((action, int(self.target), check_value, interval), self.now + timeout)
 
-    async def compute[T](self, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-        """在算法事件循环外运行同步推理。异步服务可直接 await。"""
-        return await asyncio.get_running_loop().run_in_executor(
-            _models, copy_context().run, partial(function, *args, **kwargs)
-        )
+
+class DirectContext(_TradingContext):
+    """自主交易实例由信号决定下单时机、方向和数量。"""
+
+    def __init__(self, leg):
+        super().__init__(leg)
+        self.start = self.now
+        self.buy = None
+
+    @property
+    def position(self) -> _trading.PositionQuantities:
+        """读取真实持仓和各方向可平量。"""
+        return self._position()
+
+    async def _send(self, side, quantity, price, market, deadline) -> OrderHandle:
+        if quantity is None or market == (price is not None):
+            raise OrderInputValidationError("必须指定数量，并选择限价或市价")
+        price, quote = self._order_price(quantity, price, market)
+        pending = self._submit_direct(side, quantity, price, market, quote, deadline)
+        return OrderHandle(self, await self._receipt(pending))
+
+    async def buy_open(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """买入开多仓，返回可撤销和改价的委托句柄。"""
+        return await self._send("BUY_OPEN", quantity, price, market, deadline)
+
+    async def sell_open(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """卖出开空仓，返回可撤销和改价的委托句柄。"""
+        return await self._send("SELL_OPEN", quantity, price, market, deadline)
+
+    async def buy_close(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """买入平空仓，返回可撤销和改价的委托句柄。"""
+        return await self._send("BUY_CLOSE", quantity, price, market, deadline)
+
+    async def sell_close(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """卖出平多仓，返回可撤销和改价的委托句柄。"""
+        return await self._send("SELL_CLOSE", quantity, price, market, deadline)
+
+
+class _DirectAccountContext(DirectContext, _trading.Leg):
+    """由账户提供的自主交易端口。"""
 
 
 class _AccountContext(AlgorithmContext, _trading.Leg):
@@ -527,10 +583,11 @@ class _AlgorithmLoop:
 
     @staticmethod
     async def _invoke(leg):
-        ctx = _AccountContext(leg)
+        ctx = _DirectAccountContext(leg) if leg.direct else _AccountContext(leg)
         token = trace_context._leg.set(ctx._trace_leg)
         try:
-            trace(ctx.symbol, ctx.initial, ctx.target, ctx.buy, ctx.closing, ctx.clearing)
+            if isinstance(ctx, AlgorithmContext):
+                trace(ctx.symbol, ctx.initial, ctx.target, ctx.buy, ctx.closing, ctx.clearing)
             await ctx._invoke()
         except ExecutionError as exc:
             trace(exc.code, exc.blocked, exc.retry_after)

@@ -90,6 +90,10 @@ impl Algorithms {
 #[pymethods]
 impl Callbacks {
     #[getter]
+    fn direct(&self) -> bool {
+        self.0.direct()
+    }
+    #[getter]
     fn instance_id(&self) -> u64 {
         self.0.command.leg
     }

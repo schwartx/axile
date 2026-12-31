@@ -25,9 +25,10 @@ pub enum PositionSide {
     Short,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TradingPermission {
     Target,
+    Direct(TradingLimits),
     ReduceOnly(PositionSide),
 }
 
@@ -60,24 +61,36 @@ impl TradingApi {
         let leg = owner.instance.get();
         if driver.generation != owner.generation
             || driver.run != owner.execution
-            || driver.job(leg)?.symbol != owner.symbol
+            || driver.instance(leg)?.symbol != owner.symbol
         {
             return Err(runtime("交易实例已切换"));
         }
         Ok(leg)
     }
 
-    pub fn target(&self, driver: &Driver) -> LedgerResult<TargetUpdate> {
-        let job = driver.job(self.check(driver)?)?;
-        Ok(TargetUpdate {
-            initial: job.leg.start,
-            target: job.target(),
-            permission: job.permission(),
-        })
+    pub fn permission(&self, driver: &Driver) -> LedgerResult<TradingPermission> {
+        Ok(driver.instance(self.check(driver)?)?.permission)
     }
 
-    pub fn position(&self, driver: &Driver, book: &Resident) -> LedgerResult<PositionView> {
-        driver.strategy_position(book, &self.owner.execution, self.check(driver)?)
+    /// 当前合约的净、多、空、可平多和可平空。读取持仓不依赖调仓进度。
+    pub fn position(
+        &self,
+        driver: &Driver,
+        book: &Resident,
+    ) -> LedgerResult<crate::resident::PositionQuantities> {
+        self.check(driver)?;
+        driver.require_owner(book, &self.owner.execution)?;
+        book.position_quantities(&self.owner.symbol)
+    }
+
+    pub fn submit(
+        &self,
+        driver: &mut Driver,
+        book: &mut Resident,
+        request: OrderRequest,
+        deadline: Option<f64>,
+    ) -> LedgerResult<u64> {
+        self.request(driver, book, Intent::Direct(request), deadline)
     }
 
     pub fn orders(&self, driver: &Driver, book: &Resident) -> LedgerResult<Vec<u64>> {
@@ -138,20 +151,26 @@ impl TradingApi {
 }
 
 impl Driver {
+    pub fn target_update(&self, run: &str, leg: u64) -> LedgerResult<TargetUpdate> {
+        self.require(run)?;
+        let job = self.target_job(leg)?;
+        Ok(TargetUpdate {
+            initial: job.target.leg.start,
+            target: job.target.target(),
+            permission: job.instance.permission,
+        })
+    }
+
     pub fn trading_api(&self, run: &str, leg: u64) -> LedgerResult<TradingApi> {
         self.require(run)?;
-        let job = self.job(leg)?;
+        let job = self.instance(leg)?;
         Ok(TradingApi {
             owner: OrderOwner {
                 execution: run.to_owned(),
                 generation: self.generation,
                 instance: PluginInstanceId(leg),
                 symbol: job.symbol.clone(),
-                request_id: job
-                    .reduction
-                    .as_ref()
-                    .filter(|r| r.closing_leg == Some(leg))
-                    .map(|r| r.request.id.clone()),
+                request_id: job.request_id.clone(),
             },
         })
     }
@@ -168,7 +187,7 @@ impl Driver {
     ) -> Result<(), Failure> {
         self.require_owner(book, run)?;
         self.check_command(book, cmd.leg, cmd.ticket, now, None, None)?;
-        let job = self.job(cmd.leg)?;
+        let job = self.instance(cmd.leg)?;
         if !matches!(cmd.action, Action::Submit(_)) || cmd.symbol != job.symbol {
             return Err(Failure::blocked(
                 "COMMON.EXECUTION.CANCELLED",

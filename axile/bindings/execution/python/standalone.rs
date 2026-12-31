@@ -4,8 +4,8 @@ use crate::bindings::ledger::{facts::PyOrder, Ledger, StandaloneReports};
 use axile_accounting::{
     control::{ControlSession, Risk},
     engine::{
-        Action, Cleanup, Command, Condition, Driver, Intent, Plan, QuoteRequest, Reply, Rules,
-        Start, Watch,
+        Action, Cleanup, Command, Condition, DirectSpec, Driver, ExecutionMode, Intent, Plan,
+        QuoteRequest, Reply, Rules, Start, TradingLimits, Watch,
     },
 };
 use pyo3::{
@@ -41,38 +41,66 @@ impl StandaloneExecution {
         tick: f64,
         deadline: f64,
     ) -> PyResult<Self> {
-        let mut risk = Risk::default();
-        let session =
-            ControlSession::from_policy(axile_storage::flow_input(policy)?, "algorithm".into())
-                .map_err(error)?;
-        risk.controls.insert(RUN.into(), session);
-        let ledger = reports.ledger.clone();
         let mut input = axile_accounting::engine::Input::default();
         input.0.push((symbol, delta));
         let start = Start {
             targets: input.into(),
             clearing: false,
         };
-        let driver = Driver::start_engine(
-            &mut ledger.lock(),
-            &risk,
-            RUN,
-            Some(deadline),
-            true,
-            1,
-            start,
-            RUN.into(),
-        )
-        .map_err(error)?;
-        Ok(Self {
-            driver,
-            ledger,
-            risk,
-            leg: 0,
+        Self::start(reports, policy, start.into(), step, tick, deadline)
+    }
+
+    #[staticmethod]
+    fn direct(
+        reports: &StandaloneReports,
+        policy: &Bound<'_, PyAny>,
+        symbol: String,
+        step: f64,
+        tick: f64,
+        max_order: f64,
+        max_position: f64,
+        deadline: f64,
+    ) -> PyResult<Self> {
+        let spec = DirectSpec {
+            symbol,
+            rules: Rules {
+                step: Some(step),
+                tick: Some(tick),
+                ..Default::default()
+            },
+            limits: TradingLimits {
+                max_order,
+                max_position,
+            },
+        };
+        Self::start(
+            reports,
+            policy,
+            ExecutionMode::Direct(vec![spec]),
             step,
             tick,
-            pending: None,
-        })
+            deadline,
+        )
+    }
+
+    fn send_order(
+        &mut self,
+        side: &str,
+        quantity: f64,
+        price: f64,
+        deadline: Option<f64>,
+    ) -> PyResult<u64> {
+        let request = super::direct_order(side, quantity, price, false)?;
+        let api = self.driver.trading_api(RUN, self.leg).map_err(error)?;
+        api.submit(&mut self.driver, &mut self.ledger.lock(), request, deadline)
+            .map_err(error)
+    }
+
+    fn position(&self) -> PyResult<super::PyQuantities> {
+        let api = self.driver.trading_api(RUN, self.leg).map_err(error)?;
+        api.position(&self.driver, &self.ledger.lock())
+            .map(|row| super::PyQuantities { row })
+            .map_err(error)
     }
 
     fn advance(&mut self, py: Python<'_>, now: f64, ms: i64) -> PyResult<(Vec<Notice>, Py<PyAny>)> {
@@ -162,8 +190,29 @@ impl StandaloneExecution {
                         now,
                         ms,
                     )?;
-                    book.sending(&cmd.symbol, cmd.ticket, "", Some(1.))
-                        .map_err(error)?;
+                    self.driver
+                        .begin_send(&mut book, RUN, &cmd, "", Some(1.), now)
+                        .map_err(|failure| PyRuntimeError::new_err(failure.message))?;
+                    if matches!(
+                        self.driver
+                            .trading_api(RUN, cmd.leg)
+                            .map_err(error)?
+                            .permission(&self.driver)
+                            .map_err(error)?,
+                        axile_accounting::engine::TradingPermission::Direct(_)
+                    ) {
+                        let action = (
+                            "submit",
+                            cmd.ticket,
+                            sub.quantity,
+                            sub.price,
+                            sub.intent,
+                            sub.buy,
+                            sub.offset,
+                        );
+                        self.pending = Some(cmd);
+                        return Ok((notices, action.into_pyobject(py)?.into_any().unbind()));
+                    }
                     let action = ("submit", cmd.ticket, sub.quantity, sub.price, sub.intent);
                     self.pending = Some(cmd);
                     return Ok((notices, action.into_pyobject(py)?.into_any().unbind()));
@@ -335,6 +384,42 @@ impl StandaloneExecution {
 }
 
 impl StandaloneExecution {
+    fn start(
+        reports: &StandaloneReports,
+        policy: &Bound<'_, PyAny>,
+        start: ExecutionMode,
+        step: f64,
+        tick: f64,
+        deadline: f64,
+    ) -> PyResult<Self> {
+        let mut risk = Risk::default();
+        let session =
+            ControlSession::from_policy(axile_storage::flow_input(policy)?, "algorithm".into())
+                .map_err(error)?;
+        risk.controls.insert(RUN.into(), session);
+        let ledger = reports.ledger.clone();
+        let driver = Driver::start_engine(
+            &mut ledger.lock(),
+            &risk,
+            RUN,
+            Some(deadline),
+            true,
+            1,
+            start,
+            RUN.into(),
+        )
+        .map_err(error)?;
+        Ok(Self {
+            driver,
+            ledger,
+            risk,
+            leg: 0,
+            step,
+            tick,
+            pending: None,
+        })
+    }
+
     fn request(&mut self, intent: Intent, deadline: Option<f64>) -> PyResult<u64> {
         self.driver
             .request(&mut self.ledger.lock(), RUN, self.leg, intent, deadline)
