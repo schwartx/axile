@@ -110,12 +110,18 @@ impl Ledger {
         }
         self.publish_trades(&mut book)
     }
-    pub(crate) fn begin_cancel(&self, key: Key) -> bool {
-        self.inner.cancelling.lock().unwrap().insert(key)
-    }
-
-    pub(crate) fn end_cancel(&self, key: &Key) {
-        self.inner.cancelling.lock().unwrap().remove(key);
+    // 仅在临发确认到回执入账之间独占这一笔委托，未发出和拒绝也归还占用。
+    pub(crate) fn begin_cancel<'a>(&'a self, key: &'a Key) -> Result<impl Drop + Send + 'a> {
+        struct Cancel<'a>(&'a Ledger, &'a Key);
+        impl Drop for Cancel<'_> {
+            fn drop(&mut self) {
+                self.0.inner.cancelling.lock().unwrap().remove(self.1);
+            }
+        }
+        if !self.inner.cancelling.lock().unwrap().insert(key.clone()) {
+            return Err(Error::unavailable("该委托已有撤单请求在途"));
+        }
+        Ok(Cancel(self, key))
     }
 
     pub fn execution_orders(&self, id: &str) -> Vec<axile_accounting::activity::OrderRow> {

@@ -239,7 +239,7 @@ impl Plugin for Adapter {
         let Some(a) = self.account.upgrade() else {
             return Ok(());
         };
-        let _gate = a.host.gate.read().unwrap();
+        let _gate = a.host.gate.blocking_read();
         if !a.active() || !a.host.is_generation(&self.assignment, generation) {
             return Ok(());
         }

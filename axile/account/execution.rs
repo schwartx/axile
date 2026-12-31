@@ -214,7 +214,7 @@ impl Account {
             data["created_at"] = data["now"].clone();
         }
         // 整户清仓先等已经进入发送区的常驻回执，撤销授权后才允许后续命令检查。
-        let gate = clear.then(|| self.host.gate.write().unwrap());
+        let gate = clear.then(|| self.host.gate.blocking_write());
         match db::accept(&self.path, &data) {
             Ok(Value::Bool(true)) => (),
             Ok(_) => return Err(Error::busy("账户已有未收尾执行")),

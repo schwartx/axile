@@ -3,10 +3,8 @@ use crate::runtime::{broker::Broker, Topic};
 use axile_accounting::{resident::Key, session::OrderMetadata};
 use axile_storage::resident as store;
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    sync::{atomic::Ordering, RwLockWriteGuard},
-};
+use std::{collections::BTreeMap, sync::atomic::Ordering};
+use tokio::sync::RwLockWriteGuard;
 
 impl Account {
     // 只在读取当前持久化意图和认领账本委托时排斥发送。补查期间允许其他合约继续报撤单。
@@ -25,7 +23,7 @@ impl Account {
                     .try_write()
                     .map_err(|_| Error::busy("等待常驻委托回执"))
             } else {
-                Ok(self.host.gate.write().unwrap())
+                Ok(self.host.gate.blocking_write())
             }
         };
         let gate = lock()?;

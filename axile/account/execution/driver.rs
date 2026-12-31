@@ -239,7 +239,7 @@ impl Run {
             .ledger
             .read(|book| self.control.checkpoint(book.interruption()))
     }
-    fn respond(&self, cmd: &Command, response: Response) -> Result<()> {
+    async fn respond(&self, cmd: &Command, response: Response) -> Result<()> {
         let _trace = crate::runtime::trace::observe(self.engine.trace_leg(cmd.leg));
         let launch = matches!(cmd.action, Action::Launch);
         if launch {
@@ -297,8 +297,7 @@ impl Run {
                 drop(book);
                 drop(driver);
                 let account = self.broker.account()?;
-                let taken = account.protection_takeovers(&self.key)?;
-                account.route_bases(self, candidates, &taken)?;
+                let taken = account.route_bases(self, candidates).await?;
                 // 规划前已接管、撤单后重算和同一补发链，都不能再启动该合约的算法。
                 let mut driver = self.engine.driver();
                 for (symbol, _) in super::planning::tradable(candidates) {
@@ -399,12 +398,12 @@ impl Run {
         loop {
             let replies = std::mem::take(&mut *run.completed.lock().unwrap());
             for (cmd, reply) in replies {
-                run.respond(&cmd, reply)?;
+                run.respond(&cmd, reply).await?;
             }
             while let Some(done) = workers.try_join_next() {
                 let (cmd, reply) = done?;
                 run.discard(cmd.ticket);
-                run.respond(&cmd, reply)?;
+                run.respond(&cmd, reply).await?;
             }
             let (batch, activity_changed) = run.advance()?;
             if activity_changed {
@@ -422,7 +421,8 @@ impl Run {
                     let api = run.engine.driver().trading_api(&run.key, cmd.leg)?;
                     if let Some(id) = &api.owner().request_id {
                         if let Err(e) = run.prepare_reduction(&cmd.symbol, id) {
-                            run.respond(&cmd, Response::Failed(e.clone(), Failure::from(&e)))?;
+                            run.respond(&cmd, Response::Failed(e.clone(), Failure::from(&e)))
+                                .await?;
                             run.control.wake.notify_one();
                             continue;
                         }
@@ -457,7 +457,7 @@ impl Run {
                 done=workers.join_next(),if !workers.is_empty()=>{
                     let (cmd,reply)=done.unwrap()?;
                     run.discard(cmd.ticket);
-                    run.respond(&cmd,reply)?;
+                    run.respond(&cmd,reply).await?;
                 }
                 _=Counters::wait(&run.control.wake,&run.control.clock,batch.wake)=>()
             }

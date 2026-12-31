@@ -196,7 +196,7 @@ impl Account {
             self.uses_catalog(),
         )?;
         self.check_handoff(&current, &patch, &accept)?;
-        let _gate = self.host.gate.write().unwrap();
+        let _gate = self.host.gate.blocking_write();
         let data = patch.as_object().unwrap();
         if data.get("broker_type").unwrap_or(&current["broker_type"]) == "rebalance_signal"
             && (data.contains_key("account_config") || data.contains_key("market"))

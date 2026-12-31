@@ -48,7 +48,7 @@ impl Account {
 
     // 清仓执行和保护组分开收尾。只要还有保护、待确认委托或仓位，就保留原归属供核单和接管。
     pub(in crate::runtime) fn retire_cleared_assignments(&self) -> Result<()> {
-        let _gate = self.host.gate.write().unwrap();
+        let _gate = self.host.gate.blocking_write();
         self.restore_resident_orders(&Handoff::Account)?;
         self.release_flat_assignments()
     }
@@ -82,7 +82,7 @@ impl Account {
         if exits.is_empty() {
             return Ok(());
         }
-        let _gate = self.host.gate.write().unwrap();
+        let _gate = self.host.gate.blocking_write();
         let protected = self.conditional.resident_symbols();
         for a in self.host.assignments() {
             if a.base.is_some() && exits.contains(&a.symbol) {
@@ -96,18 +96,19 @@ impl Account {
         Ok(())
     }
 
-    pub(in crate::runtime) fn route_bases(
+    pub(in crate::runtime) async fn route_bases(
         &self,
         run: &Run,
         candidates: &[Candidate],
-        taken: &HashSet<String>,
-    ) -> Result<()> {
-        let _gate = self.host.gate.write().unwrap();
+    ) -> Result<HashSet<String>> {
+        // 等待旧回执时也可能发生条件单接管，拿到交接权再读取本轮接管集合。
+        let _gate = self.host.gate.write().await;
+        let taken = self.protection_takeovers(&run.key)?;
         let entries = self.host.assignments();
         let continuing = |symbol: &str| entries.iter().find(|a| a.symbol == symbol);
         let protected = self.conditional.resident_symbols();
         if run.inputs.trigger == "empty_positions" || entries.is_empty() && protected.is_empty() {
-            return Ok(());
+            return Ok(taken);
         }
         for (symbol, weight, risk, closed) in candidates {
             if *closed {
@@ -148,7 +149,7 @@ impl Account {
                 );
             }
         }
-        Ok(())
+        Ok(taken)
     }
 
     // 第一次定量只发起撤单扫描。第二次定量按刷新后的实际持仓交还增量，不能再次发起扫描。

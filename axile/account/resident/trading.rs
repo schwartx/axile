@@ -357,7 +357,7 @@ impl Port<'_> {
             .primary()
             .ok_or_else(|| Error::unavailable("额度会话已过期"))?;
         let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
-        let _gate = a.host.gate.read().unwrap();
+        let _gate = a.host.gate.blocking_read();
         self.check(opening)?;
         let (ticket, day) = {
             let mut book = a.ledger.lock();
@@ -471,7 +471,7 @@ impl Port<'_> {
     fn cancel(&self, b: &Broker, id: String) -> Result<Value> {
         let a = self.account;
         let key = (self.assignment.symbol.clone(), id);
-        let mut before = || {
+        let check = || {
             self.check(false)?;
             let book = a.ledger.lock();
             if book.managed_owner(&key) != Some(&self.assignment.owner)
@@ -481,8 +481,18 @@ impl Port<'_> {
             }
             b.check_portfolio_orders(Some(&key.0))
         };
-        before()?;
-        b.cancel_order(&key, None, None, &mut before)?;
+        check()?;
+        // 柜台可能先等额度，再持内部锁请求确认。此时不能反过来等待交接线程查询柜台。
+        let mut gate = None;
+        b.cancel_order(&key, None, None, &mut || {
+            gate = Some(
+                a.host
+                    .gate
+                    .try_read()
+                    .map_err(|_| Error::busy("正在交接常驻委托，撤单未发送"))?,
+            );
+            check()
+        })?;
         Ok(json!({"order_id":key.1,"cancel_requested":true}))
     }
 
@@ -563,7 +573,7 @@ impl Port<'_> {
                             .map(|s| s.tick)
                     })
                     .ok_or_else(|| Error::invalid("缺少合约最小价位"))?;
-                let _gate = a.host.gate.read().unwrap();
+                let _gate = a.host.gate.blocking_read();
                 if let Some(base) = &self.assignment.base {
                     a.ledger
                         .lock()
@@ -578,7 +588,7 @@ impl Port<'_> {
                 Ok(json!({"group_id":id}))
             }
             Command::CancelProtection { group_id } => {
-                let _gate = a.host.gate.read().unwrap();
+                let _gate = a.host.gate.blocking_read();
                 self.check(false)?;
                 a.cancel_protection(self.source(), &group_id)?;
                 Ok(json!({"group_id":group_id}))

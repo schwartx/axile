@@ -390,10 +390,8 @@ impl Broker {
     ) -> Result<()> {
         let a = self.account()?;
         let book = &a.ledger;
-        if !book.begin_cancel(key.clone()) {
-            return Err(Error::unavailable("该委托已有撤单请求在途"));
-        }
         let event = manual_event.map_or_else(crate::runtime::id, str::to_owned);
+        let mut pending = None;
         let mut authorized = false;
         let mut result = with_session(&a, false, |s| {
             let scope = s.scope();
@@ -402,8 +400,6 @@ impl Broker {
                 return Ok(());
             }
             let charge = acquire(s)?;
-            // 常驻撤单与报单一样，等到额度后再进入交接保护区，临发时由 before 复核归属。
-            let _gate = matches!(scope, Scope::Resident(_)).then(|| a.host.gate.read().unwrap());
             let identity = book
                 .lock()
                 .session
@@ -426,6 +422,11 @@ impl Broker {
                             "COMMON.CANCEL.RESTRICTED",
                             "当前股票交易阶段不允许撤单，保留原委托并继续核实终态",
                         ));
+                    }
+                    // 额度等待不占用委托。交接、接管或另一笔撤单都可能先完成。
+                    pending = Some(book.begin_cancel(key)?);
+                    if scope.background() && book.lock().session.cancel_sent(key) {
+                        return Err(Error::unavailable("撤单已发送，等待原委托终态"));
                     }
                     charge.confirm()?;
                     authorized = true;
@@ -464,7 +465,7 @@ impl Broker {
         {
             book.lock().session.mark_cancel_sent(key);
         }
-        book.end_cancel(key);
+        drop(pending);
         if let Err(e) = &mut result {
             let outcome = if e.details["cancel_rejected"] == true {
                 "rejected"

@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime::{execution::native, Topic};
 use axile_storage::resident::{self as store, Binding, Decision, Handoff, Mode};
 use serde_json::{json, Map};
-use std::sync::RwLock;
+use tokio::sync::RwLock;
 
 pub(in crate::runtime) fn validate_config(
     data: &Map<String, Value>,
@@ -154,7 +154,7 @@ impl Account {
             return Ok(());
         }
         // 配置队列和终止锁已经挡住新指令。先收齐旧回执，再释放交接锁查询柜台。
-        drop(self.host.gate.write().unwrap());
+        drop(self.host.gate.blocking_write());
         if self
             .conditional
             .symbols()
