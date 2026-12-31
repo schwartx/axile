@@ -7,6 +7,7 @@ import { apiGet, apiSend, apiTrial } from '@/lib/api/client'
 import type { CostSummary, CostTrade } from '@/features/history/costs'
 import type {
   Account,
+  ResidentView,
   RebalancePreview,
   AccountNextRun,
   AccountControlPolicyEditorModel,
@@ -23,6 +24,13 @@ import type {
 export type AccountUpdatePayload = Partial<Omit<Account, 'backtest_weight_type'>> & {
   account_config?: Record<string, unknown>
   feishu_key?: string | null
+  accept_positions?: ResidentView['held']
+}
+
+export async function getResidents(accountId: number, signal: AbortSignal, details = false) {
+  const reply = await command(accountId, 'getResidents', { catalog: details, recent: details }, { signal })
+  if (!reply.result) throw new Error('未收到常驻实例状态')
+  return unpackObject(reply.result) as unknown as ResidentView
 }
 
 export interface AccountFeishuTestResult {

@@ -8,6 +8,7 @@ import { AccountLeveragePopover } from '@/features/account/AccountLeveragePopove
 import { useAccountSettingsLink, useOpenAccountSettings } from '@/features/account/useAccountSettingsLink'
 import { useAccountConfig } from '@/features/account/useAccountConfig'
 import { readAccountPreview } from '@/features/account/accountSettingsNavigation'
+import { AccountResidents, StrategyHoldings } from '@/features/account/ResidentStatus'
 import { AccountOverviewConfigButton, AccountOverviewEquity, AccountOverviewPortfolio } from '@/features/account/AccountOverviewHero'
 import { ArchiveAction } from '@/features/account/ArchiveAction'
 import { algorithmScheduleSummary } from '@/features/account/algorithmSchedule'
@@ -146,13 +147,15 @@ export function AccountDetail({
     { queryKey: `account:${accountId}:activity:${RECENT_LIMIT}`, revision: activityRevision },
   )
   const nextRun = useRead(useCallback((s: AbortSignal) => getNextRun(accountId, s), [accountId]), {
-    queryKey: `account:${accountId}:next-run`,
+    queryKey: `account:${accountId}:next-run`, enabled: item.decision_mode !== 'strategy',
     revision: [item.updated_at, item.next_run_time, item.is_started].join(),
   })
   const account = useAccountConfig(accountId, item.updated_at, updated => {
     setStartedOverride(updated.is_started)
     void nextRun.refresh()
   })
+  const strategy = (account.data?.decision?.mode ?? item.decision_mode) === 'strategy'
+  const hasResidents = strategy || !!Object.keys(account.data?.decision?.instances ?? {}).length
   const portfolioId = account.data?.portfolio_id ?? item.portfolio_id ?? null
   const { weights, comparison, observation, simulated } = useHoldingComparison(accountId, item, ledger?.assets)
   const refreshAccount = account.refresh
@@ -214,7 +217,7 @@ export function AccountDetail({
   const clearing = runKind === 'clear_positions' || runKind === 'clear'
   const activeExecutionName = clearing ? '清仓' : '调仓'
   const pauseExecutionNotice = `自动执行已暂停，本次${activeExecutionName}仍会继续，仍可能下单和成交。`
-  const latestRecord = recordList[0]
+  const latestRecord = strategy ? undefined : recordList[0]
   const latestOutcome = latestRecord ? executionOutcome(latestRecord) : null
   const idleStatusTextClass = latestOutcome
     ? latestOutcome.warning ? 'text-warn' : 'text-ink-1'
@@ -339,12 +342,13 @@ export function AccountDetail({
       {/* Hero */}
       <Card className="p-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />
+          {strategy ? <Link {...settingsLink(accountId, 'decision')} className="font-medium text-accent hover:underline">独立策略</Link>
+            : <AccountOverviewPortfolio portfolioId={portfolioId} portfolioName={portfolioName} accountId={accountId} />}
           {gate.gate === 'paused' && <Chip>{gate.label}</Chip>}
           {showConnection && <AccountConnectionStatus accountId={accountId} />}
           <ConditionalOrders key={`conditions-${accountId}`} accountId={accountId} />
           <AccountChanges key={accountId} accountId={accountId} open={historyOpen} onClose={() => setHistoryOpen(false)} />
-          <AccountActions
+          <AccountActions strategy={strategy}
             onHistory={() => setHistoryOpen(true)}
             archiveAction={(className) => <ArchiveAction kind="account" id={accountId} name={item.name} className={className}
               onChanged={async () => { await account.refresh() }} />}
@@ -402,13 +406,13 @@ export function AccountDetail({
 
         <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1 text-[13px] text-ink-3">
-            {latestRecord && latestOutcome ? (
+            {!strategy && (latestRecord && latestOutcome ? (
               <div>
                 {formatRecentExecution(latestRecord.created_at, Date.now())}
                 {latestOutcome.symbolCount != null && latestOutcome.symbolCount > 0 ? ` · ${latestOutcome.symbolCount} 个品种` : ''}
                 {latestOutcome.tradeCount == null ? ' · 成交信息未获取' : latestOutcome.tradeCount > 0 ? ` · ${latestOutcome.tradeCount} 笔成交` : ' · 未记录成交'}
               </div>
-            ) : <ScheduleSummary lastExecutedAt={null} nextRunAt={nextRun.data?.next_execution_times[0] ?? null} />}
+            ) : <ScheduleSummary lastExecutedAt={null} nextRunAt={nextRun.data?.next_execution_times[0] ?? null} />)}
           </div>
           <div
             className={`relative inline-flex max-w-full min-w-0 items-center gap-2 text-[14px] font-semibold tracking-tight transition-[padding-left] duration-[440ms] ease-[cubic-bezier(.4,0,.2,1)] motion-reduce:transition-none ${
@@ -499,10 +503,11 @@ export function AccountDetail({
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-line pt-2 text-[14px]">
-          <AccountLeveragePopover accountId={accountId} account={configAccount} broker={brokerDescriptor}
-            value={configLoading ? null : (leverageText ?? '—')} />
+          {!strategy && <AccountLeveragePopover accountId={accountId} account={configAccount} broker={brokerDescriptor}
+            value={configLoading ? null : (leverageText ?? '—')} />}
           <AccountSymbolsPopover accountId={accountId} account={configAccount} loading={configLoading} text={symbolsText} />
-          <div className="flex min-w-0 items-center gap-1.5">
+          <Link {...settingsLink(accountId, 'decision')} className="text-sm text-accent hover:underline">{strategy ? '策略设置' : hasResidents ? '常驻增强' : '交易模式'}</Link>
+          {!strategy && <><div className="flex min-w-0 items-center gap-1.5">
             <AccountOverviewConfigButton
               label="算法"
               disabled={false} onClick={() => openAlgorithm('trade')}
@@ -526,18 +531,27 @@ export function AccountDetail({
             disabled={false} onClick={() => openAlgorithm('empty')}
             title="清仓算法"
             value={configLoading ? null : (emptyAlgorithmText ?? '—')}
-          />
+          /></>}
           <AccountControlSummary accountId={accountId} />
           {acc && <div className="ml-auto flex items-center">
             <NotificationIndicator account={acc} executionId={latestRecord?.execution_id ?? null} />
           </div>}
         </div>
+        {hasResidents && <div className="mt-4"><AccountResidents accountId={accountId} revision={item.updated_at} /></div>}
       </Card>
       <CopyAccountDialog accountId={accountId} name={item.name} isStarted={isStarted} isBusy={isBusy} open={copyOpen} onClose={() => setCopyOpen(false)} />
 
       <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-        <Card className="px-6 py-4 md:col-span-2">
-          <HoldingsComparison
+        <Card className={strategy ? 'px-6 py-4 md:col-span-3' : 'px-6 py-4 md:col-span-2'}>
+          {strategy ? <>
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 className="mr-auto font-semibold">实际持仓</h3>
+              <AssetRefreshStatus result={currentOrders.assetRefresh} />
+              <CurrentOrdersButton state={currentOrders} />
+              <Link {...settingsLink(accountId, 'holdings')} className="text-sm text-accent hover:underline">持仓明细 →</Link>
+            </div>
+            <StrategyHoldings positions={observation?.positions} />
+          </> : <HoldingsComparison
             observation={<>
               <AssetRefreshStatus result={currentOrders.assetRefresh} />
               {targetSnapshotControl}
@@ -595,7 +609,7 @@ export function AccountDetail({
               strategyQuantity: comparison?.strategy_quantity,
               quantityLabel: brokerDescriptor?.units?.quantity_label,
             } : undefined}
-          />
+          />}
           <CurrentOrdersDialog state={currentOrders} units={brokerDescriptor?.units} broker_type={item.broker_type} />
           <HoldingDetailDialog estimateEnabled={estimateEnabled} estimate={estimate} symbol={selectedSymbol} restoreFocus={!!holdingSelection?.keyboardOpened}
             positions={positions} observed={positionsObserved}
@@ -609,7 +623,7 @@ export function AccountDetail({
             onRefresh={() => Promise.all([onRefreshAssets(), currentOrders.refresh()]).then(() => undefined)} />
         </Card>
 
-        <AutomaticExecutionCard
+        {!strategy && <AutomaticExecutionCard
           accountId={accountId}
           rhythm={account.loading ? null : cronExpr
             ? `${cronHuman ?? '自定义执行节奏'} · ${account.data?.supplement ? `补发 ${account.data.supplement.count} 次` : '未设置补发'}`
@@ -630,7 +644,7 @@ export function AccountDetail({
             updatedAt={nextRun.updatedAt}
             onRetry={nextRun.refresh}
           />}
-        />
+        />}
       </div>
 
       {/* 近期活动 */}

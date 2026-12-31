@@ -1,3 +1,4 @@
+import { StrategyHoldings } from '@/features/account/ResidentStatus'
 import { AccountPreview } from '@/features/account/RebalancePreview'
 import { EstimatedHoldings } from '@/features/account/EstimatedHoldings'
 import { useEquityEstimate } from '@/features/account/useEquityEstimate'
@@ -80,6 +81,7 @@ function ActiveHoldings({ accountId, account, error, onRetry }: HoldingsProps) {
   const target = weights.data?.weights ?? {}
   const equity = observation?.totalAsset ?? item?.total_asset ?? 0
   const syncError = useConnectedAssets(accountId, connection.status === 'ready' && brokerType !== 'ctp')
+  const strategy = account.decision?.mode === 'strategy'
   const portfolioId = item ? item.portfolio_id : account.portfolio_id
   const holdingsStale = observation?.positions == null
   const closedComparison = closedComparisonText(comparison)
@@ -92,10 +94,11 @@ function ActiveHoldings({ accountId, account, error, onRetry }: HoldingsProps) {
         {toggle && <div className="flex items-center gap-1 text-xs text-ink-3">{toggle}</div>}
       </div>
 
-      <AccountPreview key={`${accountId}:${portfolioId}:${connection.status}`} accountId={accountId}
-        disabled={connection.status !== 'ready' || isExecutingStatus(running?.status) || portfolioId == null} />
+      {!strategy && <AccountPreview key={`${accountId}:${portfolioId}:${connection.status}`} accountId={accountId}
+        disabled={connection.status !== 'ready' || isExecutingStatus(running?.status) || portfolioId == null} />}
       {estimateEnabled && <EstimatedHoldings estimate={estimate} currency={currencyOf(item?.currency)} />}
       <div className="mt-3 min-w-0">
+        {strategy ? <StrategyHoldings positions={observation?.positions} /> : <>
         {estimateEnabled && <h4 className="mb-2 text-sm font-semibold">持仓与目标</h4>}
         <div className="mb-3 border-b border-line pb-3">
           <TargetSnapshotControl
@@ -139,6 +142,7 @@ function ActiveHoldings({ accountId, account, error, onRetry }: HoldingsProps) {
             quantityLabel={descriptor?.units.quantity_label ?? ''}
           /></>
         )}
+        </>}
         <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="账户详情读取失败" error={error} hasData onRetry={onRetry} contextKey={accountId} />
         <ErrorNotice accountId={accountId} intent="read" evidence={accountEvidence} title="连接后的资产更新未完成" error={syncError} contextKey={accountId} />
       </div>

@@ -1,6 +1,6 @@
 import type { Account } from '@/types/api'
 
-export const accountSettingsSections = ['basic', 'quotes', 'parameters', 'connection', 'leverage', 'symbols', 'algorithm', 'control', 'holdings', 'timer', 'portfolio', 'notification'] as const
+export const accountSettingsSections = ['basic', 'quotes', 'parameters', 'connection', 'decision', 'leverage', 'symbols', 'algorithm', 'control', 'holdings', 'timer', 'portfolio', 'notification'] as const
 export type AccountSettingsSection = typeof accountSettingsSections[number]
 type Origin = { pathname: string; search: string; hash?: string }
 
@@ -10,6 +10,11 @@ export function accountSettingsUrl(origin: Origin, accountId: number, section: A
   params.set('settingsAccount', String(accountId))
   params.set('accountSettings', section)
   return origin.pathname + '?' + params + (origin.hash ?? '')
+}
+
+export function createdAccountUrl(id: number, strategy: boolean) {
+  const pathname = '/accounts/' + id
+  return strategy ? accountSettingsUrl({ pathname, search: '' }, id, 'decision') : pathname
 }
 
 export function readAccountSettings(search: string) {

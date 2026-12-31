@@ -1,6 +1,6 @@
-# Axile 原生执行算法 SDK v1
+# Axile 执行算法与常驻插件 SDK v1
 
-公共协议见 [axile_plugin.h](include/axile_plugin.h)。账户执行引擎和 sim 使用同一加载器、请求协议和插件二进制。Rust SDK 依赖底层 ABI 声明、futures-util 和 serde_json，官方 [SINGLE-MAKER](../plugins/single-maker) 也按第三方插件方式构建。
+公共协议见 [axile_plugin.h](include/axile_plugin.h)。账户执行引擎和 sim 使用同一加载器、请求协议和插件二进制。Rust SDK 依赖底层 ABI 声明、futures-util 和 serde_json，官方 [SINGLE-MAKER](../plugins/single-maker) 和 [TWAP](../plugins/twap) 也按第三方插件方式构建。
 
 ## Python 算法插件
 
@@ -18,6 +18,7 @@ Python 作者继续注册异步函数并使用 AlgorithmContext。每个执行�
 |---|---|---|
 | SINGLE-MAKER | 省略、native 或 axile.single-maker.native | 加载 wheel 内的 Rust 动态库 |
 | SINGLE-MAKER | python | 通过 Python Adapter 执行原有协程 |
+| TWAP | native 或 axile.twap.native | 加载 wheel 内的 Rust 动态库 |
 | TWAP 等已有算法 | 省略或 python | 通过同一 Python Adapter 执行 |
 | 外部原生算法 | 完整插件 ID | 核对 method 和 ID 后加载 |
 | 其他算法 | native | 只在该 method 有唯一原生实现时加载 |
@@ -36,7 +37,7 @@ Rust 宿主和插件与 Broker 一样，构建时通过 bindgen 从公共 C 头�
 
 ```sh
 export CARGO_TARGET_DIR="$(mktemp -d)"
-cargo build --locked --profile plugin -p axile-single-maker -p axile-algorithm-python
+cargo build --locked --profile plugin -p axile-single-maker -p axile-twap -p axile-algorithm-python
 ```
 
 发布 wheel 包含官方插件、清单、参数 Schema 和 axile/sdk/include/axile_plugin.h。最终用户无需安装 Rust。自行编译 C 示例只需头文件和 C11 编译器。以下命令从 Axile 仓库根目录运行。
@@ -63,9 +64,56 @@ for plugin in list_native_plugins():
 
 required 可以声明 quote、depth、quote_stream、market_trade、volume、order、trade、position、limit、market、retain、cancel、replace、timer、concurrent、memory 和 trace。optional 记录可选能力。宿主拒绝未知必需能力。现金 sim 缺少市价单和市场逐笔成交，缺量数据也不能运行依赖 volume 的算法。账户需要逐笔成交时，宿主在创建实例前请求柜台订阅。下单仍由原有 Driver 和交易接口逐笔校验。
 
-Schema 使用 JSON Schema 的对象子集。支持 properties、required、additionalProperties=false、default、boolean、string、integer、number、array/items、enum、minimum、maximum。其他业务约束由 validate 检查。失败时向 error 缓冲区写入含 NUL 在内不超过 capacity 字节的 UTF-8 诊断。宿主在创建实例前先补齐默认值、检查字段并调用 validate。官方参数表取自 Python SingleMakerParams。修改参数时须同时同步 params.schema.json 和 Rust 解析器。
+Schema 使用 JSON Schema 的对象子集。支持 properties、required、additionalProperties=false、default、boolean、string、integer、number、array/items、enum、minimum、maximum。其他业务约束由 validate 检查。失败时向 error 缓冲区写入含 NUL 在内不超过 capacity 字节的 UTF-8 诊断。宿主在创建实例前先补齐默认值、检查字段并调用 validate。官方参数表与 Python SingleMakerParams 和 TwapParams 对应。修改参数时须同时同步 params.schema.json 和 Rust 解析器。
 
-## 事件协议
+## 常驻算法和事件策略
+
+账户按合约绑定插件 ID。配置、底仓、安全边界和故障恢复见[账户常驻运行时](../docs/architecture/resident-runtime.md)。外部目录仍由 `AXILE_ALGORITHM_DIRECTORIES` 指定。将下列 `plugin.json`、入口文件和参数 Schema 放在同一子目录。无参数时 `params.schema.json` 可写为 `{"type":"object","properties":{},"additionalProperties":false}`。
+
+```json
+{
+  "id":"example.signal", "version":"1.0.0", "kind":"strategy", "lifecycle":"resident",
+  "language":"python", "library":"plugin.py", "entry":"create",
+  "abi_min":1, "abi_max":1, "models":["offset","position_side","directional"],
+  "required":["quote","position","order","trade","direct","limit","cancel","checkpoint"],
+  "schema":"params.schema.json"
+}
+```
+
+独立策略使用 `kind=strategy`，组合增强使用 `kind=algorithm`。两者都使用 `lifecycle=resident`，不要求 method。仅增强算法可声明 `target`。声明 `bar` 时必须在合约绑定中填写 `bar_minutes`。可额外声明 `depth`、`market`、`timer`、`trace` 和 `conditional`。能力声明用于筛选兼容性，交易仍须逐笔授权。
+
+Python 入口返回带有 `on_event(event, api)` 的对象，回调可同步或异步。以下入口只核对上次委托，不产生交易。
+
+```python
+def create(symbol, params, rules):
+    return Plugin()
+
+
+class Plugin:
+    def on_event(self, event, api):
+        if event["kind"] == "reconciled":
+            saved = event["data"]["checkpoint"] or {}
+            if "intent" in saved:
+                api.intent(saved["intent"])
+        elif event["kind"] == "receipt":
+            api.trace(str(event["data"]["result"]))
+```
+
+Rust 实现 [Resident](rust/src/resident.rs) 并调用 `axile_plugin_sdk::export_resident!(MyPlugin)`。原生清单的 `language` 填实现语言，`library` 填去掉平台前后缀的库名，入口为 `axile_plugin_init`。C ABI 使用 `AX_RESIDENT`，宿主以 `request_id=0` 投递 JSON。插件在回调内用同一操作码调用 `host->submit`，每个请求给出非零编号和一个 JSON 命令。无需轮询、唤醒或提交 `AX_FINISH`。回调返回后令牌失效。
+
+### 事件与请求
+
+事件含 `kind`、`data`、`symbol`、`owner`、`sequence`、`time_us`、`base`。独立策略的 `base` 为空。增强算法可读取 `base.version`、`target`、`long`、`short` 和可选的 `sides`。时间取自宿主，微秒为单位，条件单中带 `_ms` 的字段用毫秒。
+
+- 首次及重连后交付 `reconciled`，包含 `day`、`position`、`orders`、`checkpoint`、`processed` 和 `timers`。持仓依次为净仓、多仓、空仓、可平多和可平空。核对事件只用于恢复，等待新行情再发单。
+- `quote` 包含 `last_price`、`bids` 和 `asks` 等账户行情字段。可选 `bar` 返回 `start_us`、`end_us`、`open`、`high`、`low`、`close` 和有效推送数 `ticks`。其他事件包括 `order`、`fill`、`position`、`timer`、`target`、`outcome`、`connection`、`stale`、`paused` 和 `resumed`。
+- 交易与查询返回请求编号，稍后的 `receipt.data` 包含 `request_id` 和 `result`。成功时读取 `ok` 和 `value`，失败时读取 `code`、`message` 和已受理子单 `accepted`。受理与成交分别处理。不要在当前回调里等回执。
+- Python [TradingApi](../axile/algorithms/resident.py) 的 `api.buy_open(1, price, intent=key)` 对应 `{"command":"submit","side":"buy_open","quantity":1,"price":2300,"intent":"signal-42"}`。支持 `buy_open`、`sell_open`、`buy_close`、`sell_close`。支持市价的柜台允许价格为空。业务编号在同一实例内唯一，重启仍有效。用 `cancel(order_id)` 撤单。
+- `snapshot()` 获取核清的持仓和本实例未结单，`order(order_id)` 读取当前账本的委托和成交，`intent(key)` 查询持久化的子单和成交汇总。原生请求分别为 `snapshot`、`order` 和 `intent`。Rust 的 `TradingApi::send` 也接受相同的 JSON 命令。
+- 开仓可附 `protection`，已有仓位可用 `protect_position`。规则沿用条件单 Plan。用 `conditional_detail(group_id)` 查询或 `cancel_protection(group_id)` 撤回本实例尚可取消的保护。保护组由账户独立监控。
+- `set_timer(key, due_us, expires_us)` 对应命令 `timer`，`trading_timer(key, minutes, cutoff_us)` 按交易分钟计时。键以 `__axile_` 开头时由宿主保留。`cancel_timer`、`checkpoint(payload)`、`trace(message)` 和设置计时器一样不产生回执。插件可实现 `on_stop()` 释放资源。
+
+## 单轮任务事件协议
 
 1. 宿主用 ABI 版本及结构容量初始化函数表，调用 axile_plugin_init 并核对全部必需函数、ID、版本。ABI v1 字段只允许在尾部追加。插件只能写入宿主声明的容量。每个库可以有多个实例。
 2. create 接收 UTF-8 参数 JSON、合约名和交易规则 JSON。首次 on_event 收到 AX_START，request_id 为零，包含买卖方向、开平、初始数量、目标、最小价位和宿主单调起点。

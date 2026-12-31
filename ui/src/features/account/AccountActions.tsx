@@ -9,6 +9,7 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { topModal } from '@/components/ui/modalContext'
 
 interface AccountActionsProps {
+  strategy?: boolean
   name: string
   runDisabledReason?: string
   archiveAction?: (className: string) => ReactNode
@@ -114,7 +115,9 @@ export function AccountActions(props: AccountActionsProps) {
     </div>
   )
 
-  const toggleTip = props.isStarted ? (
+  const toggleTip = props.strategy
+    ? props.isStarted ? '暂停插件报单，已提交的委托和保护继续生效' : '启动已启用的策略，待持仓与行情就绪后可报单'
+    : props.isStarted ? (
     <div className="flex flex-col gap-0.5">
       <span>暂停后不再按计划自动调仓。</span>
       <span className="text-ink-2">手动执行不受影响。</span>
@@ -133,7 +136,7 @@ export function AccountActions(props: AccountActionsProps) {
     <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 max-[380px]:grid max-[380px]:w-full max-[380px]:grid-cols-2">
       {/* 主操作槽：同一按钮跨 running 存活，壳/提示/动作随态切，标签走日记式换字。
           两态若拆成两个分支会各自挂载，InkRewrite 当首帧不播——必须合一。 */}
-      <Tooltip content={props.terminating ? '终止请求已发出，正在停止…' : props.runDisabledReason ?? (active ? terminateTip : execTip)} delay={ACTION_TIP_MS} arrow>
+      {(!props.strategy || active) && <Tooltip content={props.terminating ? '终止请求已发出，正在停止…' : props.runDisabledReason ?? (active ? terminateTip : execTip)} delay={ACTION_TIP_MS} arrow>
         <span className="inline-flex rounded-lg focus-visible:outline-2 focus-visible:outline-accent" tabIndex={execDisabled ? 0 : undefined}>
           <button
             className={`${BTN} font-[550] disabled:pointer-events-none disabled:opacity-45 ${active
@@ -146,14 +149,14 @@ export function AccountActions(props: AccountActionsProps) {
             <InkRewrite text={execText} tone="label" />
           </button>
         </span>
-      </Tooltip>
+      </Tooltip>}
 
       <Tooltip content={toggleTip} delay={ACTION_TIP_MS} arrow>
         <button
           className={`${BTN} border-line text-ink-2 hover:border-ink-3/40 hover:text-ink-1`}
           disabled={props.toggling}
           onClick={props.onToggleStarted}
-          aria-label={`${props.isStarted ? '暂停' : '启动'}自动执行`}
+          aria-label={`${props.isStarted ? '暂停' : '启动'}${props.strategy ? '独立策略' : '自动执行'}`}
         >
           {/* 同槽日记式换字：启动↔暂停，纯 opacity crossfade，无 FLIP。 */}
           <InkRewrite text={props.isStarted ? '⏸ 暂停' : '▶ 启动'} tone="label" />

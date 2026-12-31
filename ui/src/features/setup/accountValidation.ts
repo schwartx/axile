@@ -15,7 +15,8 @@ export function validateAccountDraft(
 ) {
   const market = broker?.market
   const connection = connectionErrors(broker?.account_form.fields ?? [], acct.name, acct.config)
-  const portfolioMissing = acct.portfolioId != null && !portfolios?.some(p => p.id === acct.portfolioId && p.market === market?.id)
+  const strategy = acct.decisionMode === 'strategy'
+  const portfolioMissing = !strategy && acct.portfolioId != null && !portfolios?.some(p => p.id === acct.portfolioId && p.market === market?.id)
   const trade = {
     timeoutErr: executionTimeoutError(acct.executionTimeout),
     clearErr: executionTimeoutError(acct.clearTimeout),
@@ -23,13 +24,13 @@ export function validateAccountDraft(
     shortLeverageErr: broker?.ui.show_short_leverage === false ? null : leverageError(acct.shortLeverage, broker?.leverage),
     algorithmError: algorithmError ?? validateAlgorithmRef(acct.algorithm),
   }
-  const cronExpr = market ? timerStateToCronExpr(market.schedule, acct) : ''
+  const cronExpr = market && !strategy ? timerStateToCronExpr(market.schedule, acct) : ''
   const blocked = {
     broker: !broker?.available || !market || broker.supports_trading === false || broker.broker_type === SIGNAL_BROKER,
     connect: Object.keys(connection).length > 0,
     portfolio: portfolioMissing,
-    trade: Object.values(trade).some(Boolean),
-    timer: !market || Boolean(timerEditorError(acct, market.schedule)) || (acct.autoOn && !cronExpr),
+    trade: !strategy && Object.values(trade).some(Boolean),
+    timer: !strategy && (!market || Boolean(timerEditorError(acct, market.schedule)) || (acct.autoOn && !cronExpr)),
   }
   return { connection, trade, cronExpr, blocked, firstInvalid: Object.values(blocked).indexOf(true) }
 }

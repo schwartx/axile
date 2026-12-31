@@ -11,14 +11,15 @@ import { leverageError } from '@/features/account/leverage'
 import { NoPortfolioButton, PortfolioChoiceList } from '@/features/portfolio/PortfolioChoiceList'
 import { portfolioMarketDescriptor, portfolioMarketOptions } from '@/features/portfolio/portfolioMarkets'
 import { defaultTimerEditorState, describeCron, timerEditorError, timerStateToCronExpr, timerSupplement } from '@/features/setup/cron'
-import { flowOf } from '@/features/setup/steps'
+import { accountSteps, flowOf } from '@/features/setup/steps'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
 import { WizardHeading, WizardNav, WizardPage, WizardTimerPage } from '@/features/setup/WizardNav'
 import { SignalAssetsSetup } from '@/features/signal/SignalAssetsSetup'
 import { SignalLeverageFields } from '@/features/signal/SignalLeverageFields'
 import { SignalSources } from '@/features/signal/SignalSources'
 import { initialSignalDraft, SIGNAL_BROKER, signalAccountErrors, signalConfig, signalQuoteErrors, signalQuoteOptions, type SignalDraft } from '@/features/signal/signalData'
-import { useWizardCreation } from '@/stores/wizard'
+import { useWizardCreation, useWizardStore } from '@/stores/wizard'
+import { createdAccountUrl } from '@/features/account/accountSettingsNavigation'
 import { useRemountFade, withViewTransition } from '@/lib/viewTransition'
 import { useBrokerCatalogStore } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
@@ -32,7 +33,10 @@ export function SignalSetupPage() {
   const refreshCatalog = useBrokerCatalogStore((state) => state.refresh)
   const { pathname, search, state } = useLocation()
   const { index: step, steps } = flowOf(pathname, search)
-  const nextStep = steps[step + 1]
+  const strategy = useWizardStore(s => s.acct.decisionMode === 'strategy')
+  const visible = accountSteps(steps, strategy)
+  const index = visible.indexOf(steps[step])
+  const nextStep = visible[index + 1]
   const [name, setName] = useState('')
   const [market, setMarket] = useState('')
   const portfolioSection = useRef<HTMLElement>(null)
@@ -55,12 +59,12 @@ export function SignalSetupPage() {
   const [error, setError] = useState<Error | null>(null)
   const portfolio = portfolios?.find((item) => item.id === portfolioId && item.market === market)
   const accountBlocked = !name.trim() || !descriptor || !signalDescriptor
-    || leverageError(leverage.long, signalDescriptor.leverage) !== null
+    || !strategy && (leverageError(leverage.long, signalDescriptor.leverage) !== null
     || (showShort && leverageError(leverage.short, signalDescriptor.leverage) !== null)
-    || (portfolioId !== null && !portfolio)
+    || (portfolioId !== null && !portfolio))
   const cron = schedule && timer ? timerStateToCronExpr(schedule, timer) : ''
   const gmSessions = market === 'cn_stock' ? timer?.gm_sessions : null
-  const timerBlocked = !schedule || !timer || Boolean(timerEditorError(timer, schedule)) || (timer.autoOn && !cron)
+  const timerBlocked = !strategy && (!schedule || !timer || Boolean(timerEditorError(timer, schedule)) || (timer.autoOn && !cron))
 
   const chooseMarket = (nextMarket: string) => {
     const next = portfolioMarketDescriptor(catalog ?? [], nextMarket)
@@ -79,6 +83,7 @@ export function SignalSetupPage() {
   }
 
   const switchMarket = (next: string) => {
+    if (strategy) { chooseMarket(next); return }
     if (next !== market) withViewTransition(() => chooseMarket(next), 'signal-market', undefined, portfolioSection.current!)
   }
 
@@ -126,15 +131,16 @@ export function SignalSetupPage() {
         market,
         broker_type: SIGNAL_BROKER,
         brokerage: SIGNAL_BROKER,
-        portfolio_id: portfolioId,
+        portfolio_id: strategy ? null : portfolioId,
+        decision: { mode: strategy ? 'strategy' : 'portfolio', instances: {} },
         account_config: config,
         initial_deposit: { direction: 'deposit', amount: config.manual_assets?.total_asset, occurred_at: new Date().toISOString() },
         ...(market === 'cn_futures'
           ? { execution_timeout: Number(data.executionTimeout) } : {}),
         account_control_preset: 'default',
-        is_started: timer.autoOn,
-        cron_expr: cron,
-        supplement: timerSupplement(timer),
+        is_started: !strategy && timer.autoOn,
+        cron_expr: strategy ? '' : cron,
+        supplement: strategy ? null : timerSupplement(timer),
         ...(gmSessions ? { broker_options: { gm: gmSessions } } : {}),
         algorithm: { method: 'SINGLE-MAKER', params: {} },
         long_leverage: Number(leverage.long),
@@ -147,7 +153,7 @@ export function SignalSetupPage() {
         feishu_key: null,
         write_empty_record: null,
       })
-      if (account) navigate(`/accounts/${account.id}`)
+      if (account?.id != null) navigate(createdAccountUrl(account.id, strategy))
     } catch (cause) {
       setError(cause instanceof Error ? cause : new Error(String(cause)))
     }
@@ -155,7 +161,7 @@ export function SignalSetupPage() {
 
   const previous = () => {
     setError(null)
-    navigate(steps[step - 1].path, { viewTransition: false })
+    navigate(visible[index - 1].path, { viewTransition: false })
   }
   const blocked = [
     false,
@@ -165,7 +171,7 @@ export function SignalSetupPage() {
     timerBlocked,
     accountBlocked || timerBlocked,
   ][step]
-  const kicker = `账户设置 · ${step + 1} / ${steps.length}`
+  const kicker = `账户设置 · ${index + 1} / ${visible.length}`
   const errorNotice = <ErrorNotice title="调仓信号设置失败" intent="mutation" error={error} />
 
   if (step === 1) {
@@ -192,11 +198,11 @@ export function SignalSetupPage() {
                 <ErrorNotice intent="read" title="市场目录加载失败" error={catalogError} onRetry={refreshCatalog} />
                 {!catalog && !catalogError && <p className="text-[13px] text-ink-3">加载市场…</p>}
               </section>
-              {signalDescriptor && descriptor && <SignalLeverageFields
+              {!strategy && signalDescriptor && descriptor && <SignalLeverageFields
                 limits={signalDescriptor.leverage} ui={descriptor.ui} value={leverage} onChange={setLeverage} />}
               {error && errorNotice}
             </div>
-            <section ref={portfolioSection} aria-labelledby="signal-portfolio-heading" className="signal-portfolio-section grid min-w-0 gap-2 border-t border-line pt-4 xl:border-t-0 xl:pt-0">
+            {!strategy && <section ref={portfolioSection} aria-labelledby="signal-portfolio-heading" className="signal-portfolio-section grid min-w-0 gap-2 border-t border-line pt-4 xl:border-t-0 xl:pt-0">
               <div className="flex min-h-7 items-center justify-between gap-2">
                 <h2 id="signal-portfolio-heading" className="text-[14px] font-medium text-ink-2">选择组合 <span className="text-ink-3">（选填）</span></h2>
                 {descriptor && <NoPortfolioButton selected={portfolioId == null} onSelect={() => setPortfolioId(null)} />}
@@ -207,7 +213,7 @@ export function SignalSetupPage() {
                   onSelect={setPortfolioId} />
                   : <p className="text-[13px] text-ink-3">先选择市场，再查看同市场的组合。</p>}
               </div>
-            </section>
+            </section>}
           </div>
         </WizardPage>
       </div>
@@ -222,13 +228,13 @@ export function SignalSetupPage() {
           <div className="wrap-break-word rounded-2xl bg-surface px-7 py-6 text-[20px] leading-loose">
             账户 <b className="font-[680]">{name.trim() || '（未命名）'}</b>，
             {market && <>市场 <b className="font-[680]">{selectedMarket?.label}</b>，</>}
-            {portfolio
+            {strategy ? '独立策略，创建后绑定插件并启动。' : portfolio
               ? <>已绑定组合 <b className="font-[680]">{portfolio.name}</b>。</>
               : '暂不绑定组合。'}
           </div>
           <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-ink-3">
-            <dt>组合杠杆</dt>
-            <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd>
+            {!strategy && <><dt>组合杠杆</dt>
+            <dd>{describeLeverage(Number(leverage.long), Number(leverage.short), showShort)}</dd></>}
             <dt>{market === 'cn_stock' ? '模拟手续费率' : '模拟持仓模式'}</dt>
               <dd>{market === 'cn_stock' ? `${data.followFeeBps} bp` : data.followHedge ? '双向持仓' : '单向持仓'}</dd>
             {market !== 'cn_stock' && <>
@@ -243,8 +249,8 @@ export function SignalSetupPage() {
                 <dt>合约参数</dt><dd>{data.contracts.length} 组参数 · {data.contracts.reduce((sum, c) => sum + c.tiers.length, 0)} 个保证金档位</dd>
               </>}
             </>}
-            <dt>定时任务</dt>
-            <dd>{timer?.autoOn && schedule ? describeCron(schedule, cron, gmSessions) ?? cron : '已暂停'}</dd>
+            {!strategy && <><dt>定时任务</dt>
+            <dd>{timer?.autoOn && schedule ? describeCron(schedule, cron, gmSessions) ?? cron : '已暂停'}</dd></>}
           </dl>
           {errorNotice}
         </WizardPage>
