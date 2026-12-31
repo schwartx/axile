@@ -322,8 +322,12 @@ impl Decision {
     }
 
     /// 切换模式、关联账户或组合需要整户交接。仅暂停不更换插件身份。
-    pub fn handoff(&self, next: &Self, changed: bool) -> Handoff {
-        if self.mode != next.mode || changed && !self.instances.is_empty() {
+    pub fn handoff(&self, next: &Self, current: &Value, patch: &Value) -> Handoff {
+        let changed = ["broker_type", "market", "account_config", "portfolio_id"]
+            .iter()
+            .any(|&key| patch.get(key).is_some_and(|value| value != &current[key]));
+        // 单轮调仓也能留下独立运行的保护组，不能按常驻实例数量推断账户无人占用。
+        if self.mode != next.mode || changed {
             return Handoff::Account;
         }
         let mut affected = BTreeSet::new();

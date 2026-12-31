@@ -1174,6 +1174,11 @@ impl Resident {
         self.account.valid()
     }
 
+    /// 整户基准失效时需要重读资产。局部缺失的逐笔另按合约补查。
+    pub fn needs_asset_refresh(&self) -> bool {
+        !self.valid() || !self.complete() || self.reconciling()
+    }
+
     pub fn settled(&self) -> bool {
         self.account.settled(None)
     }

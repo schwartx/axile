@@ -794,13 +794,8 @@ pub fn account_update(path: &str, request: &Value) -> Result<Value, AnalysisErro
         let old = Decision::parse(&previous["decision"])?;
         let new = Decision::parse(effective("decision"))?;
         new.validate(effective("portfolio_id"), effective("is_started") == true)?;
-        old.handoff(
-            &new,
-            runtime_changed
-                || effective("portfolio_id") != &previous["portfolio_id"]
-                || effective("market") != &previous["market"],
-        )
-        .retire(&connection, account_id)?;
+        old.handoff(&new, &previous, &request["patch"])
+            .retire(&connection, account_id)?;
         if new.mode == crate::resident::Mode::Strategy
             && previous["is_started"] != true
             && effective("is_started") == true

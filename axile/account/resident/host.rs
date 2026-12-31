@@ -149,13 +149,7 @@ impl Account {
     ) -> Result<()> {
         let old = Decision::parse(&current["decision"])?;
         let next = Decision::parse(patch.get("decision").unwrap_or(&current["decision"]))?;
-        let changed = |key: &str| patch.get(key).is_some_and(|v| v != &current[key]);
-        let handoff = old.handoff(
-            &next,
-            ["broker_type", "market", "account_config", "portfolio_id"]
-                .iter()
-                .any(|k| changed(k)),
-        );
+        let handoff = old.handoff(&next, current, patch);
         if matches!(&handoff, Handoff::Contracts(symbols) if symbols.is_empty()) {
             return Ok(());
         }
@@ -168,6 +162,14 @@ impl Account {
             .any(|s| handoff.includes(s))
         {
             return Err(Error::invalid("仍有生效的条件单，禁止切换交易归属"));
+        }
+        // 无旧常驻归属时允许离线修正连接配置。提交事务仍会复查保护组和委托。
+        if matches!(handoff, Handoff::Account)
+            && old.mode == next.mode
+            && old.instances.is_empty()
+            && !self.host.orders.load(Ordering::Acquire)
+        {
+            return Ok(());
         }
         if self.plugin.manifest["signal"] == true {
             if self.broker().is_err() {
@@ -184,10 +186,7 @@ impl Account {
                 }
                 broker.repair_order_gaps(self, |s| handoff.includes(s))?;
                 // 交易日和资产基准可信时，局部成交缺口由对应合约核对。
-                if self
-                    .ledger
-                    .read(|b| b.valid() && b.complete() && !b.reconciling())
-                {
+                if !self.ledger.read(|b| b.needs_asset_refresh()) {
                     return Ok(());
                 }
             }

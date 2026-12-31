@@ -462,9 +462,7 @@ impl Account {
                 if !ledger.valid() && result.failed.keys().any(|s| ledger.unknown.contains(s)) {
                     return Err(Error::unavailable("发送结果未知，等待柜台确认关联委托"));
                 }
-                !ledger.valid()
-                    || !ledger.complete()
-                    || ledger.reconciling()
+                ledger.needs_asset_refresh()
                     || (ledger.settled() && (initial || result.failed.len() < orders.len()))
             };
             if refresh {
@@ -517,7 +515,9 @@ impl Account {
                 b.pending_checks(&self.key, self.clock.ms()),
             )
         };
-        if !recovering && keys.is_empty() {
+        // 连接代次不变也可能收到 invalidate。普通调仓留下的保护组没有常驻实例代为核对。
+        let refresh = execution.is_none() && self.ledger.read(Resident::needs_asset_refresh);
+        if !recovering && !refresh && keys.is_empty() {
             return Ok(());
         }
         // 空闲时独占账户操作槽。执行中只查已知单号，不重置账户资产或接管调仓的收尾。
@@ -538,6 +538,9 @@ impl Account {
         w.next_repair = self.clock.ms() + 1000;
         if recovering {
             w.repaired = Some(self.restore_protection(broker, generation, false)?);
+        } else if refresh && self.ledger.read(Resident::needs_asset_refresh) {
+            // 取得账户槽后重读，避免和常驻实例或前台查询重复安装快照。
+            broker.assets(None, false)?;
         }
         if !keys.is_empty() {
             self.risk.scoped(self, "order_query", || {
