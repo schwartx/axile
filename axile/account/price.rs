@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 pub type Levels = Vec<(f64, f64)>;
 
-fn valid_side(side: &Levels, descending: bool) -> bool {
+pub(super) fn valid_side(side: &Levels, descending: bool) -> bool {
     side.first().is_some_and(|(_, q)| *q > 0.)
         && side
             .iter()

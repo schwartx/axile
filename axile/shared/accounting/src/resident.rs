@@ -803,6 +803,28 @@ impl Resident {
         self.session.metadata.get(key)?.leg.map(|leg| leg.get())
     }
 
+    /// Only count deduplicated fills attached to this execution's closing legs.
+    pub fn execution_closed(&self, execution: &str, symbol: &str, long: bool) -> f64 {
+        self.session
+            .metadata
+            .iter()
+            .filter(|(key, meta)| {
+                key.0 == symbol
+                    && meta.leg.is_some()
+                    && meta.execution_id.as_deref() == Some(execution)
+            })
+            .filter_map(|(key, _)| self.account.orders.get(key))
+            .map(|order| {
+                let order = order.read();
+                if order.close == Some(sign(long)) {
+                    order.traded()
+                } else {
+                    0.
+                }
+            })
+            .sum()
+    }
+
     pub fn order_execution(&self, key: &Key) -> Option<&str> {
         self.order_metadata(key)?.execution_id.as_deref()
     }

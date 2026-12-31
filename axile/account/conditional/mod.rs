@@ -93,7 +93,11 @@ impl Book {
             }
             for o in g.orders.iter().filter(|o| o.state.active()) {
                 s.active += 1;
-                if g.blocked() {
+                if g.blocked() || o.state == State::Blocked {
+                    if s.state == "running" {
+                        s.state = "degraded".into();
+                        s.reason = "存在无效保护价，请核对子单".into();
+                    }
                     s.blocked += 1;
                     continue;
                 }
@@ -319,7 +323,17 @@ impl Account {
         b.commit(self, g)?;
         Ok(output)
     }
+    fn exit_cap(&self, symbol: &str) -> Result<Option<u64>> {
+        super::execution::pricing::order_cap(
+            &self.config.lock().unwrap()["trade_rules"][symbol]["max_single_order_size"],
+        )
+    }
     fn exit_rules(&self, symbol: &str) -> Result<ExitRules> {
+        let mut rules = self.instrument_exit_rules(symbol)?;
+        rules.apply_cap(self.exit_cap(symbol)?);
+        Ok(rules)
+    }
+    fn instrument_exit_rules(&self, symbol: &str) -> Result<ExitRules> {
         use super::execution::pricing;
         if self.instrument_kind() == "futures" {
             let mut lots = ExitRules {
@@ -344,9 +358,7 @@ impl Account {
                     .split;
                 let (min, max) = row.bounds(false, false);
                 lots.minimum = min.unwrap_or(1) as f64;
-                let cap =
-                    pricing::order_cap(&config["trade_rules"][symbol]["max_single_order_size"])?;
-                lots.maximum = max.into_iter().chain(cap).min().map(|v| v as f64);
+                lots.maximum = max.map(|v| v as f64);
             }
             return Ok(lots);
         }
@@ -380,7 +392,7 @@ impl Account {
             average,
             plan,
         };
-        self.protect_batch(source, source, vec![(request, tick)])
+        self.protect_batch(source, None, vec![(request, tick)])
     }
 
     pub(super) fn protect_strategy(
@@ -409,16 +421,18 @@ impl Account {
                 .ok_or_else(|| Error::invalid("缺少组合保护最小价位"))?;
             input.push((r, tick));
         }
-        self.protect_batch(run, &format!("组合 {portfolio}"), input)
+        self.protect_batch(run, Some(portfolio), input)
     }
 
     fn protect_batch(
         &self,
         run: &str,
-        source: &str,
+        portfolio: Option<i64>,
         requests: Vec<(PositionPlan, f64)>,
     ) -> Result<()> {
         self.current()?;
+        let label = portfolio.map(|id| format!("组合 {id}"));
+        let source = label.as_deref().unwrap_or(run);
         let mut prepared = Vec::new();
         for (r, tick) in requests {
             if source.trim().is_empty()
@@ -479,6 +493,10 @@ impl Account {
                 quantity,
                 position_price: Some(average),
             })?;
+            // 组合在执行开始前声明保护。算法中途声明的持仓已经包含此前的成交。
+            if portfolio.is_some() {
+                g.floor_reduced = Some(0.);
+            }
             if lots.split {
                 g.assigned_today = Some(b.allocate_split(self, &g)?);
             }

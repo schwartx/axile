@@ -12,7 +12,6 @@ pub(super) enum Action {
 pub(super) struct Coverage {
     assigned: f64,
     floor: f64,
-    clearing: bool,
     in_flight: f64,
 }
 
@@ -20,7 +19,6 @@ impl Coverage {
     fn include(&mut self, g: &Group) {
         self.assigned += g.opened - g.closed;
         self.floor = self.floor.max(g.floor);
-        self.clearing |= !g.clear_id.is_empty();
         self.in_flight += g.pending;
     }
 
@@ -201,48 +199,78 @@ impl Book {
     }
 }
 
+// 组合在调仓前分配保护。相同方向的多组共享底仓，逐笔减仓只抵扣一次。
+// 不用持仓差推断成交，其他来源的减仓仍按缺口处理。
+fn reconcile_floor(
+    groups: &[&Group],
+    held: f64,
+    now: i64,
+    closed: impl Fn(&str) -> f64,
+) -> Vec<Group> {
+    let mut coverage = Coverage::default();
+    let mut reductions = HashMap::new();
+    for g in groups {
+        coverage.include(g);
+        if let Some(credited) = g.floor_reduced.filter(|_| g.floor > EPS) {
+            reductions
+                .entry(&g.execution)
+                .or_insert_with(|| (closed(&g.execution) - credited).max(0.));
+        }
+    }
+    let reduction: f64 = reductions.values().sum();
+    coverage.floor = (coverage.floor - reduction).max(0.);
+    let shortage = coverage.shortfall(held + coverage.in_flight);
+    if reduction <= EPS && shortage.is_none() {
+        return Vec::new();
+    }
+    let mut changes = Vec::new();
+    for g in groups {
+        let mut row = (*g).clone();
+        if reduction > EPS && row.floor > EPS {
+            row.floor = (row.floor - reduction).max(0.);
+            if let Some(credited) = &mut row.floor_reduced {
+                *credited += reductions.get(&row.execution).copied().unwrap_or_default();
+            }
+            row.log(now, format!("核实本轮减仓后保留底仓 {}", row.floor));
+            row.shortfall = None;
+        }
+        if let Some(reason) = &shortage {
+            if row.shortfall.as_ref() != Some(reason) {
+                row.shortfall = Some(reason.clone());
+                row.log(now, reason);
+            }
+        }
+        if &row != *g {
+            changes.push(row);
+        }
+    }
+    changes
+}
+
 impl Account {
     pub(super) fn check_coverage(&self, now: i64) -> Result<()> {
         let mut b = self.conditional.book.lock().unwrap();
-        let mut totals = HashMap::new();
-        for g in b.groups.values() {
-            totals
-                .entry((&g.symbol, g.long))
-                .or_insert_with(Coverage::default)
-                .include(g);
+        let mut sides = HashMap::new();
+        for group in b.groups.values().filter(|g| !g.imported) {
+            sides
+                .entry((&group.symbol, group.long))
+                .or_insert_with(Vec::new)
+                .push(group);
         }
-        let mut shortages = HashMap::new();
+        let mut changes = vec![];
         {
             let ledger = self.ledger.lock();
-            for ((symbol, long), c) in totals {
-                if c.clearing {
+            for ((symbol, long), groups) in sides {
+                if groups.iter().any(|g| !g.clear_id.is_empty()) {
                     continue;
                 }
                 let Ok((_, l, s, ..)) = ledger.position_quantities(symbol) else {
                     continue;
                 };
                 let held = if long { l } else { s };
-                // 持仓可能先于另一组逐笔更新。只锁定在途退出也无法解释的缺口。
-                if held + c.in_flight + EPS < c.assigned + c.floor {
-                    if let Some(reason) = c.shortfall(held) {
-                        shortages.insert((symbol, long), reason);
-                    }
-                }
-            }
-        }
-        let mut changes = vec![];
-        if shortages.is_empty() {
-            return Ok(());
-        }
-        for g in b.groups.values() {
-            if let Some(reason) = shortages.get(&(&g.symbol, g.long)) {
-                if g.shortfall.as_ref() == Some(reason) {
-                    continue;
-                }
-                let mut row = g.clone();
-                row.shortfall = Some(reason.clone());
-                row.log(now, reason);
-                changes.push(row);
+                changes.extend(reconcile_floor(&groups, held, now, |run| {
+                    ledger.execution_closed(run, symbol, long)
+                }));
             }
         }
         if !changes.is_empty() {

@@ -288,6 +288,12 @@ impl Account {
         Ok(())
     }
     fn exit_quantity(&self, g: &Group, price: f64, split: bool) -> Result<f64> {
+        // 再次核对当前账户限制，包括恢复自旧检查点的保护组。
+        let mut lots = g
+            .lots
+            .clone()
+            .ok_or_else(|| Error::unavailable("缺少退出交易规则"))?;
+        lots.apply_cap(self.exit_cap(&g.symbol)?);
         let groups = self.conditional.book.lock().unwrap();
         let coverage = groups.coverage(g);
         let ledger = self.ledger.lock();
@@ -306,10 +312,7 @@ impl Account {
             return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
         }
         let capacity = coverage.capacity(g, held, free.min(available))?;
-        g.lots
-            .as_ref()
-            .ok_or_else(|| Error::unavailable("缺少退出交易规则"))?
-            .slice(g.remaining - g.pending, capacity)
+        lots.slice(g.remaining - g.pending, capacity)
     }
 
     fn send_exit(

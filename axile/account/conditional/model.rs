@@ -143,6 +143,8 @@ pub struct Group {
     pub unknown_send: bool,
     pub state: String,
     pub floor: f64,
+    #[serde(default)]
+    pub floor_reduced: Option<f64>,
     pub bound_key: String,
     pub takeover: String,
     #[serde(default)]
@@ -257,6 +259,12 @@ pub struct ExitRules {
 }
 
 impl ExitRules {
+    pub fn apply_cap(&mut self, cap: Option<u64>) {
+        if let Some(limit) = cap {
+            let limit = limit as f64;
+            self.maximum = Some(self.maximum.map_or(limit, |v| v.min(limit)));
+        }
+    }
     pub fn slice(&self, total: f64, free: f64) -> Result<f64> {
         if !aligned(total, self.step) || total + EPS < self.minimum {
             return Err(Error::invalid("退出数量不符合最小数量或交易步长"));
@@ -397,6 +405,7 @@ impl Plan {
             unknown_send: false,
             state: if attached { "pending" } else { "active" }.into(),
             floor: ctx.floor,
+            floor_reduced: None,
             bound_key: ctx.bound_key.into(),
             takeover: String::new(),
             imported: false,
@@ -472,12 +481,20 @@ impl Group {
     pub fn reconciled(&self) -> bool {
         self.settled() && !self.blocked()
     }
-    pub fn confirm_clear(&mut self, now: i64, flat: bool) {
+    pub fn confirm_clear(&mut self, now: i64, held: Option<f64>) {
         if self.clear_id.is_empty() {
             return;
         }
-        self.clear_pending = !flat;
-        if !flat || !self.settled() {
+        self.clear_pending = held.is_none() || !self.settled();
+        if self.clear_pending {
+            return;
+        }
+        if held.is_some_and(|qty| qty > EPS) {
+            if self.takeover == self.clear_id && self.winner.is_none() {
+                self.takeover.clear();
+            }
+            self.clear_id.clear();
+            self.log(now, "清仓结束后仍有同向持仓，恢复保护并重新核对可平数量");
             return;
         }
         // 只消除已经由清仓解决的余量风险，不能覆盖回报冲突或未知发送。
@@ -529,12 +546,15 @@ impl Group {
         self.remaining = (self.quantity() - self.closed).max(0.);
         let Some(avg) = self.average else { return };
         let mut activated = false;
+        let mut invalid = Vec::new();
         for o in &mut self.orders {
             if o.state == State::Waiting {
                 o.state = State::Monitoring;
                 activated = true
             }
-            if o.state != State::Monitoring {
+            if o.state != State::Monitoring
+                && !(o.state == State::Blocked && o.level.is_none() && self.winner.is_none())
+            {
                 continue;
             }
             if let Some(n) = o.ticks {
@@ -545,7 +565,17 @@ impl Group {
                 } else {
                     (units + 1e-8).floor() - f64::from(n)
                 };
-                o.level = Some(threshold * self.tick);
+                let level = threshold * self.tick;
+                if aligned(level, self.tick) {
+                    o.level = Some(level);
+                    o.state = State::Monitoring;
+                } else {
+                    if o.state != State::Blocked {
+                        invalid.push(o.id.clone());
+                    }
+                    o.level = None;
+                    o.state = State::Blocked;
+                }
             }
         }
         if activated {
@@ -554,10 +584,8 @@ impl Group {
             }
             self.log(now, "首笔成交，保护已激活")
         }
-        if self.orders.iter().any(|o| {
-            o.state == State::Monitoring && o.level.is_some_and(|p| !aligned(p, self.tick))
-        }) {
-            self.block(now, "保护价无效，请核对合约最小变价单位")
+        for id in invalid {
+            self.log(now, format!("{id} 相对保护价无效，仅暂停该子单"));
         }
     }
     pub fn fill(&mut self, now: i64, f: pb::ConditionalFill) {

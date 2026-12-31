@@ -30,6 +30,7 @@ async def protected_buy(ctx, **kwargs):
     }
     kwargs["quantity"] = 3
     await ctx.submit_protected(plan, **kwargs)
+    plan["rules"][1]["ticks"] = 1500  # 无效止损不能阻断同组的定时退出
     kwargs["quantity"] = 5
     return await ctx.submit_protected(dict(plan, id="second"), **kwargs)
 
@@ -37,11 +38,13 @@ async def protected_buy(ctx, **kwargs):
 async def activated_groups(stub, clock):
     async with asyncio.timeout(6):
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_DETAIL)
-        while frame.conditional_summary.monitoring != 6:
+        while frame.conditional_summary.monitoring != 5:
             clock.advance_to(clock.time_us() + 100_000)
             await asyncio.sleep(0.01)
             frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_DETAIL)
-    return sorted(frame.conditional_groups, key=lambda g: g.id)
+    group, second = sorted(frame.conditional_groups, key=lambda g: g.id)
+    assert (group.remaining, group.average, group.relation, second.remaining) == (3, 10, "OTOCO", 5)
+    assert [order.level for order in group.orders[:2]] == pytest.approx([10.03, 9.95])
 
 
 @pytest.mark.anyio
@@ -49,18 +52,12 @@ async def activated_groups(stub, clock):
     "portfolio", [{"algorithm": {"method": "SINGLE-MAKER", "implementation": "python", "params": {}}}], indirect=True
 )
 async def test_protection_survives_account_restart_without_client_sync(portfolio, monkeypatch):
-    # Exercise the Python adapter explicitly. SINGLE-MAKER defaults to Rust.
     monkeypatch.setattr(AlgorithmContext, "submit", protected_buy)
     async with account_rpc(portfolio) as (stub, _, clock, _):
         await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
         buy = pb.ExecuteRequest(command_id="buy", kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
         await finish(stub, clock, await when_idle(stub.Execute, buy))
-        group, second = await activated_groups(stub, clock)
-        assert (group.remaining, group.average, group.relation) == (3, 10, "OTOCO")
-        assert second.remaining == 5
-        assert [order.level for order in group.orders[:2]] == pytest.approx([10.03, 9.95])
-
-    # 只有源账户能恢复执行。传送的快照一旦带走活动组，接收端启动也会报单。
+        await activated_groups(stub, clock)
     history = portfolio.with_name("history.db")
     request = dict(action="export", snapshot=str(history), end_us=1_898_000_000_000_000)
     native_store_call(portfolio, "transfer_data", request)

@@ -542,7 +542,11 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     c.execute_batch(
         "DELETE FROM conditional_group AS g
         WHERE EXISTS(SELECT 1 FROM transfer_rows WHERE table_name='conditional_group'
-                    AND row_key=json_array(g.account_id,g.group_id))
+                    AND row_key=json_array(g.account_id,g.group_id)
+                    AND row_hash IN (
+                        transfer_hash(json_array(g.account_id,g.group_id,g.revision,g.symbol,g.execution_id,g.taken,g.takeover,g.document)),
+                        transfer_hash(json_array(g.account_id,g.group_id,g.revision,1,g.symbol,g.execution_id,g.taken,g.takeover,g.document))
+                    ))
           AND EXISTS(SELECT 1 FROM incoming.conditional_audit a
                     WHERE a.account_id=g.account_id AND a.group_id=g.group_id
                     AND a.execution_id=g.execution_id);",

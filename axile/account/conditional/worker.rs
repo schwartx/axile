@@ -176,10 +176,10 @@ impl Group {
         if let Some(reason) = v.error(
             &self.symbol,
             Some(q),
-            if self.basis == Basis::Last {
-                "sizing"
-            } else {
-                "order"
+            match self.basis {
+                Basis::Last => "sizing",
+                Basis::Bid => "bid",
+                Basis::Ask => "ask",
             },
         ) {
             return Err(Error::unavailable(reason));
@@ -441,12 +441,17 @@ impl Account {
             if !g.clear_id.is_empty() && !clearing && g.active() && progress.execution_id.is_none()
             {
                 let book = self.ledger.lock();
-                let flat = book.settled()
-                    && book.pending(Some(&g.symbol)).is_empty()
-                    && book
-                        .position_quantities(&g.symbol)
-                        .is_ok_and(|(_, l, s, ..)| l + s <= EPS);
-                g.confirm_clear(now, flat);
+                let verified = book.complete()
+                    && book.error().is_none()
+                    && !book.unknown.contains(&g.symbol)
+                    && !book.pending_fill_keys().any(|key| key.0 == g.symbol)
+                    && book.session.active(Some(&g.symbol), true).is_empty();
+                let held = book
+                    .position_quantities(&g.symbol)
+                    .ok()
+                    .filter(|_| verified)
+                    .map(|(_, l, s, ..)| if g.long { l } else { s });
+                g.confirm_clear(now, held);
             }
             let mut warning = None;
             let mut latest = None;
