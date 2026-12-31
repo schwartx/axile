@@ -127,7 +127,6 @@ pub struct Record<'a> {
     pub symbol: &'a str,
     pub execution: &'a str,
     pub taken: bool,
-    pub takeover: &'a str,
     pub revoke_us: Option<i64>,
     pub document: String,
 }
@@ -165,11 +164,11 @@ pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), Analy
             let statement = if row.revision == 1 {
                 "INSERT OR IGNORE INTO conditional_group(
                     account_id,group_id,revision,symbol,execution_id,taken,takeover,document
-                 ) SELECT ?1,?2,?3,?4,?5,?6,?7,?8
+                 ) SELECT ?1,?2,?3,?4,?5,?6,json_extract(?7,'$.takeovers'),?7
                    WHERE NOT EXISTS (SELECT 1 FROM conditional_audit WHERE account_id=?1 AND group_id=?2)
                    AND EXISTS(SELECT 1 FROM account WHERE id=?1 AND archived_at_us IS NULL)"
             } else {
-                "UPDATE conditional_group SET revision=?3,taken=?6,takeover=?7,document=?8
+                "UPDATE conditional_group SET revision=?3,taken=?6,takeover=json_extract(?7,'$.takeovers'),document=?7
                  WHERE account_id=?1 AND group_id=?2 AND revision=?3-1
                    AND symbol=?4 AND execution_id=?5"
             };
@@ -183,7 +182,6 @@ pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), Analy
                         row.symbol,
                         row.execution,
                         row.taken,
-                        row.takeover,
                         row.document
                     ],
                 )
@@ -227,12 +225,19 @@ pub fn taken_symbols(path: &str, account: i64) -> Result<Vec<String>, AnalysisEr
 pub fn taken(path: &str, account: i64, symbol: &str, run: &str) -> Result<bool, AnalysisError> {
     let c = open_reader(Path::new(path))?;
     c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM conditional_takeover c WHERE c.account_id=?1 AND c.symbol=?2
-      AND (c.execution_id=?3 OR c.takeover=?3 OR c.takeover IN
-      (SELECT a.execution_id FROM supplement_step a JOIN supplement_step b ON a.group_id=b.group_id
-       WHERE b.execution_id=?3) OR c.execution_id IN
-      (SELECT a.execution_id FROM supplement_step a JOIN supplement_step b ON a.group_id=b.group_id
-       WHERE b.execution_id=?3)))",
+        // 运行表和审计表使用同一列投影。旧行是单个执行编号，新行是编号数组。
+        "WITH runs(id) AS (
+            SELECT ?3 UNION
+            SELECT a.execution_id FROM supplement_step a JOIN supplement_step b ON a.group_id=b.group_id
+            WHERE b.execution_id=?3
+        )
+        SELECT EXISTS (
+            SELECT 1 FROM conditional_takeover c WHERE c.account_id=?1 AND c.symbol=?2
+            AND (c.execution_id IN runs OR c.takeover IN runs OR EXISTS (
+                SELECT 1 FROM json_each(CASE WHEN json_valid(c.takeover) THEN c.takeover ELSE '[]' END)
+                WHERE value IN runs
+            ))
+        )",
         params![account, symbol, run],
         |r| r.get(0),
     )

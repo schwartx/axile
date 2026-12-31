@@ -571,12 +571,7 @@ impl Account {
                     (now - exit.created_ms) / 1000
                 ));
             }
-            if (g.taken() || g.cancel_due(now)) && g.takeover.is_empty() {
-                g.takeover = progress
-                    .execution_id
-                    .clone()
-                    .unwrap_or_else(|| g.takeover.clone())
-            }
+            g.record_takeover(now, progress.execution_id.as_deref());
             {
                 if b.warnings.get(&id) != warning.as_ref() {
                     b.warnings.remove(&id);

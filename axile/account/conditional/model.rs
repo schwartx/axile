@@ -145,7 +145,8 @@ pub struct Group {
     pub unknown_send: bool,
     pub state: String,
     pub bound_key: String,
-    pub takeover: String,
+    #[serde(default, alias = "takeover", deserialize_with = "read_takeovers")]
+    pub takeovers: BTreeSet<String>,
     #[serde(default)]
     pub price_since: i64,
     #[serde(default)]
@@ -159,6 +160,22 @@ pub struct Group {
     pub cancel_backoff: Option<(String, i64)>,
     #[serde(default)]
     pub cancel_rejected: bool,
+}
+
+// 旧版只记录首次接管的单轮任务。恢复后原编号和后续接管一起归档。
+fn read_takeovers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeSet<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum History {
+        One(String),
+        Many(BTreeSet<String>),
+    }
+    Ok(match History::deserialize(d)? {
+        History::One(id) => [id].into_iter().filter(|id| !id.is_empty()).collect(),
+        History::Many(ids) => ids,
+    })
 }
 
 pub fn fill_ms(time: &str) -> Option<i64> {
@@ -405,7 +422,7 @@ impl Plan {
             unknown_send: false,
             state: if attached { "pending" } else { "active" }.into(),
             bound_key: ctx.bound_key.into(),
-            takeover: String::new(),
+            takeovers: BTreeSet::new(),
             imported: false,
             price_since: ctx.now,
             lots: None,
@@ -436,7 +453,15 @@ impl Group {
     }
     // 原调仓任务不能恢复，撤单记录也要保留用于防重。
     pub fn took_over(&self) -> bool {
-        self.taken() || !self.cancel_sent.is_empty()
+        self.taken() || !self.cancel_sent.is_empty() || !self.takeovers.is_empty()
+    }
+    pub fn record_takeover(&mut self, now: i64, run: Option<&str>) {
+        // 同一组可能先撤主单余量，再在另一次调仓中止损。清仓有独立的交接流程。
+        if self.active() && self.clear_id.is_empty() && (self.taken() || self.cancel_due(now)) {
+            if let Some(run) = run {
+                self.takeovers.insert(run.to_owned());
+            }
+        }
     }
     pub fn blocks_orders(&self, now: i64) -> bool {
         self.active() && (self.taken() || self.blocked() || self.cancel_due(now))
@@ -496,9 +521,6 @@ impl Group {
             return;
         }
         if held.is_some_and(|qty| qty > EPS) {
-            if self.takeover == self.clear_id && self.winner.is_none() {
-                self.takeover.clear();
-            }
             self.clear_id.clear();
             self.log(now, "清仓结束后仍有同向持仓，恢复保护并重新核对可平数量");
             return;

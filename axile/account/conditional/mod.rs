@@ -291,7 +291,6 @@ impl Book {
                 symbol: &g.symbol,
                 execution: &g.execution,
                 taken: g.took_over(),
-                takeover: &g.takeover,
                 revoke_us: revoke.then_some(now_us),
                 document: serde_json::to_string(&self.snapshot(g, Some(&changes))?)?,
             });
