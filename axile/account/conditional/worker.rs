@@ -18,8 +18,10 @@ impl Book {
         &self,
         account_key: &str,
         now: i64,
+        idle: Option<&Resident>,
     ) -> BTreeSet<axile_accounting::resident::Key> {
         let mut keys = BTreeSet::new();
+        let mut symbols = HashSet::new();
         for g in self.groups.values() {
             if !g.active()
                 || g.imported
@@ -28,6 +30,9 @@ impl Book {
                 || self.recovering.contains_key(&g.symbol)
             {
                 continue;
+            }
+            if idle.is_some() {
+                symbols.insert(g.symbol.as_str());
             }
             if g.unknown_send || g.awaiting_fills {
                 keys.extend(g.live_ids().into_iter().map(|id| (g.symbol.clone(), id)));
@@ -39,6 +44,15 @@ impl Book {
             if let Some(id) = g.overdue_exit(now).and_then(|e| e.order_id.as_ref()) {
                 keys.insert((g.symbol.clone(), id.clone()));
             }
+        }
+        // 普通调仓的平仓委托也会影响保护可用量。执行期间由原 Driver 核对。
+        if let Some(ledger) = idle {
+            keys.extend(
+                ledger
+                    .order_gaps()
+                    .filter(|k| symbols.contains(k.0.as_str()))
+                    .cloned(),
+            );
         }
         keys
     }
@@ -431,6 +445,11 @@ impl Account {
             if initial {
                 broker.refresh_orders(None, None)?;
             }
+            for (symbol, id) in self.ledger.lock().order_gaps() {
+                if let Some(ids) = orders.get_mut(symbol) {
+                    ids.insert(id.clone());
+                }
+            }
             for (symbol, ids) in &orders {
                 if result.failed.contains_key(symbol) {
                     continue;
@@ -508,16 +527,18 @@ impl Account {
         generation: u64,
         execution: Option<&str>,
     ) -> Result<()> {
-        let (recovering, keys) = {
+        let now = self.clock.ms();
+        let (recovering, keys, refresh) = {
             let b = self.conditional.book.lock().unwrap();
+            let idle = execution.is_none().then(|| self.ledger.lock());
             (
-                execution.is_none() && !b.recovering.is_empty(),
-                b.pending_checks(&self.key, self.clock.ms()),
+                idle.is_some() && !b.recovering.is_empty(),
+                b.pending_checks(&self.key, now, idle.as_deref()),
+                idle.as_deref().is_some_and(Resident::needs_asset_refresh),
             )
         };
-        // 连接代次不变也可能收到 invalidate。普通调仓留下的保护组没有常驻实例代为核对。
-        let refresh = execution.is_none() && self.ledger.read(Resident::needs_asset_refresh);
         if !recovering && !refresh && keys.is_empty() {
+            w.next_repair = now + 1000;
             return Ok(());
         }
         // 空闲时独占账户操作槽。执行中只查已知单号，不重置账户资产或接管调仓的收尾。
@@ -535,12 +556,10 @@ impl Account {
             };
             (Some(slot), None)
         };
-        w.next_repair = self.clock.ms() + 1000;
+        self.check_protection_generation(generation)?;
+        w.next_repair = now + 1000;
         if recovering {
             w.repaired = Some(self.restore_protection(broker, generation, false)?);
-        } else if refresh && self.ledger.read(Resident::needs_asset_refresh) {
-            // 取得账户槽后重读，避免和常驻实例或前台查询重复安装快照。
-            broker.assets(None, false)?;
         }
         if !keys.is_empty() {
             self.risk.scoped(self, "conditional", || {
@@ -563,7 +582,18 @@ impl Account {
                 Ok(())
             })?;
         }
+        // 先补齐逐笔，再校准整户资产。等待账户槽期间也可能已有其他路径完成校准。
+        if !recovering && refresh && self.ledger.read(Resident::needs_asset_refresh) {
+            broker.assets(None, false)?;
+        }
         self.conditional.wake.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn check_protection_generation(&self, generation: u64) -> Result<()> {
+        if generation != self.generation.load(Ordering::Acquire) {
+            return Err(Error::unavailable("处理保护组时账户会话已变化"));
+        }
         Ok(())
     }
 
@@ -611,9 +641,7 @@ impl Account {
         let mut b = writer.flush_decisions(writer.book())?;
         let progress = self.execution_frame();
         let clearing = progress.kind == "clear_positions";
-        if generation != self.generation.load(Ordering::Acquire) {
-            return Err(Error::unavailable("处理保护行情时账户会话已变化"));
-        }
+        self.check_protection_generation(generation)?;
         // 补查期间仍阻止同合约下单。使用同一把锁回放暂存行情、核对成交和保护数量，再允许重新授权。
         let mut rules = HashMap::new();
         if let Some(mut repaired) = w.repaired.take() {
@@ -749,7 +777,7 @@ impl Account {
             if !g.can_dispatch(now) {
                 continue;
             }
-            if let Err(e) = self.dispatch_protection(&broker, &g) {
+            if let Err(e) = self.dispatch_protection(&broker, generation, &g) {
                 // 尚未取得发送意图的临时错误可重新检查。已取得意图由账本核对，不重发。
                 self.conditional_wait(&id, Some(e.message));
             }

@@ -8,7 +8,7 @@ use crate::runtime::{
 use axile_accounting::engine::Submission;
 
 impl Account {
-    pub(super) fn dispatch_protection(&self, b: &Broker, g: &Group) -> Result<()> {
+    pub(super) fn dispatch_protection(&self, b: &Broker, generation: u64, g: &Group) -> Result<()> {
         let Ok(_admission) = self.admission.try_lock() else {
             return Ok(());
         };
@@ -41,6 +41,7 @@ impl Account {
         } else {
             None
         };
+        self.check_protection_generation(generation)?;
         self.current()?;
         if !self.ready()? || !self.symbol_open(&g.symbol)? {
             return Ok(());

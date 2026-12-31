@@ -237,6 +237,13 @@ impl Resident {
             .is_some_and(|order| order.read().gap() == Some(crate::order_state::Gap::Trades))
     }
 
+    /// 委托消失和缺逐笔都妨碍同合约恢复。调用方按合约筛选并去重。
+    pub fn order_gaps(&self) -> impl Iterator<Item = &Key> {
+        self.session
+            .unconfirmed_orders(None)
+            .chain(self.account.missing_orders())
+    }
+
     pub fn missing_orders(&self) -> Vec<(&str, &str)> {
         self.account
             .missing_orders()
