@@ -1,4 +1,4 @@
-//! 账户持有条件单。柜台回调只投递行情或唤醒，所有交易副作用都在账户工作线程执行。
+//! 账户持有条件单。行情回调只判断触发、撤回本地授权，持久化和报撤单在工作线程执行。
 mod coordination;
 mod dispatch;
 mod model;
@@ -77,6 +77,20 @@ impl Book {
                 .values()
                 .chain(&self.unsaved)
                 .any(|g| g.symbol == symbol && g.blocks_orders(now))
+    }
+
+    // 仅本次尚未授权的主单可跳过自身的排队行情，不能跳过其他组的保护。
+    fn require_decided(&self, symbol: &str, attached: Option<&str>) -> Result<()> {
+        if self.unsaved.iter().any(|g| g.symbol == symbol)
+            || self.groups.values().any(|g| {
+                g.symbol == symbol
+                    && Some(g.id.as_str()) != attached
+                    && self.prices.contains_key(&g.id)
+            })
+        {
+            return Err(Error::unavailable("同合约保护决策尚未核清"));
+        }
+        Ok(())
     }
 
     fn begin_recovery(&mut self) {
@@ -265,7 +279,32 @@ impl Book {
         if self.unsaved.is_empty() {
             return Ok(());
         }
-        self.write_groups(a, self.unsaved.clone(), Allocations::new())?;
+        if let Err(e) = self.write_groups(a, self.unsaved.clone(), Allocations::new()) {
+            // 推送和定时决策共用故障恢复。正式事务失败时保留内存决定，尝试暂存原始证据。
+            let now = a.clock.ms();
+            a.residents.invalidate_decisions(
+                |symbol| {
+                    self.unsaved
+                        .iter()
+                        .any(|g| g.symbol == symbol && g.blocks_orders(now))
+                },
+                Some(a.clock.time_us()),
+            );
+            let rows = self
+                .unsaved
+                .iter()
+                .filter(|g| g.active())
+                .map(|g| {
+                    Ok((
+                        g.id.clone(),
+                        g.revision,
+                        serde_json::to_string(&self.snapshot(g, None)?)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let _ = store::stage(&a.path, a.account_id, &rows);
+            return Err(e);
+        }
         self.unsaved.clear();
         Ok(())
     }
@@ -595,18 +634,24 @@ impl Account {
     }
     pub(super) fn cancel_protection(&self, source: Source<'_>, id: &str) -> Result<()> {
         self.current()?;
-        self.update_group(id, |g| {
-            source.check(&g.symbol)?;
-            if g.execution != source.id()
-                || g.winner.is_some()
-                || !g.reconciled()
-                || !g.clear_id.is_empty()
-            {
-                return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
-            }
-            g.finish(self.clock.ms(), State::Cancelled, "来源实例撤销保护");
-            Ok(())
-        })?;
+        let mut b = self.conditional.book.lock().unwrap();
+        let mut g = b
+            .groups
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
+        source.check(&g.symbol)?;
+        b.require_decided(&g.symbol, None)?;
+        if g.execution != source.id()
+            || b.recovering.contains_key(&g.symbol)
+            || g.winner.is_some()
+            || !g.reconciled()
+            || !g.clear_id.is_empty()
+        {
+            return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
+        }
+        g.finish(self.clock.ms(), State::Cancelled, "来源实例撤销保护");
+        b.commit(self, g)?;
         self.conditional.wake.notify_one();
         Ok(())
     }
@@ -647,14 +692,12 @@ impl Account {
         Ok(id)
     }
     pub(super) fn protection_took_over(&self, run: &str, symbol: &str) -> Result<bool> {
-        let taken = self
-            .conditional
-            .book
-            .lock()
-            .unwrap()
-            .taken_symbols
-            .contains(symbol);
-        Ok(taken && store::taken(&self.path, self.account_id, symbol, run)?)
+        let mut b = self.conditional.book.lock().unwrap();
+        if b.unsaved.iter().any(|g| g.symbol == symbol) {
+            b.flush_decisions(self)?;
+        }
+        Ok(b.taken_symbols.contains(symbol)
+            && store::taken(&self.path, self.account_id, symbol, run)?)
     }
     pub(super) fn authorize_parent(
         &self,
@@ -670,9 +713,7 @@ impl Account {
             return begin();
         }
         let mut b = self.conditional.book.lock().unwrap();
-        if !b.unsaved.is_empty() {
-            return Err(Error::unavailable("触发记录尚未落库，禁止新增报单"));
-        }
+        b.require_decided(symbol, attached)?;
         if let Source::Execution(run) = source {
             if b.taken_symbols.contains(symbol)
                 && store::taken(&self.path, self.account_id, symbol, run)?

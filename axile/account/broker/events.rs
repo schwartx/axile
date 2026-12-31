@@ -58,6 +58,15 @@ impl Host {
                 return Ok(None);
             }
         }
+        let at = a.clock.time_us();
+        let protected = pushed && a.conditional.has_active();
+        let resident = pushed && a.residents.interested(&q.row.0);
+        let validation = ((protected || resident) && q.freshness_error(at as f64 / 1e6).is_none())
+            .then(|| crate::runtime::price::validation::Validation::push(a, at));
+        // 推送进入共享缓存到保护判断完成之间，不能有报单越过 authorize_parent。
+        let monitor =
+            protected && validation.is_some() && matches!(a.symbol_open(&q.row.0), Ok(true));
+        let mut groups = monitor.then(|| a.conditional.book.lock().unwrap());
         if !self.quotes.apply(&mut q, settlement) {
             // 本地柜台按本次查询的盘口撮合，不能用宿主缓存掩盖行情回退。
             if a.plugin.manifest["signal"] == true {
@@ -68,29 +77,18 @@ impl Host {
         if let Some(r) = a.ledger.replay() {
             r.quote(&q);
         }
+        if let (Some(book), Some(v)) = (&mut groups, &validation) {
+            book.quote(a, &q, v, at.div_euclid(1000));
+        }
+        if resident && validation.is_some_and(|v| v.error(&q.row.0, Some(&q), "sizing").is_none()) {
+            a.residents.publish(
+                &q.row.0,
+                crate::runtime::resident::Event::Quote(Arc::new(q.clone())),
+            );
+        }
+        drop(groups);
         // 查询快照可以更新参考价，不能重复推送或重复计入市场增量。
         self.streams.quote(&q, pushed);
-        if pushed && (a.conditional.has_active() || a.residents.interested(&q.row.0)) {
-            let at = a.clock.time_us();
-            let v = crate::runtime::price::validation::Validation::push(a, at);
-            if q.freshness_error(at as f64 / 1e6).is_none() {
-                if a.conditional.has_active() && matches!(a.symbol_open(&q.row.0), Ok(true)) {
-                    a.conditional
-                        .book
-                        .lock()
-                        .unwrap()
-                        .quote(a, &q, &v, at.div_euclid(1000));
-                }
-                if a.residents.interested(&q.row.0)
-                    && v.error(&q.row.0, Some(&q), "sizing").is_none()
-                {
-                    a.residents.publish(
-                        &q.row.0,
-                        crate::runtime::resident::Event::Quote(Arc::new(q.clone())),
-                    );
-                }
-            }
-        }
         // 钱包按标记价估值，盘口推送不会改变权益。
         if a.plugin.descriptor()["valuation"] != "wallet" {
             a.notify(Topic::Estimate);

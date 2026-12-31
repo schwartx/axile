@@ -147,6 +147,7 @@ impl Book {
         let mut ids = HashSet::new();
         let mut sides = BTreeMap::new();
         for g in &mut groups {
+            self.require_decided(&g.symbol, None)?;
             if self.recovering.contains_key(&g.symbol) {
                 return Err(Error::unavailable("同合约保护尚未核清，暂不可分配"));
             }

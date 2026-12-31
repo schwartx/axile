@@ -31,45 +31,72 @@ impl Book {
         at: i64,
     ) {
         self.price_session(a.generation.load(Ordering::Acquire));
+        let symbol = &q.row.0;
+        let mut revoke = false;
         for g in self.groups.values().filter(|g| {
-            g.symbol == q.row.0 && !g.imported && g.clear_id.is_empty() && g.winner.is_none()
+            &g.symbol == symbol && !g.imported && g.clear_id.is_empty() && g.winner.is_none()
         }) {
             let Ok(price) = g.checked_price(q, v) else {
                 continue;
             };
-            let prices = self.prices.entry(g.id.clone()).or_default();
-            // 多留一个元素标识本组溢出，不将其他合约一并阻断。
-            if prices.len() <= PRICE_LIMIT {
-                prices.push_back(Observation {
-                    at,
-                    stamp: q.timestamp,
-                    price,
-                });
+            let sample = Observation {
+                at,
+                stamp: q.timestamp,
+                price,
+            };
+            // 还不能确认保护数量时按组积压。已接管的组由工作线程继续核对。
+            if self.sending.contains(&g.id)
+                || self.recovering.contains_key(symbol)
+                || self.unsaved.iter().any(|row| row.id == g.id)
+                || g.blocks_orders(at)
+                || self.prices.contains_key(&g.id)
+            {
+                let prices = self.prices.entry(g.id.clone()).or_default();
+                if prices.len() <= PRICE_LIMIT {
+                    prices.push_back(sample);
+                }
+                continue;
+            }
+            // 与发送登记共用保护锁。只在内存中锁定触发，柜台回调不写数据库、不报撤单。
+            let mut next = g.clone();
+            if next.entry_done {
+                next.observe(at, sample.stamp, sample.price);
+            } else {
+                // 同批新成交可能改变止损线，沿用回放时的逐笔边界。
+                next.apply_prices(a, at, VecDeque::from([sample]));
+            }
+            if next.blocks_orders(at) {
+                let run = a.execution_frame();
+                if run.kind != "clear_positions" {
+                    next.record_takeover(at, run.execution_id.as_deref());
+                }
+                self.unsaved.push(next);
+                revoke = true;
             }
         }
+        if revoke {
+            a.residents
+                .invalidate_decisions(|s| s == symbol, Some(a.clock.time_us()));
+        }
         a.conditional.wake.notify_one();
-    }
-
-    fn apply_prices(&mut self, a: &Account, g: &mut Group, now: i64, clearing: bool) {
-        let mut prices = self.prices.remove(&g.id).unwrap_or_default();
-        if g.bound_key != a.key {
-            g.block(now, "账户连接配置已变更，请核对保护归属");
-            return;
-        }
-        if prices.len() > PRICE_LIMIT {
-            g.block(now, "本组行情积压超限，需重新核对触发条件");
-        }
-        if clearing || !g.clear_id.is_empty() {
-            prices.clear();
-        }
-        g.reconcile_with_prices(&a.ledger.lock(), now, &mut prices);
-        for p in prices {
-            g.observe(p.at, p.stamp, p.price);
-        }
     }
 }
 
 impl Group {
+    fn apply_prices(&mut self, a: &Account, now: i64, mut prices: VecDeque<Observation>) {
+        if self.bound_key != a.key {
+            self.block(now, "账户连接配置已变更，请核对保护归属");
+            return;
+        }
+        if prices.len() > PRICE_LIMIT {
+            self.block(now, "本组行情积压超限，需重新核对触发条件");
+        }
+        self.reconcile_with_prices(&a.ledger.lock(), now, &mut prices);
+        for p in prices {
+            self.observe(p.at, p.stamp, p.price);
+        }
+    }
+
     fn collect(
         &mut self,
         book: &Resident,
@@ -487,6 +514,8 @@ impl Account {
         if generation != self.generation.load(Ordering::Acquire) {
             return Err(Error::unavailable("处理保护行情时账户会话已变化"));
         }
+        // 查询柜台期间可能又有推送锁定触发。先提交，再按相同版本核对。
+        b.flush_decisions(self)?;
         // 补查期间仍阻止同合约下单。使用同一把锁回放暂存行情、核对成交和保护数量，再允许重新授权。
         let mut rules = HashMap::new();
         if let Some(mut repaired) = w.repaired.take() {
@@ -511,7 +540,11 @@ impl Account {
             if let Some(lots) = rules.get(&g.symbol) {
                 g.lots = Some(lots.clone());
             }
-            b.apply_prices(self, &mut g, now, clearing);
+            let mut prices = b.prices.remove(&id).unwrap_or_default();
+            if clearing || !g.clear_id.is_empty() {
+                prices.clear();
+            }
+            g.apply_prices(self, now, prices);
             let live = self.symbol_open(&g.symbol);
             if clearing && g.active() && g.clear_id.is_empty() {
                 g.clear_id = progress.execution_id.clone().unwrap_or_default();
@@ -598,32 +631,7 @@ impl Account {
         }
         if !changes.is_empty() {
             b.unsaved = changes;
-            if let Err(e) = b.flush_decisions(self) {
-                // 即使落库失败，也不能让已触发合约沿用旧回调授权。恢复会同时检查未落库的决策。
-                self.residents.invalidate_decisions(
-                    |symbol| {
-                        b.unsaved
-                            .iter()
-                            .any(|g| g.symbol == symbol && g.blocks_orders(now))
-                    },
-                    Some(self.clock.time_us()),
-                );
-                let rows = b
-                    .unsaved
-                    .iter()
-                    .filter(|g| g.active())
-                    .map(|g| {
-                        Ok((
-                            g.id.clone(),
-                            g.revision,
-                            serde_json::to_string(&b.snapshot(g, None)?)?,
-                        ))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                // 即使磁盘不可写，也保留内存决策并禁止发单，下一轮先重试原事务。
-                let _ = store::stage(&self.path, self.account_id, &rows);
-                return Err(e);
-            }
+            b.flush_decisions(self)?;
         }
         // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
         b.check_coverage(self, now)?;
