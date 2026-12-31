@@ -376,7 +376,8 @@ impl Account {
             if let Some(c) = checkpoint.as_mut() {
                 c.paused = binding.paused;
             }
-            let spec = Spec::new(&assignment.owner, &symbol, role);
+            let mut spec = Spec::new(&assignment.owner, &symbol, role);
+            spec.bar_minutes = binding.bar_minutes;
             let plugin =
                 super::plugin::Adapter::new(self.owner.clone(), assignment, binding.clone());
             match self.start_resident(spec, checkpoint, plugin) {

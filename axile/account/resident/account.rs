@@ -113,7 +113,15 @@ impl Account {
 
     fn apply_depth(&self, leases: &mut Subscriptions, force: bool) -> Result<u64> {
         let revision = self.residents.revision.load(Ordering::Acquire);
-        let symbols = leases.union(self.monitored_symbols());
+        let stream = self.simulation_stream();
+        let mut symbols = self.monitored_symbols();
+        if stream.is_some() {
+            // 推送式本地柜台靠后续盘口撮合。下单者退出后，挂单仍是盘口的消费者。
+            self.ledger.read(|book| {
+                symbols.extend(book.session.active_keys().map(|key| key.0.clone()));
+            });
+        }
+        let symbols = leases.union(symbols);
         if !force
             && symbols == leases.applied
             && (symbols.is_empty() || revision == leases.revision)
@@ -121,7 +129,7 @@ impl Account {
             return Ok(revision);
         }
         let broker = self.broker()?;
-        if let Some(stream) = self.simulation_stream() {
+        if let Some(stream) = stream {
             stream.request("signal_subscribe", &json!({"symbols":symbols}), None, None)?;
             if symbols.is_empty() {
                 broker.host.quotes.clear_books();

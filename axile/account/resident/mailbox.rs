@@ -24,6 +24,7 @@ pub(super) struct State {
     sequence: u64,
     barrier: u64,
     stale_at: Option<i64>,
+    bars: Option<bars::Bars>,
     phase: Phase,
     subscribed: bool,
     queue: VecDeque<Pending>,
@@ -40,12 +41,13 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(checkpoint: Checkpoint) -> Self {
+    pub fn new(checkpoint: Checkpoint, bars: Option<bars::Bars>) -> Self {
         Self {
             epoch: 1,
             sequence: checkpoint.processed,
             barrier: u64::MAX,
             stale_at: None,
+            bars,
             phase: Phase::Reconciling,
             subscribed: false,
             queue: VecDeque::new(),
@@ -239,6 +241,41 @@ impl Slot {
         self.ready.notify_one();
     }
 
+    fn expire_quote(&self, s: &mut State, now: i64) {
+        if s.stale_at.is_some_and(|due| now >= due) {
+            self.revoke(s);
+            s.stale_at = None;
+            s.last_us = None;
+            if let Some(bars) = &mut s.bars {
+                bars.reset(now);
+            }
+            self.enqueue(s, Event::Stale, now);
+        }
+    }
+
+    fn sample(&self, s: &mut State, time_ms: i64, price: Option<f64>, now: i64) {
+        let Some(bars) = &mut s.bars else { return };
+        match bars.observe(&self.spec.symbol, time_ms.saturating_mul(1000), price) {
+            Ok(Some(bar)) => self.enqueue(s, Event::Bar(bar), now),
+            Ok(None) => (),
+            Err(e) => self.retire(s, Some(e.message)),
+        }
+    }
+
+    // 只有盘口不提供成交价的合约才取逐笔，逐笔不能刷新盘口授权。
+    pub(super) fn market_trade(&self, time_ms: i64, price: f64, now: i64) {
+        let mut s = self.state.lock().unwrap();
+        if s.synchronized()
+            && s.fresh(&self.spec, now)
+            && s.last
+                .as_deref()
+                .is_some_and(|q| bars::quote_price(q).is_none())
+        {
+            self.sample(&mut s, time_ms, Some(price), now);
+            self.wake.notify_one();
+        }
+    }
+
     pub fn push(&self, event: Event) {
         if matches!(event, Event::Position(None)) {
             return self.invalidate(None);
@@ -272,13 +309,13 @@ impl Slot {
                 if !s.synchronized() {
                     return;
                 }
-                if s.stale_at.is_some_and(|due| now >= due) {
-                    self.revoke(&mut s);
-                    self.enqueue(&mut s, Event::Stale, now);
-                }
+                self.expire_quote(&mut s, now);
                 let deadline = now.saturating_add(self.spec.quote_timeout_us);
                 s.stale_at = Some(q.valid_until_us.map_or(deadline, |end| end.min(deadline)));
                 s.last_us = Some(now);
+                if s.bars.is_some() && !q.valuation_reference {
+                    self.sample(&mut s, q.timestamp, bars::quote_price(q), now);
+                }
                 self.wake.notify_one();
             }
             Event::Position(p) => {
@@ -355,6 +392,9 @@ impl Slot {
             Phase::Running
         };
         s.stale_at = Some(now.saturating_add(self.spec.quote_timeout_us));
+        if let Some(bars) = &mut s.bars {
+            bars.reset(now);
+        }
         let checkpoint = s.checkpoint.clone();
         if !s.subscribed {
             s.subscribed = true;
@@ -410,15 +450,16 @@ impl Slot {
         if !s.synchronized() {
             return next;
         }
-        if let Some(end) = s.stale_at {
-            if end <= now {
-                self.revoke(&mut s);
-                s.stale_at = None;
-                s.last_us = None;
-                self.enqueue(&mut s, Event::Stale, now);
-            } else {
-                next = Some(next.map_or(end, |n| n.min(end)));
-            }
+        self.expire_quote(&mut s, now);
+        if let Some(bar) = s.bars.as_mut().and_then(|bars| bars.seal(now)) {
+            self.enqueue(&mut s, Event::Bar(bar), now);
+        }
+        for end in s
+            .stale_at
+            .into_iter()
+            .chain(s.bars.as_ref().and_then(bars::Bars::deadline))
+        {
+            next = Some(next.map_or(end, |n| n.min(end)));
         }
         let mut due = Vec::new();
         for (key, timer) in &s.checkpoint.timers {
@@ -566,7 +607,7 @@ impl Slot {
                 || !context.timers.is_empty()
                 || matches!(
                     input.event,
-                    Event::Reconciled { .. } | Event::Paused | Event::Resumed
+                    Event::Reconciled { .. } | Event::Bar(_) | Event::Paused | Event::Resumed
                 );
             if committed {
                 s.commit(&input, context, fired)?;

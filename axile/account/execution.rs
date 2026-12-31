@@ -424,7 +424,9 @@ impl Account {
     }
 
     pub(super) fn orders_changed(&self) {
-        if self.host.orders.load(std::sync::atomic::Ordering::Acquire) {
+        if self.host.orders.load(std::sync::atomic::Ordering::Acquire)
+            || self.simulation_stream().is_some()
+        {
             self.residents.refresh();
         }
         self.activity_changed();

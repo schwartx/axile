@@ -1,6 +1,8 @@
 //! Account-scoped subscribers. No plugin call, broker request or checkpoint I/O
 //! runs under the mailbox lock. Direct orders use the shared trading API and broker.
 mod account;
+mod bars;
+pub use bars::Bar;
 mod host;
 mod plugin;
 mod portfolio;
@@ -57,6 +59,7 @@ pub struct Spec {
     pub symbol: String,
     pub role: Role,
     pub quotes: Quotes,
+    pub bar_minutes: Option<u32>,
     pub capacity: usize,
     pub quote_timeout_us: i64,
     pub callback_timeout_us: i64,
@@ -69,6 +72,7 @@ impl Spec {
             symbol: symbol.into(),
             role,
             quotes: Quotes::Every,
+            bar_minutes: None,
             capacity: 1024,
             quote_timeout_us: 30_000_000,
             callback_timeout_us: 5_000_000,
@@ -129,6 +133,7 @@ pub enum Event {
     },
     Connection(bool),
     Quote(Arc<PriceData>),
+    Bar(Bar),
     Order(Arc<OrderRow>),
     Fill(Arc<TradeRow>),
     Position(Option<PositionQuantities>),
@@ -292,6 +297,7 @@ struct Registry {
 
 pub struct Runtime {
     binding: Option<(i64, super::Ledger)>,
+    market_schedule: MarketSchedule,
     clock: Arc<Clock>,
     registry: Mutex<Registry>,
     wake: Arc<Notify>,
@@ -305,6 +311,7 @@ impl Runtime {
         Self {
             clock,
             binding: None,
+            market_schedule: MarketSchedule::Unrestricted,
             revision: AtomicU64::new(0),
             registry: Mutex::default(),
             wake: Arc::default(),
@@ -313,9 +320,15 @@ impl Runtime {
         }
     }
 
-    pub(super) fn for_account(clock: Arc<Clock>, account: i64, ledger: super::Ledger) -> Self {
+    pub(super) fn for_account(
+        clock: Arc<Clock>,
+        account: i64,
+        ledger: super::Ledger,
+        market_schedule: MarketSchedule,
+    ) -> Self {
         let mut runtime = Self::new(clock);
         runtime.binding = Some((account, ledger));
+        runtime.market_schedule = market_schedule;
         runtime
     }
 
@@ -334,18 +347,21 @@ impl Runtime {
             || !(4..=65536).contains(&spec.capacity)
             || spec.callback_timeout_us <= 0
             || spec.quote_timeout_us <= 0
+            || spec.bar_minutes.is_some_and(|n| !(1..=1440).contains(&n))
             || spec.role == Role::Protection && spec.quotes != Quotes::Every
         {
             return Err(Error::invalid("常驻实例配置无效，保护实例需要逐帧行情"));
         }
         let account = self.binding.as_ref().map(|b| b.0);
-        let checkpoint = saved.unwrap_or_else(|| Checkpoint {
+        let mut checkpoint = saved.unwrap_or_else(|| Checkpoint {
             account,
             role: spec.role,
             id: spec.id.clone(),
             symbol: spec.symbol.clone(),
             ..Default::default()
         });
+        // 旧版插件适配器落库的封口计时器不含行情，恢复后只从新推送开始。
+        checkpoint.timers.remove("__axile_bar");
         if checkpoint.account != account
             || checkpoint.role != spec.role
             || checkpoint.id != spec.id
@@ -376,7 +392,11 @@ impl Runtime {
         }
         let slot = Arc::new(Slot {
             ledger: self.binding.as_ref().map(|b| b.1.clone()),
-            state: Mutex::new(State::new(checkpoint)),
+            state: Mutex::new(State::new(
+                checkpoint,
+                spec.bar_minutes
+                    .map(|minutes| bars::Bars::new(self.market_schedule, minutes)),
+            )),
             spec,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             clock: self.clock.clone(),
@@ -559,6 +579,19 @@ impl Runtime {
         }
         for (symbol, position) in positions {
             publish(symbol, Event::Position(Some(position)));
+        }
+    }
+
+    pub(super) fn market_trade(&self, symbol: &str, time_ms: i64, price: f64) {
+        use super::price::validation::{quote_time_error, FUTURE, MAX_AGE};
+        let now = self.clock.time_us();
+        if quote_time_error(time_ms, now as f64 / 1e6, MAX_AGE, FUTURE).is_some() {
+            return;
+        }
+        for slot in self.registry.lock().unwrap().slots.values() {
+            if slot.spec.bar_minutes.is_some() && slot.spec.symbol == symbol {
+                slot.market_trade(time_ms, price, now);
+            }
         }
     }
 

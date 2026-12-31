@@ -189,6 +189,7 @@ impl Account {
             clock.clone(),
             account_id,
             ledger.clone(),
+            market_schedule,
         ));
         ledger.attach_residents(Arc::downgrade(&residents));
         let conditional = conditional::Engine::load(&database, account_id)?;
