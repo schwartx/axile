@@ -21,37 +21,33 @@ enum AxileOperation { AX_START=0, AX_QUOTE=1, AX_PROGRESS=2, AX_ORDER=3, AX_LIMI
 typedef struct { const uint8_t *data; size_t len; } AxileBytes;
 typedef struct {
     uint32_t size, op;
-    uint64_t handle;
+    uint64_t request_id, handle; /* request_id must be nonzero */
     double deadline, quantity, price;
     uint32_t market, or_quote, blocked;
     char code[96], message[512];
-    uint64_t request_id; /* nonzero for submit, ignored by legacy request */
     uint32_t quote_scope; /* use a different slot per independent decision */
 } AxileRequestV1;
 typedef struct {
     uint32_t size, op;
-    uint64_t ticket, handle;
+    uint64_t request_id, handle; /* zero request_id on START, otherwise echoes submit */
     double now, start, tick, bid, ask, last;
     double price, initial_price, quantity, filled, pending, remaining, available;
     double initial, target, position[5], retry_after;
     uint32_t buy, closing, clearing, book_valid, confirmed, finished, blocked;
     char status[32], code[96], message[512];
-    uint64_t request_id; /* zero on START, otherwise echoes submit's id */
     uint32_t quote_scope;
 } AxileEventV1;
 /* The token is valid only during this on_event on its calling thread.
-   request is the original single-action API (ticket echoes token).
-   For concurrent use check host size, then submit distinct nonzero instance-local
-   ids. Results are serialized in driver order, never delivered inline. withdraw
+   Check host size, then submit distinct nonzero instance-local request ids.
+   Results are serialized in driver order, never delivered inline. withdraw
    suppresses an undelivered result, including one queued in the same batch.
    It does not cancel a resting order. Unknown ids return AX_STALE. AX_FINISH
-   ends the instance and withdraws all outstanding requests. Do not mix APIs. */
+   ends the instance and withdraws all outstanding requests. */
 typedef struct {
     uint32_t abi, size;
-    int32_t (*request)(uint64_t token, const AxileRequestV1 *);
-    int32_t (*extension)(uint64_t token, uint32_t id, uint32_t version, const void **out);
     int32_t (*submit)(uint64_t token, const AxileRequestV1 *);
     int32_t (*withdraw)(uint64_t token, uint64_t request_id);
+    int32_t (*extension)(uint64_t token, uint32_t id, uint32_t version, const void **out);
 } AxileHostV1;
 typedef struct {
     uint32_t abi, size;

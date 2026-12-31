@@ -46,30 +46,6 @@ fn scoped(token: u64, f: impl FnOnce(&mut Callback) -> i32) -> i32 {
         }
     })
 }
-unsafe extern "C" fn request(token: u64, r: *const Request) -> i32 {
-    scoped(token, |c| {
-        if !c.ids.is_empty() || !c.actions.is_empty() {
-            return INVALID;
-        }
-        // Legacy plugins may have been built before the concurrent tail was added.
-        const PREFIX: usize = std::mem::offset_of!(Request, request_id);
-        if r.is_null() || ((*r).size as usize) < PREFIX {
-            return INVALID;
-        }
-        let mut legacy = Request::default();
-        std::ptr::copy_nonoverlapping(
-            r.cast::<u8>(),
-            std::ptr::addr_of_mut!(legacy).cast::<u8>(),
-            PREFIX,
-        );
-        legacy.request_id = token;
-        let result = enqueue(c, legacy);
-        if result == 0 {
-            c.sealed = true;
-        }
-        result
-    })
-}
 unsafe extern "C" fn submit(token: u64, request: *const Request) -> i32 {
     scoped(token, |c| {
         if request.is_null() || (*request).size < std::mem::size_of::<Request>() as u32 {
@@ -124,7 +100,6 @@ unsafe extern "C" fn extension(token: u64, _: u32, _: u32, _: *mut *const c_void
 static HOST: Host = Host {
     abi: ABI,
     size: std::mem::size_of::<Host>() as u32,
-    request: Some(request),
     submit: Some(submit),
     withdraw: Some(withdraw),
     extension: Some(extension),

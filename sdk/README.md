@@ -58,8 +58,8 @@ Schema 使用 JSON Schema 的对象子集。支持 properties、required、addit
 ## 事件协议
 
 1. 宿主用 ABI 版本及结构容量初始化函数表，调用 axile_plugin_init 并核对全部必需函数、ID、版本。ABI v1 字段只允许在尾部追加。插件只能写入宿主声明的容量。每个库可以有多个实例。
-2. create 接收 UTF-8 参数 JSON、合约名和交易规则 JSON。首次 on_event 收到 AX_START，ticket 为零，包含买卖方向、开平、初始数量、目标、最小价位和宿主单调起点。
-3. 每次 on_event 可多次调用 host->submit 或 host->withdraw。回调成功退出后宿主才执行动作，立即完成的结果也排队交付。返回时必须明确 AX_FINISH 或至少保留一个未交付结果的请求。旧插件可继续使用 host->request，每次只提交一个动作，事件 ticket 回显当次 token。
+2. create 接收 UTF-8 参数 JSON、合约名和交易规则 JSON。首次 on_event 收到 AX_START，request_id 为零，包含买卖方向、开平、初始数量、目标、最小价位和宿主单调起点。
+3. 每次 on_event 可多次调用 host->submit 或 host->withdraw。回调成功退出后宿主才执行动作，立即完成的结果也排队交付。返回时必须明确 AX_FINISH 或至少保留一个未交付结果的请求。
 4. AX_QUOTE 返回买一、卖一、最新价和有效标志。报单关联原始决策帧。AX_PROGRESS 返回已成交、在途、剩余、可用量和持仓确认状态。position 数组依次为净仓、多仓、空仓、可平多、可平空，confirmed 为零时不可依赖这些数值。AX_ORDER 查询当前执行腿的逻辑委托。AX_TRADE 等待下一笔已核销成交。AX_WAIT_ORDER 可用 or_quote 同时观察新行情，status 包括 filled、cancelled、rejected、quote、timeout。AX_TIMER 和 AX_WAIT_QUOTE 使用同一宿主时钟。
 5. AX_LIMIT、AX_MARKET 和 AX_REPLACE 数量为零时由宿主按可用余量定量。先 AX_PREPARE_REPLACE，等待 cancelled 后重新读取行情，再用原句柄 AX_REPLACE。撤中成交、额度递延、成交归属、最小数量和发送授权由账户引擎处理。插件不得自行补算可报余额。deadline 使用绝对单调秒数，零不是无限等待。
 6. AX_TRACE 记录非敏感消息。AX_FINISH 正常结束，失败时填写 code、message、blocked。异步失败由宿主在事件中携带同类字段及 retry_after，负值表示没有重试建议。请求本身的负返回码表示无效输入、过期令牌、不支持能力或回调失败。扩展通过 extension 按编号和版本请求，v1 遇到未提供的能力返回 AX_UNSUPPORTED。

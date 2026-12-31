@@ -143,7 +143,6 @@ impl Task {
         let e = self.event;
         self.event = Event {
             op: r.op,
-            ticket: r.request_id,
             request_id: r.request_id,
             quote_scope: r.quote_scope,
             handle: r.handle,

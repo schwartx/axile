@@ -17,7 +17,7 @@ static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, con
     r.size = sizeof(r);
     r.request_id = e->request_id + 1;
     /* A token from the previous callback must never enqueue another action. */
-    if (s->last_token && host->request(s->last_token, &r) != AX_STALE) return AX_FAILED;
+    if (s->last_token && host->submit(s->last_token, &r) != AX_STALE) return AX_FAILED;
     s->last_token = token;
     r.handle = s->order;
     r.deadline = s->deadline;
