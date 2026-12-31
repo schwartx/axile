@@ -9,6 +9,7 @@ trace = bind_trace(__file__)
 
 def validate_algorithms(request: dict) -> None:
     """未加载的用户算法留到执行时确认。"""
+    from axile.algorithms.algorithm_loading import resolve_native_params
     from axile.algorithms.core.base import get_algorithm_metadata
 
     model = OrderParamModel(request["order_param_model"]) if request["order_param_model"] else None
@@ -20,6 +21,11 @@ def validate_algorithms(request: dict) -> None:
             # @trace 未指定有效的算法名称
             trace()
             raise FunctionInputError(f"{label}的 method 必须是非空字符串")
+        try:
+            if resolve_native_params(config, request["broker_type"], model or "") is not None:
+                continue
+        except (ValueError, TypeError) as exc:
+            raise FunctionInputError(f"{label}原生算法校验失败，{exc}") from exc
         try:
             meta = get_algorithm_metadata(method)
         except ValueError:

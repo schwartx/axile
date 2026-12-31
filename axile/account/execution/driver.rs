@@ -431,9 +431,8 @@ impl Run {
             for leg in batch.interrupts {
                 run.algorithms.interrupt(leg)?;
             }
-            if !batch.completed.is_empty() {
-                run.algorithms.deliver(batch.completed)?;
-            }
+            // A plugin can wake the account without producing a ledger notice.
+            run.algorithms.deliver(batch.completed)?;
             for cmd in batch.commands {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {

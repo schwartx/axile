@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "axile/brokers/local"]
+members = ["sdk/sys", "sdk/rust", "plugins/single-maker", "plugins/python", "core", "axile/brokers/local"]
 exclude = ["axile"]
 resolver = "2"
 
@@ -75,3 +75,8 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# A panic must be caught inside the SDK before returning through C.
+[profile.plugin]
+inherits = "release"
+panic = "unwind"

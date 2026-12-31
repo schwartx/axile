@@ -6,6 +6,7 @@ pub mod output;
 pub(super) use feed::Streams;
 mod control;
 pub mod driver;
+pub mod native;
 pub(crate) mod planning;
 pub mod pricing;
 mod trade;

@@ -1,0 +1,16 @@
+{
+  "id": "axile.single-maker.native",
+  "version": "1.0.0",
+  "method": "SINGLE-MAKER",
+  "kind": "algorithm",
+  "language": "rust",
+  "lifecycle": "task",
+  "library": "axile_single_maker",
+  "entry": "axile_plugin_init",
+  "abi_min": 1,
+  "abi_max": 1,
+  "models": ["offset", "position_side", "directional"],
+  "required": ["quote", "order", "limit", "cancel", "replace", "timer", "concurrent"],
+  "optional": ["market"],
+  "schema": "params.schema.json"
+}

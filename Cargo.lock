@@ -121,6 +121,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "axile-algorithm-python"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sys",
+ "pyo3",
+ "pyo3-build-config",
+ "serde_json",
+]
+
+[[package]]
 name = "axile-core"
 version = "0.1.0"
 dependencies = [
@@ -128,6 +138,7 @@ dependencies = [
  "async-stream",
  "axile-accounting",
  "axile-broker-abi",
+ "axile-plugin-sys",
  "axile-replay",
  "axile-storage",
  "axile-trace",
@@ -151,6 +162,22 @@ dependencies = [
  "tower",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "axile-plugin-sdk"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sys",
+ "futures-util",
+ "serde_json",
+]
+
+[[package]]
+name = "axile-plugin-sys"
+version = "1.0.0"
+dependencies = [
+ "bindgen",
 ]
 
 [[package]]
@@ -181,6 +208,16 @@ dependencies = [
  "sha2",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "axile-single-maker"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sdk",
+ "rust_decimal",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

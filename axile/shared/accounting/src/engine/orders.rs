@@ -1265,7 +1265,14 @@ impl TradingInstance {
                     Ok("withdrawn") => {
                         let handle = op.handle();
                         self.orders.leave.remove(&handle);
-                        if op.pieces.is_some() || !op.cancels.is_empty() {
+                        // 额度等待前已拆单，但尚未发出的意图没有柜台委托。
+                        // 只收回已获回执且归属本腿的部分，未发送的分片随 op 丢弃。
+                        if (op.pieces.is_some() || !op.cancels.is_empty())
+                            && book
+                                .owned_orders(self.orders.id, Some(handle))
+                                .next()
+                                .is_some()
+                        {
                             let mut cancel = Operation::new(0, Intent::Cancel(handle), now + 10.);
                             cancel.cancels = op.cancels;
                             self.orders.operations.push_front(cancel);

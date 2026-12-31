@@ -1,0 +1,1 @@
+{"type":"object","properties":{"method":{"type":"string"},"broker":{"type":"string"},"model":{"type":"string"}},"required":["method","broker","model"]}

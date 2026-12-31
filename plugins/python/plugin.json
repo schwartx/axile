@@ -1,0 +1,8 @@
+{
+  "id": "axile.algorithm.python", "version": "1.0.0", "kind": "algorithm",
+  "method": "*", "language": "python", "lifecycle": "task",
+  "library": "axile_algorithm_python", "entry": "axile_plugin_init",
+  "abi_min": 1, "abi_max": 1,
+  "required": ["concurrent", "quote", "order", "timer", "memory"],
+  "schema": "params.schema.json"
+}
