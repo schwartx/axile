@@ -550,6 +550,8 @@ unsafe extern "C" fn lookup(ctx: Ptr, name: S, data: S, reply: *const AxCall) ->
             .unwrap()
             .upgrade()
             .ok_or_else(|| Error::unavailable("账户已关闭"))?;
+        // 回调也可能来自常驻线程或外部行情线程。首次查合约参数会创建独立行情会话。
+        let _runtime = a.runtime.enter();
         let args = decode(&data)?;
         let name = text(&name)?;
         if name == "catalog" {

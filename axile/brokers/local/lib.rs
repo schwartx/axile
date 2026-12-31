@@ -212,18 +212,10 @@ impl Local {
 
     fn depth(&self, book: &mut Book, tick: &Value, c: &AxCall) -> Result<()> {
         let symbol = tick["symbol"].as_str().context("盘口缺少标的")?;
-        let q = &mut book.quotes[symbol];
-        ensure!(
-            book.contracts[symbol].is_object(),
-            "{symbol} 未准备合约规则"
-        );
         let id = tick["depth_id"].as_i64().context("缺少盘口编号")?;
+        let q = &mut book.quotes[symbol];
         if q["depth_id"].as_i64().is_some_and(|previous| id < previous) {
             return Ok(());
-        }
-        // 盘口推进撮合，估值时间仍由标记价和资金费事件推进。
-        for key in ["bids", "asks", "depth_id"] {
-            q[key] = tick[key].clone();
         }
         let pending: Vec<_> = book
             .records
@@ -232,6 +224,18 @@ impl Local {
             .filter(|(_, r)| r.pending && r.symbol == symbol)
             .map(|(i, _)| i)
             .collect();
+        if !pending.is_empty() {
+            ensure!(
+                q.is_object() && book.contracts[symbol].is_object(),
+                "{symbol} 挂单缺少行情或合约规则"
+            );
+        }
+        // 空仓策略可以先收盘口。单帧深度不能替代首次报单时查询的完整估值快照。
+        if q.is_object() {
+            for key in ["bids", "asks", "depth_id"] {
+                q[key] = tick[key].clone();
+            }
+        }
         for i in pending {
             let row = book.records[i].clone();
             // 行情线程可依次撮合多笔挂单。仅在本轮结算中恢复各自的下单归属。
