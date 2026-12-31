@@ -94,11 +94,31 @@ impl Account {
             .map(drop)
     }
 
+    fn monitored_symbols(&self) -> Vec<String> {
+        let mut symbols = self.residents.symbols();
+        symbols.extend(self.conditional.symbols());
+        symbols
+    }
+
+    // 仅没有推送通道的本地柜台需要主动采样。调仓查询、估值和页面同步不产生事件。
+    fn sample_market(&self) -> Result<()> {
+        let mut symbols = self.monitored_symbols();
+        symbols.sort();
+        symbols.dedup();
+        let live = symbols
+            .iter()
+            .filter(|s| self.symbol_open(s).unwrap_or(false))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !live.is_empty() {
+            self.broker()?.quotes(&live, QuoteUse::Sample)?;
+        }
+        Ok(())
+    }
+
     fn apply_depth(&self, leases: &mut Subscriptions, force: bool) -> Result<u64> {
         let revision = self.residents.revision.load(Ordering::Acquire);
-        let mut shared = self.residents.symbols();
-        shared.extend(self.conditional.symbols());
-        let symbols = leases.union(shared);
+        let symbols = leases.union(self.monitored_symbols());
         if !force && symbols == leases.applied && revision == leases.revision {
             return Ok(revision);
         }
@@ -266,25 +286,38 @@ impl Account {
     }
 
     pub(in crate::runtime) async fn maintain_residents(self: Arc<Self>) {
+        let mut next_sample = self.clock.time_us();
+        let mut retry = None;
         while self.active() {
-            self.residents.dirty.notified().await;
-            while self.active() {
+            let polling = self.plugin.manifest["signal"] == true
+                && (self.residents.watching() || self.conditional.has_active())
+                && self.config.lock().unwrap()["account_config"]["quote_source"]["kind"]
+                    != "broker";
+            let sync = tokio::select! {
+                _=self.residents.dirty.notified()=>true,
+                _=self.clock.wait_until(retry.unwrap_or_default()), if retry.is_some()=>true,
+                _=self.clock.wait_until(next_sample), if polling=>false,
+            };
+            let result = if sync {
                 let result = self.blocking(|a| a.sync_residents()).await;
+                retry = result
+                    .as_ref()
+                    .err()
+                    .map(|_| self.clock.time_us().saturating_add(1_000_000));
+                result
+            } else {
+                let result = self.blocking(|a| a.sample_market()).await;
+                next_sample = self.clock.time_us().saturating_add(1_000_000);
+                result
+            };
+            if sync || result.is_err() || retry.is_none() {
                 for slot in self.residents.slots() {
                     slot.subscription_error(result.as_ref().err().map(|e| e.message.as_str()));
                 }
-                match result {
-                    Ok(()) => break,
-                    Err(e) => {
-                        // @trace 常驻实例等待订阅或账户恢复
-                        trace!(e.message);
-                        let retry = self.clock.time_us().saturating_add(1_000_000);
-                        tokio::select! {
-                            _=self.residents.dirty.notified()=>(),
-                            _=self.clock.wait_until(retry)=>(),
-                        }
-                    }
-                }
+            }
+            if let Err(e) = result {
+                // @trace 常驻行情、订阅或账户恢复尚未完成
+                trace!(e.message);
             }
         }
     }

@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Mutex, MutexGuard,
     },
 };
 use tokio::sync::Notify;
@@ -228,33 +228,46 @@ impl Book {
         a.notify(Topic::ConditionalSummary);
         a.notify(Topic::ConditionalDetail);
     }
-    fn commit(&mut self, a: &Account, g: Group) -> Result<()> {
-        if g.revision > 0 && self.groups.get(&g.id) == Some(&g) {
-            return Ok(());
+}
+
+// 只有写入方排队等待 SQLite。行情回调和账户快照只拿 book，永远不拿 writer。
+type Locked<'a> = MutexGuard<'a, Book>;
+struct Writer<'a> {
+    account: &'a Account,
+    _serial: MutexGuard<'a, ()>,
+}
+
+impl<'a> Writer<'a> {
+    fn book(&self) -> Locked<'a> {
+        self.account.conditional.book.lock().unwrap()
+    }
+
+    fn commit(&self, b: Locked<'a>, g: Group) -> Result<Locked<'a>> {
+        if g.revision > 0 && b.groups.get(&g.id) == Some(&g) {
+            return Ok(b);
         }
-        self.commit_groups(a, vec![g])
+        self.commit_changes(b, vec![g], Allocations::new())
     }
-    fn commit_groups(&mut self, a: &Account, groups: Vec<Group>) -> Result<()> {
-        self.commit_changes(a, groups, Allocations::new())
-    }
+
     fn commit_changes(
-        &mut self,
-        a: &Account,
+        &self,
+        b: Locked<'a>,
         mut groups: Vec<Group>,
         changes: Allocations,
-    ) -> Result<()> {
+    ) -> Result<Locked<'a>> {
+        let a = self.account;
         // 仅持久化时投影到底层组记录。同向组共享一次版本校验和事务。
         if !changes.is_empty() {
             let mut updates = groups
                 .into_iter()
                 .map(|g| (g.id.clone(), g))
                 .collect::<BTreeMap<_, _>>();
-            for g in self.groups.values().filter(|g| !g.imported) {
+            for g in b.groups.values().filter(|g| !g.imported) {
                 let key = g.side();
                 let Some(next) = changes.get(&key) else {
                     continue;
                 };
-                if self.allocations.get(&key) == Some(next) {
+                if b.allocations.get(&key) == Some(next) {
                     continue;
                 }
                 updates
@@ -269,56 +282,68 @@ impl Book {
         }
         if groups
             .iter()
-            .any(|g| self.unsaved.iter().any(|pending| pending.id == g.id))
+            .any(|g| b.unsaved.iter().any(|pending| pending.id == g.id))
         {
             return Err(Error::unavailable("触发记录等待落库，暂停变更"));
         }
-        self.write_groups(a, groups, changes)
+        self.write_groups(b, groups, changes)
     }
-    fn flush_decisions(&mut self, a: &Account) -> Result<()> {
-        if self.unsaved.is_empty() {
-            return Ok(());
-        }
-        if let Err(e) = self.write_groups(a, self.unsaved.clone(), Allocations::new()) {
-            // 推送和定时决策共用故障恢复。正式事务失败时保留内存决定，尝试暂存原始证据。
-            let now = a.clock.ms();
-            a.residents.invalidate_decisions(
-                |symbol| {
-                    self.unsaved
+
+    fn flush_decisions(&self, mut b: Locked<'a>) -> Result<Locked<'a>> {
+        let a = self.account;
+        while !b.unsaved.is_empty() {
+            // 锁外提交期间，其他组仍可锁定触发。只确认这一批，不覆盖后来的决定。
+            let pending = b.unsaved.clone();
+            let n = pending.len();
+            b = match self.write_groups(b, pending, Allocations::new()) {
+                Ok(mut b) => {
+                    b.unsaved.drain(..n);
+                    b
+                }
+                Err(e) => {
+                    let b = self.book();
+                    let now = a.clock.ms();
+                    a.residents.invalidate_decisions(
+                        |symbol| {
+                            b.unsaved
+                                .iter()
+                                .any(|g| g.symbol == symbol && g.blocks_orders(now))
+                        },
+                        Some(a.clock.time_us()),
+                    );
+                    let rows = b
+                        .unsaved
                         .iter()
-                        .any(|g| g.symbol == symbol && g.blocks_orders(now))
-                },
-                Some(a.clock.time_us()),
-            );
-            let rows = self
-                .unsaved
-                .iter()
-                .filter(|g| g.active())
-                .map(|g| {
-                    Ok((
-                        g.id.clone(),
-                        g.revision,
-                        serde_json::to_string(&self.snapshot(g, None)?)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let _ = store::stage(&a.path, a.account_id, &rows);
-            return Err(e);
+                        .filter(|g| g.active())
+                        .map(|g| {
+                            Ok((
+                                g.id.clone(),
+                                g.revision,
+                                serde_json::to_string(&b.snapshot(g, None)?)?,
+                            ))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    drop(b);
+                    let _ = store::stage(&a.path, a.account_id, &rows);
+                    return Err(e);
+                }
+            };
         }
-        self.unsaved.clear();
-        Ok(())
+        Ok(b)
     }
+
     fn write_groups(
-        &mut self,
-        a: &Account,
+        &self,
+        mut b: Locked<'a>,
         mut groups: Vec<Group>,
         changes: Allocations,
-    ) -> Result<()> {
+    ) -> Result<Locked<'a>> {
+        let a = self.account;
         let mut rows = Vec::with_capacity(groups.len());
         let now_us = a.clock.time_us();
         let now = now_us.div_euclid(1000);
         for g in &mut groups {
-            let old = self.groups.get(&g.id);
+            let old = b.groups.get(&g.id);
             let revoke = old.is_some_and(|previous| previous.blocks_orders(now))
                 != g.blocks_orders(now)
                 || g.taken() && !old.is_some_and(Group::taken);
@@ -331,11 +356,25 @@ impl Book {
                 execution: &g.execution,
                 taken: g.took_over(),
                 revoke_us: revoke.then_some(now_us),
-                document: serde_json::to_string(&self.snapshot(g, Some(&changes))?)?,
+                document: serde_json::to_string(&b.snapshot(g, Some(&changes))?)?,
             });
         }
-        store::commit(&a.path, a.account_id, &rows)?;
-        self.allocations.extend(changes);
+        // 版本切换中沿用原有的逐组行情队列。成功以新版本回放，失败仍以旧版本回放。
+        for row in &rows {
+            if b.groups.contains_key(row.id) {
+                b.prices.entry(row.id.to_owned()).or_default();
+            }
+        }
+        drop(b);
+        let committed = store::commit(&a.path, a.account_id, &rows);
+        let mut b = self.book();
+        for row in &rows {
+            if b.prices.get(row.id).is_some_and(VecDeque::is_empty) {
+                b.prices.remove(row.id);
+            }
+        }
+        committed?;
+        b.allocations.extend(changes);
         // 与授权、恢复共用条件单锁。落库和内存使用同一批撤权决定。
         for row in rows {
             if let Some(cutoff) = row.revoke_us {
@@ -345,36 +384,37 @@ impl Book {
         }
         for g in groups {
             if g.took_over() {
-                self.taken_symbols.insert(g.symbol.clone());
+                b.taken_symbols.insert(g.symbol.clone());
             }
             if g.active() {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
-                    self.waits.remove(&g.id);
+                    b.waits.remove(&g.id);
                 }
-                self.groups.insert(g.id.clone(), g);
+                b.groups.insert(g.id.clone(), g);
             } else {
-                self.groups.remove(&g.id);
-                self.prices.remove(&g.id);
-                if self.recovering.contains_key(&g.symbol)
-                    && !self
+                b.groups.remove(&g.id);
+                b.prices.remove(&g.id);
+                if b.recovering.contains_key(&g.symbol)
+                    && !b
                         .groups
                         .values()
                         .any(|other| !other.imported && other.symbol == g.symbol)
                 {
-                    self.recovering.remove(&g.symbol);
+                    b.recovering.remove(&g.symbol);
                     a.residents.refresh();
                 }
-                self.release_allocation(&g);
-                self.latest.remove(&g.id);
-                self.warnings.remove(&g.id);
-                self.waits.remove(&g.id);
+                b.release_allocation(&g);
+                b.latest.remove(&g.id);
+                b.warnings.remove(&g.id);
+                b.waits.remove(&g.id);
             }
         }
-        a.conditional
-            .active
-            .store(!self.groups.is_empty(), Ordering::Release);
-        self.changed(a);
-        Ok(())
+        let active = !b.groups.is_empty();
+        if a.conditional.active.swap(active, Ordering::AcqRel) != active {
+            a.residents.refresh();
+        }
+        b.changed(a);
+        Ok(b)
     }
 }
 
@@ -392,6 +432,7 @@ pub fn offline(path: &str, id: i64, detail: bool) -> Result<pb::AccountUpdate> {
 
 pub struct Engine {
     pub(super) book: Mutex<Book>,
+    writer: Mutex<()>,
     active: AtomicBool,
     pub(super) wake: Notify,
 }
@@ -402,6 +443,7 @@ impl Engine {
         Ok(Self {
             active: AtomicBool::new(!book.groups.is_empty()),
             book: Mutex::new(book),
+            writer: Mutex::new(()),
             wake: Notify::new(),
         })
     }
@@ -437,9 +479,16 @@ impl Engine {
 }
 
 impl Account {
+    fn protection_writer(&self) -> Writer<'_> {
+        Writer {
+            account: self,
+            _serial: self.conditional.writer.lock().unwrap(),
+        }
+    }
+
     pub(super) fn conditional_clear(&self, execution: &str) -> Result<()> {
-        let mut b = self.conditional.book.lock().unwrap();
-        b.flush_decisions(self)?;
+        let writer = self.protection_writer();
+        let b = writer.flush_decisions(writer.book())?;
         let mut changes = vec![];
         for mut g in b.groups.values().cloned() {
             if g.imported || g.clear_id == execution {
@@ -450,7 +499,7 @@ impl Account {
             changes.push(g);
         }
         if !changes.is_empty() {
-            b.commit_groups(self, changes)?;
+            drop(writer.commit_changes(b, changes, Allocations::new())?);
         }
         Ok(())
     }
@@ -485,14 +534,15 @@ impl Account {
             .transpose()
     }
     fn update_group<T>(&self, id: &str, f: impl FnOnce(&mut Group) -> Result<T>) -> Result<T> {
-        let mut b = self.conditional.book.lock().unwrap();
+        let writer = self.protection_writer();
+        let b = writer.book();
         let mut g = b
             .groups
             .get(id)
             .cloned()
             .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
         let output = f(&mut g)?;
-        b.commit(self, g)?;
+        drop(writer.commit(b, g)?);
         Ok(output)
     }
     fn exit_cap(&self, symbol: &str) -> Result<Option<u64>> {
@@ -624,17 +674,20 @@ impl Account {
             g.lots = Some(lots);
             groups.push(g);
         }
-        let mut b = self.conditional.book.lock().unwrap();
+        let writer = self.protection_writer();
+        let b = writer.book();
         for g in &groups {
             owner.check(&g.symbol)?;
         }
-        b.register(self, groups, portfolio.is_some())?;
+        let changes = b.assign_groups(self, &mut groups, portfolio.is_some())?;
+        drop(writer.commit_changes(b, groups, changes)?);
         self.conditional.wake.notify_one();
         Ok(())
     }
     pub(super) fn cancel_protection(&self, source: Source<'_>, id: &str) -> Result<()> {
         self.current()?;
-        let mut b = self.conditional.book.lock().unwrap();
+        let writer = self.protection_writer();
+        let b = writer.book();
         let mut g = b
             .groups
             .get(id)
@@ -651,7 +704,7 @@ impl Account {
             return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
         }
         g.finish(self.clock.ms(), State::Cancelled, "来源实例撤销保护");
-        b.commit(self, g)?;
+        drop(writer.commit(b, g)?);
         self.conditional.wake.notify_one();
         Ok(())
     }
@@ -684,20 +737,21 @@ impl Account {
         })?;
         g.lots = Some(lots);
         let id = g.id.clone();
-        let mut b = self.conditional.book.lock().unwrap();
+        let writer = self.protection_writer();
+        let b = writer.book();
         owner.check(symbol)?;
-        b.register(self, vec![g], false)?;
+        let changes = b.assign_groups(self, std::slice::from_mut(&mut g), false)?;
+        let mut b = writer.commit_changes(b, vec![g], changes)?;
         b.sending.insert(id.clone());
         self.conditional.wake.notify_one();
         Ok(id)
     }
     pub(super) fn protection_took_over(&self, run: &str, symbol: &str) -> Result<bool> {
-        let mut b = self.conditional.book.lock().unwrap();
-        if b.unsaved.iter().any(|g| g.symbol == symbol) {
-            b.flush_decisions(self)?;
-        }
-        Ok(b.taken_symbols.contains(symbol)
-            && store::taken(&self.path, self.account_id, symbol, run)?)
+        let writer = self.protection_writer();
+        let b = writer.flush_decisions(writer.book())?;
+        let taken = b.taken_symbols.contains(symbol);
+        drop(b);
+        Ok(taken && store::taken(&self.path, self.account_id, symbol, run)?)
     }
     pub(super) fn authorize_parent(
         &self,
@@ -712,15 +766,15 @@ impl Account {
         if clear {
             return begin();
         }
-        let mut b = self.conditional.book.lock().unwrap();
-        b.require_decided(symbol, attached)?;
+        let writer = self.protection_writer();
         if let Source::Execution(run) = source {
-            if b.taken_symbols.contains(symbol)
-                && store::taken(&self.path, self.account_id, symbol, run)?
-            {
+            let taken = writer.book().taken_symbols.contains(symbol);
+            if taken && store::taken(&self.path, self.account_id, symbol, run)? {
                 return Err(Error::unavailable("原任务已被条件单接管"));
             }
         }
+        let mut b = writer.book();
+        b.require_decided(symbol, attached)?;
         if b.blocks_orders(symbol, self.clock.ms()) {
             return Err(Error::unavailable("条件单接管中，禁止继续报单"));
         }
@@ -741,7 +795,12 @@ impl Account {
                 .ok_or_else(|| Error::unavailable("主单保护已失效"))?;
             g.parent = id.into();
             g.log(self.clock.ms(), format!("主单发送授权 {id}"));
-            b.commit(self, g)?;
+            b = writer.commit(b, g)?;
+            // 主单授权落库期间其他组可能触发。最后一次检查与账本登记仍不可分割。
+            b.require_decided(symbol, attached)?;
+            if b.blocks_orders(symbol, self.clock.ms()) {
+                return Err(Error::unavailable("条件单接管中，禁止继续报单"));
+            }
         }
         // 触发决策和本地发送登记互斥。登记后释放锁，柜台调用及回报不持锁。
         begin()

@@ -135,18 +135,15 @@ impl Book {
     }
 
     // 保护已有持仓和随主单挂保护走同一分配路径。未成交的主单不认领已有持仓。
-    pub(super) fn register(
-        &mut self,
+    pub(super) fn assign_groups(
+        &self,
         a: &Account,
-        mut groups: Vec<Group>,
+        groups: &mut [Group],
         portfolio: bool,
-    ) -> Result<()> {
-        if groups.is_empty() {
-            return Ok(());
-        }
+    ) -> Result<Allocations> {
         let mut ids = HashSet::new();
         let mut sides = BTreeMap::new();
-        for g in &mut groups {
+        for g in groups {
             self.require_decided(&g.symbol, None)?;
             if self.recovering.contains_key(&g.symbol) {
                 return Err(Error::unavailable("同合约保护尚未核清，暂不可分配"));
@@ -164,7 +161,7 @@ impl Book {
                 changes.insert(key, side);
             }
         }
-        self.commit_changes(a, groups, changes)
+        Ok(changes)
     }
 
     fn assign(
@@ -361,7 +358,11 @@ impl Book {
         Action::Exit
     }
 
-    pub(super) fn check_coverage(&mut self, a: &Account, now: i64) -> Result<()> {
+    pub(super) fn check_coverage(
+        &self,
+        a: &Account,
+        now: i64,
+    ) -> Result<(Vec<Group>, Allocations)> {
         let mut sides = HashMap::new();
         for g in self.groups.values().filter(|g| !g.imported) {
             sides.entry(g.side()).or_insert_with(Vec::new).push(g);
@@ -406,10 +407,7 @@ impl Book {
                 }
             }
         }
-        if !updates.is_empty() || !changes.is_empty() {
-            self.commit_changes(a, updates, changes)?;
-        }
-        Ok(())
+        Ok((updates, changes))
     }
 }
 

@@ -229,6 +229,14 @@ impl Resident {
         )
     }
 
+    /// 部分成交和终态都可能先于逐笔到达。按单查询，避免逐帧扫描账户全部委托。
+    pub fn missing_trades(&self, key: &Key) -> bool {
+        self.account
+            .orders
+            .get(key)
+            .is_some_and(|order| order.read().gap() == Some(crate::order_state::Gap::Trades))
+    }
+
     pub fn missing_orders(&self) -> Vec<(&str, &str)> {
         self.account
             .missing_orders()

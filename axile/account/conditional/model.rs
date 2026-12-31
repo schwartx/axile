@@ -468,7 +468,7 @@ impl Group {
     }
     pub fn pending_reason(&self) -> Option<&str> {
         if self.awaiting_fills {
-            Some("委托已终结，等待核对逐笔成交")
+            Some("委托累计量与逐笔成交尚未核清")
         } else if self.cancel_rejected {
             Some("柜台拒绝撤单，请核对原委托，等待终态前不重复撤单")
         } else if self.uncertain_cancel.is_some() {

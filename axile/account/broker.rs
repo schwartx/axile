@@ -43,8 +43,16 @@ fn decode(data: &S) -> Result<Value> {
 pub enum QuoteUse {
     Planning,
     Snapshot,
+    Sample,
     Execution,
     Valuation,
+}
+
+#[derive(Clone, Copy)]
+enum QuoteSource {
+    Push,
+    Sample,
+    Query,
 }
 
 pub(super) struct Host {

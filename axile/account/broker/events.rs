@@ -46,7 +46,7 @@ impl Host {
         &self,
         a: &Account,
         mut q: PriceData,
-        pushed: bool,
+        source: QuoteSource,
     ) -> Result<Option<PriceData>> {
         let settlement = a.plugin.manifest["settlement_queries"] == true;
         if settlement {
@@ -59,17 +59,27 @@ impl Host {
             }
         }
         let at = a.clock.time_us();
+        let pushed = !matches!(source, QuoteSource::Query);
         let protected = pushed && a.conditional.has_active();
         let resident = pushed && a.residents.interested(&q.row.0);
-        let validation = ((protected || resident) && q.freshness_error(at as f64 / 1e6).is_none())
-            .then(|| crate::runtime::price::validation::Validation::push(a, at));
+        let validation = ((protected || resident)
+            && !q.valuation_reference
+            && q.valid_until_us.is_none_or(|until| at < until)
+            && q.freshness_error(at as f64 / 1e6).is_none())
+        .then(|| crate::runtime::price::validation::Validation::push(a, at));
         // 推送进入共享缓存到保护判断完成之间，不能有报单越过 authorize_parent。
         let monitor =
             protected && validation.is_some() && matches!(a.symbol_open(&q.row.0), Ok(true));
         let mut groups = monitor.then(|| a.conditional.book.lock().unwrap());
-        if !self.quotes.apply(&mut q, settlement) {
+        let accepted = if pushed {
+            self.quotes
+                .observe(&mut q, settlement, matches!(source, QuoteSource::Sample))
+        } else {
+            self.quotes.apply(&mut q, settlement)
+        };
+        if !accepted {
             // 本地柜台按本次查询的盘口撮合，不能用宿主缓存掩盖行情回退。
-            if a.plugin.manifest["signal"] == true {
+            if a.plugin.manifest["signal"] == true && !matches!(source, QuoteSource::Sample) {
                 return Err(Error::unavailable(format!("{} 模拟行情时间回退", q.row.0)));
             }
             return Ok(self.quotes.get(&q.row.0));
@@ -268,7 +278,7 @@ unsafe extern "C" fn on_trade(ctx: Ptr, r: *const AxTrade, o: *const AxOrder) ->
 unsafe extern "C" fn on_quote(ctx: Ptr, r: *const AxQuote) -> i32 {
     deliver(ctx, |host, a| {
         let q = r.as_ref().ok_or_else(|| Error::invalid("缺少行情回报"))?;
-        host.accept_quote(a, rows::quote(q, &host.clock)?, true)
+        host.accept_quote(a, rows::quote(q, &host.clock)?, QuoteSource::Push)
             .map(drop)
     })
 }
@@ -389,7 +399,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
         };
         return deliver(target.host.callbacks.ctx, |host, a| {
             for q in result?.quotes {
-                host.accept_quote(a, q, true)?;
+                host.accept_quote(a, q, QuoteSource::Push)?;
             }
             Ok(())
         });

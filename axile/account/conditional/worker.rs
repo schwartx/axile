@@ -1,9 +1,5 @@
 use super::*;
-use crate::runtime::{
-    broker::{Broker, QuoteUse},
-    ledger::Ledger,
-    price::validation::Validation,
-};
+use crate::runtime::{broker::Broker, ledger::Ledger, price::validation::Validation};
 use axile_accounting::activity;
 use std::sync::Arc;
 
@@ -19,7 +15,8 @@ const PRICE_LIMIT: usize = 8192;
 impl Book {
     fn price_session(&mut self, generation: u64) {
         if self.price_generation != generation {
-            self.prices.clear();
+            // 留下正在提交的组占位，旧会话的行情不能跨代回放。
+            self.prices.values_mut().for_each(VecDeque::clear);
             self.price_generation = generation;
         }
     }
@@ -67,7 +64,11 @@ impl Book {
             } else {
                 // 同批新成交可能改变止损线，沿用回放时的逐笔边界。
                 let mut next = g.clone();
-                next.apply_prices(&a.ledger, &a.key, at, VecDeque::from([sample]));
+                let mut prices = VecDeque::from([sample]);
+                next.apply_prices(&a.ledger, &a.key, at, &mut prices);
+                if !prices.is_empty() {
+                    self.prices.insert(g.id.clone(), prices);
+                }
                 next
             };
             if next.blocks_orders(at) {
@@ -93,17 +94,22 @@ impl Group {
         ledger: &Ledger,
         account_key: &str,
         now: i64,
-        mut prices: VecDeque<Observation>,
+        prices: &mut VecDeque<Observation>,
     ) {
         if self.bound_key != account_key {
+            prices.clear();
             self.block(now, "账户连接配置已变更，请核对保护归属");
             return;
         }
         if prices.len() > PRICE_LIMIT {
+            prices.clear();
             self.block(now, "本组行情积压超限，需重新核对触发条件");
         }
-        self.reconcile_with_prices(&ledger.lock(), now, &mut prices);
-        for p in prices {
+        self.reconcile_with_prices(&ledger.lock(), now, prices);
+        if self.awaiting_fills && !self.entry_done {
+            return;
+        }
+        for p in prices.drain(..) {
             self.evaluate(p.at, Some((p.stamp, p.price)));
         }
     }
@@ -117,6 +123,11 @@ impl Group {
         prices: &mut VecDeque<Observation>,
     ) -> bool {
         let key = (self.symbol.clone(), id.to_owned());
+        // 缺逐笔时无法确定这一帧对应的均价。整批保留到成交边界可信后再排序。
+        if opening && book.missing_trades(&key) {
+            self.awaiting_fills = true;
+            return false;
+        }
         let expected = if opening == self.long {
             activity::BUY
         } else {
@@ -319,7 +330,6 @@ struct Worker {
     generation: Option<u64>,
     symbols: Vec<String>,
     next_sample: i64,
-    next_quote: i64,
     next_repair: i64,
     repaired: Option<Recovery>,
     dirty: bool,
@@ -460,11 +470,10 @@ impl Account {
         Ok(result)
     }
     fn protect_cycle(&self, w: &mut Worker) -> Result<()> {
-        self.conditional
-            .book
-            .lock()
-            .unwrap()
-            .flush_decisions(self)?;
+        {
+            let writer = self.protection_writer();
+            drop(writer.flush_decisions(writer.book())?);
+        }
         let generation = self.generation.load(Ordering::Acquire);
         let simulation = self.plugin.manifest["signal"] == true;
         if simulation && self.broker().is_err() {
@@ -494,39 +503,19 @@ impl Account {
             };
             self.refresh_depth()?;
             w.symbols = keys;
-            w.next_quote = self.clock.ms() + 1000;
         }
         let now = self.clock.ms();
-        // 无推送的模拟柜台按业务钟取快照；暂停组合不影响独立持仓保护。
-        if self.plugin.manifest["signal"] == true
-            && self.simulation_stream().is_none()
-            && now >= w.next_quote
-            && !w.symbols.is_empty()
-            && progress.execution_id.is_none()
-        {
-            w.next_quote = now + 1000;
-            let symbols = w
-                .symbols
-                .iter()
-                .filter(|s| self.symbol_open(s).unwrap_or(false))
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            if !symbols.is_empty() {
-                broker.quotes(&symbols, QuoteUse::Snapshot)?;
-            }
-        }
         self.conditional_status("running", "");
         let v = Validation::new(self);
         let healthy = broker.state()?.market_available();
         let mut queue = Vec::new();
         let mut changes = Vec::new();
         // 一轮决策与分配、清仓接管互斥，不能在版本竞争时丢掉已经取出的行情。
-        let mut b = self.conditional.book.lock().unwrap();
+        let writer = self.protection_writer();
+        let mut b = writer.flush_decisions(writer.book())?;
         if generation != self.generation.load(Ordering::Acquire) {
             return Err(Error::unavailable("处理保护行情时账户会话已变化"));
         }
-        // 查询柜台期间可能又有推送锁定触发。先提交，再按相同版本核对。
-        b.flush_decisions(self)?;
         // 补查期间仍阻止同合约下单。使用同一把锁回放暂存行情、核对成交和保护数量，再允许重新授权。
         let mut rules = HashMap::new();
         if let Some(mut repaired) = w.repaired.take() {
@@ -555,7 +544,10 @@ impl Account {
             if clearing || !g.clear_id.is_empty() {
                 prices.clear();
             }
-            g.apply_prices(&self.ledger, &self.key, now, prices);
+            g.apply_prices(&self.ledger, &self.key, now, &mut prices);
+            if !prices.is_empty() {
+                b.prices.insert(id.clone(), prices);
+            }
             let live = self.symbol_open(&g.symbol);
             if clearing && g.active() && g.clear_id.is_empty() {
                 g.clear_id = progress.execution_id.clone().unwrap_or_default();
@@ -583,7 +575,7 @@ impl Account {
                     match broker
                         .host
                         .quotes
-                        .get(&g.symbol)
+                        .last_event(&g.symbol)
                         .map(|q| g.checked_price(&q, &v).map(|price| (q.timestamp, price)))
                     {
                         Some(Ok((stamp, price))) => {
@@ -591,7 +583,6 @@ impl Account {
                                 || (stamp == g.price_since && g.parent.is_empty())
                             {
                                 latest = Some(price);
-                                g.evaluate(now, Some((stamp, price)));
                             } else if g.opened > EPS {
                                 warning = Some("等待成交后的有效行情".into());
                             }
@@ -603,7 +594,10 @@ impl Account {
             } else if let Err(e) = live {
                 warning = Some(e.message)
             }
-            g.evaluate(now, None);
+            // 价格只由入站事件驱动。不能让较晚的到期事件抢走积压行情中的首次命中。
+            if !g.awaiting_fills {
+                g.evaluate(now, None);
+            }
             if let Some(exit) = g
                 .exits
                 .last()
@@ -641,12 +635,16 @@ impl Account {
             }
         }
         if !changes.is_empty() {
-            b.unsaved = changes;
-            b.flush_decisions(self)?;
+            b.unsaved.extend(changes);
+            b = writer.flush_decisions(b)?;
         }
         // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
-        b.check_coverage(self, now)?;
+        let (updates, allocations) = b.check_coverage(self, now)?;
+        if !updates.is_empty() || !allocations.is_empty() {
+            b = writer.commit_changes(b, updates, allocations)?;
+        }
         drop(b);
+        drop(writer);
         queue.sort_by_key(|(entry_done, _)| *entry_done);
         for (_, id) in queue {
             if !self.active() {
@@ -670,14 +668,36 @@ impl Account {
             }
         }
         // 已核清合约先处理触发、撤单和退出。补查只重试受影响合约，不能重置整轮行情。
-        if now >= w.next_repair
-            && progress.execution_id.is_none()
-            && !self.conditional.book.lock().unwrap().recovering.is_empty()
-        {
-            if let Ok(_slot) = self.reserve() {
-                w.repaired = Some(self.restore_protection(&broker, generation, false)?);
-                w.next_repair = self.clock.ms() + 1000;
-                self.conditional.wake.notify_one();
+        if now >= w.next_repair && progress.execution_id.is_none() {
+            let (recovering, gaps) = {
+                let b = self.conditional.book.lock().unwrap();
+                let gaps = b
+                    .groups
+                    .values()
+                    .filter(|g| {
+                        !g.imported && g.awaiting_fills && !b.recovering.contains_key(&g.symbol)
+                    })
+                    .map(|g| g.symbol.clone())
+                    .collect::<HashSet<_>>();
+                (!b.recovering.is_empty(), gaps)
+            };
+            if recovering || !gaps.is_empty() {
+                if let Ok(_slot) = self.reserve() {
+                    w.next_repair = self.clock.ms() + 1000;
+                    if recovering {
+                        w.repaired = Some(self.restore_protection(&broker, generation, false)?);
+                    }
+                    // 同一会话也可能只收到累计量。无人看盘时主动补查，失败保留本组积压。
+                    for symbol in gaps {
+                        if let Err(e) = self.risk.scoped(self, "order_query", || {
+                            broker.repair_order_gaps(self, |s| s == symbol)
+                        }) {
+                            // @trace 条件单等待补齐逐笔
+                            trace!(symbol, e.message);
+                        }
+                    }
+                    self.conditional.wake.notify_one();
+                }
             }
         }
         if w.dirty && now >= w.next_sample {

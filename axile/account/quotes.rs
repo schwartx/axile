@@ -12,30 +12,34 @@ pub struct Entry {
     pub book: Option<PriceData>,
     pub last: Option<PriceData>,
     pub mark: Option<(f64, i64)>,
+    // 查询可以刷新报单参考价，但不能推进推送水位或伪造订阅健康。
+    event: Option<PriceData>,
 }
 
 impl Entry {
+    fn ahead(q: &PriceData) -> bool {
+        q.received_at > 0.
+            && q.timestamp as f64 > (q.received_at + super::price::validation::FUTURE) * 1000.
+    }
+
     // CTP 同一交易所时间只接收一次。其他柜台允许在同一毫秒补全盘口。
+    fn newer(quote: &PriceData, old: &Option<PriceData>, strict: bool) -> bool {
+        old.as_ref().is_none_or(|previous| {
+            Self::ahead(previous)
+                || quote.timestamp > previous.timestamp
+                || (!strict && quote.timestamp == previous.timestamp)
+        })
+    }
+
     pub fn update(&mut self, quote: &mut PriceData, strict: bool) -> bool {
-        let ahead = |q: &PriceData| {
-            q.received_at > 0.
-                && q.timestamp as f64 > (q.received_at + super::price::validation::FUTURE) * 1000.
-        };
-        let newer = |old: &Option<PriceData>| {
-            old.as_ref().is_none_or(|previous| {
-                ahead(previous)
-                    || quote.timestamp > previous.timestamp
-                    || (!strict && quote.timestamp == previous.timestamp)
-            })
-        };
-        if !newer(&self.book) {
+        if !Self::newer(quote, &self.book, strict) {
             return false;
         }
         if quote.row.1.is_finite()
             && quote.row.1 > 0.
-            && newer(&self.last)
+            && Self::newer(quote, &self.last, strict)
             && quote.timestamp > 0
-            && !ahead(quote)
+            && !Self::ahead(quote)
         {
             self.last = Some(quote.clone());
         }
@@ -115,6 +119,30 @@ impl Quotes {
     pub fn apply(&self, quote: &mut PriceData, strict: bool) -> bool {
         self.lock().apply(quote, strict)
     }
+    pub(super) fn observe(&self, quote: &mut PriceData, strict: bool, sample: bool) -> bool {
+        let mut cache = self.lock();
+        let entry = cache.rows.entry(quote.row.0.clone()).or_default();
+        if !Entry::newer(quote, &entry.event, strict)
+            || sample
+                && entry.event.as_ref().is_some_and(|p| {
+                    p.timestamp == quote.timestamp
+                        && p.row == quote.row
+                        && p.sim_seq == quote.sim_seq
+                })
+        {
+            return false;
+        }
+        // 同时间的真实推送优先于快照。更早的推送仍可供逐帧决策，但不能回滚最新盘口。
+        let updated = entry.update(quote, false);
+        entry.event = Some(quote.clone());
+        if updated {
+            cache.changed(&quote.row.0);
+        }
+        true
+    }
+    pub(super) fn last_event(&self, symbol: &str) -> Option<PriceData> {
+        self.lock().rows.get(symbol)?.event.clone()
+    }
     pub fn get(&self, symbol: &str) -> Option<PriceData> {
         self.lock().rows.get(symbol)?.book.clone()
     }
@@ -156,6 +184,7 @@ impl Quotes {
         cache.rows.retain(|_, r| {
             r.book = None;
             r.last = None;
+            r.event = None;
             r.mark.is_some()
         });
     }
