@@ -334,7 +334,6 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let ledger = &a.ledger;
     let (conversion, instrument, algorithm, tick, reduction_id) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
@@ -407,19 +406,15 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             run.inputs.trigger == "empty_positions",
             group.as_deref(),
             id,
-            (sub.offset != "open").then_some(!sub.buy),
-            |protection| {
-                let driver = run.engine.driver();
-                let mut book = ledger.lock();
-                if let Some(groups) = protection {
-                    groups.check_reduction(&book, symbol, sub, &a.key, a.clock.shanghai())?;
-                }
+            sub,
+            || run.engine.driver(),
+            |driver, book| {
                 let _view = b.portfolio_orders(Some(symbol))?;
                 if group.is_some() {
                     book.attach_parent(symbol, cmd.ticket)?;
                 }
                 driver
-                    .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
+                    .begin_send(book, &run.key, cmd, id, multiplier, clock.monotonic())
                     .map_err(|f| Error::blocked(&f.code, f.message))
             },
         )

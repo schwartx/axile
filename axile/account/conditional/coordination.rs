@@ -81,7 +81,7 @@ impl Coverage {
 }
 
 // 同一账户、合约和方向只有一份底仓。组合减仓按执行编号累计，不能按保护组重复抵扣。
-type Side = (String, bool);
+pub(super) type Side = (String, bool);
 pub(super) type Allocations = HashMap<Side, Allocation>;
 
 #[derive(Clone, Default, PartialEq, serde::Serialize)]
@@ -318,10 +318,14 @@ impl Book {
             .values()
             .filter(|g| &g.symbol == symbol && g.long == *long)
         {
-            let mut g = prior.clone();
-            if !g.entry_done && !g.parent.is_empty() {
-                g.reconcile(ledger, now.timestamp_millis());
-            }
+            let mut projected;
+            let g = if !prior.entry_done && !prior.parent.is_empty() {
+                projected = prior.clone();
+                projected.reconcile(ledger, now.timestamp_millis());
+                &projected
+            } else {
+                prior
+            };
             if g.blocked() || g.taken() || self.sending.contains(&g.id) || g.bound_key != binding {
                 return Err(Error::unavailable(
                     "同向保护正在退出或持仓未核清，暂不可分配",
@@ -348,26 +352,24 @@ impl Book {
         })
     }
 
-    pub(in crate::runtime) fn check_reduction(
+    pub(super) fn check_reduction(
         &self,
         ledger: &Resident,
-        symbol: &str,
+        key: &Side,
         order: &Submission,
         binding: &str,
         now: Local,
     ) -> Result<()> {
-        let key = (symbol.to_owned(), !order.buy);
+        let (symbol, long) = key;
         let split = matches!(order.offset, "close_today" | "close_yesterday");
         if !split
             && self.groups.values().any(|g| {
-                g.symbol == symbol
-                    && g.long == !order.buy
-                    && g.lots.as_ref().is_some_and(|r| r.split)
+                &g.symbol == symbol && g.long == *long && g.lots.as_ref().is_some_and(|r| r.split)
             })
         {
             return Err(Error::unavailable("减仓需要明确平今或平昨"));
         }
-        let available = self.available(ledger, &key, binding, now, split)?;
+        let available = self.available(ledger, key, binding, now, split)?;
         available.check(order.quantity, order.offset)
     }
 

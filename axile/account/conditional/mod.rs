@@ -956,18 +956,28 @@ impl Account {
         Ok(writer.serial)
     }
 
-    pub(super) fn authorize_parent(
+    pub(super) fn authorize_parent<G>(
         &self,
         source: Source<'_>,
         symbol: &str,
         clear: bool,
         attached: Option<&str>,
         id: &str,
-        closing_long: Option<bool>,
-        begin: impl FnOnce(Option<&Book>) -> Result<()>,
+        order: &axile_accounting::engine::Submission,
+        lock_driver: impl FnOnce() -> G,
+        begin: impl FnOnce(G, &mut Resident) -> Result<()>,
     ) -> Result<()> {
+        // 保护写入完成后才能拿 Driver，随后在同一份账本上核对份额并登记发送。
+        let register = |reduction: Option<(&Book, &coordination::Side)>| {
+            let driver = lock_driver();
+            let mut ledger = self.ledger.lock();
+            if let Some((groups, key)) = reduction {
+                groups.check_reduction(&ledger, key, order, &self.key, self.clock.shanghai())?;
+            }
+            begin(driver, &mut ledger)
+        };
         if clear {
-            return begin(None);
+            return register(None);
         }
         let writer = self.protection_writer();
         if let Source::Execution(run) = source {
@@ -975,13 +985,17 @@ impl Account {
                 return Err(Error::unavailable("原任务已被条件单接管"));
             }
         }
+        let check = |b: &Book| {
+            b.require_decided(symbol, attached)?;
+            if b.blocks_orders(symbol, self.clock.ms()) {
+                return Err(Error::unavailable("条件单接管中，禁止继续报单"));
+            }
+            Ok(())
+        };
         let mut b = writer.book();
-        b.require_decided(symbol, attached)?;
-        if b.blocks_orders(symbol, self.clock.ms()) {
-            return Err(Error::unavailable("条件单接管中，禁止继续报单"));
-        }
-        let reduction = closing_long
-            .map(|long| (symbol.to_owned(), long))
+        check(&b)?;
+        let reduction = (order.offset != "open")
+            .then(|| (symbol.to_owned(), !order.buy))
             .filter(|key| b.allocations.contains_key(key));
         if let Some(key) = &reduction {
             let Source::Execution(run) = source else {
@@ -992,6 +1006,7 @@ impl Account {
             if !b.allocations[key].credited.contains_key(run) {
                 let side = b.authorize_reduction(&self.ledger.lock(), key, run)?;
                 b = writer.commit_changes(b, vec![], [(key.clone(), side)].into())?;
+                check(&b)?;
             }
         }
         if let Some(key) = attached {
@@ -1003,16 +1018,11 @@ impl Account {
             g.parent = id.into();
             g.log(self.clock.ms(), format!("主单发送授权 {id}"));
             b = writer.commit(b, g)?;
-        }
-        if attached.is_some() || reduction.is_some() {
             // 授权落库期间其他组可能触发。最后一次检查与账本登记仍不可分割。
-            b.require_decided(symbol, attached)?;
-            if b.blocks_orders(symbol, self.clock.ms()) {
-                return Err(Error::unavailable("条件单接管中，禁止继续报单"));
-            }
+            check(&b)?;
         }
         // 触发决策和本地发送登记互斥。登记后释放锁，柜台调用及回报不持锁。
-        begin(reduction.is_some().then_some(&b))
+        register(reduction.as_ref().map(|key| (&*b, key)))
     }
     pub(super) fn parent_receipt(&self, id: &str, result: &SendResult) -> Result<()> {
         let saved = self.update_group(id, |g| {
