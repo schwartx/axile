@@ -28,7 +28,7 @@ impl Connection {
             ..Self::default()
         }
     }
-    fn status(&self) -> &str {
+    pub(super) fn status(&self) -> &str {
         self.session["status"].as_str().unwrap_or("uninitialized")
     }
     fn reconcile(&self) -> bool {

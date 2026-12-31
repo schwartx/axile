@@ -334,7 +334,7 @@ unsafe extern "C" fn on_wallet(ctx: Ptr, row: *const AxWalletUpdate) -> i32 {
         for change in changes {
             positions.push(rows::wallet_position(change)?);
         }
-        let mut book = a.ledger.lock();
+        let (mut book, before) = a.ledger.begin_report();
         if book.wallet_update(
             &mut balances,
             &mut positions,
@@ -344,8 +344,10 @@ unsafe extern "C" fn on_wallet(ctx: Ptr, row: *const AxWalletUpdate) -> i32 {
             if let Some(r) = a.ledger.replay() {
                 r.capture_wallet(&positions, &balances);
             }
-            drop(book);
+            a.ledger.finish_report(book, before)?;
             a.balances_changed();
+        } else {
+            a.ledger.finish_report(book, before)?;
         }
         Ok(())
     })

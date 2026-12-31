@@ -48,7 +48,7 @@ impl State {
             stale_at: None,
             alarm: false,
             phase: Phase::Reconciling,
-            paused: false,
+            paused: checkpoint.paused,
             subscribed: false,
             queue: VecDeque::new(),
             peak: 0,
@@ -191,6 +191,9 @@ impl Slot {
     }
 
     pub fn push(&self, event: Event) {
+        if matches!(event, Event::Position(None)) {
+            return self.invalidate();
+        }
         let now = self.clock.time_us();
         let mut s = self.state.lock().unwrap();
         if !s.live() {
@@ -234,9 +237,6 @@ impl Slot {
                 // reconciled snapshot may restore a known position.
                 if !s.synchronized() || s.position == Some(*p) {
                     return;
-                }
-                if p.is_none() {
-                    s.epoch += 1;
                 }
                 s.position = Some(*p);
             }
@@ -336,6 +336,7 @@ impl Slot {
         }
         s.epoch += 1;
         s.paused = pause;
+        Arc::make_mut(&mut s.checkpoint).paused = pause;
         if s.synchronized() {
             s.phase = if pause { Phase::Paused } else { Phase::Running };
         }
@@ -423,6 +424,7 @@ impl Slot {
                 mut input,
                 mut epoch,
             } = s.queue.pop_front().unwrap();
+            let delivery_epoch = epoch;
             let start = self.clock.time_us();
             let mut expires_us = None;
             match &mut input.event {
@@ -433,7 +435,10 @@ impl Slot {
                         epoch = 0;
                     }
                 }
-                Event::Reconciled { .. } => epoch = 0,
+                Event::Reconciled { checkpoint, .. } => {
+                    *checkpoint = s.checkpoint.clone();
+                    epoch = 0;
+                }
                 Event::Stale | Event::Connection(_) | Event::Position(None) | Event::Paused => {
                     epoch = 0
                 }
@@ -460,6 +465,12 @@ impl Slot {
             }
             if self.clock.time_us().saturating_sub(start) >= self.spec.callback_timeout_us {
                 return Err(Error::unavailable("常驻插件超时"));
+            }
+            // A callback can straddle disconnect/reconciliation. Never install
+            // deferred work from an old generation into the new one.
+            if delivery_epoch != s.epoch {
+                context.timers.clear();
+                context.checkpoint = None;
             }
             let fired = if let Event::Timer { key, .. } = &input.event {
                 Some(key)

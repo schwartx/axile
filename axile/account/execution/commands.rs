@@ -291,7 +291,13 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
     result
 }
 
-fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f64) -> Result<()> {
+fn check_order(
+    run: &Run,
+    cmd: &Command,
+    sub: &Submission,
+    a: &Account,
+    tick: f64,
+) -> Result<Option<(crate::runtime::resident::Permit, bool)>> {
     let symbol = &cmd.symbol;
     run.checkpoint()?;
     if !super::planning::allows(
@@ -328,7 +334,7 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
             }
         }
     }
-    let quote = run
+    let (quote, guard) = run
         .broker
         .host
         .streams
@@ -365,7 +371,7 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
         }
     }
     authorize(run, cmd, None)?;
-    Ok(())
+    Ok(guard)
 }
 
 fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
@@ -427,18 +433,21 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             control_seconds = admitted - queued,
             send_wait_seconds = clock.monotonic() - admitted
         );
-        check_order(run, cmd, sub, &a, request.tick)?;
-        run.engine
-            .driver()
-            .begin_send(
-                &mut ledger.lock(),
-                &run.key,
-                cmd,
-                id,
-                multiplier,
-                clock.monotonic(),
-            )
-            .map_err(|f| Error::blocked(&f.code, f.message))?;
+        let guard = check_order(run, cmd, sub, &a, request.tick)?;
+        {
+            let driver = run.engine.driver();
+            let mut book = ledger.lock();
+            let mut begin = || {
+                driver
+                    .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
+                    .map_err(|f| Error::blocked(&f.code, f.message))
+            };
+            if let Some((permit, opening)) = guard {
+                permit.with_authority(symbol, opening, begin)?;
+            } else {
+                begin()?;
+            }
+        }
         charge.confirm()?;
         authorized = true;
         Ok(())

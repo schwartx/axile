@@ -117,6 +117,9 @@ impl Account {
         // disconnect must not be undone by a background subscription retry.
         if self.broker().is_err() && slots.iter().any(|s| s.initializing()) {
             let _slot = self.reserve()?;
+            if self.connection.lock().unwrap().status() == "disconnected" {
+                return Err(Error::unavailable("账户已主动断开"));
+            }
             self.current()?;
             if self.plugin.manifest["signal"] == true {
                 self.load_simulation()?;
@@ -134,6 +137,9 @@ impl Account {
         {
             let _slot = self.reserve()?;
             self.broker()?.refresh_orders(None, None)?;
+        }
+        if reconciling && self.ledger.read(|b| b.error().is_some()) {
+            self.maintenance.notify_one();
         }
         let broker = self
             .require_ready()

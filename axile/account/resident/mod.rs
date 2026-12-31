@@ -99,6 +99,8 @@ pub struct Checkpoint {
     pub id: String,
     pub symbol: String,
     pub processed: u64,
+    #[serde(default)]
+    pub paused: bool,
     pub payload: Value,
     pub timers: BTreeMap<String, Timer>,
 }
@@ -159,6 +161,16 @@ pub struct Permit {
 
 impl Permit {
     pub fn check(&self, symbol: &str, opening: bool) -> Result<()> {
+        self.with_authority(symbol, opening, || Ok(()))
+    }
+
+    // Serialize the driver's local transition with revocation. No broker I/O here.
+    pub(in crate::runtime) fn with_authority(
+        &self,
+        symbol: &str,
+        opening: bool,
+        commit: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let slot = self
             .slot
             .upgrade()
@@ -169,14 +181,14 @@ impl Permit {
         {
             return Err(Error::invalid("常驻实例未获该合约或方向的权限"));
         }
-        let now = slot.clock.time_us();
         let s = slot.state.lock().unwrap();
+        let now = slot.clock.time_us();
         if self.expires_us.is_some_and(|end| now >= end)
             || !s.authorized(&slot.spec, now, self.epoch, opening)
         {
             return Err(Error::unavailable("常驻授权已撤回或行情未恢复"));
         }
-        Ok(())
+        commit()
     }
 }
 

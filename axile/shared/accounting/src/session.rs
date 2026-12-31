@@ -531,6 +531,15 @@ impl Resident {
         {
             self.bind_order_id(&key, &next.exchange_order_id)?;
         }
+        // Reject an impossible first report before entity() creates an
+        // unobserved order. Such a placeholder would block every later snapshot.
+        if !self.account.orders.contains_key(&key)
+            && matches!(source, Update::Report)
+            && state.validate(next.volume, 0., 0.).is_err()
+        {
+            self.invalidate_orders(format!("委托 {} {} 首次回报数量冲突", key.0, key.1));
+            return Ok(false);
+        }
         let entity = self.account.entity(&key);
         let mut order = entity.write();
         let submitted = matches!(source, Update::Submission { .. });

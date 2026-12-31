@@ -70,7 +70,12 @@ impl Streams {
     fn get(&self, symbol: &str) -> Option<SharedFeed> {
         self.0.lock().unwrap().get(symbol).cloned()
     }
-    pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<PriceData> {
+    pub fn decision(
+        &self,
+        symbol: &str,
+        leg: u64,
+        ticket: u64,
+    ) -> Option<(PriceData, Option<(crate::runtime::resident::Permit, bool)>)> {
         let feed = self.get(symbol)?;
         let feed = feed.lock().unwrap();
         if feed.api.owner().instance.get() != leg {
@@ -79,7 +84,10 @@ impl Streams {
         if let Some((permit, opening)) = feed.guards.get(&ticket) {
             permit.check(symbol, *opening).ok()?;
         }
-        feed.decisions.get(&ticket).cloned()
+        Some((
+            feed.decisions.get(&ticket)?.clone(),
+            feed.guards.get(&ticket).cloned(),
+        ))
     }
     pub fn quote(&self, q: &PriceData, pushed: bool) {
         if let Some(feed) = self.get(&q.row.0) {

@@ -247,6 +247,23 @@ impl Ledger {
         if let Some((runtime, since)) = before.2 {
             use super::resident::Event;
             let (orders, fills) = book.finish_events(since);
+            if !book.valid() || !book.complete() || book.error().is_some() {
+                runtime.invalidate();
+            }
+            // Revoke before publishing a report that exposes a gap. Deliver
+            // readable positions after their corresponding orders and fills.
+            let mut positions = Vec::new();
+            for symbol in runtime.symbols() {
+                let position = book.position_quantities(&symbol).ok().filter(|_| {
+                    !book.unknown.contains(&symbol)
+                        && !book.pending_fill_keys().any(|key| key.0 == symbol)
+                });
+                if let Some(position) = position {
+                    positions.push((symbol, position));
+                } else {
+                    runtime.publish(&symbol, Event::Position(None));
+                }
+            }
             for row in orders {
                 let row = Arc::new(row);
                 runtime.publish(&row.key.0, Event::Order(row.clone()));
@@ -255,12 +272,8 @@ impl Ledger {
                 let row = Arc::new(row);
                 runtime.publish(&row.0 .0, Event::Fill(row.clone()));
             }
-            for symbol in runtime.symbols() {
-                let position = book
-                    .position_quantities(&symbol)
-                    .ok()
-                    .filter(|_| !book.unknown.contains(&symbol));
-                runtime.publish(&symbol, Event::Position(position));
+            for (symbol, position) in positions {
+                runtime.publish(&symbol, Event::Position(Some(position)));
             }
         }
         let result = self.publish_trades(&mut book);
