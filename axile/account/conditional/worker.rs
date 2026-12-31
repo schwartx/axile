@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::quota::charge::{Attempt, Waiting};
 use crate::runtime::quota::session::Scope;
-use crate::runtime::{broker::Broker, ledger::Ledger, price::validation::Validation};
+use crate::runtime::{broker::Broker, price::validation::Validation};
 use axile_accounting::activity;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -110,11 +110,7 @@ impl Book {
             } else {
                 // 同批新成交可能改变止损线，沿用回放时的逐笔边界。
                 let mut next = g.clone();
-                let mut prices = VecDeque::from([sample]);
-                next.apply_prices(&a.ledger, &a.key, at, &mut prices);
-                if !prices.is_empty() {
-                    self.prices.insert(g.id.clone(), prices);
-                }
+                next.apply_prices(a, at, VecDeque::from([sample]), &mut self.prices);
                 next
             };
             revoke |= next.lock_decision(a, at, &mut self.unsaved);
@@ -136,14 +132,11 @@ impl Book {
         if self.recovering.contains_key(&g.symbol) || g.blocks_orders(now) {
             return;
         }
-        let Some(mut prices) = self.prices.remove(&g.id).filter(|q| !q.is_empty()) else {
+        let Some(prices) = self.prices.remove(&g.id).filter(|q| !q.is_empty()) else {
             return;
         };
         let mut next = g.clone();
-        next.apply_prices(&a.ledger, &a.key, now, &mut prices);
-        if !prices.is_empty() {
-            self.prices.insert(g.id.clone(), prices);
-        }
+        next.apply_prices(a, now, prices, &mut self.prices);
         if next.lock_decision(a, now, &mut self.unsaved) {
             a.residents
                 .invalidate_decisions(|s| s == g.symbol, Some(a.clock.time_us()));
@@ -166,13 +159,12 @@ impl Group {
 
     fn apply_prices(
         &mut self,
-        ledger: &Ledger,
-        account_key: &str,
+        account: &Account,
         now: i64,
-        prices: &mut VecDeque<Observation>,
+        mut prices: VecDeque<Observation>,
+        pending: &mut HashMap<String, VecDeque<Observation>>,
     ) {
-        if self.bound_key != account_key {
-            prices.clear();
+        if self.bound_key != account.key {
             self.block(now, "账户连接配置已变更，请核对保护归属");
             return;
         }
@@ -180,11 +172,15 @@ impl Group {
             prices.clear();
             self.block(now, "本组行情积压超限，需重新核对触发条件");
         }
-        self.reconcile_with_prices(&ledger.lock(), now, prices);
+        self.reconcile_with_prices(&account.ledger.lock(), now, &mut prices);
+        // 主单逐笔不齐时还不能确定每一帧对应的保护数量和触发价。
         if self.awaiting_fills && !self.entry_done {
+            if !prices.is_empty() {
+                pending.insert(self.id.clone(), prices);
+            }
             return;
         }
-        for p in prices.drain(..) {
+        for p in prices {
             self.evaluate(p.at, Some((p.stamp, p.price)));
         }
     }
@@ -708,14 +704,12 @@ impl Account {
             if let Some(lots) = rules.get(&g.symbol) {
                 g.lots = Some(lots.clone());
             }
-            let mut prices = b.prices.remove(&id).unwrap_or_default();
-            if clearing || !g.clear_id.is_empty() {
-                prices.clear();
-            }
-            g.apply_prices(&self.ledger, &self.key, now, &mut prices);
-            if !prices.is_empty() {
-                b.prices.insert(id.clone(), prices);
-            }
+            let prices = b
+                .prices
+                .remove(&id)
+                .filter(|_| !clearing && g.clear_id.is_empty())
+                .unwrap_or_default();
+            g.apply_prices(self, now, prices, &mut b.prices);
             let live = self.symbol_open(&g.symbol);
             if clearing && g.active() {
                 if let Some(run) = progress
