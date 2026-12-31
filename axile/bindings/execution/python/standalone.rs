@@ -1,12 +1,12 @@
 //! 单品种数量增量实验。调用方推进时钟并提交回报，规划、额度与核清复用账户引擎。
-use super::{algorithm_error, error, views, PyOrderState, PyProgress, PyTrade};
 use crate::bindings::ledger::{facts::PyOrder, Ledger, StandaloneReports};
+use crate::bindings::{
+    ledger::{error, views},
+    price,
+};
 use axile_accounting::{
     control::{ControlSession, Risk},
-    engine::{
-        Action, Cleanup, Command, Condition, Driver, Intent, Plan, QuoteRequest, Reply, Rules,
-        Start, Watch,
-    },
+    engine::{Action, Cleanup, Command, Driver, Intent, Plan, Reply, Rules, Start, Watch},
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -14,10 +14,6 @@ use pyo3::{
 };
 
 const RUN: &str = "sim";
-type Receipt = (&'static str, u64, Option<PyTrade>);
-type Failure = (String, String, bool, Option<f64>);
-type Notice = (u64, Receipt, Option<Failure>);
-
 #[pyclass(module = "axile.shared._native._trading")]
 pub(super) struct StandaloneExecution {
     driver: Driver,
@@ -79,14 +75,16 @@ impl StandaloneExecution {
         })
     }
 
-    fn select_plugin(&mut self, config: &str) -> PyResult<Option<String>> {
+    fn select_plugin(&mut self, config: &str) -> PyResult<String> {
         if self.leg != 0 {
             return Err(PyRuntimeError::new_err("执行中禁止切换插件"));
         }
         let value =
             serde_json::from_str(config).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        self.plan = native::Plan::resolve(&value, "sim", "directional").map_err(to_py)?;
-        Ok(self.plan.as_ref().map(|p| p.identity.to_string()))
+        let plan = native::Plan::execution(&value, "sim", "directional").map_err(to_py)?;
+        let identity = plan.identity.to_string();
+        self.plan = Some(plan);
+        Ok(identity)
     }
     fn stop_plugin(&mut self, ctx: &Bound<'_, PyAny>) {
         if let Some(task) = self.task.take() {
@@ -108,7 +106,11 @@ impl StandaloneExecution {
                 .take()
                 .ok_or_else(|| PyRuntimeError::new_err("插件尚未选择或已启动"))?;
             let symbol = ctx.getattr("symbol")?.extract::<String>()?;
-            Task::start(plan, &symbol, b"{}", self.tick, self.progress()?.row).map_err(to_py)?
+            let position = self
+                .driver
+                .strategy_position(&self.ledger.lock(), RUN, self.leg)
+                .map_err(error)?;
+            Task::start(plan, &symbol, b"{}", self.tick, position).map_err(to_py)?
         };
         let result = task
             .drive(&mut Replay {
@@ -127,7 +129,7 @@ impl StandaloneExecution {
         }
         Ok(())
     }
-    fn advance(&mut self, py: Python<'_>, now: f64, ms: i64) -> PyResult<(Vec<Notice>, Py<PyAny>)> {
+    fn advance(&mut self, py: Python<'_>, now: f64, ms: i64) -> PyResult<(Vec<u64>, Py<PyAny>)> {
         let mut book = self.ledger.lock();
         let mut notices = Vec::new();
         loop {
@@ -139,12 +141,7 @@ impl StandaloneExecution {
                 if let Some(task) = self.task.as_mut() {
                     task.get_mut().unwrap().complete(&n).map_err(to_py)?;
                 }
-                notices.push((
-                    n.ticket,
-                    (n.status, n.handle, n.trade.map(PyTrade::from)),
-                    n.error
-                        .map(|f| (f.code, f.message, f.blocked, f.retry_after)),
-                ));
+                notices.push(n.ticket);
             }
             debug_assert!(batch.commands.len() <= 1);
             let Some(cmd) = batch.commands.into_iter().next() else {
@@ -279,89 +276,8 @@ impl StandaloneExecution {
             )
             .map_err(error)
     }
-    fn finished(&mut self, py: Python<'_>, exc: Option<Py<PyAny>>) -> PyResult<()> {
-        let issue = exc
-            .map(|e| algorithm_error::failure(py, &PyErr::from_value(e.into_bound(py))))
-            .transpose()?;
-        self.driver
-            .strategy_finished(RUN, self.leg, issue)
-            .map_err(error)
-    }
-    fn submit(&mut self, order: QuoteRequest, deadline: Option<f64>) -> PyResult<u64> {
-        self.request(Intent::Submit(order), deadline)
-    }
-    fn replace(&mut self, handle: u64, order: QuoteRequest, deadline: f64) -> PyResult<u64> {
-        self.request(Intent::Replace(handle, order), Some(deadline))
-    }
-    fn cancel(&mut self, handle: u64, replace: bool, deadline: f64) -> PyResult<u64> {
-        self.request(
-            if replace {
-                Intent::PrepareReplace(handle)
-            } else {
-                Intent::Cancel(handle)
-            },
-            Some(deadline),
-        )
-    }
-    fn watch(
-        &mut self,
-        now: f64,
-        kind: &str,
-        deadline: Option<f64>,
-        handle: u64,
-        quote: Option<bool>,
-    ) -> PyResult<(u64, Option<Receipt>)> {
-        let condition = match kind {
-            "order" => Condition::Order(handle, quote),
-            "quote" => Condition::Quote(quote.unwrap_or_default()),
-            "trade" => Condition::Trade,
-            "until" => Condition::Until,
-            _ => return Err(PyValueError::new_err("无效等待条件")),
-        };
-        match self
-            .driver
-            .watch(
-                &mut self.ledger.lock(),
-                RUN,
-                self.leg,
-                condition,
-                deadline,
-                Some(now),
-            )
-            .map_err(error)?
-        {
-            Watch::Ready(status, t) => Ok((0, Some((status, 0, t.map(|t| PyTrade::from(*t)))))),
-            Watch::Pending(id) => Ok((id, None)),
-        }
-    }
-    fn withdraw(&mut self, ticket: u64) {
-        self.driver.withdraw(RUN, self.leg, ticket);
-    }
     fn quote(&mut self) {
         self.driver.market_event(RUN, self.leg, false);
-    }
-    fn progress(&self) -> PyResult<PyProgress> {
-        self.driver
-            .strategy_position(&self.ledger.lock(), RUN, self.leg)
-            .map(|row| PyProgress { row })
-            .map_err(error)
-    }
-    fn orders(&self) -> PyResult<Vec<u64>> {
-        self.driver
-            .strategy_orders(&self.ledger.lock(), RUN, self.leg)
-            .map_err(error)
-    }
-    fn order(&self, handle: u64) -> PyResult<PyOrderState> {
-        self.driver
-            .strategy_order(&self.ledger.lock(), RUN, self.leg, handle)
-            .map(|row| PyOrderState { row })
-            .map_err(error)
-    }
-    fn trades(&self, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
-        self.driver
-            .strategy_trades(&self.ledger.lock(), RUN, self.leg, handle)
-            .map(views)
-            .map_err(error)
     }
     fn result(
         &self,
@@ -386,14 +302,6 @@ impl StandaloneExecution {
             .pop()
             .ok_or_else(|| PyRuntimeError::new_err("缺少执行结果"))?;
         Ok((status, qty, issue, views(orders)))
-    }
-}
-
-impl StandaloneExecution {
-    fn request(&mut self, intent: Intent, deadline: Option<f64>) -> PyResult<u64> {
-        self.driver
-            .request(&mut self.ledger.lock(), RUN, self.leg, intent, deadline)
-            .map_err(error)
     }
 }
 
@@ -472,7 +380,7 @@ impl Execution for Replay<'_, '_> {
     fn pop_quote(&mut self, id: u64) -> HostResult<PriceData> {
         self.ctx
             .call_method1("_pop_quote", (id,))
-            .and_then(|x| Ok(x.extract::<super::price::PriceData>()?))
+            .and_then(|x| Ok(x.extract::<price::PriceData>()?))
             .map(|x| x.0)
             .map_err(from_py)
     }
@@ -485,7 +393,7 @@ impl Execution for Replay<'_, '_> {
     fn quote(&mut self) -> HostResult<PriceData> {
         self.ctx
             .call_method0("_latest")
-            .and_then(|q| Ok(q.extract::<super::price::PriceData>()?))
+            .and_then(|q| Ok(q.extract::<price::PriceData>()?))
             .map(|q| q.0)
             .map_err(|e| {
                 axile_core::runtime::Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", e.to_string())
@@ -512,13 +420,13 @@ impl Execution for Replay<'_, '_> {
         if let Some(q) = q {
             self.ctx
                 .getattr("evidence")
-                .and_then(|d| d.set_item(ticket, super::price::PriceData::from(q)))
+                .and_then(|d| d.set_item(ticket, price::PriceData::from(q)))
                 .map_err(from_py)?;
         }
         Ok(ticket)
     }
     fn withdraw(&mut self, ticket: u64) {
-        self.engine.withdraw(ticket);
+        self.engine.driver.withdraw(RUN, self.engine.leg, ticket);
         let _ = self.ctx.call_method1("_forget", (ticket,));
     }
     fn watch(&mut self, r: &Request) -> HostResult<Watch> {

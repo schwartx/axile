@@ -14,7 +14,9 @@ mod replay {
 mod ledger {
     pub use axile_core::runtime::ledger::{snapshot, Ledger};
     mod api;
-    pub(crate) use api::{error, views, AccountRevisionChanged, PyTurnover, StandaloneReports};
+    #[cfg(feature = "simulation")]
+    pub(crate) use api::views;
+    pub(crate) use api::{error, AccountRevisionChanged, PyTurnover, StandaloneReports};
     pub(crate) mod assets;
     pub(crate) mod facts;
 }
@@ -26,7 +28,7 @@ mod schedule {
     pub(crate) mod preview;
 }
 mod execution {
-    pub use axile_core::runtime::execution::{driver, feed, output, pricing};
+    pub use axile_core::runtime::execution::{output, pricing};
     pub(crate) mod python;
 }
 use axile_core::runtime::{broker, Account, Result, Startup};

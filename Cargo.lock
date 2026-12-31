@@ -121,6 +121,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "axile-algorithm-python"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sys",
+ "pyo3",
+ "pyo3-build-config",
+ "serde_json",
+]
+
+[[package]]
 name = "axile-core"
 version = "0.1.0"
 dependencies = [

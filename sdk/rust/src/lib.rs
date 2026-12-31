@@ -690,6 +690,10 @@ unsafe extern "C" fn step(
                         put(&mut r.code, &err.code);
                         put(&mut r.message, &err.message);
                         r.blocked = err.blocked.into();
+                        if let Some(seconds) = err.retry_after {
+                            r.has_retry_after = 1;
+                            r.retry_after = seconds;
+                        }
                     }
                     // FINISH also drops all still outstanding host requests.
                     r.request_id = t.slot.lock().unwrap().serial + 1;

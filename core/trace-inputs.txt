@@ -36,7 +36,6 @@ account/trace.rs
 account/trace/operation.rs
 account/trace_pool.rs
 bindings/error.rs
-bindings/execution/python/algorithm_error.rs
 bindings/execution/python/sizing.rs
 brokers/abi/axile_broker.h
 brokers/abi/trace.rs

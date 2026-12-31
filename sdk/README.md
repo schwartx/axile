@@ -2,6 +2,14 @@
 
 公共协议见 [axile_plugin.h](include/axile_plugin.h)。账户执行引擎和 sim 使用同一加载器、请求协议和插件二进制。Rust SDK 依赖底层 ABI 声明、futures-util 和 serde_json，官方 [SINGLE-MAKER](../plugins/single-maker) 也按第三方插件方式构建。
 
+## Python 算法插件
+
+账户和 sim 都先选定插件，再由同一个 Rust Driver 处理请求、撤回和成交回报。内置 [Python Adapter](../plugins/python) 通过 `axile_plugin_init` 加载，安装在 `axile/shared/_native/adapters/python/`。宿主单独指定这个目录，用户算法目录不能覆盖适配器。加载失败会阻止执行。
+
+Python 作者继续注册异步函数并使用 AlgorithmContext。每个执行实例有一个 asyncio 线程，同步属性读取只等待本实例的 ABI 响应。异步等待按 request_id 匹配 Future，取消协程时撤回对应请求。账户模式通过 wake 通知宿主处理待发动作。sim 在同一批回报引发的协程处理完毕后推进虚拟时钟。两种模式都由宿主回调提交交易动作。
+
+同一轮重规划时，Python 的 ctx.memory 通过 AX_MEMORY 保存可序列化状态。账户模式下 ctx.runtime 继续提供既有的只读 StrategyAccount 视图。Python 插件依赖宿主已初始化的 CPython 和 Axile 包，PyO3 类型注册后动态库会留在进程内，升级需重启进程。
+
 ## 使用和回退
 
 现有配置无需迁移。默认和显式选择方式如下。
@@ -9,8 +17,8 @@
 | method | implementation | 宿主行为 |
 |---|---|---|
 | SINGLE-MAKER | 省略、native 或 axile.single-maker.native | 加载 wheel 内的 Rust 动态库 |
-| SINGLE-MAKER | python | 执行原有 Python 协程 |
-| TWAP 等已有算法 | 省略或 python | 继续使用 Python |
+| SINGLE-MAKER | python | 通过 Python Adapter 执行原有协程 |
+| TWAP 等已有算法 | 省略或 python | 通过同一 Python Adapter 执行 |
 | 外部原生算法 | 完整插件 ID | 核对 method 和 ID 后加载 |
 | 其他算法 | native | 只在该 method 有唯一原生实现时加载 |
 
@@ -28,7 +36,7 @@ Rust 宿主和插件与 Broker 一样，构建时通过 bindgen 从公共 C 头�
 
 ```sh
 export CARGO_TARGET_DIR="$(mktemp -d)"
-cargo build --locked --profile plugin -p axile-single-maker
+cargo build --locked --profile plugin -p axile-single-maker -p axile-algorithm-python
 ```
 
 发布 wheel 包含官方插件、清单、参数 Schema 和 axile/sdk/include/axile_plugin.h。最终用户无需安装 Rust。自行编译 C 示例只需头文件和 C11 编译器。以下命令从 Axile 仓库根目录运行。
@@ -61,16 +69,18 @@ Schema 使用 JSON Schema 的对象子集。支持 properties、required、addit
 
 1. 宿主用 ABI 版本及结构容量初始化函数表，调用 axile_plugin_init 并核对全部必需函数、ID、版本。ABI v1 字段只允许在尾部追加。插件只能写入宿主声明的容量。每个库可以有多个实例。
 2. create 接收 UTF-8 参数 JSON、合约名和交易规则 JSON。首次 on_event 收到 AX_START，request_id 为零，包含买卖方向、开平、初始数量、目标、最小价位和宿主单调起点。
-3. 每次 on_event 可多次调用 host->submit 或 host->withdraw。回调成功退出后宿主才执行动作，立即完成的结果也排队交付。返回时必须明确 AX_FINISH 或至少保留一个未交付结果的请求。
+3. 每次 on_event 可多次调用 host->submit 或 host->withdraw。回调成功退出后宿主才执行动作，立即完成的结果也排队交付。未取得非零唤醒编号时，返回前须提交 AX_FINISH 或至少保留一个未交付结果的请求。
 4. AX_QUOTE 返回买一、卖一、最新价和有效标志。报单关联原始决策帧。AX_PROGRESS 返回已成交、在途、剩余、可用量和持仓确认状态。position 数组依次为净仓、多仓、空仓、可平多、可平空，confirmed 为零时不可依赖这些数值。AX_ORDER 查询当前执行腿的逻辑委托。AX_TRADE 等待下一笔已核销成交。AX_WAIT_ORDER 可用 or_quote 同时观察新行情，status 包括 filled、cancelled、rejected、quote、timeout。AX_TIMER 和 AX_WAIT_QUOTE 使用同一宿主时钟。
 5. AX_LIMIT、AX_MARKET 和 AX_REPLACE 以 has_quantity=0 且 quantity=0 表示使用可用余量。显式数量必须为正，零数量请求返回 AX_INVALID。首次提交可设 retain 保留挂单。先 AX_PREPARE_REPLACE，等待 cancelled 后重新读取行情，再用原句柄 AX_REPLACE。撤中成交、额度递延、成交归属、最小数量和发送授权由账户引擎处理。插件不得自行补算可报余额。deadline 使用绝对单调秒数，零代表时钟原点。等待或下单可用 no_deadline=1 且 deadline=0 省略请求截止时间，仍受任务截止时间及停机控制。Rust 直接传 None。
-6. AX_TRACE 记录非敏感消息。AX_FINISH 正常结束，失败时填写 code、message、blocked。异步失败由宿主在事件中携带同类字段及 retry_after，负值表示没有重试建议。请求本身的负返回码表示无效输入、过期令牌、不支持能力或回调失败。扩展通过 extension 按编号和版本请求，v1 遇到未提供的能力返回 AX_UNSUPPORTED。
+6. AX_TRACE 记录非敏感消息。AX_FINISH 正常结束，失败时填写 code、message、blocked。设置 has_retry_after=1 时用 retry_after 指定非负重试秒数。若必须中止整轮执行并恢复账户会话，on_event 返回 AX_RECOVERY。异步失败由宿主在事件中携带同类字段及 retry_after，负值表示没有重试建议。请求本身的负返回码表示无效输入、过期令牌、不支持能力或回调失败。扩展通过 extension 按编号和版本请求，v1 遇到未提供的能力返回 AX_UNSUPPORTED。
 7. 强制停止时宿主撤销挂起等待、失效令牌、调用 stop 并最终 destroy。主动完成后直接 destroy。交易侧清理与核销继续由宿主承担。库在全部实例销毁前保持加载。
 
 ## 并发和取消
 
 清单 required 声明 concurrent，使用前核对宿主函数表、请求和事件的 size。C 示例见 [passive.c](examples/minimal-c/passive.c)，Rust 示例见 [concurrent.rs](rust/examples/concurrent.rs)。
 
+- 仅在 AX_START 回调中调用 `host->waker(token)` 取得唤醒编号。返回零表示宿主要求同步调度，sim 使用这种模式。取得非零编号后允许暂时没有挂起请求。后台线程只能调用 `wake(id)`，宿主可合并多次唤醒并串行交付 AX_WAKE（request_id=0）。该编号不能提交请求，停止后唤醒返回 AX_STALE。销毁前须结束后台工作。
+- 事件的 more 非零说明本批还有待交付的结果。插件可以先收齐同批结果再唤醒协程。
 - token 仅在当前线程的本次回调中有效。submit 的 request_id 由插件分配，必须非零且不能与未完成请求重复。事件回显 request_id 和 op。Driver 的内部票据由宿主维护。每实例最多 4096 个未完成请求，每轮连续同步动作上限 4096。
 - 按提交顺序向同一个 Driver 登记操作。各等待有独立截止时间，同一笔成交只交付给一个 AX_TRADE 等待者。AX_WAIT_QUOTE 成功时附带最新盘口。宿主按 Driver 完成顺序交付，单实例回调始终串行。
 - withdraw(token, request_id) 抑制尚未交付的结果，包括同批已就绪的结果。同次回调内提交后又撤回的动作不会进入 Driver。已交付或已撤回的编号返回 AX_STALE。撤回订单等待保留原挂单，撤销挂单需要 AX_CANCEL。撤回报单请求时，未发送部分丢弃，已进入柜台的部分由 Driver 等待回执并按归属收回。
@@ -116,7 +126,9 @@ submit 的最后一个参数为 AxileBytes。不传数据使用 (AxileBytes){0}�
 
 | 操作 | Rust 接口 | 结果与约束 |
 |---|---|---|
-| AX_START | identity | 插件标识、版本、ABI 与声明能力 |
+| AX_START | identity | 插件标识、版本、ABI 与声明能力。账户模式还提供 leg 和 stock_session |
+| AX_CLOCK | exchange | 读取事件的 now，单位为宿主单调秒 |
+| AX_EXERCISE | exchange | 插件导出 axile_algorithm_features 并返回 1 时使用 Driver 的行权模式。请求附带 `{"request":[action,quantity,check_value,interval]}` |
 | AX_QUOTE、AX_WAIT_QUOTE | snapshot、next_frame | timestamp 为毫秒。volume_known 和 volume_is_cumulative 说明成交量口径。details=1 返回含 bids、asks 的行情对象，每档为价格、数量对 |
 | AX_STREAM_OPEN、AX_STREAM_CLOSE | open_stream、close_stream | 非零 stream 逐帧读取，独立排队。关闭前先撤回该流的等待。零表示合并为最新行情 |
 | AX_MARKET_TRADE、AX_VOLUME | next_market_trade、market_volume | 逐笔市场成交与累计观测量。多个等待者争用一笔时，收到 retry 的等待者按原截止时间重试 |
@@ -126,7 +138,7 @@ submit 的最后一个参数为 AxileBytes。不传数据使用 (AxileBytes){0}�
 
 ## 所有权与信任边界
 
-入参指针只在当前调用期间有效，字节跨度以 len 为准。事件和请求的固定文本字段为 NUL 结尾 UTF-8。宿主同步复制请求。函数表中的 id、version 必须由动态库持有至卸载。实例由插件分配并由其 destroy 释放。每个实例串行、不可重入，调用线程可以改变。不同实例可并发。禁止保存宿主指针、在后台线程调用宿主、阻塞休眠或让异常跨 ABI。插件不得包含凭据或记录账户敏感信息。
+入参指针只在当前调用期间有效，字节跨度以 len 为准。事件和请求的固定文本字段为 NUL 结尾 UTF-8。宿主同步复制请求。函数表中的 id、version 必须由动态库持有至卸载。实例由插件分配并由其 destroy 释放。每个实例串行、不可重入，调用线程可以改变。不同实例可并发。只有 wake 函数和唤醒编号可跨回调、跨线程使用。不得保存其他宿主指针、在回调内阻塞休眠或让异常跨 ABI。插件不得包含凭据或记录账户敏感信息。
 
 只安装受信任的本机代码。进程内动态库具有进程权限，错误的指针、死循环、abort 或未捕获的异常可破坏整个账户进程。令牌和订单归属校验只保护正常接口调用。SDK 使用 unwind 构建并捕获 Rust panic；自行构建的 panic=abort 产物无法恢复。
 

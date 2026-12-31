@@ -15,6 +15,7 @@ def configure_plugins(directories=()):
     _trading.plugin_paths([Path(__file__).resolve().parent / "plugins", *directories])
 
 
+_trading.plugin_adapter(Path(__file__).resolve().parent / "adapters" / "python")
 configure_plugins()
 
 

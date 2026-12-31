@@ -1,62 +1,34 @@
-//! 执行算法的 Python 接口。策略只借用当前执行的账本、行情和额度。
-mod algorithm;
-mod algorithm_error;
-mod context;
+//! Python 公开快照类型和插件发现接口。执行请求统一由 C ABI 宿主处理。
 pub(in crate::bindings) mod sizing;
 #[cfg(feature = "simulation")]
 mod standalone;
 
-use super::{driver::Leg, feed, pricing};
-use crate::bindings::{
-    ledger::{
-        self, error,
-        facts::{self, PyQuantities, PyTrade},
-        views,
-    },
-    price,
-};
-use algorithm::{Callbacks, ResolvedAlgorithm};
-use axile_accounting::{
-    conclusion,
-    engine::{self, Intent},
-};
-use pyo3::sync::PyOnceLock;
+use crate::bindings::ledger::facts::{self, PyQuantities};
+use axile_accounting::{conclusion, engine};
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
     types::{PyBool, PyDict},
 };
 use serde_json::Value;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
-};
+use std::collections::HashSet;
 
-struct Algorithms {
-    factory: Arc<Py<PyAny>>,
-    cache: Mutex<HashMap<Value, Arc<ResolvedAlgorithm>>>,
-    plans: Mutex<HashMap<String, (Arc<ResolvedAlgorithm>, Py<PyDict>)>>,
-    rule_views: PyOnceLock<Py<PyDict>>,
-    legs: Mutex<HashMap<u64, Py<context::Leg>>>,
-    runner: PyOnceLock<Py<PyAny>>,
+#[pyclass(frozen, get_all, module = "axile.shared._native._trading")]
+struct StockSession {
+    phase: String,
+    trading_day: chrono::NaiveDate,
 }
-
-pub(crate) fn session(factory: Arc<Py<PyAny>>) -> Arc<dyn super::driver::Algorithms> {
-    Arc::new(axile_core::runtime::execution::native::Router::new(
-        Arc::new(Algorithms {
-            factory,
-            cache: Mutex::default(),
-            plans: Mutex::default(),
-            rule_views: PyOnceLock::new(),
-            legs: Mutex::default(),
-            runner: PyOnceLock::new(),
-        }),
-    ))
+#[pymethods]
+impl StockSession {
+    #[new]
+    fn new(phase: String, trading_day: chrono::NaiveDate) -> Self {
+        Self { phase, trading_day }
+    }
 }
 
 #[pyclass(frozen, name = "OrderState", module = "axile.shared._native._trading")]
 pub(super) struct PyOrderState {
-    pub row: engine::OrderView,
+    row: (Vec<String>, String, f64, f64, f64, f64, f64),
 }
 
 facts::view! { PyOrderState {
@@ -68,6 +40,13 @@ facts::view! { PyOrderState {
     price: f64 = (5),
     initial_price: f64 = (6),
 }
+    #[new]
+    fn new(
+        ids: Vec<String>, status: String, quantity: f64, filled: f64,
+        pending: f64, price: f64, initial: f64,
+    ) -> Self {
+        Self { row: (ids, status, quantity, filled, pending, price, initial) }
+    }
     #[getter]
     fn filled(&self) -> bool {
         self.row.1 == "filled"
@@ -88,51 +67,17 @@ facts::view! { PyProgress {
     available: f64 = (2,3),
     finished: bool = (2,4),
 }
+    #[new]
+    fn new(
+        setup: (f64, f64, f64, bool, bool, bool),
+        values: (f64, f64, f64, f64, bool),
+        position: Option<(f64, f64, f64, f64, f64)>,
+    ) -> Self {
+        Self { row: (position, setup, values) }
+    }
     #[getter]
     fn position(&self) -> Option<PyQuantities> {
         self.row.0.map(|row| PyQuantities { row })
-    }
-}
-
-impl Callbacks {
-    fn strategy_orders(&self, run: &str, leg: u64) -> PyResult<Vec<u64>> {
-        self.engine
-            .driver()
-            .strategy_orders(&self.engine.ledger.lock(), run, leg)
-            .map_err(error)
-    }
-    fn strategy_trades(&self, run: &str, leg: u64, handle: Option<u64>) -> PyResult<Vec<PyTrade>> {
-        self.engine
-            .driver()
-            .strategy_trades(&self.engine.ledger.lock(), run, leg, handle)
-            .map(views)
-            .map_err(error)
-    }
-    fn strategy_order(&self, run: &str, leg: u64, handle: u64) -> PyResult<PyOrderState> {
-        self.engine
-            .driver()
-            .strategy_order(&self.engine.ledger.lock(), run, leg, handle)
-            .map(|row| PyOrderState { row })
-            .map_err(error)
-    }
-    fn request_exercise(
-        &self,
-        run: &str,
-        leg: u64,
-        request: (String, u64, bool, f64),
-        deadline: f64,
-    ) -> PyResult<u64> {
-        let (action, qty, check, interval) = request;
-        self.engine
-            .driver()
-            .request(
-                &mut self.engine.ledger.lock(),
-                run,
-                leg,
-                Intent::Exercise(action, qty, check, interval),
-                Some(deadline),
-            )
-            .map_err(error)
     }
 }
 
@@ -197,6 +142,10 @@ pub(super) fn is_success_status(status: &str) -> bool {
 }
 
 #[pyfunction]
+fn plugin_adapter(path: std::path::PathBuf) {
+    axile_core::runtime::execution::native::set_adapter(path);
+}
+#[pyfunction]
 fn plugin_paths(paths: Vec<std::path::PathBuf>) {
     axile_core::runtime::execution::native::set_paths(paths);
 }
@@ -218,6 +167,7 @@ fn plugin_catalog(py: Python<'_>, broker: Option<&str>, model: &str) -> PyResult
 pub(in crate::bindings) fn register(
     m: &pyo3::Bound<'_, pyo3::types::PyModule>,
 ) -> pyo3::PyResult<()> {
+    m.add_function(wrap_pyfunction!(plugin_adapter, m)?)?;
     m.add_function(wrap_pyfunction!(plugin_paths, m)?)?;
     m.add_function(wrap_pyfunction!(resolve_native, m)?)?;
     m.add_function(wrap_pyfunction!(plugin_catalog, m)?)?;
@@ -229,8 +179,7 @@ pub(in crate::bindings) fn register(
     m.add_class::<PyOrderState>()?;
     m.add_class::<PyProgress>()?;
     m.add_function(wrap_pyfunction!(futures_scope, m)?)?;
-    m.add_class::<context::Leg>()?;
-    m.add_class::<context::StockSession>()?;
+    m.add_class::<StockSession>()?;
     m.add_class::<sizing::TargetSizingDecision>()?;
     Ok(())
 }

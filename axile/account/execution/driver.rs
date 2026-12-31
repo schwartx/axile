@@ -327,9 +327,8 @@ impl Run {
             if activity_changed {
                 account.activity_changed();
             }
-            if !batch.completed.is_empty() {
-                run.algorithms.deliver(batch.completed)?;
-            }
+            // A plugin can wake the account without producing a ledger notice.
+            run.algorithms.deliver(batch.completed)?;
             for cmd in batch.commands {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {

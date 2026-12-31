@@ -11,6 +11,11 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+const ADAPTER: &str = "axile.algorithm.python";
+static ADAPTER_PATH: RwLock<Option<PathBuf>> = RwLock::new(None);
+pub fn set_adapter(path: PathBuf) {
+    *ADAPTER_PATH.write().unwrap() = Some(path);
+}
 const BUILTIN: &str = "axile.single-maker.native";
 static PATHS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
 pub fn set_paths(paths: Vec<PathBuf>) {
@@ -64,6 +69,7 @@ fn discover() -> Result<BTreeMap<String, (PathBuf, Manifest)>> {
                 || m.method.is_empty()
                 || m.language.is_empty()
                 || m.version.is_empty()
+                || matches!(id.as_str(), ADAPTER | "native" | "python")
                 || (index != 0 && id == BUILTIN)
             {
                 return Err(Error::invalid(format!(
@@ -211,15 +217,39 @@ pub struct Plan {
     pub(super) api: Plugin,
     pub params: Vec<u8>,
     pub market_trades: bool,
+    pub exercise: bool,
+    pub adapter: bool,
     pub volume: bool,
     pub identity: Value,
-    _library: Library,
+    _library: Arc<Library>,
 }
 // Only immutable strings and code addresses from the pinned library are shared.
 // Mutable plugin data is owned by a single Instance and never shared.
 unsafe impl Send for Plan {}
 unsafe impl Sync for Plan {}
 impl Plan {
+    /// Both account and replay must resolve an actual plugin before launching a leg.
+    pub fn execution(config: &Value, broker: &str, model: &str) -> Result<Arc<Self>> {
+        if let Some(plan) = Self::resolve(config, broker, model)? {
+            return Ok(plan);
+        }
+        let path = ADAPTER_PATH
+            .read()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| Error::invalid("Python 算法适配器尚未安装"))?
+            .join("plugin.json");
+        let doc = read(&path)?;
+        if doc["enabled"] == false || doc["id"] != ADAPTER || doc["method"] != "*" {
+            return Err(Error::invalid("无效或停用的 Python 算法适配器"));
+        }
+        let m = serde_json::from_value(doc)?;
+        let input = json!({"params":{"method":config["method"],"params":config["params"],"broker":broker,"model":model}});
+        Self::load(&path, m, "*", &input, broker, model)
+            .map(Arc::new)
+            .map_err(|e| Error::invalid(format!("{ADAPTER} ({}): {}", path.display(), e.message)))
+    }
+
     pub fn resolve(config: &Value, broker: &str, model: &str) -> Result<Option<Arc<Self>>> {
         let method = config["method"]
             .as_str()
@@ -241,7 +271,7 @@ impl Plan {
             "native" => {
                 let matches = found
                     .iter()
-                    .filter(|(_, (_, m))| m.method == method)
+                    .filter(|(_, (_, m))| compatible(m, method, broker, model).is_ok())
                     .map(|(id, _)| id.clone())
                     .collect::<Vec<_>>();
                 if matches.len() != 1 {
@@ -312,7 +342,22 @@ impl Plan {
         };
         let loader = |e: libloading::Error| Error::invalid(e.to_string());
         // Only explicitly selected, trusted libraries may execute code in this process.
-        let library = unsafe { Library::new(&file) }.map_err(loader)?;
+        // PyO3 registers a Python type for wake notifications. Its code must
+        // remain mapped through interpreter shutdown, even after the last leg.
+        static PYTHON: std::sync::OnceLock<(PathBuf, Arc<Library>)> = std::sync::OnceLock::new();
+        let open = || unsafe { Library::new(&file) }.map(Arc::new).map_err(loader);
+        let library = if m.id == ADAPTER {
+            if PYTHON.get().is_none() {
+                let _ = PYTHON.set((file.clone(), open()?));
+            }
+            let (installed, lib) = PYTHON.get().unwrap();
+            if installed != &file {
+                return Err(Error::invalid("切换 Python 适配器需重启进程"));
+            }
+            lib.clone()
+        } else {
+            open()?
+        };
         unsafe {
             let init = library
                 .get::<Init>(m.entry.as_bytes())
@@ -347,11 +392,27 @@ impl Plan {
                 )));
             }
         }
-        let identity = json!({"id":m.id,"version":m.version,"abi":ABI,"implementation":"native","required":m.required,"optional":m.optional});
+        let exercise = unsafe {
+            library
+                .get::<AxileFeaturesV1>(b"axile_algorithm_features\0")
+                .ok()
+                .and_then(|f| *f)
+                .map_or(0, |f| f(Bytes::new(&params)))
+        };
+        let exercise = match exercise {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::invalid("无效算法能力")),
+        };
+        let adapter = m.id == ADAPTER;
+        let implementation = if adapter { "python" } else { "native" };
+        let identity = json!({"id":m.id,"version":m.version,"abi":ABI,"implementation":implementation,"required":m.required,"optional":m.optional});
         Ok(Self {
             api,
             params,
             identity,
+            adapter,
+            exercise,
             volume: m.required.iter().any(|c| c == "volume"),
             market_trades: m.required.iter().any(|c| c == "market_trade"),
             _library: library,

@@ -75,6 +75,39 @@ impl Task {
             memory: json!({}),
         })
     }
+    pub(super) fn attach(&mut self, leg: &crate::runtime::execution::driver::Leg) -> Result<()> {
+        self.instance.register(leg.run.control.wake.clone());
+        if let Some((_, Payload::Data(meta))) = self.ready.front_mut() {
+            meta["leg"] = json!(leg.command.leg);
+            meta["stock_session"] = json!(leg
+                .run
+                .inputs
+                .stock_session
+                .map(|(phase, day)| (phase, day.to_string())));
+            if self.instance.plan.adapter {
+                meta["runtime"] = json!(leg.run.broker.account()?.instance);
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn wake(&mut self) -> bool {
+        if self
+            .instance
+            .wake
+            .as_ref()
+            .is_some_and(|w| w.1.pending.swap(false, std::sync::atomic::Ordering::AcqRel))
+        {
+            self.ready.push_back((
+                Event {
+                    op: WAKE,
+                    ..Default::default()
+                },
+                Payload::Data(Value::Null),
+            ));
+            return true;
+        }
+        false
+    }
     pub fn tickets(&self) -> impl Iterator<Item = u64> + '_ {
         self.pending.keys().copied()
     }
@@ -93,6 +126,7 @@ impl Task {
         Ok(())
     }
     pub fn stop(&mut self, host: &mut impl Execution) {
+        self.instance.wake.take();
         for ticket in self.tickets() {
             host.withdraw(ticket);
         }
@@ -112,8 +146,11 @@ impl Task {
         if let Some(ticket) = ticket {
             self.pending.remove(&ticket);
             host.withdraw(ticket);
-        } else {
-            self.ready.retain(|(e, _)| e.request_id != id);
+        } else if let Some(index) = self.ready.iter().position(|(e, _)| e.request_id == id) {
+            let (event, _) = self.ready.remove(index).unwrap();
+            if event.op == STREAM_OPEN && self.streams.remove(&event.stream) {
+                let _ = host.close_stream(event.stream);
+            }
         }
     }
     pub fn drive(&mut self, host: &mut impl Execution) -> Result<Yield> {
@@ -130,6 +167,7 @@ impl Task {
                 Payload::Data(v) => v,
                 Payload::Quote(q) => self.snapshot(&mut event, *q),
             };
+            event.more = (!self.ready.is_empty()).into();
             event.now = host.now();
             if event.code[0] == 0 && text(&event.status) == "ready" {
                 if let Err(err) = self.read_ready(host, &mut event, &mut data) {
@@ -158,7 +196,7 @@ impl Task {
                                 code: text(&r.code).into(),
                                 message: text(&r.message).into(),
                                 blocked: r.blocked != 0,
-                                retry_after: None,
+                                retry_after: (r.has_retry_after != 0).then_some(r.retry_after),
                             })));
                         }
                         self.issue(host, &r, input, quote)?;
@@ -166,7 +204,7 @@ impl Task {
                 }
             }
         }
-        if self.pending.is_empty() {
+        if self.pending.is_empty() && !self.instance.armed {
             return Err(Error::invalid("插件没有挂起请求且未结束"));
         }
         Ok(Yield::Pending)
@@ -279,6 +317,18 @@ impl Task {
     ) -> Result<Option<u64>> {
         let e = &mut self.event;
         match r.op {
+            CLOCK => (),
+            EXERCISE if self.instance.plan.exercise => {
+                let (action, qty, check, interval) =
+                    serde_json::from_value(input["request"].clone())?;
+                return host
+                    .send(
+                        Intent::Exercise(action, qty, check, interval),
+                        r.deadline(),
+                        None,
+                    )
+                    .map(Some);
+            }
             TRACE => {
                 let message = text(&r.message);
                 let fields = input.to_string();

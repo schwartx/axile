@@ -63,6 +63,8 @@ def main() -> None:
                     "--locked",
                     "-p",
                     "axile-single-maker",
+                    "-p",
+                    "axile-algorithm-python",
                     "--profile",
                     "plugin",
                     "--target-dir",
@@ -78,13 +80,17 @@ def main() -> None:
         staged = temporary_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
         shutil.copy2(target_dir / profile / library, staged)
         verify(staged)
-        plugin = native / "plugins" / "single-maker"
-        plugin.mkdir(parents=True, exist_ok=True)
-        binary = library.replace("axile_trading", "axile_single_maker")
-        for name in ("plugin.json", "params.schema.json"):
-            shutil.copy2(ROOT / "plugins" / "single-maker" / name, plugin / name)
-        shutil.copy2(target_dir / "plugin" / binary, temporary_dir / binary)
-        (temporary_dir / binary).replace(plugin / binary)
+        for folder, name, lib in (
+            ("plugins", "single-maker", "single_maker"),
+            ("adapters", "python", "algorithm_python"),
+        ):
+            plugin = native / folder / name
+            plugin.mkdir(parents=True, exist_ok=True)
+            binary = library.replace("axile_trading", "axile_" + lib)
+            for file in ("plugin.json", "params.schema.json"):
+                shutil.copy2(ROOT / "plugins" / name / file, plugin / file)
+            shutil.copy2(target_dir / "plugin" / binary, temporary_dir / binary)
+            (temporary_dir / binary).replace(plugin / binary)
         staged.replace(native / staged.name)
         print(f"Staged native extension: {native / staged.name}")
     finally:

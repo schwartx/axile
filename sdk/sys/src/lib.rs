@@ -4,6 +4,7 @@ include!(concat!(env!("OUT_DIR"), "/abi.rs"));
 
 pub use AX_FAILED as FAILED;
 pub use AX_INVALID as INVALID;
+pub use AX_RECOVERY as RECOVERY;
 pub use AX_STALE as STALE;
 pub use AX_UNSUPPORTED as UNSUPPORTED;
 pub use {
@@ -32,6 +33,9 @@ pub const STREAM_CLOSE: u32 = AX_STREAM_CLOSE as u32;
 pub const MARKET_TRADE: u32 = AX_MARKET_TRADE as u32;
 pub const VOLUME: u32 = AX_VOLUME as u32;
 pub const MEMORY: u32 = AX_MEMORY as u32;
+pub const CLOCK: u32 = AX_CLOCK as u32;
+pub const EXERCISE: u32 = AX_EXERCISE as u32;
+pub const WAKE: u32 = AX_WAKE as u32;
 impl Request {
     pub fn until(value: impl Into<Option<f64>>) -> Self {
         let value = value.into();
@@ -52,6 +56,11 @@ impl Request {
                 1 => self.quantity > 0. && matches!(self.op, LIMIT | MARKET | REPLACE),
                 _ => false,
             }
+            && (self.has_retry_after == 0
+                || self.has_retry_after == 1
+                    && self.op == FINISH
+                    && self.retry_after.is_finite()
+                    && self.retry_after >= 0.)
             && self.retain <= 1
             && (self.retain == 0 || matches!(self.op, LIMIT | MARKET))
             && self.details <= 1

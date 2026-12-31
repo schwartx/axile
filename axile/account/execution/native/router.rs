@@ -106,7 +106,7 @@ impl Execution for Leg {
         self.feed.lock().unwrap().forget(ticket);
     }
     fn watch(&mut self, r: &Request) -> Result<Watch> {
-        // Consume/check/register under the same lock order as the Python adapter.
+        // Check readiness and register the wait under the same locks.
         let feed = self.feed.lock().unwrap();
         let mut driver = self.run.engine.driver();
         let mut book = self.run.engine.ledger.lock();
@@ -148,9 +148,8 @@ struct Running {
     owners: HashMap<u64, u64>,
     legs: HashMap<u64, (Leg, Task)>,
 }
+#[derive(Default)]
 pub struct Router {
-    python: Arc<dyn Algorithms>,
-    uses_python: std::sync::atomic::AtomicBool,
     plans: Mutex<HashMap<String, Arc<Plan>>>,
     // Freeze a resolved implementation for every symbol using this configuration.
     cache: Mutex<HashMap<(Value, String, String), Arc<Plan>>>,
@@ -158,16 +157,6 @@ pub struct Router {
     memory: Mutex<HashMap<String, Value>>,
 }
 impl Router {
-    pub fn new(python: Arc<dyn Algorithms>) -> Self {
-        Self {
-            python,
-            uses_python: std::sync::atomic::AtomicBool::new(false),
-            plans: Mutex::default(),
-            cache: Mutex::default(),
-            pending: Mutex::default(),
-            memory: Mutex::default(),
-        }
-    }
     fn resume(&self, mut leg: Leg, mut task: Task) -> Result<()> {
         let _trace = crate::runtime::trace::observe(leg.run.engine.trace_leg(leg.command.leg));
         let result = task.drive(&mut leg);
@@ -195,28 +184,21 @@ impl Algorithms for Router {
     fn prepare(&self, symbol: &str, config: &Value, broker: &str, model: &str) -> Result<bool> {
         let key = (config.clone(), broker.to_owned(), model.to_owned());
         let cached = self.cache.lock().unwrap().get(&key).cloned();
-        let selected = if let Some(plan) = cached {
-            Some(plan)
+        let plan = if let Some(plan) = cached {
+            plan
         } else {
-            let plan = Plan::resolve(config, broker, model)?;
-            if let Some(p) = &plan {
-                self.cache.lock().unwrap().insert(key, p.clone());
-            }
+            let plan = Plan::execution(config, broker, model)?;
+            self.cache.lock().unwrap().insert(key, plan.clone());
             plan
         };
-        if let Some(plan) = selected {
-            self.plans.lock().unwrap().insert(symbol.into(), plan);
-            return Ok(false);
-        }
-        self.plans.lock().unwrap().remove(symbol);
-        self.uses_python
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.python.prepare(symbol, config, broker, model)
+        let exercise = plan.exercise;
+        self.plans.lock().unwrap().insert(symbol.into(), plan);
+        Ok(exercise)
     }
     fn launch(self: Arc<Self>, mut leg: Leg) -> Result<()> {
         let plan = self.plans.lock().unwrap().get(leg.symbol()).cloned();
         let Some(plan) = plan else {
-            return self.python.clone().launch(leg);
+            return Err(Error::invalid("算法插件尚未准备"));
         };
         if plan.market_trades {
             enable_market(&leg)?;
@@ -236,23 +218,28 @@ impl Algorithms for Router {
         if let Some(memory) = self.memory.lock().unwrap().get(leg.symbol()) {
             task.memory = memory.clone();
         }
+        task.attach(&leg)?;
         self.resume(leg, task)
     }
     fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
-        let mut python = Vec::new();
         let mut ready = Vec::new();
         {
             let mut running = self.pending.lock().unwrap();
             let mut touched = std::collections::HashSet::new();
             for n in notices {
                 let Some(id) = running.owners.remove(&n.ticket) else {
-                    python.push(n);
+                    // Late receipt for a withdrawn operation.
                     continue;
                 };
                 let (leg, task) = running.legs.get_mut(&id).unwrap();
                 leg.feed.lock().unwrap().forget(n.ticket);
                 task.complete(&n)?;
                 if touched.insert(id) {
+                    ready.push(id);
+                }
+            }
+            for (&id, (_, task)) in &mut running.legs {
+                if task.wake() && touched.insert(id) {
                     ready.push(id);
                 }
             }
@@ -269,11 +256,7 @@ impl Algorithms for Router {
             };
             self.resume(leg, task)?;
         }
-        if python.is_empty() || !self.uses_python.load(std::sync::atomic::Ordering::Acquire) {
-            Ok(())
-        } else {
-            self.python.deliver(python)
-        }
+        Ok(())
     }
     fn memory(&self, symbol: &str) -> Result<Value> {
         if let Some(plan) = self.plans.lock().unwrap().get(symbol) {
@@ -284,10 +267,12 @@ impl Algorithms for Router {
                 .get(symbol)
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            memory["plugin"] = plan.identity.clone();
+            if !plan.adapter {
+                memory["plugin"] = plan.identity.clone();
+            }
             return Ok(memory);
         }
-        self.python.memory(symbol)
+        Ok(json!({}))
     }
     fn close(&self) -> Result<()> {
         let pending = std::mem::take(&mut *self.pending.lock().unwrap());
@@ -295,10 +280,6 @@ impl Algorithms for Router {
             task.stop(&mut leg);
             leg.feed.lock().unwrap().close();
         }
-        if self.uses_python.load(std::sync::atomic::Ordering::Acquire) {
-            self.python.close()
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 }

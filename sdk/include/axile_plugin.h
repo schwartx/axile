@@ -11,12 +11,13 @@
 extern "C" {
 #endif
 #define AXILE_ABI 1u
-enum AxileResult { AX_OK=0, AX_INVALID=-1, AX_STALE=-2, AX_UNSUPPORTED=-3, AX_FAILED=-4 };
+enum AxileResult { AX_OK=0, AX_INVALID=-1, AX_STALE=-2, AX_UNSUPPORTED=-3, AX_FAILED=-4,
+    AX_RECOVERY=-5 /* on_event: abort execution and require session recovery */ };
 enum AxileOperation { AX_START=0, AX_QUOTE=1, AX_PROGRESS=2, AX_ORDER=3, AX_LIMIT=4, AX_MARKET=5,
        AX_CANCEL=6, AX_PREPARE_REPLACE=7, AX_REPLACE=8, AX_WAIT_ORDER=9,
        AX_WAIT_QUOTE=10, AX_TIMER=11, AX_TRADE=12, AX_TRACE=13, AX_FINISH=14,
        AX_ORDERS=15, AX_TRADES=16, AX_STREAM_OPEN=17, AX_STREAM_CLOSE=18,
-       AX_MARKET_TRADE=19, AX_VOLUME=20, AX_MEMORY=21 };
+       AX_MARKET_TRADE=19, AX_VOLUME=20, AX_MEMORY=21, AX_CLOCK=22, AX_EXERCISE=23, AX_WAKE=24 };
 /* UTF-8 spans are borrowed for one call. Fixed strings are NUL-terminated.
    has_quantity=0 requires quantity=0 and selects all available. Explicit quantities must be positive. Deadlines are absolute host monotonic seconds.
    A replacement refers to the original logical order handle. */
@@ -29,10 +30,12 @@ typedef struct {
     char code[96], message[512];
     uint32_t has_quantity, retain, details, no_deadline; /* 1 omits the request deadline, never the task deadline */
     uint64_t quote_id, stream; /* zero selects current snapshot / coalesced feed */
+    double retry_after; /* AX_FINISH only, in seconds when has_retry_after=1 */
+    uint32_t has_retry_after;
 } AxileRequestV1;
 typedef struct {
     uint32_t size, op;
-    uint64_t request_id, handle; /* zero request_id on START, otherwise echoes submit */
+    uint64_t request_id, handle; /* zero request_id on START/WAKE, otherwise echoes submit */
     double now, start, tick, bid, ask, last;
     double price, initial_price, quantity, filled, pending, remaining, available;
     double initial, target, position[5], retry_after;
@@ -42,6 +45,7 @@ typedef struct {
     int64_t timestamp;
     double volume;
     uint32_t volume_known, volume_is_cumulative, buyer_maker, details;
+    uint32_t more; /* further events are ready in this batch */
 } AxileEventV1;
 /* The token is valid only during this on_event on its calling thread.
    Check host size, then submit distinct nonzero instance-local request ids.
@@ -51,7 +55,7 @@ typedef struct {
    ends the instance and withdraws all outstanding requests. */
 typedef struct {
     uint32_t abi, size;
-    /* JSON object for MEMORY writes and structured TRACE, empty otherwise.
+    /* JSON object for MEMORY writes, EXERCISE and structured TRACE, empty otherwise.
        on_event returns borrowed JSON for variable-length results (see SDK). */
     int32_t (*submit)(uint64_t token, const AxileRequestV1 *, AxileBytes json);
     int32_t (*withdraw)(uint64_t token, uint64_t request_id);
@@ -65,6 +69,13 @@ typedef struct {
        The host reclaims outstanding references on instance teardown. */
     int32_t (*quote_retain)(uint64_t token, uint64_t quote_id);
     int32_t (*quote_release)(uint64_t token, uint64_t quote_id);
+    /* Optional asynchronous producers. Obtain an instance id inside START.
+       Zero means the host requires deterministic synchronous polling (sim).
+       Only wake and its opaque id may cross threads. Wake accepts no actions,
+       coalesces notifications into AX_WAKE (request_id=0), returns AX_STALE
+       after stop. Join producers before destroy returns. */
+    uint64_t (*waker)(uint64_t token);
+    int32_t (*wake)(uint64_t id);
 } AxileHostV1;
 typedef struct {
     uint32_t abi, size;
@@ -76,6 +87,9 @@ typedef struct {
     void (*stop)(void *);
     void (*destroy)(void *);
 } AxilePluginV1;
+/* Optional axile_algorithm_features export, evaluated on validated parameters.
+   Bit 0 selects the Driver's existing exercise-only execution mode. */
+typedef uint32_t (*AxileFeaturesV1)(AxileBytes params);
 /* Host preinitializes abi and capacity. Never throw across the ABI.
    Calls for one instance are serialized but may move between threads. */
 typedef int32_t (*AxileInitV1)(AxilePluginV1 *);

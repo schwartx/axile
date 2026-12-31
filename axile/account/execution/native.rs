@@ -6,19 +6,51 @@ use crate::runtime::{price::PriceData, Error, Result};
 use abi::*;
 use axile_accounting::engine::{Failure, OrderView, PositionView};
 pub use axile_plugin_sys as abi;
-pub use loader::{catalog, set_paths, Plan};
+pub use loader::{catalog, set_adapter, set_paths, Plan};
 pub use router::Router;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     ffi::c_void,
     sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, LazyLock, Mutex, Weak,
     },
 };
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+// A wake id conveys no request authority. The registry holds no leg, plugin
+// or ledger pointer and is retired before the plugin receives stop/destroy.
+static WAKES: LazyLock<Mutex<HashMap<u64, Weak<Signal>>>> = LazyLock::new(Default::default);
+struct Signal {
+    pending: AtomicBool,
+    notify: Arc<tokio::sync::Notify>,
+}
+struct WakeRegistration(u64, Arc<Signal>);
+impl Drop for WakeRegistration {
+    fn drop(&mut self) {
+        WAKES.lock().unwrap().remove(&self.0);
+    }
+}
+unsafe extern "C" fn waker(token: u64) -> u64 {
+    let mut id = 0;
+    scoped(token, |c| {
+        id = c.wake_id;
+        c.armed = id != 0;
+        0
+    });
+    id
+}
+unsafe extern "C" fn wake(id: u64) -> i32 {
+    let wakes = WAKES.lock().unwrap();
+    let Some(signal) = wakes.get(&id).and_then(Weak::upgrade) else {
+        return STALE;
+    };
+    if !signal.pending.swap(true, Ordering::AcqRel) {
+        signal.notify.notify_one();
+    }
+    0
+}
 struct Evidence {
     price: PriceData,
     refs: usize,
@@ -32,6 +64,8 @@ struct Callback {
     quotes: HashMap<u64, Evidence>,
     actions: Vec<Action>,
     sealed: bool,
+    wake_id: u64,
+    armed: bool,
 }
 enum Action {
     Submit(Box<Request>, serde_json::Value, Option<Box<PriceData>>),
@@ -60,7 +94,7 @@ unsafe extern "C" fn submit(token: u64, request: *const Request, json: Bytes) ->
         let data = if json.len == 0 {
             serde_json::Value::Null
         } else {
-            if !matches!((*request).op, MEMORY | TRACE)
+            if !matches!((*request).op, MEMORY | TRACE | EXERCISE)
                 || json.data.is_null()
                 || json.len > 1_048_576
             {
@@ -79,7 +113,7 @@ fn enqueue(c: &mut Callback, r: Request, data: serde_json::Value) -> i32 {
     if id == 0 || c.ids.contains(&id) || c.ids.len() >= 4096 {
         return INVALID;
     }
-    if !(QUOTE..=MEMORY).contains(&r.op) {
+    if !(QUOTE..=EXERCISE).contains(&r.op) {
         return UNSUPPORTED;
     }
     if !r.valid_input() {
@@ -158,6 +192,8 @@ static HOST: Host = Host {
     extension: Some(extension),
     quote_retain: Some(quote_retain),
     quote_release: Some(quote_release),
+    waker: Some(waker),
+    wake: Some(wake),
 };
 pub struct Instance {
     plan: Arc<Plan>,
@@ -165,6 +201,8 @@ pub struct Instance {
     ids: HashSet<u64>,
     quotes: HashMap<u64, Evidence>,
     finished: bool,
+    wake: Option<WakeRegistration>,
+    armed: bool,
 }
 // The v1 contract allows thread migration. Only &mut self can enter the plugin.
 unsafe impl Send for Instance {}
@@ -186,7 +224,18 @@ impl Instance {
             ids: HashSet::new(),
             quotes: HashMap::new(),
             finished: false,
+            wake: None,
+            armed: false,
         })
+    }
+    fn register(&mut self, notify: Arc<tokio::sync::Notify>) {
+        let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let signal = Arc::new(Signal {
+            pending: false.into(),
+            notify,
+        });
+        WAKES.lock().unwrap().insert(id, Arc::downgrade(&signal));
+        self.wake = Some(WakeRegistration(id, signal));
     }
     fn expose_quote(&mut self, price: PriceData) -> u64 {
         let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -194,12 +243,17 @@ impl Instance {
         id
     }
     fn step(&mut self, event: &Event, data: &[u8]) -> Result<Vec<Action>> {
-        if event.op != START && !self.ids.remove(&event.request_id) {
+        if !matches!(event.op, START | WAKE) && !self.ids.remove(&event.request_id) {
             return Err(Error::invalid("插件请求已失效"));
         }
         let token = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let previous = CALLBACK.replace(Callback {
             token,
+            wake_id: if event.op == START {
+                self.wake.as_ref().map_or(0, |w| w.0)
+            } else {
+                0
+            },
             ids: std::mem::take(&mut self.ids),
             quotes: std::mem::take(&mut self.quotes),
             ..Default::default()
@@ -208,12 +262,18 @@ impl Instance {
             self.plan.api.on_event.unwrap()(self.ptr, &HOST, token, event, Bytes::new(data))
         };
         let callback = CALLBACK.replace(previous);
+        if result == RECOVERY {
+            let mut error = Error::internal("算法插件异常，账户会话需要恢复");
+            error.details["requires_session_recovery"] = true.into();
+            return Err(error);
+        }
         if result != 0 {
             return Err(Error::invalid(format!("插件回调失败 {result}")));
         }
         self.ids = callback.ids;
         self.quotes = callback.quotes;
-        if self.ids.is_empty() {
+        self.armed |= callback.armed;
+        if self.ids.is_empty() && !self.armed {
             return Err(Error::invalid("插件没有挂起请求且未结束"));
         }
         Ok(callback.actions)
@@ -221,6 +281,7 @@ impl Instance {
 }
 impl Drop for Instance {
     fn drop(&mut self) {
+        self.wake.take();
         unsafe {
             if !self.finished {
                 self.plan.api.stop.unwrap()(self.ptr);

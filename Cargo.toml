@@ -1,5 +1,5 @@
 [workspace]
-members = ["sdk/sys", "sdk/rust", "plugins/single-maker", "core", "axile/brokers/local"]
+members = ["sdk/sys", "sdk/rust", "plugins/single-maker", "plugins/python", "core", "axile/brokers/local"]
 exclude = ["axile"]
 resolver = "2"
 
