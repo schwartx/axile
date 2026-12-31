@@ -368,7 +368,9 @@ impl<'a> Trade<'a> {
         )?;
         self.checkpoint()?;
         account.progress(self.key, "planning");
-        account.retire_closed_bases(&plan.closed_exits)?;
+        if !self.clear {
+            account.retire_closed_bases(&plan.closed_exits)?;
+        }
         let raw = if plan.all_closed {
             account.ledger.closed_result(account.clock.time_us())?
         } else {

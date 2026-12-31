@@ -125,14 +125,32 @@ pub fn assign(
 
 // 交接中仍需用原归属核对保护和迟到的成交，旧实例不能重新启动或落下新的意图。
 pub fn withdraw_base(path: &str, account: i64, owner: &str) -> Result<(), AnalysisError> {
-    let changed = writer_scope::open_writer(Path::new(path))?.execute(
-        "UPDATE resident_state SET assignment=json_set(assignment,'$.retiring',json('true')),checkpoint=NULL
-         WHERE account_id=?1 AND owner=?2 AND json_type(assignment,'$.base')='object'",
-        params![account,owner],
-    ).map_err(sql)?;
-    if changed != 1 {
+    let db = writer_scope::open_writer(Path::new(path))?;
+    if withdraw_bases(&db, account, Some(owner))? != 1 {
         return Err(conflict());
     }
+    Ok(())
+}
+
+fn withdraw_bases(
+    db: &Connection,
+    account: i64,
+    owner: Option<&str>,
+) -> Result<usize, AnalysisError> {
+    db.execute(
+        "UPDATE resident_state SET assignment=json_set(assignment,'$.retiring',json('true')),checkpoint=NULL
+         WHERE account_id=?1 AND (?2 IS NULL OR owner=?2) AND json_type(assignment,'$.base')='object'",
+        params![account,owner],
+    ).map_err(sql)
+}
+
+// 与清仓受理同一事务。旧增强只保留归属，断电重启也不能凭旧检查点恢复交易。
+pub(crate) fn stop_for_clear(db: &Connection, account: i64) -> Result<(), AnalysisError> {
+    withdraw_bases(db, account, None)?;
+    db.execute(
+        "DELETE FROM resident_state WHERE account_id=?1 AND json_type(assignment,'$.base') IS NOT 'object'",
+        [account],
+    ).map_err(sql)?;
     Ok(())
 }
 

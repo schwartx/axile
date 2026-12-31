@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::{broker::Broker, ledger::Ledger, price::validation::Validation};
 use axile_accounting::activity;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 // 到达时判断该帧是否有效，成交时间决定它适用的保护数量。委托价格仍在发送前重新查询。
 pub(super) struct Observation {
@@ -13,6 +13,26 @@ pub(super) struct Observation {
 const PRICE_LIMIT: usize = 8192;
 
 impl Book {
+    // 不依赖柜台在途列表。已撤委托可能先从列表消失，必须保留精确编号直到逐笔也核清。
+    fn pending_checks(&self, account_key: &str) -> BTreeSet<axile_accounting::resident::Key> {
+        let mut keys = BTreeSet::new();
+        for g in self.groups.values() {
+            if g.imported
+                || g.bound_key != account_key
+                || self.sending.contains(&g.id)
+                || self.recovering.contains_key(&g.symbol)
+            {
+                continue;
+            }
+            if g.unknown_send || g.awaiting_fills {
+                keys.extend(g.live_ids().into_iter().map(|id| (g.symbol.clone(), id)));
+            } else if let Some(id) = &g.uncertain_cancel {
+                keys.insert((g.symbol.clone(), id.clone()));
+            }
+        }
+        keys
+    }
+
     fn price_session(&mut self, generation: u64) {
         if self.price_generation != generation {
             // 留下正在提交的组占位，旧会话的行情不能跨代回放。
@@ -221,10 +241,10 @@ impl Group {
             }
         }
         if let Some(id) = &self.uncertain_cancel {
-            if book
-                .terminal_order(&(self.symbol.clone(), id.clone()))
-                .is_some()
-            {
+            let key = (self.symbol.clone(), id.clone());
+            if book.missing_trades(&key) {
+                self.awaiting_fills = true;
+            } else if book.terminal_order(&key).is_some() {
                 self.log(now, format!("已确认撤单终态 {id}"));
                 self.uncertain_cancel = None;
                 self.cancel_rejected = false;
@@ -336,6 +356,22 @@ struct Worker {
 }
 
 impl Account {
+    pub(in crate::runtime) fn settled_holdings(
+        &self,
+        broker: &Broker,
+        symbol: &str,
+    ) -> Option<(f64, f64)> {
+        let book = self.ledger.lock();
+        let (_, long, short, ..) = book.reconciled_position(symbol)?;
+        if book.session.has_active(symbol)
+            || book.awaiting_receipt(symbol)
+            || broker.check_portfolio_orders(Some(symbol)).is_err()
+        {
+            return None;
+        }
+        Some((long, short))
+    }
+
     pub(super) fn conditional_wait(&self, id: &str, reason: Option<String>) {
         let mut b = self.conditional.book.lock().unwrap();
         if b.waits.get(id) != reason.as_ref() {
@@ -362,7 +398,7 @@ impl Account {
         initial: bool,
     ) -> Result<Recovery> {
         let mut result = Recovery::default();
-        let mut orders = BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+        let mut orders = BTreeMap::<String, BTreeSet<String>>::new();
         {
             let mut b = self.conditional.book.lock().unwrap();
             if initial {
@@ -400,10 +436,7 @@ impl Account {
                 }
                 for id in ids {
                     let key = (symbol.clone(), id.clone());
-                    let query = broker
-                        .reconcile_order(&key, None)
-                        .and_then(|_| broker.repair_order_trades(&key, None));
-                    if let Err(e) = query {
+                    if let Err(e) = broker.reconcile_order_and_trades(&key) {
                         if e.interrupts_execution()
                             || e.details["error_scope"] == "account_connection"
                         {
@@ -469,6 +502,67 @@ impl Account {
         }
         Ok(result)
     }
+    fn repair_protection(
+        &self,
+        w: &mut Worker,
+        broker: &Broker,
+        generation: u64,
+        execution: Option<&str>,
+    ) -> Result<()> {
+        let (recovering, keys) = {
+            let b = self.conditional.book.lock().unwrap();
+            (
+                execution.is_none() && !b.recovering.is_empty(),
+                b.pending_checks(&self.key),
+            )
+        };
+        if !recovering && keys.is_empty() {
+            return Ok(());
+        }
+        // 空闲时独占账户操作槽。执行中只查已知单号，不重置账户资产或接管调仓的收尾。
+        let (_slot, _resources) = if let Some(run) = execution {
+            let Ok(guard) = self.resources.try_lock() else {
+                return Ok(());
+            };
+            if !self.risk.executing(run) {
+                return Ok(());
+            }
+            (None, Some(guard))
+        } else {
+            let Ok(slot) = self.reserve() else {
+                return Ok(());
+            };
+            (Some(slot), None)
+        };
+        w.next_repair = self.clock.ms() + 1000;
+        if recovering {
+            w.repaired = Some(self.restore_protection(broker, generation, false)?);
+        }
+        if !keys.is_empty() {
+            self.risk.scoped(self, "order_query", || {
+                for key in keys {
+                    let result = if self.ledger.read(|book| book.missing_trades(&key)) {
+                        broker.repair_order_trades(&key, None)
+                    } else {
+                        broker.reconcile_order_and_trades(&key)
+                    };
+                    if let Err(e) = result {
+                        if e.interrupts_execution()
+                            || e.details["error_scope"] == "account_connection"
+                        {
+                            return Err(e);
+                        }
+                        // @trace 条件单等待核对委托和逐笔
+                        trace!(symbol = key.0, order = key.1, e.message);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        self.conditional.wake.notify_one();
+        Ok(())
+    }
+
     fn protect_cycle(&self, w: &mut Worker) -> Result<()> {
         {
             let writer = self.protection_writer();
@@ -510,6 +604,7 @@ impl Account {
         let healthy = broker.state()?.market_available();
         let mut queue = Vec::new();
         let mut changes = Vec::new();
+        let mut cleared = false;
         // 一轮决策与分配、清仓接管互斥，不能在版本竞争时丢掉已经取出的行情。
         let writer = self.protection_writer();
         let mut b = writer.flush_decisions(writer.book())?;
@@ -555,16 +650,11 @@ impl Account {
             }
             if !g.clear_id.is_empty() && !clearing && g.active() && progress.execution_id.is_none()
             {
-                let book = self.ledger.lock();
-                let held = book
-                    .reconciled_position(&g.symbol)
-                    .filter(|_| {
-                        !book.session.has_active(&g.symbol)
-                            && !book.awaiting_receipt(&g.symbol)
-                            && broker.check_portfolio_orders(Some(&g.symbol)).is_ok()
-                    })
-                    .map(|(_, l, s, ..)| if g.long { l } else { s });
+                let held =
+                    self.settled_holdings(&broker, &g.symbol)
+                        .map(|(l, s)| if g.long { l } else { s });
                 g.confirm_clear(now, held);
+                cleared |= !g.active() && g.resident;
             }
             let mut warning = None;
             let mut latest = None;
@@ -645,6 +735,9 @@ impl Account {
         }
         drop(b);
         drop(writer);
+        if cleared {
+            self.retire_cleared_bases()?;
+        }
         queue.sort_by_key(|(entry_done, _)| *entry_done);
         for (_, id) in queue {
             if !self.active() {
@@ -667,38 +760,9 @@ impl Account {
                 self.conditional_wait(&id, Some(e.message));
             }
         }
-        // 已核清合约先处理触发、撤单和退出。补查只重试受影响合约，不能重置整轮行情。
-        if now >= w.next_repair && progress.execution_id.is_none() {
-            let (recovering, gaps) = {
-                let b = self.conditional.book.lock().unwrap();
-                let gaps = b
-                    .groups
-                    .values()
-                    .filter(|g| {
-                        !g.imported && g.awaiting_fills && !b.recovering.contains_key(&g.symbol)
-                    })
-                    .map(|g| g.symbol.clone())
-                    .collect::<HashSet<_>>();
-                (!b.recovering.is_empty(), gaps)
-            };
-            if recovering || !gaps.is_empty() {
-                if let Ok(_slot) = self.reserve() {
-                    w.next_repair = self.clock.ms() + 1000;
-                    if recovering {
-                        w.repaired = Some(self.restore_protection(&broker, generation, false)?);
-                    }
-                    // 同一会话也可能只收到累计量。无人看盘时主动补查，失败保留本组积压。
-                    for symbol in gaps {
-                        if let Err(e) = self.risk.scoped(self, "order_query", || {
-                            broker.repair_order_gaps(self, |s| s == symbol)
-                        }) {
-                            // @trace 条件单等待补齐逐笔
-                            trace!(symbol, e.message);
-                        }
-                    }
-                    self.conditional.wake.notify_one();
-                }
-            }
+        // 先处理已核清合约的触发和退出，再用同一业务时钟补查尚未确认的订单。
+        if now >= w.next_repair && !clearing {
+            self.repair_protection(w, &broker, generation, progress.execution_id.as_deref())?;
         }
         if w.dirty && now >= w.next_sample {
             self.notify(Topic::ConditionalDetail);

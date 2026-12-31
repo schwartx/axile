@@ -26,11 +26,14 @@ impl Account {
         if !self.host.waiting.lock().unwrap().is_empty() {
             return Err(Error::unavailable("仍有未核清的常驻委托，不能开始调仓"));
         }
+        if clear {
+            return self.preserve_portfolio_orders(&[], true);
+        }
         let enabled = self.config.lock().unwrap()["is_started"] == true;
         let protected = self.conditional.resident_symbols();
         let mut owners = Vec::new();
         for a in self.host.assignments() {
-            if clear || !enabled && (a.base.is_none() || !protected.contains(&a.symbol)) {
+            if !enabled && (a.base.is_none() || !protected.contains(&a.symbol)) {
                 self.retire_resident(&a)?;
                 continue;
             }
@@ -39,7 +42,28 @@ impl Account {
             }
             owners.push(a.owner);
         }
-        self.preserve_portfolio_orders(&owners, clear)?;
+        self.preserve_portfolio_orders(&owners, false)
+    }
+
+    // 清仓执行和保护组分开收尾。只要还有保护、待确认委托或仓位，就保留原基准供下轮接管。
+    pub(in crate::runtime) fn retire_cleared_bases(&self) -> Result<()> {
+        let _gate = self.host.gate.write().unwrap();
+        let Ok(broker) = self.require_ready() else {
+            return Ok(());
+        };
+        let protected = self.conditional.resident_symbols();
+        for a in self.host.assignments().into_iter().filter(|a| a.retiring) {
+            let s = &a.symbol;
+            if protected.contains(s) || self.host.waiting.lock().unwrap().contains_key(s) {
+                continue;
+            }
+            if self
+                .settled_holdings(&broker, s)
+                .is_some_and(|(l, r)| same(l, 0.) && same(r, 0.))
+            {
+                self.retire_resident(&a)?;
+            }
+        }
         Ok(())
     }
 

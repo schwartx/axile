@@ -77,8 +77,11 @@ struct Entry {
 }
 
 impl Host {
-    pub(in crate::runtime) fn clear_assignments(&self) {
-        self.instances.lock().unwrap().clear();
+    pub(in crate::runtime) fn stop_for_clear(&self) {
+        self.instances.lock().unwrap().retain(|_, entry| {
+            entry.assignment.retiring = true;
+            entry.assignment.base.is_some()
+        });
     }
     pub(in crate::runtime) fn disarm(&self) {
         for entry in self.instances.lock().unwrap().values_mut() {

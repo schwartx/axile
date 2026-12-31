@@ -125,49 +125,39 @@ impl Account {
                 }
             }
             self.conditional_wait(&g.id, None);
-            let result = if g.cancel_sent.contains(order) {
-                // 重启也只查单，不重复撤销。
-                b.reconcile_order(&key, None)
-                    .and_then(|_| b.repair_order_trades(&key, None))
-            } else {
-                self.update_group(&g.id, |row| {
-                    row.cancel_backoff = None;
-                    row.cancel_sent.insert(order.clone());
+            // 撤单意图及其待查身份必须一起落库。恢复旧记录也只加入补查，不能再次撤单。
+            let send = self.update_group(&g.id, |row| {
+                row.cancel_backoff = None;
+                row.uncertain_cancel = Some(order.clone());
+                let send = row.cancel_sent.insert(order.clone());
+                if send {
                     row.log(self.clock.ms(), format!("撤销冲突余单 {order}"));
-                    Ok(())
-                })?;
-                self.risk.scoped(self, "conditional", || {
+                }
+                Ok(send)
+            })?;
+            if send {
+                let result = self.risk.scoped(self, "conditional", || {
                     b.cancel_order(&key, None, None, &mut || self.current())
-                })
-            };
-            if result.is_err() || g.cancel_sent.contains(order) {
-                self.update_group(&g.id, |row| {
-                    if let Err(e) = &result {
-                        if !g.cancel_sent.contains(order) && e.details["cancel_rejected"] == true {
+                });
+                if let Err(e) = result {
+                    self.update_group(&g.id, |row| {
+                        let now = self.clock.ms();
+                        if e.details["cancel_rejected"] == true {
                             row.cancel_rejected = true;
-                            row.uncertain_cancel = Some(order.clone());
-                            row.log(
-                                self.clock.ms(),
-                                format!("柜台拒绝撤单 {order} · {}", e.message),
-                            );
-                            return Ok(());
-                        }
-                        if !g.cancel_sent.contains(order) && e.details["cancel_unknown"] != true {
+                            row.log(now, format!("柜台拒绝撤单 {order} · {}", e.message));
+                        } else if e.details["cancel_unknown"] == true
+                            || self.ledger.lock().session.cancel_sent(&key)
+                        {
+                            row.log(now, format!("等待确认撤单终态 {order} · {}", e.message));
+                        } else {
                             row.cancel_sent.remove(order);
-                            let now = self.clock.ms();
-                            row.log(now, format!("撤单未发出 {order} · {}", e.message));
+                            row.uncertain_cancel = None;
                             row.cancel_backoff = Some((order.clone(), now + 5000));
-                            return Ok(());
+                            row.log(now, format!("撤单未发出 {order} · {}", e.message));
                         }
-                    }
-                    row.uncertain_cancel = Some(order.clone());
-                    let reason = result.err().map(|e| e.message).unwrap_or_default();
-                    row.log(
-                        self.clock.ms(),
-                        format!("等待确认撤单终态 {order} {reason}"),
-                    );
-                    Ok(())
-                })?;
+                        Ok(())
+                    })?;
+                }
             }
             self.conditional.wake.notify_one();
             return Ok(());

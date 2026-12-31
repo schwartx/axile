@@ -46,10 +46,7 @@ impl Account {
         drop(gate);
         self.risk.scoped(self, "order_query", || {
             for key in missing {
-                if let Err(e) = broker
-                    .reconcile_order(&key, None)
-                    .and_then(|_| broker.repair_order_trades(&key, None))
-                {
+                if let Err(e) = broker.reconcile_order_and_trades(&key) {
                     // @trace 常驻委托补查未完成，按最新账本逐合约判断
                     trace!(symbol = key.0, order = key.1, e.message);
                 }

@@ -199,6 +199,11 @@ impl Broker {
         events::accept_order(&a, row, Some(watermark))
     }
 
+    pub(in crate::runtime) fn reconcile_order_and_trades(&self, key: &Key) -> Result<()> {
+        self.reconcile_order(key, None)?;
+        self.repair_order_trades(key, None)
+    }
+
     fn identify(&self, fills: &mut [Fill], symbol: Option<&str>) -> Result<()> {
         let a = self.account()?;
         if a.plugin.manifest["settlement_queries"] != true {

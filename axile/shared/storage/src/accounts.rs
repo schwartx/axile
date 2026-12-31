@@ -1012,13 +1012,7 @@ pub(crate) fn stop_for_clear(
     account_id: i64,
     now: &str,
 ) -> Result<(), AnalysisError> {
-    // 受理清仓即撤销常驻目标。保留发送身份，供撤单和重启对账使用。
-    connection
-        .execute(
-            "DELETE FROM resident_state WHERE account_id=?1",
-            [account_id],
-        )
-        .map_err(sql)?;
+    crate::resident::stop_for_clear(connection, account_id)?;
     crate::supplements::cancel_groups_in_connection(
         connection,
         account_id,

@@ -226,7 +226,7 @@ impl Account {
         }
         if clear {
             self.stop_schedule(data["created_at"].as_str());
-            self.host.clear_assignments();
+            self.host.stop_for_clear();
         }
         drop(gate);
         *self.execution.lock().unwrap() = Some(Execution {
@@ -247,6 +247,9 @@ impl Account {
                             account.conditional_clear(&key)?;
                         }
                         account.run_execution(&key, market, control)?;
+                        if clear {
+                            account.retire_cleared_bases()?;
+                        }
                         account.skip_busy_schedule()
                     })
                     .await;
