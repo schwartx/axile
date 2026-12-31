@@ -196,11 +196,19 @@ impl Group {
     }
 }
 #[derive(Default)]
+struct Recovery {
+    failed: BTreeMap<String, String>,
+    rules: HashMap<String, ExitRules>,
+}
+
+#[derive(Default)]
 struct Worker {
     generation: Option<u64>,
     symbols: Vec<String>,
     next_sample: i64,
     next_quote: i64,
+    next_repair: i64,
+    repaired: Option<Recovery>,
     dirty: bool,
     deferred: HashMap<String, VecDeque<PriceData>>,
 }
@@ -225,88 +233,119 @@ impl Account {
             b.changed(self);
         }
     }
-    fn restore_protection(&self, broker: &Broker) -> Result<()> {
-        let groups = self
-            .conditional
-            .book
-            .lock()
-            .unwrap()
-            .groups
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        if groups.is_empty() {
-            return Ok(());
+    fn restore_protection(
+        &self,
+        broker: &Broker,
+        generation: u64,
+        initial: bool,
+    ) -> Result<Recovery> {
+        let mut result = Recovery::default();
+        let mut orders = BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+        {
+            let mut b = self.conditional.book.lock().unwrap();
+            if initial {
+                b.begin_recovery();
+                self.residents
+                    .invalidate_decisions(|s| b.recovering.contains_key(s), None);
+            }
+            for g in b.groups.values().filter(|g| {
+                !g.imported && g.bound_key == self.key && b.recovering.contains_key(&g.symbol)
+            }) {
+                if b.sending.contains(&g.id) {
+                    result
+                        .failed
+                        .insert(g.symbol.clone(), "等待主单回执".to_owned());
+                }
+                orders
+                    .entry(g.symbol.clone())
+                    .or_default()
+                    .extend(g.live_ids());
+            }
         }
-        self.conditional_status("recovering", "");
+        if orders.is_empty() {
+            return Ok(result);
+        }
+        if initial {
+            self.conditional_status("recovering", "");
+        }
         self.risk.scoped(self, "order_query", || {
-            broker.refresh_orders(None, None)?;
-            for g in &groups {
-                if g.imported || g.bound_key != self.key {
+            if initial {
+                broker.refresh_orders(None, None)?;
+            }
+            for (symbol, ids) in &orders {
+                if result.failed.contains_key(symbol) {
                     continue;
                 }
-                for id in g.live_ids() {
-                    let key = (g.symbol.clone(), id);
-                    if let Err(e) = broker
+                for id in ids {
+                    let key = (symbol.clone(), id.clone());
+                    let query = broker
                         .reconcile_order(&key, None)
-                        .and_then(|_| broker.repair_order_trades(&key, None))
-                    {
-                        return Err(Error::unavailable(format!(
-                            "恢复时无法核对委托 {} · {}",
-                            key.1, e.message
-                        )));
+                        .and_then(|_| broker.repair_order_trades(&key, None));
+                    if let Err(e) = query {
+                        if e.interrupts_execution()
+                            || e.details["error_scope"] == "account_connection"
+                        {
+                            return Err(e);
+                        }
+                        result
+                            .failed
+                            .insert(symbol.clone(), format!("等待核对委托 {id} · {}", e.message));
+                        break;
+                    }
+                    if self.ledger.lock().order(&key).is_none() {
+                        result
+                            .failed
+                            .insert(symbol.clone(), format!("未找到关联委托 {id}，禁止重发"));
+                        break;
                     }
                 }
             }
-            // 未知发送尚无柜台回报时，资产快照无法消除本次占用。
-            // 保持阻断，下一次恢复继续查单，避免重复申请无效的资金查询额度。
-            {
+            // 整户资产读取要求所有委托逐笔对齐。单合约有缺口时，沿用其他合约已核清的账本。
+            let refresh = {
                 let ledger = self.ledger.lock();
-                if !ledger.valid()
-                    && groups.iter().any(|g| {
-                        g.unknown_send
-                            && ledger.unknown.contains(&g.symbol)
-                            && g.live_ids()
-                                .iter()
-                                .any(|id| ledger.order(&(g.symbol.clone(), id.clone())).is_none())
-                    })
-                {
+                if !ledger.valid() && result.failed.keys().any(|s| ledger.unknown.contains(s)) {
                     return Err(Error::unavailable("发送结果未知，等待柜台确认关联委托"));
                 }
+                !ledger.valid()
+                    || !ledger.complete()
+                    || ledger.reconciling()
+                    || (ledger.settled() && (initial || result.failed.len() < orders.len()))
+            };
+            if refresh {
+                broker.assets(None, false)?;
             }
-            broker.assets(None, false)?;
             Ok(())
         })?;
-        for g in groups {
-            if g.imported {
+        for symbol in orders.into_keys() {
+            if result.failed.contains_key(&symbol) {
+                continue;
+            }
+            if self.ledger.lock().reconciled_position(&symbol).is_none() {
+                result
+                    .failed
+                    .insert(symbol, "等待持仓、委托和逐笔成交核清".into());
                 continue;
             }
             // 旧快照的单笔上限可能包含当时的账户配置。恢复时只取合约规格。
-            let lots = (g.bound_key == self.key)
-                .then(|| self.instrument_exit_rules(&g.symbol))
-                .transpose()?;
-            self.update_group(&g.id, |g| {
-                if let Some(lots) = lots {
-                    g.lots = Some(lots);
+            match self.instrument_exit_rules(&symbol) {
+                Ok(lots) => {
+                    result.rules.insert(symbol, lots);
                 }
-                let ledger = self.ledger.lock();
-                if g.bound_key != self.key {
-                    g.block(self.clock.ms(), "账户连接配置已变更，请核对保护归属")
-                } else if g
-                    .live_ids()
-                    .iter()
-                    .any(|id| ledger.order(&(g.symbol.clone(), id.clone())).is_none())
+                Err(e)
+                    if e.interrupts_execution()
+                        || e.details["error_scope"] == "account_connection" =>
                 {
-                    if !g.unknown_send && g.uncertain_cancel.is_none() {
-                        g.block(self.clock.ms(), "恢复未找到关联委托，禁止重发")
-                    }
-                } else {
-                    g.reconcile(&ledger, self.clock.ms())
+                    return Err(e)
                 }
-                Ok(())
-            })?;
+                Err(e) => {
+                    result.failed.insert(symbol, e.message);
+                }
+            }
         }
-        self.check_coverage(self.clock.ms())
+        if !self.ready()? || generation != self.generation.load(Ordering::Acquire) {
+            return Err(Error::unavailable("核对保护组时账户会话已变化"));
+        }
+        Ok(result)
     }
     fn protect_cycle(&self, w: &mut Worker) -> Result<()> {
         self.conditional
@@ -333,10 +372,8 @@ impl Account {
                 return Err(Error::unavailable("当前执行收尾后核对保护组"));
             }
             let _slot = self.reserve()?;
-            self.restore_protection(&broker)?;
-            if !self.ready()? {
-                return Err(Error::unavailable("持仓或委托未核清"));
-            }
+            w.repaired = Some(self.restore_protection(&broker, generation, true)?);
+            w.next_repair = self.clock.ms() + 1000;
             w.generation = Some(generation);
             w.symbols.clear();
         }
@@ -384,23 +421,46 @@ impl Account {
         let mut changes = Vec::new();
         // 一轮决策与分配、清仓接管互斥，不能在版本竞争时丢掉已经取出的行情。
         let mut b = self.conditional.book.lock().unwrap();
+        // 补查期间仍阻止同合约下单。使用同一把锁回放暂存行情、核对成交和保护数量，再允许重新授权。
+        let mut rules = HashMap::new();
+        if let Some(mut repaired) = w.repaired.take() {
+            repaired.failed.retain(|s, _| b.recovering.contains_key(s));
+            if b.recovering != repaired.failed {
+                b.recovering = repaired.failed;
+                b.changed(self);
+                self.residents.refresh();
+            }
+            rules = repaired.rules;
+        }
         w.deferred.retain(|id, _| b.groups.contains_key(id));
         let ids = b.groups.keys().cloned().collect::<Vec<_>>();
         for id in ids {
             let mut g = b.groups[&id].clone();
-            if b.sending.contains(&id) {
+            if g.imported {
+                continue;
+            }
+            if b.sending.contains(&id) || b.recovering.contains_key(&g.symbol) {
                 let delayed = w.deferred.entry(id).or_default();
-                for q in incoming.iter().filter(|q| q.row.0 == g.symbol) {
+                for q in &incoming {
+                    if q.row.0 != g.symbol {
+                        continue;
+                    }
                     if delayed.len() >= 8192 {
-                        self.conditional.overflow.store(true, Ordering::Release);
+                        g.block(now, "本组行情积压超限，需重新核对触发条件");
                         break;
                     }
                     delayed.push_back(q.clone());
                 }
+                if overflow {
+                    g.block(now, "行情队列溢出，需重新核对触发条件")
+                }
+                if b.groups.get(&g.id) != Some(&g) {
+                    changes.push(g);
+                }
                 continue;
             }
-            if g.imported {
-                continue;
+            if let Some(lots) = rules.get(&g.symbol) {
+                g.lots = Some(lots.clone());
             }
             if overflow {
                 g.block(now, "行情队列溢出，需重新核对触发条件")
@@ -517,11 +577,14 @@ impl Account {
             b.unsaved = changes;
             if let Err(e) = b.flush_decisions(self) {
                 // 即使落库失败，也不能让已触发合约沿用旧回调授权。恢复会同时检查未落库的决策。
-                self.residents.invalidate_decisions(|symbol| {
-                    b.unsaved
-                        .iter()
-                        .any(|g| g.symbol == symbol && g.blocks_orders(now))
-                });
+                self.residents.invalidate_decisions(
+                    |symbol| {
+                        b.unsaved
+                            .iter()
+                            .any(|g| g.symbol == symbol && g.blocks_orders(now))
+                    },
+                    Some(self.clock.time_us()),
+                );
                 let rows = b
                     .unsaved
                     .iter()
@@ -539,9 +602,9 @@ impl Account {
                 return Err(e);
             }
         }
-        drop(b);
         // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
-        self.check_coverage(now)?;
+        b.check_coverage(self, now)?;
+        drop(b);
         queue.sort_by_key(|(entry_done, _)| *entry_done);
         for (_, id) in queue {
             if !self.active() {
@@ -562,6 +625,17 @@ impl Account {
             if let Err(e) = self.dispatch_protection(&broker, &g) {
                 // 尚未取得发送意图的临时错误可重新检查。已取得意图由账本核对，不重发。
                 self.conditional_wait(&id, Some(e.message));
+            }
+        }
+        // 已核清合约先处理触发、撤单和退出。补查只重试受影响合约，不能重置整轮行情。
+        if now >= w.next_repair
+            && progress.execution_id.is_none()
+            && !self.conditional.book.lock().unwrap().recovering.is_empty()
+        {
+            if let Ok(_slot) = self.reserve() {
+                w.repaired = Some(self.restore_protection(&broker, generation, false)?);
+                w.next_repair = self.clock.ms() + 1000;
+                self.conditional.wake.notify_one();
             }
         }
         if w.dirty && now >= w.next_sample {

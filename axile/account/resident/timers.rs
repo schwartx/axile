@@ -4,6 +4,14 @@ use super::*;
 use crate::runtime::clock::local;
 use axile_accounting::market::{CalendarStatus, ProductSession};
 
+impl Checkpoint {
+    pub(super) fn expire_through(&mut self, cutoff_us: i64) {
+        for timer in self.timers.values_mut().filter(|t| t.due_us <= cutoff_us) {
+            timer.expires_us = Some(timer.due_us);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Timer {
     pub due_us: i64,

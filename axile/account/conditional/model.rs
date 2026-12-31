@@ -427,8 +427,15 @@ impl Group {
     pub fn active(&self) -> bool {
         self.state != "closed"
     }
+    // 撤余单只占用到主单终态和逐笔核清。已成交部分继续监控，等待真正的退出条件。
     pub fn taken(&self) -> bool {
-        self.winner.is_some() || !self.clear_id.is_empty() || !self.cancel_sent.is_empty()
+        self.winner.is_some()
+            || !self.clear_id.is_empty()
+            || (!self.entry_done && self.cancel_sent.contains(&self.parent))
+    }
+    // 原调仓任务不能恢复，撤单记录也要保留用于防重。
+    pub fn took_over(&self) -> bool {
+        self.taken() || !self.cancel_sent.is_empty()
     }
     pub fn blocks_orders(&self, now: i64) -> bool {
         self.active() && (self.taken() || self.blocked() || self.cancel_due(now))

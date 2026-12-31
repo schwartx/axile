@@ -265,7 +265,15 @@ impl Account {
         let mut saved = BTreeMap::new();
         for row in store::states(&self.path, self.account_id)? {
             let a: Assignment = serde_json::from_value(row["assignment"].clone())?;
-            saved.insert(a.symbol.clone(), (a, row["checkpoint"].clone()));
+            let mut checkpoint: Option<Checkpoint> =
+                serde_json::from_value(row["checkpoint"].clone())?;
+            if let (Some(c), Some(cutoff)) = (
+                &mut checkpoint,
+                row["assignment"]["timer_cutoff_us"].as_i64(),
+            ) {
+                c.expire_through(cutoff);
+            }
+            saved.insert(a.symbol.clone(), (a, checkpoint));
         }
         self.host.instances.lock().unwrap().retain(|s, e| {
             let keep = saved
@@ -279,7 +287,7 @@ impl Account {
             keep
         });
         for (symbol, binding) in d.instances {
-            let (assignment, checkpoint) = match saved.remove(&symbol) {
+            let (assignment, mut checkpoint) = match saved.remove(&symbol) {
                 Some((a, c))
                     if a.plugin == binding.plugin
                         && (a.base.is_some() == (d.mode == Mode::Portfolio)) =>
@@ -288,7 +296,7 @@ impl Account {
                 }
                 Some(_) => return Err(Error::invalid("常驻授权与配置不一致，需要核对")),
                 None if enabled && d.mode == Mode::Strategy => {
-                    (self.new_assignment(&symbol, &binding, None)?, Value::Null)
+                    (self.new_assignment(&symbol, &binding, None)?, None)
                 }
                 None => continue,
             };
@@ -320,14 +328,13 @@ impl Account {
             } else {
                 Role::Enhancement
             };
-            let mut saved: Option<Checkpoint> = serde_json::from_value(checkpoint)?;
-            if let Some(c) = saved.as_mut() {
+            if let Some(c) = checkpoint.as_mut() {
                 c.paused = binding.paused;
             }
             let spec = Spec::new(&assignment.owner, &symbol, role);
             let plugin =
                 super::plugin::Adapter::new(self.owner.clone(), assignment, binding.clone());
-            match self.start_resident(spec, saved, plugin) {
+            match self.start_resident(spec, checkpoint, plugin) {
                 Ok(h) => {
                     if binding.paused {
                         h.pause()?;

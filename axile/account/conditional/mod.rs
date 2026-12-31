@@ -57,6 +57,8 @@ pub(super) struct Book {
     sending: HashSet<String>,
     unsaved: Vec<Group>,
     taken_symbols: HashSet<String>,
+    // 当前连接还未核清的合约。查询失败可重试，不写进保护组的永久阻断原因。
+    recovering: BTreeMap<String, String>,
     latest: HashMap<String, f64>,
     waits: HashMap<String, String>,
     warnings: HashMap<String, String>,
@@ -67,10 +69,21 @@ pub(super) struct Book {
 }
 impl Book {
     pub(super) fn blocks_orders(&self, symbol: &str, now: i64) -> bool {
-        self.groups
+        self.recovering.contains_key(symbol)
+            || self
+                .groups
+                .values()
+                .chain(&self.unsaved)
+                .any(|g| g.symbol == symbol && g.blocks_orders(now))
+    }
+
+    fn begin_recovery(&mut self) {
+        self.recovering = self
+            .groups
             .values()
-            .chain(&self.unsaved)
-            .any(|g| g.symbol == symbol && g.blocks_orders(now))
+            .filter(|g| !g.imported)
+            .map(|g| (g.symbol.clone(), "等待核对关联委托和成交".into()))
+            .collect();
     }
 
     fn restore(path: &str, id: i64) -> Result<Self> {
@@ -130,10 +143,18 @@ impl Book {
         }
         for g in self.groups.values() {
             s.groups += 1;
-            let warn = self.waits.get(&g.id).or_else(|| self.warnings.get(&g.id));
-            if g.blocked() && s.state == "running" {
+            let recovery = self.recovering.get(&g.symbol);
+            let blocked = g.blocked() || recovery.is_some();
+            let warn = recovery
+                .or_else(|| self.waits.get(&g.id))
+                .or_else(|| self.warnings.get(&g.id));
+            if blocked && s.state == "running" {
                 s.state = "degraded".into();
-                s.reason = g.pending_reason().unwrap_or(&g.reason).to_string();
+                s.reason = recovery
+                    .map(String::as_str)
+                    .or_else(|| g.pending_reason())
+                    .unwrap_or(&g.reason)
+                    .to_string();
             }
             if let Some(reason) = warn {
                 if s.state == "running" {
@@ -145,7 +166,7 @@ impl Book {
             }
             for o in g.orders.iter().filter(|o| o.state.active()) {
                 s.active += 1;
-                if g.blocked() || o.state == State::Blocked {
+                if blocked || o.state == State::Blocked {
                     if s.state == "running" {
                         s.state = "degraded".into();
                         s.reason = "存在无效保护价，请核对子单".into();
@@ -166,10 +187,10 @@ impl Book {
                     serde_json::from_value(serde_json::to_value(g)?)?;
                 row.latest = self.latest.get(&g.id).copied();
                 row.assigned = assigned.get(&g.side()).copied();
-                if g.winner.is_some() && g.pending <= EPS && !g.blocked() {
+                if g.winner.is_some() && g.pending <= EPS && !blocked {
                     row.state = "triggered".into();
                 }
-                if g.blocked() && row.state != "closed" {
+                if blocked && row.state != "closed" {
                     row.state = "blocked".into();
                 }
                 if row.reason.is_empty() {
@@ -253,7 +274,13 @@ impl Book {
         changes: Allocations,
     ) -> Result<()> {
         let mut rows = Vec::with_capacity(groups.len());
+        let now_us = a.clock.time_us();
+        let now = now_us.div_euclid(1000);
         for g in &mut groups {
+            let old = self.groups.get(&g.id);
+            let revoke = old.is_some_and(|previous| previous.blocks_orders(now))
+                != g.blocks_orders(now)
+                || g.taken() && !old.is_some_and(Group::taken);
             g.revision += 1;
             rows.push(store::Record {
                 id: &g.id,
@@ -261,24 +288,23 @@ impl Book {
                 active: g.active(),
                 symbol: &g.symbol,
                 execution: &g.execution,
-                taken: g.taken(),
+                taken: g.took_over(),
                 takeover: &g.takeover,
+                revoke_us: revoke.then_some(now_us),
                 document: serde_json::to_string(&self.snapshot(g, Some(&changes))?)?,
             });
         }
         store::commit(&a.path, a.account_id, &rows)?;
         self.allocations.extend(changes);
-        let now = a.clock.ms();
-        for g in groups {
-            // 与 authorize_parent 和恢复使用同一把锁。接管前排队的请求不能跨越保护终态。
-            let old = self.groups.get(&g.id);
-            if old.is_some_and(|previous| previous.blocks_orders(now)) != g.blocks_orders(now)
-                || g.taken() && !old.is_some_and(Group::taken)
-            {
+        // 与授权、恢复共用条件单锁。落库和内存使用同一批撤权决定。
+        for row in rows {
+            if let Some(cutoff) = row.revoke_us {
                 a.residents
-                    .invalidate_decisions(|symbol| symbol == g.symbol);
+                    .invalidate_decisions(|symbol| symbol == row.symbol, Some(cutoff));
             }
-            if g.taken() {
+        }
+        for g in groups {
+            if g.took_over() {
                 self.taken_symbols.insert(g.symbol.clone());
             }
             if g.active() {
@@ -288,6 +314,15 @@ impl Book {
                 self.groups.insert(g.id.clone(), g);
             } else {
                 self.groups.remove(&g.id);
+                if self.recovering.contains_key(&g.symbol)
+                    && !self
+                        .groups
+                        .values()
+                        .any(|other| !other.imported && other.symbol == g.symbol)
+                {
+                    self.recovering.remove(&g.symbol);
+                    a.residents.refresh();
+                }
                 self.release_allocation(&g);
                 self.latest.remove(&g.id);
                 self.warnings.remove(&g.id);
@@ -323,7 +358,8 @@ pub struct Engine {
 }
 impl Engine {
     pub(super) fn load(path: &str, id: i64) -> Result<Self> {
-        let book = Book::restore(path, id)?;
+        let mut book = Book::restore(path, id)?;
+        book.begin_recovery();
         Ok(Self {
             active: AtomicBool::new(!book.groups.is_empty()),
             book: Mutex::new(book),
@@ -402,12 +438,14 @@ impl Account {
                 } else {
                     serde_json::to_value(b.snapshot(g, None)?)?
                 };
-                if g.blocked() {
+                let recovery = b.recovering.get(&g.symbol);
+                if g.blocked() || recovery.is_some() {
                     detail["state"] = "blocked".into();
                 }
                 if g.reason.is_empty() {
-                    if let Some(reason) = g
-                        .pending_reason()
+                    if let Some(reason) = recovery
+                        .map(String::as_str)
+                        .or_else(|| g.pending_reason())
                         .or_else(|| b.waits.get(id).map(String::as_str))
                     {
                         detail["reason"] = reason.into();

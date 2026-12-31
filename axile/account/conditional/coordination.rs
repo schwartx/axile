@@ -147,6 +147,9 @@ impl Book {
         let mut ids = HashSet::new();
         let mut sides = BTreeMap::new();
         for g in &mut groups {
+            if self.recovering.contains_key(&g.symbol) {
+                return Err(Error::unavailable("同合约保护尚未核清，暂不可分配"));
+            }
             if self.groups.contains_key(&g.id) || !ids.insert(g.id.clone()) {
                 return Err(Error::invalid("条件单编号已存在"));
             }
@@ -356,23 +359,22 @@ impl Book {
         }
         Action::Exit
     }
-}
 
-impl Account {
-    pub(super) fn check_coverage(&self, now: i64) -> Result<()> {
-        let mut b = self.conditional.book.lock().unwrap();
+    pub(super) fn check_coverage(&mut self, a: &Account, now: i64) -> Result<()> {
         let mut sides = HashMap::new();
-        for g in b.groups.values().filter(|g| !g.imported) {
+        for g in self.groups.values().filter(|g| !g.imported) {
             sides.entry(g.side()).or_insert_with(Vec::new).push(g);
         }
         let mut updates = vec![];
         let mut changes = Allocations::new();
         {
-            let ledger = self.ledger.lock();
+            let ledger = a.ledger.lock();
             for (key, groups) in sides {
                 let (symbol, long) = &key;
                 // 同步成交可以先于回执和归属。等本次发送落账后再判定缺口。
-                if groups.iter().any(|g| !g.clear_id.is_empty()) || ledger.awaiting_receipt(symbol)
+                if self.recovering.contains_key(symbol)
+                    || groups.iter().any(|g| !g.clear_id.is_empty())
+                    || ledger.awaiting_receipt(symbol)
                 {
                     continue;
                 }
@@ -380,7 +382,7 @@ impl Account {
                     continue;
                 };
                 let held = if *long { l } else { s };
-                let mut side = b.allocation(&key)?.clone();
+                let mut side = self.allocation(&key)?.clone();
                 let credited = side.credit(|run| ledger.execution_closed(run, symbol, *long));
                 let mut coverage = Coverage {
                     floor: side.floor,
@@ -404,7 +406,7 @@ impl Account {
             }
         }
         if !updates.is_empty() || !changes.is_empty() {
-            b.commit_changes(self, updates, changes)?;
+            self.commit_changes(a, updates, changes)?;
         }
         Ok(())
     }

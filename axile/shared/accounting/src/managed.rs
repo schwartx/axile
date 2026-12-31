@@ -1,6 +1,6 @@
 //! 常驻订单跨越一次执行的起止。只豁免已经核清身份的具体订单，不能豁免整个合约。
 use crate::{
-    activity::BUY,
+    activity::{OrderOffset, BUY, SELL},
     engine::OrderSide,
     execution::BasePosition,
     resident::{invalid, runtime, Key, LedgerResult, Resident},
@@ -75,13 +75,13 @@ impl Resident {
         let row = self
             .order(key)
             .ok_or_else(|| runtime("待恢复的常驻订单尚未核清"))?;
-        if (row.info.direction == BUY) != side.buy()
+        if row.info.direction != if side.buy() { BUY } else { SELL }
             || !crate::execution::same_fill(row.info.volume, quantity)
-            || match row.info.offset.to_ascii_lowercase().as_str() {
-                "open" => side.closing(),
-                "close" | "close_today" | "close_yesterday" => !side.closing(),
-                "" | "none" => false,
-                _ => true,
+            || match row.info.order_offset() {
+                OrderOffset::Open => side.closing(),
+                OrderOffset::Close { .. } => !side.closing(),
+                OrderOffset::Unspecified => false,
+                OrderOffset::Unknown => true,
             }
             || self.managed_owner(key).is_some_and(|id| id != owner)
             || self.order_execution(key).is_some_and(|id| id != owner)

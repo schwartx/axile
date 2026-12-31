@@ -460,15 +460,19 @@ impl Runtime {
     pub(in crate::runtime) fn invalidate(&self) {
         let registry = self.registry.lock().unwrap();
         for slot in registry.slots.values() {
-            slot.invalidate();
+            slot.invalidate(None);
         }
     }
 
-    pub(in crate::runtime) fn invalidate_decisions(&self, affected: impl Fn(&str) -> bool) {
+    pub(in crate::runtime) fn invalidate_decisions(
+        &self,
+        affected: impl Fn(&str) -> bool,
+        takeover_us: Option<i64>,
+    ) {
         let registry = self.registry.lock().unwrap();
         for slot in registry.slots.values() {
             if slot.spec.role.decides() && affected(&slot.spec.symbol) {
-                slot.invalidate();
+                slot.invalidate(takeover_us);
                 // 接管结束时实例可能仍在等待核对，也要唤醒维护任务。
                 self.refresh();
             }
