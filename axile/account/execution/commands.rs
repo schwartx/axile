@@ -6,6 +6,7 @@ use super::{
 };
 use crate::runtime::trace::observe;
 use crate::runtime::{
+    broker::Placement,
     price::{validation, PriceData},
     quota::charge::Meter,
     Account, Error, Result,
@@ -13,9 +14,7 @@ use crate::runtime::{
 use axile_accounting::{
     assets,
     engine::{Action, Cleanup, Command, Failure, Reply, Submission},
-    session::OrderMetadata,
 };
-use axile_broker_abi::{AxOrderRequest, AxStr as S};
 use serde_json::{json, Value};
 
 fn authorize(run: &Run, cmd: &Command, valuable: Option<bool>) -> Result<bool> {
@@ -405,25 +404,10 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     } else {
         (String::new(), None)
     };
-    let side = if sub.buy { "BUY" } else { "SELL" };
-    let kind = if sub.market { "MARKET" } else { "LIMIT" };
-    let request = AxOrderRequest {
-        symbol: S::borrow(symbol),
-        direction: S::borrow(side),
-        order_type: S::borrow(kind),
-        volume: sub.quantity,
-        price: sub.price,
-        offset: S::borrow(sub.offset),
-        position_side: S::borrow(sub.side.unwrap_or_default()),
-        reduce_only: sub.reduce_only.into(),
-        instrument: S::borrow(&contract),
-        tick: tick.unwrap_or_default(),
-        execution_id: S::borrow(&run.key),
-    };
-    let ticket = Some(cmd.ticket);
     let clock = &run.control.clock;
     let queued = clock.monotonic();
-    let charge = Meter::new(&run.session).acquire("place_order", Some(symbol), None, ticket)?;
+    let charge =
+        Meter::new(&run.session).acquire("place_order", Some(symbol), None, Some(cmd.ticket))?;
     let group = b
         .host
         .streams
@@ -440,15 +424,32 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         })
         .transpose()?;
     let admitted = clock.monotonic();
-    let mut authorized = false;
-    let mut before = |id: &str| {
+    let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
+    if let Some(id) = reduction_id {
+        context["reduction_id"] = json!(id);
+    }
+    let tick = tick.unwrap_or_default();
+    let placement = Placement {
+        symbol,
+        order: sub,
+        ticket: cmd.ticket,
+        instrument: &contract,
+        tick,
+        execution: &run.key,
+        intent: format!("{}:{}", run.key, sub.intent),
+        leg: std::num::NonZeroU64::new(cmd.leg),
+        parent: sub.parent.as_ref().map(|p| p.0.as_str()),
+        conversion,
+        context,
+    };
+    let before = |id: &str| {
         // @trace 报单前流控及发送等待时间（秒）
         trace!(
             symbol,
             control_seconds = admitted - queued,
             send_wait_seconds = clock.monotonic() - admitted
         );
-        let guard = check_order(run, cmd, sub, &a, request.tick)?;
+        let guard = check_order(run, cmd, sub, &a, tick)?;
         a.authorize_parent(
             &run.key,
             symbol,
@@ -470,72 +471,12 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
                 begin()?;
             }
         }
-        charge.confirm()?;
-        authorized = true;
         Ok(())
     };
-    let mut send = || b.send(&run.session, &request, &mut before);
-    let result = if let Some(r) = ledger.replay() {
-        let fields = json!({"operation":"place_order","symbol":symbol,"quantity":sub.quantity,"price":sub.price,"direction":side,"order_type":kind});
-        r.command(Some(&run.key), fields, send, |fields, receipt| {
-            fields["order_id"] = json!(receipt.key.1)
-        })
-    } else {
-        send()
-    };
-    let (mut book, cursor) = ledger.begin_report();
-    let result = result.and_then(|mut receipt| -> Result<String> {
-        let key = receipt.key.clone();
-        receipt.info.conversion = conversion;
-        book.submitted(symbol, ticket, receipt, a.clock.now())?;
-        let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
-        if let Some(id) = reduction_id {
-            context["reduction_id"] = json!(id);
+    a.place_order(b, charge, placement, before, |result, unknown| {
+        if let Some(group) = &group {
+            a.parent_receipt(group, &result, unknown)?;
         }
-        book.remember_metadata(key.clone(), OrderMetadata {
-            leg: std::num::NonZeroU64::new(cmd.leg),
-            execution_id: Some(run.key.clone()),
-            intent_id: Some(format!("{}:{}", run.key, sub.intent)),
-            parent_order_id: sub.parent.as_ref().map(|p| p.0.clone()),
-            position_side: sub.side.map(String::from),
-            context: (symbol.clone(), context.to_string()),
-        });
-        if let Some(r) = ledger.replay() {
-            r.capture_order(&book, &key, None, "submitted");
-        }
-        Ok(key.1)
-    });
-    let failure = if let Err(e) = &result {
-        let rejected = e.details["order_rejected"] == true;
-        let failure = book.fail_send(symbol, cmd.ticket, !authorized || rejected);
-        // 即使同步拒单，账本已有相冲突的回报时仍需核对。
-        let outcome = match &failure {
-            Ok(false) if !authorized => "blocked",
-            Ok(false) if rejected => "rejected",
-            _ => "unknown",
-        };
-        book.record_failure((
-            crate::runtime::id(),
-            "place_order".into(),
-            outcome.into(),
-            symbol.clone(),
-            None,
-            e.message.clone(),
-            a.clock.now(),
-        ));
-        failure
-    } else {
-        Ok(false)
-    };
-    let recorded = ledger.finish_report(book, cursor);
-    a.orders_changed();
-    // 柜台回执已经入账。写入失败不能再次撤销发送占用。
-    let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
-    if let Some(group) = group {
-        a.parent_receipt(&group, &result, !matches!(failure, Ok(false)))?;
-    }
-    recorded?;
-    charged?;
-    failure?;
-    result
+        result
+    })
 }

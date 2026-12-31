@@ -328,11 +328,6 @@ impl Account {
             &self.config.lock().unwrap()["trade_rules"][symbol]["max_single_order_size"],
         )
     }
-    fn exit_rules(&self, symbol: &str) -> Result<ExitRules> {
-        let mut rules = self.instrument_exit_rules(symbol)?;
-        rules.apply_cap(self.exit_cap(symbol)?);
-        Ok(rules)
-    }
     fn instrument_exit_rules(&self, symbol: &str) -> Result<ExitRules> {
         use super::execution::pricing;
         if self.instrument_kind() == "futures" {
@@ -442,8 +437,8 @@ impl Account {
             {
                 return Err(Error::invalid("条件单来源、合约或账户状态无效"));
             }
-            let lots = self.exit_rules(&r.symbol)?;
-            lots.check(&r.plan, r.quantity)?;
+            let lots = self.instrument_exit_rules(&r.symbol)?;
+            lots.check(&r.plan, r.quantity, self.exit_cap(&r.symbol)?)?;
             prepared.push((r, tick, lots));
         }
         let mut book = self.conditional.book.lock().unwrap();
@@ -555,8 +550,8 @@ impl Account {
         if sub.offset != "open" || sub.parent.is_some() {
             return Err(Error::invalid("只有新开仓主单可关联条件单"));
         }
-        let lots = self.exit_rules(symbol)?;
-        lots.check(&plan, sub.quantity)?;
+        let lots = self.instrument_exit_rules(symbol)?;
+        lots.check(&plan, sub.quantity, self.exit_cap(symbol)?)?;
         let mut b = self.conditional.book.lock().unwrap();
         let (held, _, assigned) = b.allocation(self, symbol, sub.buy)?;
         let floor = (held - assigned).max(0.);

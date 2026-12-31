@@ -1,5 +1,5 @@
 //! Account-scoped subscribers. No plugin call, broker request or checkpoint I/O
-//! runs under the mailbox lock. The execution driver remains the sole order writer.
+//! runs under the mailbox lock. Resident orders go through the execution driver.
 mod account;
 mod mailbox;
 mod recording;

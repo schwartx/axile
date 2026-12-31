@@ -259,17 +259,16 @@ pub struct ExitRules {
 }
 
 impl ExitRules {
-    pub fn apply_cap(&mut self, cap: Option<u64>) {
-        if let Some(limit) = cap {
-            let limit = limit as f64;
-            self.maximum = Some(self.maximum.map_or(limit, |v| v.min(limit)));
-        }
-    }
-    pub fn slice(&self, total: f64, free: f64) -> Result<f64> {
+    // 合约规格可持久化，账户限额只在本次校验和拆单时使用。
+    pub fn slice(&self, total: f64, free: f64, cap: Option<u64>) -> Result<f64> {
         if !aligned(total, self.step) || total + EPS < self.minimum {
             return Err(Error::invalid("退出数量不符合最小数量或交易步长"));
         }
-        let max_steps = (self.maximum.unwrap_or(total) / self.step + EPS).floor();
+        let maximum = self
+            .maximum
+            .unwrap_or(total)
+            .min(cap.map_or(total, |n| n as f64));
+        let max_steps = (maximum / self.step + EPS).floor();
         let min_steps = (self.minimum / self.step - EPS).ceil().max(1.);
         let units = (total / self.step).round();
         let available = (free / self.step + EPS).floor().min(max_steps).min(units);
@@ -283,9 +282,9 @@ impl ExitRules {
         }
         Ok((send * self.step).min(total))
     }
-    pub fn check(&self, plan: &Plan, quantity: f64) -> Result<()> {
+    pub fn check(&self, plan: &Plan, quantity: f64, cap: Option<u64>) -> Result<()> {
         for q in std::iter::once(quantity).chain(plan.rules.iter().filter_map(|r| r.quantity)) {
-            self.slice(q, q)?;
+            self.slice(q, q, cap)?;
         }
         Ok(())
     }

@@ -4,6 +4,8 @@ mod assets;
 mod events;
 mod operations;
 mod probe;
+mod submission;
+pub(super) use submission::Placement;
 mod validation;
 pub use validation::run_validation_worker;
 pub mod public;
@@ -407,7 +409,7 @@ impl Broker {
             self.request("state", &Value::Null, None, None)?.value,
         )?)
     }
-    pub fn send(
+    fn send(
         &self,
         session: &Session,
         request: &AxOrderRequest,

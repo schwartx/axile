@@ -1,10 +1,12 @@
 //! 条件单只有减仓权限。交易接口调用不持有条件单锁；授权前已落库，回执不明时只核对。
 use super::{coordination::Action, *};
 use crate::runtime::{
-    broker::Broker, execution::pricing, price::validation::Validation, quota::charge::Meter,
+    broker::{Broker, Placement},
+    execution::pricing,
+    price::validation::Validation,
+    quota::charge::Meter,
 };
-use axile_accounting::{engine::Submission, session::OrderMetadata};
-use axile_broker_abi::{AxOrderRequest, AxStr as S};
+use axile_accounting::engine::Submission;
 
 impl Account {
     pub(super) fn dispatch_protection(&self, b: &Broker, g: &Group) -> Result<()> {
@@ -193,17 +195,14 @@ impl Account {
             {
                 return Err(Error::unavailable("合约规格或交易日已变化"));
             }
-            let (policy, cap) = {
+            let policy = {
                 let config = self.config.lock().unwrap();
                 let policy: Option<crate::futures_close::FuturesClosePolicy> =
                     serde_json::from_value(config["futures_close_policy"].clone())?;
-                (
-                    policy.unwrap_or_default().resolve(&g.symbol, &row.exchange),
-                    pricing::order_cap(&config["trade_rules"][&g.symbol]["max_single_order_size"])?,
-                )
+                policy.unwrap_or_default().resolve(&g.symbol, &row.exchange)
             };
             let limits = row.bounds(false, false);
-            if let Some(max) = limits.1.into_iter().chain(cap).min() {
+            if let Some(max) = limits.1 {
                 qty = qty.min(max as f64)
             }
             if policy.split {
@@ -237,7 +236,7 @@ impl Account {
                 .copied()
                 .ok_or_else(|| Error::unavailable("没有可平数量"))?;
             }
-            pricing::check_volume(limits, qty, cap)?;
+            pricing::check_volume(limits, qty, None)?;
             unit = Some(row.multiplier);
             contract = row.key();
         }
@@ -287,11 +286,11 @@ impl Account {
     }
     fn exit_quantity(&self, g: &Group, price: f64, split: bool) -> Result<f64> {
         // 再次核对当前账户限制，包括恢复自旧检查点的保护组。
-        let mut lots = g
+        let cap = self.exit_cap(&g.symbol)?;
+        let lots = g
             .lots
-            .clone()
+            .as_ref()
             .ok_or_else(|| Error::unavailable("缺少退出交易规则"))?;
-        lots.apply_cap(self.exit_cap(&g.symbol)?);
         let groups = self.conditional.book.lock().unwrap();
         let coverage = groups.coverage(g);
         let ledger = self.ledger.lock();
@@ -310,7 +309,7 @@ impl Account {
             return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
         }
         let capacity = coverage.capacity(g, held, free.min(available))?;
-        lots.slice(g.remaining - g.pending, capacity)
+        lots.slice(g.remaining - g.pending, capacity, cap)
     }
 
     fn send_exit(
@@ -335,26 +334,25 @@ impl Account {
             row.exits.last_mut().unwrap().offset = sub.offset.into();
             Ok(id)
         })?;
-        let request = AxOrderRequest {
-            symbol: S::borrow(symbol),
-            direction: S::borrow(if sub.buy { "BUY" } else { "SELL" }),
-            order_type: S::borrow("LIMIT"),
-            volume: sub.quantity,
-            price: sub.price,
-            offset: S::borrow(sub.offset),
-            position_side: S::borrow(sub.side.unwrap_or_default()),
-            reduce_only: sub.reduce_only.into(),
-            instrument: S::borrow(contract),
-            tick: g.tick,
-            execution_id: S::borrow(&intent),
-        };
         let reservation = self.ledger.lock().reserve_reduction(symbol, &sub);
         let token = match reservation {
             Ok(token) => token,
             Err(e) => return self.exit_failure(g, false, e.into()),
         };
-        let mut authorized = false;
-        let mut before = |id: &str| {
+        let placement = Placement {
+            symbol,
+            order: &sub,
+            ticket: token,
+            instrument: contract,
+            tick: g.tick,
+            execution: &intent,
+            intent: intent.clone(),
+            leg: None,
+            parent: (!g.parent.is_empty()).then_some(g.parent.as_str()),
+            conversion: None,
+            context: serde_json::json!({"conditional_group":g.id,"source":g.source}),
+        };
+        let before = |id: &str| {
             self.current()?;
             if matches!(sub.offset, "close_today" | "close_yesterday") {
                 self.validate_bucket(g, sub.quantity, sub.offset == "close_today")?;
@@ -388,59 +386,19 @@ impl Account {
             if !id.is_empty() {
                 self.record_exit_id(g, id)?;
             }
-            let mut book = self.ledger.lock();
-            book.sending(symbol, token, id, unit)?;
-            charge.confirm()?;
-            authorized = true;
+            self.ledger.lock().sending(symbol, token, id, unit)?;
             Ok(())
         };
-        let receipt = b.send(&session, &request, &mut before);
-        let (mut book, cursor) = self.ledger.begin_report();
-        let result = receipt.and_then(|r| {
-            let key = r.key.clone();
-            book.submitted(symbol, Some(token), r, self.clock.now())?;
-            book.remember_metadata(
-                key.clone(),
-                OrderMetadata {
-                    leg: None,
-                    execution_id: Some(intent.clone()),
-                    intent_id: Some(intent.clone()),
-                    parent_order_id: (!g.parent.is_empty()).then(|| g.parent.clone()),
-                    position_side: sub.side.map(String::from),
-                    context: (
-                        symbol.into(),
-                        serde_json::json!({"conditional_group":g.id,"source":g.source}).to_string(),
-                    ),
-                },
-            );
-            if let Some(r) = self.ledger.replay() {
-                r.capture_order(&book, &key, None, "submitted")
-            }
-            Ok(key.1)
-        });
-        let failed = result
-            .as_ref()
-            .err()
-            .map(|e| {
-                book.fail_send(
-                    symbol,
-                    token,
-                    !authorized || e.details["order_rejected"] == true,
-                )
-            })
-            .transpose();
-        let recorded = self.ledger.finish_report(book, cursor);
-        self.orders_changed();
-        let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
-        if let Err(e) = result {
-            let unknown = !matches!(failed, Ok(Some(false)));
-            self.exit_failure(g, unknown, e)?;
-            recorded?;
-            return charged;
-        }
-        self.record_exit_id(g, &result?)?;
-        recorded?;
-        charged
+        self.place_order(
+            b,
+            charge,
+            placement,
+            before,
+            |result, unknown| match result {
+                Ok(id) => self.record_exit_id(g, &id),
+                Err(e) => self.exit_failure(g, unknown, e),
+            },
+        )
     }
     fn exit_failure(&self, g: &Group, unknown: bool, e: Error) -> Result<()> {
         self.update_group(&g.id, |row| {

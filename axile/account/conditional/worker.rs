@@ -288,11 +288,10 @@ impl Account {
             if g.imported {
                 continue;
             }
-            let lots = if g.lots.is_none() {
-                Some(self.exit_rules(&g.symbol)?)
-            } else {
-                None
-            };
+            // 旧快照的单笔上限可能包含当时的账户配置。恢复时只取合约规格。
+            let lots = (g.bound_key == self.key)
+                .then(|| self.instrument_exit_rules(&g.symbol))
+                .transpose()?;
             self.update_group(&g.id, |g| {
                 if let Some(lots) = lots {
                     g.lots = Some(lots);

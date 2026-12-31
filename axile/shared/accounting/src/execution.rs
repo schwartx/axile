@@ -241,21 +241,23 @@ impl Resident {
         symbol: &str,
         order: &crate::engine::Submission,
     ) -> LedgerResult<u64> {
-        if order.offset == "open" || order.parent.is_some() {
+        if !matches!(order.offset, "close" | "close_today" | "close_yesterday")
+            || order.parent.is_some()
+            || order
+                .side
+                .is_some_and(|s| s != if order.buy { "SHORT" } else { "LONG" })
+        {
             return Err(runtime("条件单仅允许减仓"));
         }
+        // 冻结本方向的减仓余量。对向成交不能释放本方向的额度。
+        let (_, long, short, ..) = self.position_quantities(symbol)?;
+        let held = if order.buy { short } else { long };
+        let budget = SubmissionBudget {
+            limit: VolumeLimit::ReduceTo((held - order.quantity).max(0.)),
+            protect: None,
+        };
         let token = self.ticket();
-        let current = self.position_quantities(symbol)?.0;
-        let mut plan = SymbolExecution::default();
-        plan.begin_phase(
-            current
-                + if order.buy {
-                    order.quantity
-                } else {
-                    -order.quantity
-                },
-        );
-        self.reserve(symbol, order, plan.budget(order)?, token, 0)?;
+        self.reserve(symbol, order, budget, token, 0)?;
         Ok(token)
     }
     fn check_budget(&self, symbol: &str, order: &Reservation) -> LedgerResult<()> {
@@ -266,13 +268,7 @@ impl Resident {
             return Err(runtime("平仓量超过该方向可平持仓"));
         }
         let remaining = match order.limit {
-            VolumeLimit::ClearSides => {
-                if buy {
-                    short
-                } else {
-                    long
-                }
-            }
+            VolumeLimit::ReduceTo(floor) => (if buy { short } else { long }) - floor,
             VolumeLimit::Target(target) => {
                 if buy {
                     target - current
@@ -317,7 +313,7 @@ impl Resident {
 #[derive(Clone, Copy)]
 pub(crate) enum VolumeLimit {
     Target(f64),
-    ClearSides,
+    ReduceTo(f64),
     Direct {
         limits: crate::engine::TradingLimits,
         hedged: bool,
@@ -348,7 +344,7 @@ impl SymbolExecution {
         }
         Ok(SubmissionBudget {
             limit: if self.clear_sides {
-                VolumeLimit::ClearSides
+                VolumeLimit::ReduceTo(0.)
             } else {
                 VolumeLimit::Target(target)
             },

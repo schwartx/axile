@@ -182,6 +182,10 @@ impl<'a> Meter<'a> {
 }
 
 impl Charge {
+    pub(in crate::runtime) fn session(&self) -> &Session {
+        &self.session
+    }
+
     pub fn confirm(&self) -> Result<()> {
         let s = &self.session;
         s.risk.lock().unwrap().confirm(
