@@ -216,21 +216,28 @@ pub struct Validation {
 
 impl Validation {
     pub fn new(account: &Account) -> Self {
+        let mut v = Self::push(account, account.clock.time_us());
+        v.disconnected = v.stock
+            && account
+                .broker_state()
+                .ok()
+                .flatten()
+                .and_then(|s| s.market_status)
+                .as_deref()
+                == Some("disconnected");
+        v
+    }
+
+    // 推送线程只读取本地交易日和业务钟，不回调柜台。
+    pub fn push(account: &Account, at_us: i64) -> Self {
         Self {
             stock: account.market_schedule == MarketSchedule::CnStock,
-            now: account.clock.time_us() as f64 / 1e6,
+            now: at_us as f64 / 1e6,
             simulated_contract: account.plugin.manifest["signal"] == true
                 && account.market_schedule != MarketSchedule::CnStock,
             trading_day: (account.plugin.manifest["daily_limits"] == true)
                 .then(|| account.ledger.lock().current_trading_day().to_owned()),
-            disconnected: account.market_schedule == MarketSchedule::CnStock
-                && account
-                    .broker_state()
-                    .ok()
-                    .flatten()
-                    .and_then(|s| s.market_status)
-                    .as_deref()
-                    == Some("disconnected"),
+            disconnected: false,
         }
     }
     pub fn error(&self, symbol: &str, quote: Option<&PriceData>, purpose: &str) -> Issue {

@@ -6,6 +6,69 @@ use crate::runtime::{
 use axile_accounting::activity;
 use std::sync::Arc;
 
+// 到达时判断该帧是否有效，成交时间决定它适用的保护数量。委托价格仍在发送前重新查询。
+pub(super) struct Observation {
+    at: i64,
+    stamp: i64,
+    price: f64,
+}
+
+const PRICE_LIMIT: usize = 8192;
+
+impl Book {
+    fn price_session(&mut self, generation: u64) {
+        if self.price_generation != generation {
+            self.prices.clear();
+            self.price_generation = generation;
+        }
+    }
+
+    pub(in crate::runtime) fn quote(
+        &mut self,
+        a: &Account,
+        q: &PriceData,
+        v: &Validation,
+        at: i64,
+    ) {
+        self.price_session(a.generation.load(Ordering::Acquire));
+        for g in self.groups.values().filter(|g| {
+            g.symbol == q.row.0 && !g.imported && g.clear_id.is_empty() && g.winner.is_none()
+        }) {
+            let Ok(price) = g.checked_price(q, v) else {
+                continue;
+            };
+            let prices = self.prices.entry(g.id.clone()).or_default();
+            // 多留一个元素标识本组溢出，不将其他合约一并阻断。
+            if prices.len() <= PRICE_LIMIT {
+                prices.push_back(Observation {
+                    at,
+                    stamp: q.timestamp,
+                    price,
+                });
+            }
+        }
+        a.conditional.wake.notify_one();
+    }
+
+    fn apply_prices(&mut self, a: &Account, g: &mut Group, now: i64, clearing: bool) {
+        let mut prices = self.prices.remove(&g.id).unwrap_or_default();
+        if g.bound_key != a.key {
+            g.block(now, "账户连接配置已变更，请核对保护归属");
+            return;
+        }
+        if prices.len() > PRICE_LIMIT {
+            g.block(now, "本组行情积压超限，需重新核对触发条件");
+        }
+        if clearing || !g.clear_id.is_empty() {
+            prices.clear();
+        }
+        g.reconcile_with_prices(&a.ledger.lock(), now, &mut prices);
+        for p in prices {
+            g.observe(p.at, p.stamp, p.price);
+        }
+    }
+}
+
 impl Group {
     fn collect(
         &mut self,
@@ -13,7 +76,7 @@ impl Group {
         now: i64,
         id: &str,
         opening: bool,
-        prices: &mut VecDeque<(i64, f64)>,
+        prices: &mut VecDeque<Observation>,
     ) -> bool {
         let key = (self.symbol.clone(), id.to_owned());
         let expected = if opening == self.long {
@@ -37,9 +100,9 @@ impl Group {
             // 同批中较早的行情属于上一次成交均价，先判定它，再重算阈值。
             if opening && !prices.is_empty() {
                 let boundary = model::fill_ms(&time).unwrap_or(now);
-                while prices.front().is_some_and(|(stamp, _)| *stamp < boundary) {
-                    let (stamp, p) = prices.pop_front().unwrap();
-                    self.observe(now, stamp, p);
+                while prices.front().is_some_and(|p| p.stamp < boundary) {
+                    let p = prices.pop_front().unwrap();
+                    self.observe(p.at, p.stamp, p.price);
                 }
             }
             self.fill(
@@ -97,7 +160,7 @@ impl Group {
         &mut self,
         book: &Resident,
         now: i64,
-        prices: &mut VecDeque<(i64, f64)>,
+        prices: &mut VecDeque<Observation>,
     ) {
         self.awaiting_fills = false;
         if let Some((id, _)) = &self.cancel_backoff {
@@ -222,7 +285,6 @@ struct Worker {
     next_repair: i64,
     repaired: Option<Recovery>,
     dirty: bool,
-    deferred: HashMap<String, VecDeque<PriceData>>,
 }
 
 impl Account {
@@ -373,13 +435,9 @@ impl Account {
         let broker = self.broker()?;
         if !(simulation && w.generation != Some(generation)) && !self.ready()? {
             w.generation = None;
-            w.deferred.clear();
-            self.conditional.queue.lock().unwrap().clear();
             return Err(Error::unavailable("交易连接中断或正在核对"));
         }
         if w.generation != Some(generation) {
-            w.deferred.clear();
-            self.conditional.queue.lock().unwrap().clear();
             if self.execution_frame().execution_id.is_some() {
                 return Err(Error::unavailable("当前执行收尾后核对保护组"));
             }
@@ -422,17 +480,13 @@ impl Account {
         self.conditional_status("running", "");
         let v = Validation::new(self);
         let healthy = broker.state()?.market_available();
-        let (incoming, overflow) = {
-            let mut queue = self.conditional.queue.lock().unwrap();
-            (
-                std::mem::take(&mut *queue),
-                self.conditional.overflow.swap(false, Ordering::AcqRel),
-            )
-        };
         let mut queue = Vec::new();
         let mut changes = Vec::new();
         // 一轮决策与分配、清仓接管互斥，不能在版本竞争时丢掉已经取出的行情。
         let mut b = self.conditional.book.lock().unwrap();
+        if generation != self.generation.load(Ordering::Acquire) {
+            return Err(Error::unavailable("处理保护行情时账户会话已变化"));
+        }
         // 补查期间仍阻止同合约下单。使用同一把锁回放暂存行情、核对成交和保护数量，再允许重新授权。
         let mut rules = HashMap::new();
         if let Some(mut repaired) = w.repaired.take() {
@@ -444,7 +498,7 @@ impl Account {
             }
             rules = repaired.rules;
         }
-        w.deferred.retain(|id, _| b.groups.contains_key(id));
+        b.price_session(generation);
         let ids = b.groups.keys().cloned().collect::<Vec<_>>();
         for id in ids {
             let mut g = b.groups[&id].clone();
@@ -452,48 +506,13 @@ impl Account {
                 continue;
             }
             if b.sending.contains(&id) || b.recovering.contains_key(&g.symbol) {
-                let delayed = w.deferred.entry(id).or_default();
-                for q in &incoming {
-                    if q.row.0 != g.symbol {
-                        continue;
-                    }
-                    if delayed.len() >= 8192 {
-                        g.block(now, "本组行情积压超限，需重新核对触发条件");
-                        break;
-                    }
-                    delayed.push_back(q.clone());
-                }
-                if overflow {
-                    g.block(now, "行情队列溢出，需重新核对触发条件")
-                }
-                if b.groups.get(&g.id) != Some(&g) {
-                    changes.push(g);
-                }
                 continue;
             }
             if let Some(lots) = rules.get(&g.symbol) {
                 g.lots = Some(lots.clone());
             }
-            if overflow {
-                g.block(now, "行情队列溢出，需重新核对触发条件")
-            }
+            b.apply_prices(self, &mut g, now, clearing);
             let live = self.symbol_open(&g.symbol);
-            let delayed = w.deferred.remove(&id).unwrap_or_default();
-            let mut prices = VecDeque::new();
-            if g.bound_key != self.key {
-                g.block(now, "账户连接配置已变更，请核对保护归属")
-            } else {
-                if matches!(live, Ok(true)) && healthy && !clearing {
-                    prices.extend(
-                        delayed
-                            .iter()
-                            .chain(incoming.iter())
-                            .filter(|q| q.row.0 == g.symbol)
-                            .filter_map(|q| g.checked_price(q, &v).ok().map(|p| (q.timestamp, p))),
-                    );
-                }
-                g.reconcile_with_prices(&self.ledger.lock(), now, &mut prices);
-            }
             if clearing && g.active() && g.clear_id.is_empty() {
                 g.clear_id = progress.execution_id.clone().unwrap_or_default();
                 g.log(now, format!("整户清仓接管 {}", g.clear_id));
@@ -517,9 +536,6 @@ impl Account {
                 if !healthy {
                     warning = Some("行情订阅中断".to_string());
                 } else {
-                    for (stamp, price) in prices {
-                        g.observe(now, stamp, price);
-                    }
                     match broker
                         .host
                         .quotes

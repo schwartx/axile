@@ -55,6 +55,8 @@ pub(super) struct Book {
     groups: BTreeMap<String, Group>,
     allocations: Allocations,
     sending: HashSet<String>,
+    prices: HashMap<String, VecDeque<worker::Observation>>,
+    price_generation: u64,
     unsaved: Vec<Group>,
     taken_symbols: HashSet<String>,
     // 当前连接还未核清的合约。查询失败可重试，不写进保护组的永久阻断原因。
@@ -314,6 +316,7 @@ impl Book {
                 self.groups.insert(g.id.clone(), g);
             } else {
                 self.groups.remove(&g.id);
+                self.prices.remove(&g.id);
                 if self.recovering.contains_key(&g.symbol)
                     && !self
                         .groups
@@ -352,8 +355,6 @@ pub fn offline(path: &str, id: i64, detail: bool) -> Result<pb::AccountUpdate> {
 pub struct Engine {
     pub(super) book: Mutex<Book>,
     active: AtomicBool,
-    overflow: AtomicBool,
-    queue: Mutex<VecDeque<PriceData>>,
     pub(super) wake: Notify,
 }
 impl Engine {
@@ -363,8 +364,6 @@ impl Engine {
         Ok(Self {
             active: AtomicBool::new(!book.groups.is_empty()),
             book: Mutex::new(book),
-            queue: Mutex::default(),
-            overflow: AtomicBool::new(false),
             wake: Notify::new(),
         })
     }
@@ -373,18 +372,6 @@ impl Engine {
     }
     pub(super) fn has_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
-    }
-    pub(super) fn quote(&self, q: &PriceData) {
-        if !self.has_active() {
-            return;
-        }
-        let mut queue = self.queue.lock().unwrap();
-        if queue.len() >= 8192 {
-            self.overflow.store(true, Ordering::Release)
-        } else {
-            queue.push_back(q.clone());
-        }
-        self.wake.notify_one();
     }
     pub(super) fn resident_symbols(&self) -> HashSet<String> {
         self.book

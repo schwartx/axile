@@ -70,32 +70,26 @@ impl Host {
         }
         // 查询快照可以更新参考价，不能重复推送或重复计入市场增量。
         self.streams.quote(&q, pushed);
-        if pushed && a.residents.interested(&q.row.0) {
-            use crate::runtime::price::validation::{market_data_error, FUTURE, MAX_AGE};
-            let now = a.clock.time_us() as f64 / 1e6;
-            let stock = a.market_schedule == axile_accounting::market::MarketSchedule::CnStock;
-            // Validation::new queries broker state for equities. Never call
-            // back into the vendor from its own push thread.
-            let issue = if a.plugin.manifest["daily_limits"] == true {
-                crate::runtime::price::validation::ctp_market_data_error(
-                    Some(&q),
-                    now,
-                    a.ledger.lock().current_trading_day(),
-                    "sizing",
-                )
-            } else {
-                q.freshness_error(now)
-                    .or_else(|| market_data_error(Some(&q), now, MAX_AGE, "sizing", stock, FUTURE))
-            };
-            if issue.is_none() {
-                a.residents.publish(
-                    &q.row.0,
-                    crate::runtime::resident::Event::Quote(Arc::new(q.clone())),
-                );
+        if pushed && (a.conditional.has_active() || a.residents.interested(&q.row.0)) {
+            let at = a.clock.time_us();
+            let v = crate::runtime::price::validation::Validation::push(a, at);
+            if q.freshness_error(at as f64 / 1e6).is_none() {
+                if a.conditional.has_active() && matches!(a.symbol_open(&q.row.0), Ok(true)) {
+                    a.conditional
+                        .book
+                        .lock()
+                        .unwrap()
+                        .quote(a, &q, &v, at.div_euclid(1000));
+                }
+                if a.residents.interested(&q.row.0)
+                    && v.error(&q.row.0, Some(&q), "sizing").is_none()
+                {
+                    a.residents.publish(
+                        &q.row.0,
+                        crate::runtime::resident::Event::Quote(Arc::new(q.clone())),
+                    );
+                }
             }
-        }
-        if pushed {
-            a.conditional.quote(&q);
         }
         // 钱包按标记价估值，盘口推送不会改变权益。
         if a.plugin.descriptor()["valuation"] != "wallet" {
