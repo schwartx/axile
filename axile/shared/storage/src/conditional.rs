@@ -2,7 +2,10 @@
 //! 运行表仅供恢复。核清后同一事务移入只读审计，组编号和接管关系继续生效。
 use crate::{error::AnalysisError, storage_connection::open_reader, writer_scope};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 fn sql(e: rusqlite::Error) -> AnalysisError {
     AnalysisError::caused_by("CONDITIONAL_STORAGE", e)
@@ -106,6 +109,48 @@ pub fn load_active(path: &str, account: i64) -> Result<Vec<String>, AnalysisErro
         .map_err(sql)?;
     let rows = query.query_map([account], |r| r.get(0)).map_err(sql)?;
     rows.collect::<Result<_, _>>().map_err(sql)
+}
+
+// 重启时只读尚在交接的清仓执行。账户成交表已经按成交身份去重，手工补录没有报单归属。
+pub fn clear_fills(
+    path: &str,
+    account: i64,
+    executions: &HashSet<&str>,
+) -> Result<HashMap<(String, String, bool), f64>, AnalysisError> {
+    let mut result = HashMap::new();
+    if executions.is_empty() {
+        return Ok(result);
+    }
+    let db = open_reader(Path::new(path))?;
+    let mut query = db.prepare(
+        "SELECT t.execution_id, t.symbol, t.trade_volume,
+                CAST(json_extract(t.extra,'$.direction') AS TEXT), coalesce(json_extract(t.extra,'$.offset_flag'),'')!=''
+         FROM account_trade t JOIN execution_receipt r
+           ON r.account_id=t.account_id AND r.execution_id=t.execution_id
+         WHERE t.account_id=?1 AND t.execution_id IN (SELECT value FROM json_each(?2))
+           AND r.kind='clear_positions' AND t.supplement IS NULL AND t.trade_volume>0
+           AND t.symbol IS NOT NULL AND trim(json_extract(t.order_id,'$')) NOT IN ('', 'null')
+           AND trim(json_extract(t.trade_id,'$')) NOT IN ('', 'null')
+           AND upper(replace(json_extract(t.extra,'$.offset'),'_','')) IN ('CLOSE','CLOSETODAY','CLOSEYESTERDAY')"
+    ).map_err(sql)?;
+    let ids = serde_json::json!(executions).to_string();
+    let mut rows = query.query(params![account, ids]).map_err(sql)?;
+    while let Some(row) = rows.next().map_err(sql)? {
+        let direction: Option<String> = row.get(3).map_err(sql)?;
+        let direction = direction.as_deref();
+        let native = crate::business_facts_ops::result_trades::ctp_direction(
+            direction,
+            row.get(4).map_err(sql)?,
+        );
+        let long = match native.or(direction) {
+            Some("SELL") => true,
+            Some("BUY") => false,
+            _ => continue,
+        };
+        let key = (row.get(0).map_err(sql)?, row.get(1).map_err(sql)?, long);
+        *result.entry(key).or_insert(0.) += row.get::<_, f64>(2).map_err(sql)?;
+    }
+    Ok(result)
 }
 
 pub fn detail(path: &str, account: i64, id: &str) -> Result<Option<String>, AnalysisError> {

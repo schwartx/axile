@@ -140,6 +140,9 @@ pub struct Group {
     pub pending: f64,
     pub reason: String,
     pub clear_id: String,
+    // 只在重启核对旧清仓时从账户成交表读取。不会随保护组写回，也不跨执行复用。
+    #[serde(skip)]
+    pub restored_clear: Option<f64>,
     #[serde(default)]
     pub clear_pending: bool,
     #[serde(default)]
@@ -423,6 +426,7 @@ impl Plan {
             pending: 0.,
             reason: String::new(),
             clear_id: String::new(),
+            restored_clear: None,
             clear_pending: false,
             shortfall: None,
             exit_issue: None,
@@ -519,6 +523,12 @@ impl Group {
     pub fn reconciled(&self) -> bool {
         self.settled() && !self.blocked()
     }
+    pub(super) fn begin_clear(&mut self, now: i64, run: &str) {
+        self.clear_id = run.to_owned();
+        self.restored_clear = None;
+        self.clear_pending = false;
+        self.log(now, format!("整户清仓接管 {run}"));
+    }
     pub fn confirm_clear(&mut self, now: i64, held: Option<f64>) {
         if self.clear_id.is_empty() {
             return;
@@ -527,6 +537,7 @@ impl Group {
         if self.clear_pending {
             return;
         }
+        self.restored_clear = None;
         if held.is_some_and(|qty| qty > EPS) && self.allocated() > EPS {
             self.clear_id.clear();
             self.reprice(now);

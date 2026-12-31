@@ -243,7 +243,7 @@ impl Book {
 type Locked<'a> = MutexGuard<'a, Book>;
 struct Writer<'a> {
     account: &'a Account,
-    _serial: MutexGuard<'a, ()>,
+    serial: MutexGuard<'a, ()>,
 }
 
 impl<'a> Writer<'a> {
@@ -457,6 +457,22 @@ pub struct Engine {
 impl Engine {
     pub(super) fn load(path: &str, id: i64) -> Result<Self> {
         let mut book = Book::restore(path, id)?;
+        let runs = book
+            .groups
+            .values()
+            .filter(|g| !g.imported && !g.clear_id.is_empty())
+            .map(|g| g.clear_id.as_str())
+            .collect();
+        let fills = store::clear_fills(path, id, &runs)?;
+        for g in book
+            .groups
+            .values_mut()
+            .filter(|g| !g.imported && !g.clear_id.is_empty())
+        {
+            g.restored_clear = fills
+                .get(&(g.clear_id.clone(), g.symbol.clone(), g.long))
+                .copied();
+        }
         book.begin_recovery();
         Ok(Self {
             active: AtomicBool::new(!book.groups.is_empty()),
@@ -500,7 +516,7 @@ impl Account {
     fn protection_writer(&self) -> Writer<'_> {
         Writer {
             account: self,
-            _serial: self.conditional.writer.lock().unwrap(),
+            serial: self.conditional.writer.lock().unwrap(),
         }
     }
 
@@ -583,8 +599,7 @@ impl Account {
             if g.imported || g.clear_id == execution {
                 continue;
             }
-            g.clear_id = execution.to_string();
-            g.log(self.clock.ms(), format!("整户清仓接管 {execution}"));
+            g.begin_clear(self.clock.ms(), execution);
             changes.push(g);
         }
         if !changes.is_empty() {
@@ -911,7 +926,7 @@ impl Account {
                     .is_some_and(|s| b.can_publish_base(s, taken, now))
             });
         })?;
-        Ok(writer._serial)
+        Ok(writer.serial)
     }
 
     pub(super) fn authorize_parent(

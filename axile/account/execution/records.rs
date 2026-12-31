@@ -243,21 +243,7 @@ impl Account {
             db::await_execution_trades(&self.path, request)?;
             let result = {
                 // 等待期间可以正常接管。提交时只保留尚未被接管且持仓未变的合约。
-                let _guard = if request["resident_bases"]
-                    .as_array()
-                    .is_some_and(|v| !v.is_empty())
-                {
-                    let run = request["execution_id"]
-                        .as_str()
-                        .ok_or_else(|| Error::invalid("底仓缺少执行编号"))?
-                        .to_owned();
-                    let bases = request["resident_bases"].as_array_mut().unwrap();
-                    let guard = self.guard_base_publication(&run, bases)?;
-                    self.retain_settled_bases(bases);
-                    Some(guard)
-                } else {
-                    None
-                };
+                let _guard = self.prepare_base_commit(request)?;
                 db::commit_execution_state(&self.path, request)
             };
             match result {

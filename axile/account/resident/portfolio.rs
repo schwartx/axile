@@ -168,13 +168,33 @@ impl Account {
         Ok(true)
     }
 
-    // 计划结束时冻结的多空数量在等待成交落库期间也可能变化。变化的合约留待下一轮定量。
-    pub(in crate::runtime) fn retain_settled_bases(&self, bases: &mut Vec<Value>) {
+    // 调用柜台前不占保护组写锁。拿锁后只在本地核对接管和冻结的多空数，直到结果事务结束。
+    pub(in crate::runtime) fn prepare_base_commit(
+        &self,
+        request: &mut Value,
+    ) -> Result<Option<std::sync::MutexGuard<'_, ()>>> {
+        if !request["resident_bases"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            return Ok(None);
+        }
+        let run = request["execution_id"]
+            .as_str()
+            .ok_or_else(|| Error::invalid("底仓缺少执行编号"))?
+            .to_owned();
+        let bases = request["resident_bases"].as_array_mut().unwrap();
+        let generation = self.generation.load(Ordering::Acquire);
         let Ok(broker) = self.require_ready() else {
             bases.clear();
-            return;
+            return Ok(None);
         };
+        let guard = self.guard_base_publication(&run, bases)?;
         let book = self.ledger.lock();
+        if generation != self.generation.load(Ordering::Acquire) {
+            bases.clear();
+            return Ok(None);
+        }
         bases.retain(|a| {
             let Some(symbol) = a["symbol"].as_str() else {
                 return false;
@@ -187,6 +207,7 @@ impl Account {
                         && base["short"].as_f64().is_some_and(|n| same(n, s))
                 })
         });
+        Ok((!bases.is_empty()).then_some(guard))
     }
 
     pub(in crate::runtime) fn stage_bases(

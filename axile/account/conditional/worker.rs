@@ -29,9 +29,14 @@ impl Book {
             {
                 continue;
             }
-            if g.unknown_send || g.awaiting_fills || g.overdue_exit(now).is_some() {
+            if g.unknown_send || g.awaiting_fills {
                 keys.extend(g.live_ids().into_iter().map(|id| (g.symbol.clone(), id)));
-            } else if let Some(id) = &g.uncertain_cancel {
+                continue;
+            }
+            if let Some(id) = &g.uncertain_cancel {
+                keys.insert((g.symbol.clone(), id.clone()));
+            }
+            if let Some(id) = g.overdue_exit(now).and_then(|e| e.order_id.as_ref()) {
                 keys.insert((g.symbol.clone(), id.clone()));
             }
         }
@@ -639,9 +644,14 @@ impl Account {
                 b.prices.insert(id.clone(), prices);
             }
             let live = self.symbol_open(&g.symbol);
-            if clearing && g.active() && g.clear_id.is_empty() {
-                g.clear_id = progress.execution_id.clone().unwrap_or_default();
-                g.log(now, format!("整户清仓接管 {}", g.clear_id));
+            if clearing && g.active() {
+                if let Some(run) = progress
+                    .execution_id
+                    .as_deref()
+                    .filter(|run| *run != g.clear_id)
+                {
+                    g.begin_clear(now, run);
+                }
             }
             let mut warning = None;
             let mut latest = None;

@@ -108,6 +108,13 @@ impl Group {
         (self.symbol.clone(), self.long)
     }
 
+    // 临发前可能已取得预登记编号。账本确认未发送后，该编号只作审计，不能再认领委托。
+    fn exit_for(&self, order: &str) -> Option<&model::Intent> {
+        self.exits
+            .iter()
+            .find(|e| !e.not_sent && e.order_id.as_deref() == Some(order))
+    }
+
     fn cancel(&self, id: &str) -> Action {
         Action::Cancel {
             group: self.id.clone(),
@@ -116,8 +123,12 @@ impl Group {
     }
 
     fn credit_clear(&mut self, ledger: &Resident, held: f64, now: i64) -> bool {
-        let closed = ledger.execution_closed(&self.clear_id, &self.symbol, self.long);
-        if closed <= EPS || (self.allocated() - held - closed).abs() > EPS {
+        let live = ledger.execution_closed(&self.clear_id, &self.symbol, self.long);
+        let closed = self.restored_clear.unwrap_or(live);
+        if live > EPS && (closed - live).abs() > EPS {
+            return false;
+        }
+        if !closed.is_finite() || closed <= EPS || (self.allocated() - held - closed).abs() > EPS {
             return false;
         }
         // 唯一保护组独占同向持仓时，今昨剩余份额也必须与账本逐项相符。
@@ -480,7 +491,7 @@ impl Book {
             let mut claims = self.groups.values().filter(|s| {
                 s.symbol == g.symbol
                     && (s.parent == id
-                        || s.exits.iter().any(|e| e.order_id.as_deref() == Some(id))
+                        || s.exit_for(id).is_some()
                         || (s.id != g.id && s.cancel_sent.contains(id)))
             });
             if let Some(other) = claims.next() {
@@ -647,9 +658,7 @@ impl Group {
                 }
             } else {
                 let exit = self
-                    .exits
-                    .iter()
-                    .find(|i| i.order_id.as_ref() == Some(&f.order_id))
+                    .exit_for(&f.order_id)
                     .ok_or_else(|| Error::unavailable("退出归属未核清"))?;
                 if exit.offset.is_empty() {
                     return Err(Error::unavailable("退出今昨仓未核清"));

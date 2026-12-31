@@ -94,7 +94,7 @@ pub fn history(
             'reason',o.reason,'filled',sum(t.trade_volume),
             'avg_price',sum(t.trade_volume*t.trade_price)/nullif(sum(t.trade_volume),0))
         FROM recent o LEFT JOIN account_trade t ON t.account_id=o.account_id AND t.symbol=o.symbol
-            AND t.execution_id=o.owner AND t.order_id=json_quote(o.order_id) AND o.order_id IS NOT NULL
+            AND o.state!='rejected' AND t.execution_id=o.owner AND t.order_id=json_quote(o.order_id) AND o.order_id IS NOT NULL
             AND (o.day='' OR coalesce(json_extract(t.extra,'$.trading_day'),'') IN ('',o.day))
         GROUP BY o.owner,o.intent ORDER BY o.created_us DESC,o.intent")
 }
