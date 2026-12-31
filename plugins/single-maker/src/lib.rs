@@ -7,6 +7,7 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Maker {
     price_strategy: String,
     open_order_type: String,
@@ -45,24 +46,39 @@ impl Algorithm for Maker {
     const ID: &'static str = "axile.single-maker.native";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
     fn parse(params: &[u8]) -> Option<Self> {
-        let p: Self = serde_json::from_slice(params).ok()?;
-        if p.chase_enabled
-            && (!(1..=100).contains(&p.chase_ticks)
-                || !(1..=50).contains(&p.max_chase_count)
-                || !(0.1..=300.).contains(&p.chase_interval)
-                || p.chase_interval * p.max_chase_count as f64 > 600.
-                || p.chase_interval < 1. && p.max_chase_count > 10)
-        {
-            return None;
+        serde_json::from_slice(params).ok()
+    }
+    fn validate(params: &[u8]) -> std::result::Result<(), String> {
+        let p: Self = serde_json::from_slice(params).map_err(|e| e.to_string())?;
+        if p.chase_enabled {
+            if !(1..=100).contains(&p.chase_ticks) {
+                return Err("启用追单时，偏离跳数需为 1–100".into());
+            }
+            if !(1..=50).contains(&p.max_chase_count) {
+                return Err("启用追单时，追单次数需为 1–50".into());
+            }
+            if !(0.1..=300.).contains(&p.chase_interval) {
+                return Err("启用追单时，追单间隔需为 0.1–300 秒".into());
+            }
+            if p.chase_interval * p.max_chase_count as f64 > 600. {
+                return Err("追单总时间不能超过 600 秒".into());
+            }
+            if p.chase_interval < 1. && p.max_chase_count > 10 {
+                return Err("追单间隔小于 1 秒时，追单次数不能超过 10 次".into());
+            }
         }
-        if p.deadline_reprice_enabled
-            && (p.order_scope.is_empty()
-                || p.lead_seconds >= p.max_wait_seconds
-                || p.chase_enabled && p.market_fallback_enabled)
-        {
-            return None;
+        if p.deadline_reprice_enabled {
+            if p.order_scope.is_empty() {
+                return Err("到期前改报对手价至少需要选择一种适用订单".into());
+            }
+            if p.lead_seconds >= p.max_wait_seconds {
+                return Err("提前改报时间必须小于最大等待".into());
+            }
+            if p.chase_enabled && p.market_fallback_enabled {
+                return Err("到期前改报对手价与追单市价兜底不能同时启用".into());
+            }
         }
-        Some(p)
+        Ok(())
     }
     async fn run(self, mut ctx: Context) -> Result<()> {
         let setup = ctx.event();
@@ -75,7 +91,7 @@ impl Algorithm for Maker {
         };
         let q = ctx.quote().await?;
         if kind == "MARKET" || q.book_valid == 0 && self.on_missing_book == "market" {
-            let h = ctx.submit(None, None, end).await?;
+            let h = ctx.submit_at(Some(&q), None, None, false, end).await?;
             ctx.wait(h, end, false).await?;
             return Ok(());
         }
@@ -96,7 +112,9 @@ impl Algorithm for Maker {
                 return Err(unavailable("缺少可用报价"));
             }
         }
-        let h = ctx.submit(Some(price), None, end).await?;
+        let h = ctx
+            .submit_at(Some(&q), Some(price), None, false, end)
+            .await?;
         let final_pass = passive
             && self.deadline_reprice_enabled
             && self
@@ -217,7 +235,9 @@ impl Order<'_> {
                 return Err(unavailable("缺少有效双边盘口"));
             }
             let price = (!market).then(|| side(q, self.passive && matches!(mode, Mode::Chase(..))));
-            self.ctx.replace(self.h, price, deadline).await?;
+            self.ctx
+                .replace_at(self.h, Some(&q), price, None, deadline)
+                .await?;
             return Ok(true);
         }
         Ok(false)

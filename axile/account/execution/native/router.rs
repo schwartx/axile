@@ -33,6 +33,55 @@ impl Execution for Leg {
             h,
         )?)
     }
+    fn orders(&self) -> Result<Vec<u64>> {
+        Ok(self.run.engine.driver().strategy_orders(
+            &self.run.engine.ledger.lock(),
+            &self.run.key,
+            self.command.leg,
+        )?)
+    }
+    fn trades(&self, h: Option<u64>) -> Result<Vec<axile_accounting::activity::TradeRow>> {
+        Ok(self.run.engine.driver().strategy_trades(
+            &self.run.engine.ledger.lock(),
+            &self.run.key,
+            self.command.leg,
+            h,
+        )?)
+    }
+    fn open_stream(&mut self) -> Result<u64> {
+        Ok(self.feed.lock().unwrap().open_stream())
+    }
+    fn close_stream(&mut self, id: u64) -> Result<()> {
+        self.feed.lock().unwrap().close_stream(id);
+        Ok(())
+    }
+    fn pop_quote(&mut self, id: u64) -> Result<PriceData> {
+        self.feed
+            .lock()
+            .unwrap()
+            .pop_quote(id)
+            .ok_or_else(|| Error::invalid("行情流没有未读快照"))
+    }
+    fn market_trade(&mut self) -> Result<Option<(i64, f64, f64, bool)>> {
+        enable_market(self)?;
+        Ok(self.feed.lock().unwrap().pop_trade())
+    }
+    fn volume(&mut self) -> Result<f64> {
+        loop {
+            let observation = self
+                .feed
+                .lock()
+                .unwrap()
+                .volume()
+                .map_err(|m| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", m))?;
+            if let Some(v) = observation {
+                return Ok(v);
+            }
+            self.run
+                .require_market_trades(self.symbol())
+                .inspect_err(|_| self.feed.lock().unwrap().abort_volume())?;
+        }
+    }
     fn quote(&mut self) -> Result<PriceData> {
         let account = self.run.broker.account()?;
         if account.plugin.manifest["signal"] == true {
@@ -46,8 +95,8 @@ impl Execution for Leg {
         }
         data.ok_or_else(|| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", "缺少行情快照"))
     }
-    fn send(&mut self, intent: Intent, deadline: f64, q: Option<PriceData>) -> Result<u64> {
-        self.feed.lock().unwrap().request(intent, Some(deadline), q)
+    fn send(&mut self, intent: Intent, deadline: Option<f64>, q: Option<PriceData>) -> Result<u64> {
+        self.feed.lock().unwrap().request(intent, deadline, q)
     }
     fn withdraw(&mut self, ticket: u64) {
         self.run
@@ -71,13 +120,28 @@ impl Execution for Leg {
             &mut book,
             &self.run.key,
             self.command.leg,
-            condition(r, feed.quote_ready(None)),
-            Some(r.deadline),
+            condition(
+                r,
+                if r.op == super::abi::MARKET_TRADE {
+                    feed.market_ready()
+                } else {
+                    feed.quote_ready((r.stream != 0).then_some(r.stream))
+                },
+            ),
+            r.deadline(),
             now,
         )?)
     }
 }
 
+fn enable_market(leg: &Leg) -> Result<()> {
+    if leg.feed.lock().unwrap().open_market() {
+        leg.run
+            .require_market_trades(leg.symbol())
+            .inspect_err(|_| leg.feed.lock().unwrap().close_market())?;
+    }
+    Ok(())
+}
 #[derive(Default)]
 struct Running {
     // One owner for each instance, irrespective of its number of tickets.
@@ -91,6 +155,7 @@ pub struct Router {
     // Freeze a resolved implementation for every symbol using this configuration.
     cache: Mutex<HashMap<(Value, String, String), Arc<Plan>>>,
     pending: Mutex<Running>,
+    memory: Mutex<HashMap<String, Value>>,
 }
 impl Router {
     pub fn new(python: Arc<dyn Algorithms>) -> Self {
@@ -100,11 +165,17 @@ impl Router {
             plans: Mutex::default(),
             cache: Mutex::default(),
             pending: Mutex::default(),
+            memory: Mutex::default(),
         }
     }
     fn resume(&self, mut leg: Leg, mut task: Task) -> Result<()> {
         let _trace = crate::runtime::trace::observe(leg.run.engine.trace_leg(leg.command.leg));
-        match task.drive(&mut leg)? {
+        let result = task.drive(&mut leg);
+        self.memory
+            .lock()
+            .unwrap()
+            .insert(leg.symbol().to_owned(), task.memory.clone());
+        match result? {
             Yield::Pending => {
                 leg.run.control.wake.notify_one();
                 let mut running = self.pending.lock().unwrap();
@@ -142,20 +213,29 @@ impl Algorithms for Router {
             .store(true, std::sync::atomic::Ordering::Release);
         self.python.prepare(symbol, config, broker, model)
     }
-    fn launch(self: Arc<Self>, leg: Leg) -> Result<()> {
+    fn launch(self: Arc<Self>, mut leg: Leg) -> Result<()> {
         let plan = self.plans.lock().unwrap().get(leg.symbol()).cloned();
         let Some(plan) = plan else {
             return self.python.clone().launch(leg);
         };
+        if plan.market_trades {
+            enable_market(&leg)?;
+        }
+        if plan.volume {
+            leg.volume()?;
+        }
         let inputs = &leg.run.inputs;
         let rules = pricing::rules(inputs.trade_rules.get(leg.symbol()), inputs.quantity);
-        let task = Task::start(
+        let mut task = Task::start(
             plan,
             leg.symbol(),
             &serde_json::to_vec(&rules)?,
             leg.tick_size().unwrap_or_default(),
             leg.position()?,
         )?;
+        if let Some(memory) = self.memory.lock().unwrap().get(leg.symbol()) {
+            task.memory = memory.clone();
+        }
         self.resume(leg, task)
     }
     fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
@@ -197,7 +277,15 @@ impl Algorithms for Router {
     }
     fn memory(&self, symbol: &str) -> Result<Value> {
         if let Some(plan) = self.plans.lock().unwrap().get(symbol) {
-            return Ok(json!({"plugin":plan.identity}));
+            let mut memory = self
+                .memory
+                .lock()
+                .unwrap()
+                .get(symbol)
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            memory["plugin"] = plan.identity.clone();
+            return Ok(memory);
         }
         self.python.memory(symbol)
     }

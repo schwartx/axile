@@ -201,9 +201,17 @@ fn plugin_paths(paths: Vec<std::path::PathBuf>) {
     axile_core::runtime::execution::native::set_paths(paths);
 }
 #[pyfunction]
-fn plugin_catalog(py: Python<'_>) -> PyResult<Py<PyAny>> {
-    let docs =
-        axile_core::runtime::execution::native::catalog().map_err(crate::bindings::error::to_py)?;
+fn resolve_native(config: &str, broker: &str, model: &str) -> PyResult<Option<String>> {
+    let config: Value =
+        serde_json::from_str(config).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let plan = axile_core::runtime::execution::native::Plan::resolve(&config, broker, model)
+        .map_err(|e| PyValueError::new_err(e.message))?;
+    Ok(plan.map(|plan| String::from_utf8_lossy(&plan.params).into_owned()))
+}
+#[pyfunction(signature=(broker=None,model=""))]
+fn plugin_catalog(py: Python<'_>, broker: Option<&str>, model: &str) -> PyResult<Py<PyAny>> {
+    let docs = axile_core::runtime::execution::native::catalog(broker.map(|b| (b, model)))
+        .map_err(|e| PyValueError::new_err(e.message))?;
     axile_storage::python::json_to_py(py, &Value::Array(docs))
 }
 
@@ -211,6 +219,7 @@ pub(in crate::bindings) fn register(
     m: &pyo3::Bound<'_, pyo3::types::PyModule>,
 ) -> pyo3::PyResult<()> {
     m.add_function(wrap_pyfunction!(plugin_paths, m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_native, m)?)?;
     m.add_function(wrap_pyfunction!(plugin_catalog, m)?)?;
     m.add_function(wrap_pyfunction!(execution_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(is_success_status, m)?)?;

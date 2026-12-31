@@ -34,6 +34,8 @@ struct Manifest {
     #[serde(default)]
     models: Vec<String>,
     required: Vec<String>,
+    #[serde(default)]
+    optional: Vec<String>,
     schema: String,
 }
 fn read(path: &Path) -> Result<Value> {
@@ -86,9 +88,54 @@ fn local(path: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(path.with_file_name(name))
 }
-pub fn catalog() -> Result<Vec<Value>> {
+fn compatible(m: &Manifest, method: &str, broker: &str, model: &str) -> Result<()> {
+    if m.method != method
+        || m.kind != "algorithm"
+        || m.lifecycle != "task"
+        || m.abi_min > ABI
+        || m.abi_max < ABI
+        || m.entry != "axile_plugin_init"
+    {
+        return Err(Error::invalid("任务类型、入口、算法或 ABI 不兼容"));
+    }
+    if (!m.brokers.is_empty() && !m.brokers.iter().any(|b| b == broker))
+        || (!model.is_empty() && !m.models.is_empty() && !m.models.iter().any(|s| s == model))
+    {
+        return Err(Error::invalid(format!("不兼容交易接口 {broker}/{model}")));
+    }
+    for cap in &m.required {
+        if !matches!(
+            cap.as_str(),
+            "quote"
+                | "limit"
+                | "market"
+                | "order"
+                | "position"
+                | "cancel"
+                | "replace"
+                | "timer"
+                | "concurrent"
+                | "trade"
+                | "trace"
+                | "depth"
+                | "quote_stream"
+                | "volume"
+                | "market_trade"
+                | "retain"
+                | "memory"
+        ) || broker == "sim" && matches!(cap.as_str(), "market" | "market_trade")
+        {
+            return Err(Error::invalid(format!("不支持插件能力 {cap}")));
+        }
+    }
+    Ok(())
+}
+pub fn catalog(filter: Option<(&str, &str)>) -> Result<Vec<Value>> {
     discover()?
         .into_values()
+        .filter(|(_, m)| {
+            filter.is_none_or(|(broker, model)| compatible(m, &m.method, broker, model).is_ok())
+        })
         .map(|(path, m)| {
             let mut doc = read(&path)?;
             doc["params_schema"] = read(&local(&path, &m.schema)?)?;
@@ -162,7 +209,9 @@ fn params(config: &Value, schema: &Value) -> Result<Vec<u8>> {
 
 pub struct Plan {
     pub(super) api: Plugin,
-    pub(super) params: Vec<u8>,
+    pub params: Vec<u8>,
+    pub market_trades: bool,
+    pub volume: bool,
     pub identity: Value,
     _library: Library,
 }
@@ -219,39 +268,32 @@ impl Plan {
         broker: &str,
         model: &str,
     ) -> Result<Self> {
-        if m.method != method
-            || m.kind != "algorithm"
-            || m.lifecycle != "task"
-            || m.abi_min > ABI
-            || m.abi_max < ABI
-            || m.entry != "axile_plugin_init"
+        compatible(&m, method, broker, model)?;
+        if broker == "sim"
+            && config["volume_available"] == false
+            && m.required.iter().any(|c| c == "volume")
         {
-            return Err(Error::invalid("任务类型、入口、算法或 ABI 不兼容"));
+            return Err(Error::invalid("回放行情缺少 volume"));
         }
-        if (!m.brokers.is_empty() && !m.brokers.iter().any(|b| b == broker))
-            || (!m.models.is_empty() && !m.models.iter().any(|s| s == model))
-        {
-            return Err(Error::invalid(format!("不兼容交易接口 {broker}/{model}")));
+        let mut schema = read(&local(path, &m.schema)?)?;
+        if m.id == BUILTIN {
+            schema["additionalProperties"] = json!(false);
         }
-        for cap in &m.required {
-            if !matches!(
-                cap.as_str(),
-                "quote"
-                    | "limit"
-                    | "market"
-                    | "order"
-                    | "position"
-                    | "cancel"
-                    | "replace"
-                    | "timer"
-                    | "concurrent"
-                    | "trade"
-                    | "trace"
-            ) {
-                return Err(Error::invalid(format!("不支持插件能力 {cap}")));
+        let params = params(config, &schema)?;
+        if m.id == BUILTIN && broker == "sim" {
+            let p: Value = serde_json::from_slice(&params)?;
+            let key = if config["side"] == "sell" {
+                "close_order_type"
+            } else {
+                "open_order_type"
+            };
+            if p[key] == "MARKET"
+                || p["on_missing_book"] == "market"
+                || p["chase_enabled"] == true && p["market_fallback_enabled"] == true
+            {
+                return Err(Error::invalid(format!("现金仿真只支持限价单，请检查 {key}、on_missing_book 和 market_fallback_enabled")));
             }
         }
-        let params = params(config, &read(&local(path, &m.schema)?)?)?;
         let file = local(
             path,
             &format!(
@@ -297,15 +339,21 @@ impl Plan {
             {
                 return Err(Error::invalid("插件 ID 或版本与清单不一致"));
             }
-            if api.validate.unwrap()(Bytes::new(&params)) != 0 {
-                return Err(Error::invalid("插件参数组合不合法"));
+            let mut error = [0; 512];
+            if api.validate.unwrap()(Bytes::new(&params), error.as_mut_ptr(), error.len()) != 0 {
+                return Err(Error::invalid(format!(
+                    "插件参数组合不合法 {}",
+                    text(&error)
+                )));
             }
         }
-        let identity = json!({"id":m.id,"version":m.version,"abi":ABI,"implementation":"native"});
+        let identity = json!({"id":m.id,"version":m.version,"abi":ABI,"implementation":"native","required":m.required,"optional":m.optional});
         Ok(Self {
             api,
             params,
             identity,
+            volume: m.required.iter().any(|c| c == "volume"),
+            market_trades: m.required.iter().any(|c| c == "market_trade"),
             _library: library,
         })
     }

@@ -2,9 +2,11 @@
 //! Only the owner can select the ledger, leg, time and quote evidence.
 use super::{abi::*, failure, order, progress, receipt, Action, Instance, Plan};
 use crate::runtime::{price::PriceData, Error, Result};
+use axile_accounting::activity::TradeRow;
 use axile_accounting::engine::{Failure, Intent, OrderView, PositionView, Watch};
+use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -12,8 +14,22 @@ pub trait Execution {
     fn now(&self) -> f64;
     fn position(&self) -> Result<PositionView>;
     fn order(&self, handle: u64) -> Result<OrderView>;
+    fn orders(&self) -> Result<Vec<u64>>;
+    fn trades(&self, h: Option<u64>) -> Result<Vec<TradeRow>>;
+    fn open_stream(&mut self) -> Result<u64>;
+    fn close_stream(&mut self, id: u64) -> Result<()>;
+    fn pop_quote(&mut self, id: u64) -> Result<PriceData>;
+    fn market_trade(&mut self) -> Result<Option<(i64, f64, f64, bool)>> {
+        Err(Error::unsupported("当前交易接口不提供市场逐笔成交"))
+    }
+    fn volume(&mut self) -> Result<f64>;
     fn quote(&mut self) -> Result<PriceData>;
-    fn send(&mut self, intent: Intent, deadline: f64, quote: Option<PriceData>) -> Result<u64>;
+    fn send(
+        &mut self,
+        intent: Intent,
+        deadline: Option<f64>,
+        quote: Option<PriceData>,
+    ) -> Result<u64>;
     fn withdraw(&mut self, ticket: u64);
     fn watch(&mut self, r: &Request) -> Result<Watch>;
 }
@@ -21,9 +37,11 @@ pub trait Execution {
 pub struct Task {
     instance: Instance,
     event: Event,
-    ready: VecDeque<Event>,
+    ready: VecDeque<(Event, Value)>,
     pending: BTreeMap<u64, Event>, // driver ticket -> response envelope
-    evidence: BTreeMap<u32, PriceData>,
+    evidence: BTreeMap<u64, PriceData>,
+    streams: HashSet<u64>,
+    pub memory: Value,
 }
 pub enum Yield {
     Pending,
@@ -42,12 +60,15 @@ impl Task {
             ..Default::default()
         };
         progress(&mut event, setup);
+        let plan_info = plan.identity.clone();
         Ok(Self {
             instance: Instance::new(plan, symbol, rules)?,
-            ready: VecDeque::from([event]),
+            ready: VecDeque::from([(event, plan_info)]),
             pending: BTreeMap::new(),
             event,
             evidence: BTreeMap::new(),
+            streams: HashSet::new(),
+            memory: json!({}),
         })
     }
     pub fn tickets(&self) -> impl Iterator<Item = u64> + '_ {
@@ -61,12 +82,16 @@ impl Task {
         if let Some(f) = &n.error {
             failure(&mut event, f);
         }
-        self.ready.push_back(event);
+        self.ready
+            .push_back((event, n.trade.as_ref().map_or(Value::Null, trade)));
         Ok(())
     }
     pub fn stop(&mut self, host: &mut impl Execution) {
         for ticket in self.tickets() {
             host.withdraw(ticket);
+        }
+        for id in self.streams.drain() {
+            let _ = host.close_stream(id);
         }
         self.pending.clear();
         self.ready.clear();
@@ -81,7 +106,7 @@ impl Task {
             self.pending.remove(&ticket);
             host.withdraw(ticket);
         } else {
-            self.ready.retain(|e| e.request_id != id);
+            self.ready.retain(|(e, _)| e.request_id != id);
         }
     }
     pub fn drive(&mut self, host: &mut impl Execution) -> Result<Yield> {
@@ -93,27 +118,29 @@ impl Task {
     }
     fn drain(&mut self, host: &mut impl Execution) -> Result<Yield> {
         let mut budget = 4096usize;
-        while let Some(mut event) = self.ready.pop_front() {
+        while let Some((mut event, mut data)) = self.ready.pop_front() {
             event.now = host.now();
-            if event.op == WAIT_QUOTE && text(&event.status) == "ready" && event.code[0] == 0 {
-                self.evidence.remove(&event.quote_scope);
-                match host.quote() {
-                    Ok(q) => {
-                        snapshot(&mut event, &q);
-                        self.evidence.insert(event.quote_scope, q);
+            if event.code[0] == 0 && text(&event.status) == "ready" {
+                if let Err(err) = self.read_ready(host, &mut event, &mut data) {
+                    if err.interrupts_execution() {
+                        return Err(err);
                     }
-                    Err(err) if err.interrupts_execution() => return Err(err),
-                    Err(err) => failure(&mut event, &Failure::from(&err)),
+                    failure(&mut event, &Failure::from(&err));
                 }
             }
-            let actions = self.instance.step(&event)?;
+            let bytes = if data.is_null() {
+                Vec::new()
+            } else {
+                serde_json::to_vec(&data)?
+            };
+            let actions = self.instance.step(&event, &bytes)?;
             budget = budget
                 .checked_sub(actions.len())
                 .ok_or_else(|| Error::invalid("插件连续同步请求超限"))?;
             for action in actions {
                 match action {
                     Action::Withdraw(id) => self.withdraw(host, id),
-                    Action::Submit(r) => {
+                    Action::Submit(r, input) => {
                         if r.op == FINISH {
                             self.instance.finished = true;
                             return Ok(Yield::Finished((r.code[0] != 0).then(|| Failure {
@@ -123,7 +150,7 @@ impl Task {
                                 retry_after: None,
                             })));
                         }
-                        self.issue(host, &r)?;
+                        self.issue(host, &r, input)?;
                     }
                 }
             }
@@ -133,7 +160,55 @@ impl Task {
         }
         Ok(Yield::Pending)
     }
-    fn issue(&mut self, host: &mut impl Execution, r: &Request) -> Result<()> {
+    fn read_ready(
+        &mut self,
+        host: &mut impl Execution,
+        e: &mut Event,
+        data: &mut Value,
+    ) -> Result<()> {
+        match e.op {
+            WAIT_QUOTE => {
+                let q = if e.stream == 0 {
+                    host.quote()?
+                } else {
+                    host.pop_quote(e.stream)?
+                };
+                *data = self.snapshot(e, q);
+            }
+            MARKET_TRADE => {
+                if let Some((time, price, qty, buyer_maker)) = host.market_trade()? {
+                    e.timestamp = time;
+                    e.price = price;
+                    e.quantity = qty;
+                    e.buyer_maker = buyer_maker.into();
+                } else {
+                    put(&mut e.status, "retry");
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    fn snapshot(&mut self, e: &mut Event, q: PriceData) -> Value {
+        e.quote_id = super::SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        e.timestamp = q.timestamp;
+        e.volume_known = q.volume_known.into();
+        e.volume = q.row.4;
+        e.volume_is_cumulative = q.volume_is_cumulative.into();
+        snapshot(e, &q);
+        let payload = if e.details != 0 {
+            q.payload()
+        } else {
+            Value::Null
+        };
+        // Eviction invalidates an old id. Never substitute a newer decision quote.
+        if self.evidence.len() >= 256 {
+            self.evidence.pop_first();
+        }
+        self.evidence.insert(e.quote_id, q);
+        payload
+    }
+    fn issue(&mut self, host: &mut impl Execution, r: &Request, input: Value) -> Result<()> {
         if matches!(r.op, LIMIT | MARKET | PREPARE_REPLACE | CANCEL | REPLACE) {
             let (op, handle, quantity, price, deadline) =
                 (r.op, r.handle, r.quantity, r.price, r.deadline);
@@ -144,7 +219,8 @@ impl Task {
         self.event = Event {
             op: r.op,
             request_id: r.request_id,
-            quote_scope: r.quote_scope,
+            stream: r.stream,
+            details: r.details,
             handle: r.handle,
             start: e.start,
             tick: e.tick,
@@ -156,7 +232,8 @@ impl Task {
             retry_after: -1.,
             ..Default::default()
         };
-        match self.dispatch(host, r) {
+        let mut data = Value::Null;
+        match self.dispatch(host, r, input, &mut data) {
             Ok(Some(ticket)) => {
                 self.pending.insert(ticket, self.event);
                 return Ok(());
@@ -165,57 +242,129 @@ impl Task {
             Err(err) if err.interrupts_execution() => return Err(err),
             Err(err) => failure(&mut self.event, &Failure::from(&err)),
         }
-        self.ready.push_back(self.event);
+        self.ready.push_back((self.event, data));
         Ok(())
     }
-    fn dispatch(&mut self, host: &mut impl Execution, r: &Request) -> Result<Option<u64>> {
+    fn dispatch(
+        &mut self,
+        host: &mut impl Execution,
+        r: &Request,
+        input: Value,
+        data: &mut Value,
+    ) -> Result<Option<u64>> {
+        if r.op == QUOTE {
+            let mut e = self.event;
+            *data = self.snapshot(&mut e, host.quote()?);
+            self.event = e;
+            return Ok(None);
+        }
         let e = &mut self.event;
         match r.op {
             TRACE => {
                 let message = text(&r.message);
+                let fields = input.to_string();
                 // @trace 原生算法主动记录
-                trace!(message);
+                trace!(message, fields);
+            }
+            MEMORY => {
+                if !input.is_null() {
+                    self.memory = input;
+                }
+                *data = self.memory.clone();
+            }
+            ORDERS => *data = json!(host.orders()?),
+            TRADES => {
+                let handle = (r.handle != 0).then_some(r.handle);
+                if let Some(h) = handle {
+                    host.order(h)?;
+                }
+                *data = Value::Array(host.trades(handle)?.iter().map(trade).collect());
+            }
+            VOLUME => {
+                e.volume = host.volume()?;
+                e.volume_known = 1;
+            }
+            STREAM_OPEN => {
+                e.stream = host.open_stream()?;
+                self.streams.insert(e.stream);
+            }
+            STREAM_CLOSE => {
+                if self
+                    .pending
+                    .values()
+                    .chain(self.ready.iter().map(|(e, _)| e))
+                    .any(|e| e.op == WAIT_QUOTE && e.stream == r.stream)
+                {
+                    return Err(Error::invalid("请先撤回该行情流的挂起请求"));
+                }
+                if !self.streams.remove(&r.stream) {
+                    return Err(Error::invalid("行情流已失效"));
+                }
+                host.close_stream(r.stream)?;
             }
             PROGRESS => progress(e, host.position()?),
-            ORDER => order(e, &host.order(r.handle)?),
-            QUOTE => {
-                self.evidence.remove(&r.quote_scope);
-                let q = host.quote()?;
-                snapshot(e, &q);
-                self.evidence.insert(r.quote_scope, q);
+            ORDER => {
+                let row = host.order(r.handle)?;
+                if r.details != 0 {
+                    *data = json!(row.0);
+                }
+                order(e, &row);
             }
             LIMIT | MARKET | REPLACE => {
-                let quote = match self.evidence.remove(&r.quote_scope) {
-                    Some(q) => q,
-                    None => host.quote()?,
+                let quote = if r.quote_id == 0 {
+                    host.quote()?
+                } else {
+                    self.evidence
+                        .get(&r.quote_id)
+                        .cloned()
+                        .ok_or_else(|| Error::invalid("决策行情已失效"))?
                 };
                 let market = r.op == MARKET || r.op == REPLACE && r.market != 0;
                 let order = (
-                    (r.quantity > 0.).then_some(r.quantity),
+                    (r.has_quantity != 0).then_some(r.quantity),
                     if market { quote.row.1 } else { r.price },
                     market,
-                    false,
+                    r.retain != 0,
                 );
                 let intent = if r.op == REPLACE {
                     Intent::Replace(r.handle, order)
                 } else {
                     Intent::Submit(order)
                 };
-                return host.send(intent, r.deadline, Some(quote)).map(Some);
+                return host.send(intent, r.deadline(), Some(quote)).map(Some);
             }
             CANCEL | PREPARE_REPLACE => {
-                self.evidence.remove(&r.quote_scope);
                 let intent = if r.op == CANCEL {
                     Intent::Cancel(r.handle)
                 } else {
                     Intent::PrepareReplace(r.handle)
                 };
-                return host.send(intent, r.deadline, None).map(Some);
+                return host.send(intent, r.deadline(), None).map(Some);
             }
-            WAIT_ORDER | WAIT_QUOTE | TRADE | TIMER => match host.watch(r)? {
-                Watch::Ready(status, t) => receipt(e, status, 0, t.as_deref()),
-                Watch::Pending(ticket) => return Ok(Some(ticket)),
-            },
+            WAIT_ORDER | WAIT_QUOTE | TRADE | TIMER | MARKET_TRADE => {
+                if r.op == WAIT_QUOTE && r.stream != 0 && !self.streams.contains(&r.stream) {
+                    return Err(Error::invalid("行情流已失效"));
+                }
+                if r.op == MARKET_TRADE {
+                    if let Some((time, price, qty, maker)) = host.market_trade()? {
+                        e.timestamp = time;
+                        e.price = price;
+                        e.quantity = qty;
+                        e.buyer_maker = maker.into();
+                        put(&mut e.status, "consumed");
+                        return Ok(None);
+                    }
+                }
+                match host.watch(r)? {
+                    Watch::Ready(status, t) => {
+                        receipt(e, status, 0, t.as_deref());
+                        if let Some(t) = t {
+                            *data = trade(&t);
+                        }
+                    }
+                    Watch::Pending(ticket) => return Ok(Some(ticket)),
+                }
+            }
             _ => return Err(Error::unsupported("插件请求不受支持")),
         }
         Ok(None)
@@ -227,6 +376,7 @@ pub fn condition(r: &Request, unread: bool) -> axile_accounting::engine::Conditi
         WAIT_ORDER => Condition::Order(r.handle, (r.or_quote != 0).then_some(unread)),
         WAIT_QUOTE => Condition::Quote(unread),
         TRADE => Condition::Trade,
+        MARKET_TRADE => Condition::Market(unread),
         _ => Condition::Until,
     }
 }
@@ -236,4 +386,12 @@ fn snapshot(e: &mut Event, q: &PriceData) {
     e.ask = q.row.3.first().map_or(0., |v| v.0);
     e.last = q.row.1;
     e.book_valid = q.book_valid().into();
+}
+
+fn trade(t: &TradeRow) -> Value {
+    let mut v = crate::runtime::ledger::snapshot::trade(t);
+    if let Some(id) = &t.2.native_trade_id {
+        v["trade_id"] = json!(id);
+    }
+    v
 }

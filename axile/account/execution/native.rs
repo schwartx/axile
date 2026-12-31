@@ -29,7 +29,7 @@ struct Callback {
     sealed: bool,
 }
 enum Action {
-    Submit(Box<Request>),
+    Submit(Box<Request>, serde_json::Value),
     Withdraw(u64),
 }
 thread_local! {
@@ -46,34 +46,42 @@ fn scoped(token: u64, f: impl FnOnce(&mut Callback) -> i32) -> i32 {
         }
     })
 }
-unsafe extern "C" fn submit(token: u64, request: *const Request) -> i32 {
+unsafe extern "C" fn submit(token: u64, request: *const Request, json: Bytes) -> i32 {
     scoped(token, |c| {
         if request.is_null() || (*request).size < std::mem::size_of::<Request>() as u32 {
             return INVALID;
         }
-        enqueue(c, *request)
+        let data = if json.len == 0 {
+            serde_json::Value::Null
+        } else {
+            if !matches!((*request).op, MEMORY | TRACE)
+                || json.data.is_null()
+                || json.len > 1_048_576
+            {
+                return INVALID;
+            }
+            match serde_json::from_slice::<serde_json::Value>(json.read()) {
+                Ok(v) if v.is_object() && v.get("plugin").is_none() => v,
+                _ => return INVALID,
+            }
+        };
+        enqueue(c, *request, data)
     })
 }
-fn enqueue(c: &mut Callback, r: Request) -> i32 {
+fn enqueue(c: &mut Callback, r: Request, data: serde_json::Value) -> i32 {
     let id = r.request_id;
-    if id == 0 || c.ids.contains(&id) || c.ids.len() >= 4096 || r.quote_scope >= 4096 {
+    if id == 0 || c.ids.contains(&id) || c.ids.len() >= 4096 {
         return INVALID;
     }
-    if !(QUOTE..=FINISH).contains(&r.op) {
+    if !(QUOTE..=MEMORY).contains(&r.op) {
         return UNSUPPORTED;
     }
-    if !r.quantity.is_finite()
-        || r.quantity < 0.
-        || !r.deadline.is_finite()
-        || r.deadline < 0.
-        || (r.op == LIMIT || r.op == REPLACE && r.market == 0)
-            && (!r.price.is_finite() || r.price <= 0.)
-    {
+    if !r.valid_input() {
         return INVALID;
     }
     c.sealed = r.op == FINISH;
     c.ids.insert(id);
-    c.actions.push(Action::Submit(Box::new(r)));
+    c.actions.push(Action::Submit(Box::new(r), data));
     0
 }
 unsafe extern "C" fn withdraw(token: u64, id: u64) -> i32 {
@@ -85,7 +93,7 @@ unsafe extern "C" fn withdraw(token: u64, id: u64) -> i32 {
         if let Some(i) = c
             .actions
             .iter()
-            .position(|a| matches!(a, Action::Submit(r) if r.request_id == id))
+            .position(|a| matches!(a, Action::Submit(r,_) if r.request_id == id))
         {
             c.actions.remove(i);
         } else {
@@ -131,7 +139,7 @@ impl Instance {
             finished: false,
         })
     }
-    fn step(&mut self, event: &Event) -> Result<Vec<Action>> {
+    fn step(&mut self, event: &Event, data: &[u8]) -> Result<Vec<Action>> {
         if event.op != START && !self.ids.remove(&event.request_id) {
             return Err(Error::invalid("插件请求已失效"));
         }
@@ -141,7 +149,9 @@ impl Instance {
             ids: std::mem::take(&mut self.ids),
             ..Default::default()
         });
-        let result = unsafe { self.plan.api.on_event.unwrap()(self.ptr, &HOST, token, event) };
+        let result = unsafe {
+            self.plan.api.on_event.unwrap()(self.ptr, &HOST, token, event, Bytes::new(data))
+        };
         let callback = CALLBACK.replace(previous);
         if result != 0 {
             return Err(Error::invalid(format!("插件回调失败 {result}")));

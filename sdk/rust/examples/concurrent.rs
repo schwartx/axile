@@ -12,7 +12,16 @@ impl Algorithm for Concurrent {
         Some(Self)
     }
     async fn run(self, ctx: Context) -> Result<()> {
-        let bid = ctx.quote().await?.bid;
+        let initial = ctx.snapshot().await?;
+        let bid = initial.event.bid;
+        if ctx.identity()["id"] != Self::ID
+            || ctx.market_volume().await? != 0.
+            || initial.data["bids"][0][0] != bid
+            || initial.event.timestamp <= 0
+            || ctx.submit(Some(bid), Some(0.), 5.).await.is_ok()
+        {
+            return Err(Error::blocked("TEST", "snapshot or quantity"));
+        }
         if bid >= 102. {
             let timeout = if bid == 102. { 1. } else { 2. };
             ctx.submit(Some(bid + 1.), Some(1.), 5.).await?;
@@ -24,32 +33,62 @@ impl Algorithm for Concurrent {
             ctx.submit(Some(bid + 1.), Some(2.), 5.).await?;
             return Ok(());
         }
-        let second = ctx.branch(1);
+
+        let stream = ctx.open_stream().await?;
         let (a, b) = try_join!(
-            ctx.submit(Some(100.), Some(1.), 5.),
-            second.submit(Some(99.), Some(1.), 5.)
+            ctx.submit_at(Some(&initial.event), Some(100.), Some(1.), false, 5.),
+            ctx.submit(Some(99.), Some(1.), 5.)
         )?;
         let quote = select_biased! {
-            q = ctx.next_quote(8.).fuse() => q?,
+            q = ctx.next_quote(None).fuse() => q?,
             _ = ctx.wait(a, 8., false).fuse() => None,
             _ = ctx.until(8.).fuse() => None,
         };
         if !quote.is_some_and(|q| q.bid == 101.) {
             return Err(Error::blocked("TEST", "expected quote"));
         }
+        let frame = ctx
+            .next_frame(stream, 5.)
+            .await?
+            .ok_or_else(|| Error::blocked("TEST", "missing frame"))?;
+        ctx.close_stream(stream).await?;
+        if ctx.market_volume().await? != 2.
+            || frame.event.volume != 2.
+            || frame.event.bid != 101.
+            || frame.event.quote_id == initial.event.quote_id
+        {
+            return Err(Error::blocked("TEST", "stream mismatch"));
+        }
         let (x, y, t, u) = try_join!(
             ctx.wait(a, 5., false),
             ctx.wait(b, 5., false),
-            ctx.next_trade(5.),
+            ctx.next_fill(5.),
             ctx.next_trade(5.)
         )?;
         if text(&x.status) != "filled"
             || text(&y.status) != "filled"
-            || t.map(|e| e.price) != Some(if x.now == y.now { 99. } else { 100. })
+            || t.as_ref().map(|e| e.event.price) != Some(if x.now == y.now { 99. } else { 100. })
             || u.map(|e| e.price) != Some(99.)
         {
             return Err(Error::blocked("TEST", "fill mismatch"));
         }
+        let ids = ctx.order_snapshot(a).await?.data;
+        let fills = ctx.trades(Some(a)).await?;
+        let all = ctx.trades(None).await?;
+        if ctx.orders().await?.len() != 2
+            || !ids[0].is_string()
+            || ids[0] != fills[0]["order_id"]
+            || !all.as_array().is_some_and(|rows| rows.len() == 2)
+            || t.map(|v| v.data) != Some(all[0].clone())
+        {
+            return Err(Error::blocked("TEST", "trade identity"));
+        }
+        let state = serde_json::json!({"fills":2});
+        ctx.set_memory(&state).await?;
+        if ctx.memory().await? != state {
+            return Err(Error::blocked("TEST", "memory"));
+        }
+        ctx.trace_fields("fills", &state).await?;
         select_biased! {
             _ = ctx.until(3.).fuse() => (),
             _ = ctx.until(3.).fuse() => return Err(Error::blocked("TEST", "timer order")),

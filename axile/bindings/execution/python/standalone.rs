@@ -88,11 +88,13 @@ impl StandaloneExecution {
         self.plan = native::Plan::resolve(&value, "sim", "directional").map_err(to_py)?;
         Ok(self.plan.as_ref().map(|p| p.identity.to_string()))
     }
-    fn stop_plugin(&mut self) {
+    fn stop_plugin(&mut self, ctx: &Bound<'_, PyAny>) {
         if let Some(task) = self.task.take() {
-            for ticket in task.into_inner().unwrap().tickets() {
-                self.withdraw(ticket);
-            }
+            task.into_inner().unwrap().stop(&mut Replay {
+                engine: self,
+                ctx,
+                now: 0.,
+            });
         }
         self.plan = None;
     }
@@ -108,14 +110,15 @@ impl StandaloneExecution {
             let symbol = ctx.getattr("symbol")?.extract::<String>()?;
             Task::start(plan, &symbol, b"{}", self.tick, self.progress()?.row).map_err(to_py)?
         };
-        match task
+        let result = task
             .drive(&mut Replay {
                 engine: self,
                 ctx,
                 now,
             })
-            .map_err(to_py)?
-        {
+            .map_err(to_py)?;
+        ctx.call_method1("_plugin_memory", (task.memory.to_string(),))?;
+        match result {
             Yield::Pending => self.task = Some(std::sync::Mutex::new(task)),
             Yield::Finished(issue) => self
                 .driver
@@ -446,6 +449,39 @@ impl Execution for Replay<'_, '_> {
         let x = &self.engine;
         Ok(x.driver.strategy_order(&x.ledger.lock(), RUN, x.leg, h)?)
     }
+    fn orders(&self) -> HostResult<Vec<u64>> {
+        let x = &self.engine;
+        Ok(x.driver.strategy_orders(&x.ledger.lock(), RUN, x.leg)?)
+    }
+    fn trades(&self, h: Option<u64>) -> HostResult<Vec<axile_accounting::activity::TradeRow>> {
+        let x = &self.engine;
+        Ok(x.driver.strategy_trades(&x.ledger.lock(), RUN, x.leg, h)?)
+    }
+    fn open_stream(&mut self) -> HostResult<u64> {
+        self.ctx
+            .call_method0("_open_stream")
+            .and_then(|x| x.extract())
+            .map_err(from_py)
+    }
+    fn close_stream(&mut self, id: u64) -> HostResult<()> {
+        self.ctx
+            .call_method1("_close_stream", (id,))
+            .map(drop)
+            .map_err(from_py)
+    }
+    fn pop_quote(&mut self, id: u64) -> HostResult<PriceData> {
+        self.ctx
+            .call_method1("_pop_quote", (id,))
+            .and_then(|x| Ok(x.extract::<super::price::PriceData>()?))
+            .map(|x| x.0)
+            .map_err(from_py)
+    }
+    fn volume(&mut self) -> HostResult<f64> {
+        self.ctx
+            .getattr("market_volume")
+            .and_then(|x| x.extract())
+            .map_err(from_py)
+    }
     fn quote(&mut self) -> HostResult<PriceData> {
         self.ctx
             .call_method0("_latest")
@@ -455,11 +491,24 @@ impl Execution for Replay<'_, '_> {
                 axile_core::runtime::Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", e.to_string())
             })
     }
-    fn send(&mut self, intent: Intent, deadline: f64, q: Option<PriceData>) -> HostResult<u64> {
+    fn send(
+        &mut self,
+        intent: Intent,
+        deadline: Option<f64>,
+        q: Option<PriceData>,
+    ) -> HostResult<u64> {
+        if matches!(
+            &intent,
+            Intent::Submit((_, _, true, _)) | Intent::Replace(_, (_, _, true, _))
+        ) {
+            return Err(axile_core::runtime::Error::unsupported(
+                "现金仿真只支持限价单",
+            ));
+        }
         let x = &mut self.engine;
         let ticket = x
             .driver
-            .request(&mut x.ledger.lock(), RUN, x.leg, intent, Some(deadline))?;
+            .request(&mut x.ledger.lock(), RUN, x.leg, intent, deadline)?;
         if let Some(q) = q {
             self.ctx
                 .getattr("evidence")
@@ -475,7 +524,7 @@ impl Execution for Replay<'_, '_> {
     fn watch(&mut self, r: &Request) -> HostResult<Watch> {
         let unread = self
             .ctx
-            .call_method0("_unread")
+            .call_method1("_unread", (r.stream,))
             .and_then(|x| x.extract())
             .map_err(from_py)?;
         let x = &mut self.engine;
@@ -484,7 +533,7 @@ impl Execution for Replay<'_, '_> {
             RUN,
             x.leg,
             task::condition(r, unread),
-            Some(r.deadline),
+            r.deadline(),
             Some(self.now),
         )?)
     }

@@ -1,5 +1,6 @@
 """主服务和账户进程共用的算法发现与加载。"""
 
+import json
 import os
 import sys
 from collections.abc import Iterable
@@ -62,6 +63,12 @@ def set_algorithm_directories(directories: Iterable[Path | str]) -> None:
 def list_native_plugins() -> list[dict[str, Any]]:
     """仅读取已启用的原生插件清单及参数 Schema，不加载动态库。"""
     return _trading.plugin_catalog()
+
+
+def resolve_native_params(config: dict, broker: str, model: str) -> dict | None:
+    """按执行时的实现选择、能力和插件校验规则解析参数。"""
+    resolved = _trading.resolve_native(json.dumps(config, allow_nan=False), broker, model)
+    return json.loads(resolved) if resolved is not None else None
 
 
 def get_algorithm_directories() -> list[Path]:

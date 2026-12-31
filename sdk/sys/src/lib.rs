@@ -25,6 +25,48 @@ pub const TIMER: u32 = AX_TIMER as u32;
 pub const TRADE: u32 = AX_TRADE as u32;
 pub const TRACE: u32 = AX_TRACE as u32;
 pub const FINISH: u32 = AX_FINISH as u32;
+pub const ORDERS: u32 = AX_ORDERS as u32;
+pub const TRADES: u32 = AX_TRADES as u32;
+pub const STREAM_OPEN: u32 = AX_STREAM_OPEN as u32;
+pub const STREAM_CLOSE: u32 = AX_STREAM_CLOSE as u32;
+pub const MARKET_TRADE: u32 = AX_MARKET_TRADE as u32;
+pub const VOLUME: u32 = AX_VOLUME as u32;
+pub const MEMORY: u32 = AX_MEMORY as u32;
+impl Request {
+    pub fn until(value: impl Into<Option<f64>>) -> Self {
+        let value = value.into();
+        Self {
+            deadline: value.unwrap_or_default(),
+            no_deadline: value.is_none().into(),
+            ..Self::default()
+        }
+    }
+    pub fn deadline(&self) -> Option<f64> {
+        (self.no_deadline == 0).then_some(self.deadline)
+    }
+    /// Both adapters must reject an explicit zero before the Driver can size an order.
+    pub fn valid_input(&self) -> bool {
+        self.quantity.is_finite()
+            && match self.has_quantity {
+                0 => self.quantity == 0.,
+                1 => self.quantity > 0. && matches!(self.op, LIMIT | MARKET | REPLACE),
+                _ => false,
+            }
+            && self.retain <= 1
+            && (self.retain == 0 || matches!(self.op, LIMIT | MARKET))
+            && self.details <= 1
+            && self.market <= 1
+            && self.or_quote <= 1
+            && self.blocked <= 1
+            && (self.stream == 0 || matches!(self.op, WAIT_QUOTE | STREAM_CLOSE))
+            && (self.no_deadline == 0
+                || self.no_deadline == 1 && self.deadline == 0. && self.op != TIMER)
+            && self.deadline.is_finite()
+            && self.deadline >= 0.
+            && (!(self.op == LIMIT || self.op == REPLACE && self.market == 0)
+                || self.price.is_finite() && self.price > 0.)
+    }
+}
 impl Bytes {
     pub fn new(data: &[u8]) -> Self {
         Self {

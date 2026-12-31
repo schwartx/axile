@@ -5,19 +5,20 @@
 #include <string.h>
 
 typedef struct { uint64_t order, last_token; double deadline; } State;
-static int32_t validate(AxileBytes params) { return params.len ? AX_OK : AX_INVALID; }
+static int32_t validate(AxileBytes params, char *error, size_t capacity) { (void)error; (void)capacity; return params.len ? AX_OK : AX_INVALID; }
 static void *create(AxileBytes params, AxileBytes symbol, AxileBytes rules) {
     (void)params; (void)rules;
     return symbol.len ? calloc(1, sizeof(State)) : NULL;
 }
-static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, const AxileEventV1 *e) {
+static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, const AxileEventV1 *e, AxileBytes json) {
+    (void)json;
     State *s = instance;
     if (host->abi != AXILE_ABI || host->size < sizeof(*host) || e->size < sizeof(*e)) return AX_INVALID;
     AxileRequestV1 r = {0};
     r.size = sizeof(r);
     r.request_id = e->request_id + 1;
     /* A token from the previous callback must never enqueue another action. */
-    if (s->last_token && host->submit(s->last_token, &r) != AX_STALE) return AX_FAILED;
+    if (s->last_token && host->submit(s->last_token, &r, (AxileBytes){0}) != AX_STALE) return AX_FAILED;
     s->last_token = token;
     r.handle = s->order;
     r.deadline = s->deadline;
@@ -34,6 +35,7 @@ static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, con
         case AX_QUOTE:
             if (!e->book_valid) return AX_FAILED;
             r.op = AX_LIMIT;
+            r.quote_id = e->quote_id;
             r.price = e->buy ? e->bid : e->ask;
             break;
         case AX_LIMIT:
@@ -41,7 +43,7 @@ static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, con
             /* Stop waiting on the first trade or a shorter timer. */
             r.op = AX_TRADE;
             r.request_id = 10;
-            if (host->submit(token, &r) != AX_OK) return AX_FAILED;
+            if (host->submit(token, &r, (AxileBytes){0}) != AX_OK) return AX_FAILED;
             r.request_id = 11;
             r.op = AX_TIMER;
             r.deadline = s->deadline - 0.25;
@@ -61,7 +63,7 @@ static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, con
             break;
         default: return AX_INVALID;
     }
-    return host->submit(token, &r);
+    return host->submit(token, &r, (AxileBytes){0});
 }
 static void stop(void *instance) { (void)instance; }
 AXILE_EXPORT int32_t axile_plugin_init(AxilePluginV1 *out) {

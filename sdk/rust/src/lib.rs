@@ -2,6 +2,7 @@
 use abi::*;
 pub use axile_plugin_sys as abi;
 pub use futures_util::{join, select_biased, try_join, FutureExt};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     ffi::c_void,
@@ -32,11 +33,16 @@ impl Error {
     }
 }
 pub type Result<T> = std::result::Result<T, Error>;
+pub struct Response {
+    pub event: Event,
+    pub data: Value,
+}
 struct Slot {
+    identity: Value,
     event: Event,
     serial: u64,
-    pending: HashMap<u64, (Waker, Option<Event>)>,
-    outgoing: Vec<(u64, Option<Request>)>,
+    pending: HashMap<u64, (Waker, Option<Response>)>,
+    outgoing: Vec<(u64, Option<(Request, Vec<u8>)>)>,
 }
 
 // Dropping a losing select branch withdraws only its own request. A completion
@@ -63,19 +69,13 @@ impl Wake for Ready {
 }
 #[derive(Clone)]
 pub struct Context {
-    quote_scope: u32,
     slot: Arc<Mutex<Slot>>,
     pub symbol: String,
     pub rules: Vec<u8>,
 }
 impl Context {
-    /// Separate the decision quote from other concurrent branches (slots 0..4096).
-    /// Reuse a slot only when the previous branch no longer needs its snapshot.
-    pub fn branch(&self, quote_scope: u32) -> Self {
-        Self {
-            quote_scope,
-            ..self.clone()
-        }
+    pub fn identity(&self) -> Value {
+        self.slot.lock().unwrap().identity.clone()
     }
     pub fn event(&self) -> Event {
         self.slot.lock().unwrap().event
@@ -83,36 +83,61 @@ impl Context {
     pub fn now(&self) -> f64 {
         self.event().now
     }
-    pub async fn request(&self, mut r: Request) -> Result<Event> {
+    pub async fn request(&self, r: Request) -> Result<Event> {
+        Ok(self.exchange(r, None).await?.event)
+    }
+    pub async fn exchange(&self, mut r: Request, input: Option<&Value>) -> Result<Response> {
+        if !r.valid_input() || input.is_some() && !matches!(r.op, MEMORY | TRACE) {
+            return Err(Error::blocked(
+                "COMMON.ORDER.INVALID",
+                "无效请求，显式数量和限价必须为正数",
+            ));
+        }
+        let data = match input {
+            Some(v) if v.is_object() && v.get("plugin").is_none() => v.to_string().into_bytes(),
+            Some(_) => {
+                return Err(Error::blocked(
+                    "COMMON.EXECUTION.ERROR",
+                    "需要 JSON 对象且不能覆盖 plugin",
+                ))
+            }
+            None => vec![],
+        };
+        if data.len() > 1_048_576 {
+            return Err(Error::blocked("COMMON.EXECUTION.ERROR", "JSON 超过 1 MiB"));
+        }
+
         let id = {
             let mut slot = self.slot.lock().unwrap();
             slot.serial += 1;
             let id = slot.serial;
             r.request_id = id;
-            r.quote_scope = self.quote_scope;
-            slot.outgoing.push((id, Some(r)));
+
+            slot.outgoing.push((id, Some((r, data))));
             id
         };
         let _registration = Registration {
             slot: &self.slot,
             id,
         };
-        let e = poll_fn(|cx| {
+        let response = poll_fn(|cx| {
             let mut slot = self.slot.lock().unwrap();
             let (waker, result) = slot
                 .pending
                 .entry(id)
                 .or_insert_with(|| (cx.waker().clone(), None));
-            if let Some(e) = result {
-                Poll::Ready(*e)
+            if let Some(e) = result.take() {
+                slot.pending.remove(&id);
+                Poll::Ready(e)
             } else {
                 waker.clone_from(cx.waker());
                 Poll::Pending
             }
         })
         .await;
+        let e = response.event;
         if e.code[0] == 0 {
-            Ok(e)
+            Ok(response)
         } else {
             Err(Error {
                 code: text(&e.code).into(),
@@ -122,12 +147,170 @@ impl Context {
             })
         }
     }
-    pub async fn next_quote(&self, deadline: f64) -> Result<Option<Event>> {
+    pub async fn snapshot(&self) -> Result<Response> {
+        self.exchange(
+            Request {
+                op: QUOTE,
+                details: 1,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+    }
+    pub async fn open_stream(&self) -> Result<u64> {
+        Ok(self
+            .request(Request {
+                op: STREAM_OPEN,
+                ..Default::default()
+            })
+            .await?
+            .stream)
+    }
+    pub async fn close_stream(&self, stream: u64) -> Result<()> {
+        self.request(Request {
+            op: STREAM_CLOSE,
+            stream,
+            ..Default::default()
+        })
+        .await
+        .map(drop)
+    }
+    pub async fn next_frame(
+        &self,
+        stream: u64,
+        deadline: impl Into<Option<f64>>,
+    ) -> Result<Option<Response>> {
+        let r = self
+            .exchange(
+                Request {
+                    op: WAIT_QUOTE,
+                    stream,
+                    details: 1,
+                    ..Request::until(deadline)
+                },
+                None,
+            )
+            .await?;
+        Ok((text(&r.event.status) != "timeout").then_some(r))
+    }
+    pub async fn next_market_trade(
+        &self,
+        deadline: impl Into<Option<f64>>,
+    ) -> Result<Option<Event>> {
+        let deadline = deadline.into();
+        loop {
+            let e = self
+                .request(Request {
+                    op: MARKET_TRADE,
+                    ..Request::until(deadline)
+                })
+                .await?;
+            match text(&e.status) {
+                "retry" => continue,
+                "timeout" => return Ok(None),
+                _ => return Ok(Some(e)),
+            }
+        }
+    }
+    pub async fn market_volume(&self) -> Result<f64> {
+        Ok(self
+            .request(Request {
+                op: VOLUME,
+                ..Default::default()
+            })
+            .await?
+            .volume)
+    }
+    pub async fn orders(&self) -> Result<Vec<u64>> {
+        let response = self
+            .exchange(
+                Request {
+                    op: ORDERS,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await?;
+        serde_json::from_value(response.data)
+            .map_err(|_| Error::blocked("COMMON.EXECUTION.ERROR", "无效委托列表"))
+    }
+    pub async fn order_snapshot(&self, handle: u64) -> Result<Response> {
+        self.exchange(
+            Request {
+                op: ORDER,
+                handle,
+                details: 1,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+    }
+    pub async fn trades(&self, handle: Option<u64>) -> Result<Value> {
+        if handle == Some(0) {
+            return Err(Error::blocked("COMMON.ORDER.INVALID", "无效委托句柄"));
+        }
+        Ok(self
+            .exchange(
+                Request {
+                    op: TRADES,
+                    handle: handle.unwrap_or_default(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await?
+            .data)
+    }
+    pub async fn next_fill(&self, deadline: impl Into<Option<f64>>) -> Result<Option<Response>> {
+        let r = self
+            .exchange(
+                Request {
+                    op: TRADE,
+                    ..Request::until(deadline)
+                },
+                None,
+            )
+            .await?;
+        Ok((text(&r.event.status) != "timeout").then_some(r))
+    }
+    pub async fn memory(&self) -> Result<Value> {
+        Ok(self
+            .exchange(
+                Request {
+                    op: MEMORY,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await?
+            .data)
+    }
+    pub async fn set_memory(&self, state: &Value) -> Result<()> {
+        self.exchange(
+            Request {
+                op: MEMORY,
+                ..Default::default()
+            },
+            Some(state),
+        )
+        .await
+        .map(drop)
+    }
+    pub async fn trace_fields(&self, message: &str, fields: &Value) -> Result<()> {
+        let mut r = Request {
+            op: TRACE,
+            ..Default::default()
+        };
+        put(&mut r.message, message);
+        self.exchange(r, Some(fields)).await.map(drop)
+    }
+    pub async fn next_quote(&self, deadline: impl Into<Option<f64>>) -> Result<Option<Event>> {
         let e = self
             .request(Request {
                 op: WAIT_QUOTE,
-                deadline,
-                ..Default::default()
+                ..Request::until(deadline)
             })
             .await?;
         if text(&e.status) == "timeout" {
@@ -136,12 +319,11 @@ impl Context {
             Ok(Some(e))
         }
     }
-    pub async fn next_trade(&self, deadline: f64) -> Result<Option<Event>> {
+    pub async fn next_trade(&self, deadline: impl Into<Option<f64>>) -> Result<Option<Event>> {
         let e = self
             .request(Request {
                 op: TRADE,
-                deadline,
-                ..Default::default()
+                ..Request::until(deadline)
             })
             .await?;
         Ok((text(&e.status) != "timeout").then_some(e))
@@ -179,13 +361,17 @@ impl Context {
         })
         .await
     }
-    pub async fn wait(&self, handle: u64, deadline: f64, or_quote: bool) -> Result<Event> {
+    pub async fn wait(
+        &self,
+        handle: u64,
+        deadline: impl Into<Option<f64>>,
+        or_quote: bool,
+    ) -> Result<Event> {
         self.request(Request {
             op: WAIT_ORDER,
             handle,
-            deadline,
             or_quote: or_quote.into(),
-            ..Default::default()
+            ..Request::until(deadline)
         })
         .await
     }
@@ -193,35 +379,68 @@ impl Context {
         &self,
         price: Option<f64>,
         quantity: Option<f64>,
-        deadline: f64,
+        deadline: impl Into<Option<f64>>,
+    ) -> Result<u64> {
+        self.submit_at(None, price, quantity, false, deadline).await
+    }
+    pub async fn submit_at(
+        &self,
+        quote: Option<&Event>,
+        price: Option<f64>,
+        quantity: Option<f64>,
+        retain: bool,
+        deadline: impl Into<Option<f64>>,
     ) -> Result<u64> {
         self.request(Request {
+            quote_id: decision(quote)?,
+            retain: retain.into(),
+            has_quantity: quantity.is_some().into(),
             op: if price.is_some() { LIMIT } else { MARKET },
             price: price.unwrap_or_default(),
             quantity: quantity.unwrap_or_default(),
-            deadline,
-            ..Default::default()
+            ..Request::until(deadline)
         })
         .await
         .map(|e| e.handle)
     }
-    pub async fn cancel(&self, handle: u64, deadline: f64, replace: bool) -> Result<Event> {
+    pub async fn cancel(
+        &self,
+        handle: u64,
+        deadline: impl Into<Option<f64>>,
+        replace: bool,
+    ) -> Result<Event> {
         self.request(Request {
             op: if replace { PREPARE_REPLACE } else { CANCEL },
             handle,
-            deadline,
-            ..Default::default()
+            ..Request::until(deadline)
         })
         .await
     }
-    pub async fn replace(&self, handle: u64, price: Option<f64>, deadline: f64) -> Result<Event> {
+    pub async fn replace(
+        &self,
+        handle: u64,
+        price: Option<f64>,
+        deadline: impl Into<Option<f64>>,
+    ) -> Result<Event> {
+        self.replace_at(handle, None, price, None, deadline).await
+    }
+    pub async fn replace_at(
+        &self,
+        handle: u64,
+        quote: Option<&Event>,
+        price: Option<f64>,
+        quantity: Option<f64>,
+        deadline: impl Into<Option<f64>>,
+    ) -> Result<Event> {
         self.request(Request {
+            quote_id: decision(quote)?,
+            has_quantity: quantity.is_some().into(),
+            quantity: quantity.unwrap_or_default(),
             op: REPLACE,
             handle,
             market: price.is_none().into(),
             price: price.unwrap_or_default(),
-            deadline,
-            ..Default::default()
+            ..Request::until(deadline)
         })
         .await
     }
@@ -235,10 +454,25 @@ impl Context {
     }
 }
 
+fn decision(quote: Option<&Event>) -> Result<u64> {
+    match quote {
+        Some(q) if q.quote_id == 0 => Err(Error::blocked(
+            "COMMON.MARKET_DATA.UNAVAILABLE",
+            "缺少决策行情",
+        )),
+        Some(q) => Ok(q.quote_id),
+        None => Ok(0),
+    }
+}
 pub trait Algorithm: Sized + Send + 'static {
     const ID: &'static str;
     const VERSION: &'static str;
     fn parse(params: &[u8]) -> Option<Self>;
+    fn validate(params: &[u8]) -> std::result::Result<(), String> {
+        Self::parse(params)
+            .map(drop)
+            .ok_or_else(|| "插件参数组合不合法".to_owned())
+    }
     fn run(self, ctx: Context) -> impl Future<Output = Result<()>> + Send + 'static;
 }
 
@@ -246,11 +480,17 @@ struct Task {
     slot: Arc<Mutex<Slot>>,
     future: Option<Pin<Box<dyn Future<Output = Result<()>> + Send>>>,
 }
-unsafe extern "C" fn validate<A: Algorithm>(params: Bytes) -> i32 {
-    catch_unwind(|| {
-        if A::parse(params.read()).is_some() {
-            0
-        } else {
+unsafe extern "C" fn validate<A: Algorithm>(
+    params: Bytes,
+    error: *mut std::ffi::c_char,
+    capacity: usize,
+) -> i32 {
+    catch_unwind(|| match A::validate(params.read()) {
+        Ok(()) => 0,
+        Err(message) => {
+            if !error.is_null() && capacity > 0 {
+                put(std::slice::from_raw_parts_mut(error, capacity), &message);
+            }
             INVALID
         }
     })
@@ -266,13 +506,13 @@ unsafe extern "C" fn create<A: Algorithm>(
             return std::ptr::null_mut();
         };
         let slot = Arc::new(Mutex::new(Slot {
+            identity: Value::Null,
             event: Event::default(),
             serial: 0,
             pending: HashMap::new(),
             outgoing: Vec::new(),
         }));
         let ctx = Context {
-            quote_scope: 0,
             slot: slot.clone(),
             symbol: String::from_utf8_lossy(symbol.read()).into_owned(),
             rules: rules.read().to_vec(),
@@ -285,7 +525,13 @@ unsafe extern "C" fn create<A: Algorithm>(
     })
     .unwrap_or(std::ptr::null_mut())
 }
-unsafe extern "C" fn step(ptr: *mut c_void, h: *const Host, token: u64, e: *const Event) -> i32 {
+unsafe extern "C" fn step(
+    ptr: *mut c_void,
+    h: *const Host,
+    token: u64,
+    e: *const Event,
+    json: Bytes,
+) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
         let t = &mut *ptr.cast::<Task>();
         if (*h).abi != ABI
@@ -300,13 +546,22 @@ unsafe extern "C" fn step(ptr: *mut c_void, h: *const Host, token: u64, e: *cons
         let wake = {
             let mut slot = t.slot.lock().unwrap();
             slot.event = *e;
+            let data = if json.len == 0 {
+                Value::Null
+            } else {
+                let Ok(v) = serde_json::from_slice(json.read()) else {
+                    return INVALID;
+                };
+                v
+            };
             if (*e).op == START {
+                slot.identity = data;
                 None
             } else {
                 let Some((waker, reply)) = slot.pending.get_mut(&(*e).request_id) else {
                     return STALE;
                 };
-                *reply = Some(*e);
+                *reply = Some(Response { event: *e, data });
                 Some(waker.clone())
             }
         };
@@ -326,7 +581,7 @@ unsafe extern "C" fn step(ptr: *mut c_void, h: *const Host, token: u64, e: *cons
                     let actions = std::mem::take(&mut t.slot.lock().unwrap().outgoing);
                     for (id, r) in actions {
                         let rc = match r {
-                            Some(r) => submit(token, &r),
+                            Some((r, data)) => submit(token, &r, Bytes::new(&data)),
                             None => withdraw(token, id),
                         };
                         if rc != 0 {
@@ -348,7 +603,7 @@ unsafe extern "C" fn step(ptr: *mut c_void, h: *const Host, token: u64, e: *cons
                     }
                     // FINISH also drops all still outstanding host requests.
                     r.request_id = t.slot.lock().unwrap().serial + 1;
-                    return submit(token, &r);
+                    return submit(token, &r, Bytes::new(&[]));
                 }
             }
         }
