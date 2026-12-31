@@ -1,11 +1,18 @@
-//! 组合只交付原始目标。算法选择、精度、启动事务、输入冻结和结果提交由账户决定。
+//! 组合交付目标和持仓保护声明。账户确认执行启动后才提交保护。
 use super::{db, Account, Control, Error, Result};
 use super::{driver, planning};
+use crate::runtime::conditional::PositionPlan;
 use axile_accounting::conclusion;
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
+
+struct Rebalance {
+    portfolio: i64,
+    snapshot: Value,
+    protections: Vec<PositionPlan>,
+}
 
 pub(super) struct Trade<'a> {
     account: &'a Account,
@@ -144,7 +151,7 @@ impl<'a> Trade<'a> {
 
     fn prepare(&mut self, config: &Value, market: &MarketSession) -> Result<Option<Value>> {
         let account = self.account;
-        let snapshot = if self.clear {
+        let rebalance = if self.clear {
             self.facts = json!({"algorithm":account.clear_algorithm(config),"close_all_positions":true,
                 "product_algorithms":{},"target_mode":"weight","forbidden_symbols":[],"risk_symbols":[]});
             None
@@ -210,9 +217,19 @@ impl<'a> Trade<'a> {
         if supplement {
             account.inherit_takeovers(self.key)?;
         }
-        if let Some(mut snapshot) = snapshot {
+        if let Some(Rebalance {
+            portfolio,
+            mut snapshot,
+            protections,
+        }) = rebalance
+        {
             snapshot["calculated_at"] = json!(account.clock.now());
             db::append_account_target(&account.path, &snapshot)?;
+            // 只有启动事务确认未取消、补发仍有效，并继承本链接管记录后，声明才能生效。
+            if !protections.is_empty() {
+                self.checkpoint()?;
+                account.protect_strategy(self.key, portfolio, protections)?;
+            }
         }
         self.bind()?;
         account.progress(self.key, "snapshot");
@@ -235,7 +252,7 @@ impl<'a> Trade<'a> {
         outcome.map(|(request, _)| Some(request))
     }
 
-    fn rebalance(&mut self, config: &Value, market: &MarketSession) -> Result<Value> {
+    fn rebalance(&mut self, config: &Value, market: &MarketSession) -> Result<Rebalance> {
         let account = self.account;
         account.require_portfolio()?;
         let context = db::portfolio_operation(
@@ -257,7 +274,7 @@ impl<'a> Trade<'a> {
         // Even a constant target needs a reconciled account snapshot for sizing.
         account.broker()?.initial_assets(self.key, false)?;
         self.checkpoint()?;
-        let raw = (account.strategy.portfolio)(
+        let mut raw = (account.strategy.portfolio)(
             account,
             code,
             Some(self.key),
@@ -303,15 +320,16 @@ impl<'a> Trade<'a> {
             self.facts["stock_session"] =
                 json!({"phase":market.phase,"trading_day":market.day.to_string()});
         }
-        if let Some(requests) = raw.get("protections") {
-            self.checkpoint()?;
-            account.protect_strategy(
-                self.key,
-                portfolio,
-                serde_json::from_value(requests.clone())?,
-            )?;
-        }
-        Ok(snapshot)
+        let protections = raw
+            .get_mut("protections")
+            .map(|requests| serde_json::from_value(requests.take()))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Rebalance {
+            portfolio,
+            snapshot,
+            protections,
+        })
     }
 
     fn execute(

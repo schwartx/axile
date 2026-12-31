@@ -30,6 +30,16 @@ pub(super) struct Execution {
     pub(super) takeovers: axile_storage::conditional::Takeovers,
 }
 
+impl Execution {
+    pub(super) fn authorize(&self, symbol: &str) -> Result<()> {
+        self.control.checkpoint(None)?;
+        if self.takeovers.symbols.contains(symbol) {
+            return Err(Error::unavailable("原任务已被条件单接管"));
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct Command {
     request: pb::ExecuteRequest,
     kind: &'static str,
@@ -77,15 +87,21 @@ impl Command {
 }
 
 impl Account {
-    fn active_executor(&self, key: &str) -> Result<(Arc<Control>, Arc<executor::Executor>)> {
-        let control = self
-            .execution
-            .lock()
-            .unwrap()
-            .as_ref()
+    pub(super) fn with_execution<T>(
+        &self,
+        key: &str,
+        f: impl FnOnce(&mut Execution) -> T,
+    ) -> Result<T> {
+        let mut current = self.execution.lock().unwrap();
+        let active = current
+            .as_mut()
             .filter(|e| e.progress.execution_id.as_deref() == Some(key))
-            .map(|e| e.control.clone())
             .ok_or_else(|| Error::busy("执行已切换"))?;
+        Ok(f(active))
+    }
+
+    fn active_executor(&self, key: &str) -> Result<(Arc<Control>, Arc<executor::Executor>)> {
+        let control = self.with_execution(key, |e| e.control.clone())?;
         let executor = control
             .executor
             .lock()

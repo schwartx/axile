@@ -38,9 +38,10 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn check(self, symbol: &str) -> Result<()> {
+    // 三种写入都在保护组写锁内检查。接管提交与原任务最后一次写入不能交错。
+    fn check(self, account: &Account, symbol: &str) -> Result<()> {
         match self {
-            Self::Execution(_) => Ok(()),
+            Self::Execution(run) => account.with_execution(run, |e| e.authorize(symbol))?,
             Self::Resident(_, permit) => permit.check(symbol, false),
         }
     }
@@ -609,7 +610,7 @@ impl Account {
         let broker = self.require_ready()?;
         let writer = self.protection_writer();
         let b = writer.flush_decisions(writer.book())?;
-        if self.with_takeovers(run, |t| t.symbols.contains(symbol))? {
+        if self.with_execution(run, |e| e.takeovers.symbols.contains(symbol))? {
             return Ok(false);
         }
         let changes = {
@@ -729,10 +730,6 @@ impl Account {
         portfolio: i64,
         requests: Vec<PositionPlan>,
     ) -> Result<()> {
-        if !self.risk.executing(run) || self.execution_frame().execution_id.as_deref() != Some(run)
-        {
-            return Err(Error::invalid("只能在本次正式执行中提交组合保护"));
-        }
         let symbols = requests
             .iter()
             .map(|r| r.symbol.as_str())
@@ -795,7 +792,7 @@ impl Account {
         let b = writer.book();
         let mut sending = Vec::new();
         for g in &groups {
-            owner.check(&g.symbol)?;
+            owner.check(self, &g.symbol)?;
             if !g.entry_done {
                 sending.push(g.id.clone());
             }
@@ -816,7 +813,7 @@ impl Account {
             .get(id)
             .cloned()
             .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
-        source.check(&g.symbol)?;
+        source.check(self, &g.symbol)?;
         let now = self.clock.ms();
         b.require_decided(&g.symbol, None, now)?;
         if g.execution != source.id()
@@ -865,26 +862,13 @@ impl Account {
         self.register_groups(owner, vec![g])?;
         Ok(id)
     }
-    fn with_takeovers<T>(
-        &self,
-        run: &str,
-        f: impl FnOnce(&mut store::Takeovers) -> T,
-    ) -> Result<T> {
-        let mut current = self.execution.lock().unwrap();
-        let active = current
-            .as_mut()
-            .filter(|e| e.progress.execution_id.as_deref() == Some(run))
-            .ok_or_else(|| Error::busy("执行已切换"))?;
-        Ok(f(&mut active.takeovers))
-    }
-
     // 普通执行的编号是新分配的。仅补发在计划开始前读取同链历史，和组提交串行，查询期间不锁行情。
     pub(super) fn inherit_takeovers(&self, run: &str) -> Result<()> {
         let _writer = self.protection_writer();
         let history = store::supplement_takeovers(&self.path, self.account_id, run)?;
-        self.with_takeovers(run, |taken| {
-            taken.executions.extend(history.executions);
-            taken.symbols.extend(history.symbols);
+        self.with_execution(run, |e| {
+            e.takeovers.executions.extend(history.executions);
+            e.takeovers.symbols.extend(history.symbols);
         })
     }
 
@@ -922,7 +906,7 @@ impl Account {
     pub(super) fn protection_takeovers(&self, run: &str) -> Result<HashSet<String>> {
         let writer = self.protection_writer();
         let _book = writer.flush_decisions(writer.book())?;
-        self.with_takeovers(run, |taken| taken.symbols.clone())
+        self.with_execution(run, |e| e.takeovers.symbols.clone())
     }
 
     // 底仓发布与保护组落库串行。行情只拿 book，不能把行情锁带进执行结果事务。
@@ -934,11 +918,11 @@ impl Account {
         let writer = self.protection_writer();
         let b = writer.flush_decisions(writer.book())?;
         let now = self.clock.ms();
-        self.with_takeovers(run, |taken| {
+        self.with_execution(run, |e| {
             bases.retain(|base| {
                 base["symbol"]
                     .as_str()
-                    .is_some_and(|s| b.can_publish_base(s, taken, now))
+                    .is_some_and(|s| b.can_publish_base(s, &e.takeovers, now))
             });
         })?;
         Ok(writer.serial)
@@ -960,11 +944,7 @@ impl Account {
             return begin(driver, &mut self.ledger.lock());
         }
         let writer = self.protection_writer();
-        if let Source::Execution(run) = source {
-            if self.with_takeovers(run, |t| t.symbols.contains(symbol))? {
-                return Err(Error::unavailable("原任务已被条件单接管"));
-            }
-        }
+        source.check(self, symbol)?;
         let check = |b: &Book, now: i64| {
             b.require_decided(symbol, attached, now)?;
             if b.blocks_orders(symbol, now) {
