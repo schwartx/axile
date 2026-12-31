@@ -407,10 +407,13 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             run.inputs.trigger == "empty_positions",
             group.as_deref(),
             id,
-            None,
-            || {
+            (sub.offset != "open").then_some(!sub.buy),
+            |protection| {
                 let driver = run.engine.driver();
                 let mut book = ledger.lock();
+                if let Some(groups) = protection {
+                    groups.check_reduction(&book, symbol, sub, &a.key, a.clock.shanghai())?;
+                }
                 let _view = b.portfolio_orders(Some(symbol))?;
                 if group.is_some() {
                     book.attach_parent(symbol, cmd.ticket)?;

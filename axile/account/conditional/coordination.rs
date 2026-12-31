@@ -1,5 +1,7 @@
 //! 保护组决定何时退出。账户按委托归属协调撤单，按合约串行核实平仓额度。
 use super::*;
+use crate::runtime::clock::Local;
+use axile_accounting::engine::Submission;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Action {
@@ -92,6 +94,9 @@ pub(super) struct Allocation {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct SavedAllocation {
     pub floor: f64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub floor_credits: BTreeMap<String, f64>,
+    #[serde(skip_serializing)]
     pub floor_reduced: Option<f64>,
 }
 
@@ -169,7 +174,7 @@ impl Group {
 }
 
 impl Allocation {
-    fn credit(&mut self, closed: impl Fn(&str) -> f64) -> bool {
+    pub(super) fn credit(&mut self, closed: impl Fn(&str) -> f64) -> bool {
         let mut changed = false;
         for (run, credited) in &mut self.credited {
             let total = closed(run);
@@ -180,6 +185,28 @@ impl Allocation {
             }
         }
         changed
+    }
+}
+
+struct Available {
+    side: Allocation,
+    held: f64,
+    free: f64,
+    split: Option<(String, f64, f64)>,
+}
+
+impl Available {
+    fn check(&self, quantity: f64, offset: &str) -> Result<()> {
+        if quantity > self.held.min(self.free) + EPS {
+            return Err(Error::unavailable("减仓量超过未被条件单保护的可平持仓"));
+        }
+        if let Some((_, td, yd)) = &self.split {
+            let bucket = if offset == "close_today" { *td } else { *yd };
+            if *td < -EPS || *yd < -EPS || quantity > bucket + EPS {
+                return Err(Error::unavailable("减仓会占用保护组的今昨仓份额"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -204,34 +231,53 @@ impl Book {
             group: g,
             allocation: SavedAllocation {
                 floor: side.floor,
-                floor_reduced: side.credited.get(&g.execution).copied(),
+                floor_credits: side.credited.clone(),
+                floor_reduced: None,
             },
         })
     }
 
     pub(super) fn release_allocation(&mut self, g: &Group) {
         let key = g.side();
-        let mut siblings = self
+        if !self
             .groups
             .values()
-            .filter(|s| !s.imported && s.symbol == g.symbol && s.long == g.long)
-            .peekable();
-        if siblings.peek().is_none() {
+            .any(|s| !s.imported && s.symbol == g.symbol && s.long == g.long)
+        {
             self.allocations.remove(&key);
-        } else if !siblings.any(|s| s.execution == g.execution) {
-            if let Some(side) = self.allocations.get_mut(&key) {
-                side.credited.remove(&g.execution);
-            }
         }
     }
 
-    // 保护已有持仓和随主单挂保护走同一分配路径。未成交的主单不认领已有持仓。
-    pub(super) fn assign_groups(
+    // 按平仓执行授权，和创建保护组的执行独立。只保留本轮和仍有挂单的旧轮次。
+    pub(super) fn authorize_reduction(
         &self,
-        a: &Account,
-        groups: &mut [Group],
-        portfolio: bool,
-    ) -> Result<Allocations> {
+        ledger: &Resident,
+        key: &Side,
+        run: &str,
+    ) -> Result<Allocation> {
+        let (symbol, long) = key;
+        if ledger.reconciled_position(symbol).is_none() {
+            return Err(Error::unavailable("减仓前需核清持仓和历史成交"));
+        }
+        let mut side = self.allocation(key)?.clone();
+        let closed = |run: &str| ledger.execution_closed(run, symbol, *long);
+        side.credit(closed);
+        let pending = ledger.pending(Some(symbol));
+        side.credited.retain(|id, _| {
+            id == run
+                || pending
+                    .iter()
+                    .any(|row| ledger.order_execution(&row.key) == Some(id.as_str()))
+        });
+        // 本轮可能在建立保护前就已减仓，当时的成交已包含在底仓快照里。
+        side.credited
+            .entry(run.to_owned())
+            .or_insert_with(|| closed(run));
+        Ok(side)
+    }
+
+    // 保护已有持仓和随主单挂保护走同一分配路径。未成交的主单不认领已有持仓。
+    pub(super) fn assign_groups(&self, a: &Account, groups: &mut [Group]) -> Result<Allocations> {
         let mut ids = HashSet::new();
         let mut sides = BTreeMap::new();
         for g in groups {
@@ -248,31 +294,28 @@ impl Book {
         {
             let ledger = a.ledger.lock();
             for (key, additions) in sides {
-                let side = self.assign(a, &ledger, &key, additions, portfolio)?;
+                let side = self.assign(a, &ledger, &key, additions)?;
                 changes.insert(key, side);
             }
         }
         Ok(changes)
     }
 
-    fn assign(
+    // 新增保护与普通调仓减仓只能使用同一份未分配仓位。free 已扣柜台冻结。
+    fn available(
         &self,
-        a: &Account,
         ledger: &Resident,
         key: &Side,
-        additions: Vec<&mut Group>,
-        portfolio: bool,
-    ) -> Result<Allocation> {
+        binding: &str,
+        now: Local,
+        split: bool,
+    ) -> Result<Available> {
         let (symbol, long) = key;
         let (_, l, s, fl, fs) = ledger
             .reconciled_position(symbol)
             .ok_or_else(|| Error::unavailable("保护组与持仓尚未核清"))?;
         let (mut held, mut free) = if *long { (l, fl) } else { (s, fs) };
-        let now = a.clock.shanghai();
-        let mut split = if additions
-            .iter()
-            .any(|g| g.opened > EPS && g.lots.as_ref().is_some_and(|r| r.split))
-        {
+        let mut split = if split {
             let (td, yd) = ledger
                 .account
                 .futures(symbol, Some(*long))
@@ -290,9 +333,9 @@ impl Book {
         {
             let mut g = prior.clone();
             if !g.entry_done && !g.parent.is_empty() {
-                g.reconcile(ledger, a.clock.ms());
+                g.reconcile(ledger, now.timestamp_millis());
             }
-            if g.blocked() || g.taken() || self.sending.contains(&g.id) || g.bound_key != a.key {
+            if g.blocked() || g.taken() || self.sending.contains(&g.id) || g.bound_key != binding {
                 return Err(Error::unavailable(
                     "同向保护正在退出或持仓未核清，暂不可分配",
                 ));
@@ -310,6 +353,53 @@ impl Book {
         if held + EPS < side.floor {
             return Err(Error::unavailable("保护组与持仓尚未核清"));
         }
+        Ok(Available {
+            side,
+            held,
+            free,
+            split,
+        })
+    }
+
+    pub(in crate::runtime) fn check_reduction(
+        &self,
+        ledger: &Resident,
+        symbol: &str,
+        order: &Submission,
+        binding: &str,
+        now: Local,
+    ) -> Result<()> {
+        let key = (symbol.to_owned(), !order.buy);
+        let split = matches!(order.offset, "close_today" | "close_yesterday");
+        if !split
+            && self.groups.values().any(|g| {
+                g.symbol == symbol
+                    && g.long == !order.buy
+                    && g.lots.as_ref().is_some_and(|r| r.split)
+            })
+        {
+            return Err(Error::unavailable("减仓需要明确平今或平昨"));
+        }
+        let available = self.available(ledger, &key, binding, now, split)?;
+        available.check(order.quantity, order.offset)
+    }
+
+    fn assign(
+        &self,
+        a: &Account,
+        ledger: &Resident,
+        key: &Side,
+        additions: Vec<&mut Group>,
+    ) -> Result<Allocation> {
+        let needs_split = additions
+            .iter()
+            .any(|g| g.opened > EPS && g.lots.as_ref().is_some_and(|r| r.split));
+        let Available {
+            mut side,
+            mut held,
+            mut free,
+            mut split,
+        } = self.available(ledger, key, &a.key, a.clock.shanghai(), needs_split)?;
         for g in additions {
             if g.opened > EPS {
                 if g.opened > held.min(free) + EPS {
@@ -326,9 +416,6 @@ impl Book {
                 }
                 held -= g.opened;
                 free -= g.opened;
-            }
-            if portfolio {
-                side.credited.entry(g.execution.clone()).or_default();
             }
         }
         side.floor = held.max(0.);

@@ -124,12 +124,15 @@ impl Book {
             // 旧记录只在归属编号中标记了常驻来源。
             g.resident |= g.execution.starts_with("resident-");
             if !g.imported {
-                let saved: SavedAllocation = serde_json::from_str(&data)?;
+                let mut saved: SavedAllocation = serde_json::from_str(&data)?;
                 let side = b.allocations.entry(g.side()).or_default();
                 // 老版本同向组可能记录不同的底仓，按最保守的值恢复。
                 side.floor = side.floor.max(saved.floor);
                 if let Some(closed) = saved.floor_reduced {
-                    let credited = side.credited.entry(g.execution.clone()).or_default();
+                    saved.floor_credits.insert(g.execution.clone(), closed);
+                }
+                for (run, closed) in saved.floor_credits {
+                    let credited = side.credited.entry(run).or_default();
                     *credited = credited.max(closed);
                 }
             }
@@ -463,7 +466,7 @@ impl Engine {
             .filter(|g| !g.imported && !g.clear_id.is_empty())
             .map(|g| g.clear_id.as_str())
             .collect();
-        let fills = store::clear_fills(path, id, &runs)?;
+        let fills = store::closing_fills(path, id, &runs, true)?;
         for g in book
             .groups
             .values_mut()
@@ -472,6 +475,21 @@ impl Engine {
             g.restored_clear = fills
                 .get(&(g.clear_id.clone(), g.symbol.clone(), g.long))
                 .copied();
+        }
+        // 发送授权先落盘，若成交先于底仓更新落盘，只补上两者之间的差额。
+        let runs = book
+            .allocations
+            .values()
+            .flat_map(|side| side.credited.keys().map(String::as_str))
+            .collect();
+        let fills = store::closing_fills(path, id, &runs, false)?;
+        for ((symbol, long), side) in &mut book.allocations {
+            side.credit(|run| {
+                fills
+                    .get(&(run.into(), symbol.clone(), *long))
+                    .copied()
+                    .unwrap_or_default()
+            });
         }
         book.begin_recovery();
         Ok(Self {
@@ -783,7 +801,7 @@ impl Account {
         for g in &groups {
             owner.check(&g.symbol)?;
         }
-        let changes = b.assign_groups(self, &mut groups, portfolio.is_some())?;
+        let changes = b.assign_groups(self, &mut groups)?;
         drop(writer.commit_changes(b, groups, changes)?);
         self.conditional.wake.notify_one();
         Ok(())
@@ -844,7 +862,7 @@ impl Account {
         let writer = self.protection_writer();
         let b = writer.book();
         owner.check(symbol)?;
-        let changes = b.assign_groups(self, std::slice::from_mut(&mut g), false)?;
+        let changes = b.assign_groups(self, std::slice::from_mut(&mut g))?;
         let mut b = writer.commit_changes(b, vec![g], changes)?;
         b.sending.insert(id.clone());
         self.conditional.wake.notify_one();
@@ -936,11 +954,11 @@ impl Account {
         clear: bool,
         attached: Option<&str>,
         id: &str,
-        resident_close: Option<bool>,
-        begin: impl FnOnce() -> Result<()>,
+        closing_long: Option<bool>,
+        begin: impl FnOnce(Option<&Book>) -> Result<()>,
     ) -> Result<()> {
         if clear {
-            return begin();
+            return begin(None);
         }
         let writer = self.protection_writer();
         if let Source::Execution(run) = source {
@@ -953,14 +971,19 @@ impl Account {
         if b.blocks_orders(symbol, self.clock.ms()) {
             return Err(Error::unavailable("条件单接管中，禁止继续报单"));
         }
-        if resident_close.is_some_and(|long| {
-            b.groups
-                .values()
-                .any(|g| g.symbol == symbol && g.long == long && g.active())
-        }) {
-            return Err(Error::unavailable(
-                "该方向已有条件单保护，请先确认保护组归属",
-            ));
+        let reduction = closing_long
+            .map(|long| (symbol.to_owned(), long))
+            .filter(|key| b.allocations.contains_key(key));
+        if let Some(key) = &reduction {
+            let Source::Execution(run) = source else {
+                return Err(Error::unavailable(
+                    "该方向已有条件单保护，请先确认保护组归属",
+                ));
+            };
+            if !b.allocations[key].credited.contains_key(run) {
+                let side = b.authorize_reduction(&self.ledger.lock(), key, run)?;
+                b = writer.commit_changes(b, vec![], [(key.clone(), side)].into())?;
+            }
         }
         if let Some(key) = attached {
             let mut g = b
@@ -971,14 +994,16 @@ impl Account {
             g.parent = id.into();
             g.log(self.clock.ms(), format!("主单发送授权 {id}"));
             b = writer.commit(b, g)?;
-            // 主单授权落库期间其他组可能触发。最后一次检查与账本登记仍不可分割。
+        }
+        if attached.is_some() || reduction.is_some() {
+            // 授权落库期间其他组可能触发。最后一次检查与账本登记仍不可分割。
             b.require_decided(symbol, attached)?;
             if b.blocks_orders(symbol, self.clock.ms()) {
                 return Err(Error::unavailable("条件单接管中，禁止继续报单"));
             }
         }
         // 触发决策和本地发送登记互斥。登记后释放锁，柜台调用及回报不持锁。
-        begin()
+        begin(reduction.is_some().then_some(&b))
     }
     pub(super) fn parent_receipt(&self, id: &str, result: &SendResult) -> Result<()> {
         let saved = self.update_group(id, |g| {

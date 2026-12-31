@@ -26,7 +26,7 @@ CREATE INDEX ix_conditional_taken ON conditional_group(account_id,symbol,executi
 const ARCHIVE: &str = "
 INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,taken,takeover,document)
 SELECT account_id,group_id,revision,symbol,execution_id,taken,takeover,
-       json_remove(document, '$.bound_key', '$.floor', '$.floor_reduced', '$.entry_done', '$.awaiting_fills',
+       json_remove(document, '$.bound_key', '$.floor', '$.floor_reduced', '$.floor_credits', '$.entry_done', '$.awaiting_fills',
                    '$.uncertain_cancel', '$.cancel_rejected', '$.retry_cancel', '$.cancel_backoff', '$.clear_pending', '$.pending', '$.remaining')
 FROM conditional_group";
 
@@ -111,11 +111,12 @@ pub fn load_active(path: &str, account: i64) -> Result<Vec<String>, AnalysisErro
     rows.collect::<Result<_, _>>().map_err(sql)
 }
 
-// 重启时只读尚在交接的清仓执行。账户成交表已经按成交身份去重，手工补录没有报单归属。
-pub fn clear_fills(
+// 重启时只读仍有归属的减仓执行，清仓和普通调仓分别核对。账户成交表已经按成交身份去重，手工补录没有报单归属。
+pub fn closing_fills(
     path: &str,
     account: i64,
     executions: &HashSet<&str>,
+    clearing: bool,
 ) -> Result<HashMap<(String, String, bool), f64>, AnalysisError> {
     let mut result = HashMap::new();
     if executions.is_empty() {
@@ -128,13 +129,13 @@ pub fn clear_fills(
          FROM account_trade t JOIN execution_receipt r
            ON r.account_id=t.account_id AND r.execution_id=t.execution_id
          WHERE t.account_id=?1 AND t.execution_id IN (SELECT value FROM json_each(?2))
-           AND r.kind='clear_positions' AND t.supplement IS NULL AND t.trade_volume>0
+           AND (r.kind='clear_positions')=?3 AND t.supplement IS NULL AND t.trade_volume>0
            AND t.symbol IS NOT NULL AND trim(json_extract(t.order_id,'$')) NOT IN ('', 'null')
            AND trim(json_extract(t.trade_id,'$')) NOT IN ('', 'null')
            AND upper(replace(json_extract(t.extra,'$.offset'),'_','')) IN ('CLOSE','CLOSETODAY','CLOSEYESTERDAY')"
     ).map_err(sql)?;
     let ids = serde_json::json!(executions).to_string();
-    let mut rows = query.query(params![account, ids]).map_err(sql)?;
+    let mut rows = query.query(params![account, ids, clearing]).map_err(sql)?;
     while let Some(row) = rows.next().map_err(sql)? {
         let direction: Option<String> = row.get(3).map_err(sql)?;
         let direction = direction.as_deref();

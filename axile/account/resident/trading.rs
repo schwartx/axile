@@ -428,7 +428,7 @@ impl Port<'_> {
                 group.as_deref(),
                 id,
                 (!opening).then_some(!sub.buy),
-                || {
+                |_| {
                     let mut book = a.ledger.lock();
                     let _view = b.portfolio_orders(Some(symbol))?;
                     if book.current_trading_day() != day {
