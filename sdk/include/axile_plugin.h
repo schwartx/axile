@@ -56,6 +56,15 @@ typedef struct {
     int32_t (*submit)(uint64_t token, const AxileRequestV1 *, AxileBytes json);
     int32_t (*withdraw)(uint64_t token, uint64_t request_id);
     int32_t (*extension)(uint64_t token, uint32_t id, uint32_t version, const void **out);
+    /* Each delivered nonzero quote_id owns one reference for this instance.
+       These calls are synchronous, use the current callback token, and have
+       no completion event. Retain once per additional owner, release once per
+       owner. Invalid, foreign or released IDs return AX_STALE. A successful
+       submit pins its own decision snapshot before returning. Releasing the
+       caller's reference cannot revoke that request or extend quote freshness.
+       The host reclaims outstanding references on instance teardown. */
+    int32_t (*quote_retain)(uint64_t token, uint64_t quote_id);
+    int32_t (*quote_release)(uint64_t token, uint64_t quote_id);
 } AxileHostV1;
 typedef struct {
     uint32_t abi, size;

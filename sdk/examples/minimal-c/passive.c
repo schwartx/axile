@@ -63,7 +63,10 @@ static int32_t step(void *instance, const AxileHostV1 *host, uint64_t token, con
             break;
         default: return AX_INVALID;
     }
-    return host->submit(token, &r, (AxileBytes){0});
+    int32_t rc = host->submit(token, &r, (AxileBytes){0});
+    /* submit has already captured its own copy, even before on_event returns. */
+    if (e->quote_id && host->quote_release(token, e->quote_id) != AX_OK) return AX_FAILED;
+    return rc;
 }
 static void stop(void *instance) { (void)instance; }
 AXILE_EXPORT int32_t axile_plugin_init(AxilePluginV1 *out) {

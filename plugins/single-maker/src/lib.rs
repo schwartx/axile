@@ -1,8 +1,5 @@
 //! Official implementation. All account access goes through the public SDK.
-use axile_plugin_sdk::{
-    abi::{text, Event},
-    Algorithm, Context, Error, Result,
-};
+use axile_plugin_sdk::{abi::text, Algorithm, Context, Error, Quote, Result};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
@@ -34,7 +31,7 @@ fn decimal(value: f64) -> Result<Decimal> {
         .parse()
         .map_err(|_| unavailable("价格超出十进制范围"))
 }
-fn side(q: Event, passive: bool) -> f64 {
+fn side(q: &Quote, passive: bool) -> f64 {
     if (q.buy != 0) == passive {
         q.bid
     } else {
@@ -91,7 +88,7 @@ impl Algorithm for Maker {
         };
         let q = ctx.quote().await?;
         if kind == "MARKET" || q.book_valid == 0 && self.on_missing_book == "market" {
-            let h = ctx.submit_at(Some(&q), None, None, false, end).await?;
+            let h = ctx.submit_at(Some(q), None, None, false, end).await?;
             ctx.wait(h, end, false).await?;
             return Ok(());
         }
@@ -100,7 +97,7 @@ impl Algorithm for Maker {
             .as_str()
             .unwrap_or(&self.price_strategy)
             .eq_ignore_ascii_case("PASSIVE");
-        let mut price = side(q, passive);
+        let mut price = side(&q, passive);
         if q.book_valid == 0 {
             if self.on_missing_book != "last" {
                 return Err(unavailable("缺少可用报价"));
@@ -113,7 +110,7 @@ impl Algorithm for Maker {
             }
         }
         let h = ctx
-            .submit_at(Some(&q), Some(price), None, false, end)
+            .submit_at(Some(q), Some(price), None, false, end)
             .await?;
         let final_pass = passive
             && self.deadline_reprice_enabled
@@ -161,7 +158,7 @@ struct Order<'a> {
     passive: bool,
 }
 impl Order<'_> {
-    fn eligible(&self, q: Event, mode: Mode) -> Result<bool> {
+    fn eligible(&self, q: &Quote, mode: Mode) -> Result<bool> {
         if q.book_valid == 0 {
             return Ok(false);
         }
@@ -194,7 +191,7 @@ impl Order<'_> {
         let market = matches!(mode, Mode::Market(_));
         while self.ctx.now() < end && self.ctx.order(self.h).await?.pending > 0. {
             let q = self.ctx.quote().await?;
-            if !self.eligible(q, mode)? {
+            if !self.eligible(&q, mode)? {
                 if market || text(&self.ctx.wait(self.h, end, true).await?.status) != "quote" {
                     return Ok(false);
                 }
@@ -228,15 +225,16 @@ impl Order<'_> {
             }
             // Recompute from a fresh snapshot only after cancellation and fills are reconciled.
             let q = self.ctx.quote().await?;
-            if !matches!(mode, Mode::Chase(..)) && !self.eligible(q, mode)? {
+            if !matches!(mode, Mode::Chase(..)) && !self.eligible(&q, mode)? {
                 return Ok(true);
             }
             if q.book_valid == 0 {
                 return Err(unavailable("缺少有效双边盘口"));
             }
-            let price = (!market).then(|| side(q, self.passive && matches!(mode, Mode::Chase(..))));
+            let price =
+                (!market).then(|| side(&q, self.passive && matches!(mode, Mode::Chase(..))));
             self.ctx
-                .replace_at(self.h, Some(&q), price, None, deadline)
+                .replace_at(self.h, Some(q), price, None, deadline)
                 .await?;
             return Ok(true);
         }

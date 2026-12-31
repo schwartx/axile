@@ -13,14 +13,42 @@ impl Algorithm for Concurrent {
     }
     async fn run(self, ctx: Context) -> Result<()> {
         let initial = ctx.snapshot().await?;
-        let bid = initial.event.bid;
+        let bid = initial.bid;
         if ctx.identity()["id"] != Self::ID
             || ctx.market_volume().await? != 0.
-            || initial.data["bids"][0][0] != bid
-            || initial.event.timestamp <= 0
+            || initial.data()["bids"][0][0] != bid
+            || initial.timestamp <= 0
             || ctx.submit(Some(bid), Some(0.), 5.).await.is_ok()
         {
             return Err(Error::blocked("TEST", "snapshot or quantity"));
+        }
+        if bid == 104. {
+            // One owner is cancelled, another holds the same decision across
+            // more reads than the old history limit and a later market frame.
+            let held = initial.clone();
+            let first = async {
+                ctx.until(1.).await?;
+                ctx.submit_at(Some(held), Some(105.), Some(1.), false, 5.)
+                    .await
+            };
+            let other = async {
+                let parked = async {
+                    ctx.until(4.).await?;
+                    Ok::<_, Error>(initial)
+                };
+                let fresh = select_biased! {
+                    q = ctx.next_quote(3.).fuse() => q?.ok_or_else(|| Error::blocked("TEST", "missing frame"))?,
+                    _ = parked.fuse() => return Err(Error::blocked("TEST", "lost quote race")),
+                };
+                for _ in 0..512 {
+                    drop(ctx.quote().await?);
+                }
+                ctx.until(2.).await?;
+                ctx.submit_at(Some(fresh), Some(104.), Some(2.), false, 5.)
+                    .await
+            };
+            try_join!(first, other)?;
+            return Ok(());
         }
         if bid >= 102. {
             let timeout = if bid == 102. { 1. } else { 2. };
@@ -36,7 +64,7 @@ impl Algorithm for Concurrent {
 
         let stream = ctx.open_stream().await?;
         let (a, b) = try_join!(
-            ctx.submit_at(Some(&initial.event), Some(100.), Some(1.), false, 5.),
+            ctx.submit_at(Some(initial.clone()), Some(100.), Some(1.), false, 5.),
             ctx.submit(Some(99.), Some(1.), 5.)
         )?;
         let quote = select_biased! {
@@ -53,9 +81,9 @@ impl Algorithm for Concurrent {
             .ok_or_else(|| Error::blocked("TEST", "missing frame"))?;
         ctx.close_stream(stream).await?;
         if ctx.market_volume().await? != 2.
-            || frame.event.volume != 2.
-            || frame.event.bid != 101.
-            || frame.event.quote_id == initial.event.quote_id
+            || frame.volume != 2.
+            || frame.bid != 101.
+            || frame.quote_id == initial.quote_id
         {
             return Err(Error::blocked("TEST", "stream mismatch"));
         }

@@ -2,7 +2,7 @@
 mod loader;
 mod router;
 pub mod task;
-use crate::runtime::{Error, Result};
+use crate::runtime::{price::PriceData, Error, Result};
 use abi::*;
 use axile_accounting::engine::{Failure, OrderView, PositionView};
 pub use axile_plugin_sys as abi;
@@ -10,7 +10,7 @@ pub use loader::{catalog, set_paths, Plan};
 pub use router::Router;
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -19,17 +19,22 @@ use std::{
 };
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+struct Evidence {
+    price: PriceData,
+    refs: usize,
+}
 // Transfer the live ids into the callback scope. No plugin can retain a Rust
 // reference, and no driver/ledger lock is held while foreign code is running.
 #[derive(Default)]
 struct Callback {
     token: u64,
     ids: HashSet<u64>,
+    quotes: HashMap<u64, Evidence>,
     actions: Vec<Action>,
     sealed: bool,
 }
 enum Action {
-    Submit(Box<Request>, serde_json::Value),
+    Submit(Box<Request>, serde_json::Value, Option<Box<PriceData>>),
     Withdraw(u64),
 }
 thread_local! {
@@ -39,8 +44,6 @@ fn scoped(token: u64, f: impl FnOnce(&mut Callback) -> i32) -> i32 {
     CALLBACK.with_borrow_mut(|c| {
         if token == 0 || c.token != token || c.sealed {
             STALE
-        } else if c.actions.len() >= 4096 {
-            FAILED
         } else {
             f(c)
         }
@@ -48,6 +51,9 @@ fn scoped(token: u64, f: impl FnOnce(&mut Callback) -> i32) -> i32 {
 }
 unsafe extern "C" fn submit(token: u64, request: *const Request, json: Bytes) -> i32 {
     scoped(token, |c| {
+        if c.actions.len() >= 4096 {
+            return FAILED;
+        }
         if request.is_null() || (*request).size < std::mem::size_of::<Request>() as u32 {
             return INVALID;
         }
@@ -79,13 +85,28 @@ fn enqueue(c: &mut Callback, r: Request, data: serde_json::Value) -> i32 {
     if !r.valid_input() {
         return INVALID;
     }
+    // Pin on acceptance. C may release its last reference before callback return.
+    let quote = if r.quote_id == 0 {
+        None
+    } else {
+        if !matches!(r.op, LIMIT | MARKET | REPLACE) {
+            return INVALID;
+        }
+        let Some(q) = c.quotes.get(&r.quote_id) else {
+            return STALE;
+        };
+        Some(Box::new(q.price.clone()))
+    };
     c.sealed = r.op == FINISH;
     c.ids.insert(id);
-    c.actions.push(Action::Submit(Box::new(r), data));
+    c.actions.push(Action::Submit(Box::new(r), data, quote));
     0
 }
 unsafe extern "C" fn withdraw(token: u64, id: u64) -> i32 {
     scoped(token, |c| {
+        if c.actions.len() >= 4096 {
+            return FAILED;
+        }
         if !c.ids.remove(&id) {
             return STALE;
         }
@@ -93,11 +114,35 @@ unsafe extern "C" fn withdraw(token: u64, id: u64) -> i32 {
         if let Some(i) = c
             .actions
             .iter()
-            .position(|a| matches!(a, Action::Submit(r,_) if r.request_id == id))
+            .position(|a| matches!(a, Action::Submit(r,..) if r.request_id == id))
         {
             c.actions.remove(i);
         } else {
             c.actions.push(Action::Withdraw(id));
+        }
+        0
+    })
+}
+unsafe extern "C" fn quote_retain(token: u64, id: u64) -> i32 {
+    scoped(token, |c| {
+        let Some(q) = c.quotes.get_mut(&id) else {
+            return STALE;
+        };
+        let Some(refs) = q.refs.checked_add(1) else {
+            return FAILED;
+        };
+        q.refs = refs;
+        0
+    })
+}
+unsafe extern "C" fn quote_release(token: u64, id: u64) -> i32 {
+    scoped(token, |c| {
+        let Some(q) = c.quotes.get_mut(&id) else {
+            return STALE;
+        };
+        q.refs -= 1;
+        if q.refs == 0 {
+            c.quotes.remove(&id);
         }
         0
     })
@@ -111,11 +156,14 @@ static HOST: Host = Host {
     submit: Some(submit),
     withdraw: Some(withdraw),
     extension: Some(extension),
+    quote_retain: Some(quote_retain),
+    quote_release: Some(quote_release),
 };
 pub struct Instance {
     plan: Arc<Plan>,
     ptr: *mut c_void,
     ids: HashSet<u64>,
+    quotes: HashMap<u64, Evidence>,
     finished: bool,
 }
 // The v1 contract allows thread migration. Only &mut self can enter the plugin.
@@ -136,8 +184,14 @@ impl Instance {
             plan,
             ptr,
             ids: HashSet::new(),
+            quotes: HashMap::new(),
             finished: false,
         })
+    }
+    fn expose_quote(&mut self, price: PriceData) -> u64 {
+        let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        self.quotes.insert(id, Evidence { price, refs: 1 });
+        id
     }
     fn step(&mut self, event: &Event, data: &[u8]) -> Result<Vec<Action>> {
         if event.op != START && !self.ids.remove(&event.request_id) {
@@ -147,6 +201,7 @@ impl Instance {
         let previous = CALLBACK.replace(Callback {
             token,
             ids: std::mem::take(&mut self.ids),
+            quotes: std::mem::take(&mut self.quotes),
             ..Default::default()
         });
         let result = unsafe {
@@ -157,6 +212,7 @@ impl Instance {
             return Err(Error::invalid(format!("插件回调失败 {result}")));
         }
         self.ids = callback.ids;
+        self.quotes = callback.quotes;
         if self.ids.is_empty() {
             return Err(Error::invalid("插件没有挂起请求且未结束"));
         }

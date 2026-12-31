@@ -74,7 +74,6 @@ Schema 使用 JSON Schema 的对象子集。支持 properties、required、addit
 - token 仅在当前线程的本次回调中有效。submit 的 request_id 由插件分配，必须非零且不能与未完成请求重复。事件回显 request_id 和 op。Driver 的内部票据由宿主维护。每实例最多 4096 个未完成请求，每轮连续同步动作上限 4096。
 - 按提交顺序向同一个 Driver 登记操作。各等待有独立截止时间，同一笔成交只交付给一个 AX_TRADE 等待者。AX_WAIT_QUOTE 成功时附带最新盘口。宿主按 Driver 完成顺序交付，单实例回调始终串行。
 - withdraw(token, request_id) 抑制尚未交付的结果，包括同批已就绪的结果。同次回调内提交后又撤回的动作不会进入 Driver。已交付或已撤回的编号返回 AX_STALE。撤回订单等待保留原挂单，撤销挂单需要 AX_CANCEL。撤回报单请求时，未发送部分丢弃，已进入柜台的部分由 Driver 等待回执并按归属收回。
-- 每次读取快照获得一个实例内有效的 quote_id。各并发分支把自己的编号传给报单或改价，Rust 使用 submit_at 和 replace_at 传入对应的 Event。编号为零表示报单时读取最新行情。宿主保留最近 256 次读取，未知、跨实例或已淘汰的编号直接报错。已提交请求的行情由 Driver 单独保留。
 - Rust SDK 提供 join!、try_join! 和 select_biased!。使用 FutureExt::fuse() 组合等待，丢弃未完成的请求 Future 自动触发撤回。next_quote、next_trade、until 接受宿主绝对单调秒数，sleep 接受相对秒数。行情和成交等待超时返回 Ok(None)。
 
 ```rust
@@ -86,6 +85,30 @@ let (first, second) = try_join!(
     ctx.wait(order_b, deadline, false)
 )?;
 ```
+
+## 决策行情的生命周期
+
+每个成功交付的 AX_QUOTE 或 AX_WAIT_QUOTE 行情事件给插件一份引用。非零 quote_id 只在当前实例有效。宿主持有的快照不会因后续读取次数而淘汰。**持有引用不会延长报价有效期**，发送时仍按原始决策帧检查时效和交易权限。
+
+C 插件可在回调内使用当前 token 同步调用以下函数。它们不会产生事件。
+
+- `host->quote_retain(token, id)` 为另一个持有者增加一份引用。单纯复制编号不会增加引用。
+- `host->quote_release(token, id)` 归还一份引用。最后一次释放后，继续引用该编号、重复释放或跨实例使用均返回 AX_STALE。
+- AX_LIMIT、AX_MARKET、AX_REPLACE 在 submit 成功返回时已独立保存决策帧，可在同一回调释放插件的引用。quote_id 为零时按提交时的最新行情处理。未交付就撤回的响应无需插件释放。实例退出时宿主回收余下引用。
+
+Python 用 ContextVar 保存并消费当前协程的决策行情。Rust 把对应快照作为 Quote 显式传给 submit_at 或 replace_at，传 None 则读取最新行情。quote、snapshot、next_quote 和 next_frame 都会自动管理行情引用。snapshot 和 next_frame 的深度数据通过 `q.data()` 读取。底层调用使用 exchange 和 Response::into_quote，单独复制 Event 不会保留引用。
+
+```rust
+let q = ctx.quote().await?;
+let price = q.bid;
+let deadline = ctx.now() + 5.;
+let (a, b) = axile_plugin_sdk::try_join!(
+    ctx.submit_at(Some(q.clone()), Some(price), Some(1.), false, deadline),
+    ctx.submit_at(Some(q), Some(price), Some(1.), false, deadline),
+)?;
+```
+
+克隆的 Quote 共享同一份宿主引用。最后一份 Quote 被消费、离开作用域或随 Future 取消时，SDK 把释放操作排到本轮提交之后，使用当前回调的令牌执行。无需手动释放。长期保存快照会占用内存，使用完应及时丢弃。
 
 ## 可变长度数据
 

@@ -34,12 +34,17 @@ pub trait Execution {
     fn watch(&mut self, r: &Request) -> Result<Watch>;
 }
 
+// A queued quote has no plugin owner yet. Withdrawing the response drops it
+// directly, including when a sibling Future wins in the same batch.
+enum Payload {
+    Data(Value),
+    Quote(Box<PriceData>),
+}
 pub struct Task {
     instance: Instance,
     event: Event,
-    ready: VecDeque<(Event, Value)>,
+    ready: VecDeque<(Event, Payload)>,
     pending: BTreeMap<u64, Event>, // driver ticket -> response envelope
-    evidence: BTreeMap<u64, PriceData>,
     streams: HashSet<u64>,
     pub memory: Value,
 }
@@ -63,10 +68,9 @@ impl Task {
         let plan_info = plan.identity.clone();
         Ok(Self {
             instance: Instance::new(plan, symbol, rules)?,
-            ready: VecDeque::from([(event, plan_info)]),
+            ready: VecDeque::from([(event, Payload::Data(plan_info))]),
             pending: BTreeMap::new(),
             event,
-            evidence: BTreeMap::new(),
             streams: HashSet::new(),
             memory: json!({}),
         })
@@ -82,8 +86,10 @@ impl Task {
         if let Some(f) = &n.error {
             failure(&mut event, f);
         }
-        self.ready
-            .push_back((event, n.trade.as_ref().map_or(Value::Null, trade)));
+        self.ready.push_back((
+            event,
+            Payload::Data(n.trade.as_ref().map_or(Value::Null, trade)),
+        ));
         Ok(())
     }
     pub fn stop(&mut self, host: &mut impl Execution) {
@@ -95,6 +101,7 @@ impl Task {
         }
         self.pending.clear();
         self.ready.clear();
+        self.instance.quotes.clear();
     }
     fn withdraw(&mut self, host: &mut impl Execution, id: u64) {
         let ticket = self
@@ -118,7 +125,11 @@ impl Task {
     }
     fn drain(&mut self, host: &mut impl Execution) -> Result<Yield> {
         let mut budget = 4096usize;
-        while let Some((mut event, mut data)) = self.ready.pop_front() {
+        while let Some((mut event, payload)) = self.ready.pop_front() {
+            let mut data = match payload {
+                Payload::Data(v) => v,
+                Payload::Quote(q) => self.snapshot(&mut event, *q),
+            };
             event.now = host.now();
             if event.code[0] == 0 && text(&event.status) == "ready" {
                 if let Err(err) = self.read_ready(host, &mut event, &mut data) {
@@ -140,7 +151,7 @@ impl Task {
             for action in actions {
                 match action {
                     Action::Withdraw(id) => self.withdraw(host, id),
-                    Action::Submit(r, input) => {
+                    Action::Submit(r, input, quote) => {
                         if r.op == FINISH {
                             self.instance.finished = true;
                             return Ok(Yield::Finished((r.code[0] != 0).then(|| Failure {
@@ -150,7 +161,7 @@ impl Task {
                                 retry_after: None,
                             })));
                         }
-                        self.issue(host, &r, input)?;
+                        self.issue(host, &r, input, quote)?;
                     }
                 }
             }
@@ -190,7 +201,6 @@ impl Task {
         Ok(())
     }
     fn snapshot(&mut self, e: &mut Event, q: PriceData) -> Value {
-        e.quote_id = super::SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         e.timestamp = q.timestamp;
         e.volume_known = q.volume_known.into();
         e.volume = q.row.4;
@@ -201,14 +211,16 @@ impl Task {
         } else {
             Value::Null
         };
-        // Eviction invalidates an old id. Never substitute a newer decision quote.
-        if self.evidence.len() >= 256 {
-            self.evidence.pop_first();
-        }
-        self.evidence.insert(e.quote_id, q);
+        e.quote_id = self.instance.expose_quote(q);
         payload
     }
-    fn issue(&mut self, host: &mut impl Execution, r: &Request, input: Value) -> Result<()> {
+    fn issue(
+        &mut self,
+        host: &mut impl Execution,
+        r: &Request,
+        input: Value,
+        quote: Option<Box<PriceData>>,
+    ) -> Result<()> {
         if matches!(r.op, LIMIT | MARKET | PREPARE_REPLACE | CANCEL | REPLACE) {
             let (op, handle, quantity, price, deadline) =
                 (r.op, r.handle, r.quantity, r.price, r.deadline);
@@ -233,7 +245,19 @@ impl Task {
             ..Default::default()
         };
         let mut data = Value::Null;
-        match self.dispatch(host, r, input, &mut data) {
+        let result = if r.op == QUOTE {
+            match host.quote() {
+                Ok(price) => {
+                    self.ready
+                        .push_back((self.event, Payload::Quote(Box::new(price))));
+                    return Ok(());
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            self.dispatch(host, r, input, quote, &mut data)
+        };
+        match result {
             Ok(Some(ticket)) => {
                 self.pending.insert(ticket, self.event);
                 return Ok(());
@@ -242,7 +266,7 @@ impl Task {
             Err(err) if err.interrupts_execution() => return Err(err),
             Err(err) => failure(&mut self.event, &Failure::from(&err)),
         }
-        self.ready.push_back((self.event, data));
+        self.ready.push_back((self.event, Payload::Data(data)));
         Ok(())
     }
     fn dispatch(
@@ -250,14 +274,9 @@ impl Task {
         host: &mut impl Execution,
         r: &Request,
         input: Value,
+        quote: Option<Box<PriceData>>,
         data: &mut Value,
     ) -> Result<Option<u64>> {
-        if r.op == QUOTE {
-            let mut e = self.event;
-            *data = self.snapshot(&mut e, host.quote()?);
-            self.event = e;
-            return Ok(None);
-        }
         let e = &mut self.event;
         match r.op {
             TRACE => {
@@ -311,13 +330,9 @@ impl Task {
                 order(e, &row);
             }
             LIMIT | MARKET | REPLACE => {
-                let quote = if r.quote_id == 0 {
-                    host.quote()?
-                } else {
-                    self.evidence
-                        .get(&r.quote_id)
-                        .cloned()
-                        .ok_or_else(|| Error::invalid("决策行情已失效"))?
+                let quote = match quote {
+                    Some(q) => *q,
+                    None => host.quote()?,
                 };
                 let market = r.op == MARKET || r.op == REPLACE && r.market != 0;
                 let order = (
