@@ -27,6 +27,15 @@ impl Mailbox {
     pub(super) fn depth(&self) -> usize {
         self.queue.len()
     }
+    // 回执可以跨多次回调继承原始信号。清理撤权记录时不能只看队头。
+    pub(super) fn oldest_signal(&self) -> (u64, i64) {
+        self.queue
+            .iter()
+            .fold((u64::MAX, i64::MAX), |(seq, due), p| match &p.receipt {
+                Some(r) => (seq.min(r.sequence), due.min(r.due_us.unwrap_or(i64::MAX))),
+                None => (seq.min(p.input.sequence), due),
+            })
+    }
     pub(super) fn clear(&mut self) {
         self.queue.clear();
         self.queued_timers.clear();

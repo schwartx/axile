@@ -3,8 +3,6 @@ use super::*;
 use crate::runtime::execution::driver::{QuoteCallback, Unsubscribe};
 
 pub(super) struct Subscription {
-    symbols: Vec<String>,
-    revision: u64,
     close: Option<Unsubscribe>,
 }
 
@@ -17,18 +15,8 @@ impl Drop for Subscription {
 }
 
 impl Broker {
-    pub(in crate::runtime) fn subscribe_market(
-        self: &Arc<Self>,
-        symbols: &[String],
-        revision: u64,
-    ) -> Result<()> {
+    pub(in crate::runtime) fn subscribe_market(self: &Arc<Self>, symbols: &[String]) -> Result<()> {
         let mut current = self.market.lock().unwrap();
-        if current
-            .as_ref()
-            .is_some_and(|s| s.symbols == symbols && s.revision == revision)
-        {
-            return Ok(());
-        }
         current.take();
         if symbols.is_empty() {
             return Ok(());
@@ -74,11 +62,108 @@ impl Broker {
             }
             _ => return Err(Error::invalid("未知的模拟行情来源")),
         };
-        *current = Some(Subscription {
-            symbols: symbols.to_vec(),
-            revision,
-            close: Some(close),
-        });
+        *current = Some(Subscription { close: Some(close) });
         Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(in crate::runtime) struct Subscriptions {
+    execution: Vec<String>,
+    applied: Vec<String>,
+    revision: u64,
+    broker: Weak<Broker>,
+}
+impl Account {
+    pub(in crate::runtime) fn set_execution_symbols(&self, symbols: &[String]) -> Result<()> {
+        let mut leases = self.subscriptions.lock().unwrap();
+        leases.execution = symbols.to_vec();
+        let refresh = !symbols.is_empty() || leases.applied.is_empty();
+        self.apply_depth(&mut leases, refresh).map(drop)
+    }
+
+    pub(in crate::runtime) fn extend_execution_symbols(&self, symbols: &[&str]) -> Result<()> {
+        let mut leases = self.subscriptions.lock().unwrap();
+        for &symbol in symbols {
+            if !leases.execution.iter().any(|s| s == symbol) {
+                leases.execution.push(symbol.into());
+            }
+        }
+        self.apply_depth(&mut leases, true).map(drop)
+    }
+
+    pub(in crate::runtime) fn apply_depth(
+        &self,
+        leases: &mut Subscriptions,
+        force: bool,
+    ) -> Result<u64> {
+        let revision = self
+            .residents
+            .revision
+            .load(std::sync::atomic::Ordering::Acquire);
+        let stream = self.simulation_stream();
+        let mut symbols = self.residents.symbols();
+        symbols.extend(self.conditional.symbols());
+        if stream.is_some() {
+            // 推送式本地柜台靠后续盘口撮合。下单者退出后，挂单仍是盘口的消费者。
+            self.ledger.read(|book| {
+                symbols.extend(book.session.active_keys().map(|key| key.0.clone()));
+            });
+        }
+        symbols.extend(leases.execution.iter().cloned());
+        symbols.sort();
+        symbols.dedup();
+        if !force && symbols.is_empty() && leases.applied.is_empty() {
+            self.residents.subscription_result(&Ok(()));
+            return Ok(revision);
+        }
+        let broker = self.broker()?;
+        let local = self.plugin.manifest["signal"] == true && stream.is_none();
+        if (!force || local)
+            && symbols == leases.applied
+            && revision == leases.revision
+            && leases.broker.ptr_eq(&Arc::downgrade(&broker))
+        {
+            return Ok(revision);
+        }
+        let result = if let Some(stream) = stream {
+            let result =
+                stream.request("signal_subscribe", &json!({"symbols":symbols}), None, None);
+            if symbols.is_empty() {
+                broker.host.quotes.clear_books();
+            }
+            result.map(drop)
+        } else if local {
+            broker.subscribe_market(&symbols)
+        } else if symbols.is_empty() {
+            broker
+                .request(
+                    "subscribe",
+                    &json!({"symbols":[],"contracts":{}}),
+                    None,
+                    None,
+                )
+                .map(drop)
+        } else {
+            broker
+                .quotes(
+                    &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
+                    QuoteUse::Execution,
+                )
+                .map(drop)
+        };
+        self.residents.subscription_result(&result);
+        if let Err(e) = result {
+            leases.broker = Weak::new();
+            if local {
+                broker.host.quotes.clear_books();
+                self.residents.market_lost();
+            }
+            return Err(e);
+        }
+        leases.broker = Arc::downgrade(&broker);
+        leases.applied = symbols;
+        leases.revision = revision;
+        Ok(revision)
     }
 }

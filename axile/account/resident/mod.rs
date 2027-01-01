@@ -36,8 +36,7 @@ pub enum Role {
 }
 
 fn account_ready(book: &axile_accounting::resident::Resident) -> bool {
-    book.complete()
-        && book.error().is_none()
+    book.positions_trusted()
         && book.readable(None)
         && book.unknown.is_empty()
         && book.pending_fill_keys().next().is_none()
@@ -321,8 +320,7 @@ pub(super) struct Runtime {
     pub(super) orders: std::sync::atomic::AtomicBool,
     closed: std::sync::atomic::AtomicBool,
     wake: Arc<Notify>,
-    revision: AtomicU64,
-    subscriptions: Mutex<account::Subscriptions>,
+    pub(super) revision: AtomicU64,
     dirty: Arc<Notify>,
 }
 
@@ -339,7 +337,6 @@ impl Runtime {
             revision: AtomicU64::new(0),
             instances: Mutex::default(),
             wake: Arc::default(),
-            subscriptions: Mutex::default(),
             dirty: Arc::default(),
         }
     }
@@ -419,15 +416,19 @@ impl Runtime {
     }
 
     pub fn symbols(&self) -> Vec<String> {
-        let mut symbols: Vec<_> = self
-            .slots()
-            .into_iter()
-            .filter(|s| s.live())
-            .flat_map(|s| s.symbols())
-            .collect();
-        symbols.sort();
-        symbols.dedup();
-        symbols
+        self.slots().into_iter().flat_map(|s| s.symbols()).collect()
+    }
+
+    pub(super) fn subscription_result(&self, result: &Result<()>) {
+        for slot in self.slots() {
+            slot.subscription_error(result.as_ref().err().map(|e| e.message.as_str()));
+        }
+    }
+
+    pub(super) fn market_lost(&self) {
+        if self.slots().iter().any(|s| s.health().subscribed) {
+            self.disconnect();
+        }
     }
 
     // Snapshot the consumers before accepting a push; late subscribers must
@@ -490,24 +491,35 @@ impl Runtime {
     pub(in crate::runtime) fn begin_report(
         &self,
         book: &mut axile_accounting::resident::Resident,
+        symbol: Option<&str>,
     ) -> Option<Report> {
         let recipients: Vec<_> = self.slots().into_iter().filter(|s| s.live()).collect();
         if recipients.is_empty() {
             return None;
         }
+        // 有待关联成交时，一笔委托也可能使其他合约的成交入账。
+        let symbol = symbol.filter(|_| book.pending_fill_keys().next().is_none());
         let mut before = BTreeMap::new();
-        for slot in &recipients {
-            if let Some(k) = slot.spec.contract() {
+        if let Some(k) = symbol {
+            if recipients.iter().any(|s| s.spec.accepts(k)) {
                 before.insert(k.to_owned(), book.reconciled_position(k));
-            } else {
-                for k in book.symbols() {
-                    before.insert(k.to_owned(), book.reconciled_position(k));
-                }
+            }
+        } else if recipients.iter().any(|s| s.spec.contract().is_none()) {
+            for k in book.symbols() {
+                before.insert(k.to_owned(), book.reconciled_position(k));
+            }
+        } else {
+            for s in &recipients {
+                before.insert(
+                    s.spec.symbol.clone(),
+                    book.reconciled_position(&s.spec.symbol),
+                );
             }
         }
         Some(Report {
             recipients,
             before,
+            full: symbol.is_none(),
             since: book.begin_events(),
         })
     }
@@ -541,6 +553,7 @@ fn dispatch(slots: &[Arc<Slot>], symbol: &str, event: &Event) {
 pub(in crate::runtime) struct Report {
     recipients: Vec<Arc<Slot>>,
     before: BTreeMap<String, Option<PositionQuantities>>,
+    full: bool,
     since: usize,
 }
 
@@ -549,22 +562,30 @@ impl Report {
         let Self {
             recipients,
             mut before,
+            full,
             since,
         } = self;
         let (orders, fills) = book.finish_events(since);
+        if !book.positions_trusted() {
+            for s in &recipients {
+                s.invalidate(None);
+            }
+        }
         if let Some(strategy) = recipients.iter().find(|s| s.spec.role == Role::Strategy) {
             if !account_ready(book) {
                 strategy.invalidate(None);
             }
-            for symbol in book
-                .symbols()
-                .into_iter()
-                .chain(orders.iter().map(|o| o.key.0.as_str()))
-                .chain(fills.iter().map(|f| f.0 .0.as_str()))
-            {
-                before
-                    .entry(symbol.into())
-                    .or_insert(Some(Default::default()));
+            if full {
+                for symbol in book
+                    .symbols()
+                    .into_iter()
+                    .chain(orders.iter().map(|o| o.key.0.as_str()))
+                    .chain(fills.iter().map(|f| f.0 .0.as_str()))
+                {
+                    before
+                        .entry(symbol.into())
+                        .or_insert(Some(Default::default()));
+                }
             }
         }
         let mut changes = Vec::new();

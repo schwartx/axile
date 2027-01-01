@@ -486,14 +486,17 @@ impl Resident {
         Ok(())
     }
 
+    pub fn positions_trusted(&self) -> bool {
+        self.complete()
+            && self.error().is_none()
+            && !self.session.identity_conflict
+            && self.account.ready_live().is_some()
+    }
+
     /// A readable position alone does not establish that the symbol can resume.
     /// Known working orders are allowed. Clearing additionally requires no working orders.
     pub fn reconciled_position(&self, symbol: &str) -> Option<PositionQuantities> {
-        if !self.complete()
-            || self.error().is_some()
-            || self.session.identity_conflict
-            || self.pending_fill_keys().any(|key| key.0 == symbol)
-        {
+        if !self.positions_trusted() || self.pending_fill_keys().any(|key| key.0 == symbol) {
             return None;
         }
         self.check_symbol_orders(symbol).ok()?;

@@ -269,7 +269,7 @@ impl Broker {
             }
             _ => None,
         };
-        let (snapshot, _) = ledger.apply_report(|book, _| {
+        let (snapshot, _) = ledger.apply_report(None, |book, _| {
             let installed = match assets {
                 Assets::Wallet(snapshot) => {
                     let (wallet, funds, details) = *snapshot;

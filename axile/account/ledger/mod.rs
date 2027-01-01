@@ -230,10 +230,12 @@ pub struct Cursor {
 
 impl Ledger {
     // 从读取变更前状态到录制回报都持有同一份账本，防止另一条回报提前覆盖它。
-    pub fn begin_report(&self) -> (MutexGuard<'_, Resident>, Cursor) {
+    pub fn begin_report(&self, symbol: Option<&str>) -> (MutexGuard<'_, Resident>, Cursor) {
         let mut book = self.lock();
         let pending = self.replay().map(|r| r.cursor(&book)).unwrap_or_default();
-        let events = self.residents().and_then(|r| r.begin_report(&mut book));
+        let events = self
+            .residents()
+            .and_then(|r| r.begin_report(&mut book, symbol));
         let before = Cursor {
             changes: book.change_cursor(),
             replay: pending,
@@ -259,9 +261,10 @@ impl Ledger {
     // 就必须在释放锁前交付已采纳的事实并撤销失效的授权。
     pub(super) fn apply_report<T>(
         &self,
+        symbol: Option<&str>,
         apply: impl FnOnce(&mut Resident, &mut replay::Cursor) -> Result<T>,
     ) -> Result<(T, bool)> {
-        let (mut book, mut before) = self.begin_report();
+        let (mut book, mut before) = self.begin_report(symbol);
         let result = apply(&mut book, &mut before.replay);
         let changed = self.finish_report(book, before)?;
         Ok((result?, changed))

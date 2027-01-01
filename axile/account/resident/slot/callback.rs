@@ -99,6 +99,16 @@ impl Slot {
         }
         let committed = delivery_epoch == s.epoch;
         let durable = s.commit(&input, context, committed)?;
+        // 串行回调已结束，此时旧授权只能存在于队列、回执或未触发的计时器中。
+        if s.prune && (s.mailbox.depth() == 0 || input.sequence % self.spec.capacity as u64 == 0) {
+            let (seq, mut due) = s.mailbox.oldest_signal();
+            for t in s.checkpoint.timers.values() {
+                due = due.min(t.due_us);
+            }
+            s.contracts
+                .retain(|_, c| c.subscribed || seq <= c.through || due <= c.cutoff);
+            s.prune = s.contracts.values().any(|c| !c.subscribed);
+        }
         drop(s);
         if let Some(c) = durable {
             plugin.persist(&c, self.generation)?;

@@ -48,6 +48,7 @@ pub(super) struct State {
     phase: Phase,
     subscribed: bool,
     callback_until: Option<i64>,
+    prune: bool,
     contracts: BTreeMap<String, Contract>,
     fault: Option<String>,
     subscription_error: Option<String>,
@@ -70,6 +71,7 @@ impl State {
             phase: Phase::Reconciling,
             subscribed: false,
             callback_until: None,
+            prune: contracts.values().any(|c| !c.subscribed),
             contracts,
             fault: None,
             subscription_error: None,
@@ -121,6 +123,7 @@ impl Slot {
     pub fn withdraw(&self, symbol: &str, cutoff: i64) {
         let mut s = self.state.lock().unwrap();
         let seq = s.mailbox.sequence;
+        s.prune = true;
         s.contracts
             .entry(symbol.into())
             .or_default()
@@ -150,6 +153,7 @@ impl Slot {
             if !add {
                 c.revoke(seq, now);
                 c.last = None;
+                s.prune = true;
             }
         }
         self.wake.notify_one();

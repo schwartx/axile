@@ -1,24 +1,7 @@
 //! Serialize replacement subscriptions, never called from a vendor callback.
 //! Valuation (valuation=true / signal_hold) already has its own broker lease.
 use super::*;
-use crate::runtime::broker::{Broker, QuoteUse};
-use serde_json::json;
-
-#[derive(Default)]
-pub(super) struct Subscriptions {
-    execution: Vec<String>,
-    applied: Vec<String>,
-    revision: u64,
-}
-
-impl Subscriptions {
-    fn union(&self, mut residents: Vec<String>) -> Vec<String> {
-        residents.extend(self.execution.iter().cloned());
-        residents.sort();
-        residents.dedup();
-        residents
-    }
-}
+use crate::runtime::broker::Broker;
 
 impl Runtime {
     pub(in crate::runtime) async fn drive_clock(self: Arc<Self>) {
@@ -40,80 +23,6 @@ impl Runtime {
 }
 
 impl Account {
-    pub(in crate::runtime) fn set_execution_symbols(&self, symbols: &[String]) -> Result<()> {
-        let mut leases = self.residents.subscriptions.lock().unwrap();
-        leases.execution = symbols.to_vec();
-        let refresh = !symbols.is_empty() || leases.applied.is_empty();
-        self.apply_depth(&mut leases, refresh).map(drop)
-    }
-
-    pub(in crate::runtime) fn extend_execution_symbols(&self, symbols: &[&str]) -> Result<()> {
-        let mut leases = self.residents.subscriptions.lock().unwrap();
-        for &symbol in symbols {
-            if !leases.execution.iter().any(|s| s == symbol) {
-                leases.execution.push(symbol.into());
-            }
-        }
-        self.apply_depth(&mut leases, true).map(drop)
-    }
-
-    fn monitored_symbols(&self) -> Vec<String> {
-        let mut symbols = self.residents.symbols();
-        symbols.extend(self.conditional.symbols());
-        symbols
-    }
-
-    fn apply_depth(&self, leases: &mut Subscriptions, force: bool) -> Result<u64> {
-        let revision = self.residents.revision.load(Ordering::Acquire);
-        let stream = self.simulation_stream();
-        let mut symbols = self.monitored_symbols();
-        if stream.is_some() {
-            // 推送式本地柜台靠后续盘口撮合。下单者退出后，挂单仍是盘口的消费者。
-            self.ledger.read(|book| {
-                symbols.extend(book.session.active_keys().map(|key| key.0.clone()));
-            });
-        }
-        let symbols = leases.union(symbols);
-        if !force
-            && symbols == leases.applied
-            && (symbols.is_empty() || revision == leases.revision)
-        {
-            return Ok(revision);
-        }
-        let broker = self.broker()?;
-        if let Some(stream) = stream {
-            stream.request("signal_subscribe", &json!({"symbols":symbols}), None, None)?;
-            if symbols.is_empty() {
-                broker.host.quotes.clear_books();
-            }
-        } else if self.plugin.manifest["signal"] == true {
-            if let Err(e) = broker.subscribe_market(&symbols, revision) {
-                // 换订先释放原连接。失败后不能沿用原集合的成功标记或旧行情。
-                leases.applied.clear();
-                broker.host.quotes.clear_books();
-                if self.residents.slots().iter().any(|s| s.health().subscribed) {
-                    self.residents.disconnect();
-                }
-                return Err(e);
-            }
-        } else if symbols.is_empty() {
-            broker.request(
-                "subscribe",
-                &json!({"symbols":[],"contracts":{}}),
-                None,
-                None,
-            )?;
-        } else {
-            broker.quotes(
-                &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
-                QuoteUse::Execution,
-            )?;
-        }
-        leases.applied = symbols;
-        leases.revision = revision;
-        Ok(revision)
-    }
-
     fn prepare_residents(&self, slots: &[Arc<Slot>], reconciling: bool) -> Result<Arc<Broker>> {
         // Bootstrap once on explicit registration. An explicit account
         // disconnect must not be undone by a background subscription retry.
@@ -196,7 +105,7 @@ impl Account {
             return Ok(());
         };
         // 保护组不依赖策略的委托修复。先合并订阅，订阅失败时仍要继续核对已发出的委托。
-        let revision = self.apply_depth(&mut runtime.subscriptions.lock().unwrap(), false);
+        let revision = self.apply_depth(&mut self.subscriptions.lock().unwrap(), false);
         // 迟到的终态或最后一组保护解除也能完成清仓交接，不需要下一次调仓。
         let retiring =
             self.residents.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
@@ -282,9 +191,6 @@ impl Account {
                 .as_ref()
                 .err()
                 .map(|_| self.clock.time_us().saturating_add(1_000_000));
-            for slot in self.residents.slots() {
-                slot.subscription_error(result.as_ref().err().map(|e| e.message.as_str()));
-            }
             if let Err(e) = result {
                 // @trace 常驻行情、订阅或账户恢复尚未完成
                 trace!(e.message);

@@ -162,7 +162,7 @@ impl Account {
         } else {
             send()
         };
-        let (mut book, cursor) = self.ledger.begin_report();
+        let (mut book, cursor) = self.ledger.begin_report(Some(symbol));
         let result = receipt.and_then(|mut receipt| -> Result<String> {
             let key = receipt.key.clone();
             if conversion.is_some() {

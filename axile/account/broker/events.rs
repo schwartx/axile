@@ -143,9 +143,10 @@ pub(super) fn check_day(book: &axile_accounting::resident::Resident, day: &str) 
 impl Account {
     pub(super) fn apply_orders(
         &self,
+        symbol: Option<&str>,
         apply: impl FnOnce(&mut Resident, &mut crate::runtime::replay::Cursor) -> Result<()>,
     ) -> Result<()> {
-        let ((), changed) = self.ledger.apply_report(apply)?;
+        let ((), changed) = self.ledger.apply_report(symbol, apply)?;
         if changed {
             self.orders_changed();
         }
@@ -154,7 +155,7 @@ impl Account {
 }
 
 pub(super) fn accept_order(a: &Account, row: OrderRow, watermark: Option<u64>) -> Result<()> {
-    a.apply_orders(|book, _| {
+    a.apply_orders(Some(&row.key.0.clone()), |book, _| {
         check_day(book, &row.info.trading_day)?;
         trace::report(
             || book.report_leg(&row.key, trace::pending),
@@ -177,7 +178,11 @@ pub(super) fn accept_trade(
     Fill { row: fill, unit }: Fill,
     order: Option<OrderRow>,
 ) -> Result<()> {
-    a.apply_orders(|book, cursor| {
+    let symbol = order
+        .as_ref()
+        .is_none_or(|o| o.key.0 == fill.0 .0)
+        .then(|| fill.0 .0.clone());
+    a.apply_orders(symbol.as_deref(), |book, cursor| {
         check_day(book, &fill.0 .1)?;
         if let Some(o) = &order {
             check_day(book, &o.info.trading_day)?;
@@ -356,7 +361,7 @@ unsafe extern "C" fn on_wallet(ctx: Ptr, row: *const AxWalletUpdate) -> i32 {
         for change in changes {
             positions.push(rows::wallet_position(change)?);
         }
-        let (updated, _) = a.ledger.apply_report(|book, _| {
+        let (updated, _) = a.ledger.apply_report(None, |book, _| {
             let updated = book.wallet_update(
                 &mut balances,
                 &mut positions,

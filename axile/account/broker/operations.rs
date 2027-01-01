@@ -173,7 +173,7 @@ impl Broker {
     pub fn refresh_orders(&self, symbol: Option<&str>, ticket: Option<u64>) -> Result<()> {
         let a = self.account()?;
         let (r, watermark) = self.read("open_orders", symbol, None, ticket)?;
-        a.apply_orders(|book, _| {
+        a.apply_orders(None, |book, _| {
             let snapshot = a.ledger.replay().map(|replay| {
                 let keys: Vec<_> = r.orders.iter().map(|row| row.key.clone()).collect();
                 (replay, keys)
@@ -226,7 +226,7 @@ impl Broker {
         };
         if missing {
             let orders = self.recent_orders(symbol)?.orders;
-            a.apply_orders(|book, _| {
+            a.apply_orders(None, |book, _| {
                 for o in orders {
                     events::check_day(book, &o.info.trading_day)?;
                     book.session.associate_order(&o.key, &o.info)?;
