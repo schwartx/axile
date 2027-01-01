@@ -194,22 +194,29 @@ impl FuturesPosition {
     ) -> Result<Vec<CloseLeg>, &'static str> {
         let side = self.closing(sell);
         side.check_close_volume(volume)?;
-        let (td, yd) = side.available_split()?;
-        let mut candidates = [(yd, "close_yesterday"), (td, "close_today")];
-        if today_first {
-            candidates.reverse();
-        }
-        let mut remaining = volume;
-        let mut plan = Vec::with_capacity(2);
-        for (available, offset) in candidates {
-            let quantity = remaining.min(available);
-            if quantity > 0. {
-                plan.push((quantity, offset));
-                remaining -= quantity;
-            }
-        }
-        Ok(plan)
+        Ok(close_legs(side.available_split()?, volume, today_first))
     }
+}
+
+/// 调仓使用账本的全部可平仓位，保护退出只传入已核清的本组份额。
+pub fn close_legs(
+    (today, yesterday): Quantities,
+    mut volume: f64,
+    today_first: bool,
+) -> Vec<CloseLeg> {
+    let mut candidates = [(yesterday, "close_yesterday"), (today, "close_today")];
+    if today_first {
+        candidates.reverse();
+    }
+    let mut plan = Vec::with_capacity(2);
+    for (available, offset) in candidates {
+        let quantity = volume.min(available);
+        if quantity > 0. {
+            plan.push((quantity, offset));
+            volume -= quantity;
+        }
+    }
+    plan
 }
 
 /// 月份合约的品种前缀。保留原生大小写；品种归属由调用方的目录决定。

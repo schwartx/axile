@@ -3,7 +3,7 @@ use super::{coordination::Action, *};
 use crate::runtime::clock::Local;
 use crate::runtime::quota::session::Scope;
 use crate::runtime::{
-    broker::{Broker, Placement},
+    broker::{Broker, BrokerState, Placement},
     execution::pricing,
     quota::charge::{Attempt, Charge, Meter},
 };
@@ -76,25 +76,11 @@ impl Account {
             {
                 return Ok(());
             }
-            let action = {
-                let book = self.ledger.lock();
-                if book.awaiting_receipt(&g.symbol) {
-                    return Err(Error::unavailable("等待同合约报单回执"));
-                }
-                let rows = book.pending(Some(&g.symbol));
-                let independent = rows
-                    .iter()
-                    .filter(|r| groups.independent(g, r, price_hint, split))
-                    .map(|r| r.key.1.as_str())
-                    .collect::<Vec<_>>();
-                groups.route(
-                    g,
-                    rows.iter()
-                        .map(|r| (r.key.1.as_str(), book.order_execution(&r.key))),
-                    &independent,
-                )
-            };
-            action
+            let book = self.ledger.lock();
+            if book.awaiting_receipt(&g.symbol) {
+                return Err(Error::unavailable("等待同合约报单回执"));
+            }
+            groups.route(g, &book, price_hint, split)
         };
         if let Action::Wait(reason) = action {
             let held = self
@@ -203,17 +189,11 @@ impl Account {
             return Ok(());
         }
         self.risk.scoped(self, Scope::Conditional, || {
-            self.dispatch_exit(b, g, split, attempt)
+            self.dispatch_exit(b, g, attempt)
         })
     }
 
-    fn dispatch_exit(
-        &self,
-        b: &Broker,
-        g: &Group,
-        split: bool,
-        attempt: &mut Attempt<'_>,
-    ) -> Result<()> {
+    fn dispatch_exit(&self, b: &Broker, g: &Group, attempt: &mut Attempt<'_>) -> Result<()> {
         b.check_portfolio_orders(Some(&g.symbol))?;
         let wait_book = || {
             self.conditional_wait(
@@ -238,17 +218,8 @@ impl Account {
         }
         let price = if g.long { q.row.2[0].0 } else { q.row.3[0].0 };
         let cap = self.order_cap(&g.symbol)?;
-        let mut qty = {
-            let groups = self.conditional.book.lock().unwrap();
-            let ledger = self.ledger.lock();
-            groups.exit_quantity(&ledger, g, price, split, cap, self.clock.shanghai())?
-        };
-        let dual = state.parameter_model == "position_side";
-        let offset_model = state.parameter_model == "offset";
-        let mut contract = String::new();
-        let mut unit = None;
-        let mut offset = "close";
-        if offset_model {
+        let mut today_first = None;
+        let instrument = if state.parameter_model == "offset" {
             let row = b
                 .specs(std::slice::from_ref(&g.symbol))?
                 .remove(&g.symbol)
@@ -259,64 +230,32 @@ impl Account {
             }
             let policy = pricing::close_policy(&self.config.lock().unwrap())?
                 .resolve(&g.symbol, &row.exchange);
-            let limits = row.bounds(false, false);
-            if let Some(max) = limits.1 {
-                qty = qty.min(max as f64)
-            }
-            if policy.split {
-                let day = crate::runtime::schedule::trading_day(self.clock.shanghai())?;
-                let (today, yesterday) = g.buckets(&day)?;
-                let today_first = policy
-                    .today_first
-                    .ok_or_else(|| Error::invalid("平仓顺序无效"))?;
-                let use_today = if today_first {
-                    today > 0.
-                } else {
-                    yesterday <= 0.
-                };
-                qty = qty.min(if use_today { today } else { yesterday });
-                offset = if use_today {
-                    "close_today"
-                } else {
-                    "close_yesterday"
-                };
-                let groups = self.conditional.book.lock().unwrap();
-                groups.validate_bucket(&self.ledger.lock(), g, qty, use_today, &day)?;
-            } else {
-                (qty, offset) = axile_accounting::futures::plan_close(
-                    &self.ledger.lock(),
-                    &g.symbol,
-                    g.long,
-                    qty,
-                    &policy,
-                )
-                .map_err(Error::unavailable)?
-                .first()
-                .copied()
-                .ok_or_else(|| Error::unavailable("没有可平数量"))?;
-            }
-            pricing::check_volume(limits, qty, None)?;
-            unit = Some(row.multiplier);
-            contract = row.key();
-        }
-        let order = Submission {
-            buy: !g.long,
-            market: false,
-            quantity: qty,
-            price,
-            offset,
-            side: dual.then_some(if g.long { "LONG" } else { "SHORT" }),
-            reduce_only: dual,
-            parent: None,
-            handle: 0,
-            intent: 0,
+            let first = policy
+                .today_first
+                .ok_or_else(|| Error::invalid("平仓顺序无效"))?;
+            today_first = policy.split.then_some(first);
+            Some(row)
+        } else {
+            None
         };
+        let order = self.conditional.book.lock().unwrap().exit_order(
+            &self.ledger.lock(),
+            g,
+            &state,
+            price,
+            cap,
+            self.clock.shanghai(),
+            today_first,
+        )?;
+        if let Some(row) = &instrument {
+            pricing::check_volume(row.bounds(false, false), order.quantity, cap)?;
+        }
         let session = self
             .risk
             .primary()
             .ok_or_else(|| Error::unavailable("额度会话不可用"))?;
         let charge = Meter::new(&session).poll(attempt, "place_order", &g.symbol, None)?;
-        self.send_exit(b, g, order, &contract, unit, charge)
+        self.send_exit(b, g, order, instrument.as_ref(), today_first, charge)
     }
 
     fn send_exit(
@@ -324,8 +263,8 @@ impl Account {
         b: &Broker,
         g: &Group,
         sub: Submission,
-        contract: &str,
-        unit: Option<f64>,
+        instrument: Option<&pb::Instrument>,
+        today_first: Option<bool>,
         charge: Charge,
     ) -> Result<()> {
         let symbol = g.symbol.as_str();
@@ -347,11 +286,13 @@ impl Account {
                 return Err(e);
             }
         };
+        let contract = instrument.map(pb::Instrument::key).unwrap_or_default();
+        let unit = instrument.map(|i| i.multiplier);
         let placement = Placement {
             symbol,
             order: &sub,
             ticket: token,
-            instrument: contract,
+            instrument: &contract,
             tick: g.tick,
             execution: &intent,
             intent: intent.clone(),
@@ -378,21 +319,20 @@ impl Account {
             let cap = self.order_cap(symbol)?;
             let groups = self.conditional.book.lock().unwrap();
             let mut book = self.ledger.lock();
-            let now = self.clock.shanghai();
-            if groups.exit_quantity(&book, g, sub.price, state.split_positions, cap, now)? + EPS
-                < sub.quantity
+            let current = groups.exit_order(
+                &book,
+                g,
+                &state,
+                sub.price,
+                cap,
+                self.clock.shanghai(),
+                today_first,
+            )?;
+            if current.offset != sub.offset
+                || current.side != sub.side
+                || current.quantity + EPS < sub.quantity
             {
-                return Err(Error::unavailable("临发时可平数量已变化"));
-            }
-            if matches!(sub.offset, "close_today" | "close_yesterday") {
-                let day = crate::runtime::schedule::trading_day(now)?;
-                groups.validate_bucket(
-                    &book,
-                    g,
-                    sub.quantity,
-                    sub.offset == "close_today",
-                    &day,
-                )?;
+                return Err(Error::unavailable("临发时平仓方向或可平数量已变化"));
             }
             let _view = b.portfolio_orders(Some(symbol))?;
             book.sending(symbol, token, id, unit)?;
@@ -425,61 +365,32 @@ impl Account {
 }
 
 impl Book {
-    fn validate_bucket(
+    fn exit_order(
         &self,
         ledger: &Resident,
         g: &Group,
-        qty: f64,
-        today: bool,
-        day: &str,
-    ) -> Result<()> {
-        let mut assigned = (0., 0.);
-        for row in self
-            .groups
-            .values()
-            .filter(|r| r.symbol == g.symbol && r.long == g.long)
-        {
-            let (t, y) = row.buckets(day)?;
-            assigned.0 += t;
-            assigned.1 += y;
-        }
-        let (td, yd) = ledger
-            .account
-            .futures(&g.symbol, Some(g.long))
-            .and_then(|p| p.available_split(g.long))
-            .map_err(Error::unavailable)?;
-        let own = g.buckets(day)?;
-        if td < assigned.0 || yd < assigned.1 || qty > if today { own.0 } else { own.1 } {
-            return Err(Error::unavailable("今昨仓可平量与各组份额尚未核清"));
-        }
-        Ok(())
-    }
-    fn exit_quantity(
-        &self,
-        ledger: &Resident,
-        g: &Group,
+        state: &BrokerState,
         price: f64,
-        split: bool,
         cap: Option<u64>,
         now: Local,
-    ) -> Result<f64> {
-        let coverage = self.coverage(g)?;
+        today_first: Option<bool>,
+    ) -> Result<Submission> {
         if ledger
             .pending(Some(&g.symbol))
             .iter()
-            .any(|row| !self.independent(g, row, price, split))
+            .any(|row| !self.independent(g, row, price, state.split_positions))
         {
             return Err(Error::unavailable("仍有冲突委托未核清"));
         }
-        let (_, l, s, fl, fs) = ledger
-            .reconciled_position(&g.symbol)
-            .ok_or_else(|| Error::unavailable("保护退出前需核清持仓和委托"))?;
-        let (held, free) = if g.long { (l, fl) } else { (s, fs) };
-        let available = g.sellable(now)?;
-        if available <= EPS {
-            return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
-        }
-        let capacity = coverage.capacity(g, held, free.min(available))?;
-        g.lots.slice(g.remaining() - g.pending, capacity, cap)
+        let (capacity, (quantity, offset)) = self.exit_capacity(ledger, g, now, today_first)?;
+        let qty = g.lots.slice(quantity, capacity, cap)?;
+        Ok(Submission::new(
+            !g.long,
+            false,
+            qty,
+            price,
+            offset,
+            state.parameter_model == "position_side",
+        ))
     }
 }

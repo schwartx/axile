@@ -244,14 +244,6 @@ impl Resident {
             .chain(self.account.missing_orders())
     }
 
-    pub fn missing_orders(&self) -> Vec<(&str, &str)> {
-        self.account
-            .missing_orders()
-            .into_iter()
-            .map(|(s, id)| (s.as_str(), id.as_str()))
-            .collect()
-    }
-
     pub fn needs_fills(&self, totals: &crate::Turnover) -> bool {
         !self.session.pending_fills.is_empty() || self.account.needs_fills(totals.volume)
     }

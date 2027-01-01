@@ -43,13 +43,7 @@ impl Account {
         };
         drop(gate);
         self.risk.scoped(self, "order_query", || {
-            for key in missing {
-                if let Err(e) = broker.reconcile_order_and_trades(&key) {
-                    // @trace 常驻委托补查未完成，按最新账本逐合约判断
-                    trace!(symbol = key.0, order = key.1, e.message);
-                }
-            }
-            Ok(())
+            broker.reconcile_orders(self, missing)
         })?;
         let gate = lock()?;
         // 查询期间可能有新的委托、终态回报或交易日切换。不得按旧列表覆盖等待状态。

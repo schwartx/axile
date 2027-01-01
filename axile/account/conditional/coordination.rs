@@ -35,18 +35,6 @@ impl Coverage {
         ))
     }
 
-    pub fn capacity(&self, g: &Group, held: f64, free: f64) -> Result<f64> {
-        if let Some(reason) = self.shortfall(held) {
-            return Err(Error::unavailable(reason));
-        }
-        // free 已扣柜台冻结。在途平仓由 route 串行，不能再扣一次冻结量。
-        let qty = (g.remaining() - g.pending).min(free);
-        if qty <= EPS {
-            return Err(Error::unavailable("本组无剩余可平量"));
-        }
-        Ok(qty)
-    }
-
     // 同向的所有撤中成交先入账，再用同一份持仓和清仓成交核对归属。
     fn finish_clear(
         &self,
@@ -413,19 +401,67 @@ impl Book {
         Ok(side)
     }
 
-    pub(super) fn coverage(&self, g: &Group) -> Result<Coverage> {
-        let mut c = Coverage {
+    // 一次核对同向全部保护份额和底仓。可平量已扣柜台冻结，不再重复扣在途。
+    pub(super) fn exit_capacity(
+        &self,
+        ledger: &Resident,
+        g: &Group,
+        now: Local,
+        today_first: Option<bool>,
+    ) -> Result<(f64, axile_accounting::futures::CloseLeg)> {
+        let (_, l, s, fl, fs) = ledger
+            .reconciled_position(&g.symbol)
+            .ok_or_else(|| Error::unavailable("保护退出前需核清持仓和委托"))?;
+        let (held, free) = if g.long { (l, fl) } else { (s, fs) };
+        let available = g.sellable(now)?;
+        if available <= EPS {
+            return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
+        }
+        let free = free.min(available);
+        let total = g.remaining() - g.pending;
+        if total.min(free) <= EPS {
+            return Err(Error::unavailable("本组无剩余可平量"));
+        }
+        let mut coverage = Coverage {
             floor: self.allocation(&g.side())?.floor,
             ..Default::default()
         };
-        for s in self
+        let split = today_first
+            .map(|first| crate::runtime::schedule::trading_day(now).map(|day| (first, day)))
+            .transpose()?;
+        let mut assigned = (0., 0.);
+        for row in self
             .groups
             .values()
-            .filter(|s| s.symbol == g.symbol && s.long == g.long)
+            .filter(|r| r.symbol == g.symbol && r.long == g.long)
         {
-            c.include(s);
+            coverage.include(row);
+            if let Some((_, day)) = &split {
+                let (t, y) = row.buckets(day)?;
+                assigned.0 += t;
+                assigned.1 += y;
+            }
         }
-        Ok(c)
+        if let Some(reason) = coverage.shortfall(held) {
+            return Err(Error::unavailable(reason));
+        }
+        let Some((first, day)) = split else {
+            return Ok((free, (total, "close")));
+        };
+        let (td, yd) = ledger
+            .account
+            .futures(&g.symbol, Some(g.long))
+            .and_then(|p| p.available_split(g.long))
+            .map_err(Error::unavailable)?;
+        if td < assigned.0 || yd < assigned.1 {
+            return Err(Error::unavailable("今昨仓可平量与各组份额尚未核清"));
+        }
+        // 先分今昨，再按本腿的总量拆单，避免在优先平仓的一侧留下非法尾量。
+        let leg = axile_accounting::futures::close_legs(g.buckets(&day)?, total, first)
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::unavailable("没有可平数量"))?;
+        Ok((free, leg))
     }
 
     // 归属按整份合约核实。不同来源的保护、在途接管、积压行情都不能被调仓覆盖。
@@ -539,15 +575,11 @@ impl Book {
             })
     }
 
-    pub(super) fn route<'a>(
-        &self,
-        g: &Group,
-        mut pending: impl Iterator<Item = (&'a str, Option<&'a str>)>,
-        independent: &[&str],
-    ) -> Action {
+    pub(super) fn route(&self, g: &Group, ledger: &Resident, price: f64, split: bool) -> Action {
+        let pending = ledger.pending(Some(&g.symbol));
         // 撤本组主单不会多占可平量。不能先等待另一组退出或撤单。
         if !g.entry_done {
-            return if pending.any(|(id, _)| id == g.parent) {
+            return if pending.iter().any(|row| row.key.1 == g.parent) {
                 g.cancel(&g.parent)
             } else {
                 Action::Wait(format!("等待主单 {} 终态及逐笔成交", g.parent))
@@ -563,7 +595,12 @@ impl Book {
                 ));
             }
         }
-        if let Some((id, owner)) = pending.find(|(id, _)| !independent.contains(id)) {
+        if let Some(row) = pending
+            .iter()
+            .find(|row| !self.independent(g, row, price, split))
+        {
+            let id = row.key.1.as_str();
+            let owner = ledger.order_execution(&row.key);
             let mut claims = self.groups.values().filter(|s| {
                 s.symbol == g.symbol
                     && (s.parent == id
@@ -601,7 +638,7 @@ impl Book {
         if let Some(other) = self.groups.values().find(|s| {
             s.symbol == g.symbol
                 && s.id != g.id
-                && ((!s.entry_done && !independent.contains(&s.parent.as_str()))
+                && ((!s.entry_done && !pending.iter().any(|row| row.key.1 == s.parent))
                     || s.uncertain_cancel.is_some()
                     || s.unknown_send
                     || s.awaiting_fills)

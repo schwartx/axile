@@ -52,6 +52,31 @@ pub struct Submission {
     pub intent: u64,
 }
 
+impl Submission {
+    pub fn new(
+        buy: bool,
+        market: bool,
+        quantity: f64,
+        price: f64,
+        offset: &'static str,
+        dual: bool,
+    ) -> Self {
+        let closing = offset != "open";
+        Self {
+            buy,
+            market,
+            quantity,
+            offset,
+            price: if market { 0. } else { price },
+            side: dual.then_some(position_side(buy, closing)),
+            reduce_only: dual && closing,
+            parent: None,
+            handle: 0,
+            intent: 0,
+        }
+    }
+}
+
 pub(super) struct Operation {
     ticket: u64,
     intent: Intent,
@@ -661,6 +686,20 @@ pub fn stock_order_quantity(
     }
 }
 
+// 暂时可用量只限制本笔。为余量预留足够的最小手数，不能把临时冻结当成后续每笔的上限。
+fn next_units(total: u64, available: u64, min: u64, max: u64) -> Result<u64, Failure> {
+    let first = total.min(available).min(max);
+    let below = |message| Failure::blocked("COMMON.SIZING.BELOW_MIN_QUANTITY", message);
+    if min == 0 || first < min {
+        return Err(below("下单数量低于最小手数"));
+    }
+    let more = (total - first).div_ceil(max);
+    if more >= total / min {
+        return Err(below("委托无法按上下限完整拆分"));
+    }
+    Ok(first.min(total - more * min))
+}
+
 fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Vec<f64>, Failure> {
     if minimum.is_none() && maximum.is_none() {
         return Ok(vec![qty]);
@@ -668,33 +707,37 @@ fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Ve
     if qty.fract() != 0. {
         return Err(Failure::failed("合约委托数量必须是整手"));
     }
-    let total = qty as u64;
-    let min = minimum.unwrap_or(1);
-    let max = maximum.unwrap_or(total);
-    if min == 0 || min > max || total < min {
-        return Err(Failure::blocked(
-            "COMMON.SIZING.BELOW_MIN_QUANTITY",
-            "下单数量低于最小手数",
-        ));
-    }
-    let n = total.div_ceil(max);
-    if n > total / min {
-        return Err(Failure::blocked(
-            "COMMON.SIZING.BELOW_MIN_QUANTITY",
-            "委托无法按上下限完整拆分",
-        ));
-    }
-    let mut left = total;
+    let mut left = qty as u64;
     let mut out = Vec::new();
-    for after in (0..n).rev() {
-        let q = max.min(left - after * min);
+    loop {
+        let q = next_units(left, left, minimum.unwrap_or(1), maximum.unwrap_or(left))?;
         out.push(q as f64);
         left -= q;
+        if left == 0 {
+            return Ok(out);
+        }
     }
-    Ok(out)
 }
 
 impl OrderLots {
+    // 逐笔退出与完整拆单共享数量格点和尾量约束，每次只取当前能提交的一笔。
+    pub fn next_close(self, total: f64, available: f64) -> Result<f64, Failure> {
+        let step = self.step;
+        let units = |n| Ok::<_, Failure>((crate::sizing::quantize(n, step)? / step).round() as u64);
+        let total_units = units(total)?;
+        if total_units == 0 || !same(total_units as f64 * step, total) {
+            return Err(Failure::failed("退出数量不符合交易步长"));
+        }
+        let min = self.minimum.for_order(true).unwrap_or(step);
+        let send = next_units(
+            total_units,
+            units(available)?,
+            ((min / step - 1e-9).ceil() as u64).max(1),
+            units(self.max.unwrap_or(total))?,
+        )?;
+        Ok(crate::sizing::quantize(send as f64 * step, step)?.min(total))
+    }
+
     // 把数量和名义金额下限向上换算成步数，单笔上限向下取整，尾单也必须合法。
     fn chunks(
         self,
@@ -820,7 +863,6 @@ impl TradingInstance {
             bounds.1 = bounds.1.into_iter().chain(opening.1).min();
         }
         let (min, maximum) = bounds;
-        let side = self.rules.dual.then_some(position_side(buy, closing));
         let total = left.min(limits.iter().map(|(_, q)| q).sum());
         if total <= 0. {
             return Ok(pieces);
@@ -896,16 +938,10 @@ impl TradingInstance {
                         ));
                     }
                     pieces.push_back(Submission {
-                        buy,
-                        market,
-                        quantity,
-                        price: if market { 0. } else { price },
-                        offset,
-                        side,
-                        reduce_only: closing && self.rules.dual,
                         parent: parent.clone(),
                         intent: op.ticket,
                         handle,
+                        ..Submission::new(buy, market, quantity, price, offset, self.rules.dual)
                     });
                     amount -= quantity;
                     *capacity -= quantity;

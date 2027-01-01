@@ -169,10 +169,11 @@ impl Broker {
     ) -> Result<()> {
         self.confirm_missing_orders(a, &includes)?;
         let missing = a.ledger.read(|book| {
-            book.missing_orders()
+            book.account
+                .missing_orders()
                 .into_iter()
-                .filter(|(symbol, _)| includes(symbol))
-                .map(|(symbol, id)| (symbol.to_owned(), id.to_owned()))
+                .filter(|key| includes(&key.0))
+                .cloned()
                 .collect::<Vec<_>>()
         });
         for key in missing {

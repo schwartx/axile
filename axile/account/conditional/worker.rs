@@ -319,18 +319,8 @@ impl Group {
                 return;
             };
             let done = self.collect(book, now, &id, false, prices);
-            let filled: f64 = self
-                .fills
-                .iter()
-                .filter(|f| !f.opening && f.order_id == id)
-                .map(|f| f.quantity)
-                .sum();
-            self.pending = if done {
-                0.
-            } else {
-                (intent.quantity - filled).max(0.)
-            };
             if done {
+                self.pending = 0.;
                 self.unknown_send = false;
                 self.exits.last_mut().unwrap().terminal = true
             }
@@ -438,7 +428,8 @@ impl Account {
         initial: bool,
     ) -> Result<Recovery> {
         let mut result = Recovery::default();
-        let mut orders = BTreeMap::<String, (f64, BTreeSet<String>)>::new();
+        let mut symbols = BTreeMap::new();
+        let mut orders = BTreeSet::new();
         {
             let mut b = self.conditional.book.lock().unwrap();
             if initial {
@@ -458,18 +449,16 @@ impl Account {
                         .failed
                         .insert(g.symbol.clone(), "等待主单回执".to_owned());
                 }
-                let (tick, ids) = orders
-                    .entry(g.symbol.clone())
-                    .or_insert_with(|| (g.tick, BTreeSet::new()));
+                let tick = symbols.entry(g.symbol.clone()).or_insert(g.tick);
                 if (*tick - g.tick).abs() > EPS {
                     result
                         .failed
                         .insert(g.symbol.clone(), "同合约保护组最小价位不一致".into());
                 }
-                ids.extend(g.live_ids());
+                orders.extend(g.live_ids().into_iter().map(|id| (g.symbol.clone(), id)));
             }
         }
-        if orders.is_empty() {
+        if symbols.is_empty() {
             return Ok(result);
         }
         if initial {
@@ -479,37 +468,18 @@ impl Account {
             if initial {
                 broker.refresh_orders(None, None)?;
             }
-            for (symbol, id) in self.ledger.lock().order_gaps() {
-                if let Some((_, ids)) = orders.get_mut(symbol) {
-                    ids.insert(id.clone());
-                }
-            }
-            for (symbol, (_, ids)) in &orders {
-                if result.failed.contains_key(symbol) {
-                    continue;
-                }
-                for id in ids {
-                    let key = (symbol.clone(), id.clone());
-                    if let Err(e) = broker.reconcile_order_and_trades(&key) {
-                        if e.interrupts_execution()
-                            || e.details["error_scope"] == "account_connection"
-                        {
-                            return Err(e);
-                        }
-                        result
-                            .failed
-                            .insert(symbol.clone(), format!("等待核对委托 {id} · {}", e.message));
-                        break;
-                    }
-                    if self.ledger.lock().order(&key).is_none() {
-                        result
-                            .failed
-                            .insert(symbol.clone(), format!("未找到关联委托 {id}，禁止重发"));
-                        break;
-                    }
-                }
-                // 先认领已核清的退出委托，资产校准才能正确保留其冻结量，无需等待下轮调仓。
-                if !ids.is_empty() && !result.failed.contains_key(symbol) {
+            orders.extend(
+                self.ledger
+                    .lock()
+                    .order_gaps()
+                    .filter(|key| symbols.contains_key(&key.0))
+                    .cloned(),
+            );
+            orders.retain(|key| !result.failed.contains_key(&key.0));
+            result.failed.extend(broker.reconcile_orders(self, orders)?);
+            // 先认领已核清的退出委托，资产校准才能正确保留其冻结量。
+            for symbol in symbols.keys() {
+                if !result.failed.contains_key(symbol) {
                     let groups = self.conditional.book.lock().unwrap();
                     if let Err(e) =
                         groups.claim_exits(&self.key, &mut self.ledger.lock(), Some(symbol))
@@ -525,14 +495,14 @@ impl Account {
                     return Err(Error::unavailable("发送结果未知，等待柜台确认关联委托"));
                 }
                 ledger.needs_asset_refresh()
-                    || (ledger.settled() && (initial || result.failed.len() < orders.len()))
+                    || (ledger.settled() && (initial || result.failed.len() < symbols.len()))
             };
             if refresh {
                 broker.assets(None, false)?;
             }
             Ok(())
         })?;
-        for (symbol, (tick, _)) in orders {
+        for (symbol, tick) in symbols {
             if result.failed.contains_key(&symbol) {
                 continue;
             }
@@ -542,7 +512,6 @@ impl Account {
                     .insert(symbol, "等待持仓、委托和逐笔成交核清".into());
                 continue;
             }
-            // 旧快照的单笔上限可能包含当时的账户配置。恢复时只取合约规格。
             match self.instrument_exit_rules(&symbol, Some(tick)) {
                 Ok((_, lots)) => {
                     result.rules.insert(symbol, lots);
@@ -609,23 +578,7 @@ impl Account {
         }
         if !keys.is_empty() {
             self.risk.scoped(self, Scope::Conditional, || {
-                for key in keys {
-                    let result = if self.ledger.read(|book| book.missing_trades(&key)) {
-                        broker.repair_order_trades(&key, None)
-                    } else {
-                        broker.reconcile_order_and_trades(&key)
-                    };
-                    if let Err(e) = result {
-                        if e.interrupts_execution()
-                            || e.details["error_scope"] == "account_connection"
-                        {
-                            return Err(e);
-                        }
-                        // @trace 条件单等待核对委托和逐笔
-                        trace!(symbol = key.0, order = key.1, e.message);
-                    }
-                }
-                Ok(())
+                broker.reconcile_orders(self, keys)
             })?;
         }
         // 先补齐逐笔，再校准整户资产。等待账户槽期间也可能已有其他路径完成校准。

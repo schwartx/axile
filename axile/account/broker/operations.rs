@@ -7,7 +7,7 @@ use crate::runtime::{
 };
 use axile_accounting::assets::Header;
 use axile_accounting::{activity::normalize_fill, resident::Key};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
 
@@ -205,9 +205,40 @@ impl Broker {
         events::accept_order(&a, row, Some(watermark))
     }
 
-    pub(in crate::runtime) fn reconcile_order_and_trades(&self, key: &Key) -> Result<()> {
-        self.reconcile_order(key, None)?;
-        self.repair_order_trades(key, None)
+    // 已落库的委托可能已从在途列表消失。逐单补齐回报与成交，合约级失败不阻断其他合约。
+    pub(in crate::runtime) fn reconcile_orders(
+        &self,
+        a: &Account,
+        keys: impl IntoIterator<Item = Key>,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut failed = BTreeMap::new();
+        for key in keys {
+            // 终态已确认后只补逐笔，不能用在途快照覆盖终态。
+            let fills_only = a.ledger.read(|b| {
+                !b.session.missing(&key) && (b.session.is_terminal(&key) || b.missing_trades(&key))
+            });
+            let repair = || {
+                if !fills_only {
+                    self.reconcile_order(&key, None)?;
+                }
+                self.repair_order_trades(&key, None)?;
+                if a.ledger.read(|book| book.order(&key).is_none()) {
+                    return Err(Error::unavailable("未找到关联委托，禁止重发"));
+                }
+                Ok(())
+            };
+            if let Err(e) = repair() {
+                if e.interrupts_execution() || e.details["error_scope"] == "account_connection" {
+                    return Err(e);
+                }
+                // @trace 关联委托与成交尚未核清
+                trace!(symbol = key.0, order = key.1, e.message);
+                failed
+                    .entry(key.0)
+                    .or_insert_with(|| format!("等待核对委托 {} · {}", key.1, e.message));
+            }
+        }
+        Ok(failed)
     }
 
     fn identify(&self, fills: &mut [Fill], symbol: Option<&str>) -> Result<()> {

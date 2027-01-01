@@ -216,37 +216,28 @@ pub struct ExitRules {
 impl ExitRules {
     // 合约规格可持久化，账户限额只在本次校验和拆单时使用。
     pub fn slice(&self, total: f64, free: f64, cap: Option<u64>) -> Result<f64> {
-        if !aligned(total, self.step) || total + EPS < self.minimum {
-            return Err(Error::invalid("退出数量不符合最小数量或交易步长"));
-        }
-        let maximum = self
-            .maximum
-            .unwrap_or(total)
-            .min(cap.map_or(total, |n| n as f64));
-        let max_steps = (maximum / self.step + EPS).floor();
-        let min_steps = (self.minimum / self.step - EPS).ceil().max(1.);
-        let units = (total / self.step).round();
-        let available = (free / self.step + EPS).floor().min(max_steps).min(units);
-        if available < min_steps {
+        if free + EPS < self.minimum && free < total {
             return Err(Error::unavailable("本组可平量不足最小数量"));
         }
-        let more = ((units - available) / max_steps).ceil();
-        let send = available.min(units - more * min_steps);
-        if send < min_steps {
-            return Err(Error::invalid("退出拆分尾量不足"));
+        axile_accounting::engine::OrderLots {
+            step: self.step,
+            minimum: axile_accounting::sizing::QuantityMinimum {
+                reduce: Some(self.minimum),
+                ..Default::default()
+            },
+            max: self
+                .maximum
+                .into_iter()
+                .chain(cap.map(|n| n as f64))
+                .reduce(f64::min),
         }
-        Ok((send * self.step).min(total))
-    }
-    fn check(&self, plan: &Plan, quantity: f64, cap: Option<u64>) -> Result<()> {
-        for q in std::iter::once(quantity).chain(plan.rules.iter().filter_map(|r| r.quantity)) {
-            self.slice(q, q, cap)?;
-        }
-        Ok(())
+        .next_close(total, free)
+        .map_err(|e| Error::invalid(e.message))
     }
 }
 impl Plan {
     pub fn prepare(self, ctx: Origin<'_>, lots: ExitRules, cap: Option<u64>) -> Result<Group> {
-        lots.check(&self, ctx.quantity, cap)?;
+        lots.slice(ctx.quantity, ctx.quantity, cap)?;
         let start = self.signal_ms.unwrap_or(ctx.now);
         let attached = ctx.position_price.is_none();
         if self.id.trim().is_empty()
@@ -267,6 +258,9 @@ impl Plan {
         let mut exits = 0;
         let mut has_cancel = false;
         for (i, r) in self.rules.iter().enumerate() {
+            if let Some(qty) = r.quantity {
+                lots.slice(qty, qty, cap)?;
+            }
             let timed = matches!(r.kind, Kind::ExitAt | Kind::CancelEntry);
             if r.quantity.is_some_and(|n| !valid(n) || n > ctx.quantity)
                 || !match r.kind {
@@ -614,7 +608,8 @@ impl Group {
             );
             self.opened += f.quantity;
         } else {
-            self.closed += f.quantity
+            self.closed += f.quantity;
+            self.pending = (self.pending - f.quantity).max(0.);
         }
         self.log(
             now,
