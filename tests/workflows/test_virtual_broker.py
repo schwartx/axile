@@ -50,8 +50,11 @@ def market_push(monkeypatch):
 @pytest.fixture
 def portfolio(native_database, monkeypatch, request, market_push):
     code = "def calculate_portfolio(context): return {'rb2705': 1000 / context.account.total_asset}"
-    create_portfolio(native_database, "cn_futures", code)
-    signal_account(native_database, portfolio_id=1, **getattr(request, "param", {}))
+    options = getattr(request, "param", {})
+    strategy = options.get("decision", {}).get("mode") == "strategy"
+    if not strategy:
+        create_portfolio(native_database, "cn_futures", code)
+    signal_account(native_database, portfolio_id=None if strategy else 1, **options)
     monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", quotes)
     rules = native_database.parent / f"{native_database.name}.product-rules"
     rules.mkdir(exist_ok=True)

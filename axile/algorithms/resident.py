@@ -53,11 +53,11 @@ class TradingApi:
         return self._send("submit", side=side, quantity=quantity, price=price, intent=intent, protection=protection, symbol=symbol)
 
     def buy_open(self, quantity, price, *, intent, protection=None, symbol=None) -> int:
-        """买入开多，可随主单附带保护。"""
+        """买入开多，仅事件策略可随主单附带保护。"""
         return self.submit("buy_open", quantity, price, intent=intent, protection=protection, symbol=symbol)
 
     def sell_open(self, quantity, price, *, intent, protection=None, symbol=None) -> int:
-        """卖出开空，可随主单附带保护。"""
+        """卖出开空，仅事件策略可随主单附带保护。"""
         return self.submit("sell_open", quantity, price, intent=intent, protection=protection, symbol=symbol)
 
     def buy_close(self, quantity, price, *, intent, symbol=None) -> int:

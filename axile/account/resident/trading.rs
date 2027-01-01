@@ -2,7 +2,7 @@
 use super::{host::Assignment, *};
 use crate::runtime::{
     broker::{Broker, Placement, SendFailure},
-    conditional::{ExitRules, Plan, Source},
+    conditional::{ExitRules, Plan},
     execution::pricing,
     ledger::snapshot,
     quota::{charge::Meter, session::Scope},
@@ -119,10 +119,6 @@ struct Prepared {
 }
 
 impl Port<'_> {
-    fn source(&self) -> Source<'_> {
-        Source::Resident(&self.assignment.owner, &self.permit)
-    }
-
     fn check(&self, opening: bool) -> Result<()> {
         let a = self.account;
         let symbol = self.symbol;
@@ -160,11 +156,12 @@ impl Port<'_> {
             return Err(Error::invalid("合约受到交易限制"));
         }
         drop(config);
-        if a.conditional
-            .book
-            .lock()
-            .unwrap()
-            .blocks_orders(symbol, a.clock.ms())
+        if self.assignment.base.is_none()
+            && a.conditional
+                .book
+                .lock()
+                .unwrap()
+                .blocks_orders(symbol, a.clock.ms())
         {
             return Err(Error::busy("该合约已被条件单接管"));
         }
@@ -347,12 +344,6 @@ impl Port<'_> {
         let prepared = self.prepare(b, side, quantity, price, protection)?;
         let pieces = &prepared.direct.pieces;
         if let Some((group, _)) = &prepared.protection {
-            if let Some(base) = &self.assignment.base {
-                self.account
-                    .ledger
-                    .lock()
-                    .check_increment(self.symbol, base.target, 0.)?;
-            }
             if pieces.iter().any(|s| s.offset != "open") {
                 return Err(Error::invalid("仅新开仓可附带保护"));
             }
@@ -434,7 +425,7 @@ impl Port<'_> {
             Ok(())
         };
         let group = match plan
-            .map(|g| a.attach(g, self.source(), owner, symbol, p.tick, sub))
+            .map(|g| a.attach(g, owner, &self.permit, symbol, p.tick, sub))
             .transpose()
         {
             Ok(group) => group,
@@ -471,28 +462,21 @@ impl Port<'_> {
             if !id.is_empty() {
                 receipt(Some(id), "sending", None)?;
             }
-            a.authorize_parent(
-                self.source(),
-                symbol,
-                false,
-                group.as_deref(),
-                id,
-                sub,
-                || (),
-                |(), book| {
-                    let _view = b.portfolio_orders(Some(symbol))?;
-                    if book.current_trading_day() != day {
-                        return Err(Error::unavailable("柜台交易日已切换"));
-                    }
-                    if let (Some(_), Some(base)) = (&group, &self.assignment.base) {
-                        book.check_increment(symbol, base.target, 0.)?;
-                    }
-                    self.permit.with_authority(symbol, opening, || {
-                        book.sending(symbol, ticket, id, Some(p.multiplier))?;
-                        Ok(())
-                    })
-                },
-            )
+            let begin = |book: &mut axile_accounting::resident::Resident| {
+                let _view = b.portfolio_orders(Some(symbol))?;
+                if book.current_trading_day() != day {
+                    return Err(Error::unavailable("柜台交易日已切换"));
+                }
+                self.permit.with_authority(symbol, opening, || {
+                    book.sending(symbol, ticket, id, Some(p.multiplier))?;
+                    Ok(())
+                })
+            };
+            if self.assignment.base.is_some() {
+                begin(&mut a.ledger.lock())
+            } else {
+                a.authorize_strategy_order(&self.permit, symbol, group.as_deref(), id, sub, begin)
+            }
         };
         let result = a.place_order(b, charge, placement, before, |result| {
             let saved = match &result {
@@ -550,6 +534,19 @@ impl Port<'_> {
         let a = self.account;
         let owner = &self.assignment.owner;
         let symbol = self.symbol;
+        if self.assignment.base.is_some()
+            && matches!(
+                &command,
+                Command::Submit {
+                    protection: Some(_),
+                    ..
+                } | Command::ProtectPosition { .. }
+                    | Command::CancelProtection { .. }
+                    | Command::ConditionalDetail { .. }
+            )
+        {
+            return Err(Error::unsupported("仅事件策略模式支持条件单"));
+        }
         // 恢复和暂停期间仍可核单。只读请求不引导连接，不创建委托，也不赋予发送权限。
         if self.assignment.base.is_some() && *symbol != self.assignment.symbol {
             return Err(Error::invalid("组合增强只能操作绑定合约"));
@@ -650,18 +647,11 @@ impl Port<'_> {
                 let q = a.order_quote(&b, symbol, self.quote, false)?;
                 let (tick, lots) = a.instrument_exit_rules(symbol, q.price_tick)?;
                 let _gate = a.residents.gate.blocking_read();
-                if let Some(base) = &self.assignment.base {
-                    a.ledger
-                        .lock()
-                        .check_increment(symbol, base.target, quantity)?;
-                    if long != (base.target > 0.) || a.conditional.symbols().contains(symbol) {
-                        return Err(Error::invalid("增强实例只能保护未分配的增量仓位"));
-                    }
-                }
                 let id = plan.id.clone();
                 self.check(false)?;
                 a.protect_position(
-                    self.source(),
+                    owner,
+                    &self.permit,
                     symbol,
                     long,
                     quantity,
@@ -674,7 +664,7 @@ impl Port<'_> {
             Command::CancelProtection { group_id } => {
                 let _gate = a.residents.gate.blocking_read();
                 self.check(false)?;
-                a.cancel_protection(self.source(), &group_id)?;
+                a.cancel_protection(owner, &self.permit, &group_id)?;
                 Ok(json!({"group_id":group_id}))
             }
             _ => Err(Error::invalid("不是交易指令")),

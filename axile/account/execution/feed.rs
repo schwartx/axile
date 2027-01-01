@@ -1,6 +1,6 @@
 //! 交易算法订阅的逐笔行情与决策快照。
 use super::{driver::Run, executor::Executor};
-use crate::runtime::{conditional::Plan, price::PriceData};
+use crate::runtime::price::PriceData;
 use axile_accounting::engine::{TradingApi, TradingEvent};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -70,7 +70,7 @@ impl Streams {
     fn get(&self, symbol: &str) -> Option<SharedFeed> {
         self.0.lock().unwrap().get(symbol).cloned()
     }
-    pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<Arc<Decision>> {
+    pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<Arc<PriceData>> {
         let feed = self.get(symbol)?;
         let feed = feed.lock().unwrap();
         if feed.api.owner().instance.get() != leg {
@@ -107,20 +107,6 @@ impl Streams {
 }
 
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
-pub struct Decision {
-    pub quote: PriceData,
-    pub protection: Option<Plan>,
-}
-
-impl From<PriceData> for Decision {
-    fn from(quote: PriceData) -> Self {
-        Self {
-            quote,
-            protection: None,
-        }
-    }
-}
-
 pub struct Feed {
     api: TradingApi,
     engine: Arc<Executor>,
@@ -130,7 +116,7 @@ pub struct Feed {
     serial: u64,
     streams: HashMap<u64, VecDeque<Arc<PriceData>>>,
     market: Option<VecDeque<MarketTrade>>,
-    decisions: HashMap<u64, Arc<Decision>>,
+    decisions: HashMap<u64, Arc<PriceData>>,
 }
 
 impl Feed {
@@ -255,7 +241,7 @@ impl Feed {
         };
         Ok(Some(0.))
     }
-    pub(super) fn remember(&mut self, ticket: u64, decision: Decision) {
+    pub(super) fn remember(&mut self, ticket: u64, decision: PriceData) {
         self.decisions.insert(ticket, Arc::new(decision));
     }
     pub fn forget(&mut self, ticket: u64) {

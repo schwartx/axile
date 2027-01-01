@@ -18,7 +18,7 @@ enum AxileOperation { AX_START=0, AX_QUOTE=1, AX_PROGRESS=2, AX_ORDER=3, AX_LIMI
        AX_WAIT_QUOTE=10, AX_TIMER=11, AX_TRADE=12, AX_TRACE=13, AX_FINISH=14,
        AX_ORDERS=15, AX_TRADES=16, AX_STREAM_OPEN=17, AX_STREAM_CLOSE=18,
        AX_MARKET_TRADE=19, AX_VOLUME=20, AX_MEMORY=21, AX_CLOCK=22, AX_EXERCISE=23, AX_WAKE=24,
-       AX_PROTECTED=25, AX_PROTECT_POSITION=26, AX_CANCEL_PROTECTION=27, AX_CONDITIONAL_DETAIL=28, AX_DIRECT=29, AX_RESIDENT=30 };
+       AX_DIRECT=29, AX_RESIDENT=30 };
 /* AX_TIMER accepts a monotonic deadline, or deadline=0 and one JSON member:
    {"due_us":Unix microseconds}, {"after_us":duration}, or {"minutes":open trading minutes}.
    The normal request cancellation and task deadline still apply. */
@@ -64,7 +64,7 @@ typedef struct {
    ends the instance and withdraws all outstanding requests. */
 typedef struct {
     uint32_t abi, size;
-    /* JSON object for MEMORY writes, EXERCISE, conditional operations and structured TRACE, empty otherwise.
+    /* JSON object for MEMORY writes, EXERCISE, resident commands and structured TRACE, empty otherwise.
        on_event returns borrowed JSON for variable-length results (see SDK). */
     int32_t (*submit)(uint64_t token, const AxileRequestV1 *, AxileBytes json);
     int32_t (*withdraw)(uint64_t token, uint64_t request_id);

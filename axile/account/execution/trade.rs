@@ -1,18 +1,11 @@
-//! 组合交付目标和持仓保护声明。账户确认执行启动后才提交保护。
+//! 组合负责计算目标，确认启动后记录目标快照。
 use super::{db, Account, Control, Error, Result};
 use super::{driver, planning};
-use crate::runtime::conditional::PositionPlan;
 use axile_accounting::conclusion;
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
-
-struct Rebalance {
-    portfolio: i64,
-    snapshot: Value,
-    protections: Vec<PositionPlan>,
-}
 
 pub(super) struct Trade<'a> {
     account: &'a Account,
@@ -214,22 +207,9 @@ impl<'a> Trade<'a> {
         if db::start(&account.path, &start)? != true {
             return Ok(None);
         }
-        if supplement {
-            account.inherit_takeovers(self.key)?;
-        }
-        if let Some(Rebalance {
-            portfolio,
-            mut snapshot,
-            protections,
-        }) = rebalance
-        {
+        if let Some(mut snapshot) = rebalance {
             snapshot["calculated_at"] = json!(account.clock.now());
             db::append_account_target(&account.path, &snapshot)?;
-            // 只有启动事务确认未取消、补发仍有效，并继承本链接管记录后，声明才能生效。
-            if !protections.is_empty() {
-                self.checkpoint()?;
-                account.protect_strategy(self.key, portfolio, protections)?;
-            }
         }
         self.bind()?;
         account.progress(self.key, "snapshot");
@@ -252,7 +232,7 @@ impl<'a> Trade<'a> {
         outcome.map(|(request, _)| Some(request))
     }
 
-    fn rebalance(&mut self, config: &Value, market: &MarketSession) -> Result<Rebalance> {
+    fn rebalance(&mut self, config: &Value, market: &MarketSession) -> Result<Value> {
         let account = self.account;
         account.require_portfolio()?;
         let context = db::portfolio_operation(
@@ -274,7 +254,7 @@ impl<'a> Trade<'a> {
         // Even a constant target needs a reconciled account snapshot for sizing.
         account.broker()?.initial_assets(self.key, false)?;
         self.checkpoint()?;
-        let mut raw = (account.strategy.portfolio)(
+        let raw = (account.strategy.portfolio)(
             account,
             code,
             Some(self.key),
@@ -320,16 +300,7 @@ impl<'a> Trade<'a> {
             self.facts["stock_session"] =
                 json!({"phase":market.phase,"trading_day":market.day.to_string()});
         }
-        let protections = raw
-            .get_mut("protections")
-            .map(|requests| serde_json::from_value(requests.take()))
-            .transpose()?
-            .unwrap_or_default();
-        Ok(Rebalance {
-            portfolio,
-            snapshot,
-            protections,
-        })
+        Ok(snapshot)
     }
 
     fn execute(

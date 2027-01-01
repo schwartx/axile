@@ -7,7 +7,6 @@ use super::{
 use crate::runtime::trace::observe;
 use crate::runtime::{
     broker::Placement,
-    conditional::Source,
     price::{validation, PriceData},
     quota::charge::Meter,
     Account, Error, Result,
@@ -325,7 +324,7 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
         .streams
         .decision(symbol, cmd.leg, sub.intent)
         .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
-    a.submission_quote(&run.broker, symbol, Some(&decision.quote), sub, tick)?;
+    a.submission_quote(&run.broker, symbol, Some(&decision), sub, tick)?;
     authorize(run, cmd, None)?;
     Ok(())
 }
@@ -334,25 +333,15 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let plan = b
-        .host
-        .streams
-        .decision(symbol, cmd.leg, sub.intent)
-        .and_then(|d| d.protection.clone());
-    let (conversion, instrument, algorithm, tick, reduction_id, protection) = {
+    let (conversion, instrument, algorithm, tick, reduction_id) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
-        let protection = match plan {
-            Some(plan) => Some((plan, s.exit_rules()?.1)),
-            None => None,
-        };
         (
             s.conversion.as_deref().cloned(),
             s.instrument.clone(),
             s.name.clone(),
             s.tick,
             s.reduction_id.clone(),
-            protection,
         )
     };
     let (contract, multiplier) = pricing::submission_contract(&a, sub, instrument.as_ref())?;
@@ -361,18 +350,6 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let charge =
         Meter::new(&run.session).acquire("place_order", Some(symbol), None, Some(cmd.ticket))?;
     let tick = tick.unwrap_or_default();
-    let group = protection
-        .map(|p| {
-            a.attach(
-                p,
-                Source::Execution(&run.key),
-                &algorithm,
-                symbol,
-                tick,
-                sub,
-            )
-        })
-        .transpose()?;
     let admitted = clock.monotonic();
     let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
     if let Some(id) = reduction_id {
@@ -399,29 +376,14 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             send_wait_seconds = clock.monotonic() - admitted
         );
         check_order(run, cmd, sub, &a, tick)?;
-        a.authorize_parent(
-            Source::Execution(&run.key),
-            symbol,
-            run.inputs.trigger == "empty_positions",
-            group.as_deref(),
-            id,
-            sub,
-            || run.engine.driver(),
-            |driver, book| {
-                let _view = b.portfolio_orders(Some(symbol))?;
-                if group.is_some() {
-                    book.attach_parent(symbol, cmd.ticket)?;
-                }
-                driver
-                    .begin_send(book, &run.key, cmd, id, multiplier, clock.monotonic())
-                    .map_err(|f| Error::blocked(&f.code, f.message))
-            },
-        )
+        let driver = run.engine.driver();
+        let mut book = a.ledger.lock();
+        let _view = b.portfolio_orders(Some(symbol))?;
+        driver
+            .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
+            .map_err(|f| Error::blocked(&f.code, f.message))
     };
     a.place_order(b, charge, placement, before, |result| {
-        if let Some(group) = &group {
-            a.parent_receipt(group, &result)?;
-        }
         result.map_err(|(_, e)| e)
     })
 }

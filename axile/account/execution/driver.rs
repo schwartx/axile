@@ -1,7 +1,6 @@
 //! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
-use super::{executor::Executor, feed::Decision, planning::Inputs, Control};
+use super::{executor::Executor, planning::Inputs, Control};
 use crate::runtime::{
-    conditional::ExitRules,
     quota::{counters::Counters, session::Session},
     Account, Error, Result,
 };
@@ -24,16 +23,7 @@ pub(super) struct AlgorithmState {
     pub rejection: Option<axile_accounting::sizing::Sizing>,
     pub option: Option<(String, String)>,
     pub tick: Option<f64>,
-    pub exit_lots: Option<ExitRules>,
     pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
-}
-
-impl AlgorithmState {
-    pub(super) fn exit_rules(&self) -> Result<(f64, ExitRules)> {
-        self.tick
-            .zip(self.exit_lots.clone())
-            .ok_or_else(|| Error::invalid("当前合约缺少保护最小价位或退出交易规则"))
-    }
 }
 
 pub enum Response {
@@ -114,7 +104,7 @@ impl Leg {
         &self,
         intent: Intent,
         deadline: Option<f64>,
-        decision: Option<Decision>,
+        decision: Option<super::price::PriceData>,
     ) -> Result<u64> {
         let engine = &self.run.engine;
         let mut feed = self.feed.lock().unwrap();
@@ -216,7 +206,7 @@ impl Leg {
             super::planning::algorithm(&self.run, self.symbol())?,
             &quote.payload(),
         )?;
-        let ticket = self.request(Intent::Submit(order), None, Some(quote.into()))?;
+        let ticket = self.request(Intent::Submit(order), None, Some(quote))?;
         self.run.control.wake.notify_one();
         Ok(ticket)
     }
@@ -321,13 +311,9 @@ impl Run {
                 drop(book);
                 drop(driver);
                 let account = self.broker.account()?;
-                let taken = account.route_bases(self, candidates).await?;
-                // 规划前已接管、撤单后重算和同一补发链，都不能再启动该合约的算法。
-                let mut driver = self.engine.driver();
+                account.route_bases(self, candidates).await?;
+                let driver = self.engine.driver();
                 for (symbol, _) in super::planning::tradable(candidates) {
-                    if taken.contains(symbol) {
-                        driver.preempt(symbol);
-                    }
                     if let Some((initial, target)) = driver.planned_position(symbol) {
                         account.residents.publish(
                             symbol,
@@ -552,7 +538,6 @@ pub(super) fn drive(
     if engine.driver().has_subscription() {
         run.broker.host.streams.clear();
         let result = account.set_execution_symbols(&[]);
-        account.conditional.wake.notify_one();
         if result.is_err() {
             // @trace 结束执行行情订阅失败
             trace!();

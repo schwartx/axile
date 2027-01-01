@@ -64,10 +64,10 @@ impl Resident {
         self.session.managed.get(key).map(|r| r.owner.as_str())
     }
 
-    // 连接恢复逐合约认领，调仓交接整户认领。范围内全部核清后才更新归属。
-    pub fn preserve_exits<'a>(
+    // 重连后逐合约核实保护退出的归属，全部核清后才更新。
+    pub fn restore_exits<'a>(
         &mut self,
-        symbol: Option<&str>,
+        symbol: &str,
         exits: impl IntoIterator<Item = (Key, &'a str, bool, f64)>,
     ) -> LedgerResult<()> {
         let mut verified = std::collections::HashSet::new();
@@ -78,22 +78,15 @@ impl Resident {
                 OrderSide::BuyClose
             };
             self.verify_account_order(&key, intent, side, quantity)?;
-            if symbol.is_some_and(|s| s != key.0)
-                || self.managed_owner(&key).is_some()
-                || !verified.insert(key)
-            {
+            if symbol != key.0 || self.managed_owner(&key).is_some() || !verified.insert(key) {
                 return Err(invalid("保护退出委托归属冲突"));
             }
         }
         for key in &verified {
             self.restore_close(key);
         }
-        if let Some(symbol) = symbol {
-            self.session.protected_exits.retain(|k| k.0 != symbol);
-            self.session.protected_exits.extend(verified);
-        } else {
-            self.session.protected_exits = verified;
-        }
+        self.session.protected_exits.retain(|k| k.0 != symbol);
+        self.session.protected_exits.extend(verified);
         Ok(())
     }
 
@@ -284,28 +277,6 @@ impl Resident {
             if !available.is_finite() || !used.is_finite() || used > available + 1e-9 {
                 return Err(runtime("可用资金不足以覆盖在途开仓与本笔保证金"));
             }
-        }
-        Ok(())
-    }
-
-    /// 已持仓保护扣除尚未成交的减仓。附单时 quantity 为零，要求本次新开全部属于增量。
-    pub fn check_increment(&self, symbol: &str, target: f64, quantity: f64) -> LedgerResult<()> {
-        let (net, ..) = self
-            .reconciled_position(symbol)
-            .ok_or_else(|| runtime("增强合约尚未核清"))?;
-        let mut available = (net - target) * target.signum();
-        for key in self.session.active_keys().filter(|k| k.0 == symbol) {
-            let order = self
-                .session
-                .managed
-                .get(key)
-                .ok_or_else(|| runtime("同合约存在其他来源的委托"))?;
-            if order.side.closing() {
-                available -= self.managed_remaining(key);
-            }
-        }
-        if available + 1e-9 < quantity {
-            return Err(invalid("增强保护不能占用底仓或补回底仓的开仓单"));
         }
         Ok(())
     }

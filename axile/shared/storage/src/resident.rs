@@ -123,30 +123,13 @@ pub fn assign(
     Ok(())
 }
 
-// 交接中仍需用原归属核对保护和迟到的成交，旧实例不能重新启动或落下新的意图。
-pub fn withdraw_base(path: &str, account: i64, owner: &str) -> Result<(), AnalysisError> {
-    let db = writer_scope::open_writer(Path::new(path))?;
-    if withdraw_assignments(&db, account, Some(owner))? != 1 {
-        return Err(conflict());
-    }
-    Ok(())
-}
-
-fn withdraw_assignments(
-    db: &Connection,
-    account: i64,
-    owner: Option<&str>,
-) -> Result<usize, AnalysisError> {
-    db.execute(
-        "UPDATE resident_state SET assignment=json_set(assignment,'$.retiring',json('true')),checkpoint=NULL
-         WHERE account_id=?1 AND (?2 IS NULL OR (owner=?2 AND json_type(assignment,'$.base')='object'))",
-        params![account,owner],
-    ).map_err(sql)
-}
-
 // 与清仓受理同一事务。策略和增强都保留原归属用于核单，旧回调和检查点一并失效。
 pub(crate) fn stop_for_clear(db: &Connection, account: i64) -> Result<(), AnalysisError> {
-    withdraw_assignments(db, account, None)?;
+    db.execute(
+        "UPDATE resident_state SET assignment=json_set(assignment,'$.retiring',json('true')),checkpoint=NULL
+         WHERE account_id=?1",
+        [account],
+    ).map_err(sql)?;
     Ok(())
 }
 
@@ -341,7 +324,6 @@ impl Decision {
         let changed = ["broker_type", "market", "account_config", "portfolio_id"]
             .iter()
             .any(|&key| patch.get(key).is_some_and(|value| value != &current[key]));
-        // 单轮调仓也能留下独立运行的保护组，不能按常驻实例数量推断账户无人占用。
         if self.mode != next.mode || changed {
             return Handoff::Account;
         }
@@ -389,7 +371,6 @@ impl Handoff {
     ) -> Result<(), AnalysisError> {
         let release =
             |symbol: Option<&str>| -> Result<(), AnalysisError> {
-                crate::conditional::require_inactive_for(connection, account, symbol)?;
                 require_inactive_for(connection, account, symbol)?;
                 connection.execute(
                 "DELETE FROM resident_state WHERE account_id=?1 AND (?2 IS NULL OR symbol=?2)",
@@ -398,7 +379,10 @@ impl Handoff {
                 Ok(())
             };
         match self {
-            Self::Account => release(None),
+            Self::Account => {
+                crate::conditional::require_inactive(connection, account)?;
+                release(None)
+            }
             Self::Contracts(symbols) => symbols.iter().try_for_each(|s| release(Some(s))),
         }
     }

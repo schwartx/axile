@@ -143,12 +143,7 @@ impl Account {
         }
         // 配置队列和终止锁已经挡住新指令。先收齐旧回执，再释放交接锁查询柜台。
         drop(self.residents.gate.blocking_write());
-        if self
-            .conditional
-            .symbols()
-            .iter()
-            .any(|s| handoff.includes(s))
-        {
+        if matches!(handoff, Handoff::Account) && self.conditional.has_active() {
             return Err(Error::invalid("仍有生效的条件单，禁止切换交易归属"));
         }
         // 无旧常驻归属时允许离线修正连接配置。提交事务仍会复查保护组和委托。
@@ -263,22 +258,6 @@ impl Account {
         Ok(assignment)
     }
 
-    // 调用方持有交接写锁，已进入发送区的回执都已收齐。
-    pub(super) fn withdraw_base(&self, a: &Assignment) -> Result<()> {
-        if a.retiring {
-            return Ok(());
-        }
-        store::withdraw_base(&self.path, self.account_id, &a.owner)?;
-        if let Some(entry) = self.residents.instances.lock().unwrap().get_mut(&a.symbol) {
-            Arc::make_mut(&mut entry.assignment).retiring = true;
-            if let Some(h) = entry.slot.take() {
-                h.stop();
-            }
-        }
-        self.notify(Topic::Basic);
-        Ok(())
-    }
-
     pub(super) fn retire_resident(&self, a: &Assignment) -> Result<()> {
         store::retire(&self.path, self.account_id, &a.owner)?;
         if let Some(e) = self.residents.instances.lock().unwrap().remove(&a.symbol) {
@@ -300,12 +279,6 @@ impl Account {
             let a: Assignment = serde_json::from_value(row["assignment"].clone())?;
             let mut checkpoint: Option<Checkpoint> =
                 serde_json::from_value(row["checkpoint"].clone())?;
-            if let (Some(c), Some(cutoff)) = (
-                &mut checkpoint,
-                row["assignment"]["timer_cutoff_us"].as_i64(),
-            ) {
-                c.expire_through(cutoff);
-            }
             if let (Some(c), Some(cutoffs)) =
                 (&mut checkpoint, row["assignment"].get("timer_cutoffs"))
             {
@@ -416,7 +389,7 @@ impl Account {
                     "health": entry.and_then(|e| e.slot.as_ref().map(|s|s.health()).or_else(||e.failed.clone())),
                     "error": waiting.get(symbol).map(String::as_str).or_else(|| entry.and_then(|e| {
                         match (e.assignment.retiring, e.assignment.base.is_some()) {
-                            (true, true) => Some("原增强已撤权，等待组合核清保护并接回合约"),
+                            (true, true) => Some("清仓已撤回增强权限，等待核清委托与持仓"),
                             (true, false) => Some("策略已停止，保留原归属核对委托和持仓"),
                             _ => e.error.as_deref(),
                         }

@@ -5,42 +5,74 @@ import json
 
 import pytest
 
-from axile.algorithms.core.context import AlgorithmContext
+from axile.algorithms.algorithm_loading import get_algorithm_directories, set_algorithm_directories
 from axile_protocol import account_pb2 as pb
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows
 from tests.workflows.test_account_rpc import account_rpc, when_idle
 from tests.workflows.test_execution_lifecycle import snapshot
-from tests.workflows.test_virtual_broker import assets, finish
+from tests.workflows.test_virtual_broker import assets
 from tests.workflows.test_virtual_broker import market_push as market_push
 from tests.workflows.test_virtual_broker import portfolio as portfolio
 
-submit_entry = AlgorithmContext.submit
+STRATEGY = """
+def create(symbol, params, rules):
+    return Strategy()
 
 
-async def protected_buy(ctx, **kwargs):
-    kwargs = {"price": ctx.quote.active}
-    kwargs["quantity"] = 2
-    await submit_entry(ctx, **kwargs)
-    plan = {
-        "id": "protected-buy",
-        "rules": [
-            {"kind": "take_profit", "ticks": 3},
-            {"kind": "stop_loss", "ticks": 5},
-            {"kind": "exit_at", "trading_minutes": 1},
-        ],
-    }
-    kwargs["quantity"] = 3
-    await ctx.submit_protected(plan, **kwargs)
-    plan["rules"][1]["ticks"] = 1500  # 无效止损不能阻断同组的定时退出
-    kwargs["quantity"] = 5
-    return await ctx.submit_protected(dict(plan, id="second"), **kwargs)
+class Strategy:
+    def on_event(self, event, api):
+        if event["kind"] == "reconciled":
+            self.started = bool(event["data"]["checkpoint"])
+            api.subscribe(["rb2705"])
+        elif event["kind"] == "quote" and not getattr(self, "started", False):
+            self.started = True
+            api.checkpoint({"started": True})
+            api.buy_open(2, 10, intent="base")
+            for key, qty, stop in [("protected-buy", 3, 5), ("second", 5, 1500)]:
+                plan = {"id": key, "rules": [
+                    {"kind": "take_profit", "ticks": 3},
+                    {"kind": "stop_loss", "ticks": stop},
+                    {"kind": "exit_at", "trading_minutes": 1}
+                ]}
+                api.buy_open(qty, 10, intent=key, protection=plan)
+"""
 
 
-async def activated_groups(stub, clock):
+@pytest.fixture
+def strategy(tmp_path):
+    path = tmp_path / "example"
+    path.mkdir()
+    manifest = dict(
+        id="test.exit",
+        version="1",
+        kind="strategy",
+        lifecycle="resident",
+        language="python",
+        library="plugin.py",
+        entry="create",
+        abi_min=1,
+        abi_max=1,
+        required=["conditional"],
+        schema="params.json",
+    )
+    (path / "plugin.json").write_text(json.dumps(manifest))
+    (path / "plugin.py").write_text(STRATEGY)
+    (path / "params.json").write_text('{"type":"object","properties":{},"additionalProperties":false}')
+    original = get_algorithm_directories()
+    set_algorithm_directories([tmp_path])
+    try:
+        yield
+    finally:
+        set_algorithm_directories(original)
+
+
+async def activated_groups(stub, clock, portfolio):
     async with asyncio.timeout(6):
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_DETAIL)
-        while frame.conditional_summary.monitoring != 5:
+        while frame.conditional_summary.monitoring != 5 or any(
+            row["state"] != "terminal" for row in rows(portfolio, "resident_order")
+        ):
             clock.advance_to(clock.time_us() + 100_000)
             await asyncio.sleep(0.01)
             frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_DETAIL)
@@ -51,20 +83,27 @@ async def activated_groups(stub, clock):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "portfolio", [{"algorithm": {"method": "PERSISTENT-MAKER", "params": {}}}], indirect=True
+    "portfolio",
+    [
+        {
+            "decision": {
+                "mode": "strategy",
+                "strategy": {"plugin": "test.exit", "params": {}, "max_order": 5, "max_position": 10},
+            }
+        }
+    ],
+    indirect=True,
 )
-async def test_protection_survives_account_restart_without_client_sync(portfolio, monkeypatch):
-    monkeypatch.setattr(AlgorithmContext, "submit", protected_buy)
-    async with account_rpc(portfolio) as (stub, _, clock, _):
+@pytest.mark.usefixtures("strategy")
+async def test_protection_survives_account_restart_without_client_sync(portfolio):
+    async with account_rpc(portfolio, scheduled=True) as (stub, _, clock, _):
         await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
-        buy = pb.ExecuteRequest(command_id="buy", kind=pb.ExecuteRequest.REBALANCE, trigger_source="manual")
-        await finish(stub, clock, await when_idle(stub.Execute, buy))
-        await activated_groups(stub, clock)
+        await activated_groups(stub, clock, portfolio)
     history = portfolio.with_name("history.db")
     request = dict(action="export", snapshot=str(history), end_us=1_898_000_000_000_000)
     native_store_call(portfolio, "transfer_data", request)
     assert not rows(history, "conditional_group")
-    async with account_rpc(portfolio) as (stub, _, clock, _):
+    async with account_rpc(portfolio, scheduled=True) as (stub, _, clock, _):
         clock.advance_to(clock.time_us() + 62_000_000)
         async with asyncio.timeout(6):
             while rows(portfolio, "conditional_group"):
@@ -72,7 +111,6 @@ async def test_protection_survives_account_restart_without_client_sync(portfolio
                 await asyncio.sleep(0.02)
         audits = sorted(rows(portfolio, "conditional_audit"), key=lambda row: row["group_id"])
         assert [r["group_id"] for r in audits] == ["protected-buy", "second"]
-        assert [r["taken"] for r in audits] == [1, 1]
         docs = [json.loads(r["document"]) for r in audits]
         assert [(len(g["exits"]), g["closed"]) for g in docs] == [(1, 3), (1, 5)]
         (base,) = (await assets(stub)).positions

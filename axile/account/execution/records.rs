@@ -241,12 +241,8 @@ impl Account {
     pub(super) fn commit(&self, request: &mut Value) -> Result<()> {
         loop {
             db::await_execution_trades(&self.path, request)?;
-            let result = {
-                // 等待期间可以正常接管。提交时只保留尚未被接管且持仓未变的合约。
-                let _guard = self.prepare_base_commit(request)?;
-                db::commit_execution_state(&self.path, request)
-            };
-            match result {
+            self.prepare_base_commit(request);
+            match db::commit_execution_state(&self.path, request) {
                 Ok(_) => return Ok(()),
                 Err(error) if error.code == "EXECUTION_WRITE_BUSY" => {
                     self.clock.sleep(std::time::Duration::from_secs(1))

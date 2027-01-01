@@ -246,34 +246,17 @@ struct Leg {
     side_goal: Option<f64>,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Retirement {
-    #[default]
-    Active,
-    Reduction,
-    Protection,
-}
-
 /// 实例独占的委托、等待与逐笔游标，不包含调仓目标和定量规则。
 #[derive(Default)]
 struct OrderSession {
     id: u64,
     returned: bool,
-    retirement: Retirement,
+    retiring: bool,
     leave: std::collections::HashMap<u64, LeaveOrder>,
     waits: Vec<orders::Wait>,
     operations: VecDeque<orders::Operation>,
     fills_read: HashSet<usize>,
     next_check: Option<f64>,
-}
-
-impl OrderSession {
-    fn retiring(&self) -> bool {
-        self.retirement != Retirement::Active
-    }
-    fn preempted(&self) -> bool {
-        self.retirement == Retirement::Protection
-    }
 }
 
 struct TradingInstance {
@@ -582,40 +565,14 @@ impl Driver {
 
     /// 先撤回原插件权限，再把指定合约交还原有撤单、补查成交与重新定量流程。
     /// 首次交接返回 true，撤单后重新定量的同一合约不再重复扫描。
-    pub fn reclaim(&mut self, book: &mut Resident, symbol: &str) -> bool {
+    pub fn reclaim(&mut self, book: &mut Resident, symbol: &str) {
         if !book.session.execution.reclaim.insert(symbol.into()) {
-            return false;
+            return;
         }
         self.prechecked = false;
         self.sweep = None;
         self.handoff = true;
         self.stage = Stage::Sweep;
-        true
-    }
-
-    pub fn can_accept_base(&self, symbol: &str) -> bool {
-        !self.clearing
-            && self.stop.is_none()
-            && self.jobs.iter().any(|j| {
-                j.instance.symbol == symbol
-                    && !j.instance.option
-                    && j.reduction.is_none()
-                    && j.instance.error.is_none()
-            })
-    }
-
-    pub fn defer_base(&mut self, symbol: &str, reason: &str) {
-        if let Some(i) = self.jobs.iter().position(|j| j.instance.symbol == symbol) {
-            let target = self.base_target(symbol).map(|t| t.0);
-            self.jobs.remove(i);
-            self.rejections.push((
-                symbol.into(),
-                target,
-                "COMMON.TARGET.PREEMPTED".into(),
-                reason.into(),
-                true,
-            ));
-        }
     }
 
     pub fn respond(
@@ -660,7 +617,7 @@ impl Driver {
         instance.orders.waits.clear();
         let pending = instance.pending.is_some();
         if let Some(f) = failure {
-            if instance.orders.retiring() {
+            if instance.orders.retiring {
                 if let Some(r) = self
                     .jobs
                     .iter_mut()
@@ -680,18 +637,6 @@ impl Driver {
         self.require(run)?;
         self.stop.get_or_insert(cancel);
         Ok(())
-    }
-
-    fn withdrawn(&self, book: &Resident, cmd: &Command) -> LedgerResult<bool> {
-        if cmd.leg == 0 {
-            return Ok(false);
-        }
-        let orders = &self.instance(cmd.leg)?.orders;
-        let key = match &cmd.action {
-            Action::Cancel(k, _) | Action::Reconcile(k) | Action::Trades(k) => Some(k),
-            _ => None,
-        };
-        Ok(orders.preempted() && !orders.cleaning(book, key))
     }
     /// 报撤进入额度队列、重新获准和实际发送共用同一份意图。已终态的撤单无需再发。
     fn check_command(
@@ -724,9 +669,7 @@ impl Driver {
                 "发送意图已失效",
             ));
         };
-        if (job.orders.preempted() && !job.orders.cleaning(book, cancel))
-            || (cancel.is_none() && (job.orders.returned || job.orders.retiring()))
-        {
+        if cancel.is_none() && (job.orders.returned || job.orders.retiring) {
             return Err(Failure::blocked("COMMON.EXECUTION.CANCELLED", "策略已退出"));
         }
         let remaining = Self::budget(op.deadline.min(limit), now)?;

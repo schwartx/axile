@@ -301,10 +301,7 @@ def run_account_portfolio(owner: StrategyAccount, code, key, options):
         if key:
             raise
         return {"error": exc.result(), "output": output or {}}
-    result = {**to_payload(target, mode="json"), "output": output or {}}
-    if key and not options.get("preview") and not options.get("trial") and context._protections:
-        result["protections"] = context._protections
-    return result
+    return {**to_payload(target, mode="json"), "output": output or {}}
 
 
 __all__ = [

@@ -31,18 +31,6 @@ pub trait Execution {
         deadline: Option<f64>,
         quote: Option<PriceData>,
     ) -> Result<u64>;
-    fn protected(
-        &mut self,
-        _order: axile_accounting::engine::QuoteRequest,
-        _deadline: Option<f64>,
-        _quote: PriceData,
-        _plan: Value,
-    ) -> Result<u64> {
-        Err(Error::unsupported("离线回放不支持账户保护"))
-    }
-    fn protection(&self, _op: u32, _input: Value) -> Result<Value> {
-        Err(Error::unsupported("离线回放不支持账户保护"))
-    }
     fn withdraw(&mut self, ticket: u64);
     fn watch(&mut self, r: &Request) -> Result<Watch>;
 }
@@ -275,7 +263,7 @@ impl Task {
     ) -> Result<()> {
         if matches!(
             r.op,
-            LIMIT | MARKET | DIRECT | PROTECTED | PREPARE_REPLACE | CANCEL | REPLACE
+            LIMIT | MARKET | DIRECT | PREPARE_REPLACE | CANCEL | REPLACE
         ) {
             let (op, handle, quantity, price, deadline) =
                 (r.op, r.handle, r.quantity, r.price, r.deadline);
@@ -335,9 +323,6 @@ impl Task {
         let e = &mut self.event;
         match r.op {
             CLOCK => (),
-            PROTECT_POSITION | CANCEL_PROTECTION | CONDITIONAL_DETAIL => {
-                *data = host.protection(r.op, input)?
-            }
             EXERCISE if self.instance.plan.exercise => {
                 let (action, qty, check, interval) =
                     serde_json::from_value(input["request"].clone())?;
@@ -399,13 +384,12 @@ impl Task {
                 }
                 order(e, &row);
             }
-            LIMIT | MARKET | DIRECT | PROTECTED | REPLACE => {
+            LIMIT | MARKET | DIRECT | REPLACE => {
                 let quote = match quote {
                     Some(q) => *q,
                     None => host.quote()?,
                 };
-                let market =
-                    r.op == MARKET || matches!(r.op, REPLACE | DIRECT | PROTECTED) && r.market != 0;
+                let market = r.op == MARKET || matches!(r.op, REPLACE | DIRECT) && r.market != 0;
                 if r.op == DIRECT {
                     use axile_accounting::engine::{OrderPrice, OrderRequest, OrderSide};
                     let side = match input["side"].as_str() {
@@ -437,9 +421,6 @@ impl Task {
                     market,
                     r.retain != 0,
                 );
-                if r.op == PROTECTED {
-                    return host.protected(order, r.deadline(), quote, input).map(Some);
-                }
                 let intent = if r.op == REPLACE {
                     Intent::Replace(r.handle, order)
                 } else {

@@ -89,7 +89,7 @@ Python 和 Rust 使用同名接口。算法原有 `until(deadline)` 仍接收单
 }
 ```
 
-独立策略使用 `kind=strategy`，组合增强使用 `kind=algorithm`。两者都使用 `lifecycle=resident`，不要求 method。仅增强算法可声明 `target`。可额外声明 `depth`、`market`、`timer`、`trace` 和 `conditional`。能力声明用于筛选兼容性，交易仍须逐笔授权。
+独立策略使用 `kind=strategy`，组合增强使用 `kind=algorithm`。两者都使用 `lifecycle=resident`，不要求 method。仅增强算法可声明 `target`，仅独立策略可声明 `conditional`。两者均可声明 `depth`、`market`、`timer` 和 `trace`。能力声明用于筛选兼容性，交易仍须逐笔授权。
 
 Python 入口返回带有 `on_event(event, api)` 的对象，回调可同步或异步。以下账户策略订阅两个合约并核对上次委托，不产生交易。
 
@@ -129,7 +129,7 @@ Rust 实现 [Resident](rust/src/resident.rs) 并调用 `axile_plugin_sdk::export
 - 交易与查询返回请求编号，稍后的 `receipt.data` 包含 `request_id` 和 `result`。成功时读取 `ok` 和 `value`，失败时读取 `code`、`message` 和已受理子单 `accepted`。回执继承请求的交易授权和截止时间。原授权已失效的回执仍可用于核单，不能据此继续报撤单。受理与成交分别处理。不要在当前回调里等回执。
 - Python [TradingApi](../axile/algorithms/resident.py) 的 `api.buy_open(1, price, intent=key)` 对应 `{"command":"submit","side":"buy_open","quantity":1,"price":2300,"intent":"signal-42"}`。支持 `buy_open`、`sell_open`、`buy_close`、`sell_close`。支持市价的柜台允许价格为空。业务编号在同一实例内唯一，重启仍有效。用 `cancel(order_id)` 撤单。
 - `snapshot()` 获取核清的持仓和本实例未结单，`order(order_id)` 读取当前账本的委托和成交，`intent(key)` 查询持久化的子单和成交汇总。原生请求分别为 `snapshot`、`order` 和 `intent`。Rust 的 `TradingApi::send` 也接受相同的 JSON 命令。
-- 开仓可附 `protection`，已有仓位可用 `api.protect_position(long=True, quantity=2, average=10.0, plan=plan)`。规则沿用条件单 Plan。用 `conditional_detail(group_id)` 查询或 `cancel_protection(group_id)` 撤回本实例尚可取消的保护。保护组由账户独立监控。
+- 仅独立策略可以使用条件单。开仓可附 `protection`，已有仓位可用 `api.protect_position(long=True, quantity=2, average=10.0, plan=plan)`。规则沿用条件单 Plan。用 `conditional_detail(group_id)` 查询或 `cancel_protection(group_id)` 撤回本实例尚可取消的保护。保护组由账户独立监控。
 - 带保护的开仓拆成多笔时，组编号最多 100 字节，退出规则省略 `quantity`，每组只保护对应子单的实际成交。例如 `protect` 拆成两笔后，组编号分别为 `protect-1` 和 `protect-2`。从成功回执的 `result.value.orders` 或失败回执的 `result.accepted` 读取已受理的子单和 `group_id`。若首笔触发保护，后续子单可能被拦截。先用 `intent(key)` 核对原请求，避免重复报单。
 - `set_timer(key, due_us, expires_us)` 使用 Unix 微秒，`after_timer(key, after_us, expires_us)` 相对本次事件等待指定微秒，`trading_timer(key, minutes, cutoff_us)` 按交易分钟计时。键以 `__axile_` 开头时由宿主保留。`cancel_timer`、`checkpoint(payload)`、`trace(message)` 和设置计时器一样不产生回执。插件可实现 `on_stop()` 释放资源。
 
@@ -197,9 +197,6 @@ submit 的最后一个参数为 AxileBytes。不传数据使用 (AxileBytes){0}�
 | AX_START | identity | 插件标识、版本、ABI 与声明能力。账户模式还提供 leg 和 stock_session |
 | AX_CLOCK | exchange | 读取事件的 now，单位为宿主单调秒 |
 | AX_DIRECT | exchange | 自主执行腿传入 `{"side":"BUY_OPEN"}`，方向可选 BUY_OPEN、SELL_OPEN、BUY_CLOSE、SELL_CLOSE。必须给定数量。market 为 0 时指定限价 |
-| AX_PROTECTED | exchange | 开仓主单附带 `{"plan":保护组对象}`，沿用委托数量、价格、行情引用和截止时间。保护组写入成功后才允许发送主单 |
-| AX_PROTECT_POSITION | exchange | 传入 `{"request":[long,quantity,average,保护组对象]}`，为本合约已有持仓分配保护数量 |
-| AX_CANCEL_PROTECTION、AX_CONDITIONAL_DETAIL | exchange | 传入 `{"id":"保护组编号"}`。撤销仅限当前执行来源。查询返回账户内保护组或审计记录 |
 | AX_EXERCISE | exchange | 插件导出 axile_algorithm_features 并返回 1 时使用 Driver 的行权模式。请求附带 `{"request":[action,quantity,check_value,interval]}` |
 | AX_QUOTE、AX_WAIT_QUOTE | snapshot、next_frame | timestamp 为毫秒。volume_known 和 volume_is_cumulative 说明成交量口径。details=1 返回含 bids、asks 的行情对象，每档为价格、数量对 |
 | AX_STREAM_OPEN、AX_STREAM_CLOSE | open_stream、close_stream | 非零 stream 逐帧读取，独立排队。关闭前先撤回该流的等待。零表示合并为最新行情 |

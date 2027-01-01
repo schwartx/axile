@@ -88,7 +88,7 @@ pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, Ana
     commit_execution_state(path, request)
 }
 
-// 成交可能仍在排队，不能占用账户保护组写锁等它。发布底仓时在等待之后再取得交接权。
+// 待成交写入完毕后，账户还需复核将要发布的底仓。
 pub fn await_execution_trades(path: &str, request: &Value) -> Result<(), AnalysisError> {
     if request["stage_only"] != true {
         crate::storage_connection::await_trades(Path::new(path), integer(request, "account_id")?)?;

@@ -136,9 +136,7 @@ impl Driver {
         }
         for d in self.direct.iter_mut().filter(|d| !d.done) {
             let instance = &mut d.instance;
-            if instance.orders.id == 0 && instance.orders.preempted() {
-                d.done = true;
-            } else if instance.orders.id == 0 {
+            if instance.orders.id == 0 {
                 let id = book.ticket();
                 instance.orders.id = id;
                 batch.commands.push(Command {

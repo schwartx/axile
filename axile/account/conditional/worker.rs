@@ -88,7 +88,7 @@ impl Book {
                     next.apply_prices(a, at, VecDeque::from([sample]), &mut self.prices);
                     next
                 };
-            revoke |= next.lock_decision(a, at, &mut self.unsaved);
+            revoke |= next.lock_decision(at, &mut self.unsaved);
         }
         if revoke {
             a.residents.invalidate_contract(symbol, a.clock.time_us());
@@ -113,7 +113,7 @@ impl Book {
         };
         let mut next = g.clone();
         next.apply_prices(a, now, prices, &mut self.prices);
-        if next.lock_decision(a, now, &mut self.unsaved) {
+        if next.lock_decision(now, &mut self.unsaved) {
             a.residents
                 .invalidate_contract(&g.symbol, a.clock.time_us());
             a.conditional.wake.notify_one();
@@ -122,13 +122,9 @@ impl Book {
 }
 
 impl Group {
-    fn lock_decision(mut self, a: &Account, at: i64, pending: &mut Vec<Group>) -> bool {
+    fn lock_decision(self, at: i64, pending: &mut Vec<Group>) -> bool {
         if !self.blocks_orders(at) {
             return false;
-        }
-        let run = a.execution_frame();
-        if run.kind != "clear_positions" {
-            self.record_takeover(at, run.execution_id.as_deref());
         }
         pending.push(self);
         true
@@ -444,8 +440,7 @@ impl Account {
                     return false;
                 }
                 let groups = self.conditional.book.lock().unwrap();
-                if let Err(e) = groups.claim_exits(&self.key, &mut self.ledger.lock(), Some(symbol))
-                {
+                if let Err(e) = groups.claim_exits(&self.key, &mut self.ledger.lock(), symbol) {
                     result.failed.insert(symbol.clone(), e.message);
                     return false;
                 }
@@ -480,13 +475,7 @@ impl Account {
         }
         Ok(result)
     }
-    fn repair_protection(
-        &self,
-        w: &mut Worker,
-        broker: &Broker,
-        generation: u64,
-        execution: Option<&str>,
-    ) -> Result<()> {
+    fn repair_protection(&self, w: &mut Worker, broker: &Broker, generation: u64) -> Result<()> {
         let now = self.clock.ms();
         let (recovering, keys, refresh) = {
             let b = self.conditional.book.lock().unwrap();
@@ -494,41 +483,20 @@ impl Account {
             let mut symbols = HashSet::new();
             for g in b.ready_groups().filter(|g| g.bound_key == self.key) {
                 keys.extend(g.check_keys(Some(now)));
-                if execution.is_none() {
-                    symbols.insert(g.symbol.as_str());
-                }
+                symbols.insert(g.symbol.as_str());
             }
-            // 执行中的普通委托由 Driver 负责。空闲时合并账本缺口和保护特有的补查单号。
-            let idle = execution.is_none().then(|| self.ledger.lock());
-            if let Some(book) = &idle {
-                keys.extend(book.order_gaps(|s| symbols.contains(s)));
-            }
-            (
-                idle.is_some() && !b.recovering.is_empty(),
-                keys,
-                idle.as_deref().is_some_and(Resident::needs_asset_refresh),
-            )
+            let book = self.ledger.lock();
+            keys.extend(book.order_gaps(|s| symbols.contains(s)));
+            (!b.recovering.is_empty(), keys, book.needs_asset_refresh())
         };
         if !recovering && !refresh && keys.is_empty() {
             w.next_repair = 0;
             return Ok(());
         }
-        // 取不到操作槽时也要留一次重试，不依赖浏览器、行情或下一轮调仓。
+        // 取不到操作槽时也要留一次重试，不依赖浏览器或行情推送。
         w.next_repair = now + 1000;
-        // 空闲时独占账户操作槽。执行中只查已知单号，不重置账户资产或接管调仓的收尾。
-        let (_slot, _resources) = if let Some(run) = execution {
-            let Ok(guard) = self.resources.try_lock() else {
-                return Ok(());
-            };
-            if !self.risk.executing(run) {
-                return Ok(());
-            }
-            (None, Some(guard))
-        } else {
-            let Ok(slot) = self.reserve() else {
-                return Ok(());
-            };
-            (Some(slot), None)
+        let Ok(_slot) = self.reserve() else {
+            return Ok(());
         };
         self.check_protection_generation(generation)?;
         if recovering || refresh {
@@ -543,7 +511,7 @@ impl Account {
             })?;
         }
         // 先补齐逐笔，再校准整户资产。等待账户槽期间也可能已有其他路径完成校准。
-        if !recovering && execution.is_none() {
+        if !recovering {
             broker.refresh_reconciled_assets(self, false)?;
         }
         self.conditional.wake.notify_one();
@@ -616,7 +584,6 @@ impl Account {
         let changed = b.observed != Some(cursor);
         // 回执移交会重置游标，恢复成功则通过 rules 强制核对该合约。
         b.observed = Some(cursor);
-        let run = progress.execution_id.as_deref().filter(|_| !clearing);
         let Book {
             groups,
             prices,
@@ -629,9 +596,7 @@ impl Account {
             if sending.contains(id) || recovering.contains_key(&prior.symbol) {
                 continue;
             }
-            let takeover = run.is_some_and(|r| prior.taken() && !prior.takeovers.contains(r));
-            if !takeover
-                && !prices.contains_key(id)
+            if !prices.contains_key(id)
                 && !rules.contains_key(&prior.symbol)
                 && prior.bound_key == self.key
                 && !(changed && !prior.settled())
@@ -652,7 +617,6 @@ impl Account {
             if !g.awaiting_fills {
                 g.evaluate(now, None);
             }
-            g.record_takeover(now, run);
             if &g != prior {
                 unsaved.push(g);
             }
@@ -664,9 +628,8 @@ impl Account {
             w.waiting.clear();
             return Ok(None); // 清仓结束由 execution_changed 唤醒。
         }
-        let idle = run.is_none().then_some(broker.as_ref());
-        let (updates, allocations) = b.check_coverage(self, now, idle)?;
-        b = writer.commit_changes(b, updates, allocations)?;
+        let updates = b.check_coverage(self, now, &broker)?;
+        b = writer.commit_changes(b, updates, Allocations::new())?;
         let mut queue = b
             .ready_groups()
             .filter(|g| g.dispatch_at(now).is_some_and(|t| t <= now))
@@ -697,7 +660,7 @@ impl Account {
         drop(previous);
         // 先处理已核清合约的触发和退出，再用同一业务时钟补查尚未确认的订单。
         if now >= w.next_repair {
-            self.repair_protection(w, &broker, generation, run)?;
+            self.repair_protection(w, &broker, generation)?;
         }
         let book = self.conditional.book.lock().unwrap();
         let mut next = (w.next_repair > 0).then_some(w.next_repair);

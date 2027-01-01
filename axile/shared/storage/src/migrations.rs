@@ -22,7 +22,7 @@ mod quantity_targets;
 mod single_maker;
 mod structured;
 
-pub const PUBLIC_HEAD: &str = "0062";
+pub const PUBLIC_HEAD: &str = "0063";
 pub const PRIVATE_HEAD: &str = "axon_0001";
 
 const PUBLIC_VERSION_TABLE: &str = "alembic_version";
@@ -55,7 +55,8 @@ const RATE_SOURCE_REVISION: u32 = 56;
 const ANALYSIS_SAMPLE_REVISION: u32 = 57;
 const CASH_INDEX_REVISION: u32 = 58;
 const GROUP_SNAPSHOT_REVISION: u32 = 61;
-const PUBLIC_HEAD_NUMBER: u32 = 62;
+const ALLOCATION_REVISION: u32 = 62;
+const PUBLIC_HEAD_NUMBER: u32 = 63;
 const TRADE_ROWS: &[(&str, &str)] = &[("account_trade", "account_id,trade_key")];
 const INCOME_ROWS: &[(&str, &str)] = &[("account_income_adjustment", "account_id,external_id")];
 
@@ -184,11 +185,11 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0062, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0063, private base/axon_0001",
             )
         } else {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0062",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0063",
             )
         }
     }
@@ -349,7 +350,10 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
                 return Err(invalid(format!("当前数据库版本为 {revision}，本版本仅支持从 0033 升级。请先安装 Axile v0.23.1 并完成数据库升级，再安装本版本。")));
             }
             if number > CASH_INDEX_REVISION
-                && !matches!(number, GROUP_SNAPSHOT_REVISION | PUBLIC_HEAD_NUMBER)
+                && !matches!(
+                    number,
+                    GROUP_SNAPSHOT_REVISION | ALLOCATION_REVISION | PUBLIC_HEAD_NUMBER
+                )
             {
                 return Err(invalid(format!(
                     "unsupported development database revision: {revision}"
@@ -771,19 +775,57 @@ fn move_public(
                 .map_err(sql)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
-        // 0061 开发库已按方向同步过底仓。不同副本由主键冲突拒绝升级，不猜测可平量。
-        if current.public == GROUP_SNAPSHOT_REVISION && target == PUBLIC_HEAD_NUMBER {
+        // 开发库只可带事件策略的活动保护升级。旧组合必须先按原有规则完成退出或撤销。
+        if matches!(
+            current.public,
+            GROUP_SNAPSHOT_REVISION | ALLOCATION_REVISION
+        ) && target == PUBLIC_HEAD_NUMBER
+        {
+            if connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conditional_group g WHERE NOT EXISTS (
+                    SELECT 1 FROM resident_state s WHERE s.account_id=g.account_id
+                    AND s.owner=g.execution_id AND s.symbol=''))",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql)?
+            {
+                return Err(invalid(
+                    "仍有组合或增强算法的条件单，请先用原版本核清或撤销保护再升级",
+                ));
+            }
+            if current.public == GROUP_SNAPSHOT_REVISION {
+                connection
+                    .execute_batch(crate::conditional::ALLOCATIONS)
+                    .map_err(sql)?;
+                connection
+                    .execute_batch(
+                        "
+                    INSERT INTO conditional_allocation(account_id,symbol,long,revision,floor)
+                    SELECT DISTINCT account_id,symbol,json_extract(document,'$.long'),1,
+                        json_extract(document,'$.floor') FROM conditional_group;
+                ",
+                    )
+                    .map_err(sql)?;
+            } else {
+                connection
+                    .execute_batch("ALTER TABLE conditional_allocation DROP COLUMN credits;")
+                    .map_err(sql)?;
+            }
             connection
-                .execute_batch(crate::conditional::ALLOCATIONS)
+                .execute_batch(
+                    "
+                DROP VIEW conditional_takeover;
+                DROP INDEX ix_conditional_taken;
+                DROP INDEX ix_conditional_audit_taken;
+                ALTER TABLE conditional_group DROP COLUMN takeover;
+                ALTER TABLE conditional_group DROP COLUMN taken;
+                ALTER TABLE conditional_audit DROP COLUMN takeover;
+                ALTER TABLE conditional_audit DROP COLUMN taken;
+            ",
+                )
                 .map_err(sql)?;
-            connection.execute_batch("
-                INSERT INTO conditional_allocation(account_id,symbol,long,revision,floor,credits)
-                SELECT DISTINCT account_id,symbol,json_extract(document,'$.long'),1,
-                    json_extract(document,'$.floor'),coalesce(json_extract(document,'$.floor_credits'),'{}')
-                FROM conditional_group;
-                UPDATE conditional_group SET document=json_remove(document,'$.floor','$.floor_credits',
-                    '$.pending_decision.floor','$.pending_decision.floor_credits');
-            ").map_err(sql)?;
             current.public = PUBLIC_HEAD_NUMBER;
         }
     } else {
@@ -805,7 +847,7 @@ fn move_public(
                 return Err(invalid("旧版本无法保留条件单和执行审计"));
             }
             connection
-                .execute_batch("DROP VIEW conditional_takeover; DROP TABLE conditional_audit; DROP TABLE conditional_group; DROP TABLE conditional_allocation;")
+                .execute_batch("DROP TABLE conditional_audit; DROP TABLE conditional_group; DROP TABLE conditional_allocation;")
                 .map_err(sql)?;
             current.public = CASH_INDEX_REVISION;
         }
@@ -978,7 +1020,7 @@ fn move_public(
         }
     }
     if current.public != target {
-        return Err(invalid("supported migration paths: 0033 through 0062"));
+        return Err(invalid("supported migration paths: 0033 through 0063"));
     }
     current.public = target;
     stamp(
@@ -1257,7 +1299,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0062",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0063",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {

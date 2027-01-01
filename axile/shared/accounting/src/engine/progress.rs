@@ -472,11 +472,10 @@ impl Driver {
             && self.jobs.iter().all(|job| {
                 let task = &job.target.plan;
                 let symbol = &job.instance.symbol;
-                job.instance.orders.preempted()
-                    || task.goal().is_none_or(|goal| {
-                        book.position_quantities(symbol)
-                            .is_ok_and(|p| same(p.0, goal) && task.sides_reached(p))
-                    })
+                task.goal().is_none_or(|goal| {
+                    book.position_quantities(symbol)
+                        .is_ok_and(|p| same(p.0, goal) && task.sides_reached(p))
+                })
             })
             && book.execution_orders().iter().all(|(symbol, rows)| {
                 book.settlement(
@@ -504,14 +503,14 @@ impl Driver {
         // 未能定量的持仓不会创建减仓任务。除按交易时段隔离的品种外，不能假定它无需减仓。
         let unplanned = self.rejections.iter().any(|(symbol, _, code, ..)| {
             code != results::CLOSED
-                && code != "COMMON.TARGET.PREEMPTED"
                 && !book
                     .position_quantities(symbol)
                     .is_ok_and(|p| p.1 == 0. && p.2 == 0.)
         });
-        let failed = self.jobs.iter().any(|j| {
-            !j.instance.orders.preempted() && (j.instance.error.is_some() || j.instance.resting)
-        });
+        let failed = self
+            .jobs
+            .iter()
+            .any(|j| j.instance.error.is_some() || j.instance.resting);
         if unplanned || failed || self.refresh_error.is_some() || !self.ready_for_opening(book) {
             // @trace $开仓检查
             trace!(
@@ -561,9 +560,7 @@ impl Driver {
         let active = self
             .jobs
             .iter()
-            .filter(|j| {
-                j.run(self.stage) && j.instance.orders.id != 0 && !j.instance.orders.preempted()
-            })
+            .filter(|j| j.run(self.stage) && j.instance.orders.id != 0)
             .count();
         let mut capacity = self.parallel.saturating_sub(active);
         for job in &mut self.jobs {
@@ -595,9 +592,7 @@ impl Driver {
             }
             if job.instance.progress(book, now, batch, Some(&job.target))? {
                 // 算法返回、在途回执和撤单核对都完成，旧腿此时才可释放。
-                if job.instance.orders.retirement == Retirement::Reduction
-                    && job.instance.error.is_none()
-                {
+                if job.instance.orders.retiring && job.instance.error.is_none() {
                     job.instance.orders = OrderSession::default();
                     if active > self.parallel {
                         // 旧留单核清不占用新的算法槽，待有空位时再启动。
@@ -639,15 +634,12 @@ impl Driver {
                 if next_leg && job.launch(book, now, batch) {
                     continue;
                 }
-                // 已中断算法的余单核对不再占用算法并发槽。
-                if !job.instance.orders.preempted() {
-                    capacity += 1;
-                }
+                capacity += 1;
                 if !job.instance.resting {
                     job.instance.orders.id = 0;
                 }
                 job.queue = match job.queue {
-                    Queue::Reduce(true) if !job.instance.orders.preempted() => Queue::Open,
+                    Queue::Reduce(true) => Queue::Open,
                     _ => Queue::Finished,
                 };
             }

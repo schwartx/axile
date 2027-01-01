@@ -24,40 +24,7 @@ use std::{
 use store::{Allocation, Allocations};
 use tokio::sync::Notify;
 
-// 单轮执行被接管后永久失效。常驻实例复用归属编号，每次命令只认当前回调的授权。
-#[derive(Clone, Copy)]
-pub(super) enum Source<'a> {
-    Execution(&'a str),
-    Resident(&'a str, &'a super::resident::Permit),
-}
-
-impl<'a> Source<'a> {
-    fn id(self) -> &'a str {
-        match self {
-            Self::Execution(id) | Self::Resident(id, _) => id,
-        }
-    }
-
-    // 在保护组写锁内核实来源并返回清仓编号，防止授权与清仓交接跨轮。
-    fn check(self, account: &Account, symbol: &str) -> Result<Option<&'a str>> {
-        match self {
-            Self::Execution(run) => account.with_execution(run, |e| {
-                e.authorize(symbol)?;
-                Ok((e.progress.kind == "clear_positions").then_some(run))
-            })?,
-            Self::Resident(_, permit) => permit.check(symbol, false).map(|_| None),
-        }
-    }
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct PositionPlan {
-    symbol: String,
-    long: bool,
-    quantity: f64,
-    average: f64,
-    plan: Plan,
-}
+use super::resident::Permit;
 
 #[derive(Default)]
 pub(super) struct Book {
@@ -98,12 +65,6 @@ impl Book {
                 .values()
                 .chain(&self.unsaved)
                 .any(|g| g.symbol == symbol && g.blocks_orders(now))
-    }
-
-    fn can_publish_base(&self, symbol: &str, taken: &store::Takeovers, now: i64) -> bool {
-        !taken.symbols.contains(symbol)
-            && self.require_decided(symbol, None, now).is_ok()
-            && !self.blocks_orders(symbol, now)
     }
 
     // 待处理的行情和已到点的定时条件都由保护任务按顺序裁定。
@@ -153,7 +114,7 @@ impl Book {
         for (data, staged) in groups {
             let g = restore_group(&data)?;
             b.allocation(&g.side())?;
-            // 暂存决策需走正式提交，连同接管记录与常驻撤权时间一起落库。
+            // 暂存决策需走正式提交，连同策略撤权时间一起落库。
             if let Some(data) = staged {
                 let next = restore_group(&data)?;
                 if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
@@ -270,7 +231,7 @@ impl Book {
 type Locked<'a> = MutexGuard<'a, Book>;
 struct Writer<'a> {
     account: &'a Account,
-    serial: MutexGuard<'a, ()>,
+    _serial: MutexGuard<'a, ()>,
 }
 
 impl<'a> Writer<'a> {
@@ -321,7 +282,6 @@ impl<'a> Writer<'a> {
         let a = self.account;
         let groups = updates.as_deref().unwrap_or(&b.unsaved);
         let mut rows = Vec::with_capacity(groups.len());
-        let mut takeovers = Vec::new();
         let now_us = a.clock.time_us();
         let now = now_us.div_euclid(1000);
         for g in groups {
@@ -329,19 +289,12 @@ impl<'a> Writer<'a> {
             let revoke = old.is_some_and(|previous| previous.blocks_orders(now))
                 != g.blocks_orders(now)
                 || g.taken() && !old.is_some_and(Group::taken);
-            let taken = g.took_over();
-            if taken && old.is_none_or(|prior| !prior.took_over() || prior.takeovers != g.takeovers)
-            {
-                let runs = g.takeovers.iter().chain([&g.execution]).cloned().collect();
-                takeovers.push((g.symbol.clone(), runs));
-            }
             rows.push(store::Record {
                 id: g.id.clone(),
                 revision: g.revision + 1,
                 active: g.active(),
                 symbol: g.symbol.clone(),
                 execution: g.execution.clone(),
-                taken,
                 revoke_us: revoke.then_some(now_us),
                 document: serde_json::to_string(g)?,
             });
@@ -354,9 +307,6 @@ impl<'a> Writer<'a> {
         }
         drop(b);
         let committed = store::commit(&a.path, a.account_id, &rows, &mut changes);
-        if committed.is_ok() && !takeovers.is_empty() {
-            a.preempt_execution(takeovers);
-        }
         let mut b = self.book();
         for row in &rows {
             if b.prices.get(&row.id).is_some_and(VecDeque::is_empty) {
@@ -463,26 +413,11 @@ impl Engine {
             .filter(|g| !g.clear_id.is_empty())
             .map(|g| g.clear_id.as_str())
             .collect();
-        let fills = store::closing_fills(path, id, &runs, true)?;
+        let fills = store::closing_fills(path, id, &runs)?;
         for g in book.groups.values_mut().filter(|g| !g.clear_id.is_empty()) {
             g.restored_clear = fills
                 .get(&(g.clear_id.clone(), g.symbol.clone(), g.long))
                 .copied();
-        }
-        // 发送授权先落盘，若成交先于底仓更新落盘，只补上两者之间的差额。
-        let runs = book
-            .allocations
-            .values()
-            .flat_map(|side| side.credited.keys().map(String::as_str))
-            .collect();
-        let fills = store::closing_fills(path, id, &runs, false)?;
-        for ((symbol, long), side) in &mut book.allocations {
-            coordination::credit(side, |run| {
-                fills
-                    .get(&(run.into(), symbol.clone(), *long))
-                    .copied()
-                    .unwrap_or_default()
-            });
         }
         book.begin_recovery();
         Ok(Self {
@@ -495,17 +430,6 @@ impl Engine {
     pub(super) fn has_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }
-    pub(super) fn resident_symbols(&self) -> HashSet<String> {
-        self.book
-            .lock()
-            .unwrap()
-            .groups
-            .values()
-            .filter(|g| g.resident)
-            .map(|g| g.symbol.clone())
-            .collect()
-    }
-
     pub(super) fn symbols(&self) -> Vec<String> {
         // 订阅汇总在账户层统一排序去重。
         self.book
@@ -519,31 +443,19 @@ impl Engine {
 }
 
 impl Book {
-    fn claim_exits(
-        &self,
-        account_key: &str,
-        ledger: &mut Resident,
-        recovering: Option<&str>,
-    ) -> Result<()> {
+    fn claim_exits(&self, account_key: &str, ledger: &mut Resident, symbol: &str) -> Result<()> {
         let mut exits = Vec::new();
-        for g in self
-            .groups
-            .values()
-            .filter(|g| recovering.is_none_or(|s| g.symbol == s))
-        {
+        for g in self.groups.values().filter(|g| g.symbol == symbol) {
             if let Some(exit) = g.live_exit() {
                 let unknown = || Error::unavailable("保护退出委托归属尚未核清");
-                if g.winner.is_none()
-                    || g.bound_key != account_key
-                    || recovering.is_none() && self.recovering.contains_key(&g.symbol)
-                {
+                if g.winner.is_none() || g.bound_key != account_key {
                     return Err(unknown());
                 }
                 let key = (g.symbol.clone(), exit.order_id.clone().ok_or_else(unknown)?);
                 exits.push((key, exit.id.as_str(), g.long, exit.quantity));
             }
         }
-        ledger.preserve_exits(recovering, exits)?;
+        ledger.restore_exits(symbol, exits)?;
         Ok(())
     }
 }
@@ -552,67 +464,8 @@ impl Account {
     fn protection_writer(&self) -> Writer<'_> {
         Writer {
             account: self,
-            serial: self.conditional.writer.lock().unwrap(),
+            _serial: self.conditional.writer.lock().unwrap(),
         }
-    }
-
-    // 整户清仓取得全部旧单，普通调仓不接管保护退出。
-    pub(super) fn preserve_portfolio_orders(&self, owners: &[String], clear: bool) -> Result<()> {
-        let b = self.conditional.book.lock().unwrap();
-        let mut ledger = self.ledger.lock();
-        if clear {
-            ledger.preserve_exits(None, [])?;
-        } else {
-            b.claim_exits(&self.key, &mut ledger, None)?;
-        }
-        ledger.preserve_managed(owners);
-        Ok(())
-    }
-
-    pub(super) fn can_reclaim_protection(&self, symbol: &str, owner: &str) -> bool {
-        self.conditional
-            .book
-            .lock()
-            .unwrap()
-            .can_reclaim(symbol, owner, &self.key, self.clock.ms())
-    }
-
-    pub(super) fn release_base_protection(
-        &self,
-        symbol: &str,
-        owner: &str,
-        base: f64,
-        run: &str,
-    ) -> Result<bool> {
-        let broker = self.require_ready()?;
-        let writer = self.protection_writer();
-        let b = writer.flush_decisions(writer.book())?;
-        if self.with_execution(run, |e| e.takeovers.symbols.contains(symbol))? {
-            return Ok(false);
-        }
-        let changes = {
-            let ledger = self.ledger.lock();
-            if broker.check_portfolio_orders(Some(symbol)).is_err() {
-                return Ok(false);
-            }
-            b.release_increment(
-                &ledger,
-                symbol,
-                owner,
-                base,
-                &self.key,
-                run,
-                self.clock.ms(),
-            )
-        };
-        let Some(changes) = changes else {
-            return Ok(false);
-        };
-        if !changes.is_empty() {
-            drop(writer.commit_changes(b, changes, Allocations::new())?);
-            self.conditional.wake.notify_one();
-        }
-        Ok(true)
     }
 
     pub(super) fn conditional_clear(&self, execution: &str) -> Result<()> {
@@ -720,7 +573,8 @@ impl Account {
     }
     pub(super) fn protect_position(
         &self,
-        source: Source<'_>,
+        owner: &str,
+        permit: &Permit,
         symbol: &str,
         long: bool,
         quantity: f64,
@@ -728,106 +582,46 @@ impl Account {
         tick: f64,
         (plan, lots): (Plan, ExitRules),
     ) -> Result<()> {
-        let request = PositionPlan {
-            symbol: symbol.to_owned(),
-            long,
-            quantity,
-            average,
-            plan,
-        };
         self.current()?;
-        let g = self.position_group(source, source.id(), request, tick, lots)?;
-        self.register_groups(source, vec![g])
-    }
-
-    pub(super) fn protect_strategy(
-        &self,
-        run: &str,
-        portfolio: i64,
-        requests: Vec<PositionPlan>,
-    ) -> Result<()> {
-        let mut keys: Vec<_> = requests.iter().map(|r| r.symbol.clone()).collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let symbols: Vec<_> = keys.iter().map(String::as_str).collect();
-        let broker = self.broker()?;
-        let instruments = broker.specs(&keys)?;
-        let quotes =
-            broker.request_quotes(&symbols, super::broker::QuoteUse::Snapshot, &instruments)?;
-        let contracts = super::execution::pricing::Contracts::load(self, symbols.into_iter())?;
-        self.current()?;
-        let owner = Source::Execution(run);
-        let source = format!("组合 {portfolio}");
-        let mut groups = Vec::with_capacity(requests.len());
-        for r in requests {
-            let quote = quotes
-                .get(&r.symbol)
-                .ok_or_else(|| Error::invalid("缺少组合保护行情"))?;
-            let (tick, lots) =
-                contracts.exit(&r.symbol, instruments.get(&r.symbol), quote.price_tick)?;
-            groups.push(self.position_group(owner, &source, r, tick, lots)?);
+        if !self.ready()? {
+            return Err(Error::unavailable("账户尚未就绪"));
         }
-        self.register_groups(owner, groups)
-    }
-
-    fn position_group(
-        &self,
-        owner: Source<'_>,
-        source: &str,
-        r: PositionPlan,
-        tick: f64,
-        lots: ExitRules,
-    ) -> Result<Group> {
-        if source.trim().is_empty()
-            || !super::orders::valid_symbol(&r.symbol)
-            || r.symbol.is_empty()
-            || !self.ready()?
-        {
-            return Err(Error::invalid("条件单来源、合约或账户状态无效"));
-        }
-        r.plan.prepare(
+        let g = plan.prepare(
             Origin {
                 now: self.clock.ms(),
                 market: self.market_schedule,
-                symbol: &r.symbol,
-                long: r.long,
+                symbol,
+                long,
                 tick,
-                execution: owner.id(),
-                resident: matches!(owner, Source::Resident(..)),
-                source,
+                execution: owner,
                 bound_key: &self.key,
-                quantity: r.quantity,
-                position_price: Some(r.average),
+                quantity,
+                position_price: Some(average),
             },
             lots,
-            self.order_cap(&r.symbol)?,
-        )
+            self.order_cap(symbol)?,
+        )?;
+        self.register_group(permit, g)
     }
 
-    // 先在同一账本快照分配整批份额，再一次性落库。新主单要等回执，已有持仓立即监控。
-    fn register_groups(&self, owner: Source<'_>, mut groups: Vec<Group>) -> Result<()> {
+    fn register_group(&self, permit: &Permit, mut group: Group) -> Result<()> {
         let writer = self.protection_writer();
         let b = writer.book();
-        // 与清仓交接共用写锁。清仓算法后注册的保护从创建时即归入本轮。
-        for g in &mut groups {
-            if let Some(run) = owner.check(self, &g.symbol)? {
-                g.begin_clear(self.clock.ms(), run);
-            }
-        }
-        let changes = b.assign_groups(self, &mut groups)?;
-        drop(writer.commit_changes(b, groups, changes)?);
+        permit.check(&group.symbol, false)?;
+        let allocation = b.assign(self, &mut group)?;
+        let changes = [(group.side(), allocation)].into();
+        drop(writer.commit_changes(b, vec![group], changes)?);
         self.conditional.wake.notify_one();
         Ok(())
     }
 
-    pub(super) fn cancel_protection(&self, source: Source<'_>, id: &str) -> Result<()> {
+    pub(super) fn cancel_protection(&self, owner: &str, permit: &Permit, id: &str) -> Result<()> {
         self.current()?;
         self.update_group(id, |b, g| {
-            source.check(self, &g.symbol)?;
+            permit.check(&g.symbol, false)?;
             let now = self.clock.ms();
             b.require_decided(&g.symbol, None, now)?;
-            if g.execution != source.id() || b.recovering.contains_key(&g.symbol) || !g.releasable()
-            {
+            if g.execution != owner || b.recovering.contains_key(&g.symbol) || !g.releasable() {
                 return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
             }
             g.finish(now, State::Cancelled, "来源实例撤销保护");
@@ -839,8 +633,8 @@ impl Account {
     pub(super) fn attach(
         &self,
         (plan, lots): (Plan, ExitRules),
-        owner: Source<'_>,
-        source: &str,
+        owner: &str,
+        permit: &Permit,
         symbol: &str,
         tick: f64,
         sub: &axile_accounting::engine::Submission,
@@ -855,9 +649,7 @@ impl Account {
                 symbol,
                 long: sub.buy,
                 tick,
-                execution: owner.id(),
-                resident: matches!(owner, Source::Resident(..)),
-                source,
+                execution: owner,
                 bound_key: &self.key,
                 quantity: sub.quantity,
                 position_price: None,
@@ -866,62 +658,21 @@ impl Account {
             self.order_cap(symbol)?,
         )?;
         let id = g.id.clone();
-        self.register_groups(owner, vec![g])?;
+        self.register_group(permit, g)?;
         Ok(id)
     }
-    // 普通执行的编号是新分配的。仅补发在计划开始前读取同链历史，和组提交串行，查询期间不锁行情。
-    pub(super) fn inherit_takeovers(&self, run: &str) -> Result<()> {
-        let _writer = self.protection_writer();
-        let history = store::supplement_takeovers(&self.path, self.account_id, run)?;
-        self.with_execution(run, |e| {
-            e.takeovers.executions.extend(history.executions);
-            e.takeovers.symbols.extend(history.symbols);
-        })
-    }
 
-    // 每批定量或底仓交接只在边界刷新一次。临发授权始终读取本轮最新集合。
-    pub(super) fn protection_takeovers(&self, run: &str) -> Result<HashSet<String>> {
-        let writer = self.protection_writer();
-        let _book = writer.flush_decisions(writer.book())?;
-        self.with_execution(run, |e| e.takeovers.symbols.clone())
-    }
-
-    // 底仓发布与保护组落库串行。行情只拿 book，不能把行情锁带进执行结果事务。
-    pub(super) fn guard_base_publication(
+    pub(super) fn authorize_strategy_order(
         &self,
-        run: &str,
-        bases: &mut Vec<serde_json::Value>,
-    ) -> Result<MutexGuard<'_, ()>> {
-        let writer = self.protection_writer();
-        let b = writer.flush_decisions(writer.book())?;
-        let now = self.clock.ms();
-        self.with_execution(run, |e| {
-            bases.retain(|base| {
-                base["symbol"]
-                    .as_str()
-                    .is_some_and(|s| b.can_publish_base(s, &e.takeovers, now))
-            });
-        })?;
-        Ok(writer.serial)
-    }
-
-    pub(super) fn authorize_parent<G>(
-        &self,
-        source: Source<'_>,
+        permit: &Permit,
         symbol: &str,
-        clear: bool,
         attached: Option<&str>,
         id: &str,
         order: &axile_accounting::engine::Submission,
-        lock_driver: impl FnOnce() -> G,
-        begin: impl FnOnce(G, &mut Resident) -> Result<()>,
+        begin: impl FnOnce(&mut Resident) -> Result<()>,
     ) -> Result<()> {
-        if clear {
-            let driver = lock_driver();
-            return begin(driver, &mut self.ledger.lock());
-        }
         let writer = self.protection_writer();
-        source.check(self, symbol)?;
+        permit.check(symbol, false)?;
         let check = |b: &Book, now: i64| {
             b.require_decided(symbol, attached, now)?;
             if b.blocks_orders(symbol, now) {
@@ -930,20 +681,10 @@ impl Account {
             Ok(())
         };
         let mut b = writer.book();
-        let reduction = (order.offset != "open")
-            .then(|| (symbol.to_owned(), !order.buy))
-            .filter(|key| b.allocations.contains_key(key));
-        if let Some(key) = &reduction {
-            let Source::Execution(run) = source else {
-                return Err(Error::unavailable(
-                    "该方向已有条件单保护，请先确认保护组归属",
-                ));
-            };
-            if !b.allocations[key].credited.contains_key(run) {
-                check(&b, self.clock.ms())?;
-                let side = b.authorize_reduction(&self.ledger.lock(), key, run)?;
-                b = writer.commit_changes(b, vec![], [(key.clone(), side)].into())?;
-            }
+        if order.offset != "open" && b.allocations.contains_key(&(symbol.to_owned(), !order.buy)) {
+            return Err(Error::unavailable(
+                "该方向已有条件单保护，请先确认保护组归属",
+            ));
         }
         if let Some(key) = attached {
             check(&b, self.clock.ms())?;
@@ -956,15 +697,10 @@ impl Account {
             g.log(self.clock.ms(), format!("主单发送授权 {id}"));
             b = writer.commit(b, g)?;
         }
-        // 落库、等待 Driver 和账本期间都可能到点。锁齐后核对同一时点的触发和份额。
-        let driver = lock_driver();
+        // 等待落库或账本期间可能已触发，临发时重新检查。
         let mut ledger = self.ledger.lock();
-        let now = self.clock.shanghai();
-        check(&b, now.timestamp_millis())?;
-        if let Some(key) = &reduction {
-            b.check_reduction(&ledger, key, order, &self.key, now)?;
-        }
-        begin(driver, &mut ledger)
+        check(&b, self.clock.ms())?;
+        begin(&mut ledger)
     }
     pub(super) fn parent_receipt(&self, id: &str, result: &SendResult) -> Result<()> {
         let writer = self.protection_writer();

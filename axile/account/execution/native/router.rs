@@ -4,7 +4,6 @@ use super::{
     Plan,
 };
 use crate::runtime::{
-    conditional::Source,
     execution::{
         driver::{Algorithms, Leg},
         pricing,
@@ -109,56 +108,7 @@ impl Execution for Leg {
         data.ok_or_else(|| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", "缺少行情快照"))
     }
     fn send(&mut self, intent: Intent, deadline: Option<f64>, q: Option<PriceData>) -> Result<u64> {
-        self.request(intent, deadline, q.map(Into::into))
-    }
-    fn protected(
-        &mut self,
-        order: axile_accounting::engine::QuoteRequest,
-        deadline: Option<f64>,
-        quote: PriceData,
-        input: Value,
-    ) -> Result<u64> {
-        let plan = serde_json::from_value(input["plan"].clone())?;
-        self.request(
-            Intent::Submit(order),
-            deadline,
-            Some(crate::runtime::execution::feed::Decision {
-                quote,
-                protection: Some(plan),
-            }),
-        )
-    }
-    fn protection(&self, op: u32, input: Value) -> Result<Value> {
-        let account = self.run.broker.account()?;
-        if op == super::abi::PROTECT_POSITION {
-            let (long, quantity, average, plan) = serde_json::from_value(input["request"].clone())?;
-            let (tick, lots) = {
-                let strategies = self.run.strategies.lock().unwrap();
-                let state = &strategies[self.symbol()];
-                if let Some((row, _)) = &state.instrument {
-                    row.check_trading_day(&account)?;
-                }
-                state.exit_rules()?
-            };
-            account.protect_position(
-                Source::Execution(self.execution_id()),
-                self.symbol(),
-                long,
-                quantity,
-                average,
-                tick,
-                (plan, lots),
-            )?;
-        } else {
-            let id = input["id"]
-                .as_str()
-                .ok_or_else(|| Error::invalid("缺少保护组编号"))?;
-            if op == super::abi::CONDITIONAL_DETAIL {
-                return Ok(account.conditional_detail(id)?.unwrap_or(Value::Null));
-            }
-            account.cancel_protection(Source::Execution(self.execution_id()), id)?;
-        }
-        Ok(Value::Null)
+        self.request(intent, deadline, q)
     }
     fn withdraw(&mut self, ticket: u64) {
         self.run

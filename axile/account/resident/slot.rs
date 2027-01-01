@@ -261,7 +261,7 @@ impl Slot {
 
     pub fn push(&self, event: Event) {
         if matches!(event, Event::Position(None)) {
-            return self.invalidate(None);
+            return self.invalidate();
         }
         let now = self.clock.time_us();
         let mut s = self.state.lock().unwrap();
@@ -313,15 +313,8 @@ impl Slot {
         self.enqueue(&mut s, event, now);
     }
 
-    pub fn invalidate(&self, takeover_us: Option<i64>) {
+    pub fn invalidate(&self) {
         let mut s = self.state.lock().unwrap();
-        if let Some(cutoff) = takeover_us {
-            // 解除接管时可能仍在核对。期间到期的信号同样只能交付过期通知。
-            Arc::make_mut(&mut s.checkpoint).expire_through(cutoff);
-            if s.phase == Phase::Reconciling {
-                self.revoke(&mut s);
-            }
-        }
         if !s.synchronized() {
             return;
         }

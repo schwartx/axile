@@ -9,7 +9,7 @@ pub enum Cleanup {
 
 #[derive(Default)]
 pub(super) struct Shutdown {
-    symbols: VecDeque<(String, bool)>,
+    symbols: VecDeque<String>,
     orders: VecDeque<Key>,
     cancels: Vec<Cancellation>,
     unconfirmed: bool,
@@ -31,7 +31,7 @@ impl Shutdown {
         Self {
             symbols: jobs
                 .filter(|j| sent.contains(&j.symbol))
-                .map(|j| (j.symbol.clone(), j.orders.preempted()))
+                .map(|j| j.symbol.clone())
                 .collect(),
             ..Default::default()
         }
@@ -56,8 +56,8 @@ impl Shutdown {
             }
             return Action::Cleanup(Cleanup::Cancel(key.clone()));
         }
-        if let Some((symbol, _)) = self.symbols.front() {
-            return Action::Cleanup(Cleanup::Query(symbol.clone()));
+        if let Some(symbol) = self.symbols.pop_front() {
+            return Action::Cleanup(Cleanup::Query(symbol));
         }
         self.finish(book)
     }
@@ -74,17 +74,12 @@ impl Shutdown {
             Cleanup::Query(symbol) => {
                 self.unconfirmed |= reply.failure.is_some() || book.unknown.contains(symbol);
                 let session = &book.session;
-                let (_, preempted) = self.symbols.pop_front().unwrap();
                 let mut orders: Vec<_> = session
                     .execution
                     .owned
-                    .iter()
-                    .filter(|(k, owner)| {
-                        k.0 == *symbol
-                            && !(preempted && owner.attached)
-                            && session.get(k).is_some_and(|o| !o.terminal())
-                    })
-                    .map(|(k, _)| k.clone())
+                    .keys()
+                    .filter(|k| k.0 == *symbol && session.get(k).is_some_and(|o| !o.terminal()))
+                    .cloned()
                     .collect();
                 orders.sort_unstable();
                 self.orders = orders.into();

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -37,7 +36,6 @@ class Context:
         use_reference_quotes: bool = False,
     ) -> None:
         """初始化组合上下文."""
-        self._protections: list[dict] = []
         self._runtime = runtime
         self._read_assets = read_assets
         self._read_quotes = read_quotes
@@ -46,18 +44,6 @@ class Context:
         self._reference_quote_reader = reference_quote_reader
         self._use_reference_quotes = use_reference_quotes
         self._quotes: dict[tuple[str, bool], _trading.PriceData | None] = {}
-
-    def protect_position(self, symbol: str, protection: dict, *, long: bool, quantity: float, average: float) -> None:
-        """声明已有持仓的独立保护。正式调仓校验目标后统一提交，试跑和预览均不提交。"""
-        if not isinstance(long, bool) or isinstance(quantity, bool) or isinstance(average, bool):
-            raise ValueError("保护方向或数量、均价无效")
-        plan = json.loads(json.dumps(protection, allow_nan=False))
-        self._protections.append(dict(symbol=symbol, plan=plan, long=long, quantity=quantity, average=average))
-
-    def conditional_detail(self, group_id: str) -> dict | None:
-        """查询本账户已提交的保护或终态审计。"""
-        value = self._require_account("条件单").conditional_detail(group_id)
-        return json.loads(value) if value else None
 
     def _require_account(self, data: str) -> StrategyAccount:
         if self._runtime is None:

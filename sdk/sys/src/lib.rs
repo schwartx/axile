@@ -35,10 +35,6 @@ pub const VOLUME: u32 = AX_VOLUME as u32;
 pub const MEMORY: u32 = AX_MEMORY as u32;
 pub const CLOCK: u32 = AX_CLOCK as u32;
 pub const EXERCISE: u32 = AX_EXERCISE as u32;
-pub const PROTECTED: u32 = AX_PROTECTED as u32;
-pub const PROTECT_POSITION: u32 = AX_PROTECT_POSITION as u32;
-pub const CANCEL_PROTECTION: u32 = AX_CANCEL_PROTECTION as u32;
-pub const CONDITIONAL_DETAIL: u32 = AX_CONDITIONAL_DETAIL as u32;
 pub const RESIDENT: u32 = AX_RESIDENT as u32;
 pub const DIRECT: u32 = AX_DIRECT as u32;
 pub const WAKE: u32 = AX_WAKE as u32;
@@ -59,10 +55,7 @@ impl Request {
         self.quantity.is_finite()
             && match self.has_quantity {
                 0 => self.quantity == 0.,
-                1 => {
-                    self.quantity > 0.
-                        && matches!(self.op, LIMIT | MARKET | PROTECTED | DIRECT | REPLACE)
-                }
+                1 => self.quantity > 0. && matches!(self.op, LIMIT | MARKET | DIRECT | REPLACE),
                 _ => false,
             }
             && (self.has_retry_after == 0
@@ -71,7 +64,7 @@ impl Request {
                     && self.retry_after.is_finite()
                     && self.retry_after >= 0.)
             && self.retain <= 1
-            && (self.retain == 0 || matches!(self.op, LIMIT | MARKET | PROTECTED))
+            && (self.retain == 0 || matches!(self.op, LIMIT | MARKET))
             && self.details <= 1
             && self.market <= 1
             && self.or_quote <= 1
@@ -81,8 +74,7 @@ impl Request {
                 || self.no_deadline == 1 && self.deadline == 0. && self.op != TIMER)
             && self.deadline.is_finite()
             && self.deadline >= 0.
-            && (!(self.op == LIMIT
-                || matches!(self.op, REPLACE | PROTECTED | DIRECT) && self.market == 0)
+            && (!(self.op == LIMIT || matches!(self.op, REPLACE | DIRECT) && self.market == 0)
                 || self.price.is_finite() && self.price > 0.)
     }
 }

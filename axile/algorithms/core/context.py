@@ -554,44 +554,6 @@ class AlgorithmContext(_TradingContext):
         trace(quantity, price, market, retain, deadline)
         return OrderHandle(self, await self._send(0, request, quote, deadline))
 
-    async def submit_protected(
-        self,
-        protection: dict[str, Any],
-        *,
-        price: float | None = None,
-        quantity: float | None = None,
-        market: bool = False,
-        retain: bool = False,
-        deadline: float | None = None,
-    ) -> OrderHandle:
-        """先持久化保护组，再发送开仓主单。保护组由账户持续监控。"""
-        price, quote = self._order_price(quantity, price, market)
-        event = await self._bridge.wait(
-            "protected",
-            quantity=quantity,
-            price=None if market else price,
-            market=market,
-            retain=retain,
-            quote=quote._lease.ident,
-            deadline=deadline,
-            data={"plan": protection},
-        )
-        return OrderHandle(self, event["handle"])
-
-    def protect_position(self, protection: dict[str, Any], *, long: bool, quantity: float, average: float) -> None:
-        """给当前合约已核实的可平持仓添加独立保护。"""
-        if isinstance(quantity, bool) or isinstance(average, bool):
-            raise OrderInputValidationError("持仓数量和均价不能是布尔值")
-        self._bridge.read("protect_position", data={"request": [long, quantity, average, protection]})
-
-    def cancel_protection(self, group_id: str) -> None:
-        """撤销本次执行创建且尚未触发退出的保护。"""
-        self._bridge.read("cancel_protection", data={"id": group_id})
-
-    def conditional_detail(self, group_id: str) -> dict[str, Any] | None:
-        """读取当前账户的运行中保护组或已结束组的审计记录。"""
-        return self._bridge.read("conditional_detail", data={"id": group_id})["data"]
-
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交交易接口期权指令并等待柜台终态。"""
         trace(action, self.target, check_value, interval, timeout)

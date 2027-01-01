@@ -28,22 +28,20 @@ impl Account {
             return Err(Error::unavailable("仍有未核清的常驻委托，不能开始调仓"));
         }
         if clear {
-            return self.preserve_portfolio_orders(&[], true);
+            self.ledger.lock().preserve_managed(&[]);
+            return Ok(());
         }
         let enabled = self.config.lock().unwrap()["is_started"] == true;
-        let protected = self.conditional.resident_symbols();
         let mut owners = Vec::new();
         for a in self.residents.assignments() {
-            if !enabled && (a.base.is_none() || !protected.contains(&a.symbol)) {
+            if !enabled {
                 self.retire_resident(&a)?;
                 continue;
             }
-            if !enabled {
-                self.withdraw_base(&a)?;
-            }
             owners.push(a.owner);
         }
-        self.preserve_portfolio_orders(&owners, false)
+        self.ledger.lock().preserve_managed(&owners);
+        Ok(())
     }
 
     // 清仓执行和保护组分开收尾。只要还有保护、待确认委托或仓位，就保留原归属供核单和接管。
@@ -61,7 +59,6 @@ impl Account {
         let Ok(broker) = self.require_ready() else {
             return Ok(());
         };
-        let protected = self.conditional.resident_symbols();
         for a in self
             .residents
             .assignments()
@@ -70,7 +67,7 @@ impl Account {
         {
             let s = &a.symbol;
             if a.base.is_none() {
-                if protected.is_empty()
+                if !self.conditional.has_active()
                     && self.residents.waiting.lock().unwrap().is_empty()
                     && broker.check_portfolio_orders(None).is_ok()
                     && self.ledger.read(|b| {
@@ -86,7 +83,7 @@ impl Account {
                 }
                 continue;
             }
-            if protected.contains(s) || self.residents.waiting.lock().unwrap().contains_key(s) {
+            if self.residents.waiting.lock().unwrap().contains_key(s) {
                 continue;
             }
             if broker
@@ -105,14 +102,9 @@ impl Account {
             return Ok(());
         }
         let _gate = self.residents.gate.blocking_write();
-        let protected = self.conditional.resident_symbols();
         for a in self.residents.assignments() {
             if a.base.is_some() && exits.contains(&a.symbol) {
-                if protected.contains(&a.symbol) {
-                    self.withdraw_base(&a)?;
-                } else {
-                    self.retire_resident(&a)?;
-                }
+                self.retire_resident(&a)?;
             }
         }
         Ok(())
@@ -122,15 +114,12 @@ impl Account {
         &self,
         run: &Run,
         candidates: &[Candidate],
-    ) -> Result<HashSet<String>> {
-        // 等待旧回执时也可能发生条件单接管，拿到交接权再读取本轮接管集合。
+    ) -> Result<()> {
         let _gate = self.residents.gate.write().await;
-        let taken = self.protection_takeovers(&run.key)?;
         let entries = self.residents.assignments();
         let continuing = |symbol: &str| entries.iter().find(|a| a.symbol == symbol);
-        let protected = self.conditional.resident_symbols();
-        if run.inputs.trigger == "empty_positions" || entries.is_empty() && protected.is_empty() {
-            return Ok(taken);
+        if run.inputs.trigger == "empty_positions" || entries.is_empty() {
+            return Ok(());
         }
         for (symbol, weight, risk, closed) in candidates {
             if *closed {
@@ -154,69 +143,29 @@ impl Account {
                 if target.is_none() && !risk && !same(*weight, 0.) {
                     continue;
                 }
-                if !protected.contains(symbol) {
-                    self.retire_resident(a)?;
-                    run.engine.driver().reclaim(&mut self.ledger.lock(), symbol);
-                    continue;
-                }
-                self.withdraw_base(a)?;
-                if !taken.contains(symbol) && self.reclaim_protected_base(run, a, base)? {
-                    continue;
-                }
-            }
-            if protected.contains(symbol) {
-                run.engine.driver().defer_base(
-                    symbol,
-                    "原保护正在接管或归属、成交尚未核清，保留保护并暂停本合约调仓",
-                );
+                self.retire_resident(a)?;
+                run.engine.driver().reclaim(&mut self.ledger.lock(), symbol);
             }
         }
-        Ok(taken)
+        Ok(())
     }
 
-    // 第一次定量只发起撤单扫描。第二次定量按刷新后的实际持仓交还增量，不能再次发起扫描。
-    fn reclaim_protected_base(&self, run: &Run, a: &Assignment, base: &Base) -> Result<bool> {
-        let symbol = &a.symbol;
-        let planned = run.engine.driver().can_accept_base(symbol);
-        if !planned || !self.can_reclaim_protection(symbol, &a.owner) {
-            return Ok(false);
-        }
-        if run.engine.driver().reclaim(&mut self.ledger.lock(), symbol) {
-            return Ok(true);
-        }
-        if !self.release_base_protection(symbol, &a.owner, base.target, &run.key)? {
-            return Ok(false);
-        }
-        self.retire_resident(a)?;
-        Ok(true)
-    }
-
-    // 调用柜台前不占保护组写锁。拿锁后只在本地核对接管和冻结的多空数，直到结果事务结束。
-    pub(in crate::runtime) fn prepare_base_commit(
-        &self,
-        request: &mut Value,
-    ) -> Result<Option<std::sync::MutexGuard<'_, ()>>> {
-        if !request["resident_bases"]
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty())
-        {
-            return Ok(None);
-        }
-        let run = request["execution_id"]
-            .as_str()
-            .ok_or_else(|| Error::invalid("底仓缺少执行编号"))?
-            .to_owned();
-        let bases = request["resident_bases"].as_array_mut().unwrap();
+    pub(in crate::runtime) fn prepare_base_commit(&self, request: &mut Value) {
+        let Some(bases) = request["resident_bases"]
+            .as_array_mut()
+            .filter(|v| !v.is_empty())
+        else {
+            return;
+        };
         let generation = self.generation.load(Ordering::Acquire);
         let Ok(broker) = self.require_ready() else {
             bases.clear();
-            return Ok(None);
+            return;
         };
-        let guard = self.guard_base_publication(&run, bases)?;
         let book = self.ledger.lock();
         if generation != self.generation.load(Ordering::Acquire) {
             bases.clear();
-            return Ok(None);
+            return;
         }
         bases.retain(|a| {
             let Some(symbol) = a["symbol"].as_str() else {
@@ -230,7 +179,6 @@ impl Account {
                         && base["short"].as_f64().is_some_and(|n| same(n, s))
                 })
         });
-        Ok((!bases.is_empty()).then_some(guard))
     }
 
     pub(in crate::runtime) fn stage_bases(

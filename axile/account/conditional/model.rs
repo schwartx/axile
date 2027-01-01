@@ -105,7 +105,6 @@ pub struct Group {
     pub long: bool,
     pub tick: f64,
     pub execution: String,
-    pub resident: bool,
     pub source: String,
     pub basis: Basis,
     pub expires_ms: Option<i64>,
@@ -141,7 +140,6 @@ pub struct Group {
     pub exit_issue: Option<String>,
     pub unknown_send: bool,
     pub bound_key: String,
-    pub takeovers: BTreeSet<String>,
     pub price_since: i64,
     pub lots: ExitRules,
     pub assigned_today: Option<(String, f64)>,
@@ -199,8 +197,6 @@ pub struct Origin<'a> {
     pub long: bool,
     pub tick: f64,
     pub execution: &'a str,
-    pub resident: bool,
-    pub source: &'a str,
     pub bound_key: &'a str,
     pub quantity: f64,
     pub position_price: Option<f64>,
@@ -329,8 +325,7 @@ impl Plan {
             long: ctx.long,
             tick: ctx.tick,
             execution: ctx.execution.into(),
-            resident: ctx.resident,
-            source: ctx.source.into(),
+            source: ctx.execution.into(),
             basis: self.basis,
             expires_ms: self.expires_ms,
             revision: 0,
@@ -360,7 +355,6 @@ impl Plan {
             exit_issue: None,
             unknown_send: false,
             bound_key: ctx.bound_key.into(),
-            takeovers: BTreeSet::new(),
             price_since: ctx.now,
             lots,
             assigned_today: None,
@@ -387,18 +381,6 @@ impl Group {
         self.winner.is_some()
             || !self.clear_id.is_empty()
             || (!self.entry_done && self.cancel_sent.contains(&self.parent))
-    }
-    // 原调仓任务不能恢复，撤单记录也要保留用于防重。
-    pub fn took_over(&self) -> bool {
-        self.taken() || !self.cancel_sent.is_empty() || !self.takeovers.is_empty()
-    }
-    pub fn record_takeover(&mut self, now: i64, run: Option<&str>) {
-        // 同一组可能先撤主单余量，再在另一次调仓中止损。清仓有独立的交接流程。
-        if self.active() && self.clear_id.is_empty() && (self.taken() || self.cancel_due(now)) {
-            if let Some(run) = run {
-                self.takeovers.insert(run.to_owned());
-            }
-        }
     }
     pub fn blocks_orders(&self, now: i64) -> bool {
         self.active() && (self.taken() || self.blocked() || self.cancel_due(now))
@@ -451,7 +433,7 @@ impl Group {
     fn reconciled(&self) -> bool {
         self.settled() && !self.blocked()
     }
-    // 未触发的保护才能由来源撤销、到期或交还组合。
+    // 未触发的保护才能由来源撤销或到期。
     pub(super) fn releasable(&self) -> bool {
         self.winner.is_none() && self.clear_id.is_empty() && self.reconciled()
     }

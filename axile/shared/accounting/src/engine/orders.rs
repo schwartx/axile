@@ -90,10 +90,6 @@ pub(super) struct Operation {
 }
 
 impl Operation {
-    fn cleanup(&self) -> bool {
-        self.ticket == 0 && self.cancel()
-    }
-
     fn new(ticket: u64, intent: Intent, deadline: f64) -> Self {
         Self {
             ticket,
@@ -112,16 +108,6 @@ impl Operation {
     }
     fn cancel(&self) -> bool {
         matches!(self.intent, Intent::Cancel(_) | Intent::PrepareReplace(_))
-    }
-}
-
-impl OrderSession {
-    // 抢占后唯一允许领取额度的操作是宿主清理本腿普通单。
-    pub(super) fn cleaning(&self, book: &Resident, key: Option<&Key>) -> bool {
-        self.operations.front().is_some_and(Operation::cleanup)
-            && key
-                .and_then(|k| book.session.execution.owned.get(k))
-                .is_some_and(|o| o.leg == self.id && !o.attached)
     }
 }
 
@@ -411,7 +397,7 @@ impl OrderSession {
         active: bool,
     ) -> LedgerResult<Watch> {
         let leg = self.id;
-        if self.returned || self.retiring() || deadline.is_some_and(|v| !v.is_finite()) {
+        if self.returned || self.retiring || deadline.is_some_and(|v| !v.is_finite()) {
             return Err(invalid("等待请求无效"));
         }
         let deadline = deadline.unwrap_or(f64::INFINITY);
@@ -476,7 +462,7 @@ impl OrderSession {
         no_retain: bool,
     ) -> LedgerResult<u64> {
         let intent = &op.intent;
-        if self.returned || self.retiring() {
+        if self.returned || self.retiring {
             return Err(runtime("策略已退出"));
         }
         if let Some(h) = intent.handle() {
@@ -623,11 +609,11 @@ impl TradingInstance {
 
     pub(super) fn resolve_waits(&mut self, book: &Resident, now: f64, batch: &mut Batch) {
         let leg = &mut self.orders;
-        if leg.retiring() {
+        if leg.retiring {
             for wait in leg.waits.drain(..) {
                 batch.reject(
                     wait.ticket,
-                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本腿已被接管"),
+                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本腿已被减仓请求接管"),
                 );
             }
             return;
@@ -1009,15 +995,14 @@ impl TradingInstance {
             op.result = Some(Ok("sent"));
             return Ok(None);
         }
-        if self.orders.retiring() && matches!(op.intent, Intent::Replace(..)) && op.pieces.is_none()
-        {
+        if self.orders.retiring && matches!(op.intent, Intent::Replace(..)) && op.pieces.is_none() {
             // 改报已经发出撤单时继续等待同一份终态，绝不补报或再撤一次。
             op.intent = Intent::Cancel(op.handle());
         }
-        if self.orders.retiring() && !op.cancel() {
+        if self.orders.retiring && !op.cancel() {
             return Err(Failure::blocked(
                 "COMMON.EXECUTION.CANCELLED",
-                "本腿已被接管",
+                "本腿已被减仓请求接管",
             ));
         }
         // 意图可在前一笔撤单或审计失败前入队，出队时仍须服从失败状态。
@@ -1067,10 +1052,7 @@ impl TradingInstance {
         if op.pieces.is_none() && op.intent.handle().is_some() {
             let handle = op.handle();
             let mut unresolved = None;
-            for (key, owner) in book.leg_orders(self.orders.id, Some(handle)) {
-                if self.orders.preempted() && owner.attached {
-                    continue;
-                }
+            for (key, _) in book.leg_orders(self.orders.id, Some(handle)) {
                 let order = book.account.orders[key].read();
                 if !order.terminal() {
                     if !book.session.cancel_sent(key) && op.cancels.insert(key.1.clone()) {
@@ -1296,19 +1278,6 @@ impl TradingInstance {
             ));
         }
         self.resolve_waits(book, now, batch);
-        if self.orders.preempted() {
-            // 已派发操作先收回执。丢弃插件意图，保留宿主对未移交挂单的撤单和补查。
-            self.orders.operations.retain(|op| {
-                if op.cleanup() {
-                    return true;
-                }
-                batch.reject(
-                    op.ticket,
-                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本合约已交给条件单"),
-                );
-                false
-            });
-        }
         loop {
             if let Some(mut op) = self.orders.operations.pop_front() {
                 if op.result.is_none() {
@@ -1364,7 +1333,7 @@ impl TradingInstance {
                 }
                 continue;
             }
-            if !self.orders.returned && !self.orders.retiring() && !book.account.invalid {
+            if !self.orders.returned && !self.orders.retiring && !book.account.invalid {
                 let Some(request) = self.repair_action(book) else {
                     self.orders.next_check = None;
                     return Ok(false);
@@ -1376,18 +1345,13 @@ impl TradingInstance {
             }
             let mut cancel = None;
             for (key, owner) in book.leg_orders(self.orders.id, None) {
-                if self.orders.preempted() && owner.attached {
-                    continue;
-                }
                 let order = book.account.orders[key].read();
                 if order.terminal() && order.aligned() {
                     continue;
                 }
                 match self.orders.leave.get(&owner.handle) {
                     Some(LeaveOrder::CancelUnconfirmed) => continue,
-                    // 单独撤主单余量不取消显式留单。若随后触发退出，由保护组处理冲突。
-                    Some(LeaveOrder::Retain) if self.orders.preempted() => continue,
-                    Some(LeaveOrder::Retain) if self.error.is_none() && !self.orders.retiring() => {
+                    Some(LeaveOrder::Retain) if self.error.is_none() && !self.orders.retiring => {
                         self.resting = true
                     }
                     _ => {

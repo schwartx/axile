@@ -380,7 +380,6 @@ impl Resident {
         }
         let reservation = Reservation {
             managed: None,
-            attached: false,
             leg,
             handle: order.handle,
             parent: order.parent.clone(),
@@ -458,21 +457,6 @@ impl Resident {
             None
         };
         Ok((order.qty, replacement))
-    }
-
-    /// 在发送登记前绑定到具体分片。柜台可能直到同步回执才返回委托编号。
-    pub fn attach_parent(&mut self, symbol: &str, token: u64) -> LedgerResult<()> {
-        let r = self
-            .session
-            .execution
-            .reservations
-            .get_mut(symbol)
-            .filter(|r| {
-                r.token == token && r.leg != 0 && r.opening && r.state == SendState::Reserved
-            })
-            .ok_or_else(|| runtime("保护主单与当前执行预留不符"))?;
-        r.attached = true;
-        Ok(())
     }
 
     /// 发送前按预留数量占用原单的剩余量，拆单共享同一额度。
@@ -697,7 +681,6 @@ pub struct BasePosition {
 
 pub(crate) struct Reservation {
     pub(crate) managed: Option<crate::managed::Managed>,
-    pub(crate) attached: bool,
     pub(crate) leg: u64,
     pub(crate) handle: u64,
     pub(crate) parent: Option<(String, f64)>,

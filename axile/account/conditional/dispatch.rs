@@ -22,31 +22,11 @@ impl Account {
         let Ok(_orders) = self.orders.try_lock() else {
             return Ok(());
         };
-        // 调仓收尾会同时关闭流控会话和账本执行上下文，不能在派发中途切换。
-        let Ok(_resources) = self.resources.try_lock() else {
-            return Ok(());
-        };
-        let progress = self.execution_frame();
-        if progress.kind == "clear_positions" || !self.idle() {
+        if self.execution_frame().execution_id.is_some() {
             return Ok(());
         }
-        if let Some(run) = progress.execution_id.as_deref() {
-            if !g.takeovers.contains(run) {
-                // 触发决定和派发之间可能换轮。先持久化新归属、停旧腿，再按新版本派发。
-                self.update_group(&g.id, |_, row| {
-                    row.record_takeover(self.clock.ms(), Some(run));
-                    Ok(())
-                })?;
-                return Ok(());
-            }
-        }
-        let _slot = if progress.execution_id.is_none() {
-            let Ok(slot) = self.slot.try_lock() else {
-                return Ok(());
-            };
-            Some(slot)
-        } else {
-            None
+        let Ok(_slot) = self.reserve() else {
+            return Ok(());
         };
         self.check_protection_generation(generation)?;
         self.current()?;
@@ -112,15 +92,6 @@ impl Account {
                 }
                 Action::Cancel { group, order } => (group, (g.symbol.clone(), order.clone())),
             };
-            if g.entry_done
-                && progress
-                    .execution_id
-                    .as_deref()
-                    .is_some_and(|run| self.execution_cleaning(run, &key))
-            {
-                self.conditional_wait(&g.id, Some(format!("等待原执行腿收回普通委托 {}", key.1)));
-                return Ok(());
-            }
             let order = &key.1;
             // 撤单意图及其待查身份必须一起落库。恢复旧记录也只加入补查，不能再次撤单。
             let charge = self.update_group(group, |_, row| {
@@ -146,7 +117,6 @@ impl Account {
                 };
                 row.cancel_backoff = None;
                 row.uncertain_cancel = Some(order.clone());
-                row.record_takeover(now, progress.execution_id.as_deref());
                 if charge.is_some() {
                     row.log(now, format!("撤销冲突余单 {order}"));
                 }

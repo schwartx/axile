@@ -192,6 +192,7 @@ fn resident_compatible(m: &Manifest, kind: &str, broker: &str, model: &str) -> R
                 | "direct"
                 | "target"
         ) || kind == "strategy" && cap == "target"
+            || kind != "strategy" && cap == "conditional"
             || broker == "sim" && cap == "market"
         {
             return Err(Error::invalid(format!(

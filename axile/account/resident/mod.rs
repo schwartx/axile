@@ -98,14 +98,6 @@ pub struct Health {
     pub subscription_error: Option<String>,
 }
 
-impl Checkpoint {
-    fn expire_through(&mut self, cutoff_us: i64) {
-        for timer in self.timers.values_mut().filter(|t| t.due_us <= cutoff_us) {
-            timer.expires_us = Some(timer.due_us);
-        }
-    }
-}
-
 /// The payload and sequence describe the last committed input. A timer whose
 /// callback has started is disarmed for recovery until the callback commits.
 /// Restore only for the same account, plugin and symbol after reconciling.
@@ -400,18 +392,14 @@ impl Runtime {
     pub(in crate::runtime) fn invalidate_where(&self, affected: impl Fn(Option<&str>) -> bool) {
         for slot in self.slots() {
             if affected(slot.assignment.contract()) {
-                slot.invalidate(None);
+                slot.invalidate();
             }
         }
     }
 
     pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
         if let Some(slot) = self.recipient(symbol) {
-            if slot.assignment.contract().is_none() {
-                slot.withdraw(symbol, cutoff);
-            } else {
-                slot.invalidate(Some(cutoff));
-            }
+            slot.withdraw(symbol, cutoff);
         }
         self.refresh();
     }
@@ -508,7 +496,7 @@ impl Report {
         let (orders, fills) = book.finish_events(since);
         if !book.positions_trusted() {
             for s in &recipients {
-                s.invalidate(None);
+                s.invalidate();
             }
         }
         if let Some(strategy) = recipients
@@ -516,7 +504,7 @@ impl Report {
             .find(|s| s.assignment.contract().is_none())
         {
             if !account_ready(book) {
-                strategy.invalidate(None);
+                strategy.invalidate();
             }
             if full {
                 for symbol in book

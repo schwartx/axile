@@ -377,7 +377,6 @@ impl Resident {
                 .unwrap_or_default();
             run.owned.entry(key).or_insert(session::Ownership {
                 direct: reserved.and_then(|r| r.direct()),
-                attached: reserved.is_some_and(|r| r.attached),
                 seq,
                 leg,
                 handle,

@@ -22,22 +22,11 @@ use super::{
 };
 use axile_accounting::market::MarketSession;
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 pub(super) struct Execution {
     pub progress: pb::Progress,
     control: Arc<Control>,
-    pub(super) takeovers: axile_storage::conditional::Takeovers,
-}
-
-impl Execution {
-    pub(super) fn authorize(&self, symbol: &str) -> Result<()> {
-        self.control.checkpoint(None)?;
-        if self.takeovers.symbols.contains(symbol) {
-            return Err(Error::unavailable("原任务已被条件单接管"));
-        }
-        Ok(())
-    }
 }
 
 pub(super) struct Command {
@@ -87,81 +76,26 @@ impl Command {
 }
 
 impl Account {
-    pub(super) fn with_execution<T>(
-        &self,
-        key: &str,
-        f: impl FnOnce(&mut Execution) -> T,
-    ) -> Result<T> {
-        let mut current = self.execution.lock().unwrap();
-        let active = current
-            .as_mut()
-            .filter(|e| e.progress.execution_id.as_deref() == Some(key))
-            .ok_or_else(|| Error::busy("执行已切换"))?;
-        Ok(f(active))
-    }
-
-    fn active_executor(&self, key: &str) -> Result<(Arc<Control>, Arc<executor::Executor>)> {
-        let control = self.with_execution(key, |e| e.control.clone())?;
-        let executor = control
-            .executor
-            .lock()
-            .unwrap()
-            .upgrade()
-            .ok_or_else(|| Error::busy("执行尚未启动或已经结束"))?;
-        Ok((control, executor))
-    }
-
-    // 落库后先更新本轮接管集合。定量前尚无执行腿，计划回执会重放该集合。
-    pub(super) fn preempt_execution(&self, groups: Vec<(String, HashSet<String>)>) {
-        let mut current = self.execution.lock().unwrap();
-        let Some(active) = current
-            .as_mut()
-            .filter(|e| e.progress.kind != "clear_positions")
-        else {
-            return;
-        };
-        let Some(run) = active.progress.execution_id.clone() else {
-            return;
-        };
-        let taken = &mut active.takeovers;
-        let mut added = Vec::new();
-        for (symbol, runs) in groups {
-            if !taken.executions.is_disjoint(&runs) && taken.symbols.insert(symbol.clone()) {
-                added.push(symbol);
-            }
-        }
-        drop(current);
-        if added.is_empty() {
-            return;
-        }
-        if let Ok((control, executor)) = self.active_executor(&run) {
-            let mut driver = executor.driver();
-            for symbol in added {
-                driver.preempt(&symbol);
-            }
-            control.wake.notify_one();
-        }
-    }
-
-    pub(super) fn execution_cleaning(
-        &self,
-        run: &str,
-        key: &axile_accounting::resident::Key,
-    ) -> bool {
-        self.active_executor(run).is_ok_and(|(_, executor)| {
-            executor
-                .driver()
-                .cleaning_order(&executor.ledger.lock(), key)
-        })
-    }
-
     /// 仅供账户内已授权的触发源使用。执行编号必须与触发时观察到的编号相同。
     pub fn request_reduction(
         &self,
         key: &str,
         request: axile_accounting::engine::ExecutionRequest,
     ) -> Result<bool> {
-        let (control, executor) = self.active_executor(key)?;
+        let control = self
+            .execution
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|e| e.progress.execution_id.as_deref() == Some(key))
+            .map(|e| e.control.clone())
+            .ok_or_else(|| Error::busy("执行已切换"))?;
+        let executor = control
+            .executor
+            .lock()
+            .unwrap()
+            .upgrade()
+            .ok_or_else(|| Error::busy("执行尚未启动或已经结束"))?;
         let mut driver = executor.driver();
         let book = executor.ledger.lock();
         control.checkpoint(book.interruption())?;
@@ -273,7 +207,6 @@ impl Account {
         *self.execution.lock().unwrap() = Some(Execution {
             progress,
             control: control.clone(),
-            takeovers: axile_storage::conditional::Takeovers::new(&key),
         });
         self.execution_changed();
         let account = self.clone();

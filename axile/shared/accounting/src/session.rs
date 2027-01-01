@@ -22,8 +22,6 @@ struct Report {
 
 pub struct Ownership {
     pub(crate) direct: Option<crate::engine::OrderSide>,
-    // 附带保护的主单仍是执行成交证据。合约被抢占后，主单余量由保护组管理。
-    pub(crate) attached: bool,
     pub seq: u64,
     pub leg: u64,
     pub handle: u64,
@@ -263,9 +261,8 @@ impl Session {
     }
 
     fn retained(&self, key: &Key) -> bool {
-        self.protected_exits.contains(key)
-            || self.managed.get(key).is_some_and(|r| r.preserve)
-                && !self.execution.reclaim.contains(&key.0)
+        self.managed.get(key).is_some_and(|r| r.preserve)
+            && !self.execution.reclaim.contains(&key.0)
     }
 
     pub fn portfolio_idle(&self) -> bool {

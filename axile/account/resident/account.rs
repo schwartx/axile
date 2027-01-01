@@ -124,8 +124,6 @@ impl Account {
         }
         // Keep the account snapshot and its position in each FIFO atomic with
         // report delivery. No broker access or plugin code under either lock.
-        // 接管判断和重新授权必须互斥。锁顺序与条件单发送相同，先条件单、再账本。
-        let groups = self.conditional.book.lock().unwrap();
         let book = self.ledger.lock();
         let read_only = broker.host.read_only_orders.lock().unwrap();
         let _instances = runtime.instances.lock().unwrap();
@@ -155,10 +153,6 @@ impl Account {
                 }
                 continue;
             };
-            if groups.blocks_orders(symbol, self.clock.ms()) {
-                // 解除接管时由条件单唤醒，无需在这里轮询。
-                continue;
-            }
             if waiting.contains_key(symbol) {
                 pending = true;
                 continue;

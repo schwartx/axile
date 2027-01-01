@@ -423,7 +423,7 @@ impl Broker {
         let mut result = with_session(&a, false, |s| {
             let scope = s.scope();
             if matches!(scope, Scope::Conditional) && book.lock().session.cancel_sent(key) {
-                // 接管前原算法已经撤过。保护组已持久化撤单意图，后续只查终态和成交。
+                // 策略已经撤过。保护组已持久化撤单意图，后续只查终态和成交。
                 return Ok(());
             }
             let charge = acquire(s)?;
