@@ -9,18 +9,23 @@ impl Delivery {
             Event::Reconciled {
                 day,
                 position,
+                positions,
                 open,
                 checkpoint,
             } => json!({
-                "day":day,"position":position,"restored":checkpoint.processed,
+                "day":day,"positions":positions,"position":position,"restored":checkpoint.processed,
                 "orders":open.iter().map(|o|&o.key.1).collect::<Vec<_>>()
             }),
             Event::Connection(connected) => json!({"connected":connected}),
             Event::Quote(q) => {
                 json!({"timestamp":q.timestamp,"seq":q.sim_seq,"book":q.row.as_ref()})
             }
-            Event::Order(o) => json!({"order_id":o.key.1,"status":o.status,"filled":o.filled}),
+            Event::Order(o) => {
+                json!({"symbol":o.key.0,"order_id":o.key.1,"status":o.status,"filled":o.filled})
+            }
             Event::Fill(f) => json!({"fill_key":f.0,"fill":f.1}),
+            Event::Holding(symbol, p) => json!({"symbol":symbol,"position":p}),
+            Event::QuoteExpired(symbol) => json!({"symbol":symbol}),
             Event::Position(p) => json!({"position":p}),
             Event::Target {
                 execution,

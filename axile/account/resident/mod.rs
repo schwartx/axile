@@ -37,6 +37,30 @@ pub enum Role {
     Protection,
 }
 
+fn account_ready(book: &axile_accounting::resident::Resident) -> bool {
+    book.complete()
+        && book.error().is_none()
+        && book.readable(None)
+        && book.unknown.is_empty()
+        && book.pending_fill_keys().next().is_none()
+        && book.session.unconfirmed_orders(None).next().is_none()
+}
+
+fn account_positions(
+    book: &axile_accounting::resident::Resident,
+) -> Option<BTreeMap<String, PositionQuantities>> {
+    if !account_ready(book) {
+        return None;
+    }
+    book.symbols()
+        .into_iter()
+        .map(|k| book.reconciled_position(k).map(|p| (k.to_owned(), p)))
+        .collect()
+}
+
+fn valid_symbol(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && !s.contains([':', '\0']) && !s.contains(char::is_whitespace)
+}
 impl Role {
     fn decides(self) -> bool {
         matches!(self, Self::Strategy | Self::Enhancement)
@@ -93,6 +117,7 @@ pub struct Health {
     pub coalesced: u64,
     pub last_quote_us: Option<i64>,
     pub subscribed: bool,
+    pub subscriptions: Vec<String>,
     pub reconciled: bool,
     pub fresh: bool,
     pub processed: u64,
@@ -123,6 +148,9 @@ pub struct Checkpoint {
     pub paused: bool,
     pub payload: Value,
     pub timers: BTreeMap<String, Timer>,
+    // 跟随授权单独持久化，插件检查点不能覆盖条件单提交的截止时间。
+    #[serde(skip)]
+    pub timer_cutoffs: BTreeMap<String, i64>,
 }
 
 #[derive(Clone)]
@@ -130,6 +158,7 @@ pub enum Event {
     Reconciled {
         day: String,
         position: PositionQuantities,
+        positions: BTreeMap<String, PositionQuantities>,
         open: Vec<OrderRow>,
         checkpoint: Arc<Checkpoint>,
     },
@@ -138,6 +167,8 @@ pub enum Event {
     Order(Arc<OrderRow>),
     Fill(Arc<TradeRow>),
     Position(Option<PositionQuantities>),
+    Holding(String, PositionQuantities),
+    QuoteExpired(String),
     Target {
         execution: String,
         initial: f64,
@@ -183,6 +214,9 @@ pub trait Plugin: Send + 'static {
 pub struct Permit {
     slot: Weak<Slot>,
     epoch: u64,
+    sequence: u64,
+    due_us: Option<i64>,
+    target: Option<String>,
     expires_us: Option<i64>,
 }
 
@@ -201,13 +235,13 @@ impl Permit {
             .upgrade()
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
         let revoked = slot.revoked.notified();
-        self.check(&slot.spec.symbol, false)?;
+        self.check(self.target.as_deref().unwrap_or(&slot.spec.symbol), false)?;
         tokio::select! {
             _ = wait => (),
             _ = revoked => (),
             _ = slot.clock.wait_until(self.expires_us.unwrap_or_default()), if self.expires_us.is_some() => (),
         }
-        self.check(&slot.spec.symbol, false)
+        self.check(self.target.as_deref().unwrap_or(&slot.spec.symbol), false)
     }
 
     // Serialize the driver's local transition with revocation. No broker I/O here.
@@ -221,7 +255,9 @@ impl Permit {
             .slot
             .upgrade()
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
-        if slot.spec.symbol != symbol
+        if symbol.is_empty()
+            || self.target.as_ref().is_some_and(|t| t != symbol)
+            || (!slot.spec.symbol.is_empty() && slot.spec.symbol != symbol)
             || slot.spec.role == Role::Observer
             || (opening && slot.spec.role == Role::Protection)
         {
@@ -229,7 +265,8 @@ impl Permit {
         }
         let s = slot.state.lock().unwrap();
         let now = slot.clock.time_us();
-        if self.expires_us.is_some_and(|end| now >= end) || !s.authorized(now, self.epoch, opening)
+        if self.expires_us.is_some_and(|end| now >= end)
+            || !s.authorized(now, self, symbol, opening)
         {
             return Err(Error::unavailable("常驻授权已撤回或行情未恢复"));
         }
@@ -238,6 +275,7 @@ impl Permit {
 }
 
 pub struct Context {
+    delivery_epoch: u64,
     permit: Permit,
     slot: Arc<Slot>,
     timers: BTreeMap<String, Option<Timer>>,
@@ -334,7 +372,8 @@ impl Runtime {
         static GENERATION: AtomicU64 = AtomicU64::new(1);
         if spec.id.trim().is_empty()
             || spec.id.len() > 128
-            || spec.symbol.trim().is_empty()
+            || (spec.symbol.trim().is_empty()
+                && !(spec.role == Role::Strategy && spec.symbol.is_empty()))
             || spec.symbol.len() > 1024
             || !(4..=65536).contains(&spec.capacity)
             || spec.callback_timeout_us <= 0
@@ -372,16 +411,19 @@ impl Runtime {
             return Err(Error::busy("实例已存在或账户正在关闭"));
         }
         if spec.role.decides()
-            && registry
-                .slots
-                .values()
-                .any(|s| s.live() && s.spec.symbol == spec.symbol && s.spec.role.decides())
+            && registry.slots.values().any(|s| {
+                s.live()
+                    && (s.spec.symbol == spec.symbol
+                        || s.spec.symbol.is_empty()
+                        || spec.symbol.is_empty())
+                    && s.spec.role.decides()
+            })
         {
             return Err(Error::busy("同一合约仅可授权一个决策实例"));
         }
         let slot = Arc::new(Slot {
             ledger: self.binding.as_ref().map(|b| b.1.clone()),
-            state: Mutex::new(State::new(checkpoint)),
+            state: Mutex::new(State::new(checkpoint, &spec)),
             spec,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             clock: self.clock.clone(),
@@ -446,7 +488,7 @@ impl Runtime {
             .slots()
             .into_iter()
             .filter(|s| s.live())
-            .map(|s| s.spec.symbol.clone())
+            .flat_map(|s| s.symbols())
             .collect();
         symbols.sort();
         symbols.dedup();
@@ -465,7 +507,7 @@ impl Runtime {
             .unwrap()
             .slots
             .values()
-            .filter(|slot| slot.spec.symbol == symbol && slot.live())
+            .filter(|slot| slot.listens(symbol))
             .cloned()
             .collect();
         (!targets.is_empty()).then(|| {
@@ -495,16 +537,22 @@ impl Runtime {
         }
     }
 
-    pub(in crate::runtime) fn invalidate_decisions(
-        &self,
-        affected: impl Fn(&str) -> bool,
-        takeover_us: Option<i64>,
-    ) {
+    pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
+        for slot in self.registry.lock().unwrap().slots.values() {
+            if slot.spec.symbol.is_empty() {
+                slot.withdraw(symbol, cutoff);
+            } else if slot.spec.role.decides() && slot.spec.symbol == symbol {
+                slot.invalidate(Some(cutoff));
+            }
+        }
+        self.refresh();
+    }
+
+    pub(in crate::runtime) fn invalidate_decisions(&self, affected: impl Fn(&str) -> bool) {
         let registry = self.registry.lock().unwrap();
         for slot in registry.slots.values() {
             if slot.spec.role.decides() && affected(&slot.spec.symbol) {
-                slot.invalidate(takeover_us);
-                // 接管结束时实例可能仍在等待核对，也要唤醒维护任务。
+                slot.invalidate(None);
                 self.refresh();
             }
         }
@@ -564,8 +612,17 @@ impl Runtime {
         {
             return;
         }
-        for s in self.slots().iter().filter(|s| s.spec.symbol == symbol) {
-            s.push(event.clone());
+        for s in self
+            .slots()
+            .iter()
+            .filter(|s| s.spec.symbol == symbol || s.spec.symbol.is_empty())
+        {
+            match event {
+                Event::Position(Some(p)) if s.spec.symbol.is_empty() => {
+                    s.push(Event::Holding(symbol.into(), p))
+                }
+                _ => s.push(event.clone()),
+            }
         }
     }
 
@@ -592,7 +649,16 @@ impl Report {
     pub(in crate::runtime) fn finish(self, book: &mut axile_accounting::resident::Resident) {
         let Self { recipients, since } = self;
         let (orders, fills) = book.finish_events(since);
+        let account = recipients.get("");
         let publish = |symbol: &str, event: Event| {
+            if let Some(targets) = account {
+                for slot in targets {
+                    match event {
+                        Event::Position(Some(p)) => slot.push(Event::Holding(symbol.into(), p)),
+                        _ => slot.push(event.clone()),
+                    }
+                }
+            }
             if let Some(targets) = recipients.get(symbol) {
                 for slot in targets {
                     slot.push(event.clone());
@@ -601,7 +667,23 @@ impl Report {
         };
         // 撤权先于订单和成交，已核清的持仓最后交付。每个合约只向账本求值一次。
         let mut positions = Vec::with_capacity(recipients.len());
-        for symbol in recipients.keys() {
+        let mut symbols: std::collections::BTreeSet<_> = recipients
+            .keys()
+            .filter(|k| !k.is_empty())
+            .cloned()
+            .collect();
+        if let Some(slots) = account {
+            symbols.extend(book.symbols().into_iter().map(str::to_owned));
+            symbols.extend(orders.iter().map(|o| o.key.0.clone()));
+            symbols.extend(fills.iter().map(|f| f.0 .0.clone()));
+            symbols.extend(slots.iter().flat_map(|s| s.held()));
+            if !account_ready(book) {
+                for slot in slots {
+                    slot.invalidate(None);
+                }
+            }
+        }
+        for symbol in &symbols {
             if let Some(position) = book.reconciled_position(symbol) {
                 positions.push((symbol, position));
             } else {

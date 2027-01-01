@@ -16,16 +16,16 @@ export function ResidentStatus({ view }: { view: ResidentView }) {
     {view.instances.length > 0 && <div className="overflow-x-auto">
       <table className="w-full whitespace-nowrap text-right tabular-nums [&_td]:py-2 [&_th]:font-normal [&_th]:pb-2 [&_th:not(:first-child)]:pl-4">
         <caption className="sr-only">已保存的常驻实例</caption>
-        <thead className="text-ink-3"><tr><th className="text-left">合约 / 插件</th>
-          {portfolio && <th>基准净仓</th>}<th>实际净仓</th>{portfolio && <th>偏离量</th>}<th>状态</th></tr></thead>
+        <thead className="text-ink-3"><tr><th className="text-left">{portfolio ? '合约 / 插件' : '账户策略'}</th>
+          {portfolio && <th>基准净仓</th>}<th>{portfolio ? '实际净仓' : '订阅合约'}</th>{portfolio && <th>偏离量</th>}<th>状态</th></tr></thead>
         {view.instances.map(({ symbol, plugin, health, error, base, position, deviation }) => {
           const issue = error || health?.fault || health?.subscription_error
-          const status = !view.is_started ? '未启动' : !health ? '等待基准仓'
-            : health.phase === 'running' && !health.fresh ? '等待行情' : phases[health.phase]
+          const status = !view.is_started ? '未启动' : !health ? (portfolio ? '等待基准仓' : '等待启动')
+            : portfolio && health.phase === 'running' && !health.fresh ? '等待行情' : phases[health.phase]
           return <tbody key={symbol} className="border-t border-line">
             <tr><td className="text-left font-medium">{symbol} <span className="font-normal text-ink-3">{plugin}</span></td>
               {portfolio && <td title={base?.version}>{base?.target ?? '—'}</td>}
-              <td title={position && ('多 ' + position.long + ' · 空 ' + position.short)}>{position?.net ?? '—'}</td>
+              <td title={position && ('多 ' + position.long + ' · 空 ' + position.short)}>{portfolio ? position?.net ?? '—' : health?.subscriptions?.join('、') || '无'}</td>
               {portfolio && <td>{deviation != null && deviation > 0 ? '+' : ''}{deviation ?? '—'}</td>}
               <td className={issue ? 'text-warn' : 'text-ink-2'}>{issue ? '需处理' : status}</td></tr>
             {issue && <tr><td colSpan={portfolio ? 5 : 3} className="whitespace-normal break-words text-left text-warn">{issue}</td></tr>}

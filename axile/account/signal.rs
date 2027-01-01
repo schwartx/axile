@@ -175,7 +175,6 @@ pub fn signal_market(source: &Value) -> Result<(Plugin, Value)> {
     let broker = match kind {
         "broker" => source["broker_type"].as_str().unwrap_or_default(),
         "ctp" | "tq" | "gm" => kind,
-        "tushare" => "rebalance_signal",
         _ => return Err(Error::invalid("未知的模拟行情来源")),
     };
     let plugin = resolve(broker)?;

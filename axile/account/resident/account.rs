@@ -61,7 +61,7 @@ impl Account {
         self.require_active()?;
         if spec.role.decides() {
             let strategy = self.config.lock().unwrap()["decision"]["mode"] == "strategy";
-            if strategy != (spec.role == Role::Strategy) {
+            if strategy != (spec.role == Role::Strategy) || (strategy && !spec.symbol.is_empty()) {
                 return Err(Error::invalid("常驻实例不属于当前账户模式"));
             }
         }
@@ -119,7 +119,15 @@ impl Account {
                 broker.host.quotes.clear_books();
             }
         } else if self.plugin.manifest["signal"] == true {
-            broker.subscribe_market(&symbols, revision)?;
+            if let Err(e) = broker.subscribe_market(&symbols, revision) {
+                // 换订先释放原连接。失败后不能沿用原集合的成功标记或旧行情。
+                leases.applied.clear();
+                broker.host.quotes.clear_books();
+                if self.residents.slots().iter().any(|s| s.health().subscribed) {
+                    self.residents.disconnect();
+                }
+                return Err(e);
+            }
         } else if symbols.is_empty() {
             broker.request(
                 "subscribe",
@@ -188,13 +196,18 @@ impl Account {
         // need not imply a broken connection or an invalid asset snapshot.
         if !symbols.is_empty()
             && self.ledger.read(|book| {
+                if symbols.contains("") {
+                    return !account_ready(book) || book.needs_asset_refresh();
+                }
                 symbols
                     .iter()
                     .any(|s| book.reconciled_position(s).is_none())
             })
         {
             let _slot = self.reserve()?;
-            broker.repair_order_gaps(self, |symbol| symbols.contains(symbol))?;
+            broker.repair_order_gaps(self, |symbol| {
+                symbols.contains("") || symbols.contains(symbol)
+            })?;
             if self.ledger.read(|b| b.needs_asset_refresh()) {
                 broker.assets(None, false)?;
             }
@@ -252,6 +265,23 @@ impl Account {
                 continue;
             }
             let symbol = &slot.spec.symbol;
+            if symbol.is_empty() {
+                if read_only.check(None).is_err() || !self.host.waiting.lock().unwrap().is_empty() {
+                    pending = true;
+                    continue;
+                }
+                if let Some(positions) = account_positions(&book) {
+                    slot.restore(
+                        book.current_trading_day(),
+                        Default::default(),
+                        &book.session.active(None, true),
+                        positions,
+                    );
+                } else {
+                    pending = true;
+                }
+                continue;
+            }
             if slot.spec.role.decides() && groups.blocks_orders(symbol, self.clock.ms()) {
                 // 解除接管时由条件单唤醒，无需在这里轮询。
                 continue;

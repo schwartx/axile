@@ -4,7 +4,6 @@ axile_broker_abi::install_trace!();
 mod quotes;
 mod settlement;
 mod trace;
-mod tushare;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use axile_broker_abi::*;
@@ -333,7 +332,7 @@ impl Local {
         if op == "state" {
             reply(
                 c,
-                json!({"connected":!self.market.is_empty(),"revision":0,"recovering":false,
+                json!({"connected":true,"revision":0,"recovering":false,
                 "market_status":null,"account_mark":self.mark,"split_positions":!self.stock(),
                 "parameter_model":if self.stock() {"directional"} else {"position_side"}}),
             );
@@ -341,16 +340,6 @@ impl Local {
         }
         let mut book = self.book.lock().unwrap();
         match op {
-            "market_connect" => {}
-            "subscribe" if self.market.is_empty() => {
-                let symbols: Vec<String> = serde_json::from_value(args["symbols"].clone())?;
-                let rows = tushare::read(&self.config, &symbols)?;
-                for key in symbols {
-                    if let Some(row) = rows.get(&key) {
-                        quotes::emit(row, c)?;
-                    }
-                }
-            }
             "checkpoint" if self.streaming() => {
                 if !book.assets["contract_state"].is_null() {
                     let assets = book.assets.clone();
@@ -420,15 +409,15 @@ unsafe extern "C" fn create(host: *const AxHost, config: S, call: *const AxCall)
     let mut handle = std::ptr::null_mut();
     invoke(&*call, || {
         let mut spec: Value = serde_json::from_str(config.text().map_err(|e| anyhow!(e))?)?;
-        let (market, mark) = if spec["market_only"] == true {
-            (String::new(), String::new())
-        } else {
-            let id = spec["account_id"]
-                .as_i64()
-                .context("本地柜台需要绑定账户")?;
-            let market = spec["market"].as_str().context("缺少模拟市场")?.to_owned();
-            (market, format!("本地模拟 {id}"))
-        };
+        let id = spec["account_id"]
+            .as_i64()
+            .context("本地柜台需要绑定账户")?;
+        let market = spec["market"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .context("缺少模拟市场")?
+            .to_owned();
+        let mark = format!("本地模拟 {id}");
         let mut local = Local {
             host: *host,
             config: spec["account_config"].take(),
@@ -436,9 +425,7 @@ unsafe extern "C" fn create(host: *const AxHost, config: S, call: *const AxCall)
             mark,
             book: Mutex::default(),
         };
-        if !local.market.is_empty() {
-            local.restore()?;
-        }
+        local.restore()?;
         handle = Box::into_raw(Box::new(local)).cast();
         Ok(())
     });
@@ -461,7 +448,6 @@ unsafe extern "C" fn request(ptr: Ptr, name: S, args: S, call: *const AxCall) ->
 unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const AxCall) -> i32 {
     let (local, r, c) = (&*ptr.cast::<Local>(), &*r, &*call);
     invoke(c, || {
-        ensure!(!local.market.is_empty(), "独立行情实例不能提交模拟委托");
         let mut book = local.book.lock().unwrap();
         let symbol = r.symbol.text().map_err(|e| anyhow!(e))?;
         let side = r.position_side.text().map_err(|e| anyhow!(e))?;

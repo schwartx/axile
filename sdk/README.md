@@ -77,7 +77,7 @@ Python 和 Rust 使用同名接口。算法原有 `until(deadline)` 仍接收单
 
 ## 常驻算法和事件策略
 
-账户按合约绑定插件 ID。配置、底仓、安全边界和故障恢复见[账户常驻运行时](../docs/architecture/resident-runtime.md)。外部目录仍由 `AXILE_ALGORITHM_DIRECTORIES` 指定。将下列 `plugin.json`、入口文件和参数 Schema 放在同一子目录。无参数时 `params.schema.json` 可写为 `{"type":"object","properties":{},"additionalProperties":false}`。
+组合增强按合约绑定插件。独立策略每账户创建一个实例，创建时合约名为空字符串。配置、底仓、安全边界和故障恢复见[账户常驻运行时](../docs/architecture/resident-runtime.md)。外部目录仍由 `AXILE_ALGORITHM_DIRECTORIES` 指定。将下列 `plugin.json`、入口文件和参数 Schema 放在同一子目录。无参数时 `params.schema.json` 可写为 `{"type":"object","properties":{},"additionalProperties":false}`。
 
 ```json
 {
@@ -91,7 +91,7 @@ Python 和 Rust 使用同名接口。算法原有 `until(deadline)` 仍接收单
 
 独立策略使用 `kind=strategy`，组合增强使用 `kind=algorithm`。两者都使用 `lifecycle=resident`，不要求 method。仅增强算法可声明 `target`。可额外声明 `depth`、`market`、`timer`、`trace` 和 `conditional`。能力声明用于筛选兼容性，交易仍须逐笔授权。
 
-Python 入口返回带有 `on_event(event, api)` 的对象，回调可同步或异步。以下入口只核对上次委托，不产生交易。
+Python 入口返回带有 `on_event(event, api)` 的对象，回调可同步或异步。以下账户策略订阅两个合约并核对上次委托，不产生交易。
 
 ```python
 def create(symbol, params, rules):
@@ -101,6 +101,7 @@ def create(symbol, params, rules):
 class Plugin:
     def on_event(self, event, api):
         if event["kind"] == "reconciled":
+            api.subscribe(["c2701", "m2701"])
             saved = event["data"]["checkpoint"] or {}
             if "intent" in saved:
                 api.intent(saved["intent"])
@@ -109,6 +110,15 @@ class Plugin:
 ```
 
 Rust 实现 [Resident](rust/src/resident.rs) 并调用 `axile_plugin_sdk::export_resident!(MyPlugin)`。原生清单的 `language` 填实现语言，`library` 填去掉平台前后缀的库名，入口为 `axile_plugin_init`。C ABI 使用 `AX_RESIDENT`，宿主以 `request_id=0` 投递 JSON。插件在回调内用同一操作码调用 `host->submit`，每个请求给出非零编号和一个 JSON 命令。无需轮询、唤醒或提交 `AX_FINISH`。回调返回后令牌失效。
+
+### 账户级订阅与交易
+
+独立策略可以空订阅启动，重建插件后自行恢复订阅。所有合约共用一个串行事件流、检查点和计时器命名空间。跨合约请求各自校验和成交，宿主不保证多腿原子成交。
+
+- `subscribe(symbols)` 和 `unsubscribe(symbols)` 增减本插件订阅。原生命令如 `{"command":"subscribe","symbols":["c2701","m2701"]}`。回执中的 `subscriptions` 表示期望集合，实际可交易须等新鲜推送。订阅错误见账户运行状态。
+- `api.quote("c2701")` 读取当前有效推送，`api.assets()` 读取账户资金和持仓。原生命令为 `quote`（带 `symbol`）和 `assets`。账户策略的 `snapshot()` 和 `reconciled` 使用按合约索引的 `positions` 和全账户未结单。增强仍读取 `position`。
+- 行情、成交、委托、持仓变化和行情超时事件带实际 `symbol`。交易命令默认使用事件合约。跨合约或没有事件合约时，报撤单、保护、按单查询和交易分钟计时需显式指定合约，例如 `api.buy_open(1, 2300, intent="pair-42-a", symbol="c2701")`。C ABI 在命令 JSON 中加入 `symbol`，Rust 可调用 `send_for`。业务编号应在整个插件内唯一。
+- 保护接管期间继续接收事件，受限合约的交易申请会被拒绝。其他合约仍可按各自行情和权限交易。组合增强不能改订阅或跨合约交易。
 
 ### 事件与请求
 

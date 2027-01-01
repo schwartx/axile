@@ -72,7 +72,7 @@ impl Slot {
             && mailbox
                 .queue
                 .back()
-                .is_some_and(|p| matches!(p.input.event, Event::Quote(_)))
+                .is_some_and(|p| matches!((&p.input.event,&event),(Event::Quote(a),Event::Quote(b)) if a.row.0==b.row.0))
         {
             mailbox.queue.pop_back();
             mailbox.coalesced += 1;

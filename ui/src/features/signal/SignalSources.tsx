@@ -1,7 +1,6 @@
 import { signalFunctions } from '@/features/account/useAccountNavigation'
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { ChoiceGroup } from '@/components/ui/ChoiceGroup'
-import { ConnectionField } from '@/components/ui/ConnectionField'
 import type { PythonEditorHandle } from '@/components/ui/PythonFunctionEditor'
 import { PythonWorkbenchPane } from '@/components/ui/PythonWorkbenchPane'
 import { Skeleton, SkeletonLines } from '@/components/ui/Skeleton'
@@ -10,7 +9,7 @@ import { SignalFuturesConnection } from './SignalFuturesConnection'
 import { SignalGmConnection } from './SignalGmConnection'
 import { SignalQuoteTest } from './SignalQuoteTest'
 import { SignalSetupColumns } from './SignalSetupColumns'
-import { signalQuoteOptions, TUSHARE_API_URL, TUSHARE_URL_CONSTRAINTS, type SignalDraft, type SignalQuoteErrors } from './signalData'
+import { signalQuoteOptions, type SignalDraft, type SignalQuoteErrors } from './signalData'
 
 function QuoteSourceSkeleton({ kind, onDone }: { kind: SignalDraft['quoteKind']; onDone: () => void }) {
   return <div aria-hidden onAnimationEnd={onDone}
@@ -24,7 +23,7 @@ function QuoteSourceSkeleton({ kind, onDone }: { kind: SignalDraft['quoteKind'];
     ) : (
       <div className="grid gap-3">
         <Skeleton className="h-[67px]" />
-        {(kind === 'tushare' || kind === 'tq') && <Skeleton className="h-[67px]" />}
+        {kind === 'tq' && <Skeleton className="h-[67px]" />}
         {kind === 'gm' && <>
           <Skeleton className="h-4 w-28" />
           <Skeleton className="h-44" />
@@ -67,12 +66,6 @@ export function SignalSources({ editorOnly, functionEntry, value, onChange, iden
       {(value.quoteKind === 'ctp' || value.quoteKind === 'tq') && <SignalFuturesConnection
         broker_type={value.quoteKind} draft={value} onChange={update}
         errors={{ ...quoteErrors, md_front: quoteErrors?.md_front ?? frontHint }} />}
-      {value.quoteKind === 'tushare' && <div className="grid min-w-0 gap-3">
-        <ConnectionField label="Tushare Token" kind="secret" required error={quoteErrors?.tushareToken}
-          value={value.tushareToken} onChange={(tushareToken) => update({ tushareToken })} />
-        <ConnectionField label="API URL" kind="endpoint" placeholder={TUSHARE_API_URL} constraints={TUSHARE_URL_CONSTRAINTS}
-          error={quoteErrors?.tushareUrl} value={value.tushareUrl} onChange={(tushareUrl) => update({ tushareUrl })} />
-      </div>}
       {value.quoteKind === 'custom' && (
         <div className="grid min-h-0 min-w-0 grid-rows-[minmax(0,1fr)_auto] overflow-hidden rounded-[8px] border border-line">
           <PythonWorkbenchPane docHref={signalFunctions.quotes.docs} kind="signal_quotes" title="行情函数" code={value.quoteCode} savedCode={savedQuoteCode}

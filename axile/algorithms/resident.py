@@ -26,57 +26,75 @@ class TradingApi:
     def _send(self, command, **fields) -> int:
         if self._commands is None:
             raise RuntimeError("本次事件的交易权限已结束")
+        if fields.get("symbol") is None:
+            fields.pop("symbol", None)
         ticket = next(self._serial)
         self._commands.append({"op": "resident", "id": ticket, "data": {"command": command, **fields}})
         return ticket
 
-    def submit(self, side: str, quantity: float, price: float | None, *, intent: str, protection=None) -> int:
+    def subscribe(self, symbols: list[str]) -> int:
+        """增量订阅合约，回执返回期望订阅集合。"""
+        return self._send("subscribe", symbols=symbols)
+
+    def unsubscribe(self, symbols: list[str]) -> int:
+        """释放本策略的订阅，其他消费者不受影响。"""
+        return self._send("unsubscribe", symbols=symbols)
+
+    def quote(self, symbol: str) -> int:
+        """读取本策略收到的新鲜行情。"""
+        return self._send("quote", symbol=symbol)
+
+    def assets(self) -> int:
+        """读取账户资金及持仓。"""
+        return self._send("assets")
+
+    def submit(self, side: str, quantity: float, price: float | None, *, intent: str, protection=None, symbol=None) -> int:
         """用稳定的业务编号报单。price 为 None 时以当前有效盘口申请市价单。"""
-        return self._send("submit", side=side, quantity=quantity, price=price, intent=intent, protection=protection)
+        return self._send("submit", side=side, quantity=quantity, price=price, intent=intent, protection=protection, symbol=symbol)
 
-    def buy_open(self, quantity, price, *, intent, protection=None) -> int:
+    def buy_open(self, quantity, price, *, intent, protection=None, symbol=None) -> int:
         """买入开多，可随主单附带保护。"""
-        return self.submit("buy_open", quantity, price, intent=intent, protection=protection)
+        return self.submit("buy_open", quantity, price, intent=intent, protection=protection, symbol=symbol)
 
-    def sell_open(self, quantity, price, *, intent, protection=None) -> int:
+    def sell_open(self, quantity, price, *, intent, protection=None, symbol=None) -> int:
         """卖出开空，可随主单附带保护。"""
-        return self.submit("sell_open", quantity, price, intent=intent, protection=protection)
+        return self.submit("sell_open", quantity, price, intent=intent, protection=protection, symbol=symbol)
 
-    def buy_close(self, quantity, price, *, intent) -> int:
+    def buy_close(self, quantity, price, *, intent, symbol=None) -> int:
         """买入平空，今昨仓由宿主按规则分配。"""
-        return self.submit("buy_close", quantity, price, intent=intent)
+        return self.submit("buy_close", quantity, price, intent=intent, symbol=symbol)
 
-    def sell_close(self, quantity, price, *, intent) -> int:
+    def sell_close(self, quantity, price, *, intent, symbol=None) -> int:
         """卖出平多，今昨仓由宿主按规则分配。"""
-        return self.submit("sell_close", quantity, price, intent=intent)
+        return self.submit("sell_close", quantity, price, intent=intent, symbol=symbol)
 
-    def snapshot(self) -> int:
-        """查询核清后的本合约持仓和本实例未结委托。"""
-        return self._send("snapshot")
+    def snapshot(self, *, symbol=None) -> int:
+        """账户策略默认查询全部持仓和未结委托，可指定单个合约。"""
+        return self._send("snapshot", symbol=symbol)
 
-    def order(self, order_id: str) -> int:
+    def order(self, order_id: str, *, symbol=None) -> int:
         """查询当前账本中的本实例委托和成交明细。"""
-        return self._send("order", order_id=order_id)
+        return self._send("order", order_id=order_id, symbol=symbol)
 
     def intent(self, intent: str) -> int:
         """按业务编号查询本实例历次发送记录，包含拆单和重启前的回执。"""
         return self._send("intent", intent=intent)
 
-    def cancel(self, order_id: str) -> int:
+    def cancel(self, order_id: str, *, symbol=None) -> int:
         """申请撤销本实例的未结委托，结果以回报为准。"""
-        return self._send("cancel", order_id=order_id)
+        return self._send("cancel", order_id=order_id, symbol=symbol)
 
-    def protect_position(self, *, long: bool, quantity: float, average: float, plan: dict) -> int:
+    def protect_position(self, *, long: bool, quantity: float, average: float, plan: dict, symbol=None) -> int:
         """为已有可平仓位创建独立保护组。"""
-        return self._send("protect_position", long=long, quantity=quantity, average=average, plan=plan)
+        return self._send("protect_position", long=long, quantity=quantity, average=average, plan=plan, symbol=symbol)
 
-    def cancel_protection(self, group_id: str) -> int:
+    def cancel_protection(self, group_id: str, *, symbol=None) -> int:
         """撤销本实例尚未触发且已核清的保护。"""
-        return self._send("cancel_protection", group_id=group_id)
+        return self._send("cancel_protection", group_id=group_id, symbol=symbol)
 
-    def conditional_detail(self, group_id: str) -> int:
+    def conditional_detail(self, group_id: str, *, symbol=None) -> int:
         """查询本实例创建的保护组和触发记录。"""
-        return self._send("conditional_detail", group_id=group_id)
+        return self._send("conditional_detail", group_id=group_id, symbol=symbol)
 
     def set_timer(self, key: str, due_us: int, expires_us: int | None = None) -> None:
         """按宿主微秒时钟设置或替换同名计时器。"""
@@ -86,9 +104,9 @@ class TradingApi:
         """从本次事件时间起等待指定微秒。"""
         self._send("after_timer", key=key, after_us=after_us, expires_us=expires_us)
 
-    def trading_timer(self, key: str, minutes: int, cutoff_us: int) -> None:
+    def trading_timer(self, key: str, minutes: int, cutoff_us: int, *, symbol=None) -> None:
         """按合约交易分钟计时，跳过休市并受截止时间约束。"""
-        self._send("trading_timer", key=key, minutes=minutes, cutoff_us=cutoff_us)
+        self._send("trading_timer", key=key, minutes=minutes, cutoff_us=cutoff_us, symbol=symbol)
 
     def cancel_timer(self, key: str) -> None:
         """取消本实例的同名计时器。"""

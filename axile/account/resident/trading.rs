@@ -32,6 +32,14 @@ pub(super) fn side(v: &Value) -> Result<OrderSide> {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     Snapshot,
+    Assets,
+    Quote,
+    Subscribe {
+        symbols: Vec<String>,
+    },
+    Unsubscribe {
+        symbols: Vec<String>,
+    },
     Order {
         order_id: String,
     },
@@ -91,6 +99,7 @@ pub(super) enum Command {
 
 pub(super) struct Port<'a> {
     pub account: &'a Account,
+    pub symbol: &'a String,
     pub assignment: &'a Assignment,
     pub binding: &'a Binding,
     pub quote: Option<&'a PriceData>,
@@ -116,9 +125,9 @@ impl Port<'_> {
 
     fn check(&self, opening: bool) -> Result<()> {
         let a = self.account;
-        let symbol = &self.assignment.symbol;
+        let symbol = self.symbol;
         a.require_active()?;
-        if !a.host.current(self.assignment)
+        if !a.host.current(self.assignment, symbol)
             || !a.residents.owns(&self.permit)
             || a.updates.pending()
             || a.terminating.try_lock().is_err()
@@ -142,15 +151,20 @@ impl Port<'_> {
             return Err(Error::invalid("合约受到交易限制"));
         }
         drop(config);
+        if a.conditional
+            .book
+            .lock()
+            .unwrap()
+            .blocks_orders(symbol, a.clock.ms())
+        {
+            return Err(Error::busy("该合约已被条件单接管"));
+        }
         self.permit.check(symbol, opening)
     }
 
     fn check_market(&self, b: &Broker) -> Result<()> {
         let a = self.account;
-        if !a.symbol_open(&self.assignment.symbol)?
-            || !b.state()?.market_available()
-            || !a.ready()?
-        {
+        if !a.symbol_open(self.symbol)? || !b.state()?.market_available() || !a.ready()? {
             return Err(Error::unavailable("行情连接、交易会话或合约时段不可用"));
         }
         Ok(())
@@ -165,7 +179,7 @@ impl Port<'_> {
         protection: Option<Plan>,
     ) -> Result<Prepared> {
         let a = self.account;
-        let symbol = &self.assignment.symbol;
+        let symbol = self.symbol;
         let opening = matches!(side, OrderSide::BuyOpen | OrderSide::SellOpen);
         self.check(opening)?;
         // 已有执行时由 Driver 管理资金刷新，常驻单在此期间仍扣除全部在途占用。
@@ -320,11 +334,10 @@ impl Port<'_> {
         let pieces = &prepared.direct.pieces;
         if let Some((group, _)) = &prepared.protection {
             if let Some(base) = &self.assignment.base {
-                self.account.ledger.lock().check_increment(
-                    &self.assignment.symbol,
-                    base.target,
-                    0.,
-                )?;
+                self.account
+                    .ledger
+                    .lock()
+                    .check_increment(self.symbol, base.target, 0.)?;
             }
             if pieces.iter().any(|s| s.offset != "open") {
                 return Err(Error::invalid("仅新开仓可附带保护"));
@@ -371,7 +384,8 @@ impl Port<'_> {
         plan: Option<(Plan, ExitRules)>,
     ) -> Result<String> {
         let a = self.account;
-        let Assignment { owner, symbol, .. } = self.assignment;
+        let owner = &self.assignment.owner;
+        let symbol = self.symbol;
         let opening = sub.offset == "open";
         let session = a
             .risk
@@ -388,6 +402,7 @@ impl Port<'_> {
             (token, book.current_trading_day().to_owned())
         };
         let intent = store::Intent {
+            symbol,
             account: a.account_id,
             owner,
             key,
@@ -491,7 +506,7 @@ impl Port<'_> {
 
     fn cancel(&self, b: &Broker, id: String) -> Result<Value> {
         let a = self.account;
-        let key = (self.assignment.symbol.clone(), id);
+        let key = (self.symbol.clone(), id);
         let check = || {
             self.check(false)?;
             let book = a.ledger.lock();
@@ -519,9 +534,36 @@ impl Port<'_> {
 
     pub(super) fn execute(&self, command: Command) -> Result<Value> {
         let a = self.account;
-        let Assignment { owner, symbol, .. } = self.assignment;
+        let owner = &self.assignment.owner;
+        let symbol = self.symbol;
         // 恢复和暂停期间仍可核单。只读请求不引导连接，不创建委托，也不赋予发送权限。
+        if !self.assignment.symbol.is_empty() && *symbol != self.assignment.symbol {
+            return Err(Error::invalid("组合增强只能操作绑定合约"));
+        }
         match &command {
+            Command::Assets => return Ok(snapshot::basis_json(&a.ledger.assets(None, None)?)),
+            Command::Snapshot if symbol.is_empty() => {
+                let book = a.ledger.lock();
+                let positions =
+                    account_positions(&book).ok_or_else(|| Error::unavailable("账户未核清"))?;
+                let orders = book
+                    .pending(None)
+                    .iter()
+                    .map(|o| snapshot::order(o, book.order_execution(&o.key).map(str::to_owned)))
+                    .collect::<Vec<_>>();
+                return Ok(
+                    json!({"day":book.current_trading_day(),"positions":positions,"orders":orders}),
+                );
+            }
+            _ if !matches!(command, Command::Intent { .. }) && !valid_symbol(symbol) => {
+                return Err(Error::invalid("请求需要指定有效合约"))
+            }
+            Command::Quote => {
+                return self
+                    .quote
+                    .map(PriceData::payload)
+                    .ok_or_else(|| Error::unavailable("未收到有效订阅行情"))
+            }
             Command::Snapshot | Command::Order { .. } => {
                 let book = a.ledger.lock();
                 let position = book
@@ -565,6 +607,13 @@ impl Port<'_> {
             _ => (),
         }
         self.check(false)?;
+        if matches!(
+            command,
+            Command::Submit { .. } | Command::ProtectPosition { .. }
+        ) && self.quote.is_none()
+        {
+            return Err(Error::unavailable("需要新鲜订阅行情"));
+        }
         a.current()?;
         let b = a.require_ready()?;
         let scope = Scope::Resident(self.permit.clone());

@@ -236,10 +236,13 @@ pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), Analy
             if let Some(cutoff) = row.revoke_us {
                 // 与接管记录一起提交。旧回调即使稍后写入检查点也不能覆盖撤权时间。
                 c.execute(
-                    "UPDATE resident_state SET assignment=json_set(assignment,'$.timer_cutoff_us',?3)
-                     WHERE account_id=?1 AND symbol=?2",
+                    "UPDATE resident_state SET assignment=CASE WHEN symbol='' THEN
+                       json_patch(assignment,json_object('timer_cutoffs',json_object(?2,?3)))
+                     ELSE json_set(assignment,'$.timer_cutoff_us',?3) END
+                     WHERE account_id=?1 AND symbol IN ('',?2)",
                     params![account, row.symbol, cutoff],
-                ).map_err(sql)?;
+                )
+                .map_err(sql)?;
             }
             if !row.active {
                 // 先检查版本并写入最后一笔成交，再归档。任一步失败，整组恢复到上次提交。

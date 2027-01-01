@@ -40,6 +40,25 @@ impl TradingApi<'_> {
         Ok(*self.next)
     }
 
+    pub fn subscribe(&mut self, symbols: &[&str]) -> Result<u64> {
+        self.send(json!({"command":"subscribe","symbols":symbols}))
+    }
+    pub fn unsubscribe(&mut self, symbols: &[&str]) -> Result<u64> {
+        self.send(json!({"command":"unsubscribe","symbols":symbols}))
+    }
+    pub fn assets(&mut self) -> Result<u64> {
+        self.send(json!({"command":"assets"}))
+    }
+    pub fn quote(&mut self, symbol: &str) -> Result<u64> {
+        self.send(json!({"command":"quote","symbol":symbol}))
+    }
+    pub fn send_for(&mut self, symbol: &str, mut command: Value) -> Result<u64> {
+        if let Some(obj) = command.as_object_mut() {
+            obj.insert("symbol".into(), json!(symbol));
+        }
+        self.send(command)
+    }
+
     pub fn submit(
         &mut self,
         intent: &str,

@@ -326,14 +326,10 @@ impl<'a> Writer<'a> {
                 Err(e) => {
                     let b = self.book();
                     let now = a.clock.ms();
-                    a.residents.invalidate_decisions(
-                        |symbol| {
-                            b.unsaved
-                                .iter()
-                                .any(|g| g.symbol == symbol && g.blocks_orders(now))
-                        },
-                        Some(a.clock.time_us()),
-                    );
+                    for g in b.unsaved.iter().filter(|g| g.blocks_orders(now)) {
+                        a.residents
+                            .invalidate_contract(&g.symbol, a.clock.time_us());
+                    }
                     let rows = b
                         .unsaved
                         .iter()
@@ -410,8 +406,7 @@ impl<'a> Writer<'a> {
         // 与授权、恢复共用条件单锁。落库和内存使用同一批撤权决定。
         for row in rows {
             if let Some(cutoff) = row.revoke_us {
-                a.residents
-                    .invalidate_decisions(|symbol| symbol == row.symbol, Some(cutoff));
+                a.residents.invalidate_contract(&row.symbol, cutoff);
             }
         }
         let mut membership_changed = false;

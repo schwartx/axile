@@ -18,14 +18,16 @@ function initial(account: Account) {
   const mode = account.decision?.mode ?? 'portfolio'
   const rows = Object.entries(account.decision?.instances ?? {}).map(([symbol, b], id) =>
     ({ ...b, symbol, id, params: JSON.stringify(b.params, null, 2) }))
-  return { mode, portfolio: mode === 'portfolio' ? rows : [], strategy: mode === 'strategy' ? rows : [] }
+  const strategy = account.decision?.strategy
+  return { mode, portfolio: mode === 'portfolio' ? rows : [], strategy: strategy ? [{ ...strategy, symbol: '', id: 0, params: JSON.stringify(strategy.params, null, 2) }] : [] }
 }
 
 function serialize(mode: Mode, rows: Draft[]): AccountDecision {
   const instances: Record<string, ResidentBinding> = Object.create(null)
   for (const { id: _id, symbol: raw, params, ...binding } of rows) {
     const symbol = raw.trim()
-    if (!symbol || !binding.plugin) throw new Error('请填入合约并选择插件')
+    if (mode === 'portfolio' && !symbol) throw new Error('请填写合约')
+    if (!binding.plugin) throw new Error('请选择插件')
     if (instances[symbol]) throw new Error(symbol + ' 只能绑定一个插件')
     if (!(binding.max_order > 0) || (mode === 'strategy' ? !(binding.max_position > 0)
       : !(binding.max_add >= 0 && binding.max_reduce >= 0 && binding.max_add + binding.max_reduce > 0)))
@@ -33,7 +35,9 @@ function serialize(mode: Mode, rows: Draft[]): AccountDecision {
     try {
       const value: unknown = JSON.parse(params)
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
-      instances[symbol] = { ...binding, params: value as Record<string, unknown> }
+      const parsed = { ...binding, params: value as Record<string, unknown> }
+      if (mode === 'strategy') return { mode, instances, strategy: parsed }
+      instances[symbol] = parsed
     } catch { throw new Error(symbol + ' 的插件参数应为 JSON 对象') }
   }
   return { mode, instances }
@@ -54,10 +58,10 @@ function BindingEditor({ row, mode, catalog = [], change, remove }: {
         onChange={e => change({ [key]: e.target.valueAsNumber })} />
     </label>
   return <fieldset className="min-w-0 space-y-3 border-t border-line py-3 text-sm text-ink-2">
-    <legend className="sr-only">{row.symbol || '新合约'}插件</legend>
+    <legend className="sr-only">{mode === 'strategy' ? '账户策略' : row.symbol || '新合约'}插件</legend>
     <div className="grid gap-3 @sm:grid-cols-2">
-      <label className="min-w-0 space-y-1"><span>合约代码</span>
-        <input className={TEXT} value={row.symbol} placeholder="填写完整代码" onChange={e => change({ symbol: e.target.value })} /></label>
+      {mode === 'portfolio' && <label className="min-w-0 space-y-1"><span>合约代码</span>
+        <input className={TEXT} value={row.symbol} placeholder="填写完整代码" onChange={e => change({ symbol: e.target.value })} /></label>}
       <div className="min-w-0 space-y-1"><div>插件</div>
         <Select ariaLabel="插件" value={row.plugin} className="w-full" options={choices}
           placeholder={choices.length ? '请选择' : '没有兼容插件'} onChange={plugin => change({ plugin })} /></div>
@@ -73,7 +77,7 @@ function BindingEditor({ row, mode, catalog = [], change, remove }: {
       <pre className="max-h-48 overflow-auto bg-fill p-2 text-xs">{JSON.stringify(selected.params_schema, null, 2)}</pre></details>}
     <div className="flex items-center justify-between">
       <label className="flex items-center gap-2"><input type="checkbox" checked={row.paused}
-        onChange={e => change({ paused: e.target.checked })} />暂停此合约</label>
+        onChange={e => change({ paused: e.target.checked })} />暂停{mode === 'strategy' ? '账户策略' : '此合约'}</label>
       <button type="button" className={action} onClick={remove}>移除</button>
     </div>
   </fieldset>
@@ -120,17 +124,17 @@ export function AccountDecisionSettings({ accountId, account, onSaved, onSavingC
         <Segmented<Mode> radio ariaLabel="交易模式" options={[...modes]} value={mode}
           onChange={mode => { setChanges({ ...draft, mode }); setAccepted(null) }} />
         <p className="text-sm leading-6 text-ink-2">{mode === 'strategy'
-          ? '启动账户后，插件按行情和回报自主报撤单。持仓上限按多空合计计算。'
+          ? '一个插件管理整个账户，自行订阅行情和选择交易合约。持仓上限按每个合约多空合计计算。'
           : '组合决定基准仓。可为个别合约绑定常驻增强插件，其他合约仍按原算法调仓。'}</p>
         {switching && <p className="text-sm text-warn">保存将停用原插件并暂停账户{mode === 'strategy' && '，解除组合绑定'}。已有持仓将保留，核清委托和保护后才能切换。</p>}
       </div>
       <div data-setting="插件">
         <div className="flex items-center justify-between pb-2">
           <h4 className="font-medium">{mode === 'strategy' ? '独立策略' : '常驻增强'}</h4>
-          <button type="button" className={action} onClick={() => update([...rows, {
+          {(mode === 'portfolio' || !rows.length) && <button type="button" className={action} onClick={() => update([...rows, {
             id: (rows.at(-1)?.id ?? -1) + 1, symbol: '', plugin: '', params: '{}', max_order: 1,
             max_position: mode === 'strategy' ? 1 : 0, max_add: mode === 'portfolio' ? 1 : 0, max_reduce: 0, paused: true,
-          }])}>添加合约</button>
+          }])}>{mode === 'portfolio' ? '添加合约' : '选择策略'}</button>}
         </div>
         {view?.catalog_error && <p role="alert" className="text-sm text-warn">{view.catalog_error}</p>}
         {view?.catalog && !view.catalog.some(p => p.kind === (mode === 'strategy' ? 'strategy' : 'algorithm')) &&

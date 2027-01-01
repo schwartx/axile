@@ -110,7 +110,7 @@ export function AcctBroker() {
             <Segmented radio ariaLabel="交易模式" value={acct.decisionMode}
               onChange={decisionMode => setAcct({ decisionMode })}
               options={[{ value: 'portfolio', label: '组合调仓' }, { value: 'strategy', label: '独立策略' }]} />
-            <p className="text-sm text-ink-2">{strategy ? '创建后绑定策略和合约。账户将在你启动后接收行情并自主报单。' : '按组合目标调仓，可在创建后为指定合约添加常驻增强算法。'}</p>
+            <p className="text-sm text-ink-2">{strategy ? '创建后选择一个账户策略。启动后由插件自行订阅行情、选择合约并报单。' : '按组合目标调仓，可在创建后为指定合约添加常驻增强算法。'}</p>
           </section>
           {loading && brokers === null && <p className="text-[15px] text-ink-2">加载交易接口…</p>}
           <ErrorNotice intent="read" title="交易接口目录加载失败" error={brokers === null ? error : null} onRetry={refresh} />

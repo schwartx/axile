@@ -53,7 +53,6 @@ impl Broker {
                 )?;
                 Box::new(move || drop((stream, session)))
             }
-            Some("tushare") => self.subscribe_tushare(symbols.to_vec()),
             Some("custom" | "tq" | "gm") => {
                 let forms = a
                     .strategy

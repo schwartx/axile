@@ -252,6 +252,7 @@ export interface ResidentBinding {
 }
 export interface AccountDecision {
   mode: 'portfolio' | 'strategy'
+  strategy?: ResidentBinding
   instances: Record<string, ResidentBinding>
 }
 export interface ResidentView {
@@ -273,6 +274,7 @@ export interface ResidentView {
       phase: 'reconciling' | 'running' | 'paused' | 'failed' | 'stopped'
       fault: string | null
       subscription_error: string | null
+      subscriptions?: string[]
       fresh: boolean
       subscribed: boolean
       reconciled: boolean

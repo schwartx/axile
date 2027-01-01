@@ -59,9 +59,11 @@ impl Slot {
                 *checkpoint = s.checkpoint.clone();
                 epoch = 0;
             }
-            Event::Stale | Event::Connection(_) | Event::Position(None) | Event::Paused => {
-                epoch = 0
-            }
+            Event::QuoteExpired(_)
+            | Event::Stale
+            | Event::Connection(_)
+            | Event::Position(None)
+            | Event::Paused => epoch = 0,
             _ => (),
         }
         s.callback_until = Some(start.saturating_add(self.spec.callback_timeout_us));
@@ -72,9 +74,16 @@ impl Slot {
             self.host_call(|| plugin.persist(&c, self.generation))??;
         }
         let mut context = Context {
+            delivery_epoch,
             slot: self.clone(),
             permit: receipt.unwrap_or_else(|| Permit {
                 slot: Arc::downgrade(self),
+                sequence: input.sequence,
+                target: None,
+                due_us: match &input.event {
+                    Event::Timer { due_us, .. } => Some(*due_us),
+                    _ => None,
+                },
                 expires_us,
                 epoch,
             }),

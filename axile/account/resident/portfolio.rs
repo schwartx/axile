@@ -64,6 +64,23 @@ impl Account {
         let protected = self.conditional.resident_symbols();
         for a in self.host.assignments().into_iter().filter(|a| a.retiring) {
             let s = &a.symbol;
+            if a.base.is_none() {
+                if protected.is_empty()
+                    && self.host.waiting.lock().unwrap().is_empty()
+                    && broker.check_portfolio_orders(None).is_ok()
+                    && self.ledger.read(|b| {
+                        b.complete()
+                            && b.error().is_none()
+                            && b.held_symbols().is_ok_and(|v| v.is_empty())
+                            && b.orders_idle(false)
+                            && b.unknown.is_empty()
+                            && b.pending_fill_keys().next().is_none()
+                    })
+                {
+                    self.retire_resident(&a)?;
+                }
+                continue;
+            }
             if protected.contains(s) || self.host.waiting.lock().unwrap().contains_key(s) {
                 continue;
             }

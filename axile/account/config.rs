@@ -270,14 +270,12 @@ impl Account {
             .any(|k| previous[*k] != config[*k]);
         let close = previous["futures_close_policy"] != config["futures_close_policy"];
         // 持有交接写锁。按实际保存的配置撤回旧授权，等待额度的旧拆单也必须重新决策。
-        self.residents.invalidate_decisions(
-            |symbol| {
-                controls
-                    || close
-                    || previous["trade_rules"][symbol] != config["trade_rules"][symbol]
-            },
-            None,
-        );
+        self.residents.invalidate_decisions(|symbol| {
+            controls
+                || close
+                || (symbol.is_empty() && previous["trade_rules"] != config["trade_rules"])
+                || previous["trade_rules"][symbol] != config["trade_rules"][symbol]
+        });
         *self.config.lock().unwrap() = config;
         if controls {
             self.risk.policy_changed(self)?;

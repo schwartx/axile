@@ -14,7 +14,6 @@ pub(super) struct Adapter {
     assignment: Assignment,
     binding: Binding,
     instance: Option<native::Instance>,
-    quote: Option<Arc<PriceData>>,
 }
 
 impl Adapter {
@@ -24,7 +23,6 @@ impl Adapter {
             assignment,
             binding,
             instance: None,
-            quote: None,
         }
     }
     fn load(&mut self, a: &Account) -> Result<()> {
@@ -56,6 +54,7 @@ impl Adapter {
             Event::Reconciled {
                 day,
                 position,
+                positions,
                 open,
                 checkpoint,
             } => {
@@ -66,7 +65,7 @@ impl Adapter {
                     .collect::<Vec<_>>();
                 (
                     "reconciled",
-                    json!({"day":day,"position":position,"orders":orders,
+                    json!({"day":day,"position":self.assignment.base.as_ref().map(|_|position),"positions":positions,"orders":orders,
                     "checkpoint":checkpoint.payload,"processed":checkpoint.processed,"timers":checkpoint.timers}),
                 )
             }
@@ -84,10 +83,11 @@ impl Adapter {
                 ("fill", trade)
             }
             Event::Connection(_) => ("connection", event.fact()),
-            Event::Position(_) => ("position", event.fact()),
+            Event::Holding(..) | Event::Position(_) => ("position", event.fact()),
             Event::Target { .. } => ("target", event.fact()),
             Event::Outcome { .. } => ("outcome", event.fact()),
             Event::Timer { .. } => ("timer", event.fact()),
+            Event::QuoteExpired(_) => ("stale", event.fact()),
             Event::Stale => ("stale", Value::Null),
             Event::Paused => ("paused", Value::Null),
             Event::Resumed => ("resumed", Value::Null),
@@ -101,20 +101,26 @@ impl Adapter {
             return Ok(());
         }
         self.load(a)?;
-        match &event.event {
-            Event::Quote(q) => self.quote = Some(q.clone()),
+        let symbol = match &event.event {
+            Event::Quote(q) => &q.row.0,
+            Event::Order(o) => &o.key.0,
+            Event::Fill(f) => &f.0 .0,
+            Event::Holding(symbol, _) | Event::QuoteExpired(symbol) => symbol,
+            _ => &self.assignment.symbol,
+        };
+        if matches!(
+            event.event,
             Event::Reconciled { .. }
-            | Event::Stale
-            | Event::Connection(false)
-            | Event::Position(None) => {
-                self.quote = None;
-                a.notify(Topic::Basic);
-            }
-            _ => (),
+                | Event::Stale
+                | Event::QuoteExpired(_)
+                | Event::Connection(false)
+                | Event::Position(None)
+        ) {
+            a.notify(Topic::Basic);
         }
         let (kind, data) = self.payload(a, event);
         let message = json!({"kind":kind,"data":data,"sequence":event.sequence,"time_us":event.time_us,
-            "symbol":self.assignment.symbol,"owner":self.assignment.owner,"base":self.assignment.base});
+            "symbol":symbol,"owner":self.assignment.owner,"base":self.assignment.base});
         let commands = self
             .instance
             .as_mut()
@@ -123,9 +129,23 @@ impl Adapter {
         // 先完整解码，再产生任何交易副作用。
         let batch = commands
             .into_iter()
-            .map(|(id, value)| serde_json::from_value(value).map(|c: Command| (id, c)))
+            .map(|(id, mut value)| {
+                let requested = value
+                    .as_object_mut()
+                    .and_then(|v| v.remove("symbol"))
+                    .map(serde_json::from_value::<String>)
+                    .transpose()?;
+                serde_json::from_value(value).map(|c: Command| (id, requested, c))
+            })
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        for (id, command) in batch {
+        for (id, requested, command) in batch {
+            let target = requested.as_ref().unwrap_or_else(|| {
+                if matches!(command, Command::Snapshot) {
+                    &self.assignment.symbol
+                } else {
+                    symbol
+                }
+            });
             let check = |key: &str| {
                 if key.starts_with("__axile_") {
                     Err(Error::invalid("计时器标识由宿主保留"))
@@ -137,12 +157,7 @@ impl Adapter {
                 check(&key)?;
                 ctx.set_timer(
                     key,
-                    when.resolve(
-                        a.market_schedule,
-                        &self.assignment.symbol,
-                        event.time_us,
-                        expires,
-                    )?,
+                    when.resolve(a.market_schedule, target, event.time_us, expires)?,
                 )
             };
             match command {
@@ -160,7 +175,14 @@ impl Adapter {
                     key,
                     minutes,
                     cutoff_us,
-                } => arm(key, When::Minutes(minutes), Some(cutoff_us))?,
+                } => {
+                    if !valid_symbol(target)
+                        || (self.assignment.base.is_some() && *target != self.assignment.symbol)
+                    {
+                        return Err(Error::invalid("交易分钟需要指定有效合约"));
+                    }
+                    arm(key, When::Minutes(minutes), Some(cutoff_us))?;
+                }
                 Command::CancelTimer { key } => {
                     check(&key)?;
                     ctx.cancel_timer(key);
@@ -172,14 +194,33 @@ impl Adapter {
                 }
                 Command::Fail { message } => return Err(Error::invalid(message)),
                 command => {
+                    let quote = ctx.slot.quote(target);
+                    let mut permit = ctx.permit();
+                    permit.target = Some(target.clone());
                     let port = Port {
+                        symbol: target,
                         account: a,
                         assignment: &self.assignment,
                         binding: &self.binding,
-                        quote: self.quote.as_deref(),
-                        permit: ctx.permit(),
+                        quote: match &event.event {
+                            Event::Quote(q) if &q.row.0 == target && quote.is_some() => {
+                                Some(q.as_ref())
+                            }
+                            _ => quote.as_deref(),
+                        },
+                        permit,
                     };
-                    let result = match ctx.slot.host_call(|| port.execute(command))? {
+                    let result = match ctx.slot.host_call(|| match command {
+                        Command::Subscribe { symbols } => ctx
+                            .slot
+                            .subscribe(symbols, true, ctx.delivery_epoch)
+                            .map(|v| json!({"subscriptions":v})),
+                        Command::Unsubscribe { symbols } => ctx
+                            .slot
+                            .subscribe(symbols, false, ctx.delivery_epoch)
+                            .map(|v| json!({"subscriptions":v})),
+                        cmd => port.execute(cmd),
+                    })? {
                         Ok(result) => json!({"ok":true,"value":result}),
                         Err(e) => {
                             // @trace 常驻交易请求被拒绝或尚未核清

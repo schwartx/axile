@@ -116,8 +116,7 @@ impl Book {
             revoke |= next.lock_decision(a, at, &mut self.unsaved);
         }
         if revoke {
-            a.residents
-                .invalidate_decisions(|s| s == symbol, Some(a.clock.time_us()));
+            a.residents.invalidate_contract(symbol, a.clock.time_us());
         }
         a.conditional.wake.notify_one();
     }
@@ -139,7 +138,7 @@ impl Book {
         next.apply_prices(a, now, prices, &mut self.prices);
         if next.lock_decision(a, now, &mut self.unsaved) {
             a.residents
-                .invalidate_decisions(|s| s == g.symbol, Some(a.clock.time_us()));
+                .invalidate_contract(&g.symbol, a.clock.time_us());
         }
     }
 }
@@ -445,8 +444,10 @@ impl Account {
             let mut b = self.conditional.book.lock().unwrap();
             if initial {
                 b.begin_recovery();
-                self.residents
-                    .invalidate_decisions(|s| b.recovering.contains_key(s), None);
+                for symbol in b.recovering.keys() {
+                    self.residents
+                        .invalidate_contract(symbol, self.clock.time_us());
+                }
             }
             for g in b.groups.values().filter(|g| {
                 !g.imported && g.bound_key == self.key && b.recovering.contains_key(&g.symbol)

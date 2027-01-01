@@ -194,6 +194,7 @@ pub fn checkpoint(
 pub struct Intent<'a> {
     pub account: i64,
     pub owner: &'a str,
+    pub symbol: &'a str,
     pub key: &'a str,
     pub day: &'a str,
     pub time_us: i64,
@@ -204,9 +205,9 @@ impl Intent<'_> {
     pub fn reserve(&self, path: &str) -> Result<(), AnalysisError> {
         let changed = writer_scope::open_writer(Path::new(path))?.execute(
             "INSERT OR IGNORE INTO resident_order(account_id,symbol,owner,intent,day,created_us,request,state)
-             SELECT account_id,symbol,owner,?3,?4,?5,?6,'sending' FROM resident_state
+             SELECT account_id,?7,owner,?3,?4,?5,?6,'sending' FROM resident_state
              WHERE account_id=?1 AND owner=?2 AND coalesce(json_extract(assignment,'$.retiring'),0)=0",
-            params![self.account,self.owner,self.key,self.day,self.time_us,self.request.to_string()]).map_err(sql)?;
+            params![self.account,self.owner,self.key,self.day,self.time_us,self.request.to_string(),self.symbol]).map_err(sql)?;
         if changed != 1 {
             return Err(conflict());
         }
@@ -251,6 +252,8 @@ pub struct Decision {
     pub mode: Mode,
     #[serde(default)]
     pub instances: BTreeMap<String, Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<Binding>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -271,6 +274,14 @@ pub struct Binding {
 }
 
 impl Decision {
+    // 空键只用于账户级实例身份，永远不能作为委托或行情合约。
+    pub fn bindings(&self) -> impl Iterator<Item = (&str, &Binding)> {
+        self.instances
+            .iter()
+            .map(|(k, b)| (k.as_str(), b))
+            .chain(self.strategy.iter().map(|b| ("", b)))
+    }
+
     pub fn parse(value: &Value) -> Result<Self, AnalysisError> {
         let error = |msg: String| AnalysisError::new("ACCOUNT_INPUT", msg);
         let decision: Self = serde_json::from_value(value.clone())
@@ -278,8 +289,15 @@ impl Decision {
         if decision.instances.len() > 128 {
             return Err(error("单账户最多绑定 128 个常驻合约".into()));
         }
-        for (symbol, b) in &decision.instances {
-            if symbol.is_empty()
+        if (decision.mode == Mode::Strategy && !decision.instances.is_empty())
+            || (decision.mode == Mode::Portfolio && decision.strategy.is_some())
+        {
+            return Err(error(
+                "独立策略只允许一个账户插件，组合增强按合约配置".into(),
+            ));
+        }
+        for (symbol, b) in decision.bindings() {
+            if (decision.mode == Mode::Portfolio && symbol.is_empty())
                 || symbol.len() > 128
                 || symbol.contains([':', '\0'])
                 || symbol.contains(char::is_whitespace)
@@ -309,10 +327,10 @@ impl Decision {
                 "独立策略账户不能同时绑定组合",
             ));
         }
-        if self.mode == Mode::Strategy && started && self.instances.is_empty() {
+        if self.mode == Mode::Strategy && started && self.strategy.is_none() {
             return Err(AnalysisError::new(
                 "ACCOUNT_INPUT",
-                "启动独立策略前需要绑定合约和插件",
+                "启动独立策略前需要选择账户插件",
             ));
         }
         Ok(())
@@ -327,6 +345,15 @@ impl Decision {
         if self.mode != next.mode || changed {
             return Handoff::Account;
         }
+        if self.mode == Mode::Strategy {
+            let mut old = self.strategy.clone();
+            if let (Some(a), Some(b)) = (&mut old, &next.strategy) {
+                a.paused = b.paused;
+            }
+            if old != next.strategy {
+                return Handoff::Account;
+            }
+        }
         let mut affected = BTreeSet::new();
         for (symbol, binding) in &self.instances {
             let keep = next.instances.get(symbol).is_some_and(|new| {
@@ -337,14 +364,6 @@ impl Decision {
             if !keep {
                 affected.insert(symbol.clone());
             }
-        }
-        if self.mode == Mode::Strategy {
-            affected.extend(
-                next.instances
-                    .keys()
-                    .filter(|s| !self.instances.contains_key(*s))
-                    .cloned(),
-            );
         }
         Handoff::Contracts(affected)
     }

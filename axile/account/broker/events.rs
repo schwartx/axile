@@ -29,6 +29,9 @@ impl Host {
             *view = next;
             // Serialize the snapshot with resident re-arming. These orders
             // cannot be represented in the ordinary execution ledger.
+            if view.check(None).is_err() {
+                a.residents.invalidate_decisions(str::is_empty);
+            }
             for symbol in a.residents.symbols() {
                 if view.check(Some(&symbol)).is_err() {
                     a.residents

@@ -16,7 +16,7 @@ pub(in crate::runtime) fn validate_config(
     let d = Decision::parse(field("decision")).map_err(|e| Error::invalid(e.to_string()))?;
     d.validate(field("portfolio_id"), field("is_started") == true)
         .map_err(|e| Error::invalid(e.to_string()))?;
-    if d.instances.is_empty()
+    if d.bindings().next().is_none()
         || data.get("is_started") == Some(&Value::Bool(false)) && !data.contains_key("decision")
     {
         return Ok(());
@@ -24,7 +24,7 @@ pub(in crate::runtime) fn validate_config(
     let broker = field("broker_type").as_str().unwrap_or_default();
     let market = field("market").as_str().unwrap_or_default();
     let (model, _) = crate::broker_registry::algorithm_context(broker, market, vec![])?;
-    for binding in d.instances.values() {
+    for (_, binding) in d.bindings() {
         native::validate_resident(
             binding,
             kind(d.mode),
@@ -107,13 +107,8 @@ impl Host {
             .is_some_and(|h| h.0.generation == generation && h.0.live())
     }
 
-    pub(super) fn current(&self, assignment: &Assignment) -> bool {
-        if self
-            .waiting
-            .lock()
-            .unwrap()
-            .contains_key(&assignment.symbol)
-        {
+    pub(super) fn current(&self, assignment: &Assignment, symbol: &str) -> bool {
+        if self.waiting.lock().unwrap().contains_key(symbol) {
             return false;
         }
         self.instances
@@ -166,7 +161,7 @@ impl Account {
         // 无旧常驻归属时允许离线修正连接配置。提交事务仍会复查保护组和委托。
         if matches!(handoff, Handoff::Account)
             && old.mode == next.mode
-            && old.instances.is_empty()
+            && old.bindings().next().is_none()
             && !self.host.orders.load(Ordering::Acquire)
         {
             return Ok(());
@@ -318,6 +313,11 @@ impl Account {
             ) {
                 c.expire_through(cutoff);
             }
+            if let (Some(c), Some(cutoffs)) =
+                (&mut checkpoint, row["assignment"].get("timer_cutoffs"))
+            {
+                c.timer_cutoffs = serde_json::from_value(cutoffs.clone())?;
+            }
             saved.insert(a.symbol.clone(), (a, checkpoint));
         }
         self.host.instances.lock().unwrap().retain(|s, e| {
@@ -331,7 +331,9 @@ impl Account {
             }
             keep
         });
-        for (symbol, binding) in d.instances {
+        for (key, b) in d.bindings() {
+            let symbol = key.to_owned();
+            let binding = b.clone();
             let (assignment, mut checkpoint) = match saved.remove(&symbol) {
                 Some((a, c))
                     if a.plugin == binding.plugin
@@ -405,7 +407,7 @@ impl Account {
         let mut rows = BTreeMap::new();
         {
             let entries = self.host.instances.lock().unwrap();
-            for (symbol, binding) in &decision.instances {
+            for (symbol, binding) in decision.bindings() {
                 let entry = entries.get(symbol);
                 rows.insert(symbol, json!({
                     "symbol": symbol, "plugin": binding.plugin,
@@ -426,6 +428,9 @@ impl Account {
         let ready = {
             let book = self.ledger.lock();
             for (symbol, row) in &mut rows {
+                if symbol.is_empty() {
+                    continue;
+                }
                 if let Some((net, long, short, free_long, free_short)) =
                     book.reconciled_position(symbol)
                 {
