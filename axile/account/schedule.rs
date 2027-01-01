@@ -209,7 +209,7 @@ impl Account {
             config["updated_at"] = json!(time);
         }
         drop(config);
-        self.residents.disarm();
+        self.plugins.disarm();
         *self.schedule.lock().unwrap() = Schedule::default();
         self.watch.notify(Topic::Schedule);
         self.wake();

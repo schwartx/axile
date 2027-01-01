@@ -1,9 +1,5 @@
 //! 保护组只给本次执行腿授权。算法、Feed、额度调度和交易命令与组合执行共用。
-use super::{
-    driver::{Algorithms, Run},
-    planning::Inputs,
-    pricing, Control,
-};
+use super::{driver::Run, native::Plans, planning::Inputs, pricing, Control};
 use crate::runtime::{broker::BrokerState, Account, Error, Result};
 use axile_accounting::{
     engine::{Deadlines, ExecutionMode},
@@ -14,7 +10,7 @@ use std::sync::Arc;
 
 pub(in crate::runtime) fn prepare(
     a: &Account,
-    algorithms: &dyn Algorithms,
+    algorithms: &Plans,
     symbol: &str,
     config: &Value,
     model: &str,

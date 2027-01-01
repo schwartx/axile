@@ -196,7 +196,7 @@ impl Account {
             self.uses_catalog(),
         )?;
         self.check_handoff(&current, &patch, &accept)?;
-        let _gate = self.residents.gate.blocking_write();
+        let _gate = self.plugins.gate.blocking_write();
         let data = patch.as_object().unwrap();
         if data.get("broker_type").unwrap_or(&current["broker_type"]) == "rebalance_signal"
             && (data.contains_key("account_config") || data.contains_key("market"))
@@ -246,7 +246,7 @@ impl Account {
         let result = db::account_update(&self.path, &request)?;
         let retire = result["instance_changed"] == true;
         if retire {
-            self.residents.disarm();
+            self.plugins.disarm();
         }
         if !retire {
             self.reload(&current, scheduling, recording, target)
@@ -270,7 +270,7 @@ impl Account {
             .any(|k| previous[*k] != config[*k]);
         let close = previous["futures_close_policy"] != config["futures_close_policy"];
         // 持有交接写锁。按实际保存的配置撤回旧授权，等待额度的旧拆单也必须重新决策。
-        self.residents.invalidate_where(|contract| {
+        self.plugins.invalidate_where(|contract| {
             controls
                 || close
                 || match contract {

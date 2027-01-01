@@ -18,7 +18,7 @@ use std::{
 };
 use tokio::sync::Notify;
 
-use super::resident::Permit;
+use super::plugins::Permit;
 
 const RETRY_MS: i64 = 5_000;
 
@@ -305,7 +305,7 @@ impl<'a> Writer<'a> {
             a.conditional
                 .active
                 .store(!b.groups.is_empty(), Ordering::Release);
-            a.residents.refresh();
+            a.plugins.refresh();
         }
         b.changed(a);
         Ok(b)
@@ -548,12 +548,12 @@ impl Account {
     ) -> Result<String> {
         let mut group = plan.prepare(self, owner, symbol, tick, rules, source)?;
         let id = group.id.clone();
-        let algorithms = (self.strategy.algorithms)();
+        let algorithms = super::execution::native::Plans::default();
         let model = self.broker()?.state()?.parameter_model;
         for rule in group.orders.iter().filter(|o| o.kind != Kind::CancelEntry) {
             super::execution::reduction::prepare(
                 self,
-                &*algorithms,
+                &algorithms,
                 &group.symbol,
                 rule.config(),
                 &model,

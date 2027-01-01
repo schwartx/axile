@@ -1,6 +1,7 @@
 //! Account-scoped subscribers. No plugin call, broker request or checkpoint I/O
 //! runs under the mailbox lock. Direct orders use the shared trading API and broker.
 mod account;
+mod execution;
 mod host;
 mod plugin;
 mod portfolio;
@@ -14,6 +15,8 @@ pub use super::timing::Timer;
 use super::{clock::Clock, price::PriceData, Account, Error, Result};
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
+    engine::{Notice, TradingApi},
+    market::MarketSchedule,
     resident::PositionQuantities,
 };
 use serde::{Deserialize, Serialize};
@@ -57,9 +60,6 @@ impl host::Assignment {
     fn contract(&self) -> Option<&str> {
         self.base.as_ref().map(|_| self.symbol.as_str())
     }
-    fn accepts(&self, symbol: &str) -> bool {
-        self.contract().is_none_or(|k| k == symbol)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -102,7 +102,9 @@ pub struct Checkpoint {
     pub timers: BTreeMap<String, Timer>,
 }
 
-pub enum Event {
+pub(in crate::runtime) enum Event {
+    // 执行任务的协议回执按驱动批次交付，保持同一轮 Future 竞争的顺序。
+    Advance(Vec<Notice>),
     Reconciled {
         day: String,
         position: Option<PositionQuantities>,
@@ -133,6 +135,11 @@ pub enum Event {
         due_us: i64,
         expired: bool,
     },
+    Session {
+        symbol: String,
+        open: bool,
+        until_us: Option<i64>,
+    },
     Stale(String),
     Paused,
     Resumed,
@@ -144,7 +151,9 @@ impl Event {
             Self::Quote(q) => Some(&q.row.0),
             Self::Order(o) => Some(&o.key.0),
             Self::Fill(f) => Some(&f.0 .0),
-            Self::Position(Some((k, _))) | Self::Stale(k) => Some(k),
+            Self::Session { symbol: k, .. } | Self::Position(Some((k, _))) | Self::Stale(k) => {
+                Some(k)
+            }
             _ => None,
         }
     }
@@ -188,7 +197,7 @@ impl Permit {
         let symbol = self
             .target
             .as_deref()
-            .or_else(|| slot.assignment.contract())
+            .or_else(|| slot.api.contract())
             .ok_or_else(|| Error::invalid("交易请求缺少合约"))?;
         self.check(symbol, false)?;
         tokio::select! {
@@ -210,10 +219,7 @@ impl Permit {
             .slot
             .upgrade()
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
-        if symbol.is_empty()
-            || self.target.as_ref().is_some_and(|t| t != symbol)
-            || !slot.assignment.accepts(symbol)
-        {
+        if self.target.as_ref().is_some_and(|t| t != symbol) || !slot.api.accepts(symbol) {
             return Err(Error::invalid("常驻实例未获该合约或方向的权限"));
         }
         let s = slot.state.lock().unwrap();
@@ -236,10 +242,12 @@ struct Context {
 
 pub(super) struct Runtime {
     account: i64,
+    schedule: MarketSchedule,
     ledger: super::Ledger,
     clock: Arc<Clock>,
     pub(super) gate: tokio::sync::RwLock<()>,
     instances: Mutex<BTreeMap<String, host::Entry>>,
+    executing: Mutex<BTreeMap<String, execution::Active>>,
     waiting: Mutex<BTreeMap<String, String>>,
     pub(super) orders: std::sync::atomic::AtomicBool,
     wake: Arc<Notify>,
@@ -248,9 +256,15 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
-    pub(super) fn for_account(clock: Arc<Clock>, account: i64, ledger: super::Ledger) -> Self {
+    pub(super) fn for_account(
+        clock: Arc<Clock>,
+        schedule: MarketSchedule,
+        account: i64,
+        ledger: super::Ledger,
+    ) -> Self {
         Self {
             clock,
+            schedule,
             account,
             ledger,
             gate: Default::default(),
@@ -258,6 +272,7 @@ impl Runtime {
             orders: Default::default(),
             revision: AtomicU64::new(0),
             instances: Mutex::default(),
+            executing: Default::default(),
             wake: Arc::default(),
             dirty: Arc::default(),
         }
@@ -265,7 +280,6 @@ impl Runtime {
 
     /// Start disarmed. Only an authoritative snapshot can release this barrier.
     fn start(&self, saved: Option<Checkpoint>, plugin: plugin::Adapter) -> Result<Arc<Slot>> {
-        static GENERATION: AtomicU64 = AtomicU64::new(1);
         let assignment = plugin.assignment.clone();
         let role = if assignment.base.is_some() {
             Role::Enhancement
@@ -302,23 +316,28 @@ impl Runtime {
             check_timer_key(key)?;
             Timer::at(timer.due_us, timer.expires_us)?;
         }
-        let slot = Arc::new(Slot {
+        let api = TradingApi::assigned(assignment.owner.clone(), assignment.contract());
+        let slot = self.slot(api, checkpoint, plugin.binding.paused);
+        let worker = slot.clone();
+        std::thread::Builder::new()
+            .name(format!("resident-{}", slot.api.owner().instance.get()))
+            .spawn(move || worker.run(plugin))
+            .map_err(|e| Error::internal(e.to_string()))?;
+        Ok(slot)
+    }
+
+    fn slot(&self, api: TradingApi, checkpoint: Checkpoint, paused: bool) -> Arc<Slot> {
+        Arc::new(Slot {
             ledger: self.ledger.clone(),
-            state: Mutex::new(State::new(checkpoint, &assignment, plugin.binding.paused)),
-            assignment,
-            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            schedule: self.schedule,
+            state: Mutex::new(State::new(checkpoint, &api, paused)),
+            api,
             clock: self.clock.clone(),
             ready: Condvar::new(),
             revoked: Notify::new(),
             wake: self.wake.clone(),
             dirty: self.dirty.clone(),
-        });
-        let worker = slot.clone();
-        std::thread::Builder::new()
-            .name(format!("resident-{}", slot.generation))
-            .spawn(move || worker.run(plugin))
-            .map_err(|e| Error::internal(e.to_string()))?;
-        Ok(slot)
+        })
     }
 
     fn slots(&self) -> Vec<Arc<Slot>> {
@@ -371,7 +390,7 @@ impl Runtime {
     /// snapshot needs to be rebuilt, independently of UI or execution work.
     pub(in crate::runtime) fn invalidate_where(&self, affected: impl Fn(Option<&str>) -> bool) {
         for slot in self.slots() {
-            if affected(slot.assignment.contract()) {
+            if affected(slot.api.contract()) {
                 slot.invalidate();
             }
         }
@@ -403,7 +422,7 @@ impl Runtime {
         if recipients.is_empty() {
             return None;
         }
-        let cursor = book.begin_events(symbol, recipients.iter().map(|s| s.assignment.contract()));
+        let cursor = book.begin_events(symbol, recipients.iter().map(|s| s.api.contract()));
         Some(Report { recipients, cursor })
     }
 
@@ -438,7 +457,7 @@ impl Report {
     pub(in crate::runtime) fn finish(self, book: &mut axile_accounting::resident::Resident) {
         let changes = book.finish_events(self.cursor);
         for slot in &self.recipients {
-            let ready = match slot.assignment.contract() {
+            let ready = match slot.api.contract() {
                 None => {
                     book.account_reconciled() && changes.positions.values().all(Option::is_some)
                 }
@@ -460,7 +479,7 @@ impl Report {
         for event in orders.chain(fills).chain(positions) {
             if let Some(slot) = event
                 .symbol()
-                .and_then(|k| self.recipients.iter().find(|s| s.assignment.accepts(k)))
+                .and_then(|k| self.recipients.iter().find(|s| s.api.accepts(k)))
             {
                 slot.push(event);
             }

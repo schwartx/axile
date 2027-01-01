@@ -5,7 +5,7 @@ use crate::runtime::{
     Account, Error, Result,
 };
 use axile_accounting::engine::{
-    Action, Command, Failure, Notice, OrderRequest, Reply, Start, TradingPermission,
+    Action, Command, Failure, OrderRequest, Reply, Start, TradingPermission,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 
 #[derive(Default)]
 pub(super) struct AlgorithmState {
+    pub across_breaks: bool,
     pub name: String,
     pub initial: Option<super::price::PriceData>,
     pub reference: Option<(f64, i64)>,
@@ -33,7 +34,6 @@ pub enum Response {
 /// account engine submits orders, enforces limits and applies reports.
 pub struct Strategy {
     pub portfolio: Box<Portfolio>,
-    pub algorithms: Box<dyn Fn() -> Arc<dyn Algorithms> + Send + Sync>,
     pub forms: Option<Forms>,
 }
 
@@ -48,21 +48,6 @@ pub struct Forms {
     pub algorithms: Box<dyn Fn(&Value) -> Result<()> + Send + Sync>,
     pub notification: Box<dyn Fn(&str) -> Result<()> + Send + Sync>,
     pub default_notification: String,
-}
-
-/// One algorithm session per execution. It never owns the broker or ledger.
-pub trait Algorithms: Send + Sync {
-    fn prepare(&self, _symbol: &str, _config: &Value, _broker: &str, _model: &str) -> Result<bool> {
-        Ok(false)
-    }
-    fn launch(self: Arc<Self>, leg: Leg) -> Result<()>;
-    fn deliver(&self, notices: Vec<Notice>) -> Result<()>;
-    fn close(&self) -> Result<()> {
-        Ok(())
-    }
-    fn memory(&self, _symbol: &str) -> Result<Value> {
-        Ok(serde_json::json!({}))
-    }
 }
 
 pub struct Leg {
@@ -233,7 +218,7 @@ pub struct Run {
     pub(super) exit: Option<super::reduction::Exit>,
     completed: Mutex<Vec<(Arc<Command>, Response)>>,
     pub(super) strategies: Mutex<HashMap<String, AlgorithmState>>,
-    pub(super) algorithms: Arc<dyn Algorithms>,
+    pub(in crate::runtime) algorithms: super::native::Plans,
 }
 impl Run {
     fn trace_owner(&self, id: u64) {
@@ -251,12 +236,6 @@ impl Run {
     async fn respond(&self, cmd: &Command, response: Response) -> Result<()> {
         let _trace = crate::runtime::trace::observe(self.engine.trace_leg(cmd.leg));
         let launch = matches!(cmd.action, Action::Launch);
-        if launch {
-            self.broker
-                .host
-                .streams
-                .remove_owner(&cmd.symbol, self.engine.owner);
-        }
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
         let mut risk = self.engine.risk.lock().unwrap();
@@ -313,9 +292,9 @@ impl Run {
                 let driver = self.engine.driver();
                 for (symbol, _) in super::planning::tradable(candidates) {
                     if let Some((initial, target)) = driver.planned_position(symbol) {
-                        account.residents.publish(
+                        account.plugins.publish(
                             symbol,
-                            crate::runtime::resident::Event::Target {
+                            crate::runtime::plugins::Event::Target {
                                 execution: self.key.clone(),
                                 initial,
                                 target,
@@ -403,19 +382,13 @@ impl Run {
                 account.activity_changed();
             }
             // A plugin can wake the account without producing a ledger notice.
-            run.algorithms.deliver(batch.completed)?;
+            account.plugins.advance(run.engine.owner, batch.completed)?;
             for cmd in batch.commands {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
                     run.trace_owner(cmd.leg);
                     let api = run.engine.driver().trading_api(&run.key, cmd.leg)?;
-                    let feed = run.broker.host.streams.register(run, api.clone());
-                    run.algorithms.clone().launch(Leg {
-                        api,
-                        run: run.clone(),
-                        command: cmd,
-                        feed,
-                    })?;
+                    account.plugins.launch(run.clone(), cmd, api)?;
                 } else {
                     if matches!(cmd.action, Action::Subscribe(_)) {
                         account.progress(&run.key, "executing");
@@ -466,16 +439,11 @@ impl Run {
             .ok_or_else(|| Error::internal("缺少账户额度"))?;
         let broker = account.broker()?;
         let market_stream = account.simulation_stream();
-        let algorithms = (account.strategy.algorithms)();
+        let algorithms = super::native::Plans::default();
         let mut strategies = HashMap::new();
         if let Some(r) = &exit {
-            let name = reduction::prepare(
-                account,
-                &*algorithms,
-                &r.symbol,
-                &inputs.algorithm,
-                &r.model,
-            )?;
+            let name =
+                reduction::prepare(account, &algorithms, &r.symbol, &inputs.algorithm, &r.model)?;
             strategies.insert(
                 r.symbol.clone(),
                 AlgorithmState {
@@ -533,20 +501,14 @@ impl Run {
             }
             result
         });
-        let closed = run.algorithms.close();
+        account.plugins.release(engine.owner);
         if run.market_stream.is_some() {
             account
                 .mark_pending
                 .store(true, std::sync::atomic::Ordering::Release);
             account.maintenance.notify_one();
         }
-        if let Some(exit) = &run.exit {
-            run.broker
-                .host
-                .streams
-                .remove_owner(&exit.symbol, engine.owner);
-        } else if engine.driver().has_subscription() {
-            run.broker.host.streams.clear();
+        if run.exit.is_none() && engine.driver().has_subscription() {
             let result = account.set_execution_symbols(&[]);
             if result.is_err() {
                 // @trace 结束执行行情订阅失败
@@ -562,9 +524,9 @@ impl Run {
         }
         if run.exit.is_some() {
             let finish = driver.finish_reduction(&mut engine.ledger.lock());
-            outcome.and(closed).and(finish.map_err(Error::from))
+            outcome.and(finish.map_err(Error::from))
         } else {
-            outcome.and(closed)
+            outcome
         }
     }
 }
@@ -593,9 +555,9 @@ pub(super) fn drive(
         (summary, assets)
     };
     for (row, _, _) in &summary.rows {
-        account.residents.publish(
+        account.plugins.publish(
             &row.0,
-            crate::runtime::resident::Event::Outcome {
+            crate::runtime::plugins::Event::Outcome {
                 execution: key.into(),
                 status: row.1.into(),
             },

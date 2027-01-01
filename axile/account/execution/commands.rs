@@ -297,17 +297,18 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
 
 fn check_order(
     run: &Run,
+    across_breaks: bool,
     cmd: &Command,
     sub: &Submission,
     a: &Account,
-    tick: f64,
-) -> Result<PriceData> {
+) -> Result<()> {
     let symbol = &cmd.symbol;
     run.checkpoint()?;
     if !super::planning::allows(
         &run.inputs.deadlines,
         symbol,
-        run.control.clock.time_us() as f64 / 1e6,
+        run.control.clock.shanghai(),
+        across_breaks,
     ) {
         return Err(Error::blocked(
             axile_accounting::conclusion::CLOSED,
@@ -332,22 +333,14 @@ fn check_order(
             )));
         }
     }
-    let decision = run
-        .broker
-        .host
-        .streams
-        .decision(symbol, cmd.leg, sub.intent)
-        .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
-    let live = a.submission_quote(&run.broker, symbol, Some(&decision), sub, tick)?;
-    authorize(run, cmd, None)?;
-    Ok(live)
+    authorize(run, cmd, None).map(drop)
 }
 
 fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let (conversion, instrument, algorithm, tick) = {
+    let (conversion, instrument, algorithm, tick, across_breaks) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
         (
@@ -355,6 +348,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             s.instrument.clone(),
             s.name.clone(),
             s.tick,
+            s.across_breaks,
         )
     };
     let (contract, multiplier) = pricing::submission_contract(&a, sub, instrument.as_ref())?;
@@ -364,12 +358,17 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         Meter::new(&run.session).acquire("place_order", Some(symbol), None, Some(cmd.ticket))?;
     let tick = tick.unwrap_or_default();
     let admitted = clock.monotonic();
+    let decision = a
+        .plugins
+        .decision(run.engine.owner, symbol, cmd.leg, sub.intent)
+        .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
+
     let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
     // 只在报单窗口与清仓互斥，算法等待不占用账户。
     let (_guards, owner, intent) = if let Some(exit) = &run.exit {
         let slot = a.protection_slot()?;
         let gate = a
-            .residents
+            .plugins
             .gate
             .try_read()
             .map_err(|_| Error::busy("正在交接委托"))?;
@@ -388,6 +387,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         (None, run.key.clone(), format!("{}:{}", run.key, sub.intent))
     };
     let placement = Placement {
+        decision: Some(&decision),
         journal: run.exit.is_some(),
         symbol,
         order: sub,
@@ -401,14 +401,14 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         conversion,
         context,
     };
-    let before = |id: &str| {
+    let before = |id: &str, live: &PriceData| {
         // @trace 报单前流控及发送等待时间（秒）
         trace!(
             symbol,
             control_seconds = admitted - queued,
             send_wait_seconds = clock.monotonic() - admitted
         );
-        let live = check_order(run, cmd, sub, &a, tick)?;
+        check_order(run, across_breaks, cmd, sub, &a)?;
         let driver = run.engine.driver();
         let begin = |book: &mut axile_accounting::resident::Resident| {
             let _view = b.portfolio_orders(Some(symbol))?;
@@ -419,7 +419,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         if let Some(exit) = &run.exit {
             a.current()?;
             exit.check(&a)?;
-            a.authorize_exit(&run.key, exit, sub, &live, begin)
+            a.authorize_exit(&run.key, exit, sub, live, begin)
         } else {
             begin(&mut a.ledger.lock())
         }

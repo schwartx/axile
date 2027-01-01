@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 impl Account {
     pub(in crate::runtime) fn enhanced_symbols(&self) -> Vec<String> {
-        self.residents
+        self.plugins
             .assignments()
             .into_iter()
             .filter(|a| a.base.is_some())
@@ -24,7 +24,7 @@ impl Account {
     pub(in crate::runtime) fn prepare_portfolio(&self, clear: bool) -> Result<()> {
         let _gate =
             self.recover_resident_orders(self.require_ready()?.as_ref(), &Handoff::Account)?;
-        if !self.residents.waiting.lock().unwrap().is_empty() {
+        if !self.plugins.waiting.lock().unwrap().is_empty() {
             return Err(Error::unavailable("仍有未核清的常驻委托，不能开始调仓"));
         }
         if clear {
@@ -33,7 +33,7 @@ impl Account {
         }
         let enabled = self.config.lock().unwrap()["is_started"] == true;
         let mut owners = Vec::new();
-        for a in self.residents.assignments() {
+        for a in self.plugins.assignments() {
             if !enabled {
                 self.retire_resident(&a)?;
                 continue;
@@ -46,21 +46,21 @@ impl Account {
 
     // 清仓执行和保护组分开收尾。只要还有保护、待确认委托或仓位，就保留原归属供核单和接管。
     pub(in crate::runtime) fn retire_cleared_assignments(&self) -> Result<()> {
-        let _gate = self.residents.gate.blocking_write();
+        let _gate = self.plugins.gate.blocking_write();
         self.restore_resident_orders(&Handoff::Account)?;
         self.release_flat_assignments()
     }
 
     // 调用方在交接写锁内已按最新账本核过旧委托。
     pub(super) fn release_flat_assignments(&self) -> Result<()> {
-        if self.config.lock().unwrap()["is_started"] == true || !self.residents.has_retiring() {
+        if self.config.lock().unwrap()["is_started"] == true || !self.plugins.has_retiring() {
             return Ok(());
         }
         let Ok(broker) = self.require_ready() else {
             return Ok(());
         };
         for a in self
-            .residents
+            .plugins
             .assignments()
             .into_iter()
             .filter(|a| a.retiring)
@@ -68,7 +68,7 @@ impl Account {
             let s = &a.symbol;
             if a.base.is_none() {
                 if !self.conditional.has_active()
-                    && self.residents.waiting.lock().unwrap().is_empty()
+                    && self.plugins.waiting.lock().unwrap().is_empty()
                     && broker.check_portfolio_orders(None).is_ok()
                     && self.ledger.read(|b| {
                         b.complete()
@@ -83,7 +83,7 @@ impl Account {
                 }
                 continue;
             }
-            if self.residents.waiting.lock().unwrap().contains_key(s) {
+            if self.plugins.waiting.lock().unwrap().contains_key(s) {
                 continue;
             }
             if broker
@@ -101,8 +101,8 @@ impl Account {
         if exits.is_empty() {
             return Ok(());
         }
-        let _gate = self.residents.gate.blocking_write();
-        for a in self.residents.assignments() {
+        let _gate = self.plugins.gate.blocking_write();
+        for a in self.plugins.assignments() {
             if a.base.is_some() && exits.contains(&a.symbol) {
                 self.retire_resident(&a)?;
             }
@@ -115,7 +115,7 @@ impl Account {
         run: &Run,
         candidates: &[Candidate],
     ) -> Result<()> {
-        let _gate = self.residents.gate.write().await;
+        let _gate = self.plugins.gate.write().await;
         if run.inputs.trigger == "empty_positions" {
             return Ok(());
         }
@@ -124,7 +124,7 @@ impl Account {
                 continue;
             }
             let Some(a) = self
-                .residents
+                .plugins
                 .instances
                 .lock()
                 .unwrap()

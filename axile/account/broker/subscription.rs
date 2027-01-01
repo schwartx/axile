@@ -55,7 +55,7 @@ impl Broker {
                         q.received_at = account.clock.time_us() as f64 / 1e6;
                         let _ = b.host.accept_quote(&account, q, QuoteSource::Push);
                     } else {
-                        account.residents.disconnect();
+                        account.plugins.disconnect();
                     }
                 });
                 (forms.subscribe_quotes)(&source, symbols, sink)?
@@ -98,11 +98,11 @@ impl Account {
         force: bool,
     ) -> Result<u64> {
         let revision = self
-            .residents
+            .plugins
             .revision
             .load(std::sync::atomic::Ordering::Acquire);
         let stream = self.simulation_stream();
-        let mut symbols = self.residents.symbols();
+        let mut symbols = self.plugins.symbols();
         symbols.extend(self.conditional.symbols());
         if stream.is_some() {
             // 推送式本地柜台靠后续盘口撮合。下单者退出后，挂单仍是盘口的消费者。
@@ -114,7 +114,7 @@ impl Account {
         symbols.sort();
         symbols.dedup();
         if !force && symbols.is_empty() && leases.applied.is_empty() {
-            self.residents.subscription_result(&Ok(()));
+            self.plugins.subscription_result(&Ok(()));
             return Ok(revision);
         }
         let broker = self.broker()?;
@@ -152,12 +152,12 @@ impl Account {
                 )
                 .map(drop)
         };
-        self.residents.subscription_result(&result);
+        self.plugins.subscription_result(&result);
         if let Err(e) = result {
             leases.broker = Weak::new();
             if local {
                 broker.host.quotes.clear_books();
-                self.residents.market_lost();
+                self.plugins.market_lost();
             }
             return Err(e);
         }

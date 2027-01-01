@@ -1,15 +1,14 @@
 //! 手动、定时、补发共用一条路径。占位发生在第一次等待之前，回执提交后交易独立于 RPC。
 mod commands;
-pub mod executor;
-pub mod feed;
-pub mod output;
-pub(in crate::runtime) mod reduction;
-pub(super) use feed::Streams;
 mod control;
 pub mod driver;
+pub mod executor;
+pub mod feed;
 pub mod native;
+pub mod output;
 pub(crate) mod planning;
 pub mod pricing;
+pub(in crate::runtime) mod reduction;
 mod trade;
 pub(crate) use control::Control;
 pub use trade::normalize;
@@ -158,7 +157,7 @@ impl Account {
             data["created_at"] = data["now"].clone();
         }
         // 整户清仓先等已经进入发送区的常驻回执，撤销授权后才允许后续命令检查。
-        let gate = clear.then(|| self.residents.gate.blocking_write());
+        let gate = clear.then(|| self.plugins.gate.blocking_write());
         match db::accept(&self.path, &data) {
             Ok(Value::Bool(true)) => (),
             Ok(_) => return Err(Error::busy("账户已有未收尾执行")),
@@ -174,7 +173,7 @@ impl Account {
         }
         if clear {
             self.stop_schedule(data["created_at"].as_str());
-            self.residents.stop_for_clear();
+            self.plugins.stop_for_clear();
         }
         drop(gate);
         *self.execution.lock().unwrap() = Some(Execution {
@@ -210,7 +209,7 @@ impl Account {
                 drop(slot);
                 account.execution_changed();
                 if clear {
-                    account.residents.refresh();
+                    account.plugins.refresh();
                 }
             })
             .await
@@ -353,12 +352,12 @@ impl Account {
 
     pub(super) fn orders_changed(&self) {
         if self
-            .residents
+            .plugins
             .orders
             .load(std::sync::atomic::Ordering::Acquire)
             || self.simulation_stream().is_some()
         {
-            self.residents.refresh();
+            self.plugins.refresh();
         }
         self.activity_changed();
         self.balances_changed();

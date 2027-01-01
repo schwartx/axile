@@ -57,6 +57,7 @@ pub struct MarketSession {
     pub schedule: MarketSchedule,
     pub day: NaiveDate,
     pub status: CalendarStatus,
+    pub opens: Option<Local>,
     pub closes: Option<Local>,
     pub phase: &'static str,
     pub reason: &'static str,
@@ -110,13 +111,58 @@ impl MarketSchedule {
         }
     }
 
+    /// 常规交易使用合约本身的时段。账户排程仍可传入市场级窗口及启用的竞价阶段。
+    pub fn regular_session(self, symbol: &str, point: Local) -> Result<MarketSession, String> {
+        let windows = self.regular_windows(symbol)?;
+        let market = self.market_session(point, windows);
+        if market.status == CalendarStatus::Unavailable {
+            return Err("交易日历不可用，无法确认交易时段".into());
+        }
+        Ok(market)
+    }
+
+    fn regular_windows(self, symbol: &str) -> Result<&'static [(u16, u16)], String> {
+        match self {
+            Self::Unrestricted => Ok(&[]),
+            Self::CnStock => Ok(&china_stock::REGULAR),
+            Self::CnFutures => contract_windows(symbol),
+        }
+    }
+
+    /// 返回与 [from, until) 相交的第一个常规交易窗口和交易日。
+    /// 保留窗口实际开盘点，回放跳过午休时仍可识别旧报价和过期信号。
+    pub fn next_window(
+        self,
+        symbol: &str,
+        from: Local,
+        until: Local,
+    ) -> Result<Option<(Local, Local, NaiveDate)>, String> {
+        let mut at = from;
+        while at < until {
+            let market = self.regular_session(symbol, at)?;
+            if market.allows(at) {
+                return Ok(Some((
+                    market.opens.unwrap_or(at),
+                    market.closes.unwrap_or(until),
+                    market.day,
+                )));
+            }
+            let minute = time(at);
+            let next = self
+                .regular_windows(symbol)?
+                .iter()
+                .map(|&(start, _)| if start > minute { start } else { start + 1440 })
+                .min()
+                .ok_or("缺少合约交易时段")?;
+            at = midnight(at) + Duration::minutes(next.into());
+        }
+        Ok(None)
+    }
+
     pub fn market_session(self, point: Local, windows: &[(u16, u16)]) -> MarketSession {
         let date = point.date_naive();
         let minute = time(point);
-        let closes = windows
-            .iter()
-            .find_map(|&(start, end)| session_end(start, end, minute))
-            .map(|end| midnight(point) + Duration::minutes(end.into()));
+        let (opens, closes) = bounds(point, windows).unzip();
         let (start, end) = china_futures::NIGHT;
         let night = self == Self::CnFutures && session_end(start, end, minute).is_some();
         let (day, status) = if night {
@@ -137,6 +183,7 @@ impl MarketSchedule {
             schedule: self,
             day,
             status,
+            opens,
             closes,
             reason,
             phase: if self == Self::CnStock {
@@ -151,7 +198,9 @@ impl MarketSchedule {
 impl MarketSession {
     pub fn allows(&self, now: Local) -> bool {
         self.status == CalendarStatus::NotRequired
-            || (self.status == CalendarStatus::Open && self.closes.is_some_and(|end| now < end))
+            || (self.status == CalendarStatus::Open
+                && self.opens.is_some_and(|start| start <= now)
+                && self.closes.is_some_and(|end| now < end))
     }
 
     pub fn product_session(&self, symbol: &str, now: Local) -> Result<ProductSession, String> {
@@ -164,19 +213,30 @@ impl MarketSession {
         if self.schedule != MarketSchedule::CnFutures {
             return Ok(ProductSession::Open(self.closes.map(|t| t.timestamp())));
         }
-        // 风控允许品种代码，实际报单必须是带月份的合约。
-        let unknown = || format!("{symbol} 未配置合约交易时段");
-        futures::contract_prefix(symbol).ok_or_else(unknown)?;
-        let (_, _, windows) = china_futures::scope(symbol).ok_or_else(unknown)?;
-        let minute = time(now);
-        let Some(end) = windows
-            .iter()
-            .find_map(|&(start, end)| session_end(start, end, minute))
-        else {
-            return Ok(ProductSession::Closed);
-        };
-        Ok(ProductSession::Open(Some(
-            midnight(now).timestamp() + i64::from(end) * 60,
-        )))
+        Ok(match bounds(now, contract_windows(symbol)?) {
+            Some((_, end)) => ProductSession::Open(Some(end.timestamp())),
+            None => ProductSession::Closed,
+        })
     }
+}
+
+fn bounds(point: Local, windows: &[(u16, u16)]) -> Option<(Local, Local)> {
+    let minute = time(point);
+    windows.iter().find_map(|&(start, end)| {
+        let close = session_end(start, end, minute)?;
+        let open = i64::from(start) - if start > minute { 1440 } else { 0 };
+        let base = midnight(point);
+        Some((
+            base + Duration::minutes(open),
+            base + Duration::minutes(close.into()),
+        ))
+    })
+}
+
+fn contract_windows(symbol: &str) -> Result<china_futures::Windows, String> {
+    // 风控允许品种代码，实际报单必须是带月份的合约。
+    let unknown = || format!("{symbol} 未配置合约交易时段");
+    futures::contract_prefix(symbol).ok_or_else(unknown)?;
+    let (_, _, windows) = china_futures::scope(symbol).ok_or_else(unknown)?;
+    Ok(windows)
 }

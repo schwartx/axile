@@ -1,7 +1,7 @@
 //! 主会话、人工操作与后台查询共用账户计数器。
 use super::counters::{Counters, Identity, Shared};
 use crate::runtime::{clock::Clock, id, pb, quota::QuotaStream, Account, Control, Error, Result};
-use crate::runtime::{ledger::Ledger, resident::Permit};
+use crate::runtime::{ledger::Ledger, plugins::Permit};
 use axile_storage::account::{parse_override, resolve, EffectiveAccountControlPolicy};
 use axile_storage::quota::Snapshot;
 use std::{

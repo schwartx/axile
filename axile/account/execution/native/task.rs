@@ -92,7 +92,13 @@ impl Task {
         }
         Ok(())
     }
-    pub(super) fn wake(&mut self) -> bool {
+    pub(in crate::runtime) fn needs_wake(&self) -> bool {
+        self.instance
+            .wake
+            .as_ref()
+            .is_some_and(|w| w.1.pending.load(std::sync::atomic::Ordering::Acquire))
+    }
+    pub(in crate::runtime) fn wake(&mut self) -> bool {
         if self
             .instance
             .wake

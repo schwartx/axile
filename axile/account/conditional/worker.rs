@@ -131,7 +131,7 @@ impl<'a> Writer<'a> {
             }
             b.observed = Some(cursor);
             if changed || resumed {
-                a.residents.refresh();
+                a.plugins.refresh();
             }
             if b.unsaved.is_empty() {
                 return Ok((b, ledger));
@@ -426,12 +426,12 @@ impl Account {
             let mut b = self.conditional.book.lock().unwrap();
             b.begin_recovery();
             for s in b.recovering.keys() {
-                self.residents.invalidate_contract(s, self.clock.time_us());
+                self.plugins.invalidate_contract(s, self.clock.time_us());
             }
         }
         self.conditional_status("running", "");
         if reconnect {
-            self.residents.refresh();
+            self.plugins.refresh();
         }
         // 一轮决策与分配、清仓接管互斥，不能在版本竞争时丢掉已经取出的行情。
         let writer = self.protection_writer();

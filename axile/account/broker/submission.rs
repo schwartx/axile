@@ -10,6 +10,7 @@ use axile_accounting::{assets::Conversion, engine::Submission, session::OrderMet
 pub(in crate::runtime) struct Placement<'a> {
     pub journal: bool,
     pub symbol: &'a str,
+    pub decision: Option<&'a PriceData>,
     pub order: &'a Submission,
     pub ticket: u64,
     pub instrument: &'a str,
@@ -42,9 +43,17 @@ impl Account {
         } else {
             "order"
         };
+        // 即使休市最后一秒的推送仍在报价有效期内，也不能跨窗口用来下单。
+        let opens = self
+            .market_schedule
+            .regular_session(symbol, self.clock.shanghai())
+            .map_err(Error::unavailable)?
+            .opens;
         for (label, q) in [("决策报价", decision), ("最新行情", Some(&live))] {
             let Some(q) = q else { continue };
-            let error = if q.valuation_reference
+            let error = if opens.is_some_and(|start| q.timestamp < start.timestamp_millis()) {
+                Some("报价早于当前合约开盘时间")
+            } else if q.valuation_reference
                 || q.valid_until_us.is_some_and(|t| self.clock.time_us() >= t)
             {
                 Some("报价仅供估值或已过期")
@@ -61,7 +70,7 @@ impl Account {
         Ok(live)
     }
 
-    pub(in crate::runtime) fn submission_quote(
+    fn submission_quote(
         &self,
         broker: &Broker,
         symbol: &str,
@@ -117,7 +126,7 @@ impl Account {
             request,
         }
         .reserve(&self.path)?;
-        self.residents
+        self.plugins
             .orders
             .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
@@ -128,10 +137,11 @@ impl Account {
         broker: &Broker,
         charge: Charge,
         placement: Placement<'_>,
-        mut authorize: impl FnMut(&str) -> Result<()> + Send,
+        mut authorize: impl FnMut(&str, &PriceData) -> Result<()> + Send,
     ) -> Result<String> {
         let Placement {
             journal,
+            decision,
             symbol,
             order,
             ticket,
@@ -180,7 +190,9 @@ impl Account {
                 if journal && !id.is_empty() {
                     save_receipt(Some(id), "sending", None)?;
                 }
-                authorize(id)?;
+                // 等额度和柜台取号后再次验证决策及实时盘口，所有插件共用。
+                let live = self.submission_quote(broker, symbol, decision, order, tick)?;
+                authorize(id, &live)?;
                 charge.confirm()?;
                 authorized = true;
                 Ok(())
@@ -264,7 +276,7 @@ impl Account {
                 state,
                 result.as_ref().err().map(|e| e.message.as_str()),
             );
-            self.residents.refresh();
+            self.plugins.refresh();
             self.notify(crate::runtime::Topic::Basic);
             let receipt = saved?;
             if let Some(id) = group {

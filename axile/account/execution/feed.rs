@@ -44,68 +44,6 @@ impl Volume {
 
 pub type SharedFeed = Arc<Mutex<Feed>>;
 
-// 同合约只允许一条执行腿。旧任务收尾不能移除另一轮的订阅。
-#[derive(Default)]
-pub struct Streams(Mutex<HashMap<String, SharedFeed>>);
-
-impl Streams {
-    pub fn register(&self, run: &Run, api: TradingApi) -> SharedFeed {
-        let symbol = api.owner().symbol.clone();
-        let feed = Arc::new(Mutex::new(Feed::new(run, api)));
-        self.0.lock().unwrap().insert(symbol, feed.clone());
-        feed
-    }
-    pub(super) fn remove_owner(&self, symbol: &str, owner: u64) {
-        let mut feeds = self.0.lock().unwrap();
-        if feeds
-            .get(symbol)
-            .is_some_and(|f| f.lock().unwrap().engine.owner == owner)
-        {
-            feeds.remove(symbol);
-        }
-    }
-    pub fn clear(&self) {
-        self.0.lock().unwrap().clear();
-    }
-    fn get(&self, symbol: &str) -> Option<SharedFeed> {
-        self.0.lock().unwrap().get(symbol).cloned()
-    }
-    pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<Arc<PriceData>> {
-        let feed = self.get(symbol)?;
-        let feed = feed.lock().unwrap();
-        if feed.api.owner().instance.get() != leg {
-            return None;
-        }
-        feed.decisions.get(&ticket).cloned()
-    }
-    pub fn snapshot(&self, q: &PriceData) {
-        if let Some(feed) = self.get(&q.row.0) {
-            feed.lock().unwrap().volume.observe(q, false);
-        }
-    }
-    pub fn quote(&self, q: &Arc<PriceData>) {
-        if let Some(feed) = self.get(&q.row.0) {
-            feed.lock().unwrap().quote(q);
-        }
-    }
-    pub fn trade(&self, symbol: &str, t: MarketTrade) {
-        if let Some(feed) = self.get(symbol) {
-            feed.lock().unwrap().trade(t);
-        }
-    }
-    pub fn volume_lost(&self, trades: bool) {
-        for feed in self.0.lock().unwrap().values() {
-            let mut feed = feed.lock().unwrap();
-            if matches!(
-                (trades, &feed.volume),
-                (true, Volume::Trades(_)) | (false, Volume::Delta(_) | Volume::Cumulative { .. })
-            ) {
-                feed.volume = Volume::Lost;
-            }
-        }
-    }
-}
-
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
 pub struct Feed {
     api: TradingApi,
@@ -120,7 +58,7 @@ pub struct Feed {
 }
 
 impl Feed {
-    fn new(run: &Run, api: TradingApi) -> Self {
+    pub(in crate::runtime) fn new(run: &Run, api: TradingApi) -> Self {
         Self {
             api,
             engine: run.engine.clone(),
@@ -138,7 +76,21 @@ impl Feed {
             self.wake.notify_one();
         }
     }
-    fn quote(&mut self, data: &Arc<PriceData>) {
+    pub(in crate::runtime) fn decision(&self, ticket: u64) -> Option<Arc<PriceData>> {
+        self.decisions.get(&ticket).cloned()
+    }
+    pub(in crate::runtime) fn snapshot(&mut self, q: &PriceData) {
+        self.volume.observe(q, false);
+    }
+    pub(in crate::runtime) fn volume_lost(&mut self, trades: bool) {
+        if matches!(
+            (trades, &self.volume),
+            (true, Volume::Trades(_)) | (false, Volume::Delta(_) | Volume::Cumulative { .. })
+        ) {
+            self.volume = Volume::Lost;
+        }
+    }
+    pub(in crate::runtime) fn quote(&mut self, data: &Arc<PriceData>) {
         debug_assert_eq!(data.row.0, self.api.owner().symbol);
         self.volume.observe(data, true);
         let mut notify = !self.unread;
@@ -151,7 +103,7 @@ impl Feed {
             self.notify(TradingEvent::Quote);
         }
     }
-    fn trade(&mut self, trade: MarketTrade) {
+    pub(in crate::runtime) fn trade(&mut self, trade: MarketTrade) {
         if let Volume::Trades(total) = &mut self.volume {
             *total += trade.2;
         }

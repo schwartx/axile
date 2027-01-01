@@ -169,9 +169,9 @@ impl Account {
         }
         drop(state);
         if matches!(status, "error" | "cooldown" | "recovering" | "disconnected") {
-            self.residents.disconnect();
+            self.plugins.disconnect();
         } else if kind == "session" && status == "ok" {
-            self.residents.refresh();
+            self.plugins.refresh();
         }
         if kind == "session" {
             let post_close =
@@ -416,7 +416,7 @@ impl Account {
             self.maintenance.notify_one();
         }
         self.ready_broker()
-            .inspect_err(|_| self.residents.market_lost())
+            .inspect_err(|_| self.plugins.market_lost())
     }
 
     pub(super) fn require_ready(&self) -> Result<Arc<Broker>> {
@@ -625,7 +625,7 @@ impl Account {
 
     fn release_session(&self) -> Result<()> {
         // 先停止交付，关闭柜台可能阻塞。账本随后使关闭期间的核对结果一起失效。
-        self.residents.disconnect();
+        self.plugins.disconnect();
         let saved = self.close_broker();
         self.replay_connection(false);
         self.ledger.disconnect(None, self.clock.now());

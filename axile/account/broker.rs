@@ -65,7 +65,6 @@ pub(super) struct Host {
     callbacks: AxHost,
     trade_maker: AxTradeMakerV1,
     pub(super) quotes: crate::runtime::quotes::Quotes,
-    pub(super) streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
     pub(super) read_only_orders: Mutex<ReadOnlyOrders>,
 }
@@ -337,7 +336,6 @@ impl Broker {
             callbacks: AxHost::default(),
             trade_maker: entry.trade_maker(),
             quotes: Default::default(),
-            streams: Default::default(),
             progress: Mutex::default(),
             read_only_orders: Mutex::default(),
         });

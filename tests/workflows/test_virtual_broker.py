@@ -13,7 +13,7 @@ from axile_protocol import account_pb2 as pb
 from axile_protocol.quota_pb2 import Field, Object
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows, sql
-from tests.support._execution_test_support import create_portfolio, signal_account, stock_account
+from tests.support._execution_test_support import create_portfolio, install_quotes, signal_account, stock_account
 from tests.workflows.test_account_rpc import account_rpc, when_idle
 
 
@@ -35,27 +35,15 @@ def quotes(code, symbols, starts=None, *, ask=10.0):
     }
 
 
-@pytest.fixture(autouse=True)
-def market_push(monkeypatch):
-    from axile.brokers.local import quotes as source
-
-    def subscribe(config, symbols, emit):
-        for row in source.read_custom_quotes(config["code"], symbols).values():
-            emit(row)
-        return lambda: None
-
-    monkeypatch.setattr(source, "subscribe_quotes", subscribe)
-
-
 @pytest.fixture
-def portfolio(native_database, monkeypatch, request, market_push):
+def portfolio(native_database, monkeypatch, request):
     code = "def calculate_portfolio(context): return {'rb2705': 1000 / context.account.total_asset}"
     options = getattr(request, "param", {})
     strategy = options.get("decision", {}).get("mode") == "strategy"
     if not strategy:
         create_portfolio(native_database, "cn_futures", code)
     signal_account(native_database, portfolio_id=None if strategy else 1, **options)
-    monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", quotes)
+    install_quotes(monkeypatch, quotes)
     rules = native_database.parent / f"{native_database.name}.product-rules"
     rules.mkdir(exist_ok=True)
     values = dict(
@@ -141,7 +129,7 @@ async def test_virtual_broker_preview_fill_restore_and_clear(portfolio):
 @pytest.fixture
 def stock(native_database, monkeypatch):
     stock_account(native_database)
-    monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", partial(quotes, ask=10.01))
+    install_quotes(monkeypatch, partial(quotes, ask=10.01))
     return native_database
 
 
@@ -185,5 +173,5 @@ async def test_stock_sale_preserves_new_shares_and_prior_freeze_across_restart(s
 @pytest.mark.anyio
 async def test_odd_lot_target_keeps_existing_shares(native_database, monkeypatch):
     stock_account(native_database, volume=50, available=50)
-    monkeypatch.setattr("axile.brokers.local.quotes.read_custom_quotes", partial(quotes, ask=10.01))
+    install_quotes(monkeypatch, partial(quotes, ask=10.01))
     assert await stock_target(native_database, 50, 1) == 50

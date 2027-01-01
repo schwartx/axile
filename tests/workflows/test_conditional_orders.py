@@ -12,9 +12,9 @@ from tests.support._business_facts_test_support import rows, sql
 from tests.workflows.test_account_rpc import account_rpc
 from tests.workflows.test_execution_lifecycle import snapshot
 from tests.workflows.test_virtual_broker import assets
-from tests.workflows.test_virtual_broker import market_push as market_push
 from tests.workflows.test_virtual_broker import portfolio as portfolio
 
+BINDING = {"plugin": "test.exit", "params": {}, "max_order": 5, "max_position": 10}
 STRATEGY = """
 def create(symbol, params, rules):
     return Strategy()
@@ -42,11 +42,11 @@ class Strategy:
 
 
 @pytest.fixture
-def strategy(tmp_path):
+def strategy(tmp_path, request):
     path = tmp_path / "example"
     path.mkdir()
     manifest = dict(
-        id="test.exit",
+        id=BINDING["plugin"],
         version="1",
         kind="strategy",
         lifecycle="resident",
@@ -62,11 +62,22 @@ def strategy(tmp_path):
     (path / "plugin.py").write_text(STRATEGY)
     (path / "params.json").write_text('{"type":"object","properties":{},"additionalProperties":false}')
     original = get_algorithm_directories()
+    request.addfinalizer(lambda: set_algorithm_directories(original))
     set_algorithm_directories([tmp_path])
-    try:
-        yield
-    finally:
-        set_algorithm_directories(original)
+
+
+async def wait_for_exits(portfolio, clock):
+    clock.advance_to(clock.time_us() + 62_000_000)
+    async with asyncio.timeout(6):
+        while rows(portfolio, "conditional_group"):
+            clock.advance_to(clock.time_us() + 300_000)
+            await asyncio.sleep(0.02)
+    audits = sorted(rows(portfolio, "conditional_audit"), key=lambda row: row["group_id"])
+    assert [r["group_id"] for r in audits] == ["protected-buy", "second"]
+    first, second = [json.loads(r["document"]) for r in audits]
+    assert [e["quantity"] for e in first["exits"]] == [2, 1]
+    assert [e["quantity"] for e in second["exits"]] == [2, 2, 1]
+    assert (first["closed"], second["closed"]) == (3, 5)
 
 
 async def activated_groups(stub, clock, portfolio):
@@ -84,18 +95,7 @@ async def activated_groups(stub, clock, portfolio):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "portfolio",
-    [
-        {
-            "decision": {
-                "mode": "strategy",
-                "strategy": {"plugin": "test.exit", "params": {}, "max_order": 5, "max_position": 10},
-            }
-        }
-    ],
-    indirect=True,
-)
+@pytest.mark.parametrize("portfolio", [{"decision": {"mode": "strategy", "strategy": BINDING}}], indirect=True)
 @pytest.mark.usefixtures("strategy")
 async def test_protection_survives_account_restart_without_client_sync(portfolio):
     async with account_rpc(portfolio, scheduled=True) as (stub, _, clock, _):
@@ -111,16 +111,7 @@ async def test_protection_survives_account_restart_without_client_sync(portfolio
     native_store_call(portfolio, "transfer_data", request)
     assert not rows(history, "conditional_group")
     async with account_rpc(portfolio, scheduled=True) as (stub, _, clock, _):
-        clock.advance_to(clock.time_us() + 62_000_000)
-        async with asyncio.timeout(6):
-            while rows(portfolio, "conditional_group"):
-                clock.advance_to(clock.time_us() + 300_000)
-                await asyncio.sleep(0.02)
-        audits = sorted(rows(portfolio, "conditional_audit"), key=lambda row: row["group_id"])
-        assert [r["group_id"] for r in audits] == ["protected-buy", "second"]
-        docs = [json.loads(r["document"]) for r in audits]
-        assert [[e["quantity"] for e in g["exits"]] for g in docs] == [[2, 1], [2, 2, 1]]
-        assert [g["closed"] for g in docs] == [3, 5]
+        await wait_for_exits(portfolio, clock)
         (base,) = (await assets(stub)).positions
         assert base.volume == 2
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_SUMMARY)

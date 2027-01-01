@@ -247,6 +247,7 @@ struct Leg {
 /// 实例独占的委托、等待与逐笔游标，不包含调仓目标和定量规则。
 #[derive(Default)]
 struct OrderSession {
+    instance: PluginInstanceId,
     id: u64,
     returned: bool,
     leave: std::collections::HashMap<u64, LeaveOrder>,

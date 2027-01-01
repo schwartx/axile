@@ -19,8 +19,39 @@ pub(super) struct PreparedExecution {
     pub closed_exits: HashSet<String>,
 }
 
-pub(super) fn allows(deadlines: &engine::Deadlines, symbol: &str, now: f64) -> bool {
-    matches!(deadlines.session(symbol), Ok(ProductSession::Open(end)) if end.is_none_or(|t| now < t as f64))
+pub(in crate::runtime) fn across_breaks(config: &Value) -> crate::runtime::Result<bool> {
+    match config.get("execution_window") {
+        None => Ok(false),
+        Some(v) if v == "current" => Ok(false),
+        Some(v) if v == "trading_day" => Ok(true),
+        _ => Err(Error::invalid(
+            "execution_window 必须为 current 或 trading_day",
+        )),
+    }
+}
+
+/// 计划负责确定可参与的合约。是否仍可报单在柜台实际取号时判断。
+pub(super) fn allows(
+    deadlines: &engine::Deadlines,
+    symbol: &str,
+    now: Local,
+    across: bool,
+) -> bool {
+    let Ok(ProductSession::Open(end)) = deadlines.session(symbol) else {
+        return false;
+    };
+    if end.is_none_or(|t| now.timestamp() < t) {
+        return now >= deadlines.at;
+    }
+    if !across {
+        return false;
+    }
+    // 跨休市只允许同一交易日的连续交易，不扩大集合竞价或盘后权限。
+    deadlines
+        .market
+        .schedule
+        .regular_session(symbol, now)
+        .is_ok_and(|market| market.day == deadlines.market.day && market.allows(now))
 }
 
 pub struct Inputs {
@@ -177,7 +208,7 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
         "portfolio_closed_symbols": [], "forbidden_symbols": [], "risk_symbols": []
     });
     let now: Local = "2026-12-18T22:00:00+08:00".parse().unwrap();
-    let close = (now + chrono::Duration::minutes(270)).timestamp(); // 次日 02:30
+    let close = now + chrono::Duration::minutes(270); // 次日 02:30
     let schedule = axile_accounting::market::MarketSchedule::CnFutures;
     let market = schedule.market_session(now, &schedule.windows(|_| false));
     let held = HashSet::from(["IF2703".into()]);
@@ -185,9 +216,11 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
     let rows = plan.start.targets.candidates(&held, |_| true);
     assert_eq!(tradable(&rows).collect::<Vec<_>>(), [("au2612", 1.)]);
     assert_eq!(plan.start.targets.closed_symbols(), ["IF2703"]);
-    assert!(!allows(&plan.deadlines, "IF2703", now.timestamp() as f64));
-    assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));
-    assert!(!allows(&plan.deadlines, "au2612", close as f64));
+    assert!(!allows(&plan.deadlines, "IF2703", now, false));
+    let last = close - chrono::Duration::seconds(1);
+    assert!(allows(&plan.deadlines, "au2612", last, false));
+    assert!(!allows(&plan.deadlines, "au2612", close, false));
+    assert!(!allows(&plan.deadlines, "au2612", close, true));
 }
 
 pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> crate::runtime::Result<&'a Value> {
@@ -326,6 +359,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
             });
         let fixed = unchanged.then(|| reference.map_or(0., |r| r.0));
         let config = algorithm(run, symbol)?;
+        let across_breaks = across_breaks(config)? && run.inputs.trigger != "empty_positions";
         let priced = pricing.price(
             symbol,
             weight,
@@ -363,6 +397,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
                 .entry(symbol.into())
                 .or_insert_with(|| AlgorithmState {
                     name: name.into(),
+                    across_breaks,
                     ..Default::default()
                 });
             if spec.is_some() || (strategy.initial.is_none() && quote.is_some()) {

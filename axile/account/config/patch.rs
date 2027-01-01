@@ -286,6 +286,9 @@ fn prepare_algorithms(
             data.insert("product_algorithms".into(), Value::Object(normalized));
         }
     }
+    for check in &checks {
+        crate::runtime::execution::planning::across_breaks(&check[1])?;
+    }
     Ok(Some(
         json!({"broker_type":broker,"order_param_model":model,"algorithms":checks}),
     ))
@@ -311,7 +314,7 @@ pub(super) fn prepare(
     .iter()
     .any(|k| data.contains_key(*k))
     {
-        crate::runtime::resident::validate_config(data, current)?;
+        crate::runtime::plugins::validate_config(data, current)?;
     }
     let has_plugins = current["decision"]["mode"] == "strategy"
         && data
@@ -431,7 +434,7 @@ pub fn prepare_creation(
         Value::Null
     };
     validate(data, &current, false)?;
-    crate::runtime::resident::validate_config(data, &current)?;
+    crate::runtime::plugins::validate_config(data, &current)?;
     if !initial.is_null() {
         if data["broker_type"] != "rebalance_signal"
             || initial["direction"] != "deposit"

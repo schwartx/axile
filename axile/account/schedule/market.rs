@@ -7,7 +7,7 @@ use axile_accounting::{
     china_futures::{MARKET_WINDOWS, NIGHT},
     china_stock,
     engine::session_end,
-    market::{midnight, time, CalendarStatus, MarketSchedule, MarketSession, ProductSession},
+    market::{midnight, time, CalendarStatus, MarketSchedule, MarketSession},
 };
 use chrono::{Duration, NaiveDate};
 use serde_json::{json, Value};
@@ -104,9 +104,9 @@ impl Account {
 
     pub(in crate::runtime) fn symbol_open(&self, symbol: &str) -> Result<bool> {
         let point = self.clock.shanghai();
-        self.market(point, true)
-            .product_session(symbol, point)
-            .map(|s| matches!(s, ProductSession::Open(_)))
+        self.market_schedule
+            .regular_session(symbol, point)
+            .map(|s| s.allows(point))
             .map_err(Error::unavailable)
     }
 

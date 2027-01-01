@@ -1408,6 +1408,7 @@ impl TradingInstance {
 /// 常驻回调只借用一次直接交易端口。复用任务实例的方向校验、拆单、平今平昨和最小金额规则，
 /// 不注册调仓 Job，不占用账户的执行编号。
 pub struct DirectPlan {
+    owner: String,
     pub pieces: VecDeque<Submission>,
     symbol: String,
     limits: TradingLimits,
@@ -1417,6 +1418,7 @@ pub struct DirectPlan {
 
 impl TradingApi {
     pub fn plan_direct(
+        &self,
         book: &Resident,
         spec: DirectSpec,
         request: OrderRequest,
@@ -1426,7 +1428,9 @@ impl TradingApi {
             rules,
             limits,
         } = spec;
-        if rules.clear
+        if self.leg().is_some()
+            || !self.accepts(&symbol)
+            || rules.clear
             || rules.side_targets.is_some()
             || !limits.max_position.is_finite()
             || limits.max_position <= 0.
@@ -1455,6 +1459,7 @@ impl TradingApi {
             return Err(Failure::failed("自主委托未能完整拆分"));
         }
         Ok(DirectPlan {
+            owner: self.owner().execution.clone(),
             pieces,
             symbol,
             limits,
@@ -1468,13 +1473,12 @@ impl DirectPlan {
     fn managed(
         &self,
         piece: &Submission,
-        owner: &str,
         unit_cost: f64,
         band: Option<crate::execution::BasePosition>,
     ) -> crate::managed::Managed {
         crate::managed::Managed {
             preserve: true,
-            owner: owner.into(),
+            owner: self.owner.clone(),
             unit_cost,
             band,
             max_position: self.limits.max_position,
@@ -1485,7 +1489,6 @@ impl DirectPlan {
     pub fn check_capacity(
         &self,
         book: &Resident,
-        owner: &str,
         unit_cost: f64,
         band: Option<crate::execution::BasePosition>,
     ) -> LedgerResult<()> {
@@ -1493,7 +1496,7 @@ impl DirectPlan {
             .pieces
             .front()
             .ok_or_else(|| crate::resident::invalid("缺少自主委托"))?;
-        let order = self.managed(piece, owner, unit_cost, band);
+        let order = self.managed(piece, unit_cost, band);
         book.check_managed(
             &self.symbol,
             self.pieces.iter().map(|p| p.quantity).sum(),
@@ -1506,13 +1509,12 @@ impl DirectPlan {
         &self,
         book: &mut Resident,
         piece: &Submission,
-        owner: &str,
         unit_cost: f64,
         band: Option<crate::execution::BasePosition>,
     ) -> LedgerResult<u64> {
         let ticket = book.ticket();
         let budget = crate::execution::SubmissionBudget {
-            managed: Some(self.managed(piece, owner, unit_cost, band)),
+            managed: Some(self.managed(piece, unit_cost, band)),
             limit: crate::execution::VolumeLimit::Direct {
                 limits: self.limits,
                 hedged: self.hedged,

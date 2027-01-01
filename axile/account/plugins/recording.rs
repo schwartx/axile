@@ -6,6 +6,7 @@ use serde_json::json;
 impl Delivery {
     pub(super) fn fact(&self) -> Value {
         match &self.event {
+            Event::Advance(_) => Value::Null,
             Event::Reconciled {
                 day,
                 position,
@@ -39,6 +40,11 @@ impl Delivery {
                 due_us,
                 expired,
             } => json!({"timer":key,"due_us":due_us,"expired":expired}),
+            Event::Session {
+                symbol,
+                open,
+                until_us,
+            } => json!({"symbol":symbol, "open":open, "until_us":until_us}),
             Event::Stale(symbol) => json!({"symbol":symbol}),
             Event::Paused => json!("paused"),
             Event::Resumed => json!("resumed"),
@@ -50,14 +56,14 @@ impl Slot {
     pub fn report_failure(&self) {
         let health = self.health();
         if let Some(reason) = health.fault {
-            let generation = self.generation;
+            let generation = self.api.owner().instance.get();
             // @trace 常驻实例异常，已阻断意图，需要核对后重建
             trace!(generation, reason);
             if let Some(replay) = self.ledger.replay() {
                 replay.observe("/resident", |_| {
                     Some(json!({
-                        "instance":self.assignment.owner, "generation":generation,
-                        "symbol":self.assignment.symbol, "phase":"failed", "processed":health.processed
+                        "instance":self.api.owner().execution, "generation":generation,
+                        "symbol":self.api.owner().symbol, "phase":"failed", "processed":health.processed
                     }))
                 });
             }
@@ -74,7 +80,7 @@ impl Slot {
                 fact["restored"] = json!(previous);
             }
             Some(json!({
-                "instance":self.assignment.owner,"symbol":self.assignment.symbol,"generation":self.generation,
+                "instance":self.api.owner().execution,"symbol":self.api.owner().symbol,"generation":self.api.owner().instance.get(),
                 "sequence":input.sequence,"time_us":input.time_us,"event":fact,"committed":committed
             }))
         });

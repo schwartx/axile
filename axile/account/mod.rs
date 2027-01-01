@@ -10,10 +10,10 @@ pub use connection::connection_checks;
 mod error;
 pub mod execution;
 pub mod ledger;
+pub mod plugins;
 pub mod price;
 pub mod quotes;
 pub mod replay;
-pub mod resident;
 pub(crate) use execution::Control;
 pub mod history;
 mod orders;
@@ -72,7 +72,7 @@ pub struct Account {
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
     subscriptions: Mutex<broker::Subscriptions>,
-    residents: Arc<resident::Runtime>,
+    plugins: Arc<plugins::Runtime>,
     pub conditional: conditional::Engine,
     pub risk: Risk,
     replay: Mutex<Replay>,
@@ -186,12 +186,13 @@ impl Account {
                 .lock()
                 .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
         }
-        let residents = Arc::new(resident::Runtime::for_account(
+        let plugins = Arc::new(plugins::Runtime::for_account(
             clock.clone(),
+            market_schedule,
             account_id,
             ledger.clone(),
         ));
-        ledger.attach_residents(Arc::downgrade(&residents));
+        ledger.attach_plugins(Arc::downgrade(&plugins));
         let conditional = conditional::Engine::load(&database, account_id)?;
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
@@ -214,7 +215,7 @@ impl Account {
             strategy,
             ledger,
             subscriptions: Mutex::default(),
-            residents,
+            plugins,
             conditional,
             risk: Risk::default(),
             replay: Mutex::default(),
@@ -245,7 +246,7 @@ impl Account {
         if !diagnostic {
             account.configure()?;
             account.configure_instances()?;
-            account.residents.orders.store(
+            account.plugins.orders.store(
                 !axile_storage::resident::live_orders(&account.path, account_id)?.is_empty(),
                 Ordering::Release,
             );
@@ -278,7 +279,7 @@ impl Account {
             self.lost.store(true, Ordering::Release);
         }
         self.closing.store(true, Ordering::Release);
-        self.residents.shutdown();
+        self.plugins.shutdown();
         self.shutdown.notify_one();
     }
 
@@ -350,8 +351,8 @@ impl Account {
         writer: ledger::TradeWriter,
         _lock: File,
     ) -> Result<()> {
-        let mut resident_clock = tokio::spawn(self.residents.clone().drive_clock());
-        let mut subscriptions = tokio::spawn(self.clone().maintain_residents());
+        let mut plugin_clock = tokio::spawn(self.plugins.clone().drive_clock());
+        let mut subscriptions = tokio::spawn(self.clone().maintain_plugins());
         if self.conditional.has_active() {
             self.maintenance.notify_one();
         }
@@ -361,13 +362,13 @@ impl Account {
         tokio::select! {
             _ = self.shutdown.notified()=>(),
             _ = &mut maintenance=>(),
-            _ = &mut resident_clock=>(),
+            _ = &mut plugin_clock=>(),
             _ = &mut subscriptions=>(),
             _ = &mut timer=>(),
             _ = &mut protection=>(),
         }
         self.stop(false);
-        resident_clock.abort();
+        plugin_clock.abort();
         subscriptions.abort();
         self.conditional.wake.notify_one();
         if !protection.is_finished() {

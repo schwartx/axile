@@ -7,10 +7,17 @@ use super::*;
 use mailbox::Mailbox;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+pub(super) trait Handler {
+    fn on_event(&mut self, input: &Delivery, ctx: &mut Context) -> Result<()>;
+    fn persist(&mut self, _checkpoint: &Checkpoint, _generation: u64) -> Result<()> {
+        Ok(())
+    }
+}
+
 pub(super) struct Slot {
     pub ledger: crate::runtime::Ledger,
-    pub assignment: Arc<host::Assignment>,
-    pub generation: u64,
+    pub api: TradingApi,
+    pub schedule: MarketSchedule,
     pub state: Mutex<State>,
     pub clock: Arc<Clock>,
     pub ready: Condvar,
@@ -28,6 +35,8 @@ struct Contract {
     last: Option<Arc<PriceData>>,
     last_us: Option<i64>,
     stale_at: Option<i64>,
+    transition: Option<i64>,
+    closed: bool,
 }
 impl Contract {
     fn revoke(&mut self, seq: u64, cutoff: i64) {
@@ -37,7 +46,10 @@ impl Contract {
     }
 
     fn fresh(&self, now: i64) -> bool {
-        self.last_us.is_some() && self.stale_at.is_some_and(|t| now < t)
+        !self.closed
+            && self.transition.is_none_or(|t| now < t)
+            && self.last_us.is_some()
+            && self.stale_at.is_some_and(|t| now < t)
     }
 }
 
@@ -57,16 +69,20 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(checkpoint: Checkpoint, assignment: &host::Assignment, paused: bool) -> Self {
+    pub fn new(checkpoint: Checkpoint, api: &TradingApi, paused: bool) -> Self {
         let mut contracts = BTreeMap::<String, Contract>::new();
-        if let Some(symbol) = assignment.contract() {
+        if let Some(symbol) = api.contract().filter(|_| api.leg().is_none()) {
             contracts.entry(symbol.into()).or_default().subscribed = true;
         }
         Self {
             epoch: 1,
             mailbox: Mailbox::new(checkpoint.processed),
-            barrier: u64::MAX,
-            phase: Phase::Reconciling,
+            barrier: if api.leg().is_some() { 0 } else { u64::MAX },
+            phase: if api.leg().is_some() {
+                Phase::Running
+            } else {
+                Phase::Reconciling
+            },
             paused,
             subscribed: false,
             callback_until: None,
@@ -96,7 +112,9 @@ impl State {
         let contract = self.contracts.get(symbol);
         self.epoch == permit.epoch
             && contract.is_none_or(|c| {
-                permit.sequence > c.through && permit.due_us.is_none_or(|due| due > c.cutoff)
+                c.transition.is_none_or(|boundary| now < boundary)
+                    && permit.sequence > c.through
+                    && permit.due_us.is_none_or(|due| due > c.cutoff)
             })
             && self.phase == Phase::Running
             && self.checkpoint.processed >= self.barrier
@@ -130,7 +148,7 @@ impl Slot {
         self.revoked.notify_waiters();
     }
     pub fn subscribe(&self, symbols: Vec<String>, add: bool, epoch: u64) -> Result<Vec<String>> {
-        if self.assignment.contract().is_some() || symbols.iter().any(|k| !valid_symbol(k)) {
+        if self.api.contract().is_some() || symbols.iter().any(|k| !valid_symbol(k)) {
             return Err(Error::invalid("仅账户策略可调整订阅，需提供有效合约"));
         }
         let mut s = self.state.lock().unwrap();
@@ -148,6 +166,8 @@ impl Slot {
                 continue;
             }
             c.subscribed = add;
+            c.transition = None;
+            c.closed = false;
             c.stale_at = add.then(|| now.saturating_add(QUOTE_TIMEOUT_US));
             if !add {
                 c.revoke(seq, now);
@@ -176,7 +196,7 @@ impl Slot {
     pub fn health(&self) -> Health {
         let s = self.state.lock().unwrap();
         Health {
-            generation: self.generation,
+            generation: self.api.owner().instance.get(),
             phase: s.phase,
             depth: s.mailbox.depth(),
             peak: s.mailbox.peak,
@@ -215,7 +235,9 @@ impl Slot {
         s.contracts.clear();
         s.mailbox.clear();
         self.ready.notify_one();
-        self.dirty.notify_one();
+        if self.api.leg().is_none() {
+            self.dirty.notify_one();
+        }
         self.wake.notify_one();
     }
 
@@ -241,13 +263,56 @@ impl Slot {
         self.retire(&mut self.state.lock().unwrap(), Some(message));
     }
 
+    // 只在订阅、重连或到达边界时查日历。回放时可能一步跳过整个休市段。
+    fn session(&self, s: &mut State, symbol: &str, now: i64) {
+        if self.schedule == MarketSchedule::Unrestricted {
+            return;
+        }
+        let Some(c) = s.contracts.get_mut(symbol) else {
+            return;
+        };
+        if !c.subscribed || c.transition.is_some_and(|t| now < t) {
+            return;
+        }
+        let point = crate::runtime::clock::local(now);
+        let limit = point + chrono::Duration::days(31);
+        let (since, next) = match self.schedule.next_window(symbol, point, limit) {
+            Ok(Some((start, end, _))) if start <= point => {
+                (Some(start.timestamp_micros()), Some(end.timestamp_micros()))
+            }
+            Ok(Some((start, _, _))) => (None, Some(start.timestamp_micros())),
+            // 无法确定下次开盘时保持禁用，在下一个自然日重新读取日历。
+            _ => (None, None),
+        };
+        let open = since.is_some();
+        let previous = c.transition.replace(next.unwrap_or_else(|| {
+            (axile_accounting::market::midnight(point) + chrono::Duration::days(1))
+                .timestamp_micros()
+        }));
+        c.closed = !open;
+        c.stale_at = open.then(|| now.saturating_add(QUOTE_TIMEOUT_US));
+        if let Some(boundary) = previous {
+            c.revoke(s.mailbox.sequence, since.unwrap_or(boundary) - 1);
+            self.revoked.notify_waiters();
+        }
+        self.enqueue(
+            s,
+            Event::Session {
+                symbol: symbol.into(),
+                open,
+                until_us: next,
+            },
+            now,
+        );
+    }
+
     fn expire_quote(&self, s: &mut State, symbol: &str, now: i64) {
         let Some(q) = s.contracts.get_mut(symbol) else {
             return;
         };
         if q.stale_at.is_some_and(|due| now >= due) {
             q.stale_at = None;
-            if self.assignment.contract().is_none() {
+            if self.api.contract().is_none() {
                 q.revoke(s.mailbox.sequence, now);
                 self.revoked.notify_waiters();
             } else {
@@ -296,12 +361,14 @@ impl Slot {
                 if !s.synchronized() {
                     return;
                 }
+                self.session(&mut s, symbol, now);
                 self.expire_quote(&mut s, symbol, now);
                 let Some(stream) = s.contracts.get_mut(symbol) else {
                     return;
                 };
                 let deadline = now.saturating_add(QUOTE_TIMEOUT_US);
-                stream.stale_at = Some(q.valid_until_us.map_or(deadline, |end| end.min(deadline)));
+                stream.stale_at = (!stream.closed)
+                    .then(|| q.valid_until_us.map_or(deadline, |end| end.min(deadline)));
                 stream.last_us = Some(now);
                 self.wake.notify_one();
             }
@@ -347,7 +414,7 @@ impl Slot {
     }
 
     pub fn restore(&self, book: &axile_accounting::resident::Resident) -> bool {
-        let contract = self.assignment.contract();
+        let contract = self.api.contract();
         let (position, positions) = match contract {
             Some(k) => {
                 let Some(p) = book.reconciled_position(k) else {
@@ -375,6 +442,7 @@ impl Slot {
             Phase::Running
         };
         for q in s.contracts.values_mut().filter(|c| c.subscribed) {
+            q.transition = None;
             q.stale_at = Some(now.saturating_add(QUOTE_TIMEOUT_US));
         }
         if !s.subscribed {
@@ -430,8 +498,22 @@ impl Slot {
         if !s.synchronized() {
             return next;
         }
+        if self.schedule != MarketSchedule::Unrestricted {
+            let transitions = s
+                .contracts
+                .iter()
+                .filter(|(_, c)| c.subscribed && c.transition.is_none_or(|t| t <= now))
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>();
+            for symbol in transitions {
+                self.session(&mut s, &symbol, now);
+            }
+        }
         let mut expired = Vec::new();
         for (k, q) in &s.contracts {
+            if let Some(t) = q.transition {
+                next = Some(next.map_or(t, |n| n.min(t)));
+            }
             if let Some(end) = q.stale_at {
                 if end <= now {
                     expired.push(k.clone());
@@ -447,7 +529,7 @@ impl Slot {
     }
 
     pub fn run(self: Arc<Self>, mut plugin: plugin::Adapter) {
-        let outcome = catch_unwind(AssertUnwindSafe(|| self.consume(&mut plugin)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.drain(&mut plugin)));
         match outcome {
             Ok(Ok(())) => (),
             Ok(Err(e)) => self.fail(e.message),

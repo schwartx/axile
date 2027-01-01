@@ -14,7 +14,7 @@ pub struct Ledger {
 }
 
 struct State {
-    residents: std::sync::OnceLock<std::sync::Weak<super::resident::Runtime>>,
+    plugins: std::sync::OnceLock<std::sync::Weak<super::plugins::Runtime>>,
     resident: Mutex<Resident>,
     sender: Mutex<Option<Arc<axile_storage::TradeSender>>>,
     replay: Mutex<Option<Arc<crate::runtime::replay::Binding>>>,
@@ -29,7 +29,7 @@ impl Ledger {
     pub fn new(started: Option<String>) -> Self {
         Self {
             inner: Arc::new(State {
-                residents: Default::default(),
+                plugins: Default::default(),
                 resident: Mutex::new(Resident::new(started)),
                 sender: Default::default(),
                 replay: Default::default(),
@@ -37,12 +37,12 @@ impl Ledger {
             }),
         }
     }
-    pub(super) fn attach_residents(&self, residents: std::sync::Weak<super::resident::Runtime>) {
-        self.inner.residents.set(residents).unwrap();
+    pub(super) fn attach_plugins(&self, plugins: std::sync::Weak<super::plugins::Runtime>) {
+        self.inner.plugins.set(plugins).unwrap();
     }
 
-    fn residents(&self) -> Option<Arc<super::resident::Runtime>> {
-        self.inner.residents.get()?.upgrade()
+    fn plugins(&self) -> Option<Arc<super::plugins::Runtime>> {
+        self.inner.plugins.get()?.upgrade()
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Resident> {
@@ -148,13 +148,13 @@ impl Ledger {
     // Hold the book until all previous grants are revoked. Reconciliation
     // takes the same lock before it can publish a replacement snapshot.
     fn disconnect_residents(&self) {
-        if let Some(runtime) = self.residents() {
+        if let Some(runtime) = self.plugins() {
             runtime.disconnect();
         }
     }
 
     fn invalidate_residents(&self) {
-        if let Some(runtime) = self.residents() {
+        if let Some(runtime) = self.plugins() {
             runtime.invalidate_where(|_| true);
         }
     }
@@ -225,7 +225,7 @@ impl From<OrderRow> for OrderData {
 pub struct Cursor {
     changes: (u64, u64, bool),
     pub replay: replay::Cursor,
-    events: Option<super::resident::Report>,
+    events: Option<super::plugins::Report>,
 }
 
 impl Ledger {
@@ -234,7 +234,7 @@ impl Ledger {
         let mut book = self.lock();
         let pending = self.replay().map(|r| r.cursor(&book)).unwrap_or_default();
         let events = self
-            .residents()
+            .plugins()
             .and_then(|r| r.begin_report(&mut book, symbol));
         let before = Cursor {
             changes: book.change_cursor(),

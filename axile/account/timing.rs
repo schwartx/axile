@@ -3,7 +3,7 @@
 use super::{clock::local, Error, Result};
 use axile_accounting::{
     china_futures, china_stock,
-    market::{CalendarStatus, MarketSchedule, ProductSession},
+    market::{CalendarStatus, MarketSchedule},
 };
 use serde::{Deserialize, Serialize};
 
@@ -91,34 +91,23 @@ fn trading(
     let mut remaining = i64::from(minutes) * MINUTE;
     let day = schedule.market_session(local(cursor), &windows).day;
     while cursor < limit {
-        let now = local(cursor);
-        let session = schedule.market_session(now, &windows);
-        if session.status == CalendarStatus::Unavailable {
-            return Err(Error::unavailable("缺少交易日历，不能推算截止时间"));
+        let Some((start, stop, trading_day)) = schedule
+            .next_window(symbol, local(cursor), local(limit))
+            .map_err(Error::unavailable)?
+        else {
+            cursor = limit;
+            break;
+        };
+        cursor = cursor.max(start.timestamp_micros());
+        if cutoff.is_some() && schedule != MarketSchedule::Unrestricted && trading_day != day {
+            break;
         }
-        match session
-            .product_session(symbol, now)
-            .map_err(Error::invalid)?
-        {
-            ProductSession::Open(end) => {
-                if cutoff.is_some()
-                    && schedule != MarketSchedule::Unrestricted
-                    && session.day != day
-                {
-                    break;
-                }
-                let end = end.map_or(limit, |s| s * 1_000_000).min(limit);
-                if end <= cursor {
-                    return Err(Error::invalid("无效合约交易窗口"));
-                }
-                if remaining <= end - cursor {
-                    return Timer::at(cursor + remaining, cutoff);
-                }
-                remaining -= end - cursor;
-                cursor = end;
-            }
-            ProductSession::Closed => cursor += MINUTE - cursor.rem_euclid(MINUTE),
+        let available = stop.timestamp_micros().min(limit) - cursor;
+        if remaining <= available {
+            return Timer::at(cursor + remaining, cutoff);
         }
+        remaining -= available;
+        cursor += available;
     }
     if cutoff.is_none() {
         return Err(Error::invalid("交易计时超出 31 天范围"));

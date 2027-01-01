@@ -98,6 +98,7 @@ pub(super) enum Command {
 }
 
 pub(super) struct Port<'a> {
+    pub api: &'a TradingApi,
     pub account: &'a Account,
     pub symbol: &'a String,
     pub assignment: &'a Assignment,
@@ -123,13 +124,11 @@ impl Port<'_> {
         let a = self.account;
         let symbol = self.symbol;
         a.require_active()?;
-        let waiting = a.residents.waiting.lock().unwrap().contains_key(symbol);
+        let waiting = a.plugins.waiting.lock().unwrap().contains_key(symbol);
         if waiting
-            || !self
-                .permit
-                .slot
-                .upgrade()
-                .is_some_and(|slot| a.residents.is_generation(self.assignment, slot.generation))
+            || !a
+                .plugins
+                .is_generation(self.assignment, self.api.owner().instance.get())
             || a.updates.pending()
             || a.terminating.try_lock().is_err()
         {
@@ -274,16 +273,18 @@ impl Port<'_> {
                 reference: q.reference_price(),
             }),
         };
-        let direct = TradingApi::plan_direct(
-            &a.ledger.lock(),
-            DirectSpec {
-                symbol: symbol.into(),
-                rules,
-                limits,
-            },
-            request,
-        )
-        .map_err(|e| Error::blocked(&e.code, e.message))?;
+        let direct = self
+            .api
+            .plan_direct(
+                &a.ledger.lock(),
+                DirectSpec {
+                    symbol: symbol.into(),
+                    rules,
+                    limits,
+                },
+                request,
+            )
+            .map_err(|e| Error::blocked(&e.code, e.message))?;
         let multiplier = spec.3;
         // 柜台未提供实时保证金率时按全额名义价值占用，不用组合杠杆推算。
         let reference = price.unwrap_or_else(|| q.upper_limit_price.max(q.reference_price()));
@@ -296,7 +297,7 @@ impl Port<'_> {
         } else {
             0.
         };
-        direct.check_capacity(&a.ledger.lock(), &self.assignment.owner, unit_cost, band)?;
+        direct.check_capacity(&a.ledger.lock(), unit_cost, band)?;
         Ok(Prepared {
             risk_price: reference,
             direct,
@@ -374,7 +375,7 @@ impl Port<'_> {
         plan: Option<(Plan, pricing::CloseRules)>,
     ) -> Result<String> {
         let a = self.account;
-        let owner = &self.assignment.owner;
+        let owner = &self.api.owner().execution;
         let symbol = self.symbol;
         let opening = sub.offset == "open";
         let session = a
@@ -382,14 +383,12 @@ impl Port<'_> {
             .primary()
             .ok_or_else(|| Error::unavailable("额度会话已过期"))?;
         let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
-        let _gate = a.residents.gate.blocking_read();
+        let _gate = a.plugins.gate.blocking_read();
         self.check(opening)?;
         let (contract, multiplier) = pricing::submission_contract(a, sub, p.instrument.as_ref())?;
         let (ticket, day) = {
             let mut book = a.ledger.lock();
-            let token = p
-                .direct
-                .reserve(&mut book, sub, owner, p.unit_cost, p.band)?;
+            let token = p.direct.reserve(&mut book, sub, p.unit_cost, p.band)?;
             (token, book.current_trading_day().to_owned())
         };
         if let Err(e) = a.reserve_order(symbol, owner, key, &day, detail) {
@@ -418,6 +417,7 @@ impl Port<'_> {
             }
         };
         let placement = Placement {
+            decision: self.quote,
             journal: true,
             symbol,
             order: sub,
@@ -431,11 +431,10 @@ impl Port<'_> {
             conversion: p.conversion.clone(),
             context: detail.clone(),
         };
-        let before = |id: &str| {
+        let before = |id: &str, live: &PriceData| {
             self.check(opening)?;
             a.current()?;
             self.check_market(b)?;
-            let live = a.submission_quote(b, symbol, self.quote, sub, p.tick)?;
             if sub.market
                 && opening
                 && live.upper_limit_price.max(live.reference_price()) > p.risk_price + 1e-9
@@ -467,9 +466,7 @@ impl Port<'_> {
         let check = || {
             self.check(false)?;
             let book = a.ledger.lock();
-            if book.managed_owner(&key) != Some(&self.assignment.owner)
-                || book.session.is_terminal(&key)
-            {
+            if !self.api.owns(&book, &key) || book.session.is_terminal(&key) {
                 return Err(Error::invalid("只能撤销本实例尚未结束的委托"));
             }
             b.check_portfolio_orders(Some(&key.0))
@@ -479,7 +476,7 @@ impl Port<'_> {
         let mut gate = None;
         b.cancel_order(&key, None, None, &mut || {
             gate = Some(
-                a.residents
+                a.plugins
                     .gate
                     .try_read()
                     .map_err(|_| Error::busy("正在交接常驻委托，撤单未发送"))?,
@@ -491,7 +488,7 @@ impl Port<'_> {
 
     pub(super) fn execute(&self, command: Command) -> Result<Value> {
         let a = self.account;
-        let owner = &self.assignment.owner;
+        let owner = &self.api.owner().execution;
         let symbol = self.symbol;
         if self.assignment.base.is_some()
             && matches!(
@@ -507,7 +504,7 @@ impl Port<'_> {
             return Err(Error::unsupported("仅事件策略模式支持条件单"));
         }
         // 恢复和暂停期间仍可核单。只读请求不引导连接，不创建委托，也不赋予发送权限。
-        if self.assignment.base.is_some() && *symbol != self.assignment.symbol {
+        if self.api.contract().is_some() && !self.api.accepts(symbol) {
             return Err(Error::invalid("组合增强只能操作绑定合约"));
         }
         match &command {
@@ -537,14 +534,12 @@ impl Port<'_> {
             }
             Command::Snapshot | Command::Order { .. } => {
                 let book = a.ledger.lock();
-                let position = book
-                    .reconciled_position(symbol)
-                    .ok_or_else(|| Error::unavailable("合约持仓与委托尚未核清"))?;
+                let position = self.api.holdings(&book, symbol)?;
                 if let Command::Order { order_id } = &command {
                     let key = (symbol.clone(), order_id.clone());
                     let order = book
                         .order(&key)
-                        .filter(|_| book.managed_owner(&key) == Some(owner))
+                        .filter(|_| self.api.owns(&book, &key))
                         .ok_or_else(|| Error::missing("本实例没有该委托"))?;
                     let fills = book
                         .order_trades(key)
@@ -558,7 +553,7 @@ impl Port<'_> {
                 let orders = book
                     .pending(Some(symbol))
                     .iter()
-                    .filter(|o| book.managed_owner(&o.key) == Some(owner))
+                    .filter(|o| self.api.owns(&book, &o.key))
                     .map(|o| snapshot::order(o, Some(owner.clone())))
                     .collect::<Vec<_>>();
                 return Ok(
@@ -606,7 +601,7 @@ impl Port<'_> {
                 self.check_market(&b)?;
                 let q = a.order_quote(&b, symbol, self.quote, false)?;
                 let (tick, lots) = a.instrument_exit_rules(symbol, q.price_tick)?;
-                let _gate = a.residents.gate.blocking_read();
+                let _gate = a.plugins.gate.blocking_read();
                 self.check(false)?;
                 a.current()?;
                 if !a.ready()? {
@@ -617,7 +612,7 @@ impl Port<'_> {
                 Ok(json!({"group_id":id}))
             }
             Command::CancelProtection { group_id } => {
-                let _gate = a.residents.gate.blocking_read();
+                let _gate = a.plugins.gate.blocking_read();
                 self.check(false)?;
                 a.cancel_protection(owner, &self.permit, &group_id)?;
                 Ok(json!({"group_id":group_id}))

@@ -16,14 +16,14 @@ impl Account {
         broker: &Broker,
         scope: &store::Handoff,
     ) -> Result<RwLockWriteGuard<'_, ()>> {
-        let mut gate = self.residents.gate.blocking_write();
+        let mut gate = self.plugins.gate.blocking_write();
         let missing = self.restore_resident_orders(scope)?;
         if !missing.is_empty() {
             drop(gate);
             self.risk.scoped(self, "order_query", || {
                 broker.reconcile_orders(self, missing)
             })?;
-            gate = self.residents.gate.blocking_write();
+            gate = self.plugins.gate.blocking_write();
             self.restore_resident_orders(scope)?;
         }
         Ok(gate)
@@ -38,7 +38,7 @@ impl Account {
     ) -> Result<bool> {
         let claim = || {
             let _gate = self
-                .residents
+                .plugins
                 .gate
                 .try_write()
                 .map_err(|_| Error::busy("等待常驻委托回执"))?;
@@ -48,7 +48,7 @@ impl Account {
             }
             Ok::<_, Error>(missing)
         };
-        let active = retiring || self.residents.orders.load(Ordering::Acquire);
+        let active = retiring || self.plugins.orders.load(Ordering::Acquire);
         let mut keys = if active { claim()? } else { BTreeSet::new() };
         let reclaim = !keys.is_empty();
         let generation = self.generation.load(Ordering::Acquire);
@@ -58,7 +58,7 @@ impl Account {
         let refresh = (!recovering.is_empty() || watching)
             && self.ledger.read(|book| {
                 keys.extend(book.order_gaps(|k| {
-                    protected.contains_key(k) || recovering.iter().any(|s| s.assignment.accepts(k))
+                    protected.contains_key(k) || recovering.iter().any(|s| s.api.accepts(k))
                 }));
                 book.needs_asset_refresh()
             });
@@ -81,7 +81,7 @@ impl Account {
             }
             broker.refresh_reconciled_assets(self, restore)?;
             if restore {
-                failed.extend(self.residents.waiting.lock().unwrap().clone());
+                failed.extend(self.plugins.waiting.lock().unwrap().clone());
                 self.resume_protection(protected, failed, generation)?;
             }
             Ok(())
@@ -92,7 +92,7 @@ impl Account {
 
     pub(super) fn restore_resident_orders(&self, scope: &store::Handoff) -> Result<BTreeSet<Key>> {
         let mut missing = BTreeSet::new();
-        if !self.residents.orders.load(Ordering::Acquire) {
+        if !self.plugins.orders.load(Ordering::Acquire) {
             return Ok(missing);
         }
         self.recover_protection_receipts()?;
@@ -114,8 +114,8 @@ impl Account {
                 }
             }
         }
-        self.residents.orders.store(live, Ordering::Release);
-        let mut old = self.residents.waiting.lock().unwrap();
+        self.plugins.orders.store(live, Ordering::Release);
+        let mut old = self.plugins.waiting.lock().unwrap();
         // 局部交接不改变其他合约的认领和阻断状态。
         waiting.extend(
             old.iter()
@@ -131,10 +131,9 @@ impl Account {
             *old = waiting;
             drop(old);
             for symbol in blocked {
-                self.residents
-                    .publish(&symbol, super::Event::Position(None));
+                self.plugins.publish(&symbol, super::Event::Position(None));
             }
-            self.residents.refresh();
+            self.plugins.refresh();
             self.notify(Topic::Basic);
         }
         Ok(missing)

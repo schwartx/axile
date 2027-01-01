@@ -21,8 +21,8 @@ impl Runtime {
 }
 
 impl Account {
-    fn sync_residents(&self) -> Result<bool> {
-        let runtime = &self.residents;
+    fn sync_plugins(&self) -> Result<bool> {
+        let runtime = &self.plugins;
         runtime.collect_failures();
         let slots = runtime.slots();
         // Even the last instance has a depth lease to release.
@@ -52,7 +52,7 @@ impl Account {
         };
         // 迟到的终态或最后一组保护解除也能完成清仓交接，不需要下一次调仓。
         let retiring =
-            self.residents.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
+            self.plugins.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
         let retry = self.repair_resident_orders(&recovering, &broker, retiring)?;
         let revision = revision?;
         if slots.is_empty() {
@@ -72,7 +72,7 @@ impl Account {
             if slot.phase() != Phase::Reconciling {
                 continue;
             }
-            let contract = slot.assignment.contract();
+            let contract = slot.api.contract();
             let blocked = match contract {
                 Some(k) => waiting.contains_key(k),
                 None => !waiting.is_empty(),
@@ -87,14 +87,14 @@ impl Account {
         Ok(retry)
     }
 
-    pub(in crate::runtime) async fn maintain_residents(self: Arc<Self>) {
+    pub(in crate::runtime) async fn maintain_plugins(self: Arc<Self>) {
         let mut retry = None;
         while self.active() {
             tokio::select! {
-                _=self.residents.dirty.notified()=>(),
+                _=self.plugins.dirty.notified()=>(),
                 _=self.clock.wait_until(retry.unwrap_or_default()), if retry.is_some()=>(),
             }
-            let result = self.blocking(|a| a.sync_residents()).await;
+            let result = self.blocking(|a| a.sync_plugins()).await;
             retry = (!matches!(result, Ok(false)))
                 .then(|| self.clock.time_us().saturating_add(1_000_000));
             if let Err(e) = result {

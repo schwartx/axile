@@ -51,6 +51,7 @@ impl Adapter {
 
     fn payload(&self, a: &Account, event: &Delivery, slot: &Slot) -> (&'static str, Value) {
         match &event.event {
+            Event::Advance(_) => unreachable!("执行回执由异步任务消费"),
             Event::Reconciled {
                 day,
                 position,
@@ -88,6 +89,7 @@ impl Adapter {
             Event::Target { .. } => ("target", event.fact()),
             Event::Outcome { .. } => ("outcome", event.fact()),
             Event::Timer { .. } => ("timer", event.fact()),
+            Event::Session { .. } => ("session", event.fact()),
             Event::Stale(_) => ("stale", event.fact()),
             Event::Paused => ("paused", Value::Null),
             Event::Resumed => ("resumed", Value::Null),
@@ -183,6 +185,7 @@ impl Adapter {
                     let mut permit = ctx.permit.clone();
                     permit.target = Some(target.clone());
                     let port = Port {
+                        api: &ctx.slot.api,
                         symbol: target,
                         account: a,
                         assignment: &self.assignment,
@@ -219,8 +222,10 @@ impl Adapter {
         }
         Ok(())
     }
+}
 
-    pub(super) fn on_event(&mut self, input: &Delivery, ctx: &mut Context) -> Result<()> {
+impl super::slot::Handler for Adapter {
+    fn on_event(&mut self, input: &Delivery, ctx: &mut Context) -> Result<()> {
         let a = self
             .account
             .upgrade()
@@ -228,12 +233,12 @@ impl Adapter {
         Operation::new(a.account_id, self.assignment.owner.clone(), "resident")
             .run(|| self.handle(&a, input, ctx))
     }
-    pub(super) fn persist(&mut self, checkpoint: &Checkpoint, generation: u64) -> Result<()> {
+    fn persist(&mut self, checkpoint: &Checkpoint, generation: u64) -> Result<()> {
         let Some(a) = self.account.upgrade() else {
             return Ok(());
         };
-        let _gate = a.residents.gate.blocking_read();
-        if !a.active() || !a.residents.is_generation(&self.assignment, generation) {
+        let _gate = a.plugins.gate.blocking_read();
+        if !a.active() || !a.plugins.is_generation(&self.assignment, generation) {
             return Ok(());
         }
         // 计时器在任何可能报单的回调前先持久化失效标记。普通行情不逐帧写库。
@@ -245,6 +250,8 @@ impl Adapter {
         )?;
         Ok(())
     }
+}
+impl Adapter {
     pub(super) fn on_stop(&mut self) {
         self.instance.take();
         if let Some(a) = self.account.upgrade() {

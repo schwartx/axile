@@ -164,9 +164,6 @@ impl AccountWorker {
             notify_timeout: settings.notify_timeout,
             clock: clock.0.clone(),
             strategy: Strategy {
-                algorithms: Box::new(|| {
-                    Arc::new(axile_core::runtime::execution::native::Router::default())
-                }),
                 portfolio: Box::new(move |account, code, key, settings| {
                     Python::attach(|py| {
                         let view = strategy_view(account, py)?;

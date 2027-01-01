@@ -107,7 +107,7 @@ impl Runtime {
             .get(&a.symbol)
             .filter(|e| !e.assignment.retiring && e.assignment.owner == a.owner)
             .and_then(|e| e.slot.as_ref())
-            .is_some_and(|h| h.generation == generation && h.live())
+            .is_some_and(|h| h.api.owner().instance.get() == generation && h.live())
     }
 
     pub(super) fn collect_failures(&self) {
@@ -154,7 +154,7 @@ impl Account {
             return Ok(());
         }
         // 配置队列和终止锁已经挡住新指令。先收齐旧回执，再释放交接锁查询柜台。
-        drop(self.residents.gate.blocking_write());
+        drop(self.plugins.gate.blocking_write());
         if matches!(handoff, Handoff::Account) && self.conditional.has_active() {
             return Err(Error::invalid("仍有生效的条件单，禁止切换交易归属"));
         }
@@ -162,7 +162,7 @@ impl Account {
         if matches!(handoff, Handoff::Account)
             && old.mode == next.mode
             && old.bindings().next().is_none()
-            && !self.residents.orders.load(Ordering::Acquire)
+            && !self.plugins.orders.load(Ordering::Acquire)
         {
             return Ok(());
         }
@@ -187,7 +187,7 @@ impl Account {
         let unresolved = || Error::invalid("交接前请核清涉及合约的委托、留单、成交和持仓");
         if book.error().is_some()
             || self
-                .residents
+                .plugins
                 .waiting
                 .lock()
                 .unwrap()
@@ -243,7 +243,7 @@ impl Account {
 
     pub(super) fn retire_resident(&self, a: &Assignment) -> Result<()> {
         store::retire(&self.path, self.account_id, &a.owner)?;
-        if let Some(e) = self.residents.instances.lock().unwrap().remove(&a.symbol) {
+        if let Some(e) = self.plugins.instances.lock().unwrap().remove(&a.symbol) {
             if let Some(h) = e.slot {
                 h.stop();
             }
@@ -263,7 +263,7 @@ impl Account {
             let checkpoint: Option<Checkpoint> = serde_json::from_value(row["checkpoint"].clone())?;
             saved.insert(a.symbol.clone(), (a, checkpoint));
         }
-        self.residents.instances.lock().unwrap().retain(|s, e| {
+        self.plugins.instances.lock().unwrap().retain(|s, e| {
             let keep = saved.get(s).is_some_and(|(a, _)| {
                 a.owner == e.assignment.owner && a.retiring == e.assignment.retiring
             });
@@ -291,7 +291,7 @@ impl Account {
                 }
                 None => continue,
             };
-            let mut entries = self.residents.instances.lock().unwrap();
+            let mut entries = self.plugins.instances.lock().unwrap();
             self.require_active()?;
             if entries.iter().any(|(key, e)| {
                 key != &symbol
@@ -329,7 +329,7 @@ impl Account {
                 entry.assignment.clone(),
                 binding.clone(),
             );
-            match self.residents.start(checkpoint, plugin) {
+            match self.plugins.start(checkpoint, plugin) {
                 Ok(h) => {
                     entry.slot = Some(h);
                     entry.error = None;
@@ -337,7 +337,7 @@ impl Account {
                 Err(e) => entry.error = Some(e.message),
             }
         }
-        self.residents.refresh();
+        self.plugins.refresh();
         self.notify(Topic::Basic);
         Ok(())
     }
@@ -348,10 +348,10 @@ impl Account {
     pub(in crate::runtime) fn resident_view(&self, catalog: bool, recent: bool) -> Result<Value> {
         let config = self.config.lock().unwrap().clone();
         let decision = Decision::parse(&config["decision"])?;
-        let waiting = self.residents.waiting.lock().unwrap().clone();
+        let waiting = self.plugins.waiting.lock().unwrap().clone();
         let mut rows = BTreeMap::new();
         {
-            let entries = self.residents.instances.lock().unwrap();
+            let entries = self.plugins.instances.lock().unwrap();
             for (symbol, binding) in decision.bindings() {
                 let entry = entries.get(symbol);
                 rows.insert(symbol, json!({

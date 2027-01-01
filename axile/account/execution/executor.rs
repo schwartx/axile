@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 pub struct Executor {
     driver: Mutex<Driver>,
-    pub(super) owner: u64,
+    pub(in crate::runtime) owner: u64,
     pub ledger: Ledger,
     pub(super) quotes: crate::runtime::quotes::Quotes,
     pub(crate) risk: Shared,

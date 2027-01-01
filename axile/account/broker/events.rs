@@ -29,10 +29,10 @@ impl Host {
             *view = next;
             // Serialize the snapshot with resident re-arming. These orders
             // cannot be represented in the ordinary execution ledger.
-            a.residents
+            a.plugins
                 .invalidate_where(|contract| view.check(contract).is_err());
             drop(view);
-            a.residents.refresh();
+            a.plugins.refresh();
             a.notify(Topic::Orders);
         }
         Ok(())
@@ -57,8 +57,9 @@ impl Host {
         let at = a.clock.time_us();
         let pushed = !matches!(source, QuoteSource::Query);
         let protected = pushed && a.conditional.has_active();
-        let resident = pushed.then(|| a.residents.quote_sink(&q.row.0)).flatten();
-        let validation = ((protected || resident.is_some())
+        let feed = a.plugins.feed(&q.row.0);
+        let listener = pushed.then(|| a.plugins.quote_sink(&q.row.0)).flatten();
+        let validation = ((protected || listener.is_some())
             && !q.valuation_reference
             && q.valid_until_us.is_none_or(|until| at < until)
             && q.freshness_error(at as f64 / 1e6).is_none())
@@ -85,16 +86,20 @@ impl Host {
         }
         // Snapshot reads can update cumulative volume, never trigger a strategy.
         let snapshot = if let Some(q) = push {
-            if let (Some(deliver), Some(v)) = (resident, validation) {
+            if let (Some(deliver), Some(v)) = (listener, validation) {
                 if v.error(&q.row.0, Some(&q), "sizing").is_none() {
                     deliver(q.clone());
                 }
             }
             drop(groups);
-            self.streams.quote(&q);
+            if let Some(feed) = feed {
+                feed.lock().unwrap().quote(&q);
+            }
             None
         } else {
-            self.streams.snapshot(&q);
+            if let Some(feed) = feed {
+                feed.lock().unwrap().snapshot(&q);
+            }
             Some(q)
         };
         // 钱包按标记价估值，盘口推送不会改变权益。
@@ -316,7 +321,7 @@ unsafe extern "C" fn on_market_trade(ctx: Ptr, row: *const AxMarketTrade) -> i32
         .simulation
         .as_ref()
         .map_or(ctx, |target| target.host.callbacks.ctx);
-    deliver(ctx, |host, a| {
+    deliver(ctx, |_, a| {
         let row = row.as_ref().ok_or_else(|| Error::invalid("缺少逐笔行情"))?;
         let symbol = text(&row.symbol)?;
         let (time, price, quantity) = (row.timestamp_ms, row.price, row.quantity);
@@ -339,7 +344,9 @@ unsafe extern "C" fn on_market_trade(ctx: Ptr, row: *const AxMarketTrade) -> i32
                 }))
             });
         }
-        host.streams.trade(symbol, (time, price, quantity, maker));
+        if let Some(feed) = a.plugins.feed(symbol) {
+            feed.lock().unwrap().trade((time, price, quantity, maker));
+        }
         Ok(())
     })
 }
@@ -396,7 +403,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
             Ok("clear_books") => {
                 target.host.quotes.clear_books();
                 if let Ok(a) = target.account() {
-                    a.residents.disconnect();
+                    a.plugins.disconnect();
                 }
                 return 0;
             }
@@ -466,7 +473,7 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
             "market_changed" => {
                 // ABI v1 carries no status. Revoke before returning to the
                 // broker. Account maintenance checks the new market state.
-                a.residents.disconnect();
+                a.plugins.disconnect();
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);
             }
@@ -515,12 +522,12 @@ unsafe extern "C" fn event(ctx: Ptr, name: S, data: S) -> i32 {
             }
             "clear_books" => {
                 host.quotes.clear_books();
-                a.residents.disconnect();
-                host.streams.volume_lost(false);
+                a.plugins.disconnect();
+                a.plugins.volume_lost(false);
                 a.notify(Topic::Connection);
                 a.notify(Topic::Estimate);
             }
-            "clear_trades" => host.streams.volume_lost(true),
+            "clear_trades" => a.plugins.volume_lost(true),
             _ => return Err(Error::invalid("未知交易接口事件")),
         }
         Ok(())
