@@ -543,7 +543,7 @@ impl TradingInstance {
                 qty,
                 !buy && qty == position.1 && qty == position.3,
                 self.rules.stock_lot,
-                self.rules.limit.1,
+                self.rules.limit.1.filter(|_| self.reduction.is_none()),
             );
         }
         Ok(qty)
@@ -697,6 +697,15 @@ fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Ve
 }
 
 impl OrderLots {
+    pub fn capped(mut self, cap: Option<u64>) -> Self {
+        self.max = self
+            .max
+            .into_iter()
+            .chain(cap.map(|n| n as f64))
+            .reduce(f64::min);
+        self
+    }
+
     // 逐笔退出与完整拆单共享数量格点和尾量约束，每次只取当前能提交的一笔。
     pub fn next_close(self, total: f64, available: f64) -> Result<f64, Failure> {
         let step = self.step;

@@ -47,7 +47,7 @@ const ARCHIVE: &str = "
 INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,document)
 SELECT account_id,group_id,revision,symbol,execution_id,
        json_set(json_remove(document, '$.bound_key', '$.entry_done', '$.awaiting_fills',
-                   '$.uncertain_cancel', '$.cancel_rejected', '$.cancel_backoff', '$.clear_pending', '$.pending'), '$.state','closed')
+                   '$.uncertain_cancel', '$.cancel_rejected', '$.cancel_backoff', '$.clear_pending', '$.pending'), '$.state','closed','$.source',execution_id)
 FROM conditional_group WHERE account_id=?1 AND group_id=?2";
 
 pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), AnalysisError> {

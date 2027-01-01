@@ -524,7 +524,7 @@ impl Order {
         }
         row
     }
-    pub(crate) fn trades(&self) -> Vec<TradeRow> {
+    pub fn trades(&self) -> Vec<TradeRow> {
         self.fills
             .iter()
             .map(|(id, trade)| self.fill_row(id, &trade.read()))

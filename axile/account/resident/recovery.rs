@@ -35,7 +35,7 @@ impl Account {
         recovering: &[&Slot],
         broker: &Broker,
         retiring: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let claim = || {
             let _gate = self
                 .residents
@@ -61,12 +61,12 @@ impl Account {
                 book.needs_asset_refresh()
             });
         if keys.is_empty() && !refresh && !restore {
-            return Ok(());
+            return Ok(false);
         }
         // 正在调仓时仍允许已核清的合约恢复。缺单合约由 waiting 和账本继续阻断。
         let _slot = match self.reserve() {
             Ok(slot) => slot,
-            Err(_) if !recovering.is_empty() => return Ok(()),
+            Err(_) if !recovering.is_empty() => return Ok(true),
             Err(e) => return Err(e),
         };
         self.risk.scoped(self, "order_query", || {
@@ -79,7 +79,9 @@ impl Account {
             } else {
                 broker.refresh_reconciled_assets(self, false)
             }
-        })
+        })?;
+        // 已发出的撤单即使没有终态推送，也由账户统一唤醒下一次核对。
+        Ok(restore || !protected.is_empty())
     }
 
     pub(super) fn restore_resident_orders(&self, scope: &store::Handoff) -> Result<BTreeSet<Key>> {

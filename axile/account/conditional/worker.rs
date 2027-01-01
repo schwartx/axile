@@ -22,7 +22,7 @@ impl Book {
     }
 
     fn dispatch_at(&self, g: &Group, now: i64) -> Option<i64> {
-        if g.entry_done && self.running.contains(&g.symbol) {
+        if g.entry_done && self.running.contains_key(&g.symbol) {
             return None;
         }
         let at = g.dispatch_at(now)?;
@@ -179,17 +179,23 @@ impl Group {
     ) -> bool {
         let key = (self.symbol.clone(), id.to_owned());
         // 缺逐笔时无法确定这一帧对应的均价。整批保留到成交边界可信后再排序。
-        let missing = book.missing_trades(&key);
-        if opening && missing {
+        let Some(row) = book.session.present(&key) else {
             self.awaiting_fills = true;
             return false;
+        };
+        let gap = row.gap();
+        if gap == Some(axile_accounting::OrderGap::Trades) {
+            self.awaiting_fills = true;
+            if opening {
+                return false;
+            }
         }
         let expected = if opening == self.long {
             activity::BUY
         } else {
             activity::SELL
         };
-        let mut trades = book.order_trades(key.clone());
+        let mut trades = row.trades();
         if opening && !prices.is_empty() {
             trades.sort_by_key(|(_, (_, time, ..), _)| model::fill_ms(time));
         }
@@ -237,13 +243,12 @@ impl Group {
                 return false;
             }
         }
-        let Some(row) = book.session.present(&key) else {
-            return false;
-        };
         let status = row.status();
+        let latest = opening || self.exits.last().and_then(|e| e.order_id.as_deref()) == Some(id);
         if !row.terminal() {
             // 预登记编号本身不是柜台回执。
-            if self.unknown_send
+            if latest
+                && self.unknown_send
                 && row.info.direction == expected
                 && matches!(status, activity::PENDING | activity::PARTIALLY_FILLED)
             {
@@ -252,15 +257,16 @@ impl Group {
             }
             return false;
         }
-        if missing {
-            self.awaiting_fills = true;
+        if gap == Some(axile_accounting::OrderGap::Trades) {
             return false;
         }
-        if row.info.direction != expected || !row.aligned() || !saved.is_empty() {
+        if row.info.direction != expected || !saved.is_empty() || gap.is_some() {
             self.block(now, "委托终态与逐笔成交尚未核清");
             return false;
         }
-        self.unknown_send = false;
+        if latest {
+            self.unknown_send = false;
+        }
         // 算法撤单、改报及清仓撤单仍由后续委托或清仓成交核销。
         let recalled = status == activity::CANCELED;
         if !opening && status != activity::FILLED && !recalled && self.remaining() > EPS {
@@ -302,13 +308,14 @@ impl Group {
                 self.entry_terminal(now)
             }
         }
-        if let Some(intent) = self.live_exit() {
-            let Some(id) = intent.order_id.clone() else {
+        let exits = self.exits.clone();
+        for (i, intent) in exits.iter().enumerate().filter(|(_, e)| !e.terminal) {
+            let Some(id) = &intent.order_id else {
                 self.block(now, "退出委托回执未知，禁止重发");
                 return;
             };
-            if self.collect(book, now, &id, false, prices) {
-                self.end_exit(now, None);
+            if self.collect(book, now, id, false, prices) {
+                Arc::make_mut(&mut self.exits)[i].terminal = true;
             }
             if let Some(i) = self
                 .winner
@@ -322,23 +329,23 @@ impl Group {
         }
     }
     pub(super) fn overdue_exit(&self, now: i64) -> Option<&model::Intent> {
-        self.live_exit()
-            .filter(|e| now - e.created_ms >= EXIT_CHECK_MS)
+        self.live_exits()
+            .find(|e| now - e.created_ms >= EXIT_CHECK_MS)
     }
-    // 恢复时核查全部关联单。运行中只追查回执不明、缺逐笔、撤单待确认或超时的退出。
-    fn check_keys(&self, now: Option<i64>) -> impl Iterator<Item = Key> + '_ {
-        let all = now.is_none() || self.unknown_send || self.awaiting_fills;
+    // Driver 接管执行中的退出。结束后遗留的委托立即交给账户补查，无须第二套超时调度。
+    fn check_keys(&self, restore: bool) -> impl Iterator<Item = Key> + '_ {
+        let all = restore || self.unknown_send || self.awaiting_fills;
         let parent = (all && !self.entry_done && !self.parent.is_empty()).then_some(&self.parent);
-        let retry = self.cancel_backoff.as_ref().map(|(id, _)| id);
-        let exit = match now {
-            Some(t) if !all => self.overdue_exit(t),
-            _ => self.live_exit(),
-        };
         parent
             .into_iter()
-            .chain(exit.and_then(|e| e.order_id.as_ref()))
+            .chain(self.live_exits().filter_map(|e| e.order_id.as_ref()))
             .chain(&self.uncertain_cancel)
-            .chain(retry.filter(|_| all))
+            .chain(
+                self.cancel_backoff
+                    .as_ref()
+                    .filter(|_| all)
+                    .map(|(id, _)| id),
+            )
             .map(|id| (self.symbol.clone(), id.clone()))
     }
     pub(super) fn checked_price(&self, q: &PriceData, v: &Validation) -> Result<f64> {
@@ -377,7 +384,6 @@ pub(super) struct Recovery {
 struct Worker {
     generation: Option<u64>,
     waiting: HashMap<String, Waiting>,
-    next_repair: i64,
 }
 
 impl Account {
@@ -411,17 +417,15 @@ impl Account {
         if b.status != "running" {
             return (symbols, false);
         }
-        let now = self.clock.ms();
         for g in b
             .groups
             .values()
             .filter(|g| g.bound_key == self.key && !b.sending.contains(&g.id))
         {
             let restore = b.recovering.contains_key(&g.symbol);
-            if !restore && b.running.contains(&g.symbol) {
-                continue;
+            if restore || b.running.get(&g.symbol) != Some(&g.id) {
+                keys.extend(g.check_keys(restore));
             }
-            keys.extend(g.check_keys((!restore).then_some(now)));
             symbols.insert(g.symbol.clone());
         }
         (symbols, !b.recovering.is_empty() && b.repaired.is_none())
@@ -528,7 +532,6 @@ impl Account {
             self.risk
                 .scoped(self, "order_query", || broker.refresh_orders(None, None))?;
             self.check_protection_generation(generation)?;
-            w.next_repair = self.clock.ms() + 1000;
             w.generation = Some(generation);
         }
         let now = self.clock.ms();
@@ -638,26 +641,15 @@ impl Account {
         }
         drop(previous);
         let book = self.conditional.book.lock().unwrap();
-        if now >= w.next_repair {
-            // 只唤醒同一个账户维护任务。未核清时按账户时钟重试，不依赖浏览器或下一帧行情。
-            let pending = !book.recovering.is_empty()
-                || self.ledger.read(|b| b.needs_asset_refresh())
-                || book.ready_groups().any(|g| {
-                    !book.running.contains(&g.symbol) && g.check_keys(Some(now)).next().is_some()
-                });
-            w.next_repair = if pending { now + 1000 } else { 0 };
-            if pending || changed {
-                self.residents.refresh();
-            }
+        if changed {
+            self.residents.refresh();
         }
-        let mut next = (w.next_repair > 0).then_some(w.next_repair);
+        let mut next = None;
         for g in book.ready_groups() {
-            // 在途满 30 秒后改由补查安排下一次核对。
-            let check = g.live_exit().map(|e| e.created_ms + EXIT_CHECK_MS);
             let dispatch = book.dispatch_at(g, now);
             next = next
                 .into_iter()
-                .chain(g.deadline().into_iter().chain(check).filter(|t| *t > now))
+                .chain(g.deadline().filter(|t| *t > now))
                 .chain(dispatch.map(|t| t.max(now + 250)))
                 .min();
         }

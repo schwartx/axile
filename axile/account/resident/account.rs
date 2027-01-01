@@ -21,7 +21,7 @@ impl Runtime {
 }
 
 impl Account {
-    fn sync_residents(&self) -> Result<()> {
+    fn sync_residents(&self) -> Result<bool> {
         let runtime = &self.residents;
         runtime.collect_failures();
         let slots = runtime.slots();
@@ -41,7 +41,7 @@ impl Account {
         } else if let Ok(broker) = self.broker() {
             (broker, true)
         } else {
-            return Ok(());
+            return Ok(false);
         };
         // 行情断开时先撤权，交易连接仍可补查已发出的委托。订阅恢复前不能重新授权。
         let revision = if market {
@@ -53,10 +53,10 @@ impl Account {
         // 迟到的终态或最后一组保护解除也能完成清仓交接，不需要下一次调仓。
         let retiring =
             self.residents.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
-        self.repair_resident_orders(&recovering, &broker, retiring)?;
+        let retry = self.repair_resident_orders(&recovering, &broker, retiring)?;
         let revision = revision?;
         if slots.is_empty() {
-            return Ok(());
+            return Ok(retry);
         }
         // Keep the account snapshot and its position in each FIFO atomic with
         // report delivery. No broker access or plugin code under either lock.
@@ -84,7 +84,7 @@ impl Account {
         if pending {
             return Err(Error::unavailable("常驻实例等待持仓和委托核对"));
         }
-        Ok(())
+        Ok(retry)
     }
 
     pub(in crate::runtime) async fn maintain_residents(self: Arc<Self>) {
@@ -95,10 +95,8 @@ impl Account {
                 _=self.clock.wait_until(retry.unwrap_or_default()), if retry.is_some()=>(),
             }
             let result = self.blocking(|a| a.sync_residents()).await;
-            retry = result
-                .as_ref()
-                .err()
-                .map(|_| self.clock.time_us().saturating_add(1_000_000));
+            retry = (!matches!(result, Ok(false)))
+                .then(|| self.clock.time_us().saturating_add(1_000_000));
             if let Err(e) = result {
                 // @trace 常驻行情、订阅或账户恢复尚未完成
                 trace!(e.message);

@@ -8,7 +8,7 @@ import pytest
 from axile.algorithms.algorithm_loading import get_algorithm_directories, set_algorithm_directories
 from axile_protocol import account_pb2 as pb
 from tests.conftest import native_store_call
-from tests.support._business_facts_test_support import rows
+from tests.support._business_facts_test_support import rows, sql
 from tests.workflows.test_account_rpc import account_rpc
 from tests.workflows.test_execution_lifecycle import snapshot
 from tests.workflows.test_virtual_broker import assets
@@ -100,6 +100,12 @@ async def activated_groups(stub, clock, portfolio):
 async def test_protection_survives_account_restart_without_client_sync(portfolio):
     async with account_rpc(portfolio, scheduled=True) as (stub, _, clock, _):
         await activated_groups(stub, clock, portfolio)
+    # 开仓后收紧单笔上限。重启时必须复用整个退出腿的 TWAP，不能按每两手重启。
+    sql(
+        portfolio,
+        "UPDATE account_settings SET execution=json_set(execution, '$.trade_rules', json(?))",
+        (json.dumps({"rb2705": {"max_single_order_size": 2}}),),
+    )
     history = portfolio.with_name("history.db")
     request = dict(action="export", snapshot=str(history), end_us=1_898_000_000_000_000)
     native_store_call(portfolio, "transfer_data", request)
@@ -113,7 +119,8 @@ async def test_protection_survives_account_restart_without_client_sync(portfolio
         audits = sorted(rows(portfolio, "conditional_audit"), key=lambda row: row["group_id"])
         assert [r["group_id"] for r in audits] == ["protected-buy", "second"]
         docs = [json.loads(r["document"]) for r in audits]
-        assert [(len(g["exits"]), g["closed"]) for g in docs] == [(1, 3), (2, 5)]
+        assert [[e["quantity"] for e in g["exits"]] for g in docs] == [[2, 1], [2, 2, 1]]
+        assert [g["closed"] for g in docs] == [3, 5]
         (base,) = (await assets(stub)).positions
         assert base.volume == 2
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_SUMMARY)

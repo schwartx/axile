@@ -29,7 +29,7 @@ impl Order {
             && (self.submitted || self.state != OrderState::Unobserved)
     }
 
-    pub(crate) fn frozen(&self) -> f64 {
+    pub fn frozen(&self) -> f64 {
         self.frozen_at(self.traded())
     }
 

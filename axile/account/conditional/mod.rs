@@ -29,7 +29,7 @@ use super::resident::Permit;
 #[derive(Default)]
 pub(super) struct Book {
     groups: BTreeMap<String, Group>,
-    running: HashSet<String>,
+    running: HashMap<String, String>,
     allocations: Allocations,
     sending: HashSet<String>,
     prices: HashMap<String, VecDeque<worker::Observation>>,
@@ -56,6 +56,8 @@ struct Detail<'a> {
     state: &'static str,
     reason: String,
     remaining: f64,
+    pending: f64,
+    source: &'a str,
     latest: Option<f64>,
 }
 
@@ -100,11 +102,11 @@ impl Book {
             allocations,
             ..Default::default()
         };
-        // 只在读盘时检查历史。运行中只有最后一笔退出可以等待回执。
+        // 只有最后一次发送可能尚未取得柜台编号。
         let restore_group = |data: &str| -> Result<Group> {
             let g: Group = serde_json::from_str(data)?;
             for (i, e) in g.exits.iter().enumerate() {
-                if (!e.terminal && (e.not_sent || i + 1 != g.exits.len()))
+                if (!e.terminal && (e.not_sent || e.order_id.is_none() && i + 1 != g.exits.len()))
                     || (e.terminal
                         && !e.not_sent
                         && e.order_id.as_deref().is_none_or(str::is_empty))
@@ -137,10 +139,11 @@ impl Book {
         (latest, warning): (Option<f64>, Option<String>),
     ) -> Result<Detail<'a>> {
         let recovery = self.recovering.get(&g.symbol);
+        let pending = g.pending();
         let state = if g.blocked() || recovery.is_some() {
             "blocked"
         } else if g.winner.is_some() {
-            if g.pending <= EPS {
+            if pending <= EPS {
                 "triggered"
             } else {
                 "exiting"
@@ -164,6 +167,8 @@ impl Book {
             state,
             reason,
             remaining: g.remaining(),
+            pending,
+            source: &g.execution,
             latest,
         })
     }
@@ -208,7 +213,7 @@ impl Book {
                     State::Waiting => s.waiting += 1,
                     State::Monitoring => s.monitoring += 1,
                     State::Triggered => s.triggered += 1,
-                    State::Partial if g.pending <= EPS => s.triggered += 1,
+                    State::Partial if row.pending <= EPS => s.triggered += 1,
                     _ => s.executing += 1,
                 }
             }
@@ -453,7 +458,7 @@ impl Book {
     fn claim_exits(&self, account_key: &str, ledger: &mut Resident, symbol: &str) -> Result<()> {
         let mut exits = Vec::new();
         for g in self.groups.values().filter(|g| g.symbol == symbol) {
-            if let Some(exit) = g.live_exit() {
+            for exit in g.live_exits() {
                 let unknown = || Error::unavailable("保护退出委托归属尚未核清");
                 if g.winner.is_none() || g.bound_key != account_key {
                     return Err(unknown());
@@ -736,10 +741,10 @@ impl Account {
             .cloned()
             .ok_or_else(|| Error::missing("保护组已失效"))?;
         let now = self.clock.ms();
-        if g.live_exit().is_some() {
+        if g.entry_done {
             match result {
                 Ok(order) => g.record_exit_id(order, now)?,
-                Err((kind, e)) => g.end_exit(now, Some((*kind, &e.message))),
+                Err((kind, e)) => g.fail_exit(now, *kind, &e.message),
             }
         } else {
             match result {

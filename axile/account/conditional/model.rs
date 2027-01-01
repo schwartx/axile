@@ -3,7 +3,7 @@ use super::{pb, Error, Result, SendFailure};
 use crate::runtime::timing::{day_close, When};
 use axile_accounting::{engine::Submission, market::MarketSchedule};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 pub const EPS: f64 = 1e-9;
 
@@ -109,7 +109,6 @@ pub struct Group {
     pub long: bool,
     pub tick: f64,
     pub execution: String,
-    pub source: String,
     pub basis: Basis,
     pub expires_ms: Option<i64>,
     pub revision: i64,
@@ -118,7 +117,6 @@ pub struct Group {
     pub parent: String,
     pub entry_done: bool,
     pub entry_limit: f64,
-    pub cancel_sent: BTreeSet<String>,
     pub uncertain_cancel: Option<String>,
     pub awaiting_fills: bool,
     pub winner: Option<usize>,
@@ -133,7 +131,6 @@ pub struct Group {
     pub cleared: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_today: Option<(String, f64)>,
-    pub pending: f64,
     pub reason: String,
     pub clear_id: String,
     // 只在重启核对旧清仓时从账户成交表读取。不会随保护组写回，也不跨执行复用。
@@ -224,27 +221,27 @@ impl Order {
 }
 impl ExitRules {
     // 合约规格可持久化，账户限额只在本次校验和拆单时使用。
-    pub fn slice(&self, total: f64, free: f64, cap: Option<u64>) -> Result<f64> {
+    pub fn order_lots(&self) -> axile_accounting::engine::OrderLots {
         axile_accounting::engine::OrderLots {
             step: self.step,
             minimum: axile_accounting::sizing::QuantityMinimum {
                 reduce: Some(self.minimum),
                 ..Default::default()
             },
-            max: self
-                .maximum
-                .into_iter()
-                .chain(cap.map(|n| n as f64))
-                .reduce(f64::min),
+            max: self.maximum,
         }
-        .next_close(total, free)
-        .map_err(|e| {
-            if free < total {
-                Error::unavailable(e.message)
-            } else {
-                Error::invalid(e.message)
-            }
-        })
+    }
+    pub fn slice(&self, total: f64, free: f64, cap: Option<u64>) -> Result<f64> {
+        self.order_lots()
+            .capped(cap)
+            .next_close(total, free)
+            .map_err(|e| {
+                if free < total {
+                    Error::unavailable(e.message)
+                } else {
+                    Error::invalid(e.message)
+                }
+            })
     }
 }
 impl Plan {
@@ -338,7 +335,6 @@ impl Plan {
             long: ctx.long,
             tick: ctx.tick,
             execution: ctx.execution.into(),
-            source: ctx.execution.into(),
             basis: self.basis,
             expires_ms: self.expires_ms,
             revision: 0,
@@ -347,7 +343,6 @@ impl Plan {
             parent: String::new(),
             entry_done: !attached,
             entry_limit: ctx.quantity,
-            cancel_sent: BTreeSet::new(),
             uncertain_cancel: None,
             awaiting_fills: false,
             winner: None,
@@ -359,7 +354,6 @@ impl Plan {
             closed: 0.,
             cleared: 0.,
             cleared_today: None,
-            pending: 0.,
             reason: String::new(),
             clear_id: String::new(),
             restored_clear: None,
@@ -393,7 +387,7 @@ impl Group {
     pub fn taken(&self) -> bool {
         self.winner.is_some()
             || !self.clear_id.is_empty()
-            || (!self.entry_done && self.cancel_sent.contains(&self.parent))
+            || (!self.entry_done && self.uncertain_cancel.as_ref() == Some(&self.parent))
     }
     pub fn blocks_orders(&self, now: i64) -> bool {
         self.active() && (self.taken() || self.blocked() || self.cancel_due(now))
@@ -428,9 +422,21 @@ impl Group {
             self.orders[i].state = State::Blocked
         }
     }
-    // 一组串行退出，上一笔核清后才能登记下一笔。
-    pub(super) fn live_exit(&self) -> Option<&Intent> {
-        self.exits.last().filter(|e| !e.terminal)
+    // 同一执行腿可有多笔在途。逐笔核销，每个柜台编号只使用自己的授权量。
+    pub(super) fn live_exits(&self) -> impl Iterator<Item = &Intent> {
+        self.exits.iter().filter(|e| !e.terminal)
+    }
+    fn outstanding(&self, e: &Intent) -> f64 {
+        let filled: f64 = self
+            .fills
+            .iter()
+            .filter(|f| !f.opening && Some(&f.order_id) == e.order_id.as_ref())
+            .map(|f| f.quantity)
+            .sum();
+        (e.quantity - filled).max(0.)
+    }
+    pub(super) fn pending(&self) -> f64 {
+        self.live_exits().map(|e| self.outstanding(e)).sum()
     }
     pub(super) fn awaiting_report(&self) -> bool {
         self.unknown_send || self.awaiting_fills || self.uncertain_cancel.is_some()
@@ -440,8 +446,7 @@ impl Group {
         self.entry_done
             && self.reason.is_empty()
             && !self.awaiting_report()
-            && self.pending <= EPS
-            && self.live_exit().is_none()
+            && self.live_exits().next().is_none()
     }
     fn reconciled(&self) -> bool {
         self.settled() && !self.blocked()
@@ -481,8 +486,8 @@ impl Group {
         self.finish(now, State::Invalidated, "已核实整户清仓结果");
     }
     // 只有账本核清终态，或引擎确认没有发出有效委托，才能释放在途量。
-    pub(super) fn end_exit(&mut self, now: i64, failure: Option<(SendFailure, &str)>) {
-        if let Some((SendFailure::Unknown, why)) = failure {
+    pub(super) fn fail_exit(&mut self, now: i64, kind: SendFailure, why: &str) {
+        if kind == SendFailure::Unknown {
             self.unknown_send = true;
             self.log(now, format!("退出发送待核对 · {why}"));
             return;
@@ -494,9 +499,7 @@ impl Group {
             return;
         };
         exit.terminal = true;
-        exit.not_sent = failure.is_some();
-        self.pending = 0.;
-        let Some((kind, why)) = failure else { return };
+        exit.not_sent = true;
         if matches!(kind, SendFailure::Blocked { retryable: true }) {
             if let Some(i) = self.winner {
                 self.orders[i].state = if self.closed > EPS {
@@ -595,7 +598,10 @@ impl Group {
         let limit = if f.opening {
             self.entry_limit - self.opened
         } else {
-            self.pending.min(self.allocated())
+            self.live_exits()
+                .find(|e| e.order_id.as_ref() == Some(&f.order_id))
+                .map_or(0., |e| self.outstanding(e))
+                .min(self.allocated())
         };
         if f.quantity > limit + EPS {
             self.block(now, "成交数量超过保护组授权");
@@ -610,7 +616,6 @@ impl Group {
             self.opened += f.quantity;
         } else {
             self.closed += f.quantity;
-            self.pending = (self.pending - f.quantity).max(0.);
         }
         let opening = f.opening;
         let kind = if opening { "主单" } else { "退出" };
@@ -734,10 +739,6 @@ impl Group {
     pub(super) fn ready_to_act(&self) -> bool {
         self.can_monitor() && !self.awaiting_report()
     }
-    fn exit_candidate(&self) -> Option<usize> {
-        self.winner
-            .filter(|_| self.can_monitor() && self.reconciled() && self.remaining() > EPS)
-    }
     // 只有尚能报撤单的组需要重试。结果未知等账本，明确拒绝的退出不自动重报。
     pub(super) fn dispatch_at(&self, now: i64) -> Option<i64> {
         if self.cancel_due(now) {
@@ -748,12 +749,14 @@ impl Group {
                     .map_or(now, |(_, until)| *until)
             });
         }
-        self.exit_candidate().map(|_| {
-            self.exits
-                .last()
-                .filter(|e| e.not_sent)
-                .map_or(now, |e| e.created_ms + 5000)
-        })
+        self.winner
+            .filter(|_| self.can_monitor() && self.reconciled() && self.remaining() > EPS)
+            .map(|_| {
+                self.exits
+                    .last()
+                    .filter(|e| e.not_sent)
+                    .map_or(now, |e| e.created_ms + 5000)
+            })
     }
     pub fn cancel_due(&self, now: i64) -> bool {
         !self.entry_done
@@ -781,10 +784,11 @@ impl Group {
     pub fn reserve(&mut self, now: i64, sub: &Submission) -> Result<String> {
         let (qty, price) = (sub.quantity, sub.price);
         let idx = self
-            .exit_candidate()
+            .winner
+            .filter(|_| self.entry_done && self.can_monitor() && !self.blocked())
             .ok_or_else(|| Error::unavailable("当前保护组不可平仓"))?;
         if !valid(qty)
-            || qty > self.remaining() + EPS
+            || qty + self.pending() > self.remaining() + EPS
             || (!sub.market && !aligned(price, self.tick))
         {
             return Err(Error::unavailable("平仓意图已占用或超出保护量"));
@@ -801,7 +805,7 @@ impl Group {
             offset: sub.offset.into(),
         });
         self.orders[idx].state = State::Executing;
-        self.pending = qty;
+
         self.log(now, format!("退出意图 {id} · {qty} × {price}"));
         Ok(id)
     }

@@ -18,7 +18,7 @@ struct Coverage {
 impl Coverage {
     fn include(&mut self, g: &Group) {
         self.assigned += g.allocated();
-        self.in_flight += g.pending;
+        self.in_flight += g.pending();
     }
 
     fn shortfall(&self, held: f64) -> Option<String> {
@@ -264,31 +264,48 @@ impl Book {
         g: &Group,
         now: Local,
         today_first: Option<bool>,
+        prior: f64,
     ) -> Result<(f64, axile_accounting::futures::CloseLeg)> {
         let key = g.side();
         let floor = self.allocation(&key)?.floor;
         let capacity = self.capacity(ledger, &key, now, today_first.is_some(), None, floor)?;
-        let available = g.sellable(now)?;
+        let available = g.sellable(now)? - prior;
         if available <= EPS {
             return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
         }
         let free = capacity.free.min(available);
-        let total = g.remaining();
+        let total = g.remaining() - prior;
         if total.min(free) <= EPS {
             return Err(Error::unavailable("本组无剩余可平量"));
         }
-        let (Some(first), Some((day, td, yd))) = (today_first, capacity.split) else {
+        let (Some(first), Some((day, mut td, mut yd))) = (today_first, capacity.split) else {
             return Ok((free, (total, "close")));
         };
-        if td < 0. || yd < 0. {
+        // 同一腿只占用一种今昨仓。已冻结份额既不能再次授权，也不能当作其他组的缺口。
+        let (volume, offset) =
+            axile_accounting::futures::close_legs(g.buckets(&day)?, g.remaining(), first)
+                .into_iter()
+                .next()
+                .ok_or_else(|| Error::unavailable("没有可平数量"))?;
+        let frozen: f64 = g
+            .live_exits()
+            .filter(|e| e.offset == offset)
+            .filter_map(|e| {
+                ledger
+                    .session
+                    .present(&(g.symbol.clone(), e.order_id.clone()?))
+            })
+            .map(|row| row.frozen())
+            .sum();
+        if offset == "close_today" {
+            td += frozen
+        } else {
+            yd += frozen
+        }
+        if td < 0. || yd < 0. || (prior - frozen).abs() > EPS || volume <= prior {
             return Err(Error::unavailable("今昨仓可平量与各组份额尚未核清"));
         }
-        // 先分今昨，再按本腿的总量拆单，避免在优先平仓的一侧留下非法尾量。
-        let leg = axile_accounting::futures::close_legs(g.buckets(&day)?, total, first)
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::unavailable("没有可平数量"))?;
-        Ok((free, leg))
+        Ok((free, (volume - prior, offset)))
     }
 
     // 只有柜台分方向、主单已核对、双方限价不会相交时，才允许另一组未触发的开仓继续挂单。
@@ -346,12 +363,12 @@ impl Book {
             format!("已触发，等待有效{side}和盘口，尚未报单")
         };
         for other in self.groups.values().filter(|s| s.symbol == g.symbol) {
-            if let Some(e) = other.live_exit() {
+            if let Some(e) = other.live_exits().next() {
                 return Err(format!(
                     "等待组 {} 的退出委托 {} 核清，在途 {}",
                     other.id,
                     e.order_id.as_ref().unwrap_or(&e.id),
-                    other.pending
+                    other.pending()
                 ));
             }
         }
@@ -365,7 +382,7 @@ impl Book {
                 s.symbol == g.symbol
                     && (s.parent == id
                         || s.exit_for(id).is_some()
-                        || (s.id != g.id && s.cancel_sent.contains(id)))
+                        || (s.id != g.id && s.uncertain_cancel.as_deref() == Some(id)))
             });
             if let Some(other) = claims.next() {
                 // 由主单唯一归属组撤余量，

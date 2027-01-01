@@ -55,7 +55,7 @@ impl Account {
         };
         let action = {
             let groups = self.conditional.book.lock().unwrap();
-            if (g.entry_done && groups.running.contains(&g.symbol))
+            if (g.entry_done && groups.running.contains_key(&g.symbol))
                 || groups
                     .groups
                     .get(&g.id)
@@ -90,7 +90,7 @@ impl Account {
             drop(slot);
             {
                 let mut book = self.conditional.book.lock().unwrap();
-                book.running.insert(g.symbol.clone());
+                book.running.insert(g.symbol.clone(), g.id.clone());
                 book.waits.remove(&g.id);
             }
             self.runtime.spawn_blocking(move || {
@@ -141,9 +141,8 @@ impl Account {
                 {
                     return Err(Error::unavailable(format!("等待重试撤单 {order}")));
                 }
-                let send = row.cancel_sent.insert(order.clone());
                 // 仅试取一次。额度不足时丢弃本次草稿，不写撤单意图，也不进入结果未知。
-                let charge = if send && !self.ledger.lock().session.cancel_sent(&key) {
+                let charge = if !self.ledger.lock().session.cancel_sent(&key) {
                     *waiting = previous;
                     Some(meter.try_cancel(&key, waiting, &self.conditional.wake)?)
                 } else {
@@ -170,7 +169,6 @@ impl Account {
                     {
                         row.log(now, format!("等待确认撤单终态 {order} · {}", e.message));
                     } else {
-                        row.cancel_sent.remove(order);
                         row.uncertain_cancel = None;
                         row.cancel_backoff = Some((order.clone(), now + 5000));
                         row.log(now, format!("撤单未发出 {order} · {}", e.message));
@@ -178,6 +176,7 @@ impl Account {
                     Ok(())
                 })?;
             }
+            self.residents.refresh();
             self.conditional.wake.notify_one();
             Ok(())
         })
@@ -196,8 +195,14 @@ impl Account {
             .ok_or_else(|| Error::missing("保护已结束"))?;
         let book = self.ledger.lock();
         let (free, (total, offset)) =
-            groups.exit_capacity(&book, g, self.clock.shanghai(), first)?;
-        let quantity = g.lots.slice(total, free, cap)?;
+            groups.exit_capacity(&book, g, self.clock.shanghai(), first, 0.)?;
+        // 单笔上限只限制物理委托，算法从整腿的可执行数量开始。
+        let mut leg = g.lots.order_lots();
+        leg.max = None;
+        let quantity = leg
+            .next_close(total, free)
+            .map_err(|e| Error::unavailable(e.message))?;
+        g.lots.slice(quantity, quantity, cap)?;
         Ok((
             ExecutionRequest {
                 id: id.into(),
@@ -217,7 +222,7 @@ impl Account {
     pub(in crate::runtime) fn reserve_exit(&self, group: &str, sub: &Submission) -> Result<String> {
         self.update_group(group, |_, g| {
             let now = self.clock.ms();
-            if g.live_exit().is_some() {
+            if g.live_exits().next().is_some() {
                 g.reconcile(&self.ledger.lock(), now);
             }
             g.reserve(now, sub)
@@ -256,17 +261,19 @@ impl Account {
             || groups.recovering.contains_key(&g.symbol)
             || quote.timestamp < g.price_since
             || book.current_trading_day() != exit.day
-            || g.live_exit().is_none()
+            || g.live_exits().next().is_none()
             || sub.buy == g.long
-            || book
-                .pending(Some(&g.symbol))
-                .iter()
-                .any(|r| sub.market || !groups.independent(g, r, sub.price, state.split_positions))
+            || book.pending(Some(&g.symbol)).iter().any(|r| {
+                !g.live_exits()
+                    .any(|e| e.order_id.as_ref() == Some(&r.key.1))
+                    && (sub.market || !groups.independent(g, r, sub.price, state.split_positions))
+            })
         {
             return Err(Error::unavailable("保护授权、行情或冲突委托已变化"));
         }
+        let prior = (g.pending() - sub.quantity).max(0.);
         let (free, (total, offset)) =
-            groups.exit_capacity(&book, g, self.clock.shanghai(), exit.today_first)?;
+            groups.exit_capacity(&book, g, self.clock.shanghai(), exit.today_first, prior)?;
         if offset != sub.offset || g.lots.slice(total, free, cap)? + EPS < sub.quantity {
             return Err(Error::unavailable("本组可平数量或今昨仓已变化"));
         }

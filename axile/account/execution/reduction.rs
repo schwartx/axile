@@ -78,6 +78,11 @@ impl Account {
             cap,
             &policy,
         )?;
+        if !rules.offset {
+            for lot in rules.lots.get_or_insert([lots.order_lots(); 2]) {
+                *lot = lot.capped(cap);
+            }
+        }
         rules.step = Some(lots.step);
         rules.min_quantity.reduce = Some(lots.minimum);
         let today_first = rules
