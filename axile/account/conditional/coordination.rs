@@ -70,27 +70,6 @@ impl Coverage {
 
 // 同一账户、合约和方向只有一份底仓。组合减仓按执行编号累计，不能按保护组重复抵扣。
 pub(super) type Side = (String, bool);
-pub(super) type Allocations = HashMap<Side, Allocation>;
-
-#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Allocation {
-    pub floor: f64,
-    #[serde(
-        default,
-        rename = "floor_credits",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub credited: BTreeMap<String, f64>,
-}
-
-#[derive(serde::Serialize)]
-pub(super) struct Snapshot<'a> {
-    #[serde(flatten)]
-    group: &'a Group,
-    #[serde(flatten)]
-    allocation: &'a Allocation,
-}
-
 impl Group {
     pub(super) fn side(&self) -> Side {
         (self.symbol.clone(), self.long)
@@ -155,19 +134,17 @@ impl Group {
     }
 }
 
-impl Allocation {
-    pub(super) fn credit(&mut self, closed: impl Fn(&str) -> f64) -> bool {
-        let mut changed = false;
-        for (run, credited) in &mut self.credited {
-            let total = closed(run);
-            if total > *credited + EPS {
-                self.floor = (self.floor - (total - *credited)).max(0.);
-                *credited = total;
-                changed = true;
-            }
+pub(super) fn credit(side: &mut Allocation, closed: impl Fn(&str) -> f64) -> bool {
+    let mut changed = false;
+    for (run, credited) in &mut side.credited {
+        let total = closed(run);
+        if total > *credited + EPS {
+            side.floor = (side.floor - (total - *credited)).max(0.);
+            *credited = total;
+            changed = true;
         }
-        changed
     }
+    changed
 }
 
 struct Available {
@@ -193,26 +170,10 @@ impl Available {
 }
 
 impl Book {
-    fn allocation(&self, key: &Side) -> Result<&Allocation> {
+    pub(super) fn allocation(&self, key: &Side) -> Result<&Allocation> {
         self.allocations
             .get(key)
             .ok_or_else(|| Error::unavailable("保护底仓尚未核清"))
-    }
-
-    pub(super) fn snapshot<'a>(
-        &'a self,
-        g: &'a Group,
-        changes: Option<&'a Allocations>,
-    ) -> Result<Snapshot<'a>> {
-        let key = g.side();
-        let allocation = match changes.and_then(|c| c.get(&key)) {
-            Some(side) => side,
-            None => self.allocation(&key)?,
-        };
-        Ok(Snapshot {
-            group: g,
-            allocation,
-        })
     }
 
     pub(super) fn release_allocation(&mut self, g: &Group) {
@@ -239,7 +200,7 @@ impl Book {
         }
         let mut side = self.allocation(key)?.clone();
         let closed = |run: &str| ledger.execution_closed(run, symbol, *long);
-        side.credit(closed);
+        credit(&mut side, closed);
         let pending = ledger.pending(Some(symbol));
         side.credited.retain(|id, _| {
             id == run
@@ -331,7 +292,7 @@ impl Book {
             }
         }
         let mut side = self.allocations.get(key).cloned().unwrap_or_default();
-        side.credit(|run| ledger.execution_closed(run, symbol, *long));
+        credit(&mut side, |run| ledger.execution_closed(run, symbol, *long));
         if held + EPS < side.floor {
             return Err(Error::unavailable("保护组与持仓尚未核清"));
         }
@@ -509,7 +470,7 @@ impl Book {
             }
             let mut g = prior.clone();
             g.reconcile(ledger, now);
-            if !g.reconciled() || g.winner.is_some() || g.decision(now, None).is_some() {
+            if !g.reconciled() || g.winner.is_some() || g.deadline().is_some_and(|t| t <= now) {
                 return None;
             }
             coverage.floor = self.allocation(&g.side()).ok()?.floor;
@@ -686,7 +647,7 @@ impl Book {
                 };
                 let mut side = self.allocation(&key)?.clone();
                 let credited = held.is_some()
-                    && side.credit(|run| ledger.execution_closed(run, symbol, *long));
+                    && credit(&mut side, |run| ledger.execution_closed(run, symbol, *long));
                 let mut coverage = Coverage {
                     floor: side.floor,
                     ..Default::default()

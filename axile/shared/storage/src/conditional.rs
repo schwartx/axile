@@ -3,7 +3,7 @@
 use crate::{error::AnalysisError, storage_connection::open_reader, writer_scope};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
 };
 
@@ -32,11 +32,29 @@ CREATE VIEW conditional_takeover AS
  UNION ALL
  SELECT account_id,symbol,execution_id,takeover FROM conditional_audit WHERE taken=1;";
 
+pub(crate) const ALLOCATIONS: &str = "
+CREATE TABLE conditional_allocation (
+ account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+ symbol TEXT NOT NULL, long INTEGER NOT NULL, revision INTEGER NOT NULL,
+ floor REAL NOT NULL CHECK (floor >= 0), credits TEXT NOT NULL,
+ PRIMARY KEY(account_id,symbol,long)
+);";
+
+#[derive(Clone, Default, PartialEq, serde::Serialize)]
+pub struct Allocation {
+    #[serde(skip)]
+    pub revision: i64,
+    pub floor: f64,
+    #[serde(rename = "floor_credits", skip_serializing_if = "BTreeMap::is_empty")]
+    pub credited: BTreeMap<String, f64>,
+}
+pub type Allocations = HashMap<(String, bool), Allocation>;
+
 // 归档只留交易证据，不保留连接指纹、底仓和在途状态。
 const ARCHIVE: &str = "
 INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,taken,takeover,document)
 SELECT account_id,group_id,revision,symbol,execution_id,taken,takeover,
-       json_set(json_remove(document, '$.bound_key', '$.floor', '$.floor_credits', '$.entry_done', '$.awaiting_fills',
+       json_set(json_remove(document, '$.bound_key', '$.entry_done', '$.awaiting_fills',
                    '$.uncertain_cancel', '$.cancel_rejected', '$.cancel_backoff', '$.clear_pending', '$.pending'), '$.state','closed')
 FROM conditional_group WHERE account_id=?1 AND group_id=?2";
 
@@ -64,16 +82,14 @@ pub(crate) fn require_inactive_for(
     Ok(())
 }
 
-pub fn load_active(path: &str, account: i64) -> Result<Vec<String>, AnalysisError> {
-    let conn = open_reader(Path::new(path))?;
+pub fn load_active(
+    path: &str,
+    account: i64,
+) -> Result<(Vec<(String, Option<String>)>, Allocations), AnalysisError> {
+    let db = open_reader(Path::new(path))?;
+    let conn = db.unchecked_transaction().map_err(sql)?;
     // 历史传送的活动副本没有交易权限。遇到残留时拒绝启动，不能把未知风险当作空账本。
-    if conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='transfer_rows')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(sql)?
+    if crate::transfer_ops::is_receiver(&conn)?
         && conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM conditional_group g JOIN transfer_rows r
@@ -89,14 +105,30 @@ pub fn load_active(path: &str, account: i64) -> Result<Vec<String>, AnalysisErro
             "存在历史传送的条件单副本，禁止恢复交易",
         ));
     }
-    let mut query = conn
-        .prepare(
-            "SELECT coalesce(json_extract(document,'$.pending_decision'),document)
-         FROM conditional_group WHERE account_id=?1",
-        )
+    let mut allocations = Allocations::new();
+    let mut sides = conn.prepare("SELECT symbol,long,revision,floor,credits FROM conditional_allocation WHERE account_id=?1").map_err(sql)?;
+    let mut rows = sides.query([account]).map_err(sql)?;
+    while let Some(r) = rows.next().map_err(sql)? {
+        let credited = serde_json::from_str(&r.get::<_, String>(4).map_err(sql)?)
+            .map_err(|e| AnalysisError::caused_by("CONDITIONAL_STORAGE", e))?;
+        allocations.insert(
+            (r.get(0).map_err(sql)?, r.get(1).map_err(sql)?),
+            Allocation {
+                revision: r.get(2).map_err(sql)?,
+                floor: r.get(3).map_err(sql)?,
+                credited,
+            },
+        );
+    }
+    let mut query = conn.prepare(
+        "SELECT document, json_extract(document,'$.pending_decision') FROM conditional_group WHERE account_id=?1"
+    ).map_err(sql)?;
+    let groups = query
+        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
         .map_err(sql)?;
-    let rows = query.query_map([account], |r| r.get(0)).map_err(sql)?;
-    rows.collect::<Result<_, _>>().map_err(sql)
+    Ok((groups, allocations))
 }
 
 // 重启时只读仍有归属的减仓执行，清仓和普通调仓分别核对。账户成交表已经按成交身份去重，手工补录没有报单归属。
@@ -142,11 +174,10 @@ pub fn closing_fills(
     Ok(result)
 }
 
-pub fn detail(path: &str, account: i64, id: &str) -> Result<Option<String>, AnalysisError> {
+pub fn archived(path: &str, account: i64, id: &str) -> Result<Option<String>, AnalysisError> {
     let conn = open_reader(Path::new(path))?;
     conn.query_row(
-        "SELECT document FROM conditional_group WHERE account_id=?1 AND group_id=?2
-         UNION ALL SELECT document FROM conditional_audit WHERE account_id=?1 AND group_id=?2",
+        "SELECT document FROM conditional_audit WHERE account_id=?1 AND group_id=?2",
         params![account, id],
         |r| r.get(0),
     )
@@ -191,9 +222,33 @@ pub fn stage(
     })
 }
 
-pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), AnalysisError> {
+pub fn commit(
+    path: &str,
+    account: i64,
+    rows: &[Record<'_>],
+    changes: &mut Allocations,
+) -> Result<(), AnalysisError> {
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
+        for ((symbol, long), side) in changes {
+            let statement = if side.revision == 0 {
+                "INSERT OR IGNORE INTO conditional_allocation(account_id,symbol,long,revision,floor,credits)
+                 VALUES(?1,?2,?3,?4+1,?5,?6)"
+            } else {
+                "UPDATE conditional_allocation SET revision=?4+1, floor=?5, credits=?6
+                 WHERE account_id=?1 AND symbol=?2 AND long=?3 AND revision=?4"
+            };
+            let credits = serde_json::to_string(&side.credited)
+                .map_err(|e| AnalysisError::caused_by("CONDITIONAL_STORAGE", e))?;
+            require_one(
+                c.execute(
+                    statement,
+                    params![account, symbol, long, side.revision, side.floor, credits],
+                )
+                .map_err(sql)?,
+            )?;
+            side.revision += 1;
+        }
         for row in rows {
             let statement = if row.revision == 1 {
                 "INSERT OR IGNORE INTO conditional_group(
@@ -243,6 +298,10 @@ pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), Analy
                     .map_err(sql)?,
                 )?;
             }
+        }
+        if rows.iter().any(|row| !row.active) {
+            c.execute("DELETE FROM conditional_allocation WHERE account_id=?1
+                AND (symbol,long) NOT IN (SELECT symbol,json_extract(document,'$.long') FROM conditional_group WHERE account_id=?1)",[account]).map_err(sql)?;
         }
         Ok(())
     })

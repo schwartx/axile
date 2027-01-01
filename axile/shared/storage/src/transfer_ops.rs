@@ -56,6 +56,7 @@ fn excluded(t: &str) -> bool {
         t,
         "alembic_version"
             | "conditional_group"
+            | "conditional_allocation"
             | "resident_state"
             | "resident_order"
             | "axon_alembic_version"
@@ -160,7 +161,7 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     c.execute("DELETE FROM executerecord WHERE created_at_us<?1 OR created_at_us>=?2 OR execution_id IN (SELECT execution_id FROM execution_receipt WHERE outcome IS NULL)",params![start,end]).map_err(err)?;
     // 传送只复制已结束的审计。暂停调度不会停止接收端的条件单引擎。
     c.execute_batch(
-        "DELETE FROM conditional_group; DELETE FROM resident_state; DELETE FROM resident_order;",
+        "DELETE FROM conditional_group; DELETE FROM conditional_allocation; DELETE FROM resident_state; DELETE FROM resident_order;",
     )
     .map_err(err)?;
     corrections::limit_snapshot(&c, start, end)?;
@@ -346,7 +347,7 @@ fn register_transfer_hash(c: &Connection) -> Result<(), AnalysisError> {
     Ok(())
 }
 
-fn is_receiver(c: &Connection) -> Result<bool, AnalysisError> {
+pub(crate) fn is_receiver(c: &Connection) -> Result<bool, AnalysisError> {
     let receiver: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='transfer_rows')",
         [], |row| row.get(0),

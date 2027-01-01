@@ -647,6 +647,19 @@ impl Group {
     fn can_monitor(&self) -> bool {
         self.active() && self.clear_id.is_empty() && self.reason.is_empty()
     }
+    // 撤余、退出与过期共用账户时钟。未成交的定时退出到点也要撤销主单。
+    pub(super) fn deadline(&self) -> Option<i64> {
+        if self.winner.is_some() || !self.can_monitor() {
+            return None;
+        }
+        self.orders
+            .iter()
+            .filter(|o| matches!(o.state, State::Monitoring | State::Waiting))
+            .filter_map(|o| o.due_ms)
+            .chain(self.expires_ms)
+            .min()
+    }
+
     pub fn evaluate(&mut self, now: i64, quote: Option<(i64, f64)>) {
         if let Some(next) = self.decision(now, quote) {
             *self = next;
@@ -730,18 +743,27 @@ impl Group {
             && !self.awaiting_fills
             && self.uncertain_cancel.is_none()
     }
-    pub fn can_dispatch(&self, now: i64) -> bool {
+    // 只有尚能报撤单的组需要重试。结果未知等账本，明确拒绝的退出不自动重报。
+    pub(super) fn dispatch_at(&self, now: i64) -> Option<i64> {
         if !self.ready_to_act() {
-            return false;
+            return None;
         }
-        self.cancel_due(now)
-            || (!self.blocked()
-                && self.winner.is_some()
-                && self.exits.iter().all(|e| e.terminal)
-                && !self
-                    .exits
-                    .last()
-                    .is_some_and(|e| e.not_sent && now - e.created_ms < 5000))
+        if self.cancel_due(now) {
+            return Some(
+                self.cancel_backoff
+                    .as_ref()
+                    .filter(|(id, _)| id == &self.parent)
+                    .map_or(now, |(_, until)| *until),
+            );
+        }
+        if self.winner.is_none() || self.blocked() {
+            return None;
+        }
+        match self.exits.last() {
+            Some(e) if !e.terminal => None,
+            Some(e) if e.not_sent => Some(e.created_ms + 5000),
+            _ => Some(now),
+        }
     }
     pub fn cancel_due(&self, now: i64) -> bool {
         !self.entry_done

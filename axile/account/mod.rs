@@ -401,6 +401,7 @@ impl Account {
 
 impl Account {
     fn balances_changed(&self) {
+        self.conditional.wake.notify_one();
         self.notify(Topic::Assets);
         self.notify(Topic::Estimate);
     }

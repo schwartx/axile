@@ -11,7 +11,6 @@ use super::{
 };
 use axile_accounting::resident::Resident;
 use axile_storage::conditional as store;
-use coordination::Allocations;
 pub(in crate::runtime) use model::ExitRules;
 pub use model::{Basis, Kind, Plan, Rule};
 use model::{Group, Origin, State, EPS};
@@ -22,6 +21,7 @@ use std::{
         Mutex, MutexGuard,
     },
 };
+use store::{Allocation, Allocations};
 use tokio::sync::Notify;
 
 // 单轮执行被接管后永久失效。常驻实例复用归属编号，每次命令只认当前回调的授权。
@@ -63,6 +63,8 @@ pub(super) struct Book {
     sending: HashSet<String>,
     prices: HashMap<String, VecDeque<worker::Observation>>,
     price_generation: u64,
+    // 与账户回报共用游标。主单仍在成交时，只在账本发生变化后重算保护价。
+    observed: Option<(u64, u64, bool)>,
     unsaved: Vec<Group>,
     // 当前连接还未核清的合约。查询失败可重试，不写进保护组的永久阻断原因。
     recovering: BTreeMap<String, String>,
@@ -76,7 +78,9 @@ pub(super) struct Book {
 #[derive(serde::Serialize)]
 struct Detail<'a> {
     #[serde(flatten)]
-    data: coordination::Snapshot<'a>,
+    group: &'a Group,
+    #[serde(flatten)]
+    allocation: &'a Allocation,
     state: &'static str,
     reason: String,
     remaining: f64,
@@ -106,7 +110,7 @@ impl Book {
             || self.groups.values().any(|g| {
                 g.symbol == symbol
                     && ((Some(g.id.as_str()) != attached && self.prices.contains_key(&g.id))
-                        || g.decision(now, None).is_some())
+                        || g.deadline().is_some_and(|t| t <= now))
             })
         {
             return Err(Error::unavailable("同合约保护决策尚未核清"));
@@ -123,16 +127,23 @@ impl Book {
     }
 
     fn restore(path: &str, id: i64) -> Result<Self> {
+        let (groups, allocations) = store::load_active(path, id)?;
         let mut b = Self {
             status: "recovering".into(),
+            allocations,
             ..Default::default()
         };
-        for data in store::load_active(path, id)? {
-            // 直接从 JSON 读取两份类型。启用 arbitrary_precision 时不能用
-            // serde 的 flatten 缓冲区反序列化保护组内的小数。
+        for (data, staged) in groups {
             let g: Group = serde_json::from_str(&data)?;
-            let saved: coordination::Allocation = serde_json::from_str(&data)?;
-            b.allocations.insert(g.side(), saved);
+            b.allocation(&g.side())?;
+            // 暂存决策需走正式提交，连同接管记录与常驻撤权时间一起落库。
+            if let Some(data) = staged {
+                let next: Group = serde_json::from_str(&data)?;
+                if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
+                    return Err(Error::unavailable("保护决策与原组不一致，禁止恢复"));
+                }
+                b.unsaved.push(next);
+            }
             b.updated = b.updated.max(g.events.last().map_or(0, |e| e.at));
             b.groups.insert(g.id.clone(), g);
         }
@@ -167,7 +178,8 @@ impl Book {
             .unwrap_or_default()
             .to_owned();
         Ok(Detail {
-            data: self.snapshot(g, None)?,
+            group: g,
+            allocation: self.allocation(&g.side())?,
             state,
             reason,
             remaining: g.remaining(),
@@ -259,33 +271,12 @@ impl<'a> Writer<'a> {
     fn commit_changes(
         &self,
         b: Locked<'a>,
-        mut groups: Vec<Group>,
-        changes: Allocations,
+        groups: Vec<Group>,
+        mut changes: Allocations,
     ) -> Result<Locked<'a>> {
-        let a = self.account;
-        // 仅持久化时投影到底层组记录。同向组共享一次版本校验和事务。
-        if !changes.is_empty() {
-            let mut updates = groups
-                .into_iter()
-                .map(|g| (g.id.clone(), g))
-                .collect::<BTreeMap<_, _>>();
-            for g in b.groups.values() {
-                let key = g.side();
-                let Some(next) = changes.get(&key) else {
-                    continue;
-                };
-                if b.allocations.get(&key) == Some(next) {
-                    continue;
-                }
-                updates
-                    .entry(g.id.clone())
-                    .or_insert_with(|| g.clone())
-                    .log(
-                        a.clock.ms(),
-                        format!("核对同向保护后保留底仓 {}", next.floor),
-                    );
-            }
-            groups = updates.into_values().collect();
+        changes.retain(|key, side| b.allocations.get(key) != Some(side));
+        if groups.is_empty() && changes.is_empty() {
+            return Ok(b);
         }
         if groups
             .iter()
@@ -318,13 +309,7 @@ impl<'a> Writer<'a> {
                         .unsaved
                         .iter()
                         .filter(|g| g.active())
-                        .map(|g| {
-                            Ok((
-                                g.id.clone(),
-                                g.revision,
-                                serde_json::to_string(&b.snapshot(g, None)?)?,
-                            ))
-                        })
+                        .map(|g| Ok((g.id.clone(), g.revision, serde_json::to_string(g)?)))
                         .collect::<Result<Vec<_>>>()?;
                     drop(b);
                     let _ = store::stage(&a.path, a.account_id, &rows);
@@ -339,7 +324,7 @@ impl<'a> Writer<'a> {
         &self,
         mut b: Locked<'a>,
         mut groups: Vec<Group>,
-        changes: Allocations,
+        mut changes: Allocations,
     ) -> Result<Locked<'a>> {
         let a = self.account;
         let mut rows = Vec::with_capacity(groups.len());
@@ -365,7 +350,7 @@ impl<'a> Writer<'a> {
                 execution: &g.execution,
                 taken,
                 revoke_us: revoke.then_some(now_us),
-                document: serde_json::to_string(&b.snapshot(g, Some(&changes))?)?,
+                document: serde_json::to_string(g)?,
             });
         }
         // 版本切换中沿用原有的逐组行情队列。成功以新版本回放，失败仍以旧版本回放。
@@ -375,7 +360,7 @@ impl<'a> Writer<'a> {
             }
         }
         drop(b);
-        let committed = store::commit(&a.path, a.account_id, &rows);
+        let committed = store::commit(&a.path, a.account_id, &rows, &mut changes);
         if committed.is_ok() && !takeovers.is_empty() {
             a.record_takeovers(takeovers);
         }
@@ -465,7 +450,7 @@ impl Engine {
             .collect();
         let fills = store::closing_fills(path, id, &runs, false)?;
         for ((symbol, long), side) in &mut book.allocations {
-            side.credit(|run| {
+            coordination::credit(side, |run| {
                 fills
                     .get(&(run.into(), symbol.clone(), *long))
                     .copied()
@@ -495,15 +480,14 @@ impl Engine {
     }
 
     pub(super) fn symbols(&self) -> Vec<String> {
-        let b = self.book.lock().unwrap();
-        let mut keys = b
+        // 订阅汇总在账户层统一排序去重。
+        self.book
+            .lock()
+            .unwrap()
             .groups
             .values()
             .map(|g| g.symbol.clone())
-            .collect::<Vec<_>>();
-        keys.sort();
-        keys.dedup();
-        keys
+            .collect()
     }
 }
 
@@ -690,7 +674,7 @@ impl Account {
                 return Ok(Some(serde_json::to_value(b.describe(g, prices(g))?)?));
             }
         }
-        store::detail(&self.path, self.account_id, id)?
+        store::archived(&self.path, self.account_id, id)?
             .as_deref()
             .map(|s| serde_json::from_str(s).map_err(Into::into))
             .transpose()
@@ -1001,6 +985,7 @@ impl Account {
         let mut b = writer.book();
         // 回执移交给同一个写入方。落库期间的行情和此前等待回执的行情共用一条队列。
         b.sending.remove(id);
+        b.observed = None;
         let mut g = b
             .groups
             .get(id)
