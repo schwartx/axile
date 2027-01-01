@@ -57,7 +57,7 @@ impl Host {
         let at = a.clock.time_us();
         let pushed = !matches!(source, QuoteSource::Query);
         let protected = pushed && a.conditional.has_active();
-        let (feed, listener) = a.plugins.quote_sinks(&q.row.0, pushed);
+        let (leg, listener) = a.plugins.quote_sinks(&q.row.0, pushed);
         let validation = ((protected || listener.is_some())
             && !q.valuation_reference
             && q.valid_until_us.is_none_or(|until| at < until)
@@ -93,29 +93,21 @@ impl Host {
         if let (Some(book), Some(v)) = (&mut groups, &validation) {
             book.quote(a, &q, v, at.div_euclid(1000));
         }
-        // Snapshot reads can update cumulative volume, never trigger a strategy.
-        let snapshot = if let Some(q) = push {
-            if let (Some(deliver), Some(v)) = (listener, validation) {
-                if v.error(&q.row.0, Some(&q), "sizing").is_none() {
-                    deliver(q.clone(), session);
-                }
+        // 同一帧先完成保护组判断，再交给常驻策略。唤醒 Driver 前释放保护组锁。
+        if let (Some(frame), Some(deliver), Some(v)) = (&push, listener, validation) {
+            if v.error(&q.row.0, Some(frame), "sizing").is_none() {
+                deliver(frame.clone(), session);
             }
-            drop(groups);
-            if let Some(feed) = feed {
-                feed.lock().unwrap().quote(&q);
-            }
-            None
-        } else {
-            if let Some(feed) = feed {
-                feed.lock().unwrap().snapshot(&q);
-            }
-            Some(q)
-        };
+        }
+        drop(groups);
+        if let Some(leg) = leg {
+            leg.market_quote(&q, push.as_ref());
+        }
         // 钱包按标记价估值，盘口推送不会改变权益。
         if a.plugin.descriptor()["valuation"] != "wallet" {
             a.notify(Topic::Estimate);
         }
-        Ok(snapshot)
+        Ok(push.is_none().then_some(q))
     }
 
     pub(super) fn step(&self, name: &str, status: &str, details: &Value) {
@@ -353,8 +345,8 @@ unsafe extern "C" fn on_market_trade(ctx: Ptr, row: *const AxMarketTrade) -> i32
                 }))
             });
         }
-        if let Some(feed) = a.plugins.feed(symbol) {
-            feed.lock().unwrap().trade((time, price, quantity, maker));
+        if let Some(leg) = a.plugins.leg(symbol) {
+            leg.market_tick((time, price, quantity, maker));
         }
         Ok(())
     })

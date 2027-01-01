@@ -21,6 +21,13 @@ impl<H, P> Instance<H, P> {
         self.plugin.lock().unwrap().take()
     }
 
+    // 队列由空转为非空时，只有已挂起的插件需要唤醒；正在消费的实例交还时会复查输入。
+    pub(in crate::runtime) fn signal(&self) {
+        if self.plugin.lock().unwrap().is_some() {
+            self.wake.notify_one();
+        }
+    }
+
     // 只有等待下一次输入的插件才重新登记。结束和失败的结果交给各自的业务所有者。
     pub(super) fn resume(
         &self,

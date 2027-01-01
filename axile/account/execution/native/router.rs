@@ -66,7 +66,7 @@ impl Execution for &Leg {
                 .feed
                 .lock()
                 .unwrap()
-                .volume()
+                .volume(self)
                 .map_err(|m| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", m))?;
             if let Some(v) = observation {
                 return Ok(v);
@@ -81,7 +81,7 @@ impl Execution for &Leg {
         if account.plugin.manifest["signal"] == true {
             self.run.refresh_signal_quote(self.symbol())?
         }
-        let data = self.feed.lock().unwrap().latest();
+        let data = self.feed.lock().unwrap().latest(self);
         if let Some(reason) =
             Validation::new(&account).error(self.symbol(), data.as_ref(), "sizing")
         {

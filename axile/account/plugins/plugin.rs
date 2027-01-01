@@ -226,7 +226,11 @@ impl Adapter {
                             json!({"ok":false,"code":e.reason(),"message":e.message,"accepted":e.details["accepted"]})
                         }
                     };
-                    ctx.slot.receipt(id, result, port.permit);
+                    ctx.slot.push(Event::Receipt {
+                        request_id: id,
+                        result,
+                        permit: port.permit,
+                    });
                 }
             }
         }

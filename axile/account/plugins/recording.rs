@@ -31,7 +31,9 @@ impl Delivery {
                 target,
             } => json!({"execution":execution,"initial":initial,"target":target}),
             Event::Outcome { execution, status } => json!({"execution":execution,"outcome":status}),
-            Event::Receipt { request_id, result } => {
+            Event::Receipt {
+                request_id, result, ..
+            } => {
                 json!({"request_id":request_id,"result":result})
             }
             Event::Timer {

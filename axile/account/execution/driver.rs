@@ -50,7 +50,7 @@ pub type Leg = crate::runtime::plugins::Instance<ExecutionLeg, super::native::ta
 pub struct ExecutionLeg {
     pub run: Arc<Run>,
     pub command: Arc<Command>,
-    pub feed: super::feed::SharedFeed,
+    pub feed: Mutex<super::feed::Feed>,
 }
 
 impl Run {

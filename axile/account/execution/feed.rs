@@ -1,16 +1,22 @@
 //! 交易算法订阅的逐笔行情与决策快照。
-use super::{driver::Run, executor::Executor};
+use super::driver::Leg;
 use crate::runtime::price::PriceData;
-use axile_accounting::engine::{TradingApi, TradingEvent};
+use axile_accounting::engine::TradingEvent;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 type MarketTrade = (i64, f64, f64, bool);
 
+#[derive(Default)]
 enum Volume {
+    #[default]
     Idle,
     Delta(f64),
     Trades(f64),
-    Cumulative { start: f64, last: f64, time: i64 },
+    Cumulative {
+        start: f64,
+        last: f64,
+        time: i64,
+    },
     Lost,
 }
 
@@ -42,13 +48,9 @@ impl Volume {
     }
 }
 
-pub type SharedFeed = Arc<Mutex<Feed>>;
-
-// 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
+// 最新盘口由账户保存。仅逐帧消费者保留队列，行情与决策证据共享不可变快照。
+#[derive(Default)]
 pub struct Feed {
-    api: TradingApi,
-    engine: Arc<Executor>,
-    wake: Arc<tokio::sync::Notify>,
     unread: bool,
     volume: Volume,
     serial: u64,
@@ -57,39 +59,58 @@ pub struct Feed {
     decisions: HashMap<u64, Arc<PriceData>>,
 }
 
-impl Feed {
-    pub(in crate::runtime) fn new(run: &Run, api: TradingApi) -> Self {
-        Self {
-            api,
-            engine: run.engine.clone(),
-            wake: run.control.wake.clone(),
-            unread: false,
-            volume: Volume::Idle,
-            serial: 0,
-            streams: HashMap::new(),
-            market: None,
-            decisions: HashMap::new(),
-        }
-    }
-    fn notify(&self, event: TradingEvent) {
-        if self.api.notify(&mut self.engine.driver(), event) {
-            self.wake.notify_one();
-        }
-    }
+impl Leg {
     pub(in crate::runtime) fn decision(
         &self,
         owner: u64,
         leg: u64,
         ticket: u64,
     ) -> Option<Arc<PriceData>> {
-        if self.engine.owner != owner || self.api.leg() != Some(leg) {
+        if self.run.engine.owner != owner || self.api.leg() != Some(leg) {
             return None;
         }
-        self.decisions.get(&ticket).cloned()
+        self.feed.lock().unwrap().decisions.get(&ticket).cloned()
     }
-    pub(in crate::runtime) fn snapshot(&mut self, q: &PriceData) {
-        self.volume.observe(q, false);
+
+    // 与 watch 使用相同的锁序。快照只更新累计量，不能产生逐帧输入或唤醒算法。
+    pub(in crate::runtime) fn market_quote(&self, q: &PriceData, pushed: Option<&Arc<PriceData>>) {
+        let mut feed = self.feed.lock().unwrap();
+        feed.volume.observe(q, pushed.is_some());
+        let Some(push) = pushed else { return };
+        let mut ready = !feed.unread;
+        feed.unread = true;
+        for queue in feed.streams.values_mut() {
+            ready |= queue.is_empty();
+            queue.push_back(push.clone());
+        }
+        if ready
+            && self
+                .api
+                .notify(&mut self.run.engine.driver(), TradingEvent::Quote)
+        {
+            self.signal();
+        }
     }
+
+    pub(in crate::runtime) fn market_tick(&self, trade: MarketTrade) {
+        let mut feed = self.feed.lock().unwrap();
+        if let Volume::Trades(total) = &mut feed.volume {
+            *total += trade.2;
+        }
+        if let Some(queue) = &mut feed.market {
+            queue.push_back(trade);
+            if queue.len() == 1
+                && self
+                    .api
+                    .notify(&mut self.run.engine.driver(), TradingEvent::MarketTrade)
+            {
+                self.signal();
+            }
+        }
+    }
+}
+
+impl Feed {
     pub(in crate::runtime) fn volume_lost(&mut self, trades: bool) {
         if matches!(
             (trades, &self.volume),
@@ -98,33 +119,9 @@ impl Feed {
             self.volume = Volume::Lost;
         }
     }
-    pub(in crate::runtime) fn quote(&mut self, data: &Arc<PriceData>) {
-        debug_assert_eq!(data.row.0, self.api.owner().symbol);
-        self.volume.observe(data, true);
-        let mut notify = !self.unread;
-        for queue in self.streams.values_mut() {
-            notify |= queue.is_empty();
-            queue.push_back(data.clone());
-        }
-        self.unread = true;
-        if notify {
-            self.notify(TradingEvent::Quote);
-        }
-    }
-    pub(in crate::runtime) fn trade(&mut self, trade: MarketTrade) {
-        if let Volume::Trades(total) = &mut self.volume {
-            *total += trade.2;
-        }
-        if let Some(queue) = self.market.as_mut() {
-            queue.push_back(trade);
-            if queue.len() == 1 {
-                self.notify(TradingEvent::MarketTrade);
-            }
-        }
-    }
-    pub fn latest(&mut self) -> Option<PriceData> {
+    pub(super) fn latest(&mut self, leg: &Leg) -> Option<PriceData> {
         self.unread = false;
-        self.engine.quotes.get(&self.api.owner().symbol)
+        leg.run.engine.quotes.get(leg.symbol())
     }
     pub fn open_stream(&mut self) -> u64 {
         self.serial += 1;
@@ -166,17 +163,18 @@ impl Feed {
     pub fn abort_volume(&mut self) {
         self.volume = Volume::Idle;
     }
-    pub fn volume(&mut self) -> Result<Option<f64>, &'static str> {
+    pub(super) fn volume(&mut self, leg: &Leg) -> Result<Option<f64>, &'static str> {
         match self.volume {
             Volume::Trades(total) | Volume::Delta(total) => return Ok(Some(total)),
             Volume::Cumulative { start, last, .. } => return Ok(Some(last - start)),
             Volume::Lost => return Err("市场成交量观测已中断"),
             Volume::Idle => {}
         }
-        let q = self
+        let q = leg
+            .run
             .engine
             .quotes
-            .get(&self.api.owner().symbol)
+            .get(leg.symbol())
             .ok_or("无市场量观测起点")?;
         self.volume = if q.volume_is_cumulative {
             let Some(n) = q.known_volume().filter(|n| *n >= 0.) else {

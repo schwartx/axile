@@ -12,22 +12,15 @@ pub(super) struct Mailbox {
 }
 
 impl Mailbox {
-    pub(super) fn new(sequence: u64) -> Self {
-        Self {
-            sequence,
-            ..Default::default()
-        }
-    }
-    pub(super) fn depth(&self) -> usize {
-        self.queue.len()
-    }
     // 回执可以跨多次回调继承原始信号。清理撤权记录时不能只看队头。
     pub(super) fn oldest_signal(&self) -> (u64, i64) {
         self.queue
             .iter()
-            .fold((u64::MAX, i64::MAX), |(seq, due), p| match &p.receipt {
-                Some(r) => (seq.min(r.sequence), due.min(r.due_us.unwrap_or(i64::MAX))),
-                None => (seq.min(p.sequence), due),
+            .fold((u64::MAX, i64::MAX), |(seq, due), p| match &p.event {
+                Event::Receipt { permit: r, .. } => {
+                    (seq.min(r.sequence), due.min(r.due_us.unwrap_or(i64::MAX)))
+                }
+                _ => (seq.min(p.sequence), due),
             })
     }
     pub(super) fn clear(&mut self) {
@@ -49,21 +42,6 @@ impl Mailbox {
 
 impl Slot {
     pub(super) fn enqueue(&self, s: &mut State, event: Event, now: i64) {
-        self.queue(s, event, now, None);
-    }
-
-    // 回执保留原请求的期限和权限。等待额度或回报期间发生接管，仍交付结果，但不能借此重新下单。
-    pub fn receipt(&self, request_id: u64, result: Value, permit: Permit) {
-        let mut s = self.state.lock().unwrap();
-        self.queue(
-            &mut s,
-            Event::Receipt { request_id, result },
-            self.clock.time_us(),
-            Some(permit),
-        );
-    }
-
-    fn queue(&self, s: &mut State, event: Event, now: i64, receipt: Option<Permit>) {
         if !s.live() {
             return;
         }
@@ -74,18 +52,17 @@ impl Slot {
         }
         mailbox.sequence += 1;
         mailbox.queue.push_back(Delivery {
-            epoch: receipt
-                .as_ref()
-                .filter(|p| p.epoch != 0)
-                .map_or(s.epoch, |p| p.epoch),
-            receipt,
+            epoch: match &event {
+                Event::Receipt { permit, .. } if permit.epoch != 0 => permit.epoch,
+                _ => s.epoch,
+            },
             sequence: mailbox.sequence,
             time_us: now,
             event,
         });
         mailbox.peak = mailbox.peak.max(mailbox.queue.len());
         if mailbox.queue.len() == 1 {
-            self.wake.notify_one();
+            self.signal();
         }
     }
 }

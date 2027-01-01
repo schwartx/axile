@@ -2,7 +2,6 @@
 use super::*;
 use crate::runtime::execution::{
     driver::{ExecutionLeg, Run},
-    feed::Feed,
     native::task::Task,
 };
 use axile_accounting::engine::{Command, Notice};
@@ -10,12 +9,13 @@ use std::collections::HashMap;
 
 impl Leg {
     fn poll(&self, inputs: Option<&Vec<(usize, &Notice)>>) -> Option<usize> {
+        let mut feed = self.feed.lock().unwrap();
         let mut plugin = self.plugin.lock().unwrap();
         let task = plugin.as_mut()?;
         let mut rank = usize::MAX;
         for &(index, notice) in inputs.into_iter().flatten() {
             if task.accept(notice) {
-                self.feed.lock().unwrap().forget(notice.ticket);
+                feed.forget(notice.ticket);
                 rank = rank.min(index);
             }
         }
@@ -26,12 +26,16 @@ impl Leg {
 impl Runtime {
     pub(in crate::runtime) fn launch(&self, run: Arc<Run>, command: Arc<Command>) -> Result<()> {
         let api = run.engine.driver().trading_api(&run.key, command.leg)?;
-        let feed = Arc::new(Mutex::new(Feed::new(&run, api.clone())));
+
         let leg = Arc::new(Instance {
             api,
             clock: run.control.clock.clone(),
             wake: run.control.wake.clone(),
-            host: ExecutionLeg { run, command, feed },
+            host: ExecutionLeg {
+                run,
+                command,
+                feed: Mutex::default(),
+            },
             plugin: Mutex::new(None),
         });
         {
@@ -124,19 +128,14 @@ impl Runtime {
         }
     }
 
-    pub(in crate::runtime) fn feed(&self, symbol: &str) -> Option<SharedFeed> {
-        self.registry().feed(symbol)
+    pub(in crate::runtime) fn leg(&self, symbol: &str) -> Option<Arc<Leg>> {
+        self.registry().tasks.get(symbol).cloned()
     }
 
     pub(in crate::runtime) fn volume_lost(&self, trades: bool) {
-        let feeds = self
-            .registry()
-            .tasks
-            .values()
-            .map(|l| l.feed.clone())
-            .collect::<Vec<_>>();
-        for feed in feeds {
-            feed.lock().unwrap().volume_lost(trades);
+        let legs: Vec<_> = self.registry().tasks.values().cloned().collect();
+        for leg in legs {
+            leg.feed.lock().unwrap().volume_lost(trades);
         }
     }
 }

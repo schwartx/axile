@@ -55,21 +55,24 @@ impl Slot {
         }
         let mut context = Context {
             slot: self.clone(),
-            permit: input.receipt.take().unwrap_or_else(|| Permit {
-                slot: Arc::downgrade(self),
-                sequence: input.sequence,
-                signal_us: match &input.event {
-                    Event::Quote(q) => input.time_us.min(q.timestamp.saturating_mul(1000)),
-                    _ => input.time_us,
+            permit: match &input.event {
+                Event::Receipt { permit, .. } => permit.clone(),
+                _ => Permit {
+                    slot: Arc::downgrade(self),
+                    sequence: input.sequence,
+                    signal_us: match &input.event {
+                        Event::Quote(q) => input.time_us.min(q.timestamp.saturating_mul(1000)),
+                        _ => input.time_us,
+                    },
+                    target: None,
+                    due_us: match &input.event {
+                        Event::Timer { due_us, .. } => Some(*due_us),
+                        _ => None,
+                    },
+                    expires_us,
+                    epoch,
                 },
-                target: None,
-                due_us: match &input.event {
-                    Event::Timer { due_us, .. } => Some(*due_us),
-                    _ => None,
-                },
-                expires_us,
-                epoch,
-            }),
+            },
             timers: BTreeMap::new(),
             checkpoint: None,
         };
@@ -87,7 +90,7 @@ impl Slot {
             self.wake_by(&mut s, at);
         }
         // 串行回调已结束，此时旧授权只能存在于队列、回执或未触发的计时器中。
-        if s.prune && (s.mailbox.depth() == 0 || input.sequence % CAPACITY as u64 == 0) {
+        if s.prune && (s.mailbox.queue.is_empty() || input.sequence % CAPACITY as u64 == 0) {
             let (seq, mut due) = s.mailbox.oldest_signal();
             for t in s.checkpoint.timers.values() {
                 due = due.min(t.due_us);

@@ -64,7 +64,10 @@ impl State {
             phase: Phase::Reconciling,
             fault: None,
             epoch: 1,
-            mailbox: Mailbox::new(checkpoint.processed),
+            mailbox: Mailbox {
+                sequence: checkpoint.processed,
+                ..Default::default()
+            },
             barrier: u64::MAX,
             paused,
             subscribed: false,
@@ -187,7 +190,7 @@ impl Slot {
         Health {
             generation: self.api.owner().instance.get(),
             phase: s.phase,
-            depth: s.mailbox.depth(),
+            depth: s.mailbox.queue.len(),
             peak: s.mailbox.peak,
             last_quote_us: s.contracts.values().filter_map(|q| q.last_us).max(),
             subscriptions: s.symbols(),
@@ -252,7 +255,7 @@ impl Slot {
         let mut s = self.state.lock().unwrap();
         if let Err(e) = result {
             self.retire(&mut s, Some(e.message));
-        } else if s.mailbox.depth() != 0 {
+        } else if !s.mailbox.queue.is_empty() {
             // 交还插件之前可能已收到下一帧，此时入队通知可能已被消费。
             self.wake.notify_one();
         }
@@ -357,7 +360,11 @@ impl Slot {
         }
         match &event {
             Event::Position(Some(_)) if s.synchronized() => (),
-            Event::Target { .. } | Event::Outcome { .. } | Event::Fill(_) | Event::Order(_) => (),
+            Event::Target { .. }
+            | Event::Outcome { .. }
+            | Event::Fill(_)
+            | Event::Order(_)
+            | Event::Receipt { .. } => (),
             _ => return,
         }
         self.enqueue(&mut s, event, now);
@@ -473,7 +480,7 @@ impl Slot {
         if let Some(at) = self.update_timers(&mut s, self.clock.time_us()) {
             *next = Some(next.map_or(at, |n| n.min(at)));
         }
-        if s.mailbox.depth() == 0 {
+        if s.mailbox.queue.is_empty() {
             return None;
         }
         self.take()

@@ -15,7 +15,7 @@ mod slot;
 pub use super::timing::Timer;
 
 use super::execution::{driver::Leg, native::task::Yield};
-use super::{clock::Clock, execution::feed::SharedFeed, price::PriceData, Account, Error, Result};
+use super::{clock::Clock, price::PriceData, Account, Error, Result};
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
     engine::TradingApi,
@@ -130,6 +130,8 @@ pub(in crate::runtime) enum Event {
     Receipt {
         request_id: u64,
         result: Value,
+        // 回执的交易权限和期限来自原始请求，接管后仍交付结果。
+        permit: Permit,
     },
     Timer {
         key: String,
@@ -155,7 +157,6 @@ impl Event {
 
 struct Delivery {
     epoch: u64,
-    receipt: Option<Permit>,
     pub sequence: u64,
     pub time_us: i64,
     pub event: Event,
@@ -249,8 +250,8 @@ impl Registry {
     fn slots(&self) -> impl Iterator<Item = &Arc<Slot>> {
         self.bindings.values().filter_map(|e| e.slot.as_ref())
     }
-    fn feed(&self, symbol: &str) -> Option<SharedFeed> {
-        Some(self.tasks.get(symbol)?.feed.clone())
+    fn listener(&self, symbol: &str) -> Option<Arc<Slot>> {
+        self.slot(symbol).or_else(|| self.slot("")).cloned()
     }
 }
 
@@ -353,25 +354,25 @@ impl Runtime {
     }
 
     // 同一帧固定两个接收方。空键是账户策略，单合约退出可以与它同时运行。
-    fn recipients(&self, symbol: &str) -> (Option<SharedFeed>, Option<Arc<Slot>>) {
-        let entries = self.registry();
-        let slot = entries.slot(symbol).or_else(|| entries.slot(""));
-        (entries.feed(symbol), slot.cloned())
-    }
-
     pub(in crate::runtime) fn quote_sinks(
         &self,
         symbol: &str,
         pushed: bool,
     ) -> (
-        Option<SharedFeed>,
+        Option<Arc<Leg>>,
         Option<impl FnOnce(Arc<PriceData>, Option<MarketSession>)>,
     ) {
-        let (feed, slot) = self.recipients(symbol);
+        let (leg, slot) = {
+            let registry = self.registry();
+            (
+                registry.tasks.get(symbol).cloned(),
+                registry.listener(symbol),
+            )
+        };
         let deliver = slot
             .filter(|s| pushed && s.listens(symbol))
             .map(|slot| move |q, session| slot.push_quote(q, session));
-        (feed, deliver)
+        (leg, deliver)
     }
 
     pub fn shutdown(&self) {
@@ -390,7 +391,8 @@ impl Runtime {
     }
 
     pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
-        if let Some(slot) = self.recipients(symbol).1 {
+        let listener = self.registry().listener(symbol);
+        if let Some(slot) = listener {
             slot.withdraw(symbol, cutoff);
         }
         self.refresh();
@@ -422,7 +424,8 @@ impl Runtime {
     /// Input for validated pushes or recorded events. Snapshots never enter here.
     pub fn publish(&self, symbol: &str, event: Event) {
         if event.symbol().is_none_or(|k| k == symbol) {
-            if let Some(slot) = self.recipients(symbol).1 {
+            let listener = self.registry().listener(symbol);
+            if let Some(slot) = listener {
                 slot.push(event);
             }
         }

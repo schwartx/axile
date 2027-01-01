@@ -338,12 +338,8 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let admitted = clock.monotonic();
     let decision = a
         .plugins
-        .feed(symbol)
-        .and_then(|feed| {
-            feed.lock()
-                .unwrap()
-                .decision(run.engine.owner, cmd.leg, sub.intent)
-        })
+        .leg(symbol)
+        .and_then(|leg| leg.decision(run.engine.owner, cmd.leg, sub.intent))
         .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
 
     let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
