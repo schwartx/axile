@@ -52,11 +52,13 @@ impl Account {
         let mut keys = if active { claim()? } else { BTreeSet::new() };
         let reclaim = !keys.is_empty();
         let generation = self.generation.load(Ordering::Acquire);
-        let (protected, restore) = self.protection_keys(&mut keys);
-        let refresh = (!recovering.is_empty() || !protected.is_empty())
+        let protected = self.protection_keys(&mut keys);
+        let restore = protected.values().any(Option::is_some);
+        let watching = !protected.is_empty();
+        let refresh = (!recovering.is_empty() || watching)
             && self.ledger.read(|book| {
                 keys.extend(book.order_gaps(|k| {
-                    protected.contains(k) || recovering.iter().any(|s| s.assignment.accepts(k))
+                    protected.contains_key(k) || recovering.iter().any(|s| s.assignment.accepts(k))
                 }));
                 book.needs_asset_refresh()
             });
@@ -80,12 +82,12 @@ impl Account {
             broker.refresh_reconciled_assets(self, restore)?;
             if restore {
                 failed.extend(self.residents.waiting.lock().unwrap().clone());
-                self.resume_protection(failed, generation)?;
+                self.resume_protection(protected, failed, generation)?;
             }
             Ok(())
         })?;
         // 已发出的撤单即使没有终态推送，也由账户统一唤醒下一次核对。
-        Ok(restore || !protected.is_empty())
+        Ok(watching)
     }
 
     pub(super) fn restore_resident_orders(&self, scope: &store::Handoff) -> Result<BTreeSet<Key>> {
@@ -93,6 +95,7 @@ impl Account {
         if !self.residents.orders.load(Ordering::Acquire) {
             return Ok(missing);
         }
+        self.recover_protection_receipts()?;
         let mut waiting = BTreeMap::new();
         let mut live = false;
         for row in store::live_orders(&self.path, self.account_id)? {

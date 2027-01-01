@@ -1,6 +1,6 @@
 //! 仅持久化常驻实例的授权、检查点和发送身份。持仓、成交和可用资金只取自账本。
 use crate::{error::AnalysisError, storage_connection::open_reader, writer_scope};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::path::Path;
 
@@ -203,18 +203,41 @@ impl Intent<'_> {
     }
 }
 
-// 回执先于份额提交时，恢复只读取同一请求键，不能按价格或时间匹配。
+// 热路径直接返回账户写入的事实。仅重启或交接中断时按原请求键读取。
+const RECEIPT: &str = "json_object('id',intent,'order_id',order_id,
+    'quantity',json_extract(request,'$.quantity'),'price',json_extract(request,'$.price'),
+    'offset',json_extract(request,'$.offset'),'created_ms',created_us/1000,'state',state,'reason',reason)";
+
 pub fn order(
     path: &str,
     account: i64,
     owner: &str,
     key: &str,
 ) -> Result<Option<Value>, AnalysisError> {
-    Ok(query(path, params![account,owner,key],
-        "SELECT json_object('id',intent,'order_id',order_id,'quantity',json_extract(request,'$.quantity'),
-         'price',json_extract(request,'$.price'),'offset',json_extract(request,'$.offset'),
-         'created_ms',created_us/1000,'state',state,'reason',reason)
-         FROM resident_order WHERE account_id=?1 AND owner=?2 AND intent=?3")?.pop())
+    Ok(query(
+        path,
+        params![account, owner, key],
+        &format!(
+            "SELECT {RECEIPT} FROM resident_order WHERE account_id=?1 AND owner=?2 AND intent=?3"
+        ),
+    )?
+    .pop())
+}
+
+// 详情和归档共享按发送顺序排列的委托证据，不在保护组里维护另一份订单。
+pub(crate) fn exits(
+    c: &Connection,
+    account: i64,
+    group: &str,
+    count: i64,
+) -> Result<String, AnalysisError> {
+    // 活动详情只读该版本已经接收的回执。归档时所有份额均已核清，账户可能尚未刷新展示状态。
+    c.query_row(&format!("SELECT json_group_array(json(row)) FROM (
+        SELECT json_set(json_remove({RECEIPT},'$.state','$.reason'),
+          '$.not_sent',json(iif(state IN ('rejected','blocked'),'true','false')),
+          '$.terminal',json(iif(?3<0 OR state IN ('terminal','rejected','blocked'),'true','false'))) AS row
+        FROM resident_order WHERE account_id=?1 AND owner='exit:'||?2 ORDER BY rowid LIMIT ?3)"),
+        params![account,group,count], |r| r.get(0)).map_err(sql)
 }
 
 pub fn receipt(
@@ -225,16 +248,14 @@ pub fn receipt(
     id: Option<&str>,
     state: &str,
     reason: Option<&str>,
-) -> Result<(), AnalysisError> {
-    let changed = writer_scope::open_writer(Path::new(path))?.execute(
-        "UPDATE resident_order SET order_id=coalesce(?4,order_id),state=?5,reason=?6
+) -> Result<Value, AnalysisError> {
+    let row: String = writer_scope::open_writer(Path::new(path))?.query_row(
+        &format!("UPDATE resident_order SET order_id=coalesce(?4,order_id),state=?5,reason=?6
          WHERE account_id=?1 AND owner=?2 AND intent=?3 AND (order_id IS NULL OR ?4 IS NULL OR order_id=?4)
-         AND state IN ('sending','working','unknown')",
-        params![account,owner,key,id.filter(|id| !id.is_empty()),state,reason]).map_err(sql)?;
-    if changed != 1 {
-        return Err(conflict());
-    }
-    Ok(())
+         AND state IN ('sending','working','unknown') RETURNING {RECEIPT}"),
+        params![account,owner,key,id.filter(|id| !id.is_empty()),state,reason], |r| r.get(0))
+        .optional().map_err(sql)?.ok_or_else(conflict)?;
+    serde_json::from_str(&row).map_err(|e| AnalysisError::caused_by("RESIDENT_STORAGE", e))
 }
 
 use serde::{Deserialize, Serialize};

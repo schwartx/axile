@@ -1,10 +1,19 @@
 //! 常驻订单跨越一次执行的起止。只豁免已经核清身份的具体订单，不能豁免整个合约。
 use crate::{
-    activity::{OrderOffset, BUY, SELL},
+    activity::{Order, OrderOffset, BUY, SELL},
     engine::OrderSide,
     execution::BasePosition,
+    order_state::{FinishReason, OrderState},
     resident::{invalid, runtime, Key, LedgerResult, Resident},
+    session::Fill,
 };
+// 只交付已核清的增量。仍有占用时即使余量为零也必须等待终态。
+pub struct Settlement {
+    pub fills: Vec<(String, Fill)>,
+    pub outstanding: Option<f64>,
+    pub failed: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct Managed {
     pub owner: String,
@@ -82,13 +91,11 @@ impl Resident {
     fn verify_account_order(
         &self,
         key: &Key,
+        row: &Order,
         owner: &str,
         side: OrderSide,
         quantity: f64,
-    ) -> LedgerResult<crate::activity::OrderRow> {
-        let row = self
-            .order(key)
-            .ok_or_else(|| runtime("待恢复的账户委托尚未核清"))?;
+    ) -> LedgerResult<()> {
         let long = side.buy() != side.closing();
         if row.info.direction != if side.buy() { BUY } else { SELL }
             || row
@@ -106,36 +113,63 @@ impl Resident {
         {
             return Err(invalid("账户委托身份、方向或数量不符"));
         }
-        Ok(row)
+        Ok(())
     }
 
     /// 与重连认领使用同一份身份验证。累计量、成交明细或委托回报有缺口时不能分配成交。
-    pub fn confirmed_order(
+    pub fn confirmed_order<'a>(
         &self,
         key: &Key,
         owner: &str,
         side: OrderSide,
         quantity: f64,
-    ) -> LedgerResult<Option<(&'static str, Vec<crate::activity::TradeRow>)>> {
+        credited: impl Iterator<Item = (&'a str, f64, f64)>,
+    ) -> LedgerResult<Option<Settlement>> {
         let Some(order) = self.session.present(key) else {
             return Ok(None);
         };
-        if !order.aligned() {
+        let view = order.view();
+        if view.gap.is_some() {
             return Ok(None);
         }
-        let status = order.status();
-        let trades = order.trades();
-        drop(order);
-        let row = self.verify_account_order(key, owner, side, quantity)?;
-        if trades.iter().any(|((_, _, _, id), (order, ..), info)| {
-            order != &key.1
+        self.verify_account_order(key, &order, owner, side, quantity)?;
+        // 重查可改变回报顺序。按成交身份核验既有凭据，只复制尚未交付的逐笔。
+        let mut prior: std::collections::HashMap<_, _> =
+            credited.map(|(id, n, p)| (id, (n, p))).collect();
+        let mut delta = Vec::new();
+        for ((_, day, exchange, id), entity) in &order.fills {
+            let trade = entity.read();
+            let info = &trade.info;
+            if trade.fields.0 != key.1
                 || id.trim().is_empty()
                 || info.weak_identity
-                || !info.direction.is_empty() && info.direction != row.info.direction
-        }) {
-            return Err(invalid("成交归属或方向未核清"));
+                || !info.direction.is_empty() && info.direction != order.info.direction
+            {
+                return Err(invalid("成交归属或方向未核清"));
+            }
+            let id = format!("{day}/{exchange}/{id}");
+            match prior.remove(id.as_str()) {
+                Some(old) if old != (trade.fields.2, trade.fields.3) => {
+                    return Err(invalid("同一成交回报内容冲突"))
+                }
+                Some(_) => (),
+                None => delta.push((id, trade.fields.clone())),
+            }
         }
-        Ok(Some((status, trades)))
+        if !prior.is_empty() {
+            if !order.terminal() {
+                return Ok(None);
+            }
+            return Err(invalid("核销过的成交不在账户逐笔中"));
+        }
+        Ok(Some(Settlement {
+            fills: delta,
+            outstanding: (!order.terminal()).then_some(view.remaining),
+            failed: matches!(
+                order.state,
+                OrderState::Finished(FinishReason::Rejected | FinishReason::Expired, _)
+            ),
+        }))
     }
 
     pub fn restore_managed(
@@ -146,20 +180,24 @@ impl Resident {
         quantity: f64,
         unit_cost: f64,
     ) -> LedgerResult<()> {
-        let row = self.verify_account_order(key, owner, side, quantity)?;
+        let row = self
+            .session
+            .present(key)
+            .ok_or_else(|| runtime("待恢复的账户委托尚未核清"))?;
+        self.verify_account_order(key, &row, owner, side, quantity)?;
+        let live = !row.terminal();
+        let covered = row.effective();
+        drop(row);
         if !unit_cost.is_finite() || unit_cost < 0. {
             return Err(invalid("常驻订单单位成本无效"));
         }
         if side.closing() {
             self.restore_close(key);
-        } else if !crate::activity::terminal(&row.status) {
+        } else if live {
             self.session
                 .cash_holds
                 .entry(key.clone())
-                .or_insert(CashHold {
-                    unit_cost,
-                    covered: row.filled,
-                });
+                .or_insert(CashHold { unit_cost, covered });
         }
         self.session.managed.insert(
             key.clone(),

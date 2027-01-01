@@ -47,7 +47,7 @@ const ARCHIVE: &str = "
 INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,document)
 SELECT account_id,group_id,revision,symbol,execution_id,
        json_set(json_remove(document, '$.bound_key', '$.entry_done', '$.awaiting_fills',
-                   '$.uncertain_cancel', '$.cancel_rejected', '$.entry_key', '$.clear_pending'), '$.state','closed','$.source',execution_id)
+                   '$.uncertain_cancel', '$.entry_key', '$.clear_pending','$.reserved','$.exit_seq'), '$.state','closed','$.source',execution_id,'$.exits',json(?3))
 FROM conditional_group WHERE account_id=?1 AND group_id=?2";
 
 pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), AnalysisError> {
@@ -69,7 +69,7 @@ pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), Analy
 pub fn load_active(
     path: &str,
     account: i64,
-) -> Result<(Vec<(String, Option<String>)>, Allocations), AnalysisError> {
+) -> Result<(Vec<(String, Option<String>, Option<i64>)>, Allocations), AnalysisError> {
     let db = open_reader(Path::new(path))?;
     let conn = db.unchecked_transaction().map_err(sql)?;
     // 历史传送的活动副本没有交易权限。遇到残留时拒绝启动，不能把未知风险当作空账本。
@@ -105,11 +105,16 @@ pub fn load_active(
             },
         );
     }
-    let mut query = conn.prepare(
-        "SELECT document, json_extract(document,'$.pending_decision') FROM conditional_group WHERE account_id=?1"
-    ).map_err(sql)?;
+    let mut query = conn
+        .prepare(
+            "SELECT document, json_extract(document,'$.pending_decision'),
+           (SELECT CASE WHEN state='blocked' THEN created_us/1000 END FROM resident_order
+              WHERE account_id=?1 AND owner='exit:'||g.group_id ORDER BY rowid DESC LIMIT 1)
+         FROM conditional_group g WHERE account_id=?1",
+        )
+        .map_err(sql)?;
     let groups = query
-        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(sql)?
         .collect::<Result<_, _>>()
         .map_err(sql)?;
@@ -156,6 +161,11 @@ pub fn closing_fills(
         *result.entry(key).or_insert(0.) += row.get::<_, f64>(2).map_err(sql)?;
     }
     Ok(result)
+}
+
+pub fn exits(path: &str, account: i64, id: &str, count: u64) -> Result<String, AnalysisError> {
+    let db = open_reader(Path::new(path))?;
+    crate::resident::exits(&db, account, id, count as i64)
 }
 
 pub fn archived(path: &str, account: i64, id: &str) -> Result<Option<String>, AnalysisError> {
@@ -267,7 +277,11 @@ pub fn commit(
             }
             if !row.active {
                 // 先检查版本并写入最后一笔成交，再归档。任一步失败，整组恢复到上次提交。
-                require_one(c.execute(ARCHIVE, params![account, row.id]).map_err(sql)?)?;
+                let exits = crate::resident::exits(&c, account, &row.id, -1)?;
+                require_one(
+                    c.execute(ARCHIVE, params![account, row.id, exits])
+                        .map_err(sql)?,
+                )?;
                 require_one(
                     c.execute(
                         "DELETE FROM conditional_group WHERE account_id=?1 AND group_id=?2",

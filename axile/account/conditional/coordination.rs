@@ -73,18 +73,20 @@ impl Group {
         (self.symbol.clone(), self.long)
     }
 
-    // 临发前可能已取得预登记编号。账本确认未发送后，该编号只作审计，不能再认领委托。
-    fn exit_for(&self, order: &str) -> Option<&model::ExitReceipt> {
-        self.exits
-            .iter()
-            .find(|e| !e.not_sent && e.order_id.as_deref() == Some(order))
-    }
-
     fn cancel(&self, id: &str) -> Action {
         Action::Cancel {
             group: self.id.clone(),
             order: id.to_owned(),
         }
+    }
+
+    pub(super) fn reduce_today(&mut self, day: String, quantity: f64) {
+        let prior = self
+            .reduced_today
+            .as_ref()
+            .filter(|(d, _)| *d == day)
+            .map_or(0., |(_, n)| *n);
+        self.reduced_today = Some((day, prior + quantity));
     }
 
     fn credit_clear(&mut self, ledger: &Resident, held: f64, now: i64) -> bool {
@@ -97,7 +99,7 @@ impl Group {
             return false;
         }
         // 唯一保护组独占同向持仓时，今昨剩余份额也必须与账本逐项相符。
-        if self.lots.split {
+        if self.split {
             let Ok((day, td, yd)) = split_position(
                 ledger,
                 &self.symbol,
@@ -112,12 +114,7 @@ impl Group {
             if (td + yd - held).abs() > EPS || td > today + EPS || yd > yesterday + EPS {
                 return false;
             }
-            let prior = self
-                .cleared_today
-                .as_ref()
-                .filter(|(date, _)| *date == day)
-                .map_or(0., |(_, n)| *n);
-            self.cleared_today = Some((day, prior + today - td));
+            self.reduce_today(day, today - td);
         }
         self.cleared += closed;
         self.log(
@@ -176,7 +173,7 @@ impl Book {
             &a.ledger.lock(),
             g,
             a.clock.shanghai(),
-            g.opened > EPS && g.lots.split,
+            g.opened > EPS && g.split,
             true,
             side.floor,
         )?;
@@ -230,7 +227,7 @@ impl Book {
                 // 主单回报可能先于保护任务到达，临发分配须计入这批成交。
                 if !prior.entry_done && !prior.parent.is_empty() {
                     projected = prior.clone();
-                    projected.reconcile(ledger, now.timestamp_millis());
+                    projected.reconcile(ledger, now.timestamp_millis(), &mut VecDeque::new());
                     g = &projected;
                 }
                 if g.blocked()
@@ -292,13 +289,10 @@ impl Book {
                 .next()
                 .ok_or_else(|| Error::unavailable("没有可平数量"))?;
         let frozen: f64 = g
-            .live_exits()
-            .filter(|e| e.offset == offset)
-            .filter_map(|e| {
-                ledger
-                    .session
-                    .present(&(g.symbol.clone(), e.order_id.clone()?))
-            })
+            .reserved
+            .iter()
+            .filter(|(_, share)| share.offset == offset)
+            .filter_map(|(id, _)| ledger.session.present(&(g.symbol.clone(), id.clone())))
             .map(|row| row.frozen())
             .sum();
         if offset == "close_today" {
@@ -367,11 +361,11 @@ impl Book {
             format!("已触发，等待有效{side}和盘口，尚未报单")
         };
         for other in self.groups.values().filter(|s| s.symbol == g.symbol) {
-            if let Some(e) = other.live_exits().next() {
+            if let Some(id) = other.reserved.keys().next() {
                 return Err(format!(
                     "等待组 {} 的退出委托 {} 核清，在途 {}",
                     other.id,
-                    e.order_id.as_ref().unwrap_or(&e.id),
+                    id,
                     other.pending()
                 ));
             }
@@ -385,7 +379,6 @@ impl Book {
             let mut claims = self.groups.values().filter(|s| {
                 s.symbol == g.symbol
                     && (s.parent == id
-                        || s.exit_for(id).is_some()
                         || (s.id != g.id && s.uncertain_cancel.as_deref() == Some(id)))
             });
             if let Some(other) = claims.next() {
@@ -492,7 +485,7 @@ impl Book {
 // 证券解冻按每笔归属成交计算，跨周末和节假日只累计交易日。
 impl Group {
     fn sellable(&self, now: Local) -> Result<f64> {
-        let wait = self.lots.trade_n;
+        let wait = self.trade_n;
         if wait == 0 || self.parent.is_empty() {
             return Ok(self.allocated());
         }
@@ -540,23 +533,9 @@ impl Group {
                 if date == day {
                     today += f.quantity;
                 }
-            } else {
-                let exit = self
-                    .exit_for(&f.order_id)
-                    .ok_or_else(|| Error::unavailable("退出归属未核清"))?;
-                if exit.offset.is_empty() {
-                    return Err(Error::unavailable("退出今昨仓未核清"));
-                }
-                if exit.offset == "close_today"
-                    && crate::runtime::schedule::trading_day(crate::runtime::clock::local(
-                        exit.created_ms * 1000,
-                    ))? == day
-                {
-                    today -= f.quantity;
-                }
             }
         }
-        if let Some((date, cleared)) = &self.cleared_today {
+        if let Some((date, cleared)) = &self.reduced_today {
             if date == day {
                 today -= cleared;
             }

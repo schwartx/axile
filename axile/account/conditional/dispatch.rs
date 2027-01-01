@@ -86,7 +86,7 @@ impl Account {
         let b = b.clone();
         let action = {
             let mut book = self.conditional.book.lock().unwrap();
-            if book.dispatch_at(&g, self.clock.ms()).is_none() {
+            if book.busy(&g) {
                 return Ok(());
             }
             let action = self.protection_action(&b, &state, &g, &book)?;
@@ -128,11 +128,7 @@ impl Account {
                     if let (Some(_), Err(e)) = (&slot, &result) {
                         a.update_group(group, |_, row| {
                             if row.uncertain_cancel.as_ref() == Some(order) {
-                                if e.details["cancel_rejected"] == true {
-                                    row.cancel_rejected = true;
-                                } else if e.details["cancel_unknown"] != true
-                                    && !a.ledger.lock().session.cancel_sent(&key)
-                                {
+                                if e.details["cancel_not_sent"] == true {
                                     row.uncertain_cancel = None;
                                 }
                                 row.log(a.clock.ms(), &e.message);
@@ -150,7 +146,8 @@ impl Account {
                 if book.groups.contains_key(&g.id)
                     && a.check_protection_generation(generation).is_ok()
                 {
-                    book.waits.insert(g.id, (a.clock.ms() + 5000, e.message));
+                    book.waits
+                        .insert(g.id, (a.clock.ms() + RETRY_MS, e.message));
                     book.changed(&a);
                 }
             }
@@ -163,7 +160,7 @@ impl Account {
         &self,
         id: &str,
         first: Option<bool>,
-        cap: Option<u64>,
+        lots: axile_accounting::engine::OrderLots,
     ) -> Result<(ExecutionRequest, String)> {
         let groups = self.conditional.book.lock().unwrap();
         let g = groups
@@ -174,12 +171,13 @@ impl Account {
         let (free, (total, offset)) =
             groups.exit_capacity(&book, g, self.clock.shanghai(), first)?;
         // 单笔上限只限制物理委托，算法从整腿的可执行数量开始。
-        let mut leg = g.lots.order_lots();
+        let mut leg = lots;
         leg.max = None;
         let quantity = leg
             .next_close(total, free)
             .map_err(|e| Error::unavailable(e.message))?;
-        g.lots.slice(quantity, quantity, cap)?;
+        lots.next_close(quantity, quantity)
+            .map_err(|e| Error::invalid(e.message))?;
         Ok((
             ExecutionRequest {
                 id: id.into(),
@@ -243,8 +241,8 @@ impl Account {
             .cloned()
             .ok_or_else(|| Error::unavailable("保护已结束"))?;
         let mut book = self.ledger.lock();
-        if g.live_exits().next().is_some() {
-            g.reconcile(&book, self.clock.ms());
+        if !g.reserved.is_empty() {
+            g.reconcile(&book, self.clock.ms(), &mut VecDeque::new());
         }
         let owner = format!("exit:{group}");
         if !g.can_monitor()
@@ -263,7 +261,15 @@ impl Account {
         }
         let (free, (total, offset)) =
             groups.exit_capacity(&book, &g, self.clock.shanghai(), exit.today_first)?;
-        if offset != sub.offset || g.lots.slice(total, free, cap)? + EPS < sub.quantity {
+        if offset != sub.offset
+            || exit
+                .lots
+                .capped(cap)
+                .next_close(total, free)
+                .map_err(|e| Error::unavailable(e.message))?
+                + EPS
+                < sub.quantity
+        {
             return Err(Error::unavailable("本组可平数量或今昨仓已变化"));
         }
         begin(&mut book)

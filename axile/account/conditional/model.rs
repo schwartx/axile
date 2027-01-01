@@ -1,5 +1,5 @@
-//! 纯状态机。所有时间由账户传入，状态转移本身不访问数据库或柜台。
-use super::{pb, Error, Result};
+//! 登记时读取账户交易规则。状态转移只使用传入的时间和已核实的交易事实。
+use super::{pb, Account, CloseRules, Error, Protection, Result};
 use crate::runtime::timing::{day_close, When};
 use axile_accounting::market::MarketSchedule;
 use serde::{Deserialize, Serialize};
@@ -91,15 +91,8 @@ pub struct Order {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ExitReceipt {
-    pub id: String,
+pub struct Share {
     pub quantity: f64,
-    pub price: f64,
-    pub order_id: Option<String>,
-    #[serde(default)]
-    pub terminal: bool,
-    #[serde(default)]
-    pub not_sent: bool,
     pub created_ms: i64,
     pub offset: String,
 }
@@ -124,8 +117,9 @@ pub struct Group {
     pub uncertain_cancel: Option<String>,
     pub awaiting_fills: bool,
     pub winner: Option<usize>,
-    // 试算、派发和写库草稿共享历史。只有追加或修订对应记录时才分离。
-    pub exits: Arc<Vec<ExitReceipt>>,
+    // 仅保留待核销的保护份额。委托历史从账户按归属读取。
+    pub reserved: std::collections::BTreeMap<String, Share>,
+    pub exit_seq: u64,
     pub fills: Arc<Vec<pb::ConditionalFill>>,
     pub events: Arc<Vec<pb::ConditionalEvent>>,
     pub average: Option<f64>,
@@ -134,7 +128,7 @@ pub struct Group {
     // 清仓成交不属于条件退出，不能占用子单的限量，也不能伪造退出逐笔。
     pub cleared: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cleared_today: Option<(String, f64)>,
+    pub reduced_today: Option<(String, f64)>,
     pub reason: String,
     pub clear_id: String,
     // 只在重启核对旧清仓时从账户成交表读取。不会随保护组写回，也不跨执行复用。
@@ -145,9 +139,9 @@ pub struct Group {
     pub exit_issue: Option<String>,
     pub bound_key: String,
     pub price_since: i64,
-    pub lots: ExitRules,
+    pub trade_n: u8,
+    pub split: bool,
     pub assigned_today: Option<(String, f64)>,
-    pub cancel_rejected: bool,
 }
 
 pub fn fill_ms(time: &str) -> Option<i64> {
@@ -191,26 +185,6 @@ fn deadline(rule: &Rule, market: MarketSchedule, symbol: &str, start: i64) -> Re
     Ok(due)
 }
 
-pub struct Origin<'a> {
-    pub now: i64,
-    pub market: MarketSchedule,
-    pub symbol: &'a str,
-    pub long: bool,
-    pub tick: f64,
-    pub execution: &'a str,
-    pub bound_key: &'a str,
-    pub quantity: f64,
-    pub position_price: Option<f64>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ExitRules {
-    pub step: f64,
-    pub minimum: f64,
-    pub maximum: Option<f64>,
-    pub trade_n: u8,
-    pub split: bool,
-}
-
 impl Order {
     pub(super) fn config(&self) -> &serde_json::Value {
         static DEFAULT: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(
@@ -219,47 +193,40 @@ impl Order {
         self.algorithm.as_ref().unwrap_or(&DEFAULT)
     }
 }
-impl ExitRules {
-    // 合约规格可持久化，账户限额只在本次校验和拆单时使用。
-    pub fn order_lots(&self) -> axile_accounting::engine::OrderLots {
-        axile_accounting::engine::OrderLots {
-            step: self.step,
-            minimum: axile_accounting::sizing::QuantityMinimum {
-                reduce: Some(self.minimum),
-                ..Default::default()
-            },
-            max: self.maximum,
-        }
-    }
-    pub fn slice(&self, total: f64, free: f64, cap: Option<u64>) -> Result<f64> {
-        self.order_lots()
-            .capped(cap)
-            .next_close(total, free)
-            .map_err(|e| {
-                if free < total {
-                    Error::unavailable(e.message)
-                } else {
-                    Error::invalid(e.message)
-                }
-            })
-    }
-}
 impl Plan {
-    pub fn prepare(self, ctx: Origin<'_>, lots: ExitRules, cap: Option<u64>) -> Result<Group> {
-        lots.slice(ctx.quantity, ctx.quantity, cap)?;
-        let start = self.signal_ms.unwrap_or(ctx.now);
-        let attached = ctx.position_price.is_none();
+    pub(super) fn prepare(
+        self,
+        account: &Account,
+        owner: &str,
+        symbol: &str,
+        tick: f64,
+        rules: CloseRules,
+        source: Protection<'_>,
+    ) -> Result<Group> {
+        let (long, quantity, average, key) = match source {
+            Protection::Entry(key, sub) => (sub.buy, sub.quantity, None, key),
+            Protection::Position(long, quantity, price) => (long, quantity, Some(price), ""),
+        };
+        let now = account.clock.ms();
+        let lots = rules.lots.capped(account.order_cap(symbol)?);
+        let check = |qty| {
+            lots.next_close(qty, qty)
+                .map_err(|e| Error::invalid(e.message))
+        };
+        check(quantity)?;
+        let start = self.signal_ms.unwrap_or(now);
+        let attached = average.is_none();
         if self.id.trim().is_empty()
             || self.id.len() > 120
             || self.rules.is_empty()
             || self.rules.len() > 32
             || start <= 0
-            || start > ctx.now
-            || ctx.now - start > 31 * 86400_000
-            || !valid(ctx.tick)
-            || !valid(ctx.quantity)
-            || self.expires_ms.is_some_and(|t| t <= ctx.now)
-            || ctx.position_price.is_some_and(|p| !valid(p))
+            || start > now
+            || now - start > 31 * 86400_000
+            || !valid(tick)
+            || !valid(quantity)
+            || self.expires_ms.is_some_and(|t| t <= now)
+            || average.is_some_and(|p| !valid(p))
         {
             return Err(Error::invalid("条件单编号、数量、价格、信号或有效期无效"));
         }
@@ -268,16 +235,16 @@ impl Plan {
         let mut has_cancel = false;
         for (i, r) in self.rules.iter().enumerate() {
             if let Some(qty) = r.quantity {
-                lots.slice(qty, qty, cap)?;
+                check(qty)?;
             }
             let timed = matches!(r.kind, Kind::ExitAt | Kind::CancelEntry);
-            if r.quantity.is_some_and(|n| !valid(n) || n > ctx.quantity)
+            if r.quantity.is_some_and(|n| !valid(n) || n > quantity)
                 || !match r.kind {
                     Kind::TakeProfit | Kind::StopLoss => {
                         r.ticks.is_some_and(|n| n > 0) && r.price.is_none()
                     }
                     Kind::Above | Kind::Below => {
-                        r.price.is_some_and(|p| aligned(p, ctx.tick)) && r.ticks.is_none()
+                        r.price.is_some_and(|p| aligned(p, tick)) && r.ticks.is_none()
                     }
                     _ => r.price.is_none() && r.ticks.is_none(),
                 }
@@ -289,9 +256,9 @@ impl Plan {
                 return Err(Error::invalid("条件与价格、时间或保护数量不匹配"));
             }
             let due_ms = timed
-                .then(|| deadline(r, ctx.market, ctx.symbol, start))
+                .then(|| deadline(r, account.market_schedule, symbol, start))
                 .transpose()?;
-            if attached && due_ms.is_some_and(|d| d <= ctx.now) {
+            if attached && due_ms.is_some_and(|d| d <= now) {
                 return Err(Error::invalid("主单已超过撤单或退出时间"));
             }
             if r.kind == Kind::CancelEntry {
@@ -331,44 +298,45 @@ impl Plan {
         };
         let mut g = Group {
             id: self.id,
-            symbol: ctx.symbol.into(),
-            long: ctx.long,
-            tick: ctx.tick,
-            execution: ctx.execution.into(),
+            symbol: symbol.into(),
+            long,
+            tick,
+            execution: owner.into(),
             basis: self.basis,
             expires_ms: self.expires_ms,
             revision: 0,
             relation: relation.into(),
             orders,
             parent: String::new(),
-            entry_key: String::new(),
+            entry_key: key.into(),
             entry_done: !attached,
-            entry_limit: ctx.quantity,
+            entry_limit: quantity,
             uncertain_cancel: None,
             awaiting_fills: false,
             winner: None,
-            exits: Default::default(),
+            reserved: Default::default(),
+            exit_seq: 0,
             fills: Default::default(),
             events: Default::default(),
-            average: ctx.position_price,
-            opened: if attached { 0. } else { ctx.quantity },
+            average,
+            opened: if attached { 0. } else { quantity },
             closed: 0.,
             cleared: 0.,
-            cleared_today: None,
+            reduced_today: None,
             reason: String::new(),
             clear_id: String::new(),
             restored_clear: None,
             clear_pending: false,
             shortfall: None,
             exit_issue: None,
-            bound_key: ctx.bound_key.into(),
-            price_since: ctx.now,
-            lots,
+            bound_key: account.key.clone(),
+            price_since: now,
+            trade_n: rules.trade_n,
+            split: rules.split,
             assigned_today: None,
-            cancel_rejected: false,
         };
-        g.log(ctx.now, "创建保护组");
-        g.reprice(ctx.now);
+        g.log(now, "创建保护组");
+        g.reprice(now);
         Ok(g)
     }
 }
@@ -394,10 +362,8 @@ impl Group {
     pub fn pending_reason(&self) -> Option<&str> {
         if self.awaiting_fills {
             Some("委托累计量与逐笔成交尚未核清")
-        } else if self.cancel_rejected {
-            Some("柜台拒绝撤单，请核对原委托，等待终态前不重复撤单")
         } else if self.uncertain_cancel.is_some() {
-            Some("撤单结果未知，保留保护并禁止重复退出")
+            Some("等待原委托终态和撤中成交，禁止重复撤单")
         } else if let Some(reason) = self.exit_issue.as_deref().or(self.shortfall.as_deref()) {
             Some(reason)
         } else if self.clear_pending {
@@ -419,21 +385,8 @@ impl Group {
             self.orders[i].state = State::Blocked
         }
     }
-    // 同一执行腿可有多笔在途。逐笔核销，每个柜台编号只使用自己的授权量。
-    pub(super) fn live_exits(&self) -> impl Iterator<Item = &ExitReceipt> {
-        self.exits.iter().filter(|e| !e.terminal)
-    }
-    fn outstanding(&self, e: &ExitReceipt) -> f64 {
-        let filled: f64 = self
-            .fills
-            .iter()
-            .filter(|f| !f.opening && Some(&f.order_id) == e.order_id.as_ref())
-            .map(|f| f.quantity)
-            .sum();
-        (e.quantity - filled).max(0.)
-    }
     pub(super) fn pending(&self) -> f64 {
-        self.live_exits().map(|e| self.outstanding(e)).sum()
+        self.reserved.values().map(|s| s.quantity).sum()
     }
     pub(super) fn awaiting_report(&self) -> bool {
         self.awaiting_fills || self.uncertain_cancel.is_some()
@@ -443,7 +396,7 @@ impl Group {
         self.entry_done
             && self.reason.is_empty()
             && !self.awaiting_report()
-            && self.live_exits().next().is_none()
+            && self.reserved.is_empty()
     }
     fn reconciled(&self) -> bool {
         self.settled() && !self.blocked()
@@ -627,7 +580,7 @@ impl Group {
         }
     }
 
-    // 推送与回放共用一次判定。未命中时不复制历史成交、退出委托和日志。
+    // 推送与回放共用一次判定。未命中时不复制保护组。
     pub fn decision(&self, now: i64, quote: Option<(i64, f64)>) -> Option<Self> {
         if !self.can_monitor()
             || self.winner.is_some()
@@ -699,18 +652,10 @@ impl Group {
         self.can_monitor() && !self.awaiting_report()
     }
     // 只有尚能报撤单的组需要重试。结果未知等账本，明确拒绝的退出不自动重报。
-    pub(super) fn dispatch_at(&self, now: i64) -> Option<i64> {
-        if self.cancel_due(now) {
-            return self.ready_to_act().then_some(now);
-        }
-        self.winner
-            .filter(|_| self.can_monitor() && self.reconciled() && self.remaining() > EPS)
-            .map(|_| {
-                self.exits
-                    .last()
-                    .filter(|e| e.not_sent)
-                    .map_or(now, |e| e.created_ms + 5000)
-            })
+    pub(super) fn needs_action(&self, now: i64) -> bool {
+        self.ready_to_act()
+            && (self.cancel_due(now)
+                || self.winner.is_some() && self.reconciled() && self.remaining() > EPS)
     }
     pub fn cancel_due(&self, now: i64) -> bool {
         !self.entry_done
@@ -724,6 +669,6 @@ impl Group {
     }
     pub(super) fn exit_key(&self) -> Option<String> {
         self.winner
-            .map(|i| format!("{}:{}", self.orders[i].id, self.exits.len() + 1))
+            .map(|i| format!("{}:{}", self.orders[i].id, self.exit_seq + 1))
     }
 }

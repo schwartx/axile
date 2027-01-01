@@ -489,6 +489,7 @@ impl Broker {
                 e.details["cancel_unknown"] = json!(true);
                 "unknown"
             } else {
+                e.details["cancel_not_sent"] = json!(!book.lock().session.cancel_sent(key));
                 "blocked"
             };
             book.lock().record_failure((

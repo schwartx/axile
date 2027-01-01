@@ -38,6 +38,7 @@ pub(in crate::runtime) struct Exit {
     pub tick: f64,
     pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
     pub today_first: Option<bool>,
+    pub lots: axile_accounting::engine::OrderLots,
     pub day: String,
 }
 
@@ -67,7 +68,8 @@ impl Account {
     ) -> Result<()> {
         let row = self.broker()?.specs(&[symbol.to_owned()])?.remove(symbol);
         let contracts = pricing::Contracts::load(self, std::iter::once(symbol))?;
-        let (_, lots) = contracts.exit(symbol, row.as_ref(), Some(tick))?;
+        let (_, close) = contracts.exit(symbol, row.as_ref(), Some(tick))?;
+        let lots = close.lots;
         let cap = self.order_cap(symbol)?;
         let policy = pricing::close_policy(&self.config.lock().unwrap())?;
         let mut rules = contracts.order_rules(
@@ -79,18 +81,18 @@ impl Account {
             &policy,
         )?;
         if !rules.offset {
-            for lot in rules.lots.get_or_insert([lots.order_lots(); 2]) {
+            for lot in rules.lots.get_or_insert([lots; 2]) {
                 *lot = lot.capped(cap);
             }
         }
         rules.step = Some(lots.step);
-        rules.min_quantity.reduce = Some(lots.minimum);
+        rules.min_quantity = lots.minimum;
         let today_first = rules
             .close
             .as_ref()
             .filter(|p| p.split)
             .and_then(|p| p.today_first);
-        let (request, day) = self.exit_request(id, today_first, cap)?;
+        let (request, day) = self.exit_request(id, today_first, lots.capped(cap))?;
         let exit = Exit {
             symbol: symbol.into(),
             generation,
@@ -98,6 +100,7 @@ impl Account {
             model: state.parameter_model.clone(),
             instrument: row.map(|r| (r, cap)),
             today_first,
+            lots,
             day,
         };
         let at = self.clock.shanghai();

@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::price::validation::Validation;
-use axile_accounting::{activity, resident::Key};
+use axile_accounting::resident::Key;
 use std::collections::BTreeSet;
 
 // 到达时判断该帧是否有效，成交时间决定它适用的保护数量。委托价格仍在发送前重新查询。
@@ -11,27 +11,11 @@ pub(super) struct Observation {
 }
 
 const PRICE_LIMIT: usize = 8192;
-const EXIT_CHECK_MS: i64 = 30_000;
 
 impl Book {
-    fn ready_groups(&self) -> impl Iterator<Item = &Group> {
-        self.groups
-            .values()
-            .filter(|g| !self.sending.contains(&g.id) && !self.recovering.contains_key(&g.symbol))
-    }
-
-    pub(super) fn dispatch_at(&self, g: &Group, now: i64) -> Option<i64> {
-        if self.running.contains_key(&g.id)
+    pub(super) fn busy(&self, g: &Group) -> bool {
+        self.running.contains_key(&g.id)
             || g.entry_done && self.running.values().any(|s| *s == g.symbol)
-        {
-            return None;
-        }
-        let at = g.dispatch_at(now)?;
-        Some(
-            self.waits
-                .get(&g.id)
-                .map_or(at, |(until, _)| at.max(*until)),
-        )
     }
 
     fn price_session(&mut self, generation: u64) {
@@ -60,8 +44,8 @@ impl Book {
             .filter(|g| &g.symbol == symbol && g.can_monitor())
         {
             if g.winner.is_some() {
-                wake |= self.waits.contains_key(&g.id)
-                    && self.dispatch_at(g, at).is_some_and(|t| t <= at);
+                wake |=
+                    self.waits.get(&g.id).is_some_and(|(until, _)| *until <= at) && !self.busy(g);
                 continue;
             }
             let Ok(price) = g.checked_price(q, v) else {
@@ -157,7 +141,7 @@ impl Group {
             prices.clear();
             self.block(now, "本组行情积压超限，需重新核对触发条件");
         }
-        self.reconcile_with_prices(&account.ledger.lock(), now, &mut prices);
+        self.reconcile(&account.ledger.lock(), now, &mut prices);
         // 主单逐笔不齐时还不能确定每一帧对应的保护数量和触发价。
         if self.awaiting_fills && !self.entry_done {
             if !prices.is_empty() {
@@ -175,17 +159,30 @@ impl Group {
         book: &Resident,
         now: i64,
         id: &str,
-        exit: Option<&model::ExitReceipt>,
+        exit: Option<&mut model::Share>,
         prices: &mut VecDeque<Observation>,
     ) -> bool {
         let key = (self.symbol.clone(), id.to_owned());
         let opening = exit.is_none();
         let side = axile_accounting::engine::OrderSide::from_order(opening == self.long, !opening);
-        let (owner, qty) = match exit {
+        let credited = self
+            .fills
+            .iter()
+            .filter(|f| f.order_id == id && f.opening == opening);
+        let (owner, qty) = match exit.as_ref() {
             None => (self.execution.clone(), self.entry_limit),
-            Some(e) => (format!("exit:{}", self.id), e.quantity),
+            Some(s) => (
+                format!("exit:{}", self.id),
+                s.quantity + credited.clone().map(|f| f.quantity).sum::<f64>(),
+            ),
         };
-        let (status, mut trades) = match book.confirmed_order(&key, &owner, side, qty) {
+        let mut settlement = match book.confirmed_order(
+            &key,
+            &owner,
+            side,
+            qty,
+            credited.map(|f| (f.trade_id.as_str(), f.quantity, f.price)),
+        ) {
             Ok(Some(report)) => report,
             Ok(None) => {
                 self.awaiting_fills = true;
@@ -197,24 +194,12 @@ impl Group {
             }
         };
         if opening && !prices.is_empty() {
-            trades.sort_by_key(|(_, (_, time, ..), _)| model::fill_ms(time));
+            settlement
+                .fills
+                .sort_by_key(|(_, (_, time, ..))| model::fill_ms(time));
         }
-        // 账本已按委托关联和去重。重启后只需与本单已入组的审计逐笔比对。
-        let history = self.fills.clone();
-        let mut saved: HashMap<_, _> = history
-            .iter()
-            .filter(|f| f.order_id == id)
-            .map(|f| (f.trade_id.as_str(), (f.opening, f.quantity, f.price)))
-            .collect();
-        for ((_, day, exchange, trade), (order, time, quantity, price, _), _) in trades {
-            let trade_id = format!("{day}/{exchange}/{trade}");
-            if let Some(prior) = saved.remove(trade_id.as_str()) {
-                if prior != (opening, quantity, price) {
-                    self.block(now, "同一成交回报内容冲突");
-                    return false;
-                }
-                continue;
-            }
+        let before = self.closed;
+        for (trade_id, (order, time, quantity, price, _)) in settlement.fills {
             // 同批中较早的行情属于上一次成交均价，先判定它，再重算阈值。
             if opening && !prices.is_empty() {
                 let boundary = model::fill_ms(&time).unwrap_or(now);
@@ -235,26 +220,26 @@ impl Group {
                 return false;
             }
         }
-        if !activity::terminal(status) {
-            return false;
+        if let Some(share) = exit {
+            if share.offset == "close_today" && self.closed > before {
+                let Ok(day) = crate::runtime::schedule::trading_day(crate::runtime::clock::local(
+                    share.created_ms * 1000,
+                )) else {
+                    self.block(now, "平今成交交易日未核清");
+                    return false;
+                };
+                self.reduce_today(day, self.closed - before);
+            }
+            share.quantity = settlement.outstanding.unwrap_or_default();
         }
-        if !saved.is_empty() {
-            self.block(now, "核销过的成交不在账户逐笔中");
-            return false;
-        }
-        // 算法撤单、改报及清仓撤单仍由后续委托或清仓成交核销。
-        let recalled = status == activity::CANCELED;
-        if !opening && status != activity::FILLED && !recalled && self.remaining() > EPS {
+        if !opening && settlement.failed && self.remaining() > EPS {
             let reason = format!("退出委托 {id} 未全部成交，剩余 {} 待核对", self.remaining());
             self.log(now, &reason);
             self.exit_issue = Some(reason);
         }
-        true
+        settlement.outstanding.is_none()
     }
-    pub(super) fn reconcile(&mut self, book: &Resident, now: i64) {
-        self.reconcile_with_prices(book, now, &mut VecDeque::new())
-    }
-    fn reconcile_with_prices(
+    pub(super) fn reconcile(
         &mut self,
         book: &Resident,
         now: i64,
@@ -266,7 +251,6 @@ impl Group {
             if book.account.order_ready(&key) {
                 self.log(now, format!("已确认撤单终态 {id}"));
                 self.uncertain_cancel = None;
-                self.cancel_rejected = false;
             }
         }
         if !self.entry_done {
@@ -278,39 +262,20 @@ impl Group {
                 self.entry_terminal(now)
             }
         }
-        let exits = self.exits.clone();
-        for (i, intent) in exits.iter().enumerate().filter(|(_, e)| !e.terminal) {
-            let Some(id) = &intent.order_id else {
-                self.block(now, "退出委托回执未知，禁止重发");
-                return;
-            };
-            if self.collect(book, now, id, Some(intent), prices) {
-                Arc::make_mut(&mut self.exits)[i].terminal = true;
+        for (id, mut share) in std::mem::take(&mut self.reserved) {
+            if !self.collect(book, now, &id, Some(&mut share), prices) {
+                self.reserved.insert(id, share);
             }
-            if let Some(i) = self
-                .winner
-                .filter(|_| self.closed > EPS && self.reason.is_empty())
-            {
-                self.orders[i].state = State::Partial;
-            }
+        }
+        if let Some(i) = self
+            .winner
+            .filter(|_| self.closed > EPS && self.reason.is_empty())
+        {
+            self.orders[i].state = State::Partial;
         }
         if self.winner.is_some() && self.remaining() <= EPS && self.clear_id.is_empty() {
             self.finish(now, State::Invalidated, "保护数量已平仓")
         }
-    }
-    pub(super) fn overdue_exit(&self, now: i64) -> Option<&model::ExitReceipt> {
-        self.live_exits()
-            .find(|e| now - e.created_ms >= EXIT_CHECK_MS)
-    }
-    // Driver 接管执行中的退出。结束后遗留的委托立即交给账户补查，无须第二套超时调度。
-    fn check_keys(&self, restore: bool) -> impl Iterator<Item = Key> + '_ {
-        let all = restore || self.awaiting_fills;
-        let parent = (all && !self.entry_done && !self.parent.is_empty()).then_some(&self.parent);
-        parent
-            .into_iter()
-            .chain(self.live_exits().filter_map(|e| e.order_id.as_ref()))
-            .chain(&self.uncertain_cancel)
-            .map(|id| (self.symbol.clone(), id.clone()))
     }
     pub(super) fn checked_price(&self, q: &PriceData, v: &Validation) -> Result<f64> {
         if q.valuation_reference || q.price_tick.is_some_and(|n| (n - self.tick).abs() > EPS) {
@@ -338,11 +303,8 @@ impl Group {
         Ok(price)
     }
 }
-#[derive(Default)]
-pub(super) struct Recovery {
-    failed: BTreeMap<String, String>,
-    rules: HashMap<String, ExitRules>,
-}
+// 一次扫描汇总每个受保护合约。只在恢复期间要求重新核验合约规格。
+type Protected = HashMap<String, Option<f64>>;
 
 impl Account {
     fn conditional_status(&self, state: &str, reason: &str) {
@@ -354,73 +316,79 @@ impl Account {
         }
     }
     // 只贡献保护组知道的关联单号。委托缺口、查询额度和资产校准由账户统一处理。
-    pub(in crate::runtime) fn protection_keys(
-        &self,
-        keys: &mut BTreeSet<Key>,
-    ) -> (HashSet<String>, bool) {
-        let b = self.conditional.book.lock().unwrap();
-        let mut symbols = HashSet::new();
-        if b.status != "running" {
-            return (symbols, false);
-        }
-        for g in b
-            .groups
-            .values()
-            .filter(|g| g.bound_key == self.key && !b.sending.contains(&g.id))
-        {
-            let restore = b.recovering.contains_key(&g.symbol);
-            if restore || !b.running.contains_key(&g.id) {
-                keys.extend(g.check_keys(restore));
+    pub(in crate::runtime) fn protection_keys(&self, keys: &mut BTreeSet<Key>) -> Protected {
+        let mut b = self.conditional.book.lock().unwrap();
+        let mut symbols = Protected::new();
+        if b.status == "running" {
+            let Book {
+                groups,
+                recovering,
+                running,
+                sending,
+                ..
+            } = &mut *b;
+            for g in groups.values() {
+                let restore = recovering.get(&g.symbol).is_some_and(|s| s.is_err());
+                let tick = symbols
+                    .entry(g.symbol.clone())
+                    .or_insert(restore.then_some(g.tick));
+                // 若同一合约还在交接或有归属冲突，整组合约继续阻断。
+                if g.bound_key != self.key || tick.is_some_and(|t| (t - g.tick).abs() > EPS) {
+                    recovering.insert(g.symbol.clone(), Err("保护组账户或最小价位不一致".into()));
+                    *tick = None;
+                    continue;
+                }
+                if sending.contains(&g.id) {
+                    *tick = None;
+                    continue;
+                }
+                if !restore && running.contains_key(&g.id) {
+                    continue;
+                }
+                // Driver 结束后的在途委托和撤单都由账户继续核对。
+                let parent =
+                    (!g.entry_done && !g.parent.is_empty() && (restore || g.awaiting_fills))
+                        .then_some(&g.parent);
+                for id in parent
+                    .into_iter()
+                    .chain(g.reserved.keys())
+                    .chain(&g.uncertain_cancel)
+                {
+                    keys.insert((g.symbol.clone(), id.clone()));
+                }
             }
-            symbols.insert(g.symbol.clone());
         }
-        (symbols, !b.recovering.is_empty() && b.repaired.is_none())
+        symbols
     }
 
-    // 账户已核对委托与持仓。恢复触发前只需重读保护价与份额使用的合约规格。
     pub(in crate::runtime) fn resume_protection(
         &self,
+        symbols: Protected,
         mut failed: BTreeMap<String, String>,
         generation: u64,
     ) -> Result<()> {
         self.check_protection_generation(generation)?;
-        let mut symbols = BTreeMap::new();
-        {
-            let b = self.conditional.book.lock().unwrap();
-            failed.retain(|s, _| b.recovering.contains_key(s));
-            for g in b
-                .groups
-                .values()
-                .filter(|g| g.bound_key == self.key && b.recovering.contains_key(&g.symbol))
-            {
-                let tick = symbols.entry(g.symbol.clone()).or_insert(g.tick);
-                if (*tick - g.tick).abs() > EPS {
-                    failed.insert(g.symbol.clone(), "同合约保护组最小价位不一致".into());
-                } else if b.sending.contains(&g.id) {
-                    failed.insert(g.symbol.clone(), "等待报单回执".into());
-                }
-            }
-            symbols.retain(|s, _| !failed.contains_key(s));
-        }
-        let mut rules = HashMap::new();
         for (symbol, tick) in symbols {
-            if self.ledger.lock().reconciled_position(&symbol).is_none() {
-                failed.insert(symbol, "等待持仓、委托和逐笔成交核清".into());
-                continue;
-            }
-            match self.instrument_exit_rules(&symbol, Some(tick)) {
-                Ok((_, lots)) => {
-                    rules.insert(symbol, lots);
+            let Some(tick) = tick else { continue };
+            let result = if let Some(reason) = failed.remove(&symbol) {
+                Err(reason)
+            } else if self.ledger.lock().reconciled_position(&symbol).is_none() {
+                Err("等待持仓、委托和逐笔成交核清".into())
+            } else {
+                match self.instrument_exit_rules(&symbol, Some(tick)) {
+                    Ok((_, r)) => Ok((r.trade_n, r.split)),
+                    Err(e) if e.interrupts_recovery() => return Err(e),
+                    Err(e) => Err(e.message),
                 }
-                Err(e) if e.interrupts_recovery() => return Err(e),
-                Err(e) => {
-                    failed.insert(symbol, e.message);
-                }
+            };
+            let mut b = self.conditional.book.lock().unwrap();
+            self.check_protection_generation(generation)?;
+            if let Some(old) = b.recovering.get_mut(&symbol).filter(|v| **v != result) {
+                *old = result;
+                b.changed(self);
+                self.conditional.wake.notify_one();
             }
         }
-        self.check_protection_generation(generation)?;
-        self.conditional.book.lock().unwrap().repaired = Some(Recovery { failed, rules });
-        self.conditional.wake.notify_one();
         Ok(())
     }
 
@@ -476,20 +444,9 @@ impl Account {
             return Ok(None);
         }
         // 补查期间仍阻止同合约下单。使用同一把锁回放暂存行情、核对成交和保护数量，再允许重新授权。
-        let mut rules = HashMap::new();
-        if let Some(mut repaired) = b.repaired.take() {
-            repaired.failed.retain(|s, _| b.recovering.contains_key(s));
-            if b.recovering != repaired.failed {
-                b.recovering = repaired.failed;
-                b.changed(self);
-                self.residents.refresh();
-            }
-            rules = repaired.rules;
-        }
         b.price_session(generation);
         let cursor = self.ledger.read(Resident::change_cursor);
         let changed = b.observed != Some(cursor);
-        // 回执移交会重置游标，恢复成功则通过 rules 强制核对该合约。
         b.observed = Some(cursor);
         let Book {
             groups,
@@ -500,11 +457,16 @@ impl Account {
             ..
         } = &mut *b;
         for (id, prior) in groups.iter() {
-            if sending.contains(id) || recovering.contains_key(&prior.symbol) {
+            let restored = match recovering.get(&prior.symbol) {
+                Some(Err(_)) => continue,
+                Some(Ok(rules)) => Some(*rules),
+                None => None,
+            };
+            if sending.contains(id) {
                 continue;
             }
             if !prices.contains_key(id)
-                && !rules.contains_key(&prior.symbol)
+                && restored.is_none()
                 && prior.bound_key == self.key
                 && !(changed && !prior.settled())
                 && prior.deadline().is_none_or(|t| t > now)
@@ -512,8 +474,8 @@ impl Account {
                 continue;
             }
             let mut g = prior.clone();
-            if let Some(lots) = rules.get(&g.symbol) {
-                g.lots = lots.clone();
+            if let Some((trade_n, split)) = restored {
+                (g.trade_n, g.split) = (trade_n, split);
             }
             let samples = prices
                 .remove(id)
@@ -528,17 +490,37 @@ impl Account {
                 unsaved.push(g);
             }
         }
+        let resumed = recovering.values().any(|state| state.is_ok());
+        recovering.retain(|_, v| v.is_err());
+        if resumed {
+            b.changed(self);
+            self.residents.refresh();
+        }
         b = writer.flush_decisions(b)?;
         if clearing {
             return Ok(None); // 清仓结束由 execution_changed 唤醒。
         }
         let updates = b.check_coverage(self, now, &broker)?;
         b = writer.commit_changes(b, updates, Allocations::new())?;
-        let mut queue = b
-            .ready_groups()
-            .filter(|g| b.dispatch_at(g, now).is_some_and(|t| t <= now))
-            .cloned()
-            .collect::<Vec<_>>();
+        // 行情、账户回报和执行完成均会唤醒。定时只等待条件到点或失败重试。
+        let mut queue = vec![];
+        let mut next = i64::MAX;
+        for g in b
+            .groups
+            .values()
+            .filter(|g| !b.sending.contains(&g.id) && !b.recovering.contains_key(&g.symbol))
+        {
+            if let Some(at) = g.deadline().filter(|t| *t > now) {
+                next = next.min(at);
+            }
+            if !g.needs_action(now) || b.busy(g) {
+                continue;
+            }
+            match b.waits.get(&g.id) {
+                Some((until, _)) if *until > now => next = next.min(*until),
+                _ => queue.push(g.clone()),
+            }
+        }
         drop(b);
         drop(writer);
         queue.sort_by_key(|g| g.entry_done);
@@ -548,6 +530,7 @@ impl Account {
             }
             let id = g.id.clone();
             if let Err(e) = self.dispatch_protection(&broker, generation, g) {
+                next = next.min(now + RETRY_MS);
                 let mut book = self.conditional.book.lock().unwrap();
                 if book
                     .waits
@@ -559,20 +542,10 @@ impl Account {
                 }
             }
         }
-        let book = self.conditional.book.lock().unwrap();
         if changed {
             self.residents.refresh();
         }
-        let mut next = None;
-        for g in book.ready_groups() {
-            let dispatch = book.dispatch_at(g, now);
-            next = next
-                .into_iter()
-                .chain(g.deadline().filter(|t| *t > now))
-                .chain(dispatch.map(|t| t.max(now + 250)))
-                .min();
-        }
-        Ok(next)
+        Ok((next != i64::MAX).then_some(next))
     }
     pub(in crate::runtime) async fn conditional_worker(self: Arc<Self>) {
         let mut previous = None;

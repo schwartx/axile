@@ -3,12 +3,12 @@ mod coordination;
 mod dispatch;
 mod model;
 mod worker;
+use super::execution::pricing::CloseRules;
 use super::{pb, price::PriceData, Account, Error, Result, Topic};
 use axile_accounting::resident::Resident;
 use axile_storage::conditional as store;
-pub(in crate::runtime) use model::ExitRules;
 pub use model::{Basis, Kind, Plan, Rule};
-use model::{Group, Origin, State, EPS};
+use model::{Group, State, EPS};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{
@@ -20,6 +20,13 @@ use store::{Allocation, Allocations};
 use tokio::sync::Notify;
 
 use super::resident::Permit;
+
+const RETRY_MS: i64 = 5_000;
+
+pub(super) enum Protection<'a> {
+    Entry(&'a str, &'a axile_accounting::engine::Submission),
+    Position(bool, f64, f64),
+}
 
 #[derive(Default)]
 pub(super) struct Book {
@@ -33,8 +40,7 @@ pub(super) struct Book {
     observed: Option<(u64, u64, bool)>,
     unsaved: Vec<Group>,
     // 当前连接还未核清的合约。查询失败可重试，不写进保护组的永久阻断原因。
-    recovering: BTreeMap<String, String>,
-    repaired: Option<worker::Recovery>,
+    recovering: BTreeMap<String, std::result::Result<(u8, bool), String>>,
     waits: HashMap<String, (i64, String)>,
     status: String,
     revision: u64,
@@ -82,11 +88,10 @@ impl Book {
     }
 
     fn begin_recovery(&mut self) {
-        self.repaired = None;
         self.recovering = self
             .groups
             .values()
-            .map(|g| (g.symbol.clone(), "等待核对关联委托和成交".into()))
+            .map(|g| (g.symbol.clone(), Err("等待核对关联委托和成交".into())))
             .collect();
     }
 
@@ -97,7 +102,7 @@ impl Book {
             allocations,
             ..Default::default()
         };
-        for (data, staged) in groups {
+        for (data, staged, blocked) in groups {
             let g: Group = serde_json::from_str(&data)?;
             b.allocation(&g.side())?;
             let mut next: Group = match staged {
@@ -107,7 +112,11 @@ impl Book {
             if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
                 return Err(Error::unavailable("保护决策与原组不一致，禁止恢复"));
             }
-            next.apply_receipt(path, id)?;
+            next.restore_receipt(path, id)?;
+            if let Some(at) = blocked {
+                b.waits
+                    .insert(g.id.clone(), (at + RETRY_MS, "等待重试退出".into()));
+            }
             if next != g {
                 b.unsaved.push(next);
             }
@@ -139,7 +148,7 @@ impl Book {
         };
         let reason = (!g.reason.is_empty())
             .then_some(g.reason.as_str())
-            .or_else(|| recovery.map(String::as_str))
+            .or_else(|| recovery.and_then(|s| s.as_ref().err()).map(String::as_str))
             .or_else(|| g.pending_reason())
             .or_else(|| self.waits.get(&g.id).map(|(_, reason)| reason.as_str()))
             .or(warning.as_deref())
@@ -231,19 +240,13 @@ impl<'a> Writer<'a> {
         self.account.conditional.book.lock().unwrap()
     }
 
-    fn commit(&self, b: Locked<'a>, g: Group) -> Result<Locked<'a>> {
-        if g.revision > 0 && b.groups.get(&g.id) == Some(&g) {
-            return Ok(b);
-        }
-        self.commit_changes(b, vec![g], Allocations::new())
-    }
-
     fn commit_changes(
         &self,
         b: Locked<'a>,
-        groups: Vec<Group>,
+        mut groups: Vec<Group>,
         mut changes: Allocations,
     ) -> Result<Locked<'a>> {
+        groups.retain(|g| b.groups.get(&g.id) != Some(g));
         changes.retain(|key, side| b.allocations.get(key) != Some(side));
         if groups.is_empty() && changes.is_empty() {
             return Ok(b);
@@ -437,7 +440,7 @@ impl Engine {
 
 impl Group {
     // 委托号、拒单和发送结果只读账户记录。每次最多一笔回执尚未计入份额。
-    fn apply_receipt(&mut self, path: &str, account: i64) -> Result<bool> {
+    fn restore_receipt(&mut self, path: &str, account: i64) -> Result<bool> {
         let entry = !self.entry_done && self.parent.is_empty();
         let (owner, key) = if entry {
             (self.execution.clone(), self.entry_key.clone())
@@ -452,13 +455,18 @@ impl Group {
             }
             return Ok(false);
         };
+        self.apply_receipt(row)?;
+        Ok(true)
+    }
+
+    fn apply_receipt(&mut self, row: serde_json::Value) -> Result<()> {
         let now = row["created_ms"]
             .as_i64()
             .ok_or_else(|| Error::invalid("缺少委托时间"))?;
         let rejected = row["state"] == "rejected";
         let why = row["reason"].as_str().unwrap_or_default();
         self.awaiting_fills |= row["state"] == "unknown" || row["state"] == "sending";
-        if entry {
+        if !self.entry_done && self.parent.is_empty() {
             if rejected {
                 self.entry_done = true;
                 self.finish(now, State::Invalidated, why);
@@ -467,25 +475,34 @@ impl Group {
                 self.log(now, format!("主单回执 {}", self.parent));
             }
         } else {
-            let mut exit: model::ExitReceipt = serde_json::from_value(row.clone())?;
-            exit.not_sent = rejected || row["state"] == "blocked";
-            exit.terminal = exit.not_sent;
-            if rejected {
-                self.exit_issue = Some(format!("退出未成功，保留剩余风险 · {why}"));
-            }
-            if !exit.not_sent {
-                self.orders[self.winner.unwrap()].state = State::Executing;
-            }
+            self.exit_seq += 1;
+            let intent = row["id"].as_str().unwrap_or_default();
             self.log(
                 now,
                 format!(
-                    "退出 {} · {} × {} {why}",
-                    exit.id, exit.quantity, exit.price
+                    "退出 {intent} · {} × {} {why}",
+                    row["quantity"], row["price"]
                 ),
             );
-            Arc::make_mut(&mut self.exits).push(exit);
+            if rejected {
+                self.exit_issue = Some(format!("退出未成功，保留剩余风险 · {why}"));
+            } else if row["state"] != "blocked" {
+                let Some(id) = row["order_id"].as_str().filter(|s| !s.is_empty()) else {
+                    self.block(now, "退出委托回执未知，禁止重发");
+                    return Ok(());
+                };
+                if self.split && row["offset"].as_str().is_none_or(str::is_empty) {
+                    return Err(Error::unavailable("退出今昨仓未核清"));
+                }
+                let active = self
+                    .winner
+                    .ok_or_else(|| Error::unavailable("退出缺少触发依据"))?;
+                self.orders[active].state = State::Executing;
+                self.reserved
+                    .insert(id.to_owned(), serde_json::from_value(row)?);
+            }
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -544,13 +561,17 @@ impl Account {
                 }
             };
             let latest = price();
-            let warning = g.overdue_exit(now / 1000).map(|e| {
-                format!(
-                    "退出委托 {} 已等待 {} 秒，仍在核对",
-                    e.order_id.as_deref().unwrap_or(&e.id),
-                    (now / 1000 - e.created_ms) / 1000
-                )
-            });
+            let warning = g
+                .reserved
+                .iter()
+                .find(|(_, s)| now / 1000 - s.created_ms >= 30_000)
+                .map(|(id, e)| {
+                    format!(
+                        "退出委托 {} 已等待 {} 秒，仍在核对",
+                        id,
+                        (now / 1000 - e.created_ms) / 1000
+                    )
+                });
             match latest {
                 Ok(value) => (value, warning),
                 Err(e) => (None, warning.or(Some(e.message))),
@@ -576,7 +597,12 @@ impl Account {
             let prices = self.protection_prices();
             let b = self.conditional.book.lock().unwrap();
             if let Some(g) = b.groups.get(id) {
-                return Ok(Some(serde_json::to_value(b.describe(g, prices(g))?)?));
+                let mut doc = serde_json::to_value(b.describe(g, prices(g))?)?;
+                let count = g.exit_seq;
+                drop(b);
+                doc["exits"] =
+                    serde_json::from_str(&store::exits(&self.path, self.account_id, id, count)?)?;
+                return Ok(Some(doc));
             }
         }
         store::archived(&self.path, self.account_id, id)?
@@ -584,11 +610,11 @@ impl Account {
             .map(|s| serde_json::from_str(s).map_err(Into::into))
             .transpose()
     }
-    fn update_group<T>(
+    fn update_group(
         &self,
         id: &str,
-        f: impl FnOnce(&Book, &mut Group) -> Result<T>,
-    ) -> Result<T> {
+        f: impl FnOnce(&Book, &mut Group) -> Result<()>,
+    ) -> Result<()> {
         let writer = self.protection_writer();
         let b = writer.book();
         let mut g = b
@@ -596,44 +622,22 @@ impl Account {
             .get(id)
             .cloned()
             .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
-        let output = f(&b, &mut g)?;
-        drop(writer.commit(b, g)?);
-        Ok(output)
+        f(&b, &mut g)?;
+        writer
+            .commit_changes(b, vec![g], Allocations::new())
+            .map(drop)
     }
-    pub(super) fn protect_position(
+    pub(super) fn protect(
         &self,
         owner: &str,
         permit: &Permit,
         symbol: &str,
-        long: bool,
-        quantity: f64,
-        average: f64,
         tick: f64,
-        (plan, lots): (Plan, ExitRules),
-    ) -> Result<()> {
-        self.current()?;
-        if !self.ready()? {
-            return Err(Error::unavailable("账户尚未就绪"));
-        }
-        let g = plan.prepare(
-            Origin {
-                now: self.clock.ms(),
-                market: self.market_schedule,
-                symbol,
-                long,
-                tick,
-                execution: owner,
-                bound_key: &self.key,
-                quantity,
-                position_price: Some(average),
-            },
-            lots,
-            self.order_cap(symbol)?,
-        )?;
-        self.register_group(permit, g)
-    }
-
-    fn register_group(&self, permit: &Permit, mut group: Group) -> Result<()> {
+        (plan, rules): (Plan, CloseRules),
+        source: Protection<'_>,
+    ) -> Result<String> {
+        let mut group = plan.prepare(self, owner, symbol, tick, rules, source)?;
+        let id = group.id.clone();
         let algorithms = (self.strategy.algorithms)();
         let model = self.broker()?.state()?.parameter_model;
         for rule in group.orders.iter().filter(|o| o.kind != Kind::CancelEntry) {
@@ -652,7 +656,7 @@ impl Account {
         let changes = [(group.side(), allocation)].into();
         drop(writer.commit_changes(b, vec![group], changes)?);
         self.conditional.wake.notify_one();
-        Ok(())
+        Ok(id)
     }
 
     pub(super) fn cancel_protection(&self, owner: &str, permit: &Permit, id: &str) -> Result<()> {
@@ -670,40 +674,6 @@ impl Account {
         self.conditional.wake.notify_one();
         Ok(())
     }
-    pub(super) fn attach(
-        &self,
-        (plan, lots): (Plan, ExitRules),
-        owner: &str,
-        key: &str,
-        permit: &Permit,
-        symbol: &str,
-        tick: f64,
-        sub: &axile_accounting::engine::Submission,
-    ) -> Result<String> {
-        if sub.offset != "open" || sub.parent.is_some() {
-            return Err(Error::invalid("只有新开仓主单可关联条件单"));
-        }
-        let mut g = plan.prepare(
-            Origin {
-                now: self.clock.ms(),
-                market: self.market_schedule,
-                symbol,
-                long: sub.buy,
-                tick,
-                execution: owner,
-                bound_key: &self.key,
-                quantity: sub.quantity,
-                position_price: None,
-            },
-            lots,
-            self.order_cap(symbol)?,
-        )?;
-        g.entry_key = key.into();
-        let id = g.id.clone();
-        self.register_group(permit, g)?;
-        Ok(id)
-    }
-
     pub(super) fn authorize_strategy_order(
         &self,
         permit: &Permit,
@@ -730,19 +700,36 @@ impl Account {
         }
         begin(&mut ledger)
     }
-    pub(in crate::runtime) fn protection_receipt(&self, id: &str) -> Result<()> {
+    // 持有账户委托写锁时已无发送线程。遗留的交接只能按原请求号补读，不能再报单。
+    pub(in crate::runtime) fn recover_protection_receipts(&self) -> Result<()> {
+        let ids = self.conditional.book.lock().unwrap().sending.clone();
+        for id in ids {
+            self.protection_receipt(&id, None)?;
+        }
+        Ok(())
+    }
+    pub(in crate::runtime) fn protection_receipt(
+        &self,
+        id: &str,
+        row: Option<serde_json::Value>,
+    ) -> Result<()> {
         let writer = self.protection_writer();
-        let mut b = writer.book();
+        let b = writer.book();
+        if !b.sending.contains(id) {
+            return Err(Error::unavailable("保护组没有待交接的回执"));
+        }
         let mut g = b
             .groups
             .get(id)
             .cloned()
             .ok_or_else(|| Error::missing("保护组已失效"))?;
         drop(b);
-        if !g.apply_receipt(&self.path, self.account_id)? {
+        if let Some(receipt) = row {
+            g.apply_receipt(receipt)?;
+        } else if !g.restore_receipt(&self.path, self.account_id)? {
             return Err(Error::unavailable("缺少账户委托回执，禁止重报"));
         }
-        b = writer.book();
+        let mut b = writer.book();
         b.sending.remove(id);
         b.observed = None;
         b.unsaved.push(g);

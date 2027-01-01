@@ -1,9 +1,9 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
 use super::price::{validation::Validation, PriceData};
-use crate::runtime::{catalog::InstrumentRules, conditional::ExitRules};
+use crate::runtime::catalog::InstrumentRules;
 use crate::{futures_close::FuturesClosePolicy, pb::Instrument, runtime::Account};
 use axile_accounting::assets::{Conversion, Header};
-use axile_accounting::engine::Rules;
+use axile_accounting::engine::{OrderLots, Rules};
 use axile_accounting::sizing::{QuantityMinimum, Sizing, Specification};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -78,24 +78,17 @@ impl Account {
         &self,
         symbol: &str,
         known_tick: Option<f64>,
-    ) -> crate::runtime::Result<(f64, ExitRules)> {
+    ) -> crate::runtime::Result<(f64, CloseRules)> {
         let rows = self.broker()?.specs(&[symbol.to_owned()])?;
         Contracts::load(self, std::iter::once(symbol))?.exit(symbol, rows.get(symbol), known_tick)
     }
 }
 
-impl ExitRules {
-    // 只保留交易所的平仓限制，账户上限在每次发送前另行读取。
-    fn futures(row: Option<&Instrument>) -> Self {
-        let (minimum, maximum) = row.map(|r| r.bounds(false, false)).unwrap_or_default();
-        Self {
-            step: 1.,
-            minimum: minimum.unwrap_or(1) as f64,
-            maximum: maximum.map(|n| n as f64),
-            trade_n: 0,
-            split: row.is_some_and(|r| crate::futures_close::split_positions(&r.exchange)),
-        }
-    }
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct CloseRules {
+    pub lots: OrderLots,
+    pub trade_n: u8,
+    pub split: bool,
 }
 
 impl Instrument {
@@ -448,7 +441,7 @@ impl<'a> Contracts<'a> {
         symbol: &str,
         instrument: Option<&Instrument>,
         known_tick: Option<f64>,
-    ) -> crate::runtime::Result<(f64, ExitRules)> {
+    ) -> crate::runtime::Result<(f64, CloseRules)> {
         use crate::runtime::Error;
         let tick = instrument
             .map(|r| r.tick)
@@ -460,42 +453,42 @@ impl<'a> Contracts<'a> {
         if known_tick.is_some_and(|n| !n.is_finite() || (tick - n).abs() > 1e-9) {
             return Err(Error::invalid("保护最小价位与当前合约规格不一致"));
         }
-        let lots = self
-            .exit_lots(symbol, instrument)
-            .ok_or_else(|| Error::invalid("缺少退出交易规则"))?;
-        Ok((tick, lots))
-    }
-
-    pub(super) fn exit_lots(
-        &self,
-        symbol: &str,
-        instrument: Option<&Instrument>,
-    ) -> Option<ExitRules> {
-        if crate::instrument::is_domestic_future(self.kind) {
-            return Some(ExitRules::futures(instrument));
-        }
-        if let Some((min, step)) = self.stock_lot(symbol) {
-            return Some(ExitRules {
-                step: step.into(),
-                minimum: min.into(),
-                maximum: None,
+        let lots = |step, reduce, max| OrderLots {
+            step,
+            minimum: QuantityMinimum {
+                reduce: Some(reduce),
+                ..Default::default()
+            },
+            max,
+        };
+        let rules = if crate::instrument::is_domestic_future(self.kind) {
+            let (min, max) = instrument
+                .map(|r| r.bounds(false, false))
+                .unwrap_or_default();
+            CloseRules {
+                lots: lots(1., min.unwrap_or(1) as f64, max.map(|n| n as f64)),
+                trade_n: 0,
+                split: instrument
+                    .is_some_and(|r| crate::futures_close::split_positions(&r.exchange)),
+            }
+        } else if let Some((min, step)) = self.stock_lot(symbol) {
+            CloseRules {
+                lots: lots(step.into(), min.into(), None),
                 trade_n: self.securities[symbol].trade_n,
                 split: false,
-            });
-        }
-        let row = self.session.get(symbol)?;
-        let lots = row.lots(false);
-        Some(ExitRules {
-            step: lots.step,
-            minimum: lots
-                .minimum
-                .reduce
-                .or(lots.minimum.standard)
-                .unwrap_or(lots.step),
-            maximum: lots.max,
-            trade_n: 0,
-            split: false,
-        })
+            }
+        } else {
+            let row = self
+                .session
+                .get(symbol)
+                .ok_or_else(|| Error::invalid("缺少退出交易规则"))?;
+            CloseRules {
+                lots: row.lots(false),
+                trade_n: 0,
+                split: false,
+            }
+        };
+        Ok((tick, rules))
     }
 
     pub(in crate::runtime) fn order_rules(

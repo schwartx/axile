@@ -2,7 +2,7 @@
 use super::{host::Assignment, *};
 use crate::runtime::{
     broker::{Broker, Placement},
-    conditional::{ExitRules, Plan},
+    conditional::{Plan, Protection},
     execution::pricing,
     ledger::snapshot,
     quota::{charge::Meter, session::Scope},
@@ -108,7 +108,7 @@ pub(super) struct Port<'a> {
 
 struct Prepared {
     direct: DirectPlan,
-    protection: Option<(Plan, ExitRules)>,
+    protection: Option<(Plan, pricing::CloseRules)>,
     tick: f64,
     instrument: Option<(crate::pb::Instrument, Option<u64>)>,
     multiplier: f64,
@@ -335,7 +335,10 @@ impl Port<'_> {
         let prepared = self.prepare(b, side, quantity, price, protection)?;
         let pieces = &prepared.direct.pieces;
         if let Some((group, _)) = &prepared.protection {
-            if pieces.iter().any(|s| s.offset != "open") {
+            if pieces
+                .iter()
+                .any(|s| s.offset != "open" || s.parent.is_some())
+            {
                 return Err(Error::invalid("仅新开仓可附带保护"));
             }
             if pieces.len() > 1
@@ -377,7 +380,7 @@ impl Port<'_> {
         sub: &Submission,
         key: &str,
         detail: &Value,
-        plan: Option<(Plan, ExitRules)>,
+        plan: Option<(Plan, pricing::CloseRules)>,
     ) -> Result<String> {
         let a = self.account;
         let owner = &self.assignment.owner;
@@ -402,8 +405,9 @@ impl Port<'_> {
             a.ledger.lock().fail_send(symbol, ticket, true)?;
             return Err(e);
         }
+        let origin = Protection::Entry(key, sub);
         let group = match plan
-            .map(|g| a.attach(g, owner, key, &self.permit, symbol, p.tick, sub))
+            .map(|g| a.protect(owner, &self.permit, symbol, p.tick, g, origin))
             .transpose()
         {
             Ok(group) => group,
@@ -611,18 +615,13 @@ impl Port<'_> {
                 let q = a.order_quote(&b, symbol, self.quote, false)?;
                 let (tick, lots) = a.instrument_exit_rules(symbol, q.price_tick)?;
                 let _gate = a.residents.gate.blocking_read();
-                let id = plan.id.clone();
                 self.check(false)?;
-                a.protect_position(
-                    owner,
-                    &self.permit,
-                    symbol,
-                    long,
-                    quantity,
-                    average,
-                    tick,
-                    (plan, lots),
-                )?;
+                a.current()?;
+                if !a.ready()? {
+                    return Err(Error::unavailable("账户尚未就绪"));
+                }
+                let origin = Protection::Position(long, quantity, average);
+                let id = a.protect(owner, &self.permit, symbol, tick, (plan, lots), origin)?;
                 Ok(json!({"group_id":id}))
             }
             Command::CancelProtection { group_id } => {
