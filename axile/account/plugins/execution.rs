@@ -12,20 +12,24 @@ impl Instance {
         }
     }
 
-    // 同批回执优先于后台 WAKE。撤回的票据可能还在 Driver 已完成的批次中。
-    fn accept(&self, notice: &Notice) -> bool {
-        let Self::Task(leg, task) = self else {
-            return false;
+    // 只收输入，不执行插件。返回首条有效回执的次序，定时和自主唤醒排在回执之后。
+    fn poll(&self, notices: &[(usize, &Notice)], next: &mut Option<i64>) -> Option<usize> {
+        let mut rank = usize::MAX;
+        let ready = match self {
+            Self::Task(leg, state) => {
+                let mut state = state.lock().unwrap();
+                let task = state.as_mut()?;
+                for &(index, notice) in notices {
+                    if task.accept(notice) {
+                        leg.feed.lock().unwrap().forget(notice.ticket);
+                        rank = rank.min(index);
+                    }
+                }
+                task.ready()
+            }
+            Self::Callback(slot, _) => slot.poll(next),
         };
-        let accepted = task
-            .lock()
-            .unwrap()
-            .as_mut()
-            .is_some_and(|t| t.accept(notice));
-        if accepted {
-            leg.feed.lock().unwrap().forget(notice.ticket);
-        }
-        accepted
+        ready.then_some(rank)
     }
 }
 
@@ -60,9 +64,6 @@ impl Runtime {
         match instance {
             Instance::Task(leg, task) => {
                 let mut state = task.lock().unwrap();
-                if state.as_mut().is_some_and(|t| !t.ready()) {
-                    return Ok(());
-                }
                 let mut host = leg.clone();
                 let t = match state.as_mut() {
                     Some(t) => t,
@@ -105,37 +106,30 @@ impl Runtime {
         owner: Option<u64>,
         notices: Vec<Notice>,
     ) -> Result<Option<i64>> {
-        let mut instances = self.registry().instances(owner);
-        if !notices.is_empty() {
-            let mut targets: HashMap<_, _> = instances
-                .iter()
-                .enumerate()
-                .map(|(index, i)| (i.api().owner().instance, (index, usize::MAX)))
-                .collect();
-            for (rank, n) in notices.iter().enumerate() {
-                if let Some((index, first)) = targets.get_mut(&n.instance) {
-                    if instances[*index].accept(n) {
-                        *first = (*first).min(rank);
-                    }
-                }
-            }
-            // 同一实例连续处理整批输入，只有 WAKE 的实例仍按原合约顺序排在最后。
-            instances.sort_by_key(|i| targets[&i.api().owner().instance].1);
+        let mut inputs = HashMap::<_, Vec<_>>::new();
+        for (index, n) in notices.iter().enumerate() {
+            inputs.entry(n.instance).or_default().push((index, n));
         }
+        // 同一批次先收齐输入，再按首条有效回执的顺序运行。空闲实例不进入执行阶段。
         let mut next = None;
-        for i in instances {
-            // 执行线程同步处理同批回执。账户时钟不能阻塞在插件、额度或柜台上。
-            if let Some(slot) = i.slot() {
-                let (due, ready) = slot.poll();
-                if let Some(at) = due {
-                    next = Some(next.map_or(at, |n: i64| n.min(at)));
-                }
-                if ready {
-                    let runtime = self.clone();
-                    tokio::task::spawn_blocking(move || runtime.drive(&i));
-                }
+        let instances = self.registry().instances(owner);
+        let mut ready = Vec::new();
+        for instance in instances {
+            let batch = inputs.get(&instance.api().owner().instance);
+            if let Some(rank) = instance.poll(batch.map_or(&[], Vec::as_slice), &mut next) {
+                ready.push((rank, instance));
+            }
+        }
+        if !inputs.is_empty() {
+            ready.sort_by_key(|(rank, _)| *rank);
+        }
+        for (_, instance) in ready {
+            // Driver 必须等本批执行完，账户时钟必须能继续撤权、处理其他实例。
+            if owner.is_some() {
+                self.drive(&instance)?;
             } else {
-                self.drive(&i)?;
+                let runtime = self.clone();
+                tokio::task::spawn_blocking(move || runtime.drive(&instance));
             }
         }
         Ok(next)

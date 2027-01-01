@@ -462,12 +462,14 @@ impl Slot {
         Ok(())
     }
 
-    pub fn poll(&self) -> (Option<i64>, bool) {
+    pub fn poll(&self, next: &mut Option<i64>) -> bool {
         let mut s = self.state.lock().unwrap();
-        let next = self.update_timers(&mut s, self.clock.time_us());
+        if let Some(at) = self.update_timers(&mut s, self.clock.time_us()) {
+            *next = Some(next.map_or(at, |n| n.min(at)));
+        }
         let ready = !s.busy && s.mailbox.depth() != 0;
         s.busy |= ready;
-        (next, ready)
+        ready
     }
 
     fn update_timers(&self, s: &mut State, now: i64) -> Option<i64> {
