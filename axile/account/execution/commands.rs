@@ -295,21 +295,10 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
     result
 }
 
-fn check_order(
-    run: &Run,
-    across_breaks: bool,
-    cmd: &Command,
-    sub: &Submission,
-    a: &Account,
-) -> Result<()> {
+fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account) -> Result<()> {
     let symbol = &cmd.symbol;
     run.checkpoint()?;
-    if !super::planning::allows(
-        &run.inputs.deadlines,
-        symbol,
-        run.control.clock.shanghai(),
-        across_breaks,
-    ) {
+    if !super::planning::allows(&run.inputs.deadlines, symbol, run.control.clock.shanghai()) {
         return Err(Error::blocked(
             axile_accounting::conclusion::CLOSED,
             axile_accounting::conclusion::CLOSED_MESSAGE,
@@ -340,7 +329,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let (conversion, instrument, algorithm, tick, across_breaks) = {
+    let (conversion, instrument, algorithm, tick) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
         (
@@ -348,7 +337,6 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             s.instrument.clone(),
             s.name.clone(),
             s.tick,
-            s.across_breaks,
         )
     };
     let (contract, multiplier) = pricing::submission_contract(&a, sub, instrument.as_ref())?;
@@ -413,7 +401,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             control_seconds = admitted - queued,
             send_wait_seconds = clock.monotonic() - admitted
         );
-        check_order(run, across_breaks, cmd, sub, &a)?;
+        check_order(run, cmd, sub, &a)?;
         let driver = run.engine.driver();
         let begin = |book: &mut axile_accounting::resident::Resident| {
             let _view = b.portfolio_orders(Some(symbol))?;

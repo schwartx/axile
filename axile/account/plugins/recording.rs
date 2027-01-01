@@ -39,11 +39,6 @@ impl Delivery {
                 due_us,
                 expired,
             } => json!({"timer":key,"due_us":due_us,"expired":expired}),
-            Event::Session {
-                symbol,
-                open,
-                until_us,
-            } => json!({"symbol":symbol, "open":open, "until_us":until_us}),
             Event::Stale(symbol) => json!({"symbol":symbol}),
             Event::Paused => json!("paused"),
             Event::Resumed => json!("resumed"),

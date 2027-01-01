@@ -88,7 +88,6 @@ impl Adapter {
             Event::Target { .. } => ("target", event.fact()),
             Event::Outcome { .. } => ("outcome", event.fact()),
             Event::Timer { .. } => ("timer", event.fact()),
-            Event::Session { .. } => ("session", event.fact()),
             Event::Stale(_) => ("stale", event.fact()),
             Event::Paused => ("paused", Value::Null),
             Event::Resumed => ("resumed", Value::Null),
@@ -183,7 +182,7 @@ impl Adapter {
                     let quote = ctx.slot.quote(target);
                     let mut permit = ctx.permit.clone();
                     permit.target = Some(target.clone());
-                    let port = Port {
+                    let mut port = Port {
                         api: &ctx.slot.api,
                         symbol: target,
                         account: a,

@@ -158,7 +158,7 @@ impl Port<'_> {
         self.permit.check(symbol, opening)
     }
 
-    fn check_market(&self, b: &Broker) -> Result<String> {
+    fn check_connection(&self, b: &Broker) -> Result<String> {
         let a = self.account;
         let state = b.state()?;
         let ready = if a.plugin.manifest["signal"] == true {
@@ -166,8 +166,8 @@ impl Port<'_> {
         } else {
             a.ready_at(Some(&state))
         };
-        if !ready || !state.market_available() || !a.symbol_open(self.symbol)? {
-            return Err(Error::unavailable("行情连接、交易会话或合约时段不可用"));
+        if !ready || !state.market_available() {
+            return Err(Error::unavailable("行情连接或交易会话不可用"));
         }
         Ok(state.parameter_model)
     }
@@ -179,6 +179,7 @@ impl Port<'_> {
         quantity: f64,
         price: Option<f64>,
         protection: Option<Plan>,
+        session: &MarketSession,
     ) -> Result<Prepared> {
         let a = self.account;
         let symbol = self.symbol;
@@ -198,8 +199,8 @@ impl Port<'_> {
         {
             return Err(Error::invalid("当前柜台或交易时段不允许市价单"));
         }
-        let model = self.check_market(b)?;
-        let q = a.order_quote(b, symbol, self.quote, market)?;
+        let model = self.check_connection(b)?;
+        let q = a.order_quote(b, symbol, self.quote, market, session)?;
         let mut specs = b.specs(std::slice::from_ref(symbol))?;
         let row = specs.remove(symbol);
         let (rule, policy) = {
@@ -319,12 +320,13 @@ impl Port<'_> {
         quantity: f64,
         price: Option<f64>,
         protection: Option<Plan>,
+        session: &MarketSession,
     ) -> Result<Value> {
         if intent.trim().is_empty() || intent.len() > 128 || intent.contains('\0') {
             return Err(Error::invalid("委托需要稳定且不超过 128 字节的请求编号"));
         }
         let side = side(&direction)?;
-        let prepared = self.prepare(b, side, quantity, price, protection)?;
+        let prepared = self.prepare(b, side, quantity, price, protection, session)?;
         let pieces = &prepared.direct.pieces;
         if let Some((group, _)) = &prepared.protection {
             if pieces
@@ -434,7 +436,7 @@ impl Port<'_> {
         let before = |id: &str, live: &PriceData| {
             self.check(opening)?;
             a.current()?;
-            self.check_market(b)?;
+            self.check_connection(b)?;
             if sub.market
                 && opening
                 && live.upper_limit_price.max(live.reference_price()) > p.risk_price + 1e-9
@@ -486,7 +488,7 @@ impl Port<'_> {
         Ok(json!({"order_id":key.1,"cancel_requested":true}))
     }
 
-    pub(super) fn execute(&self, command: Command) -> Result<Value> {
+    pub(super) fn execute(&mut self, command: Command) -> Result<Value> {
         let a = self.account;
         let owner = &self.api.owner().execution;
         let symbol = self.symbol;
@@ -572,13 +574,31 @@ impl Port<'_> {
             }
             _ => (),
         }
+        // 按目标合约约束原始信号。迟到的计时器和回执不能借新行情续期。
+        let now = a.clock.shanghai();
+        let session = a
+            .market_schedule
+            .regular_session(symbol, now)
+            .map_err(Error::unavailable)?;
+        let signal = self.permit.due_us.unwrap_or(self.permit.signal_us);
+        if session.opens.is_some_and(|t| signal < t.timestamp_micros()) {
+            return Err(Error::unavailable("交易信号早于当前合约开盘时间"));
+        }
+        if let Some(close) = session.closes {
+            let end = close.timestamp_micros();
+            self.permit.expires_us = Some(self.permit.expires_us.map_or(end, |t| t.min(end)));
+        }
         self.check(false)?;
         if matches!(
             command,
             Command::Submit { .. } | Command::ProtectPosition { .. }
-        ) && self.quote.is_none()
-        {
-            return Err(Error::unavailable("需要新鲜订阅行情"));
+        ) {
+            if !session.allows(now) {
+                return Err(Error::unavailable("合约不在交易时段"));
+            }
+            if self.quote.is_none() {
+                return Err(Error::unavailable("需要新鲜订阅行情"));
+            }
         }
         a.current()?;
         let b = a.require_ready()?;
@@ -590,7 +610,7 @@ impl Port<'_> {
                 quantity,
                 price,
                 protection,
-            } => self.submit(&b, intent, side, quantity, price, protection),
+            } => self.submit(&b, intent, side, quantity, price, protection, &session),
             Command::Cancel { order_id } => self.cancel(&b, order_id),
             Command::ProtectPosition {
                 long,
@@ -598,8 +618,8 @@ impl Port<'_> {
                 average,
                 plan,
             } => {
-                self.check_market(&b)?;
-                let q = a.order_quote(&b, symbol, self.quote, false)?;
+                self.check_connection(&b)?;
+                let q = a.order_quote(&b, symbol, self.quote, false, &session)?;
                 let (tick, lots) = a.instrument_exit_rules(symbol, q.price_tick)?;
                 let _gate = a.plugins.gate.blocking_read();
                 self.check(false)?;

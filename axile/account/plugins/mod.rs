@@ -16,7 +16,7 @@ use super::{clock::Clock, execution::feed::SharedFeed, price::PriceData, Account
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
     engine::TradingApi,
-    market::MarketSchedule,
+    market::{MarketSchedule, MarketSession},
     resident::PositionQuantities,
 };
 use serde::{Deserialize, Serialize};
@@ -133,11 +133,6 @@ pub(in crate::runtime) enum Event {
         due_us: i64,
         expired: bool,
     },
-    Session {
-        symbol: String,
-        open: bool,
-        until_us: Option<i64>,
-    },
     Stale(String),
     Paused,
     Resumed,
@@ -149,9 +144,7 @@ impl Event {
             Self::Quote(q) => Some(&q.row.0),
             Self::Order(o) => Some(&o.key.0),
             Self::Fill(f) => Some(&f.0 .0),
-            Self::Session { symbol: k, .. } | Self::Position(Some((k, _))) | Self::Stale(k) => {
-                Some(k)
-            }
+            Self::Position(Some((k, _))) | Self::Stale(k) => Some(k),
             _ => None,
         }
     }
@@ -172,6 +165,7 @@ pub struct Permit {
     slot: Weak<Slot>,
     epoch: u64,
     sequence: u64,
+    signal_us: i64,
     due_us: Option<i64>,
     target: Option<String>,
     expires_us: Option<i64>,
@@ -388,11 +382,14 @@ impl Runtime {
         &self,
         symbol: &str,
         pushed: bool,
-    ) -> (Option<SharedFeed>, Option<impl FnOnce(Arc<PriceData>)>) {
+    ) -> (
+        Option<SharedFeed>,
+        Option<impl FnOnce(Arc<PriceData>, Option<MarketSession>)>,
+    ) {
         let (feed, slot) = self.recipients(symbol);
         let deliver = slot
             .filter(|s| pushed && s.listens(symbol))
-            .map(|slot| move |q| slot.push(Event::Quote(q)));
+            .map(|slot| move |q, session| slot.push_quote(q, session));
         (feed, deliver)
     }
 

@@ -20,8 +20,9 @@ impl Slot {
         let result = call();
         let mut s = self.state.lock().unwrap();
         if s.live() {
-            s.callback_until = Some(self.clock.time_us().saturating_add(remaining));
-            self.wake.notify_one();
+            let end = self.clock.time_us().saturating_add(remaining);
+            s.callback_until = Some(end);
+            self.wake_by(&mut s, end);
         }
         Ok(result)
     }
@@ -52,17 +53,17 @@ impl Slot {
                 }
             }
             Event::Reconciled { .. }
-            | Event::Session { open: false, .. }
             | Event::Stale(_)
             | Event::Connection(_)
             | Event::Position(None)
             | Event::Paused => epoch = 0,
             _ => (),
         }
-        s.callback_until = Some(start.saturating_add(CALLBACK_TIMEOUT_US));
+        let end = start.saturating_add(CALLBACK_TIMEOUT_US);
+        s.callback_until = Some(end);
+        self.wake_by(&mut s, end);
         let disarmed = matches!(input.event, Event::Timer { .. }).then(|| s.checkpoint.clone());
         drop(s);
-        self.wake.notify_one();
         if let Some(c) = disarmed {
             self.host_call(|| plugin.persist(&c, self.api.owner().instance.get()))??;
         }
@@ -71,6 +72,10 @@ impl Slot {
             permit: input.receipt.take().unwrap_or_else(|| Permit {
                 slot: Arc::downgrade(self),
                 sequence: input.sequence,
+                signal_us: match &input.event {
+                    Event::Quote(q) => input.time_us.min(q.timestamp.saturating_mul(1000)),
+                    _ => input.time_us,
+                },
                 target: None,
                 due_us: match &input.event {
                     Event::Timer { due_us, .. } => Some(*due_us),
@@ -92,7 +97,13 @@ impl Slot {
             return Err(Error::unavailable("插件回调超时"));
         }
         let committed = input.epoch == s.epoch;
+        let due = context.timers.values().flatten().map(|t| t.due_us).min();
         let durable = s.commit(&input, context, committed)?;
+        if !committed && matches!(input.event, Event::Timer { .. }) {
+            self.wake_by(&mut s, start);
+        } else if let Some(at) = due {
+            self.wake_by(&mut s, at);
+        }
         // 串行回调已结束，此时旧授权只能存在于队列、回执或未触发的计时器中。
         if s.prune && (s.mailbox.depth() == 0 || input.sequence % CAPACITY as u64 == 0) {
             let (seq, mut due) = s.mailbox.oldest_signal();
@@ -107,7 +118,6 @@ impl Slot {
         if let Some(c) = durable {
             plugin.persist(&c, self.api.owner().instance.get())?;
         }
-        self.wake.notify_one();
         self.record(&input, previous, committed);
         Ok(())
     }

@@ -125,7 +125,6 @@ Rust 实现 [Resident](rust/src/resident.rs) 并调用 `axile_plugin_sdk::export
 事件含 `kind`、`data`、`symbol`、`owner`、`sequence`、`time_us`、`base`。独立策略的 `base` 为空。增强算法可读取 `base.version`、`target`、`long`、`short` 和可选的 `sides`。时间取自宿主，微秒为单位，条件单中带 `_ms` 的字段用毫秒。
 
 - 首次及重连后交付 `reconciled`，包含 `day`、`position`、`orders`、`checkpoint`、`processed` 和 `timers`。持仓依次为净仓、多仓、空仓、可平多和可平空。核对事件只用于恢复，等待新行情再发单。
-- 分时市场的订阅合约初次同步和切换时段时交付 `session`。字段 `symbol` 表示合约，`open` 表示当前是否处在常规交易时段，`until_us` 表示本段结束或下一次开盘的 Unix 微秒，无法确定时为空。时段开放不保证有交易权限。休市事件只可用于观察。
 - `quote` 包含 `last_price`、`bids` 和 `asks` 等账户行情字段。其他事件包括 `order`、`fill`、`position`、`timer`、`target`、`outcome`、`connection`、`stale`、`paused` 和 `resumed`。
 - 交易与查询返回请求编号，稍后的 `receipt.data` 包含 `request_id` 和 `result`。成功时读取 `ok` 和 `value`，失败时读取 `code`、`message` 和已受理子单 `accepted`。回执继承请求的交易授权和截止时间。原授权已失效的回执仍可用于核单，不能据此继续报撤单。受理与成交分别处理。不要在当前回调里等回执。
 - Python [TradingApi](../axile/algorithms/resident.py) 的 `api.buy_open(1, price, intent=key)` 对应 `{"command":"submit","side":"buy_open","quantity":1,"price":2300,"intent":"signal-42"}`。支持 `buy_open`、`sell_open`、`buy_close`、`sell_close`。支持市价的柜台允许价格为空。业务编号在同一实例内唯一，重启仍有效。用 `cancel(order_id)` 撤单。

@@ -28,8 +28,6 @@ struct Contract {
     last: Option<Arc<PriceData>>,
     last_us: Option<i64>,
     stale_at: Option<i64>,
-    transition: Option<i64>,
-    closed: bool,
 }
 impl Contract {
     fn revoke(&mut self, seq: u64, cutoff: i64) {
@@ -39,10 +37,7 @@ impl Contract {
     }
 
     fn fresh(&self, now: i64) -> bool {
-        !self.closed
-            && self.transition.is_none_or(|t| now < t)
-            && self.last_us.is_some()
-            && self.stale_at.is_some_and(|t| now < t)
+        self.last_us.is_some() && self.stale_at.is_some_and(|t| now < t)
     }
 }
 
@@ -54,6 +49,7 @@ pub(super) struct State {
     paused: bool,
     subscribed: bool,
     callback_until: Option<i64>,
+    wake_at: Option<i64>,
     prune: bool,
     contracts: BTreeMap<String, Contract>,
     fault: Option<String>,
@@ -75,6 +71,7 @@ impl State {
             paused,
             subscribed: false,
             callback_until: None,
+            wake_at: None,
             prune: false,
             contracts,
             fault: None,
@@ -101,9 +98,7 @@ impl State {
         let contract = self.contracts.get(symbol);
         self.epoch == permit.epoch
             && contract.is_none_or(|c| {
-                c.transition.is_none_or(|boundary| now < boundary)
-                    && permit.sequence > c.through
-                    && permit.due_us.is_none_or(|due| due > c.cutoff)
+                permit.sequence > c.through && permit.due_us.is_none_or(|due| due > c.cutoff)
             })
             && self.phase == Phase::Running
             && self.checkpoint.processed >= self.barrier
@@ -113,6 +108,14 @@ impl State {
 }
 
 impl Slot {
+    // 推迟截止时间沿用旧唤醒。仅更早的任务需要打断账户时钟。
+    fn wake_by(&self, s: &mut State, at: i64) {
+        if s.wake_at.is_none_or(|next| at < next) {
+            s.wake_at = Some(at);
+            self.wake.notify_one();
+        }
+    }
+
     pub fn symbols(&self) -> Vec<String> {
         self.state.lock().unwrap().symbols()
     }
@@ -155,8 +158,6 @@ impl Slot {
                 continue;
             }
             c.subscribed = add;
-            c.transition = None;
-            c.closed = false;
             c.stale_at = add.then(|| now.saturating_add(QUOTE_TIMEOUT_US));
             if !add {
                 c.revoke(seq, now);
@@ -164,7 +165,9 @@ impl Slot {
                 s.prune = true;
             }
         }
-        self.wake.notify_one();
+        if add {
+            self.wake_by(&mut s, now.saturating_add(QUOTE_TIMEOUT_US));
+        }
         self.dirty.notify_one();
         Ok(s.symbols())
     }
@@ -250,64 +253,87 @@ impl Slot {
         self.retire(&mut self.state.lock().unwrap(), Some(message));
     }
 
-    // 只在订阅、重连或到达边界时查日历。回放时可能一步跳过整个休市段。
-    fn session(&self, s: &mut State, symbol: &str, now: i64) {
-        if self.schedule == MarketSchedule::Unrestricted {
-            return;
+    // 正常休市不产生断流告警。下一次检查从复市开始计时，回放可能跨过整个休市段。
+    fn expire_quote(&self, s: &mut State, symbol: &str, now: i64) -> Option<i64> {
+        let q = s.contracts.get_mut(symbol)?;
+        let due = q.stale_at?;
+        if now < due {
+            return Some(due);
         }
-        let Some(c) = s.contracts.get_mut(symbol) else {
-            return;
-        };
-        if !c.subscribed || c.transition.is_some_and(|t| now < t) {
-            return;
-        }
-        let point = crate::runtime::clock::local(now);
-        let limit = point + chrono::Duration::days(31);
-        let (since, next) = match self.schedule.next_window(symbol, point, limit) {
-            Ok(Some((start, end, _))) if start <= point => {
-                (Some(start.timestamp_micros()), Some(end.timestamp_micros()))
+        q.stale_at = None;
+        if self.schedule != MarketSchedule::Unrestricted {
+            let point = crate::runtime::clock::local(now);
+            let until = point + chrono::Duration::days(31);
+            let next = self
+                .schedule
+                .next_window(symbol, point, until)
+                .ok()
+                .flatten();
+            // 首帧等待从订阅或重连算起；如果当时正在休市，从开盘起算。
+            let since = q.last_us.unwrap_or(due.saturating_sub(QUOTE_TIMEOUT_US));
+            if next.is_none_or(|(start, ..)| start.timestamp_micros() > since) {
+                if q.last_us.is_some() {
+                    q.revoke(s.mailbox.sequence, due.saturating_sub(1));
+                    self.revoked.notify_waiters();
+                }
+                q.stale_at = next
+                    .map(|(open, _, _)| open.timestamp_micros().saturating_add(QUOTE_TIMEOUT_US));
+                return q.stale_at;
             }
-            Ok(Some((start, _, _))) => (None, Some(start.timestamp_micros())),
-            // 无法确定下次开盘时保持禁用，在下一个自然日重新读取日历。
-            _ => (None, None),
-        };
-        let open = since.is_some();
-        let previous = c.transition.replace(next.unwrap_or_else(|| {
-            (axile_accounting::market::midnight(point) + chrono::Duration::days(1))
-                .timestamp_micros()
-        }));
-        c.closed = !open;
-        c.stale_at = open.then(|| now.saturating_add(QUOTE_TIMEOUT_US));
-        if let Some(boundary) = previous {
-            c.revoke(s.mailbox.sequence, since.unwrap_or(boundary) - 1);
-            self.revoked.notify_waiters();
         }
-        self.enqueue(
-            s,
-            Event::Session {
-                symbol: symbol.into(),
-                open,
-                until_us: next,
-            },
-            now,
-        );
+        if self.api.contract().is_none() {
+            q.revoke(s.mailbox.sequence, now);
+            self.revoked.notify_waiters();
+        } else {
+            q.last_us = None;
+            self.revoke(s);
+        }
+        self.enqueue(s, Event::Stale(symbol.into()), now);
+        None
     }
 
-    fn expire_quote(&self, s: &mut State, symbol: &str, now: i64) {
-        let Some(q) = s.contracts.get_mut(symbol) else {
+    pub fn push_quote(&self, q: Arc<PriceData>, session: Option<MarketSession>) {
+        let symbol = &q.row.0;
+        let now = self.clock.time_us();
+        let mut s = self.state.lock().unwrap();
+        if !s.live() || !s.subscribed || s.barrier == u64::MAX {
+            return;
+        }
+        let Some(stream) = s.contracts.get_mut(symbol) else {
             return;
         };
-        if q.stale_at.is_some_and(|due| now >= due) {
-            q.stale_at = None;
-            if self.api.contract().is_none() {
-                q.revoke(s.mailbox.sequence, now);
-                self.revoked.notify_waiters();
-            } else {
-                q.last_us = None;
-                self.revoke(s);
-            }
-            self.enqueue(s, Event::Stale(symbol.into()), now);
+        if !stream.subscribed
+            || q.valid_until_us.is_some_and(|end| end <= now)
+            || stream.last.as_ref().is_some_and(|prev| {
+                prev.timestamp > q.timestamp
+                    || (prev.timestamp == q.timestamp
+                        && prev.row == q.row
+                        && prev.sim_seq == q.sim_seq)
+            })
+        {
+            return;
         }
+        // 保留推送水位，断线重放的最后一帧不能恢复交易权限。
+        stream.last = Some(q.clone());
+        if !s.synchronized() {
+            return;
+        }
+        self.expire_quote(&mut s, symbol, now);
+        let Some(stream) = s.contracts.get_mut(symbol) else {
+            return;
+        };
+        if let Some(market) = session {
+            let end = now
+                .saturating_add(QUOTE_TIMEOUT_US)
+                .min(market.closes.map_or(i64::MAX, |t| t.timestamp_micros()))
+                .min(q.valid_until_us.unwrap_or(i64::MAX));
+            stream.last_us = Some(now);
+            stream.stale_at = Some(end);
+            self.wake_by(&mut s, end);
+        } else {
+            stream.last_us = None;
+        }
+        self.enqueue(&mut s, Event::Quote(q), now);
     }
 
     pub fn push(&self, event: Event) {
@@ -325,40 +351,6 @@ impl Slot {
             return;
         }
         match &event {
-            Event::Quote(q) => {
-                let symbol = &q.row.0;
-                let Some(stream) = s.contracts.get(symbol) else {
-                    return;
-                };
-                if !s.subscribed
-                    || !stream.subscribed
-                    || q.valid_until_us.is_some_and(|end| end <= now)
-                    || stream.last.as_ref().is_some_and(|prev| {
-                        prev.timestamp > q.timestamp
-                            || (prev.timestamp == q.timestamp
-                                && prev.row == q.row
-                                && prev.sim_seq == q.sim_seq)
-                    })
-                {
-                    return;
-                }
-                // The stream continues while the ledger is unavailable.
-                // Remember its watermark so a duplicate cannot reopen trading.
-                s.contracts.get_mut(symbol).unwrap().last = Some(q.clone());
-                if !s.synchronized() {
-                    return;
-                }
-                self.session(&mut s, symbol, now);
-                self.expire_quote(&mut s, symbol, now);
-                let Some(stream) = s.contracts.get_mut(symbol) else {
-                    return;
-                };
-                let deadline = now.saturating_add(QUOTE_TIMEOUT_US);
-                stream.stale_at = (!stream.closed)
-                    .then(|| q.valid_until_us.map_or(deadline, |end| end.min(deadline)));
-                stream.last_us = Some(now);
-                self.wake.notify_one();
-            }
             Event::Position(Some(_)) if s.synchronized() => (),
             Event::Target { .. } | Event::Outcome { .. } | Event::Fill(_) | Event::Order(_) => (),
             _ => return,
@@ -429,7 +421,6 @@ impl Slot {
             Phase::Running
         };
         for q in s.contracts.values_mut().filter(|c| c.subscribed) {
-            q.transition = None;
             q.stale_at = Some(now.saturating_add(QUOTE_TIMEOUT_US));
         }
         if !s.subscribed {
@@ -447,7 +438,7 @@ impl Slot {
             now,
         );
         s.barrier = s.mailbox.sequence;
-        self.wake.notify_one();
+        self.wake_by(&mut s, now);
         true
     }
 
@@ -477,30 +468,20 @@ impl Slot {
         if !s.live() {
             return None;
         }
+        if s.wake_at.is_some_and(|t| now < t) {
+            return s.wake_at;
+        }
         let mut next = s.callback_until;
         if next.is_some_and(|d| d <= now) {
             self.retire(&mut s, Some("常驻插件超时，已撤回权限".into()));
             return None;
         }
         if !s.synchronized() {
+            s.wake_at = next;
             return next;
-        }
-        if self.schedule != MarketSchedule::Unrestricted {
-            let transitions = s
-                .contracts
-                .iter()
-                .filter(|(_, c)| c.subscribed && c.transition.is_none_or(|t| t <= now))
-                .map(|(k, _)| k.clone())
-                .collect::<Vec<_>>();
-            for symbol in transitions {
-                self.session(&mut s, &symbol, now);
-            }
         }
         let mut expired = Vec::new();
         for (k, q) in &s.contracts {
-            if let Some(t) = q.transition {
-                next = Some(next.map_or(t, |n| n.min(t)));
-            }
             if let Some(end) = q.stale_at {
                 if end <= now {
                     expired.push(k.clone());
@@ -510,9 +491,12 @@ impl Slot {
             }
         }
         for symbol in expired {
-            self.expire_quote(&mut s, &symbol, now);
+            if let Some(end) = self.expire_quote(&mut s, &symbol, now) {
+                next = Some(next.map_or(end, |n| n.min(end)));
+            }
         }
-        self.next_timers(&mut s, now, next)
+        s.wake_at = self.next_timers(&mut s, now, next);
+        s.wake_at
     }
 
     pub fn run(self: Arc<Self>, mut plugin: plugin::Adapter) {

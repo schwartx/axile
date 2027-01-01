@@ -5,7 +5,9 @@ use crate::runtime::price::{
     validation::{price_in_bounds, Validation},
     PriceData,
 };
-use axile_accounting::{assets::Conversion, engine::Submission, session::OrderMetadata};
+use axile_accounting::{
+    assets::Conversion, engine::Submission, market::MarketSession, session::OrderMetadata,
+};
 
 pub(in crate::runtime) struct Placement<'a> {
     pub journal: bool,
@@ -31,6 +33,7 @@ impl Account {
         symbol: &str,
         decision: Option<&PriceData>,
         reference_only: bool,
+        session: &MarketSession,
     ) -> Result<PriceData> {
         let checks = Validation::new(self);
         let live = broker
@@ -44,14 +47,12 @@ impl Account {
             "order"
         };
         // 即使休市最后一秒的推送仍在报价有效期内，也不能跨窗口用来下单。
-        let opens = self
-            .market_schedule
-            .regular_session(symbol, self.clock.shanghai())
-            .map_err(Error::unavailable)?
-            .opens;
         for (label, q) in [("决策报价", decision), ("最新行情", Some(&live))] {
             let Some(q) = q else { continue };
-            let error = if opens.is_some_and(|start| q.timestamp < start.timestamp_millis()) {
+            let error = if session
+                .opens
+                .is_some_and(|start| q.timestamp < start.timestamp_millis())
+            {
                 Some("报价早于当前合约开盘时间")
             } else if q.valuation_reference
                 || q.valid_until_us.is_some_and(|t| self.clock.time_us() >= t)
@@ -77,6 +78,7 @@ impl Account {
         decision: Option<&PriceData>,
         order: &Submission,
         tick: f64,
+        session: &MarketSession,
     ) -> Result<PriceData> {
         if order.market && self.instrument_kind() == "stock" && self.stock_auction() {
             return Err(Error::blocked(
@@ -89,6 +91,7 @@ impl Account {
             symbol,
             decision,
             order.market && order.parent.is_none(),
+            session,
         )?;
         if tick > 0.
             && live
@@ -191,7 +194,17 @@ impl Account {
                     save_receipt(Some(id), "sending", None)?;
                 }
                 // 等额度和柜台取号后再次验证决策及实时盘口，所有插件共用。
-                let live = self.submission_quote(broker, symbol, decision, order, tick)?;
+                let now = self.clock.shanghai();
+                let session = self
+                    .market_schedule
+                    .regular_session(symbol, now)
+                    .map_err(Error::unavailable)?;
+                // 执行腿的窗口由计划冻结，可能包含已启用的股票竞价。
+                if leg.is_none() && !session.allows(now) {
+                    return Err(Error::unavailable("合约不在交易时段"));
+                }
+                let live =
+                    self.submission_quote(broker, symbol, decision, order, tick, &session)?;
                 authorize(id, &live)?;
                 charge.confirm()?;
                 authorized = true;

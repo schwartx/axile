@@ -286,9 +286,6 @@ fn prepare_algorithms(
             data.insert("product_algorithms".into(), Value::Object(normalized));
         }
     }
-    for check in &checks {
-        crate::runtime::execution::planning::across_breaks(&check[1])?;
-    }
     Ok(Some(
         json!({"broker_type":broker,"order_param_model":model,"algorithms":checks}),
     ))

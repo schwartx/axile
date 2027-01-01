@@ -64,8 +64,18 @@ impl Host {
             && q.freshness_error(at as f64 / 1e6).is_none())
         .then(|| crate::runtime::price::validation::Validation::push(a, at));
         // 保护组按行情写入缓存的顺序判断触发，再交给策略。
-        let monitor =
-            protected && validation.is_some() && matches!(a.symbol_open(&q.row.0), Ok(true));
+        let session = validation.as_ref().and_then(|_| {
+            let now = crate::runtime::clock::local(at);
+            a.market_schedule
+                .regular_session(&q.row.0, now)
+                .ok()
+                .filter(|s| {
+                    s.allows(now)
+                        && s.opens
+                            .is_none_or(|start| q.timestamp >= start.timestamp_millis())
+                })
+        });
+        let monitor = protected && session.is_some();
         let mut groups = monitor.then(|| a.conditional.book.lock().unwrap());
         let push = pushed
             .then(|| self.quotes.observe(&mut q, settlement))
@@ -87,7 +97,7 @@ impl Host {
         let snapshot = if let Some(q) = push {
             if let (Some(deliver), Some(v)) = (listener, validation) {
                 if v.error(&q.row.0, Some(&q), "sizing").is_none() {
-                    deliver(q.clone());
+                    deliver(q.clone(), session);
                 }
             }
             drop(groups);

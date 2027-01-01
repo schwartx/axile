@@ -14,7 +14,6 @@ use tokio::task::JoinSet;
 
 #[derive(Default)]
 pub(super) struct AlgorithmState {
-    pub across_breaks: bool,
     pub name: String,
     pub initial: Option<super::price::PriceData>,
     pub reference: Option<(f64, i64)>,
