@@ -110,7 +110,7 @@ struct Prepared {
     direct: DirectPlan,
     protection: Option<(Plan, ExitRules)>,
     tick: f64,
-    instrument: String,
+    instrument: Option<(crate::pb::Instrument, Option<u64>)>,
     multiplier: f64,
     conversion: Option<Conversion>,
     unit_cost: f64,
@@ -223,13 +223,7 @@ impl Port<'_> {
         let header = a
             .ledger
             .read(|book| book.asset_basis(book.execution()).map(|(_, h)| h))?;
-        let quotes = pricing::Quotes::from([(symbol.to_owned(), q.clone())]);
-        let pricing = pricing::Pricing::new(
-            a,
-            &header,
-            std::iter::once((symbol.as_str(), quantity)),
-            &quotes,
-        )?;
+        let pricing = pricing::Pricing::for_symbols(a, &header, std::iter::once(symbol.as_str()))?;
         if opening && pricing.contracts.reduce_only(symbol) {
             return Err(Error::invalid("该合约当前只允许减仓"));
         }
@@ -260,9 +254,6 @@ impl Port<'_> {
             &policy,
         )?;
         rules.apply_sizing(&spec, spec.4);
-        if let Some(instrument) = &row {
-            instrument.check_trading_day(a)?;
-        }
         // 附带保护的每一笔拆单使用主单取得的合约规格，进入发送区后不再查询柜台。
         let protection = if let Some(plan) = protection {
             let (_, lots) = pricing.contracts.exit(symbol, row.as_ref(), Some(tick))?;
@@ -320,7 +311,7 @@ impl Port<'_> {
             direct,
             protection,
             tick,
-            instrument: row.map(|r| r.key()).unwrap_or_default(),
+            instrument: row.map(|r| (r, cap)),
             multiplier,
             conversion,
             unit_cost,
@@ -392,6 +383,7 @@ impl Port<'_> {
         let owner = &self.assignment.owner;
         let symbol = self.symbol;
         let opening = sub.offset == "open";
+        let (contract, multiplier) = pricing::submission_contract(a, sub, p.instrument.as_ref())?;
         let session = a
             .risk
             .primary()
@@ -439,7 +431,7 @@ impl Port<'_> {
             symbol,
             order: sub,
             ticket,
-            instrument: &p.instrument,
+            instrument: &contract,
             tick: p.tick,
             execution: owner,
             intent: key.into(),
@@ -468,7 +460,7 @@ impl Port<'_> {
                     return Err(Error::unavailable("柜台交易日已切换"));
                 }
                 self.permit.with_authority(symbol, opening, || {
-                    book.sending(symbol, ticket, id, Some(p.multiplier))?;
+                    book.sending(symbol, ticket, id, Some(multiplier.unwrap_or(p.multiplier)))?;
                     Ok(())
                 })
             };

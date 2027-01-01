@@ -265,6 +265,7 @@ impl Resident {
         let (_, long, short, ..) = self.position_quantities(symbol)?;
         let held = if order.buy { short } else { long };
         let budget = SubmissionBudget {
+            managed: None,
             limit: VolumeLimit::ReduceTo((held - order.quantity).max(0.)),
             protect: None,
         };
@@ -333,6 +334,7 @@ pub(crate) enum VolumeLimit {
 }
 
 pub(crate) struct SubmissionBudget {
+    pub managed: Option<crate::managed::Managed>,
     pub limit: VolumeLimit,
     pub protect: Option<bool>,
 }
@@ -355,6 +357,7 @@ impl SymbolExecution {
             }
         }
         Ok(SubmissionBudget {
+            managed: None,
             limit: if self.clear_sides {
                 VolumeLimit::ReduceTo(0.)
             } else {
@@ -379,7 +382,7 @@ impl Resident {
             return Err(runtime("同品种正在发送委托"));
         }
         let reservation = Reservation {
-            managed: None,
+            managed: budget.managed,
             leg,
             handle: order.handle,
             parent: order.parent.clone(),

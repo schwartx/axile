@@ -176,7 +176,7 @@ impl Account {
             broker.refresh_orders(None, None)?;
             broker.assets(None, false).map(drop)
         })?;
-        let _gate = self.recover_resident_orders(&broker, Some(&handoff))?;
+        let _gate = self.recover_resident_orders(&broker, &handoff)?;
         let book = self.ledger.lock();
         let unresolved = || Error::invalid("交接前请核清涉及合约的委托、留单、成交和持仓");
         if book.error().is_some()

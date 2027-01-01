@@ -140,7 +140,7 @@ impl Instrument {
     }
 }
 
-// 调仓和条件退出都按实际报单类型校验合约，并用同一份规格登记乘数。
+// 所有来源按实际报单类型校验合约，并用同一份规格登记乘数。
 pub(in crate::runtime) fn submission_contract(
     account: &Account,
     sub: &axile_accounting::engine::Submission,
@@ -568,6 +568,14 @@ impl<'a> Pricing<'a> {
         let requested = symbols.filter_map(|(symbol, weight)| {
             (stock || weight == 0. || quotes.contains_key(symbol)).then_some(symbol)
         });
+        Self::for_symbols(account, assets, requested)
+    }
+
+    pub(in crate::runtime) fn for_symbols<'s>(
+        account: &'a Account,
+        assets: &'a Header,
+        requested: impl Iterator<Item = &'s str>,
+    ) -> crate::runtime::Result<Self> {
         Ok(Self {
             account,
             assets,

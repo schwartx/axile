@@ -67,27 +67,6 @@ impl Account {
             })
     }
 
-    fn repair_resident_orders(&self, slots: &[&Slot], broker: &Broker) -> Result<()> {
-        let repair = self.ledger.read(|book| {
-            slots.iter().any(|s| match s.assignment.contract() {
-                None => !account_ready(book) || book.needs_asset_refresh(),
-                Some(k) => book.reconciled_position(k).is_none(),
-            })
-        });
-        if repair {
-            let _slot = self.reserve()?;
-            let gaps = self.ledger.read(|book| {
-                book.order_gaps(|symbol| slots.iter().any(|s| s.assignment.accepts(symbol)))
-            });
-            // 仍有缺口的合约在下方按账本独立判断，不能阻断其他实例恢复。
-            if let Some(reason) = broker.reconcile_orders(self, gaps)?.into_values().next() {
-                return Err(Error::unavailable(reason));
-            }
-            broker.refresh_reconciled_assets(self, false)?;
-        }
-        Ok(())
-    }
-
     fn sync_residents(&self) -> Result<()> {
         let runtime = &self.residents;
         runtime.collect_failures();
@@ -111,13 +90,7 @@ impl Account {
         // 迟到的终态或最后一组保护解除也能完成清仓交接，不需要下一次调仓。
         let retiring =
             self.residents.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
-        if self.residents.orders.load(Ordering::Acquire) || retiring {
-            let _gate = self.recover_resident_orders(&broker, None)?;
-            if retiring && self.execution_frame().execution_id.is_none() {
-                self.release_flat_assignments()?;
-            }
-        }
-        let repair = self.repair_resident_orders(&recovering, &broker);
+        self.repair_resident_orders(&recovering, &broker, retiring)?;
         let revision = revision?;
         if slots.is_empty() {
             return Ok(());
@@ -173,7 +146,6 @@ impl Account {
             pending = true;
         }
         if pending {
-            repair?;
             return Err(Error::unavailable("常驻实例等待持仓和委托核对"));
         }
         Ok(())

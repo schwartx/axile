@@ -948,6 +948,7 @@ impl TradingInstance {
         if let Action::Submit(piece) = &action {
             let budget = match self.permission {
                 TradingPermission::Direct(limits) => crate::execution::SubmissionBudget {
+                    managed: None,
                     limit: crate::execution::VolumeLimit::Direct {
                         limits,
                         hedged: self.rules.dual || self.rules.offset,
@@ -963,6 +964,7 @@ impl TradingInstance {
                         return Err(runtime("减仓权限禁止开仓或反向平仓"));
                     }
                     crate::execution::SubmissionBudget {
+                        managed: None,
                         limit: crate::execution::VolumeLimit::Target(
                             target.ok_or_else(|| runtime("减仓缺少授权"))?.target(),
                         ),
@@ -1433,6 +1435,23 @@ impl TradingApi {
 }
 
 impl DirectPlan {
+    fn managed(
+        &self,
+        piece: &Submission,
+        owner: &str,
+        unit_cost: f64,
+        band: Option<crate::execution::BasePosition>,
+    ) -> crate::managed::Managed {
+        crate::managed::Managed {
+            preserve: true,
+            owner: owner.into(),
+            unit_cost,
+            band,
+            max_position: self.limits.max_position,
+            side: OrderSide::from_order(piece.buy, piece.offset != "open"),
+        }
+    }
+
     pub fn check_capacity(
         &self,
         book: &Resident,
@@ -1444,14 +1463,7 @@ impl DirectPlan {
             .pieces
             .front()
             .ok_or_else(|| crate::resident::invalid("缺少自主委托"))?;
-        let order = crate::managed::Managed {
-            preserve: true,
-            owner: owner.into(),
-            unit_cost,
-            band,
-            max_position: self.limits.max_position,
-            side: OrderSide::from_order(piece.buy, piece.offset != "open"),
-        };
+        let order = self.managed(piece, owner, unit_cost, band);
         book.check_managed(
             &self.symbol,
             self.pieces.iter().map(|p| p.quantity).sum(),
@@ -1470,6 +1482,7 @@ impl DirectPlan {
     ) -> LedgerResult<u64> {
         let ticket = book.ticket();
         let budget = crate::execution::SubmissionBudget {
+            managed: Some(self.managed(piece, owner, unit_cost, band)),
             limit: crate::execution::VolumeLimit::Direct {
                 limits: self.limits,
                 hedged: self.hedged,
@@ -1477,17 +1490,6 @@ impl DirectPlan {
             protect: self.protect.then_some(true),
         };
         book.reserve(&self.symbol, piece, budget, ticket, 0)?;
-        let result = book.bind_direct(
-            &self.symbol,
-            owner,
-            unit_cost,
-            band,
-            self.limits.max_position,
-        );
-        if let Err(e) = result {
-            book.fail_send(&self.symbol, ticket, true)?;
-            return Err(e);
-        }
         Ok(ticket)
     }
 }

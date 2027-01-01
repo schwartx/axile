@@ -175,33 +175,6 @@ impl Resident {
         Ok(())
     }
 
-    pub(crate) fn bind_direct(
-        &mut self,
-        symbol: &str,
-        owner: &str,
-        unit_cost: f64,
-        band: Option<BasePosition>,
-        max_position: f64,
-    ) -> LedgerResult<()> {
-        let r = self
-            .session
-            .execution
-            .reservations
-            .get_mut(symbol)
-            .ok_or_else(|| runtime("自主委托占用已失效"))?;
-        let side = r.direct().ok_or_else(|| invalid("缺少常驻委托方向"))?;
-        r.managed = Some(Managed {
-            preserve: true,
-            owner: owner.into(),
-            side,
-            unit_cost,
-            band,
-            max_position,
-        });
-        let ticket = r.token;
-        self.check_reservation(symbol, ticket).map(drop)
-    }
-
     // 限制增强腿只在基准方向内变动。反向锁仓不计作可挪用的底仓。
     pub(crate) fn check_managed(
         &self,
