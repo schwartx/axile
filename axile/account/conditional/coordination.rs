@@ -6,8 +6,7 @@ use axile_accounting::engine::Submission;
 #[derive(Debug, PartialEq)]
 pub(super) enum Action {
     Cancel { group: String, order: String },
-    Wait(String),
-    Exit,
+    Exit(f64),
 }
 
 #[derive(Default)]
@@ -494,11 +493,7 @@ impl Book {
     ) -> bool {
         use axile_accounting::activity::{BUY, LIMIT_ORDER, SELL};
         let info = &row.info;
-        if !split
-            || info.order_type != LIMIT_ORDER
-            || !model::aligned(info.price, g.tick)
-            || !model::aligned(price, g.tick)
-        {
+        if !split || info.order_type != LIMIT_ORDER || !model::aligned(info.price, g.tick) {
             return false;
         }
         let passive = if g.long {
@@ -521,19 +516,30 @@ impl Book {
             })
     }
 
-    pub(super) fn route(&self, g: &Group, ledger: &Resident, price: f64, split: bool) -> Action {
+    pub(super) fn route(
+        &self,
+        g: &Group,
+        ledger: &Resident,
+        price: Option<f64>,
+        split: bool,
+    ) -> std::result::Result<Action, String> {
         let pending = ledger.pending(Some(&g.symbol));
         // 撤本组主单不会多占可平量。不能先等待另一组退出或撤单。
         if !g.entry_done {
             return if pending.iter().any(|row| row.key.1 == g.parent) {
-                g.cancel(&g.parent)
+                Ok(g.cancel(&g.parent))
             } else {
-                Action::Wait(format!("等待主单 {} 终态及逐笔成交", g.parent))
+                Err(format!("等待主单 {} 终态及逐笔成交", g.parent))
             };
         }
+        // 撤本组余单不依赖行情。跨组冲突判断和退出使用同一笔有效对手价。
+        let Some(price) = price else {
+            let side = if g.long { "买一" } else { "卖一" };
+            return Err(format!("已触发，等待有效{side}和盘口，尚未报单"));
+        };
         for other in self.groups.values().filter(|s| s.symbol == g.symbol) {
             if let Some(e) = other.live_exit() {
-                return Action::Wait(format!(
+                return Err(format!(
                     "等待组 {} 的退出委托 {} 核清，在途 {}",
                     other.id,
                     e.order_id.as_ref().unwrap_or(&e.id),
@@ -564,18 +570,18 @@ impl Book {
                     && other.ready_to_act()
                     && !self.sending.contains(&other.id)
                 {
-                    return other.cancel(id);
+                    return Ok(other.cancel(id));
                 }
-                return Action::Wait(format!(
+                return Err(format!(
                     "等待组 {} 的冲突委托 {id} 核清，待平 {}",
                     other.id,
                     g.remaining()
                 ));
             }
             if owner.is_some_and(|run| run == g.execution || g.takeovers.contains(run)) {
-                return g.cancel(id);
+                return Ok(g.cancel(id));
             }
-            return Action::Wait(format!(
+            return Err(format!(
                 "外部委托 {id} 归属未核清，禁止跨组撤平，待平 {}",
                 g.remaining()
             ));
@@ -587,13 +593,13 @@ impl Book {
                 && ((!s.entry_done && !pending.iter().any(|row| row.key.1 == s.parent))
                     || s.awaiting_report())
         }) {
-            return Action::Wait(format!(
+            return Err(format!(
                 "等待组 {} 核对委托及成交，待平 {}",
                 other.id,
                 g.remaining()
             ));
         }
-        Action::Exit
+        Ok(Action::Exit(price))
     }
 
     pub(super) fn check_coverage(

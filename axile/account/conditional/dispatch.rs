@@ -2,7 +2,7 @@
 use super::{coordination::Action, *};
 use crate::runtime::quota::session::Scope;
 use crate::runtime::{
-    broker::{Broker, Placement},
+    broker::{Broker, BrokerState, Placement},
     execution::pricing,
     quota::charge::{Attempt, Meter},
 };
@@ -53,13 +53,23 @@ impl Account {
         if !self.ready()? || !self.symbol_open(&g.symbol)? {
             return Ok(());
         }
-        let split = b.state()?.split_positions;
-        let price_hint = b
-            .host
-            .quotes
-            .get(&g.symbol)
-            .and_then(|q| g.exit_price(&q))
-            .unwrap_or_default();
+        let state = b.state()?;
+        let price = if g.entry_done && state.market_available() {
+            self.order_quote(b, &g.symbol, None, false)
+                .ok()
+                .filter(|q| {
+                    q.timestamp >= g.price_since
+                        && q.price_tick.is_none_or(|n| (n - g.tick).abs() <= EPS)
+                })
+                .and_then(|q| {
+                    if g.long { &q.row.2 } else { &q.row.3 }
+                        .first()
+                        .map(|level| level.0)
+                })
+                .filter(|p| model::aligned(*p, g.tick))
+        } else {
+            None
+        };
         let action = {
             let groups = self.conditional.book.lock().unwrap();
             if groups
@@ -73,38 +83,22 @@ impl Account {
             if book.awaiting_receipt(&g.symbol) {
                 return Err(Error::unavailable("等待同合约报单回执"));
             }
-            groups.route(g, &book, price_hint, split)
-        };
-        let cancel = match &action {
-            Action::Exit => None,
-            Action::Wait(reason) => {
-                let free = coordination::position(&self.ledger.lock(), &g.symbol, g.long)
-                    .map_or_else(|| "待核对".into(), |(_, free)| free.to_string());
-                let elapsed = g
-                    .winner
-                    .and_then(|i| g.orders[i].triggered_ms)
-                    .map_or(0, |at| (self.clock.ms() - at) / 1000);
-                let alert = if elapsed >= 30 {
-                    " · 等待已超过 30 秒"
-                } else {
-                    ""
-                };
-                self.conditional_wait(&g.id, Some(format!("{reason} · 同向可平 {free}{alert}")));
-                return Ok(());
-            }
-            Action::Cancel { group, order } => {
-                let key = (g.symbol.clone(), order.clone());
-                if g.entry_done
-                    && progress
-                        .execution_id
-                        .as_deref()
-                        .is_some_and(|run| self.execution_cleaning(run, &key))
-                {
-                    self.conditional_wait(&g.id, Some(format!("等待原执行腿收回普通委托 {order}")));
-                    return Ok(());
-                }
-                Some((group, key))
-            }
+            groups
+                .route(g, &book, price, state.split_positions)
+                .map_err(|reason| {
+                    let free = coordination::position(&book, &g.symbol, g.long)
+                        .map_or_else(|| "待核对".into(), |(_, free)| free.to_string());
+                    let elapsed = g
+                        .winner
+                        .and_then(|i| g.orders[i].triggered_ms)
+                        .map_or(0, |at| (self.clock.ms() - at) / 1000);
+                    let alert = if elapsed >= 30 {
+                        " · 等待已超过 30 秒"
+                    } else {
+                        ""
+                    };
+                    Error::unavailable(format!("{reason} · 同向可平 {free}{alert}"))
+                })?
         };
         self.risk.scoped(self, Scope::Conditional, || {
             let session = self
@@ -112,9 +106,21 @@ impl Account {
                 .primary()
                 .ok_or_else(|| Error::unavailable("额度会话不可用"))?;
             let meter = Meter::new(&session);
-            let Some((group, key)) = cancel else {
-                return self.dispatch_exit(b, g, attempt, &meter);
+            let (group, key) = match &action {
+                Action::Exit(price) => {
+                    return self.dispatch_exit(b, g, attempt, &meter, &state, *price)
+                }
+                Action::Cancel { group, order } => (group, (g.symbol.clone(), order.clone())),
             };
+            if g.entry_done
+                && progress
+                    .execution_id
+                    .as_deref()
+                    .is_some_and(|run| self.execution_cleaning(run, &key))
+            {
+                self.conditional_wait(&g.id, Some(format!("等待原执行腿收回普通委托 {}", key.1)));
+                return Ok(());
+            }
             let order = &key.1;
             // 撤单意图及其待查身份必须一起落库。恢复旧记录也只加入补查，不能再次撤单。
             let charge = self.update_group(group, |row| {
@@ -179,30 +185,13 @@ impl Account {
         g: &Group,
         attempt: &mut Attempt<'_>,
         meter: &Meter<'_>,
+        state: &BrokerState,
+        price: f64,
     ) -> Result<()> {
         let symbol = g.symbol.as_str();
         b.check_portfolio_orders(Some(symbol))?;
-        let state = b.state()?;
-        let price = self
-            .order_quote(b, symbol, None, false)
-            .ok()
-            .filter(|q| {
-                state.market_available()
-                    && q.timestamp >= g.price_since
-                    && q.price_tick.is_none_or(|n| (n - g.tick).abs() <= EPS)
-            })
-            .and_then(|q| g.exit_price(&q));
-        let Some(price) = price else {
-            let side = if g.long { "买一" } else { "卖一" };
-            self.conditional_wait(
-                &g.id,
-                Some(format!("已触发，等待有效{side}和盘口，尚未报单")),
-            );
-            return Ok(());
-        };
         let cap = self.order_cap(symbol)?;
-        let mut today_first = None;
-        let instrument = if state.parameter_model == "offset" {
+        let (instrument, today_first) = if state.parameter_model == "offset" {
             let row = b
                 .specs(std::slice::from_ref(&g.symbol))?
                 .remove(&g.symbol)
@@ -215,10 +204,9 @@ impl Account {
             let first = policy
                 .today_first
                 .ok_or_else(|| Error::invalid("平仓顺序无效"))?;
-            today_first = policy.split.then_some(first);
-            Some((row, cap))
+            (Some((row, cap)), policy.split.then_some(first))
         } else {
-            None
+            (None, None)
         };
         // 试算与临发复核共享同一套保护份额和交易引擎拆单规则。
         let leg = |groups: &Book, book: &Resident, split, cap| {
@@ -324,12 +312,5 @@ impl Account {
             }
             Ok(())
         })
-    }
-}
-
-impl Group {
-    fn exit_price(&self, q: &PriceData) -> Option<f64> {
-        let levels = if self.long { &q.row.2 } else { &q.row.3 };
-        levels.first().map(|level| level.0)
     }
 }

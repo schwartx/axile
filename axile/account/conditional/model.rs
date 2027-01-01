@@ -216,9 +216,6 @@ pub struct ExitRules {
 impl ExitRules {
     // 合约规格可持久化，账户限额只在本次校验和拆单时使用。
     pub fn slice(&self, total: f64, free: f64, cap: Option<u64>) -> Result<f64> {
-        if free + EPS < self.minimum && free < total {
-            return Err(Error::unavailable("本组可平量不足最小数量"));
-        }
         axile_accounting::engine::OrderLots {
             step: self.step,
             minimum: axile_accounting::sizing::QuantityMinimum {
@@ -232,7 +229,13 @@ impl ExitRules {
                 .reduce(f64::min),
         }
         .next_close(total, free)
-        .map_err(|e| Error::invalid(e.message))
+        .map_err(|e| {
+            if free < total {
+                Error::unavailable(e.message)
+            } else {
+                Error::invalid(e.message)
+            }
+        })
     }
 }
 impl Plan {
