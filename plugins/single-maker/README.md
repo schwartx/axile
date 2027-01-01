@@ -2,7 +2,7 @@
 
 按本方或对手价下单，可撤单追价。适合不需要分时拆单的调仓；主动报价也可能剩量。
 
-默认执行随 wheel 发布的 Rust 原生插件。已有 `method` 和 `params` 保持不变。在算法配置的同一层设置 `"implementation": "python"` 可显式改用 Python 实现。加载失败会在报单前结束。SDK、插件安装与回退说明见 [原生插件 SDK](../../../../sdk/README.md)。
+随 wheel 发布 Rust 原生插件，配置沿用 method 和 params。安装说明见 [原生插件 SDK](../../sdk/README.md)。
 
 ## 执行方式
 

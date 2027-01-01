@@ -17,6 +17,7 @@ pub fn set_adapter(path: PathBuf) {
     *ADAPTER_PATH.write().unwrap() = Some(path);
 }
 const BUILTIN: &str = "axile.single-maker.native";
+const TWAP: &str = "axile.twap.native";
 static PATHS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
 pub fn set_paths(paths: Vec<PathBuf>) {
     *PATHS.write().unwrap() = paths;
@@ -71,7 +72,7 @@ fn discover() -> Result<BTreeMap<String, (PathBuf, Manifest)>> {
                 || m.language.is_empty()
                 || m.version.is_empty()
                 || matches!(id.as_str(), ADAPTER | "native" | "python")
-                || (index != 0 && matches!(id.as_str(), BUILTIN | "axile.twap.native"))
+                || (index != 0 && matches!(id.as_str(), BUILTIN | TWAP))
             {
                 return Err(Error::invalid(format!(
                     "{}: 无效或保留的插件标识 {id}",
@@ -390,7 +391,7 @@ impl Plan {
             .as_str()
             .ok_or_else(|| Error::invalid("缺少算法名称"))?;
         let implementation = match config.get("implementation") {
-            None if method == "SINGLE-MAKER" => "native",
+            None if matches!(method, "SINGLE-MAKER" | "TWAP") => "native",
             None => return Ok(None),
             Some(v) => v
                 .as_str()
@@ -398,11 +399,17 @@ impl Plan {
                 .ok_or_else(|| Error::invalid("无效算法实现"))?,
         };
         if implementation == "python" {
+            if matches!(method, "SINGLE-MAKER" | "TWAP") {
+                return Err(Error::invalid(format!(
+                    "{method} 仅提供原生实现，请移除 implementation: python"
+                )));
+            }
             return Ok(None);
         }
         let mut found = discover()?;
         let id = match implementation {
             "native" if method == "SINGLE-MAKER" => BUILTIN.to_owned(),
+            "native" if method == "TWAP" => TWAP.to_owned(),
             "native" => {
                 let matches = found
                     .iter()

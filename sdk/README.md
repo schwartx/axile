@@ -10,24 +10,23 @@ Python 作者继续注册异步函数并使用 AlgorithmContext。每个执行�
 
 同一轮重规划时，Python 的 ctx.memory 通过 AX_MEMORY 保存可序列化状态。账户模式下 ctx.runtime 继续提供既有的只读 StrategyAccount 视图。Python 插件依赖宿主已初始化的 CPython 和 Axile 包，PyO3 类型注册后动态库会留在进程内，升级需重启进程。
 
-## 使用和回退
+## 选择实现
 
-现有配置无需迁移。默认和显式选择方式如下。
+SINGLE-MAKER 和 TWAP 只随包提供原生实现。旧配置显式指定 python 时请删除 implementation。
 
 | method | implementation | 宿主行为 |
 |---|---|---|
 | SINGLE-MAKER | 省略、native 或 axile.single-maker.native | 加载 wheel 内的 Rust 动态库 |
-| SINGLE-MAKER | python | 通过 Python Adapter 执行原有协程 |
-| TWAP | native 或 axile.twap.native | 加载 wheel 内的 Rust 动态库 |
-| TWAP 等已有算法 | 省略或 python | 通过同一 Python Adapter 执行 |
+| TWAP | 省略、native 或 axile.twap.native | 加载 wheel 内的 Rust 动态库 |
+| Python 算法 | 省略或 python | 通过同一 Python Adapter 执行 |
 | 外部原生算法 | 完整插件 ID | 核对 method 和 ID 后加载 |
 | 其他算法 | native | 只在该 method 有唯一原生实现时加载 |
 
 ```json
-{"method":"SINGLE-MAKER","implementation":"python","params":{"price_strategy":"PASSIVE"}}
+{"method":"SINGLE-MAKER","params":{"price_strategy":"PASSIVE"}}
 ```
 
-账户默认、清仓、时段和按品种选择均在实现选择之前完成。原生实例的执行结果在 memory.plugin 中保存 id、version、abi 和 implementation。清单损坏、版本不符、缺失库或导出时阻止执行。要回退，请先停止执行、核对在途委托，再显式选择 python。禁止运行中接管原先的委托。替换二进制或设置清单 enabled 为 false 后重启账户进程。停用默认插件前应显式切换所有相关配置。
+账户默认、清仓、时段和按品种选择均在实现选择之前完成。原生实例的执行结果在 memory.plugin 中保存 id、version、abi 和 implementation。清单损坏、版本不符、缺失库或导出时阻止执行。禁止运行中接管原先的委托。替换二进制或设置清单 enabled 为 false 后重启账户进程。停用默认插件前应显式切换所有相关配置。
 
 ## 编译、安装和发现
 

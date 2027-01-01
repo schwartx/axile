@@ -79,7 +79,7 @@ def list_registered_algorithms() -> list[dict[str, Any]]:
         item = _to_public(meta)
         by_name[meta.name] = {
             **item,
-            "implementation": "native" if meta.name == "SINGLE-MAKER" else "python",
+            "implementation": "python",
             "implementations": [{"id": "python", "language": "python", **item}],
         }
     for plugin in list_native_plugins():

@@ -18,6 +18,7 @@ submit_entry = AlgorithmContext.submit
 
 
 async def protected_buy(ctx, **kwargs):
+    kwargs = {"price": ctx.quote.active}
     kwargs["quantity"] = 2
     await submit_entry(ctx, **kwargs)
     plan = {
@@ -49,7 +50,7 @@ async def activated_groups(stub, clock):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "portfolio", [{"algorithm": {"method": "SINGLE-MAKER", "implementation": "python", "params": {}}}], indirect=True
+    "portfolio", [{"algorithm": {"method": "PERSISTENT-MAKER", "params": {}}}], indirect=True
 )
 async def test_protection_survives_account_restart_without_client_sync(portfolio, monkeypatch):
     monkeypatch.setattr(AlgorithmContext, "submit", protected_buy)
