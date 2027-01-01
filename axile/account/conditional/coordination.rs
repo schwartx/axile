@@ -456,7 +456,7 @@ impl Book {
             }
             let mut g = prior.clone();
             g.reconcile(ledger, now);
-            if !g.reconciled() || g.winner.is_some() || g.deadline().is_some_and(|t| t <= now) {
+            if !g.releasable() || g.deadline().is_some_and(|t| t <= now) {
                 return None;
             }
             coverage.include(&g);
@@ -532,7 +532,7 @@ impl Book {
             };
         }
         for other in self.groups.values().filter(|s| s.symbol == g.symbol) {
-            if let Some(e) = other.exits.iter().find(|e| !e.terminal) {
+            if let Some(e) = other.live_exit() {
                 return Action::Wait(format!(
                     "等待组 {} 的退出委托 {} 核清，在途 {}",
                     other.id,
@@ -585,9 +585,7 @@ impl Book {
             s.symbol == g.symbol
                 && s.id != g.id
                 && ((!s.entry_done && !pending.iter().any(|row| row.key.1 == s.parent))
-                    || s.uncertain_cancel.is_some()
-                    || s.unknown_send
-                    || s.awaiting_fills)
+                    || s.awaiting_report())
         }) {
             return Action::Wait(format!(
                 "等待组 {} 核对委托及成交，待平 {}",

@@ -133,12 +133,26 @@ impl Book {
             allocations,
             ..Default::default()
         };
+        // 只在读盘时检查历史。运行中只有最后一笔退出可以等待回执。
+        let restore_group = |data: &str| -> Result<Group> {
+            let g: Group = serde_json::from_str(data)?;
+            for (i, e) in g.exits.iter().enumerate() {
+                if (!e.terminal && (e.not_sent || i + 1 != g.exits.len()))
+                    || (e.terminal
+                        && !e.not_sent
+                        && e.order_id.as_deref().is_none_or(str::is_empty))
+                {
+                    return Err(Error::unavailable("保护退出记录与委托终态不一致，禁止恢复"));
+                }
+            }
+            Ok(g)
+        };
         for (data, staged) in groups {
-            let g: Group = serde_json::from_str(&data)?;
+            let g = restore_group(&data)?;
             b.allocation(&g.side())?;
             // 暂存决策需走正式提交，连同接管记录与常驻撤权时间一起落库。
             if let Some(data) = staged {
-                let next: Group = serde_json::from_str(&data)?;
+                let next = restore_group(&data)?;
                 if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
                     return Err(Error::unavailable("保护决策与原组不一致，禁止恢复"));
                 }
@@ -384,6 +398,9 @@ impl<'a> Writer<'a> {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
                     b.waits.remove(&g.id);
                 }
+                if !g.entry_done && !b.groups.contains_key(&g.id) {
+                    b.sending.insert(g.id.clone());
+                }
                 b.resume_prices(a, &g);
                 membership_changed |= b.groups.insert(g.id.clone(), g).is_none();
             } else {
@@ -504,7 +521,7 @@ impl Book {
             .values()
             .filter(|g| recovering.is_none_or(|s| g.symbol == s))
         {
-            for exit in g.exits.iter().filter(|e| !e.terminal) {
+            if let Some(exit) = g.live_exit() {
                 let unknown = || Error::unavailable("保护退出委托归属尚未核清");
                 if g.winner.is_none()
                     || g.bound_key != account_key
@@ -781,16 +798,11 @@ impl Account {
     fn register_groups(&self, owner: Source<'_>, mut groups: Vec<Group>) -> Result<()> {
         let writer = self.protection_writer();
         let b = writer.book();
-        let mut sending = Vec::new();
         for g in &groups {
             owner.check(self, &g.symbol)?;
-            if !g.entry_done {
-                sending.push(g.id.clone());
-            }
         }
         let changes = b.assign_groups(self, &mut groups)?;
-        let mut b = writer.commit_changes(b, groups, changes)?;
-        b.sending.extend(sending);
+        drop(writer.commit_changes(b, groups, changes)?);
         self.conditional.wake.notify_one();
         Ok(())
     }
@@ -807,12 +819,7 @@ impl Account {
         source.check(self, &g.symbol)?;
         let now = self.clock.ms();
         b.require_decided(&g.symbol, None, now)?;
-        if g.execution != source.id()
-            || b.recovering.contains_key(&g.symbol)
-            || g.winner.is_some()
-            || !g.reconciled()
-            || !g.clear_id.is_empty()
-        {
+        if g.execution != source.id() || b.recovering.contains_key(&g.symbol) || !g.releasable() {
             return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
         }
         g.finish(now, State::Cancelled, "来源实例撤销保护");

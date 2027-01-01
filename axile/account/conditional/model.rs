@@ -1,7 +1,7 @@
 //! 纯状态机。所有时间由账户传入，状态转移本身不访问数据库或柜台。
 use super::{pb, Error, Result, SendFailure};
 use crate::runtime::timing::{day_close, When};
-use axile_accounting::market::MarketSchedule;
+use axile_accounting::{engine::Submission, market::MarketSchedule};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -429,20 +429,27 @@ impl Group {
             self.orders[i].state = State::Blocked
         }
     }
+    // 一组串行退出，上一笔核清后才能登记下一笔。
+    pub(super) fn live_exit(&self) -> Option<&Intent> {
+        self.exits.last().filter(|e| !e.terminal)
+    }
+    pub(super) fn awaiting_report(&self) -> bool {
+        self.unknown_send || self.awaiting_fills || self.uncertain_cancel.is_some()
+    }
     // 对手方的终态、逐笔成交和撤单结果必须全部核清，持仓为零本身不足以结束保护。
     pub(super) fn settled(&self) -> bool {
         self.entry_done
             && self.reason.is_empty()
-            && !self.unknown_send
-            && !self.awaiting_fills
-            && self.uncertain_cancel.is_none()
+            && !self.awaiting_report()
             && self.pending <= EPS
-            && self.exits.iter().all(|e| {
-                e.terminal && (e.not_sent || e.order_id.as_ref().is_some_and(|id| !id.is_empty()))
-            })
+            && self.live_exit().is_none()
     }
-    pub fn reconciled(&self) -> bool {
+    fn reconciled(&self) -> bool {
         self.settled() && !self.blocked()
+    }
+    // 未触发的保护才能由来源撤销、到期或交还组合。
+    pub(super) fn releasable(&self) -> bool {
+        self.winner.is_none() && self.clear_id.is_empty() && self.reconciled()
     }
     pub(super) fn begin_clear(&mut self, now: i64, run: &str) {
         self.clear_id = run.to_owned();
@@ -454,7 +461,7 @@ impl Group {
         if self.clear_id.is_empty() {
             return;
         }
-        self.clear_pending = held.is_none() || !self.settled();
+        self.clear_pending = held.is_none();
         if self.clear_pending {
             return;
         }
@@ -474,34 +481,39 @@ impl Group {
         self.exit_issue = None;
         self.finish(now, State::Invalidated, "已核实整户清仓结果");
     }
-    pub(super) fn failed_exit(&mut self, now: i64, kind: SendFailure, why: &str) {
-        if kind == SendFailure::Unknown {
+    // 只有账本核清终态，或引擎确认没有发出有效委托，才能释放在途量。
+    pub(super) fn end_exit(&mut self, now: i64, failure: Option<(SendFailure, &str)>) {
+        if let Some((SendFailure::Unknown, why)) = failure {
             self.unknown_send = true;
             self.log(now, format!("退出发送待核对 · {why}"));
-        } else if let Some(e) = self.exits.last_mut().filter(|e| !e.terminal) {
-            e.terminal = true;
-            e.not_sent = true;
-            self.pending = 0.;
-            if matches!(kind, SendFailure::Blocked { retryable: true }) {
-                if let Some(i) = self.winner {
-                    self.orders[i].state = if self.closed > EPS {
-                        State::Partial
-                    } else {
-                        State::Triggered
-                    };
-                }
-                self.log(now, format!("退出未发出，等待重新校验 · {why}"));
-                return;
-            }
-            let cause = if kind == SendFailure::Rejected {
-                "柜台拒绝退出"
-            } else {
-                "退出未发出"
-            };
-            let msg = format!("{cause}，保留剩余风险 · {why}");
-            self.log(now, &msg);
-            self.exit_issue = Some(msg);
+            return;
         }
+        let Some(exit) = self.exits.last_mut().filter(|e| !e.terminal) else {
+            return;
+        };
+        exit.terminal = true;
+        exit.not_sent = failure.is_some();
+        self.pending = 0.;
+        let Some((kind, why)) = failure else { return };
+        if matches!(kind, SendFailure::Blocked { retryable: true }) {
+            if let Some(i) = self.winner {
+                self.orders[i].state = if self.closed > EPS {
+                    State::Partial
+                } else {
+                    State::Triggered
+                };
+            }
+            self.log(now, format!("退出未发出，等待重新校验 · {why}"));
+            return;
+        }
+        let cause = if kind == SendFailure::Rejected {
+            "柜台拒绝退出"
+        } else {
+            "退出未发出"
+        };
+        let msg = format!("{cause}，保留剩余风险 · {why}");
+        self.log(now, &msg);
+        self.exit_issue = Some(msg);
     }
     pub fn finish(&mut self, now: i64, state: State, why: &str) {
         let remaining = self.remaining();
@@ -510,18 +522,18 @@ impl Group {
         {
             return;
         }
+        if let Some(i) = self.winner.filter(|_| remaining <= EPS) {
+            self.orders[i].state = State::Completed;
+        }
+        self.retire(state, None);
+        self.log(now, why)
+    }
+    fn retire(&mut self, state: State, keep: Option<usize>) {
         for (i, o) in self.orders.iter_mut().enumerate() {
-            if o.state.active() {
-                o.state = if self.winner == Some(i) && remaining <= EPS {
-                    State::Completed
-                } else {
-                    state
-                };
+            if Some(i) != keep && o.state.active() {
+                o.state = state;
             }
         }
-        self.reason.clear();
-        self.pending = 0.;
-        self.log(now, why)
     }
     pub(super) fn allocated(&self) -> f64 {
         (self.opened - self.closed - self.cleared).max(0.)
@@ -658,7 +670,7 @@ impl Group {
             return None;
         }
         if self.expires_ms.is_some_and(|t| now >= t) {
-            if !self.entry_done {
+            if !self.releasable() {
                 return None;
             }
             let mut next = self.clone();
@@ -667,7 +679,7 @@ impl Group {
         }
         let price = quote.map(|(_, price)| price);
         let mut decision = None;
-        let mut hits = Vec::new();
+        let mut winner = None;
         for (i, o) in self.orders.iter().enumerate() {
             if o.state != State::Monitoring {
                 continue;
@@ -699,79 +711,64 @@ impl Group {
             order.evidence = price;
             order.quote_ms = quote.map(|(stamp, _)| stamp);
             next.log(now, format!("{} 已触发", o.id));
-            if o.kind != Kind::CancelEntry {
-                hits.push(i);
+            // 同帧保留全部命中证据，止损优先，其次定时退出，再按声明顺序。
+            let priority = match o.kind {
+                Kind::CancelEntry => continue,
+                Kind::StopLoss => 0,
+                Kind::ExitAt => 1,
+                _ => 2,
+            };
+            if winner.is_none_or(|(best, _)| priority < best) {
+                winner = Some((priority, i));
             }
         }
         let mut next = decision?;
-        // 同一个采样点保留全部命中证据。止损优先，其次定时退出，再按声明顺序。
-        if let Some(i) = hits.into_iter().min_by_key(|&i| match self.orders[i].kind {
-            Kind::StopLoss => 0,
-            Kind::ExitAt => 1,
-            _ => 2,
-        }) {
+        if let Some((_, i)) = winner {
             next.winner = Some(i);
-            for (n, other) in next.orders.iter_mut().enumerate() {
-                if n != i && other.state.active() {
-                    other.state = State::Invalidated
-                }
-            }
-            next.reprice(now);
+            next.retire(State::Invalidated, next.winner);
         }
         Some(next)
     }
     pub(super) fn ready_to_act(&self) -> bool {
-        self.can_monitor()
-            && !self.unknown_send
-            && !self.awaiting_fills
-            && self.uncertain_cancel.is_none()
+        self.can_monitor() && !self.awaiting_report()
+    }
+    fn exit_candidate(&self) -> Option<usize> {
+        self.winner
+            .filter(|_| self.can_monitor() && self.reconciled() && self.remaining() > EPS)
     }
     // 只有尚能报撤单的组需要重试。结果未知等账本，明确拒绝的退出不自动重报。
     pub(super) fn dispatch_at(&self, now: i64) -> Option<i64> {
-        if !self.ready_to_act() {
-            return None;
-        }
         if self.cancel_due(now) {
-            return Some(
+            return self.ready_to_act().then(|| {
                 self.cancel_backoff
                     .as_ref()
                     .filter(|(id, _)| id == &self.parent)
-                    .map_or(now, |(_, until)| *until),
-            );
+                    .map_or(now, |(_, until)| *until)
+            });
         }
-        if self.winner.is_none() || self.blocked() {
-            return None;
-        }
-        match self.exits.last() {
-            Some(e) if !e.terminal => None,
-            Some(e) if e.not_sent => Some(e.created_ms + 5000),
-            _ => Some(now),
-        }
+        self.exit_candidate().map(|_| {
+            self.exits
+                .last()
+                .filter(|e| e.not_sent)
+                .map_or(now, |e| e.created_ms + 5000)
+        })
     }
     pub fn cancel_due(&self, now: i64) -> bool {
         !self.entry_done
             && (self.winner.is_some()
                 || self.expires_ms.is_some_and(|t| t <= now)
-                || self
-                    .orders
-                    .iter()
-                    .any(|o| o.kind == Kind::CancelEntry && o.triggered_ms.is_some())
-                || self
-                    .orders
-                    .iter()
-                    .any(|o| o.kind == Kind::ExitAt && o.due_ms.is_some_and(|d| d <= now)))
+                || self.orders.iter().any(|o| match o.kind {
+                    Kind::CancelEntry => o.triggered_ms.is_some(),
+                    Kind::ExitAt => o.due_ms.is_some_and(|d| d <= now),
+                    _ => false,
+                }))
     }
-    pub fn reserve(&mut self, now: i64, qty: f64, price: f64) -> Result<String> {
-        let idx = self.winner.ok_or_else(|| Error::invalid("尚未触发"))?;
-        if !self.active()
-            || self.blocked()
-            || !self.entry_done
-            || !self.clear_id.is_empty()
-            || self.exits.iter().any(|x| !x.terminal)
-            || !valid(qty)
-            || qty > self.remaining() + EPS
-            || !aligned(price, self.tick)
-        {
+    pub fn reserve(&mut self, now: i64, sub: &Submission) -> Result<String> {
+        let (qty, price) = (sub.quantity, sub.price);
+        let idx = self
+            .exit_candidate()
+            .ok_or_else(|| Error::unavailable("当前保护组不可平仓"))?;
+        if !valid(qty) || qty > self.remaining() + EPS || !aligned(price, self.tick) {
             return Err(Error::unavailable("平仓意图已占用或超出保护量"));
         }
         let id = format!("{}:{}", self.orders[idx].id, self.exits.len() + 1);
@@ -783,7 +780,7 @@ impl Group {
             terminal: false,
             not_sent: false,
             created_ms: now,
-            offset: String::new(),
+            offset: sub.offset.into(),
         });
         self.orders[idx].state = State::Executing;
         self.pending = qty;

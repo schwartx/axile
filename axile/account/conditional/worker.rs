@@ -332,19 +332,19 @@ impl Group {
                 self.entry_terminal(now)
             }
         }
-        if let Some(intent) = self.exits.last().filter(|x| !x.terminal) {
+        if let Some(intent) = self.live_exit() {
             let Some(id) = intent.order_id.clone() else {
                 self.block(now, "退出委托回执未知，禁止重发");
                 return;
             };
             if self.collect(book, now, &id, false, prices) {
-                self.pending = 0.;
-                self.exits.last_mut().unwrap().terminal = true
+                self.end_exit(now, None);
             }
-            if self.closed > EPS && self.reason.is_empty() {
-                if let Some(i) = self.winner {
-                    self.orders[i].state = State::Partial
-                }
+            if let Some(i) = self
+                .winner
+                .filter(|_| self.closed > EPS && self.reason.is_empty())
+            {
+                self.orders[i].state = State::Partial;
             }
         }
         if self.winner.is_some() && self.remaining() <= EPS && self.clear_id.is_empty() {
@@ -352,20 +352,14 @@ impl Group {
         }
     }
     pub(super) fn overdue_exit(&self, now: i64) -> Option<&model::Intent> {
-        self.exits
-            .last()
-            .filter(|e| !e.terminal && now - e.created_ms >= EXIT_CHECK_MS)
+        self.live_exit()
+            .filter(|e| now - e.created_ms >= EXIT_CHECK_MS)
     }
     fn live_keys(&self) -> impl Iterator<Item = axile_accounting::resident::Key> + '_ {
         (!self.entry_done && !self.parent.is_empty())
             .then_some(&self.parent)
             .into_iter()
-            .chain(
-                self.exits
-                    .iter()
-                    .filter(|e| !e.terminal)
-                    .filter_map(|e| e.order_id.as_ref()),
-            )
+            .chain(self.live_exit().and_then(|e| e.order_id.as_ref()))
             .chain(&self.uncertain_cancel)
             .chain(self.cancel_backoff.as_ref().map(|(id, _)| id))
             .map(|id| (self.symbol.clone(), id.clone()))
@@ -756,11 +750,7 @@ impl Account {
                 continue;
             }
             // 在途满 30 秒后改由补查安排下一次核对。
-            let check = g
-                .exits
-                .last()
-                .filter(|e| !e.terminal)
-                .map(|e| e.created_ms + EXIT_CHECK_MS);
+            let check = g.live_exit().map(|e| e.created_ms + EXIT_CHECK_MS);
             next = next
                 .into_iter()
                 .chain(g.deadline().into_iter().chain(check).filter(|t| *t > now))

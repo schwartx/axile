@@ -185,9 +185,6 @@ impl Account {
                 Ok(())
             });
         }
-        if !g.entry_done || g.winner.is_none() || g.remaining() <= EPS {
-            return Ok(());
-        }
         self.risk.scoped(self, Scope::Conditional, || {
             self.dispatch_exit(b, g, attempt)
         })
@@ -276,9 +273,7 @@ impl Account {
             if row.revision != g.revision {
                 return Err(Error::unavailable("平仓前保护组已变化"));
             }
-            let id = row.reserve(self.clock.ms(), sub.quantity, sub.price)?;
-            row.exits.last_mut().unwrap().offset = sub.offset.into();
-            Ok(id)
+            row.reserve(self.clock.ms(), &sub)
         }) {
             Ok(id) => id,
             Err(e) => {
@@ -341,7 +336,7 @@ impl Account {
         self.place_order(b, charge, placement, before, |result| match result {
             Ok(id) => self.record_exit_id(g, &id),
             Err((kind, e)) => self.update_group(&g.id, |row| {
-                row.failed_exit(self.clock.ms(), kind, &e.message);
+                row.end_exit(self.clock.ms(), Some((kind, &e.message)));
                 Ok(())
             }),
         })
