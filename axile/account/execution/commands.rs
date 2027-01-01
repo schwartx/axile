@@ -355,15 +355,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             protection,
         )
     };
-    let (contract, multiplier) = if let Some((row, cap)) = &instrument {
-        row.check_trading_day(&a)?;
-        let (min, max) = row.bounds(sub.market, sub.offset == "open");
-        trace!(sub.quantity, sub.market, min, max, cap);
-        pricing::check_volume((min, max), sub.quantity, *cap)?;
-        (row.key(), Some(row.multiplier))
-    } else {
-        (String::new(), None)
-    };
+    let (contract, multiplier) = pricing::submission_contract(&a, sub, instrument.as_ref())?;
     let clock = &run.control.clock;
     let queued = clock.monotonic();
     let charge =

@@ -144,7 +144,7 @@ pub(super) fn credit(side: &mut Allocation, closed: impl Fn(&str) -> f64) -> boo
 }
 
 // 账本已扣柜台冻结。按方向取同一时点的持仓与可平量。
-fn position(ledger: &Resident, symbol: &str, long: bool) -> Option<(f64, f64)> {
+pub(super) fn position(ledger: &Resident, symbol: &str, long: bool) -> Option<(f64, f64)> {
     let (_, l, s, fl, fs) = ledger.reconciled_position(symbol)?;
     Some(if long { (l, fl) } else { (s, fs) })
 }

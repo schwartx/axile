@@ -140,16 +140,24 @@ impl Instrument {
     }
 }
 
-pub(in crate::runtime) fn check_volume(
-    bounds: Bounds,
-    quantity: f64,
-    cap: Option<u64>,
-) -> crate::runtime::Result<()> {
+// 调仓和条件退出都按实际报单类型校验合约，并用同一份规格登记乘数。
+pub(in crate::runtime) fn submission_contract(
+    account: &Account,
+    sub: &axile_accounting::engine::Submission,
+    instrument: Option<&(Instrument, Option<u64>)>,
+) -> crate::runtime::Result<(String, Option<f64>)> {
+    let Some((row, cap)) = instrument else {
+        return Ok((String::new(), None));
+    };
+    row.check_trading_day(account)?;
+    let (min, max) = row.bounds(sub.market, sub.offset == "open");
+    trace!(sub.quantity, sub.market, min, max, cap);
+    let quantity = sub.quantity;
     if quantity <= 0. || quantity.fract() != 0. {
         return Err(crate::runtime::Error::invalid("委托数量必须为正整数手"));
     }
     let lots = quantity as u64;
-    let (min, max) = volume_bounds(bounds, cap)?;
+    let (min, max) = volume_bounds((min, max), *cap)?;
     if let Some(low) = min.filter(|n| lots < *n) {
         return Err(crate::runtime::Error::invalid(format!(
             "下单数量 {lots} 低于合约最小数量 {low}"
@@ -160,7 +168,7 @@ pub(in crate::runtime) fn check_volume(
             "下单数量 {lots} 超过单笔上限 {high}"
         )));
     }
-    Ok(())
+    Ok((row.key(), Some(row.multiplier)))
 }
 
 #[derive(serde::Deserialize)]
