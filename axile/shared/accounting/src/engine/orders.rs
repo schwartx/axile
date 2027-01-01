@@ -2,6 +2,7 @@
 //! 逻辑委托只是本轮归属索引上的一组 id。改价沿用原句柄，成交量始终读真实委托。
 use super::*;
 use crate::activity::{Order, TradeRow};
+use crate::managed::Allocation;
 use crate::resident::PositionQuantities;
 use crate::session::Ownership;
 
@@ -790,6 +791,7 @@ impl TradingInstance {
         q: QuoteRequest,
         op: &Operation,
         target: Option<&TargetExecution>,
+        allocation: Option<&Allocation>,
     ) -> Result<VecDeque<Submission>, Failure> {
         book.check_submission(&self.symbol)?;
         let (requested, mut price, market, _) = q;
@@ -805,10 +807,10 @@ impl TradingInstance {
             }
             price = aligned;
         }
-        let (buy, closing, available, left) = match op.side {
+        let (buy, closing, available, left, direct) = match op.side {
             Some(side) => {
                 let qty = requested.ok_or_else(|| Failure::failed("自主委托缺少数量"))?;
-                let p = book.position_quantities(&self.symbol)?;
+                let p = book.budget_position(&self.symbol, allocation.is_some())?;
                 let aligned = self.orderable(qty, p, side.buy(), side.closing())?;
                 if !same(aligned, qty) || aligned <= 0. {
                     return Err(Failure::blocked(
@@ -816,7 +818,7 @@ impl TradingInstance {
                         "自主委托数量不符合交易单位",
                     ));
                 }
-                (side.buy(), side.closing(), qty, qty)
+                (side.buy(), side.closing(), qty, qty, Some((side, p)))
             }
             None => {
                 let execution = target.ok_or_else(|| Failure::failed("委托缺少开平方向"))?;
@@ -831,7 +833,7 @@ impl TradingInstance {
                     )?,
                     _ => available,
                 };
-                (buy, closing, available, left)
+                (buy, closing, available, left, None)
             }
         };
         trace!(op.ticket, requested, available, self.rules.step, left,);
@@ -876,15 +878,18 @@ impl TradingInstance {
         if total <= 0. {
             return Ok(pieces);
         }
-        if let (TradingPermission::Direct(auth), Some(direction)) = (self.permission, op.side) {
-            // 先整笔校验，避免超限请求在拆单后部分发出。每一笔发送时仍按最新事实复核。
+        // 改报只校验可补总量。拆单预留和发送时仍会读取最新持仓。
+        if let (TradingPermission::Direct(auth), Some((direction, position))) =
+            (self.permission, direct)
+        {
             book.check_direct_budget(
                 &self.symbol,
                 direction,
                 total,
                 auth,
                 self.rules.dual || self.rules.offset,
-                book.position_quantities(&self.symbol)?,
+                allocation,
+                position,
             )?;
         }
         // 所有原单共享同一批今昨仓，先按总可补量规划一次，再按原单额度切分。
@@ -986,13 +991,10 @@ impl TradingInstance {
                         .as_ref()
                         .ok_or_else(|| runtime("减仓请求已失效"))?;
                     crate::execution::SubmissionBudget {
-                        managed: Some(crate::managed::Managed {
+                        managed: Some(Allocation {
                             owner: format!("exit:{}", request.id),
-                            preserve: false,
-                            side: OrderSide::from_order(piece.buy, true),
                             unit_cost: 0.,
                             band: None,
-                            max_position: 0.,
                         }),
                         limit: crate::execution::VolumeLimit::Reduction(request.quantity),
                         protect: None,
@@ -1106,7 +1108,7 @@ impl TradingInstance {
         }
         if op.pieces.is_none() {
             let _leg = crate::decision::leg(self.orders.id);
-            let split = self.split(book, request, op, target);
+            let split = self.split(book, request, op, target, None);
             trace!(
                 op.ticket,
                 count = split.as_ref().ok().map(VecDeque::len),
@@ -1404,7 +1406,7 @@ impl Rules {
     fn direct_budget(
         &self,
         limits: TradingLimits,
-        managed: Option<crate::managed::Managed>,
+        managed: Option<Allocation>,
     ) -> crate::execution::SubmissionBudget {
         crate::execution::SubmissionBudget {
             managed,
@@ -1420,11 +1422,9 @@ impl Rules {
 /// 常驻回调只借用一次直接交易端口。复用任务实例的方向校验、拆单、平今平昨和最小金额规则，
 /// 不注册调仓 Job，不占用账户的执行编号。
 pub struct DirectPlan {
-    owner: String,
     pub pieces: VecDeque<Submission>,
     symbol: String,
-    limits: TradingLimits,
-    rules: Rules,
+    budget: crate::execution::SubmissionBudget,
 }
 
 impl TradingApi {
@@ -1433,29 +1433,14 @@ impl TradingApi {
         book: &Resident,
         spec: DirectSpec,
         request: OrderRequest,
+        band: Option<crate::execution::BasePosition>,
+        unit_cost: f64,
     ) -> Result<DirectPlan, Failure> {
-        let DirectSpec {
-            symbol,
-            rules,
-            limits,
-        } = spec;
-        if self.leg().is_some()
-            || !self.accepts(&symbol)
-            || rules.clear
-            || rules.side_targets.is_some()
-            || !limits.max_position.is_finite()
-            || limits.max_position <= 0.
-            || !limits.max_order.is_finite()
-            || limits.max_order <= 0.
-        {
+        if self.leg().is_some() || !self.accepts(&spec.symbol) {
             return Err(Failure::failed("自主交易授权无效"));
         }
-        let instance = TradingInstance::new(
-            symbol.clone(),
-            rules,
-            TradingPermission::Direct(limits),
-            false,
-        );
+        let limits = spec.limits;
+        let instance = spec.into_instance()?;
         let (intent, side) = instance.authorize_intent(book, Intent::Direct(request))?;
         let Intent::Submit(quote) = intent else {
             return Err(Failure::failed("缺少自主委托"));
@@ -1465,67 +1450,30 @@ impl TradingApi {
         }
         let mut operation = Operation::new(0, intent, f64::INFINITY);
         operation.side = side;
-        let pieces = instance.split(book, quote, &operation, None)?;
+        let allocation = Allocation {
+            owner: self.owner().execution.clone(),
+            unit_cost,
+            band,
+        };
+        let pieces = instance.split(book, quote, &operation, None, Some(&allocation))?;
         if pieces.is_empty() || !same(pieces.iter().map(|p| p.quantity).sum(), request.quantity) {
             return Err(Failure::failed("自主委托未能完整拆分"));
         }
+        if !request.side.closing() {
+            book.check_opening_cost(unit_cost * request.quantity, None)?;
+        }
         Ok(DirectPlan {
-            owner: self.owner().execution.clone(),
             pieces,
-            symbol,
-            limits,
-            rules: instance.rules,
+            symbol: instance.symbol,
+            budget: instance.rules.direct_budget(limits, Some(allocation)),
         })
     }
 }
 
 impl DirectPlan {
-    fn managed(
-        &self,
-        piece: &Submission,
-        unit_cost: f64,
-        band: Option<crate::execution::BasePosition>,
-    ) -> crate::managed::Managed {
-        crate::managed::Managed {
-            preserve: true,
-            owner: self.owner.clone(),
-            unit_cost,
-            band,
-            max_position: self.limits.max_position,
-            side: OrderSide::from_order(piece.buy, piece.offset != "open"),
-        }
-    }
-
-    pub fn check_capacity(
-        &self,
-        book: &Resident,
-        unit_cost: f64,
-        band: Option<crate::execution::BasePosition>,
-    ) -> LedgerResult<()> {
-        let piece = self
-            .pieces
-            .front()
-            .ok_or_else(|| crate::resident::invalid("缺少自主委托"))?;
-        let order = self.managed(piece, unit_cost, band);
-        book.check_managed(
-            &self.symbol,
-            self.pieces.iter().map(|p| p.quantity).sum(),
-            None,
-            &order,
-        )
-    }
-
-    pub fn reserve(
-        &self,
-        book: &mut Resident,
-        piece: &Submission,
-        unit_cost: f64,
-        band: Option<crate::execution::BasePosition>,
-    ) -> LedgerResult<u64> {
+    pub fn reserve(&self, book: &mut Resident, piece: &Submission) -> LedgerResult<u64> {
         let ticket = book.ticket();
-        let managed = self.managed(piece, unit_cost, band);
-        let budget = self.rules.direct_budget(self.limits, Some(managed));
-        book.reserve(&self.symbol, piece, budget, ticket, 0)?;
+        book.reserve(&self.symbol, piece, self.budget.clone(), ticket, 0)?;
         Ok(ticket)
     }
 }

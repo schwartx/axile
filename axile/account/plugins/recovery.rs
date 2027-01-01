@@ -164,32 +164,19 @@ impl Account {
         let day = row["day"].as_str().unwrap_or_default();
         let done = {
             let mut book = self.ledger.lock();
-            let Some(order) = book.session.present(&key) else {
+            if !book.restore_managed(&key, day, owner, side, quantity, cost)? {
                 missing.insert(key);
                 return Err(Error::unavailable(format!("未查到常驻委托 {id}，禁止重报")));
-            };
-            let actual = if order.info.trading_day.is_empty() {
-                book.current_trading_day()
-            } else {
-                &order.info.trading_day
-            };
-            if !day.is_empty() && actual != day {
-                return Err(Error::unavailable(format!(
-                    "委托 {id} 的交易日不一致，禁止跨日认领"
-                )));
             }
-            drop(order);
-            if book.managed_owner(&key) != Some(owner) {
-                book.restore_managed(&key, owner, side, quantity, cost)?;
+            // 柜台取号后中断时，账本可能已有预登记归属，还没有同步回执的元数据。
+            if book.session.metadata.get(&key).is_none() {
                 book.remember_metadata(
                     key.clone(),
                     OrderMetadata {
-                        leg: None,
                         execution_id: Some(owner.into()),
                         intent_id: Some(intent.into()),
-                        parent_order_id: None,
-                        position_side: None,
                         context: (symbol.into(), request.to_string()),
+                        ..Default::default()
                     },
                 );
                 self.ledger.publish_trades(&mut book)?;

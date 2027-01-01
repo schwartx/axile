@@ -113,7 +113,6 @@ struct Prepared {
     multiplier: f64,
     unit_cost: f64,
     risk_price: f64,
-    band: Option<BasePosition>,
 }
 
 impl Port<'_> {
@@ -272,10 +271,6 @@ impl Port<'_> {
             rules,
             limits,
         };
-        let direct = self
-            .api
-            .plan_direct(&a.ledger.lock(), contract, request)
-            .map_err(|e| Error::blocked(&e.code, e.message))?;
         let multiplier = spec.3;
         // 柜台未提供实时保证金率时按全额名义价值占用，不用组合杠杆推算。
         let reference = price.unwrap_or_else(|| q.upper_limit_price.max(q.reference_price()));
@@ -285,7 +280,10 @@ impl Port<'_> {
         } else {
             0.
         };
-        direct.check_capacity(&a.ledger.lock(), unit_cost, band)?;
+        let direct = self
+            .api
+            .plan_direct(&a.ledger.lock(), contract, request, band, unit_cost)
+            .map_err(|e| Error::blocked(&e.code, e.message))?;
         Ok(Prepared {
             risk_price: reference,
             direct,
@@ -293,7 +291,6 @@ impl Port<'_> {
             terms,
             multiplier,
             unit_cost,
-            band,
         })
     }
 
@@ -370,7 +367,7 @@ impl Port<'_> {
         self.check(opening)?;
         let (ticket, day) = {
             let mut book = a.ledger.lock();
-            let token = p.direct.reserve(&mut book, sub, p.unit_cost, p.band)?;
+            let token = p.direct.reserve(&mut book, sub)?;
             (token, book.current_trading_day().to_owned())
         };
         if let Err(e) = a.reserve_order(symbol, owner, key, &day, detail) {

@@ -112,6 +112,7 @@ impl Execution {
     }
 }
 
+#[derive(Default)]
 pub struct OrderMetadata {
     /// 原始提交的执行腿。历史导入和外部委托没有此身份。
     pub leg: Option<std::num::NonZeroU64>,
@@ -220,11 +221,20 @@ impl Session {
             .is_some_and(|r| r.order.read().terminal())
     }
 
+    pub(crate) fn active_orders(
+        &self,
+    ) -> impl Iterator<Item = (&Key, std::sync::RwLockReadGuard<'_, Order>)> {
+        self.reports.iter().filter_map(|(key, report)| {
+            if report.missing {
+                return None;
+            }
+            let order = report.order.read();
+            (!order.terminal()).then_some((key, order))
+        })
+    }
+
     pub fn active_keys(&self) -> impl Iterator<Item = &Key> {
-        self.reports
-            .iter()
-            .filter(|(_, r)| !r.missing && !r.order.read().terminal())
-            .map(|(key, _)| key)
+        self.active_orders().map(|(key, _)| key)
     }
 
     pub(crate) fn account_owned(&self, key: &Key) -> bool {

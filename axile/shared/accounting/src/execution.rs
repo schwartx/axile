@@ -1,5 +1,9 @@
 //! 执行目标、同品种发送占用。委托和成交事实来自常驻账本。
-use crate::resident::{runtime, LedgerResult, Resident};
+use crate::{
+    engine::{OrderSide, TradingLimits},
+    managed::Allocation,
+    resident::{runtime, LedgerResult, Resident},
+};
 
 pub type Dispatch = (Option<f64>, bool, bool);
 pub type Evidence = (String, String, String, f64, f64, String);
@@ -186,60 +190,93 @@ impl SymbolExecution {
     }
 }
 impl Resident {
+    pub(crate) fn budget_position(
+        &self,
+        symbol: &str,
+        resident: bool,
+    ) -> LedgerResult<crate::resident::PositionQuantities> {
+        if resident {
+            self.reconciled_position(symbol)
+                .ok_or_else(|| runtime("常驻合约尚未核清"))
+        } else {
+            self.position_quantities(symbol)
+        }
+    }
+
+    // 整笔、拆单预留和临发都由这里裁定。常驻授权额外要求持仓和委托已经核清。
     pub(crate) fn check_direct_budget(
         &self,
         symbol: &str,
-        side: crate::engine::OrderSide,
+        side: OrderSide,
         qty: f64,
-        limits: crate::engine::TradingLimits,
+        limits: TradingLimits,
         hedged: bool,
+        allocation: Option<&Allocation>,
         position: crate::resident::PositionQuantities,
     ) -> LedgerResult<()> {
         let (buy, opening) = (side.buy(), !side.closing());
         let (_, long, short, free_long, free_short) = position;
-        let mut pending = 0.;
-        for (key, owner) in &self.session.execution.owned {
-            if key.0 != symbol {
-                continue;
-            }
-            // 独立减仓的冻结已经计入可平量，不能再算作自主委托。
-            if self.session.managed.contains_key(key) {
-                continue;
-            }
-            let Some(original) = owner.direct else {
-                return Err(runtime("自主委托归属不明"));
-            };
-            let remainder = self.account.outstanding(key, original.buy());
-            if !hedged && opening && !original.closing() && original.buy() != buy && remainder > 0.
-            {
-                return Err(runtime("净仓账户存在相反方向的开仓挂单"));
-            }
-            if original == side {
-                pending += remainder;
-            }
-        }
-        for (key, order) in &self.session.managed {
-            if key.0 != symbol || order.side.closing() {
-                continue;
-            }
-            let remaining = self.managed_remaining(key);
-            if !hedged && opening && order.side.buy() != buy && remaining > 0. {
-                return Err(runtime("净仓账户存在相反方向的开仓挂单"));
-            }
-            if order.side == side {
-                pending += remaining;
-            }
-        }
-        let capacity = if opening {
-            if !hedged && (if buy { short } else { long }) > 0. {
+        let (held, inverse) = if buy == opening {
+            (long, short)
+        } else {
+            (short, long)
+        };
+        let gross = allocation.is_some_and(|a| a.band.is_none());
+        let mut capacity = if opening {
+            if !hedged && inverse > 0. {
                 return Err(runtime("净仓账户必须先平反向持仓"));
             }
-            limits.max_position - if buy { long } else { short }
+            // 独立策略限制多空合计，普通自主委托和组合增强按方向限制。
+            limits.max_position - if gross { long + short } else { held }
         } else if buy {
             free_short
         } else {
             free_long
         };
+        let mut pending = 0.;
+        let mut closing = 0.;
+        let mut count = |original: OrderSide, remaining: f64| -> LedgerResult<()> {
+            if opening && !original.closing() && !hedged && original != side && remaining > 0. {
+                return Err(runtime("净仓账户存在相反方向的开仓挂单"));
+            }
+            if original == side || gross && opening && !original.closing() {
+                pending += remaining;
+            }
+            Ok(())
+        };
+        for (key, row) in self.session.active_orders().filter(|(k, _)| k.0 == symbol) {
+            let managed = self.session.managed.get(key);
+            if let Some(a) = allocation {
+                if !managed.is_some_and(|o| {
+                    o.owner == a.owner || gross && o.side.closing() && o.owner.starts_with("exit:")
+                }) {
+                    return Err(runtime("同合约存在其他来源的委托"));
+                }
+            }
+            let Some(order) = managed else { continue };
+            // 常驻平仓已经计入可平冻结，只在核对底仓下限时另计。
+            if order.side.closing() && order.side == side {
+                closing += row.remaining();
+            } else {
+                count(order.side, row.remaining())?;
+            }
+        }
+        for (key, owner) in &self.session.execution.owned {
+            if key.0 != symbol || self.session.account_owned(key) {
+                continue;
+            }
+            let original = owner.direct.ok_or_else(|| runtime("自主委托归属不明"))?;
+            count(original, self.account.outstanding(key, original.buy()))?;
+        }
+        if let Some(base) = allocation.and_then(|a| a.band) {
+            if (buy == opening) != (base.net > 0.) || !same(inverse, base.opposite) {
+                return Err(runtime("增强委托超出底仓方向或可减仓上限"));
+            }
+            if !opening {
+                let floor = (base.net.abs() - base.max_reduce).max(0.);
+                capacity = capacity.min(held - inverse - closing - floor);
+            }
+        }
         if !qty.is_finite()
             || qty <= 0.
             || qty > limits.max_order
@@ -253,7 +290,7 @@ impl Resident {
 
     fn check_budget(&self, symbol: &str, order: &Reservation) -> LedgerResult<()> {
         let (buy, qty, opening) = (order.buy, order.qty, order.opening);
-        let position = self.position_quantities(symbol)?;
+        let position = self.budget_position(symbol, order.managed.is_some() && order.leg == 0)?;
         let (current, long, short, free_long, free_short) = position;
         if !opening && qty > (if buy { free_short } else { free_long }) + 1e-9 {
             return Err(runtime("平仓量超过该方向可平持仓"));
@@ -279,10 +316,11 @@ impl Resident {
             VolumeLimit::Direct { limits, hedged } => {
                 return self.check_direct_budget(
                     symbol,
-                    crate::engine::OrderSide::from_order(buy, !opening),
+                    order.side(),
                     qty,
                     limits,
                     hedged,
+                    order.managed.as_ref(),
                     position,
                 )
             }
@@ -321,8 +359,9 @@ pub(crate) enum VolumeLimit {
     },
 }
 
+#[derive(Clone)]
 pub(crate) struct SubmissionBudget {
-    pub managed: Option<crate::managed::Managed>,
+    pub managed: Option<Allocation>,
     pub limit: VolumeLimit,
     pub protect: Option<bool>,
 }
@@ -404,11 +443,7 @@ impl Resident {
         self.check_budget(symbol, order)?;
         // 预留和实际发送共用检查。只拒绝新单，不改变已有委托。
         let (side, opposite) = if order.buy { (BUY, SELL) } else { (SELL, BUY) };
-        for key in self.session.active_keys().filter(|k| k.0 == symbol) {
-            let existing = self
-                .session
-                .get(key)
-                .ok_or_else(|| runtime("挂单状态尚未核清"))?;
+        for (key, existing) in self.session.active_orders().filter(|(k, _)| k.0 == symbol) {
             let info = &existing.info;
             if info.direction == side {
                 continue;
@@ -431,9 +466,8 @@ impl Resident {
                 )));
             }
         }
-        // 直接下单按实例授权，减仓腿按 Driver 的执行额度和保护份额授权。
-        if let Some(managed) = order.managed.as_ref().filter(|_| order.leg == 0) {
-            self.check_managed(symbol, order.qty, Some(order.token), managed)?;
+        if let Some(a) = order.managed.as_ref().filter(|_| order.opening) {
+            self.check_opening_cost(a.unit_cost * order.qty, Some(order.token))?;
         }
         if let Some(today) = order.split {
             self.account
@@ -701,14 +735,14 @@ pub struct BasePosition {
 }
 
 pub(crate) struct Reservation {
-    pub(crate) managed: Option<crate::managed::Managed>,
+    pub(crate) managed: Option<Allocation>,
     pub(crate) leg: u64,
     pub(crate) handle: u64,
     pub(crate) parent: Option<(String, f64)>,
     limit: VolumeLimit,
     protect: Option<bool>,
     pub(crate) token: u64,
-    buy: bool,
+    pub(crate) buy: bool,
     pub(crate) qty: f64,
     market: bool,
     pub(crate) price: f64,
@@ -721,9 +755,12 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
-    pub(crate) fn direct(&self) -> Option<crate::engine::OrderSide> {
-        matches!(self.limit, VolumeLimit::Direct { .. })
-            .then(|| crate::engine::OrderSide::from_order(self.buy, !self.opening))
+    pub(crate) fn side(&self) -> OrderSide {
+        OrderSide::from_order(self.buy, !self.opening)
+    }
+
+    pub(crate) fn direct(&self) -> Option<OrderSide> {
+        matches!(self.limit, VolumeLimit::Direct { .. }).then(|| self.side())
     }
 
     pub(crate) fn release_replacement(&self, symbol: &str, account: &crate::Account) {

@@ -328,7 +328,8 @@ impl Resident {
 
     pub(crate) fn register_submission(&mut self, key: Key) {
         let run = &mut self.session.execution;
-        if let Some(r) = run.reservations.get(&key.0).filter(|r| r.opening) {
+        let reserved = run.reservations.get(&key.0);
+        if let Some(r) = reserved.filter(|r| r.opening) {
             self.session
                 .cash_holds
                 .entry(key.clone())
@@ -358,12 +359,20 @@ impl Resident {
         }
         run.unclaimed.remove(&key);
         // 主单和减仓单共享预留归属。带执行腿的委托还要计入 Driver 的在途量。
-        let reserved = run.reservations.get(&key.0);
-        if let Some(order) = reserved.and_then(|r| r.managed.as_ref()) {
-            self.session.managed.insert(key.clone(), order.clone());
-        }
-        if reserved.is_some_and(|r| r.leg == 0) {
-            return;
+        if let Some(r) = reserved {
+            if let Some(a) = &r.managed {
+                self.session.managed.insert(
+                    key.clone(),
+                    crate::managed::Managed {
+                        owner: a.owner.clone(),
+                        preserve: r.leg == 0,
+                        side: r.side(),
+                    },
+                );
+            }
+            if r.leg == 0 {
+                return;
+            }
         }
         if run.id.is_some() || reserved.is_some() && run.reductions.contains_key(&key.0) {
             let mut reserved = run.reservations.get_mut(&key.0);
