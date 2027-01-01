@@ -144,7 +144,10 @@ impl Account {
             conversion,
             context,
         } = placement;
-        let save_receipt = |id: Option<&str>, state: &str, reason: Option<&str>| -> Result<Value> {
+        let group = context["conditional_group"]
+            .as_str()
+            .or_else(|| context["group_id"].as_str());
+        let save_receipt = |id: Option<&str>, state: &str, reason: Option<&str>| -> Result<_> {
             Ok(axile_storage::resident::receipt(
                 &self.path,
                 self.account_id,
@@ -153,6 +156,7 @@ impl Account {
                 id,
                 state,
                 reason,
+                group.is_some() && state != "sending",
             )?)
         };
         let direction = if order.buy { "BUY" } else { "SELL" };
@@ -263,11 +267,8 @@ impl Account {
             self.residents.refresh();
             self.notify(crate::runtime::Topic::Basic);
             let receipt = saved?;
-            if let Some(id) = context["conditional_group"]
-                .as_str()
-                .or_else(|| context["group_id"].as_str())
-            {
-                self.protection_receipt(id, Some(receipt))?;
+            if let Some(id) = group {
+                self.protection_receipt(id, receipt)?;
             }
         }
         recorded?;

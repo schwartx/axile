@@ -206,10 +206,12 @@ impl Session {
     }
 
     pub fn present(&self, key: &Key) -> Option<std::sync::RwLockReadGuard<'_, Order>> {
-        self.reports
-            .get(key)
-            .filter(|r| !r.missing)
-            .map(|r| r.order.read())
+        self.present_order(key).map(Shared::read)
+    }
+
+    pub(crate) fn present_order(&self, key: &Key) -> Option<&Shared<Order>> {
+        let report = self.reports.get(key)?;
+        (!report.missing).then_some(&report.order)
     }
 
     pub fn is_terminal(&self, key: &Key) -> bool {

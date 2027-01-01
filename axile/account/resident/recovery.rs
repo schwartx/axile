@@ -206,6 +206,7 @@ impl Account {
                 Some(id),
                 if done { "terminal" } else { "working" },
                 None,
+                false,
             )?;
             self.notify(Topic::Basic);
         }

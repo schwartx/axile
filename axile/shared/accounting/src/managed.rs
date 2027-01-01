@@ -1,12 +1,26 @@
 //! 常驻订单跨越一次执行的起止。只豁免已经核清身份的具体订单，不能豁免整个合约。
 use crate::{
-    activity::{Order, OrderOffset, BUY, SELL},
+    activity::{Order, OrderOffset, Shared, BUY, SELL},
     engine::OrderSide,
     execution::BasePosition,
     order_state::{FinishReason, OrderState},
     resident::{invalid, runtime, Key, LedgerResult, Resident},
     session::Fill,
 };
+// 同一委托实体只追加已去重的成交。替换实体、重启或补查缺口后按身份重核。
+#[derive(Clone)]
+pub struct FillCursor {
+    order: Shared<Order>,
+    count: usize,
+    traded: f64,
+}
+
+impl PartialEq for FillCursor {
+    fn eq(&self, other: &Self) -> bool {
+        self.count == other.count && self.order.same(&other.order)
+    }
+}
+
 // 只交付已核清的增量。仍有占用时即使余量为零也必须等待终态。
 pub struct Settlement {
     pub fills: Vec<(String, Fill)>,
@@ -123,21 +137,41 @@ impl Resident {
         owner: &str,
         side: OrderSide,
         quantity: f64,
+        cursor: &mut Option<FillCursor>,
         credited: impl Iterator<Item = (&'a str, f64, f64)>,
     ) -> LedgerResult<Option<Settlement>> {
-        let Some(order) = self.session.present(key) else {
+        let previous = cursor.take();
+        let Some(entity) = self.session.present_order(key) else {
             return Ok(None);
         };
-        let view = order.view();
+        let order = entity.read();
+        let mut prior = std::collections::HashMap::new();
+        let (start, mut traded) = match previous {
+            Some(c) if c.order.same(entity) && c.count <= order.fills.len() => (c.count, c.traded),
+            _ => {
+                prior.extend(credited.map(|(id, n, p)| (id, (n, p))));
+                (0, 0.)
+            }
+        };
+        // 主单用原始授权量。退出仅保留未核销份额，需加回已核销的逐笔。
+        let applied = if !side.closing() {
+            0.
+        } else if start == 0 {
+            prior.values().map(|v| v.0).sum()
+        } else {
+            traded
+        };
+        let fresh = &order.fills[start..];
+        for (_, trade) in fresh {
+            traded += trade.read().fields.2;
+        }
+        let view = order.state.view(order.info.volume, traded);
         if view.gap.is_some() {
             return Ok(None);
         }
-        self.verify_account_order(key, &order, owner, side, quantity)?;
-        // 重查可改变回报顺序。按成交身份核验既有凭据，只复制尚未交付的逐笔。
-        let mut prior: std::collections::HashMap<_, _> =
-            credited.map(|(id, n, p)| (id, (n, p))).collect();
+        self.verify_account_order(key, &order, owner, side, quantity + applied)?;
         let mut delta = Vec::new();
-        for ((_, day, exchange, id), entity) in &order.fills {
+        for ((_, day, exchange, id), entity) in fresh {
             let trade = entity.read();
             let info = &trade.info;
             if trade.fields.0 != key.1
@@ -161,6 +195,13 @@ impl Resident {
                 return Ok(None);
             }
             return Err(invalid("核销过的成交不在账户逐笔中"));
+        }
+        if !order.terminal() && !order.fills.is_empty() {
+            *cursor = Some(FillCursor {
+                order: entity.clone(),
+                count: order.fills.len(),
+                traded,
+            });
         }
         Ok(Some(Settlement {
             fills: delta,

@@ -57,9 +57,8 @@ pub struct Plan {
 pub enum State {
     Waiting,
     Monitoring,
+    #[serde(alias = "executing", alias = "partial")]
     Triggered,
-    Executing,
-    Partial,
     Blocked,
     Completed,
     Cancelled,
@@ -90,15 +89,19 @@ pub struct Order {
     pub quote_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Share {
+    #[serde(skip)]
+    pub cursor: Option<axile_accounting::resident::FillCursor>,
     pub quantity: f64,
     pub created_ms: i64,
     pub offset: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Group {
+    #[serde(skip)]
+    pub cursor: Option<axile_accounting::resident::FillCursor>,
     pub id: String,
     pub symbol: String,
     pub long: bool,
@@ -297,6 +300,7 @@ impl Plan {
             _ => "Single",
         };
         let mut g = Group {
+            cursor: None,
             id: self.id,
             symbol: symbol.into(),
             long,
@@ -526,19 +530,11 @@ impl Group {
                     / (self.opened + f.quantity),
             );
             self.opened += f.quantity;
+            self.reprice(now);
         } else {
             self.closed += f.quantity;
         }
-        let opening = f.opening;
-        let kind = if opening { "主单" } else { "退出" };
-        self.log(
-            now,
-            format!("{kind}成交 {} × {} · {}", f.quantity, f.price, f.trade_id),
-        );
         Arc::make_mut(&mut self.fills).push(f);
-        if opening {
-            self.reprice(now);
-        }
         true
     }
     pub(super) fn entry_terminal(&mut self, now: i64) {

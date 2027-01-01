@@ -202,7 +202,8 @@ impl Account {
         request: &serde_json::Value,
     ) -> Result<String> {
         let writer = self.protection_writer();
-        let b = writer.book();
+        let (b, ledger) = writer.current(writer.book())?;
+        drop(ledger);
         let key = b
             .groups
             .get(group)
@@ -235,15 +236,11 @@ impl Account {
             return Err(Error::unavailable("退出交易时段或行情接口已变化"));
         }
         let groups = self.conditional.book.lock().unwrap();
-        let mut g = groups
+        let g = groups
             .groups
             .get(group)
-            .cloned()
             .ok_or_else(|| Error::unavailable("保护已结束"))?;
         let mut book = self.ledger.lock();
-        if !g.reserved.is_empty() {
-            g.reconcile(&book, self.clock.ms(), &mut VecDeque::new());
-        }
         let owner = format!("exit:{group}");
         if !g.can_monitor()
             || g.blocked()
@@ -254,13 +251,13 @@ impl Account {
             || sub.buy == g.long
             || book.pending(Some(&g.symbol)).iter().any(|r| {
                 book.managed_owner(&r.key) != Some(owner.as_str())
-                    && (sub.market || !groups.independent(&g, r, sub.price, state.split_positions))
+                    && (sub.market || !groups.independent(g, r, sub.price, state.split_positions))
             })
         {
             return Err(Error::unavailable("保护授权、行情或冲突委托已变化"));
         }
         let (free, (total, offset)) =
-            groups.exit_capacity(&book, &g, self.clock.shanghai(), exit.today_first)?;
+            groups.exit_capacity(&book, g, self.clock.shanghai(), exit.today_first)?;
         if offset != sub.offset
             || exit
                 .lots

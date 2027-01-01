@@ -48,20 +48,6 @@ pub(super) struct Book {
     reason: String,
 }
 
-#[derive(serde::Serialize)]
-struct Detail<'a> {
-    #[serde(flatten)]
-    group: &'a Group,
-    #[serde(flatten)]
-    allocation: &'a Allocation,
-    state: &'static str,
-    reason: String,
-    remaining: f64,
-    pending: f64,
-    source: &'a str,
-    latest: Option<f64>,
-}
-
 impl Book {
     pub(super) fn blocks_orders(&self, symbol: &str, now: i64) -> bool {
         self.recovering.contains_key(symbol)
@@ -95,30 +81,32 @@ impl Book {
             .collect();
     }
 
-    fn restore(path: &str, id: i64) -> Result<Self> {
-        let (groups, allocations) = store::load_active(path, id)?;
+    fn load(path: &str, id: i64, recover: bool) -> Result<Self> {
+        let (groups, allocations) = store::load_active(path, id, recover)?;
         let mut b = Self {
-            status: "recovering".into(),
+            status: if recover { "recovering" } else { "offline" }.into(),
             allocations,
             ..Default::default()
         };
         for (data, staged, blocked) in groups {
             let g: Group = serde_json::from_str(&data)?;
             b.allocation(&g.side())?;
-            let mut next: Group = match staged {
-                Some(doc) => serde_json::from_str(&doc)?,
-                None => g.clone(),
-            };
-            if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
-                return Err(Error::unavailable("保护决策与原组不一致，禁止恢复"));
-            }
-            next.restore_receipt(path, id)?;
-            if let Some(at) = blocked {
-                b.waits
-                    .insert(g.id.clone(), (at + RETRY_MS, "等待重试退出".into()));
-            }
-            if next != g {
-                b.unsaved.push(next);
+            if recover {
+                let mut next: Group = match staged {
+                    Some(doc) => serde_json::from_str(&doc)?,
+                    None => g.clone(),
+                };
+                if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
+                    return Err(Error::unavailable("保护决策与原组不一致，禁止恢复"));
+                }
+                next.restore_receipt(path, id)?;
+                if let Some(at) = blocked {
+                    b.waits
+                        .insert(g.id.clone(), (at + RETRY_MS, "等待重试退出".into()));
+                }
+                if next != g {
+                    b.unsaved.push(next);
+                }
             }
             b.updated = b.updated.max(g.events.last().map_or(0, |e| e.at));
             b.groups.insert(g.id.clone(), g);
@@ -126,21 +114,14 @@ impl Book {
         Ok(b)
     }
     // 摘要、订阅详情和插件查询共享同一份解释，不把瞬时行情和等待原因写进交易状态。
-    fn describe<'a>(
-        &'a self,
-        g: &'a Group,
-        (latest, warning): (Option<f64>, Option<String>),
-    ) -> Result<Detail<'a>> {
+    fn status(&self, g: &Group, warning: Option<String>) -> (&'static str, String) {
         let recovery = self.recovering.get(&g.symbol);
-        let pending = g.pending();
         let state = if g.blocked() || recovery.is_some() {
             "blocked"
+        } else if !g.reserved.is_empty() {
+            "exiting"
         } else if g.winner.is_some() {
-            if pending <= EPS {
-                "triggered"
-            } else {
-                "exiting"
-            }
+            "triggered"
         } else if g.opened <= EPS {
             "pending"
         } else {
@@ -154,16 +135,32 @@ impl Book {
             .or(warning.as_deref())
             .unwrap_or_default()
             .to_owned();
-        Ok(Detail {
-            group: g,
-            allocation: self.allocation(&g.side())?,
-            state,
-            reason,
-            remaining: g.remaining(),
-            pending,
-            source: &g.execution,
-            latest,
-        })
+        (state, reason)
+    }
+
+    // 只有详情需要数量和逐笔。执行进度由实际未核销份额和已平量决定。
+    fn document(
+        &self,
+        g: &Group,
+        latest: Option<f64>,
+        (state, reason): (&str, String),
+    ) -> Result<serde_json::Value> {
+        let mut doc = serde_json::to_value(g)?;
+        doc["state"] = state.into();
+        doc["reason"] = reason.into();
+        doc["source"] = g.execution.as_str().into();
+        doc["remaining"] = g.remaining().into();
+        doc["pending"] = g.pending().into();
+        doc["floor"] = self.allocation(&g.side())?.floor.into();
+        doc["latest"] = latest.into();
+        if let Some(i) = g.winner.filter(|&i| g.orders[i].state == State::Triggered) {
+            if g.closed > EPS {
+                doc["orders"][i]["state"] = "partial".into();
+            } else if !g.reserved.is_empty() {
+                doc["orders"][i]["state"] = "executing".into();
+            }
+        }
+        Ok(doc)
     }
 
     fn view(
@@ -187,14 +184,15 @@ impl Book {
         }
         for g in self.groups.values() {
             s.groups += 1;
-            let row = self.describe(g, prices(g))?;
-            if !row.reason.is_empty() && s.state == "running" {
+            let (latest, warning) = prices(g);
+            let (state, reason) = self.status(g, warning);
+            if !reason.is_empty() && s.state == "running" {
                 s.state = "degraded".into();
-                s.reason.clone_from(&row.reason);
+                s.reason.clone_from(&reason);
             }
             for o in g.orders.iter().filter(|o| o.state.active()) {
                 s.active += 1;
-                if row.state == "blocked" || o.state == State::Blocked {
+                if state == "blocked" || o.state == State::Blocked {
                     if s.state == "running" {
                         s.state = "degraded".into();
                         s.reason = "存在无效保护价，请核对子单".into();
@@ -205,14 +203,13 @@ impl Book {
                 match o.state {
                     State::Waiting => s.waiting += 1,
                     State::Monitoring => s.monitoring += 1,
-                    State::Triggered => s.triggered += 1,
-                    State::Partial if row.pending <= EPS => s.triggered += 1,
-                    _ => s.executing += 1,
+                    State::Triggered if state == "exiting" => s.executing += 1,
+                    _ => s.triggered += 1,
                 }
             }
             if detail {
                 let mut row: pb::ConditionalGroup =
-                    serde_json::from_value(serde_json::to_value(row)?)?;
+                    serde_json::from_value(self.document(g, latest, (state, reason))?)?;
                 row.assigned = assigned.get(&g.side()).copied();
                 frame.conditional_groups.push(row);
             }
@@ -315,15 +312,12 @@ impl<'a> Writer<'a> {
                     a.residents
                         .invalidate_contract(&g.symbol, a.clock.time_us());
                 }
-                // 复用原版本的文档，只序列化写库期间追加的决定。
-                let mut staged = Vec::new();
-                for (i, g) in b.unsaved.iter().enumerate().filter(|(_, g)| g.active()) {
-                    let doc = match rows.get_mut(i) {
-                        Some(row) => std::mem::take(&mut row.document),
-                        None => serde_json::to_string(g)?,
-                    };
-                    staged.push((g.id.clone(), g.revision, doc));
-                }
+                let staged = b
+                    .unsaved
+                    .iter()
+                    .filter(|g| g.active())
+                    .map(|g| Ok((g.id.clone(), g.revision, serde_json::to_string(g)?)))
+                    .collect::<Result<Vec<_>>>()?;
                 drop(b);
                 let _ = store::stage(&a.path, a.account_id, &staged);
             }
@@ -332,15 +326,12 @@ impl<'a> Writer<'a> {
         // 只取走已提交的前缀。后到的决定保持原顺序，下一批再提交。
         let groups = updates.unwrap_or_else(|| b.unsaved.drain(..rows.len()).collect());
         b.allocations.extend(changes);
-        // 先撤回整批授权，再回放提交期间积压的行情。
-        for row in &rows {
-            if let Some(cutoff) = row.revoke_us {
-                a.residents.invalidate_contract(&row.symbol, cutoff);
-            }
-        }
         let mut added = false;
         let mut retired = false;
         for (mut g, row) in groups.into_iter().zip(rows) {
+            if let Some(cutoff) = row.revoke_us {
+                a.residents.invalidate_contract(&row.symbol, cutoff);
+            }
             g.revision = row.revision;
             if row.active {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
@@ -350,7 +341,6 @@ impl<'a> Writer<'a> {
                 if !g.entry_done && !b.groups.contains_key(&g.id) {
                     b.sending.insert(g.id.clone());
                 }
-                b.resume_prices(a, &g);
                 added |= b.groups.insert(row.id, g).is_none();
             } else {
                 b.groups.remove(&g.id);
@@ -361,15 +351,12 @@ impl<'a> Writer<'a> {
         }
         // 和落库归档一致，按整批提交后的活动组释放最后一份底仓与恢复标记。
         if retired {
-            let Book {
-                groups,
-                allocations,
-                recovering,
-                ..
-            } = &mut *b;
-            let live: HashSet<_> = groups.values().map(|g| (&g.symbol, g.long)).collect();
-            allocations.retain(|(s, long), _| live.contains(&(s, *long)));
-            recovering.retain(|s, _| live.contains(&(s, true)) || live.contains(&(s, false)));
+            let b = &mut *b;
+            let live: HashSet<_> = b.groups.values().map(|g| (&g.symbol, g.long)).collect();
+            b.allocations
+                .retain(|(s, long), _| live.contains(&(s, *long)));
+            b.recovering
+                .retain(|s, _| live.contains(&(s, true)) || live.contains(&(s, false)));
         }
         if added || retired {
             a.conditional
@@ -383,8 +370,7 @@ impl<'a> Writer<'a> {
 }
 
 pub fn offline(path: &str, id: i64, detail: bool) -> Result<pb::AccountUpdate> {
-    let mut book = Book::restore(path, id)?;
-    book.status = "offline".into();
+    let book = Book::load(path, id, false)?;
     let mut view = pb::AccountUpdate {
         account_id: id,
         reset: true,
@@ -402,7 +388,7 @@ pub struct Engine {
 }
 impl Engine {
     pub(super) fn load(path: &str, id: i64) -> Result<Self> {
-        let mut book = Book::restore(path, id)?;
+        let mut book = Book::load(path, id, true)?;
         let runs = book
             .groups
             .values()
@@ -476,17 +462,11 @@ impl Group {
             }
         } else {
             self.exit_seq += 1;
-            let intent = row["id"].as_str().unwrap_or_default();
-            self.log(
-                now,
-                format!(
-                    "退出 {intent} · {} × {} {why}",
-                    row["quantity"], row["price"]
-                ),
-            );
             if rejected {
                 self.exit_issue = Some(format!("退出未成功，保留剩余风险 · {why}"));
-            } else if row["state"] != "blocked" {
+            } else if row["state"] == "blocked" {
+                self.log(now, why);
+            } else {
                 let Some(id) = row["order_id"].as_str().filter(|s| !s.is_empty()) else {
                     self.block(now, "退出委托回执未知，禁止重发");
                     return Ok(());
@@ -494,10 +474,6 @@ impl Group {
                 if self.split && row["offset"].as_str().is_none_or(str::is_empty) {
                     return Err(Error::unavailable("退出今昨仓未核清"));
                 }
-                let active = self
-                    .winner
-                    .ok_or_else(|| Error::unavailable("退出缺少触发依据"))?;
-                self.orders[active].state = State::Executing;
                 self.reserved
                     .insert(id.to_owned(), serde_json::from_value(row)?);
             }
@@ -560,19 +536,11 @@ impl Account {
                     Ok(None)
                 }
             };
-            let latest = price();
-            let warning = g
-                .reserved
-                .iter()
-                .find(|(_, s)| now / 1000 - s.created_ms >= 30_000)
-                .map(|(id, e)| {
-                    format!(
-                        "退出委托 {} 已等待 {} 秒，仍在核对",
-                        id,
-                        (now / 1000 - e.created_ms) / 1000
-                    )
-                });
-            match latest {
+            let warning = g.reserved.iter().find_map(|(id, share)| {
+                let seconds = (now / 1000 - share.created_ms) / 1000;
+                (seconds >= 30).then(|| format!("退出委托 {id} 已等待 {seconds} 秒，仍在核对"))
+            });
+            match price() {
                 Ok(value) => (value, warning),
                 Err(e) => (None, warning.or(Some(e.message))),
             }
@@ -597,7 +565,8 @@ impl Account {
             let prices = self.protection_prices();
             let b = self.conditional.book.lock().unwrap();
             if let Some(g) = b.groups.get(id) {
-                let mut doc = serde_json::to_value(b.describe(g, prices(g))?)?;
+                let (latest, warning) = prices(g);
+                let mut doc = b.document(g, latest, b.status(g, warning))?;
                 let count = g.exit_seq;
                 drop(b);
                 doc["exits"] =
@@ -650,9 +619,10 @@ impl Account {
             )?;
         }
         let writer = self.protection_writer();
-        let b = writer.book();
+        let (b, ledger) = writer.current(writer.book())?;
         permit.check(&group.symbol, false)?;
-        let allocation = b.assign(self, &mut group)?;
+        let allocation = b.assign(&ledger, self.clock.shanghai(), &mut group)?;
+        drop(ledger);
         let changes = [(group.side(), allocation)].into();
         drop(writer.commit_changes(b, vec![group], changes)?);
         self.conditional.wake.notify_one();
@@ -733,7 +703,7 @@ impl Account {
         b.sending.remove(id);
         b.observed = None;
         b.unsaved.push(g);
-        let saved = writer.flush_decisions(b).map(drop);
+        let saved = writer.current(b).map(drop);
         self.conditional.wake.notify_one();
         saved
     }

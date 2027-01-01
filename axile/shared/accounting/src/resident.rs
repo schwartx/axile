@@ -2,6 +2,7 @@
 use crate::activity::{Change, Failure, OrderRow, Query, TradeRow, LIMIT};
 use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
+pub use crate::managed::FillCursor;
 use crate::session::{self, OrderMetadata, Session};
 use crate::{Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot};
 use std::collections::BTreeMap;

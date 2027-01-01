@@ -421,6 +421,7 @@ impl Port<'_> {
                     None,
                     "rejected",
                     Some(&e.message),
+                    false,
                 )?;
                 return Err(e);
             }

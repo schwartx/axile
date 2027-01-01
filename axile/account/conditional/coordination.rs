@@ -159,8 +159,13 @@ impl Book {
     }
 
     // 每个请求只登记一组。附带保护的开仓尚未成交，不分配已有仓位。
-    pub(super) fn assign(&self, a: &Account, g: &mut Group) -> Result<Allocation> {
-        self.require_decided(&g.symbol, None, a.clock.ms())?;
+    pub(super) fn assign(
+        &self,
+        ledger: &Resident,
+        now: Local,
+        g: &mut Group,
+    ) -> Result<Allocation> {
+        self.require_decided(&g.symbol, None, now.timestamp_millis())?;
         if self.recovering.contains_key(&g.symbol) {
             return Err(Error::unavailable("同合约保护尚未核清，暂不可分配"));
         }
@@ -169,14 +174,8 @@ impl Book {
         }
         let key = g.side();
         let mut side = self.allocations.get(&key).cloned().unwrap_or_default();
-        let available = self.capacity(
-            &a.ledger.lock(),
-            g,
-            a.clock.shanghai(),
-            g.opened > EPS && g.split,
-            true,
-            side.floor,
-        )?;
+        let available =
+            self.capacity(ledger, g, now, g.opened > EPS && g.split, true, side.floor)?;
         if g.opened > EPS {
             if g.opened > available.held.min(available.free) + EPS {
                 return Err(Error::invalid("数量超过尚未分配的可平量"));
@@ -212,24 +211,12 @@ impl Book {
             floor,
             ..Default::default()
         };
-        for prior in self
+        for g in self
             .groups
             .values()
             .filter(|g| &g.symbol == symbol && g.long == *long)
         {
-            let mut projected;
-            let mut g = if prior.id == subject.id {
-                subject
-            } else {
-                prior
-            };
             if assign {
-                // 主单回报可能先于保护任务到达，临发分配须计入这批成交。
-                if !prior.entry_done && !prior.parent.is_empty() {
-                    projected = prior.clone();
-                    projected.reconcile(ledger, now.timestamp_millis(), &mut VecDeque::new());
-                    g = &projected;
-                }
                 if g.blocked()
                     || g.taken()
                     || self.sending.contains(&g.id)
@@ -269,41 +256,46 @@ impl Book {
         let key = g.side();
         let floor = self.allocation(&key)?.floor;
         let capacity = self.capacity(ledger, g, now, today_first.is_some(), false, floor)?;
-        let prior = g.pending();
-        let available = g.sellable(now)? - prior;
+        let (volume, offset) =
+            if let (Some((day, ..)), Some(first)) = (&capacity.split, today_first) {
+                axile_accounting::futures::close_legs(g.buckets(day)?, g.remaining(), first)
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| Error::unavailable("没有可平数量"))?
+            } else {
+                (g.remaining(), "close")
+            };
+        // 取号期间上一笔若有变化，等待下一轮核销。最终报价校验后只读账本。
+        let pending = g.pending();
+        for (id, share) in &g.reserved {
+            let key = (g.symbol.clone(), id.clone());
+            let current = ledger.session.present(&key).is_some_and(|row| {
+                !row.terminal() && row.aligned() && (row.frozen() - share.quantity).abs() <= EPS
+            });
+            if !current || share.offset != offset {
+                return Err(Error::unavailable("退出委托已变化，等待核对"));
+            }
+        }
+        // 按今昨仓核对各组份额时补回本腿冻结，可平量仍按柜台扣冻后的值计算。
+        if let Some((_, mut td, mut yd)) = capacity.split {
+            if offset == "close_today" {
+                td += pending
+            } else {
+                yd += pending
+            }
+            if td < 0. || yd < 0. {
+                return Err(Error::unavailable("今昨仓可平量与各组份额尚未核清"));
+            }
+        }
+        let available = g.sellable(now)? - pending;
         if available <= EPS {
             return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
         }
         let free = capacity.free.min(available);
-        let total = g.remaining() - prior;
-        if total.min(free) <= EPS {
+        if (volume - pending).min(free) <= EPS {
             return Err(Error::unavailable("本组无剩余可平量"));
         }
-        let (Some(first), Some((day, mut td, mut yd))) = (today_first, capacity.split) else {
-            return Ok((free, (total, "close")));
-        };
-        // 同一腿只占用一种今昨仓。已冻结份额既不能再次授权，也不能当作其他组的缺口。
-        let (volume, offset) =
-            axile_accounting::futures::close_legs(g.buckets(&day)?, g.remaining(), first)
-                .into_iter()
-                .next()
-                .ok_or_else(|| Error::unavailable("没有可平数量"))?;
-        let frozen: f64 = g
-            .reserved
-            .iter()
-            .filter(|(_, share)| share.offset == offset)
-            .filter_map(|(id, _)| ledger.session.present(&(g.symbol.clone(), id.clone())))
-            .map(|row| row.frozen())
-            .sum();
-        if offset == "close_today" {
-            td += frozen
-        } else {
-            yd += frozen
-        }
-        if td < 0. || yd < 0. || (prior - frozen).abs() > EPS || volume <= prior {
-            return Err(Error::unavailable("今昨仓可平量与各组份额尚未核清"));
-        }
-        Ok((free, (volume - prior, offset)))
+        Ok((free, (volume - pending, offset)))
     }
 
     // 只有柜台分方向、主单已核对、双方限价不会相交时，才允许另一组未触发的开仓继续挂单。
@@ -429,7 +421,7 @@ impl Book {
 
     pub(super) fn check_coverage(
         &self,
-        a: &Account,
+        ledger: &Resident,
         now: i64,
         broker: &crate::runtime::broker::Broker,
     ) -> Result<Vec<Group>> {
@@ -440,41 +432,38 @@ impl Book {
             groups.push(g);
         }
         let mut updates = vec![];
-        {
-            let ledger = a.ledger.lock();
-            for (key, (mut coverage, groups)) in sides {
-                let (symbol, long) = &key;
-                // 同步成交可以先于回执和归属。等本次发送落账后再判定缺口。
-                if self.recovering.contains_key(symbol)
-                    || ledger.awaiting_receipt(symbol)
-                    || groups.iter().any(|g| self.sending.contains(&g.id))
-                {
+        for (key, (mut coverage, groups)) in sides {
+            let (symbol, long) = &key;
+            // 同步成交可以先于回执和归属。等本次发送落账后再判定缺口。
+            if self.recovering.contains_key(symbol)
+                || ledger.awaiting_receipt(symbol)
+                || groups.iter().any(|g| self.sending.contains(&g.id))
+            {
+                continue;
+            }
+            let clearing = groups.iter().any(|g| !g.clear_id.is_empty());
+            let held = if clearing {
+                broker
+                    .settled_holdings(ledger, symbol)
+                    .map(|(l, s)| if *long { l } else { s })
+            } else {
+                let Some((held, _)) = position(ledger, symbol, *long) else {
                     continue;
-                }
-                let clearing = groups.iter().any(|g| !g.clear_id.is_empty());
-                let held = if clearing {
-                    broker
-                        .settled_holdings(&ledger, symbol)
-                        .map(|(l, s)| if *long { l } else { s })
-                } else {
-                    let Some((held, _)) = position(&ledger, symbol, *long) else {
-                        continue;
-                    };
-                    Some(held)
                 };
-                coverage.floor = self.allocation(&key)?.floor;
-                if clearing {
-                    updates.extend(coverage.finish_clear(&groups, &ledger, held, now));
-                } else if let Some(reason) =
-                    held.and_then(|n| coverage.shortfall(n + coverage.in_flight))
-                {
-                    // 只记录已证实的缺口。后来加仓、其他批次减仓都不能证明旧缺口的归属。
-                    for g in groups.into_iter().filter(|g| g.shortfall.is_none()) {
-                        let mut row = g.clone();
-                        row.shortfall = Some(reason.clone());
-                        row.log(now, &reason);
-                        updates.push(row);
-                    }
+                Some(held)
+            };
+            coverage.floor = self.allocation(&key)?.floor;
+            if clearing {
+                updates.extend(coverage.finish_clear(&groups, ledger, held, now));
+            } else if let Some(reason) =
+                held.and_then(|n| coverage.shortfall(n + coverage.in_flight))
+            {
+                // 只记录已证实的缺口。后来加仓、其他批次减仓都不能证明旧缺口的归属。
+                for g in groups.into_iter().filter(|g| g.shortfall.is_none()) {
+                    let mut row = g.clone();
+                    row.shortfall = Some(reason.clone());
+                    row.log(now, &reason);
+                    updates.push(row);
                 }
             }
         }

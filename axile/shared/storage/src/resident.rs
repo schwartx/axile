@@ -214,30 +214,19 @@ pub fn order(
     owner: &str,
     key: &str,
 ) -> Result<Option<Value>, AnalysisError> {
-    Ok(query(
-        path,
-        params![account, owner, key],
-        &format!(
-            "SELECT {RECEIPT} FROM resident_order WHERE account_id=?1 AND owner=?2 AND intent=?3"
-        ),
-    )?
-    .pop())
+    let sql = format!(
+        "SELECT {RECEIPT} FROM resident_order WHERE account_id=?1 AND owner=?2 AND intent=?3"
+    );
+    Ok(query(path, params![account, owner, key], &sql)?.pop())
 }
 
-// 详情和归档共享按发送顺序排列的委托证据，不在保护组里维护另一份订单。
-pub(crate) fn exits(
-    c: &Connection,
-    account: i64,
-    group: &str,
-    count: i64,
-) -> Result<String, AnalysisError> {
-    // 活动详情只读该版本已经接收的回执。归档时所有份额均已核清，账户可能尚未刷新展示状态。
-    c.query_row(&format!("SELECT json_group_array(json(row)) FROM (
-        SELECT json_set(json_remove({RECEIPT},'$.state','$.reason'),
-          '$.not_sent',json(iif(state IN ('rejected','blocked'),'true','false')),
-          '$.terminal',json(iif(?3<0 OR state IN ('terminal','rejected','blocked'),'true','false'))) AS row
-        FROM resident_order WHERE account_id=?1 AND owner='exit:'||?2 ORDER BY rowid LIMIT ?3)"),
-        params![account,group,count], |r| r.get(0)).map_err(sql)
+// 活动组按版本截取，归档时在同一条语句中冻结全部账户回执。
+pub(crate) fn exits_sql() -> String {
+    format!(
+        "SELECT json_group_array(json(row)) FROM (
+        SELECT {RECEIPT} AS row FROM resident_order
+        WHERE account_id=?1 AND owner='exit:'||?2 ORDER BY rowid LIMIT ?3)"
+    )
 }
 
 pub fn receipt(
@@ -248,14 +237,18 @@ pub fn receipt(
     id: Option<&str>,
     state: &str,
     reason: Option<&str>,
-) -> Result<Value, AnalysisError> {
-    let row: String = writer_scope::open_writer(Path::new(path))?.query_row(
+    return_row: bool,
+) -> Result<Option<Value>, AnalysisError> {
+    let row: Option<String> = writer_scope::open_writer(Path::new(path))?.query_row(
         &format!("UPDATE resident_order SET order_id=coalesce(?4,order_id),state=?5,reason=?6
          WHERE account_id=?1 AND owner=?2 AND intent=?3 AND (order_id IS NULL OR ?4 IS NULL OR order_id=?4)
-         AND state IN ('sending','working','unknown') RETURNING {RECEIPT}"),
-        params![account,owner,key,id.filter(|id| !id.is_empty()),state,reason], |r| r.get(0))
+         AND state IN ('sending','working','unknown') RETURNING iif(?7,{RECEIPT},NULL)"),
+        params![account,owner,key,id.filter(|id| !id.is_empty()),state,reason,return_row], |r| r.get(0))
         .optional().map_err(sql)?.ok_or_else(conflict)?;
-    serde_json::from_str(&row).map_err(|e| AnalysisError::caused_by("RESIDENT_STORAGE", e))
+    row.map(|s| {
+        serde_json::from_str(&s).map_err(|e| AnalysisError::caused_by("RESIDENT_STORAGE", e))
+    })
+    .transpose()
 }
 
 use serde::{Deserialize, Serialize};
