@@ -37,40 +37,9 @@ impl Runtime {
     pub(in crate::runtime) fn refresh(&self) {
         self.dirty.notify_one();
     }
-
-    pub(in crate::runtime) fn owns(&self, permit: &Permit) -> bool {
-        permit.slot.upgrade().is_some_and(|slot| {
-            self.registry
-                .lock()
-                .unwrap()
-                .slots
-                .get(&slot.spec.id)
-                .is_some_and(|s| Arc::ptr_eq(s, &slot))
-        })
-    }
 }
 
 impl Account {
-    pub fn start_resident(
-        &self,
-        spec: Spec,
-        saved: Option<Checkpoint>,
-        plugin: impl Plugin,
-    ) -> Result<Handle> {
-        self.require_active()?;
-        if spec.role.decides() {
-            let strategy = self.config.lock().unwrap()["decision"]["mode"] == "strategy";
-            if strategy != (spec.role == Role::Strategy) {
-                return Err(Error::invalid("常驻实例不属于当前账户模式"));
-            }
-        }
-        self.residents.start(spec, saved, plugin)
-    }
-
-    pub fn resident_health(&self) -> BTreeMap<String, Health> {
-        self.residents.health()
-    }
-
     pub(in crate::runtime) fn set_execution_symbols(&self, symbols: &[String]) -> Result<()> {
         let mut leases = self.residents.subscriptions.lock().unwrap();
         leases.execution = symbols.to_vec();
@@ -210,7 +179,7 @@ impl Account {
 
     fn sync_residents(&self) -> Result<()> {
         let runtime = &self.residents;
-        runtime.reap();
+        runtime.collect_failures();
         let slots = runtime.slots();
         // Even the last instance has a depth lease to release.
         let before = runtime.revision.load(Ordering::Acquire);
@@ -230,8 +199,8 @@ impl Account {
         let revision = self.apply_depth(&mut runtime.subscriptions.lock().unwrap(), false);
         // 迟到的终态或最后一组保护解除也能完成清仓交接，不需要下一次调仓。
         let retiring =
-            self.host.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
-        if self.host.orders.load(Ordering::Acquire) || retiring {
+            self.residents.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
+        if self.residents.orders.load(Ordering::Acquire) || retiring {
             let _gate = self.recover_resident_orders(&broker, None)?;
             if retiring && self.execution_frame().execution_id.is_none() {
                 self.release_flat_assignments()?;
@@ -248,7 +217,7 @@ impl Account {
         let groups = self.conditional.book.lock().unwrap();
         let book = self.ledger.lock();
         let read_only = broker.host.read_only_orders.lock().unwrap();
-        let _registry = runtime.registry.lock().unwrap();
+        let _registry = runtime.instances.lock().unwrap();
         if before != revision || revision != runtime.revision.load(Ordering::Acquire) {
             return Err(Error::unavailable("订阅期间账户会话已变化"));
         }
@@ -258,7 +227,9 @@ impl Account {
                 continue;
             }
             let Some(symbol) = slot.spec.contract() else {
-                if read_only.check(None).is_err() || !self.host.waiting.lock().unwrap().is_empty() {
+                if read_only.check(None).is_err()
+                    || !self.residents.waiting.lock().unwrap().is_empty()
+                {
                     pending = true;
                     continue;
                 }
@@ -274,11 +245,11 @@ impl Account {
                 }
                 continue;
             };
-            if slot.spec.role.decides() && groups.blocks_orders(symbol, self.clock.ms()) {
+            if groups.blocks_orders(symbol, self.clock.ms()) {
                 // 解除接管时由条件单唤醒，无需在这里轮询。
                 continue;
             }
-            if self.host.waiting.lock().unwrap().contains_key(symbol) {
+            if self.residents.waiting.lock().unwrap().contains_key(symbol) {
                 pending = true;
                 continue;
             }

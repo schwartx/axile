@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 impl Account {
     pub(in crate::runtime) fn enhanced_symbols(&self) -> Vec<String> {
-        self.host
+        self.residents
             .assignments()
             .into_iter()
             .filter(|a| a.base.is_some())
@@ -24,7 +24,7 @@ impl Account {
     pub(in crate::runtime) fn prepare_portfolio(&self, clear: bool) -> Result<()> {
         let _gate =
             self.recover_resident_orders(self.require_ready()?.as_ref(), Some(&Handoff::Account))?;
-        if !self.host.waiting.lock().unwrap().is_empty() {
+        if !self.residents.waiting.lock().unwrap().is_empty() {
             return Err(Error::unavailable("仍有未核清的常驻委托，不能开始调仓"));
         }
         if clear {
@@ -33,7 +33,7 @@ impl Account {
         let enabled = self.config.lock().unwrap()["is_started"] == true;
         let protected = self.conditional.resident_symbols();
         let mut owners = Vec::new();
-        for a in self.host.assignments() {
+        for a in self.residents.assignments() {
             if !enabled && (a.base.is_none() || !protected.contains(&a.symbol)) {
                 self.retire_resident(&a)?;
                 continue;
@@ -48,25 +48,30 @@ impl Account {
 
     // 清仓执行和保护组分开收尾。只要还有保护、待确认委托或仓位，就保留原归属供核单和接管。
     pub(in crate::runtime) fn retire_cleared_assignments(&self) -> Result<()> {
-        let _gate = self.host.gate.blocking_write();
+        let _gate = self.residents.gate.blocking_write();
         self.restore_resident_orders(&Handoff::Account)?;
         self.release_flat_assignments()
     }
 
     // 调用方在交接写锁内已按最新账本核过旧委托。
     pub(super) fn release_flat_assignments(&self) -> Result<()> {
-        if self.config.lock().unwrap()["is_started"] == true || !self.host.has_retiring() {
+        if self.config.lock().unwrap()["is_started"] == true || !self.residents.has_retiring() {
             return Ok(());
         }
         let Ok(broker) = self.require_ready() else {
             return Ok(());
         };
         let protected = self.conditional.resident_symbols();
-        for a in self.host.assignments().into_iter().filter(|a| a.retiring) {
+        for a in self
+            .residents
+            .assignments()
+            .into_iter()
+            .filter(|a| a.retiring)
+        {
             let s = &a.symbol;
             if a.base.is_none() {
                 if protected.is_empty()
-                    && self.host.waiting.lock().unwrap().is_empty()
+                    && self.residents.waiting.lock().unwrap().is_empty()
                     && broker.check_portfolio_orders(None).is_ok()
                     && self.ledger.read(|b| {
                         b.complete()
@@ -81,7 +86,7 @@ impl Account {
                 }
                 continue;
             }
-            if protected.contains(s) || self.host.waiting.lock().unwrap().contains_key(s) {
+            if protected.contains(s) || self.residents.waiting.lock().unwrap().contains_key(s) {
                 continue;
             }
             if broker
@@ -99,9 +104,9 @@ impl Account {
         if exits.is_empty() {
             return Ok(());
         }
-        let _gate = self.host.gate.blocking_write();
+        let _gate = self.residents.gate.blocking_write();
         let protected = self.conditional.resident_symbols();
-        for a in self.host.assignments() {
+        for a in self.residents.assignments() {
             if a.base.is_some() && exits.contains(&a.symbol) {
                 if protected.contains(&a.symbol) {
                     self.withdraw_base(&a)?;
@@ -119,9 +124,9 @@ impl Account {
         candidates: &[Candidate],
     ) -> Result<HashSet<String>> {
         // 等待旧回执时也可能发生条件单接管，拿到交接权再读取本轮接管集合。
-        let _gate = self.host.gate.write().await;
+        let _gate = self.residents.gate.write().await;
         let taken = self.protection_takeovers(&run.key)?;
-        let entries = self.host.assignments();
+        let entries = self.residents.assignments();
         let continuing = |symbol: &str| entries.iter().find(|a| a.symbol == symbol);
         let protected = self.conditional.resident_symbols();
         if run.inputs.trigger == "empty_positions" || entries.is_empty() && protected.is_empty() {

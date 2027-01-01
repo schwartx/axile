@@ -241,8 +241,8 @@ impl Plugin for Adapter {
         let Some(a) = self.account.upgrade() else {
             return Ok(());
         };
-        let _gate = a.host.gate.blocking_read();
-        if !a.active() || !a.host.is_generation(&self.assignment, generation) {
+        let _gate = a.residents.gate.blocking_read();
+        if !a.active() || !a.residents.is_generation(&self.assignment, generation) {
             return Ok(());
         }
         // 计时器在任何可能报单的回调前先持久化失效标记。普通行情不逐帧写库。

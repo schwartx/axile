@@ -8,7 +8,7 @@ use mailbox::{Mailbox, Pending};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub(super) struct Slot {
-    pub ledger: Option<crate::runtime::Ledger>,
+    pub ledger: crate::runtime::Ledger,
     pub spec: Spec,
     pub generation: u64,
     pub state: Mutex<State>,
@@ -177,7 +177,6 @@ impl Slot {
             phase: s.phase,
             depth: s.mailbox.depth(),
             peak: s.mailbox.peak,
-            coalesced: s.mailbox.coalesced,
             last_quote_us: s.contracts.values().filter_map(|q| q.last_us).max(),
             subscriptions: s.symbols(),
             subscribed: s.subscribed,

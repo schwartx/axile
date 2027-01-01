@@ -57,7 +57,7 @@ impl<'a> Trade<'a> {
                     .as_array()
                     .is_some_and(|rows| !rows.is_empty())
                 {
-                    let _gate = account.host.gate.blocking_write();
+                    let _gate = account.residents.gate.blocking_write();
                     account.configure_instances()?;
                 }
                 Ok(())

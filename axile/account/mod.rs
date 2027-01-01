@@ -72,7 +72,6 @@ pub struct Account {
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
     residents: Arc<resident::Runtime>,
-    host: resident::Host,
     pub conditional: conditional::Engine,
     pub risk: Risk,
     replay: Mutex<Replay>,
@@ -214,7 +213,6 @@ impl Account {
             strategy,
             ledger,
             residents,
-            host: Default::default(),
             conditional,
             risk: Risk::default(),
             replay: Mutex::default(),
@@ -245,7 +243,7 @@ impl Account {
         if !diagnostic {
             account.configure()?;
             account.configure_instances()?;
-            account.host.orders.store(
+            account.residents.orders.store(
                 !axile_storage::resident::live_orders(&account.path, account_id)?.is_empty(),
                 Ordering::Release,
             );

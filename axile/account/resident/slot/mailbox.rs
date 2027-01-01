@@ -12,7 +12,6 @@ pub(super) struct Pending {
 pub(super) struct Mailbox {
     pub(super) sequence: u64,
     pub(super) peak: usize,
-    pub(super) coalesced: u64,
     queue: VecDeque<Pending>,
     // Includes the in-flight callback until its checkpoint is committed.
     pub(super) queued_timers: std::collections::BTreeSet<String>,
@@ -66,17 +65,6 @@ impl Slot {
             return;
         }
         let mailbox = &mut s.mailbox;
-        // Only adjacent snapshots may collapse. Never reorder across a fill or timer.
-        if self.spec.quotes == Quotes::Latest
-            && matches!(event, Event::Quote(_))
-            && mailbox
-                .queue
-                .back()
-                .is_some_and(|p| matches!((&p.input.event,&event),(Event::Quote(a),Event::Quote(b)) if a.row.0==b.row.0))
-        {
-            mailbox.queue.pop_back();
-            mailbox.coalesced += 1;
-        }
         if mailbox.queue.len() >= self.spec.capacity || mailbox.sequence == u64::MAX {
             self.retire(s, Some("事件积压超限，需核对账本并从检查点重建".into()));
             return;

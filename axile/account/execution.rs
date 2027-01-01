@@ -230,7 +230,7 @@ impl Account {
             data["created_at"] = data["now"].clone();
         }
         // 整户清仓先等已经进入发送区的常驻回执，撤销授权后才允许后续命令检查。
-        let gate = clear.then(|| self.host.gate.blocking_write());
+        let gate = clear.then(|| self.residents.gate.blocking_write());
         match db::accept(&self.path, &data) {
             Ok(Value::Bool(true)) => (),
             Ok(_) => return Err(Error::busy("账户已有未收尾执行")),
@@ -246,7 +246,7 @@ impl Account {
         }
         if clear {
             self.stop_schedule(data["created_at"].as_str());
-            self.host.stop_for_clear();
+            self.residents.stop_for_clear();
         }
         drop(gate);
         *self.execution.lock().unwrap() = Some(Execution {
@@ -424,7 +424,10 @@ impl Account {
     }
 
     pub(super) fn orders_changed(&self) {
-        if self.host.orders.load(std::sync::atomic::Ordering::Acquire)
+        if self
+            .residents
+            .orders
+            .load(std::sync::atomic::Ordering::Acquire)
             || self.simulation_stream().is_some()
         {
             self.residents.refresh();

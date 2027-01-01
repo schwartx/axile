@@ -18,12 +18,12 @@ impl Account {
         let scope = handoff.unwrap_or(&store::Handoff::Account);
         let lock = || {
             if background {
-                self.host
+                self.residents
                     .gate
                     .try_write()
                     .map_err(|_| Error::busy("等待常驻委托回执"))
             } else {
-                Ok(self.host.gate.blocking_write())
+                Ok(self.residents.gate.blocking_write())
             }
         };
         let gate = lock()?;
@@ -59,7 +59,7 @@ impl Account {
 
     pub(super) fn restore_resident_orders(&self, scope: &store::Handoff) -> Result<Vec<Key>> {
         let mut missing = Vec::new();
-        if !self.host.orders.load(Ordering::Acquire) {
+        if !self.residents.orders.load(Ordering::Acquire) {
             return Ok(missing);
         }
         let mut waiting = BTreeMap::new();
@@ -80,8 +80,8 @@ impl Account {
                 }
             }
         }
-        self.host.orders.store(live, Ordering::Release);
-        let mut old = self.host.waiting.lock().unwrap();
+        self.residents.orders.store(live, Ordering::Release);
+        let mut old = self.residents.waiting.lock().unwrap();
         // 局部交接不改变其他合约的认领和阻断状态。
         waiting.extend(
             old.iter()

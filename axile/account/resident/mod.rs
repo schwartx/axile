@@ -6,7 +6,7 @@ mod plugin;
 mod portfolio;
 mod recovery;
 mod trading;
-pub(super) use host::{validate_config, Host};
+pub(super) use host::validate_config;
 mod recording;
 mod slot;
 pub use super::timing::Timer;
@@ -31,10 +31,8 @@ use tokio::sync::Notify;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Role {
     #[default]
-    Observer,
     Strategy,
     Enhancement,
-    Protection,
 }
 
 fn account_ready(book: &axile_accounting::resident::Resident) -> bool {
@@ -61,24 +59,11 @@ fn account_positions(
 fn valid_symbol(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.contains([':', '\0']) && !s.contains(char::is_whitespace)
 }
-impl Role {
-    pub(in crate::runtime) fn decides(self) -> bool {
-        matches!(self, Self::Strategy | Self::Enhancement)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Quotes {
-    Every,
-    Latest,
-}
-
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub id: String,
     pub symbol: String,
     pub role: Role,
-    pub quotes: Quotes,
     pub capacity: usize,
     pub quote_timeout_us: i64,
     pub callback_timeout_us: i64,
@@ -98,7 +83,6 @@ impl Spec {
             id: id.into(),
             symbol: symbol.into(),
             role,
-            quotes: Quotes::Every,
             capacity: 1024,
             quote_timeout_us: 30_000_000,
             callback_timeout_us: 5_000_000,
@@ -122,7 +106,6 @@ pub struct Health {
     pub phase: Phase,
     pub depth: usize,
     pub peak: usize,
-    pub coalesced: u64,
     pub last_quote_us: Option<i64>,
     pub subscribed: bool,
     pub subscriptions: Vec<String>,
@@ -282,8 +265,6 @@ impl Permit {
         if symbol.is_empty()
             || self.target.as_ref().is_some_and(|t| t != symbol)
             || !slot.spec.accepts(symbol)
-            || slot.spec.role == Role::Observer
-            || (opening && slot.spec.role == Role::Protection)
         {
             return Err(Error::invalid("常驻实例未获该合约或方向的权限"));
         }
@@ -330,37 +311,15 @@ impl Context {
     }
 }
 
-#[derive(Clone)]
-pub struct Handle(Arc<Slot>);
-
-impl Handle {
-    pub fn health(&self) -> Health {
-        self.0.health()
-    }
-    pub fn checkpoint(&self) -> Arc<Checkpoint> {
-        self.0.state.lock().unwrap().checkpoint.clone()
-    }
-    pub fn pause(&self) -> Result<()> {
-        self.0.pause(true)
-    }
-    pub fn resume(&self) -> Result<()> {
-        self.0.pause(false)
-    }
-    pub fn stop(&self) {
-        self.0.stop();
-    }
-}
-
-#[derive(Default)]
-struct Registry {
-    slots: BTreeMap<String, Arc<Slot>>,
-    closed: bool,
-}
-
-pub struct Runtime {
-    binding: Option<(i64, super::Ledger)>,
+pub(super) struct Runtime {
+    account: i64,
+    ledger: super::Ledger,
     clock: Arc<Clock>,
-    registry: Mutex<Registry>,
+    pub(super) gate: tokio::sync::RwLock<()>,
+    instances: Mutex<BTreeMap<String, host::Entry>>,
+    waiting: Mutex<BTreeMap<String, String>>,
+    pub(super) orders: std::sync::atomic::AtomicBool,
+    closed: std::sync::atomic::AtomicBool,
     wake: Arc<Notify>,
     revision: AtomicU64,
     subscriptions: Mutex<account::Subscriptions>,
@@ -368,31 +327,30 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(clock: Arc<Clock>) -> Self {
+    pub(super) fn for_account(clock: Arc<Clock>, account: i64, ledger: super::Ledger) -> Self {
         Self {
             clock,
-            binding: None,
+            account,
+            ledger,
+            gate: Default::default(),
+            waiting: Default::default(),
+            orders: Default::default(),
+            closed: Default::default(),
             revision: AtomicU64::new(0),
-            registry: Mutex::default(),
+            instances: Mutex::default(),
             wake: Arc::default(),
             subscriptions: Mutex::default(),
             dirty: Arc::default(),
         }
     }
 
-    pub(super) fn for_account(clock: Arc<Clock>, account: i64, ledger: super::Ledger) -> Self {
-        let mut runtime = Self::new(clock);
-        runtime.binding = Some((account, ledger));
-        runtime
-    }
-
     /// Start disarmed. Only an authoritative snapshot can release this barrier.
-    pub fn start(
+    fn start(
         &self,
         spec: Spec,
         saved: Option<Checkpoint>,
         plugin: impl Plugin,
-    ) -> Result<Handle> {
+    ) -> Result<Arc<Slot>> {
         static GENERATION: AtomicU64 = AtomicU64::new(1);
         if spec.id.trim().is_empty()
             || spec.id.len() > 128
@@ -403,11 +361,10 @@ impl Runtime {
             || !(4..=65536).contains(&spec.capacity)
             || spec.callback_timeout_us <= 0
             || spec.quote_timeout_us <= 0
-            || spec.role == Role::Protection && spec.quotes != Quotes::Every
         {
-            return Err(Error::invalid("常驻实例配置无效，保护实例需要逐帧行情"));
+            return Err(Error::invalid("常驻实例配置无效"));
         }
-        let account = self.binding.as_ref().map(|b| b.0);
+        let account = Some(self.account);
         let checkpoint = saved.unwrap_or_else(|| Checkpoint {
             account,
             role: spec.role,
@@ -430,22 +387,11 @@ impl Runtime {
             }
             Timer::at(timer.due_us, timer.expires_us)?;
         }
-        self.reap();
-        let mut registry = self.registry.lock().unwrap();
-        if registry.closed || registry.slots.get(&spec.id).is_some_and(|s| s.live()) {
-            return Err(Error::busy("实例已存在或账户正在关闭"));
-        }
-        if spec.role.decides()
-            && registry.slots.values().any(|s| {
-                s.live()
-                    && s.spec.role.decides()
-                    && (spec.contract().is_none() || s.spec.accepts(&spec.symbol))
-            })
-        {
-            return Err(Error::busy("同一合约仅可授权一个决策实例"));
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Error::busy("账户正在关闭"));
         }
         let slot = Arc::new(Slot {
-            ledger: self.binding.as_ref().map(|b| b.1.clone()),
+            ledger: self.ledger.clone(),
             state: Mutex::new(State::new(checkpoint, &spec)),
             spec,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
@@ -460,49 +406,15 @@ impl Runtime {
             .name(format!("resident-{}", slot.generation))
             .spawn(move || worker.run(plugin))
             .map_err(|e| Error::internal(e.to_string()))?;
-        let previous = registry.slots.insert(slot.spec.id.clone(), slot.clone());
-        drop(registry);
-        if let Some(previous) = previous {
-            previous.report_failure();
-        }
-        self.dirty.notify_one();
-        Ok(Handle(slot))
-    }
-
-    // The registry owns live slots. Handles can still inspect a retired
-    // generation without retaining it on the account's dispatch path.
-    fn reap(&self) {
-        let retired = self
-            .registry
-            .lock()
-            .unwrap()
-            .slots
-            .extract_if(.., |_, slot| !slot.live())
-            .map(|(_, slot)| slot)
-            .collect::<Vec<_>>();
-        for slot in retired {
-            slot.report_failure();
-        }
+        Ok(slot)
     }
 
     fn slots(&self) -> Vec<Arc<Slot>> {
-        if self.binding.is_none() {
-            // Standalone runtimes have no account maintenance task.
-            self.reap();
-        }
-        self.registry
+        self.instances
             .lock()
             .unwrap()
-            .slots
             .values()
-            .cloned()
-            .collect()
-    }
-
-    pub fn health(&self) -> BTreeMap<String, Health> {
-        self.slots()
-            .into_iter()
-            .map(|s| (s.spec.id.clone(), s.health()))
+            .filter_map(|e| e.slot.clone())
             .collect()
     }
 
@@ -525,13 +437,9 @@ impl Runtime {
         symbol: &str,
     ) -> Option<impl FnOnce(Arc<PriceData>)> {
         let targets: Vec<_> = self
-            .registry
-            .lock()
-            .unwrap()
-            .slots
-            .values()
+            .slots()
+            .into_iter()
             .filter(|slot| slot.listens(symbol))
-            .cloned()
             .collect();
         (!targets.is_empty()).then(|| {
             move |q: Arc<PriceData>| {
@@ -543,18 +451,15 @@ impl Runtime {
     }
 
     pub fn shutdown(&self) {
-        let mut registry = self.registry.lock().unwrap();
-        registry.closed = true;
-        for s in registry.slots.values() {
-            s.stop();
-        }
+        self.closed.store(true, Ordering::Release);
+        self.disarm();
         self.wake.notify_one();
     }
 
     /// Keep the market subscription and its revision. Only the account
     /// snapshot needs to be rebuilt, independently of UI or execution work.
     pub(in crate::runtime) fn invalidate_where(&self, affected: impl Fn(&Spec) -> bool) {
-        for slot in self.registry.lock().unwrap().slots.values() {
+        for slot in self.slots() {
             if affected(&slot.spec) {
                 slot.invalidate(None);
             }
@@ -562,10 +467,10 @@ impl Runtime {
     }
 
     pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
-        for slot in self.registry.lock().unwrap().slots.values() {
+        for slot in self.slots() {
             if slot.spec.role == Role::Strategy {
                 slot.withdraw(symbol, cutoff);
-            } else if slot.spec.role.decides() && slot.spec.symbol == symbol {
+            } else if slot.spec.symbol == symbol {
                 slot.invalidate(Some(cutoff));
             }
         }
@@ -573,25 +478,13 @@ impl Runtime {
     }
 
     pub fn disconnect(&self) {
-        let registry = self.registry.lock().unwrap();
+        let entries = self.instances.lock().unwrap();
         self.revision.fetch_add(1, Ordering::AcqRel);
-        for s in registry.slots.values() {
+        for s in entries.values().filter_map(|e| e.slot.as_ref()) {
             s.disconnect();
         }
         // 最后一个实例退出后，保护组或执行仍可能持有同一份订阅。
         self.refresh();
-    }
-
-    pub fn reconcile(
-        &self,
-        symbol: &str,
-        day: &str,
-        position: PositionQuantities,
-        open: &[OrderRow],
-    ) {
-        for s in self.slots().iter().filter(|s| s.spec.symbol == symbol) {
-            s.reconcile(day, position, open);
-        }
     }
 
     pub(in crate::runtime) fn begin_report(
@@ -626,8 +519,7 @@ impl Runtime {
         }
     }
 
-    /// Virtual-clock users can explicitly pump after each external clock advance.
-    pub fn poll(&self) -> Option<i64> {
+    fn poll(&self) -> Option<i64> {
         let now = self.clock.time_us();
         self.slots().iter().filter_map(|s| s.poll(now)).min()
     }

@@ -3,7 +3,6 @@ use super::*;
 use crate::runtime::{execution::native, Topic};
 use axile_storage::resident::{self as store, Binding, Decision, Handoff, Mode};
 use serde_json::{json, Map};
-use tokio::sync::RwLock;
 
 pub(in crate::runtime) fn validate_config(
     data: &Map<String, Value>,
@@ -61,22 +60,14 @@ pub(super) struct Assignment {
     pub retiring: bool,
 }
 
-#[derive(Default)]
-pub(in crate::runtime) struct Host {
-    // 读锁只覆盖账户侧命令，不在调用外部插件时持有。交接取得写锁即已收齐发送回执。
-    pub(in crate::runtime) gate: RwLock<()>,
-    instances: Mutex<BTreeMap<String, Entry>>,
-    pub(super) waiting: Mutex<BTreeMap<String, String>>,
-    pub(in crate::runtime) orders: std::sync::atomic::AtomicBool,
-}
-
-struct Entry {
+pub(super) struct Entry {
     assignment: Assignment,
-    handle: Option<Handle>,
+    pub(super) slot: Option<Arc<Slot>>,
+    failed: Option<Health>,
     error: Option<String>,
 }
 
-impl Host {
+impl Runtime {
     pub(in crate::runtime) fn stop_for_clear(&self) {
         for entry in self.instances.lock().unwrap().values_mut() {
             entry.assignment.retiring = true;
@@ -91,7 +82,7 @@ impl Host {
     }
     pub(in crate::runtime) fn disarm(&self) {
         for entry in self.instances.lock().unwrap().values_mut() {
-            if let Some(handle) = entry.handle.take() {
+            if let Some(handle) = entry.slot.take() {
                 handle.stop();
             }
         }
@@ -103,19 +94,21 @@ impl Host {
             .unwrap()
             .get(&a.symbol)
             .filter(|e| !e.assignment.retiring && e.assignment.owner == a.owner)
-            .and_then(|e| e.handle.as_ref())
-            .is_some_and(|h| h.0.generation == generation && h.0.live())
+            .and_then(|e| e.slot.as_ref())
+            .is_some_and(|h| h.generation == generation && h.live())
     }
 
-    pub(super) fn current(&self, assignment: &Assignment, symbol: &str) -> bool {
-        if self.waiting.lock().unwrap().contains_key(symbol) {
-            return false;
+    pub(super) fn collect_failures(&self) {
+        let mut failed = Vec::new();
+        for entry in self.instances.lock().unwrap().values_mut() {
+            if let Some(slot) = entry.slot.take_if(|s| !s.live()) {
+                entry.failed = Some(slot.health());
+                failed.push(slot);
+            }
         }
-        self.instances
-            .lock()
-            .unwrap()
-            .get(&assignment.symbol)
-            .is_some_and(|e| !e.assignment.retiring && e.assignment.owner == assignment.owner)
+        for slot in failed {
+            slot.report_failure();
+        }
     }
 
     pub(super) fn assignments(&self) -> Vec<Assignment> {
@@ -149,7 +142,7 @@ impl Account {
             return Ok(());
         }
         // 配置队列和终止锁已经挡住新指令。先收齐旧回执，再释放交接锁查询柜台。
-        drop(self.host.gate.blocking_write());
+        drop(self.residents.gate.blocking_write());
         if self
             .conditional
             .symbols()
@@ -162,7 +155,7 @@ impl Account {
         if matches!(handoff, Handoff::Account)
             && old.mode == next.mode
             && old.bindings().next().is_none()
-            && !self.host.orders.load(Ordering::Acquire)
+            && !self.residents.orders.load(Ordering::Acquire)
         {
             return Ok(());
         }
@@ -193,7 +186,7 @@ impl Account {
         let unresolved = || Error::invalid("交接前请核清涉及合约的委托、留单、成交和持仓");
         if book.error().is_some()
             || self
-                .host
+                .residents
                 .waiting
                 .lock()
                 .unwrap()
@@ -276,9 +269,9 @@ impl Account {
             return Ok(());
         }
         store::withdraw_base(&self.path, self.account_id, &a.owner)?;
-        if let Some(entry) = self.host.instances.lock().unwrap().get_mut(&a.symbol) {
+        if let Some(entry) = self.residents.instances.lock().unwrap().get_mut(&a.symbol) {
             entry.assignment.retiring = true;
-            if let Some(h) = entry.handle.take() {
+            if let Some(h) = entry.slot.take() {
                 h.stop();
             }
         }
@@ -288,8 +281,8 @@ impl Account {
 
     pub(super) fn retire_resident(&self, a: &Assignment) -> Result<()> {
         store::retire(&self.path, self.account_id, &a.owner)?;
-        if let Some(e) = self.host.instances.lock().unwrap().remove(&a.symbol) {
-            if let Some(h) = e.handle {
+        if let Some(e) = self.residents.instances.lock().unwrap().remove(&a.symbol) {
+            if let Some(h) = e.slot {
                 h.stop();
             }
         }
@@ -320,12 +313,12 @@ impl Account {
             }
             saved.insert(a.symbol.clone(), (a, checkpoint));
         }
-        self.host.instances.lock().unwrap().retain(|s, e| {
+        self.residents.instances.lock().unwrap().retain(|s, e| {
             let keep = saved.get(s).is_some_and(|(a, _)| {
                 a.owner == e.assignment.owner && a.retiring == e.assignment.retiring
             });
             if !keep || !enabled {
-                if let Some(h) = e.handle.take() {
+                if let Some(h) = e.slot.take() {
                     h.stop();
                 }
             }
@@ -347,25 +340,35 @@ impl Account {
                 }
                 None => continue,
             };
-            let mut entries = self.host.instances.lock().unwrap();
+            let mut entries = self.residents.instances.lock().unwrap();
+            self.require_active()?;
+            if entries.iter().any(|(key, e)| {
+                key != &symbol
+                    && (key.is_empty() || symbol.is_empty())
+                    && e.slot.as_ref().is_some_and(|s| s.live())
+            }) {
+                return Err(Error::busy("独立策略和组合增强不能同时运行"));
+            }
             let entry = entries.entry(symbol.clone()).or_insert_with(|| Entry {
                 assignment: assignment.clone(),
-                handle: None,
+                slot: None,
+                failed: None,
                 error: None,
             });
             if !enabled || assignment.retiring {
                 continue;
             }
-            if let Some(handle) = &entry.handle {
-                if handle.0.live() {
-                    if binding.paused {
-                        handle.pause()?;
-                    } else {
-                        handle.resume()?;
-                    }
-                } else if binding.paused {
-                    // 失败后由用户暂停再恢复重建。普通配置刷新不会隐式重启失败的插件。
-                    entry.handle = None;
+            if let Some(slot) = &entry.slot {
+                if slot.live() {
+                    slot.pause(binding.paused)?;
+                    continue;
+                }
+                entry.failed = Some(slot.health());
+                entry.slot = None;
+            }
+            if entry.failed.is_some() {
+                if binding.paused {
+                    entry.failed = None;
                     entry.error = None;
                 }
                 continue;
@@ -381,12 +384,12 @@ impl Account {
             let spec = Spec::new(&assignment.owner, &symbol, role);
             let plugin =
                 super::plugin::Adapter::new(self.owner.clone(), assignment, binding.clone());
-            match self.start_resident(spec, checkpoint, plugin) {
+            match self.residents.start(spec, checkpoint, plugin) {
                 Ok(h) => {
                     if binding.paused {
-                        h.pause()?;
+                        h.pause(true)?;
                     }
-                    entry.handle = Some(h);
+                    entry.slot = Some(h);
                     entry.error = None;
                 }
                 Err(e) => entry.error = Some(e.message),
@@ -403,17 +406,17 @@ impl Account {
     pub(in crate::runtime) fn resident_view(&self, catalog: bool, recent: bool) -> Result<Value> {
         let config = self.config.lock().unwrap().clone();
         let decision = Decision::parse(&config["decision"])?;
-        let waiting = self.host.waiting.lock().unwrap().clone();
+        let waiting = self.residents.waiting.lock().unwrap().clone();
         let mut rows = BTreeMap::new();
         {
-            let entries = self.host.instances.lock().unwrap();
+            let entries = self.residents.instances.lock().unwrap();
             for (symbol, binding) in decision.bindings() {
                 let entry = entries.get(symbol);
                 rows.insert(symbol, json!({
                     "symbol": symbol, "plugin": binding.plugin,
                     "owner": entry.map(|e| &e.assignment.owner),
                     "base": entry.and_then(|e| e.assignment.base.as_ref()),
-                    "health": entry.and_then(|e| e.handle.as_ref()).map(Handle::health),
+                    "health": entry.and_then(|e| e.slot.as_ref().map(|s|s.health()).or_else(||e.failed.clone())),
                     "error": waiting.get(symbol).map(String::as_str).or_else(|| entry.and_then(|e| {
                         match (e.assignment.retiring, e.assignment.base.is_some()) {
                             (true, true) => Some("原增强已撤权，等待组合核清保护并接回合约"),

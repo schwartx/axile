@@ -1,4 +1,4 @@
-//! Record the consumed stream (including coalescing and actual timer expiry).
+//! Record the consumed stream (including actual timer expiry).
 //! Broker facts stay in their existing streams. Never log plugin checkpoint data.
 use super::*;
 use serde_json::json;
@@ -54,7 +54,7 @@ impl Slot {
             let generation = self.generation;
             // @trace 常驻实例异常，已阻断意图，需要核对后重建
             trace!(generation, reason);
-            if let Some(replay) = self.ledger.as_ref().and_then(|ledger| ledger.replay()) {
+            if let Some(replay) = self.ledger.replay() {
                 replay.observe("/resident", |_| {
                     Some(json!({
                         "instance":self.spec.id, "generation":generation,
@@ -66,7 +66,7 @@ impl Slot {
     }
 
     pub fn record(&self, input: &Delivery, committed: bool) {
-        let Some(replay) = self.ledger.as_ref().and_then(|ledger| ledger.replay()) else {
+        let Some(replay) = self.ledger.replay() else {
             return;
         };
         replay.observe("/resident", |_| {

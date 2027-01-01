@@ -127,8 +127,12 @@ impl Port<'_> {
         let a = self.account;
         let symbol = self.symbol;
         a.require_active()?;
-        if !a.host.current(self.assignment, symbol)
-            || !a.residents.owns(&self.permit)
+        if a.residents.waiting.lock().unwrap().contains_key(symbol)
+            || !self
+                .permit
+                .slot
+                .upgrade()
+                .is_some_and(|slot| a.residents.is_generation(self.assignment, slot.generation))
             || a.updates.pending()
             || a.terminating.try_lock().is_err()
         {
@@ -392,7 +396,7 @@ impl Port<'_> {
             .primary()
             .ok_or_else(|| Error::unavailable("额度会话已过期"))?;
         let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
-        let _gate = a.host.gate.blocking_read();
+        let _gate = a.residents.gate.blocking_read();
         self.check(opening)?;
         let (ticket, day) = {
             let mut book = a.ledger.lock();
@@ -414,7 +418,7 @@ impl Port<'_> {
             a.ledger.lock().fail_send(symbol, ticket, true)?;
             return Err(e.into());
         }
-        a.host.orders.store(true, Ordering::Release);
+        a.residents.orders.store(true, Ordering::Release);
         let receipt = |id: Option<&str>, state: &str, reason: Option<&str>| -> Result<()> {
             store::receipt(&a.path, a.account_id, owner, key, id, state, reason)?;
             Ok(())
@@ -522,7 +526,7 @@ impl Port<'_> {
         let mut gate = None;
         b.cancel_order(&key, None, None, &mut || {
             gate = Some(
-                a.host
+                a.residents
                     .gate
                     .try_read()
                     .map_err(|_| Error::busy("正在交接常驻委托，撤单未发送"))?,
@@ -635,7 +639,7 @@ impl Port<'_> {
                 self.check_market(&b)?;
                 let q = a.order_quote(&b, symbol, self.quote, false)?;
                 let (tick, lots) = a.instrument_exit_rules(symbol, q.price_tick)?;
-                let _gate = a.host.gate.blocking_read();
+                let _gate = a.residents.gate.blocking_read();
                 if let Some(base) = &self.assignment.base {
                     a.ledger
                         .lock()
@@ -658,7 +662,7 @@ impl Port<'_> {
                 Ok(json!({"group_id":id}))
             }
             Command::CancelProtection { group_id } => {
-                let _gate = a.host.gate.blocking_read();
+                let _gate = a.residents.gate.blocking_read();
                 self.check(false)?;
                 a.cancel_protection(self.source(), &group_id)?;
                 Ok(json!({"group_id":group_id}))
