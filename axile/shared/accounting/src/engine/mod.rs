@@ -185,6 +185,7 @@ pub struct Reply {
 }
 
 pub struct Notice {
+    pub instance: PluginInstanceId,
     pub ticket: u64,
     pub status: &'static str,
     pub handle: u64,
@@ -206,25 +207,23 @@ impl Batch {
             self.wake = Some(self.wake.map_or(at, |t| at.min(t)));
         }
     }
-    fn resolve(&mut self, ticket: u64, status: &'static str, handle: u64) {
+    // 等待和报撤单都由原实例收取。内部清理操作没有插件票据。
+    fn complete(
+        &mut self,
+        instance: PluginInstanceId,
+        ticket: u64,
+        result: Result<&'static str, Failure>,
+        handle: u64,
+        trade: Option<crate::activity::TradeRow>,
+    ) {
         if ticket != 0 {
             self.completed.push(Notice {
+                instance,
                 ticket,
-                status,
+                status: result.as_ref().copied().unwrap_or("error"),
                 handle,
-                error: None,
-                trade: None,
-            });
-        }
-    }
-    fn reject(&mut self, ticket: u64, error: Failure) {
-        if ticket != 0 {
-            self.completed.push(Notice {
-                ticket,
-                status: "error",
-                handle: 0,
-                error: Some(error),
-                trade: None,
+                trade,
+                error: result.err(),
             });
         }
     }

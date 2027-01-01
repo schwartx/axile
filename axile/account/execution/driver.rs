@@ -381,7 +381,9 @@ impl Run {
                 account.activity_changed();
             }
             // A plugin can wake the account without producing a ledger notice.
-            account.plugins.advance(run.engine.owner, batch.completed)?;
+            account
+                .plugins
+                .advance(Some(run.engine.owner), batch.completed)?;
             for cmd in batch.commands {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
@@ -499,7 +501,7 @@ impl Run {
             }
             result
         });
-        account.plugins.release(engine.owner);
+        account.plugins.release(Some(engine.owner));
         if run.market_stream.is_some() {
             account
                 .mark_pending

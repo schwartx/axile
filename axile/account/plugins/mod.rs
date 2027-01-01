@@ -12,7 +12,10 @@ mod recording;
 mod slot;
 pub use super::timing::Timer;
 
-use super::execution::{driver::Leg, native::task::Task};
+use super::execution::{
+    driver::Leg,
+    native::task::{Task, Yield},
+};
 use super::{clock::Clock, execution::feed::SharedFeed, price::PriceData, Account, Error, Result};
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
@@ -27,7 +30,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Condvar, Mutex, Weak,
+        Arc, Mutex, Weak,
     },
 };
 use tokio::sync::Notify;
@@ -237,24 +240,24 @@ struct Context {
 #[derive(Default)]
 struct Registry {
     bindings: BTreeMap<String, host::Entry>,
-    live: BTreeMap<String, Vec<Instance>>,
+    live: BTreeMap<String, Vec<Arc<Instance>>>,
 }
 
 enum Instance {
-    Task(Arc<Leg>, Option<Box<Task>>),
-    Callback(Arc<Slot>),
+    Task(Arc<Leg>, Mutex<Option<Box<Task>>>),
+    Callback(Arc<Slot>, Mutex<plugin::Adapter>),
 }
 
 impl Instance {
     fn api(&self) -> &TradingApi {
         match self {
             Self::Task(leg, _) => &leg.api,
-            Self::Callback(slot) => &slot.api,
+            Self::Callback(slot, _) => &slot.api,
         }
     }
     fn slot(&self) -> Option<&Arc<Slot>> {
         match self {
-            Self::Callback(s) => Some(s),
+            Self::Callback(s, _) => Some(s),
             _ => None,
         }
     }
@@ -268,20 +271,17 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        match self {
-            Self::Callback(s) => s.stop(),
-            Self::Task(leg, task) => {
-                if let Some(t) = task {
-                    t.stop(leg);
-                }
-                leg.feed.lock().unwrap().close();
+        if let Self::Task(leg, task) = self {
+            if let Some(t) = task.get_mut().unwrap_or_else(|e| e.into_inner()) {
+                t.stop(leg);
             }
+            leg.feed.lock().unwrap().close();
         }
     }
 }
 
 impl Registry {
-    fn register(&mut self, instance: Instance) -> Result<()> {
+    fn register(&mut self, instance: Instance) -> Result<Arc<Instance>> {
         let api = instance.api();
         let group = self.live.entry(api.owner().symbol.clone()).or_default();
         if group
@@ -290,46 +290,44 @@ impl Registry {
         {
             return Err(Error::busy("合约已有同类运行实例"));
         }
-        group.push(instance);
-        Ok(())
-    }
-
-    // 批量停止也走同一条摘除路径。算法的析构有可能回调引擎，交给调用方在锁外完成。
-    fn extract(&mut self, select: impl Fn(&Instance) -> bool) -> Vec<Instance> {
-        let mut removed = Vec::new();
-        self.live.retain(|_, group| {
-            removed.extend(group.extract_if(.., |i| select(i)));
-            !group.is_empty()
-        });
-        removed
+        let instance = Arc::new(instance);
+        group.push(instance.clone());
+        Ok(instance)
     }
 
     fn remove(&mut self, api: &TradingApi) {
         let key = &api.owner().symbol;
-        if let Some(group) = self.live.get_mut(key) {
-            group.retain(|i| i.api().owner().instance != api.owner().instance);
-            if group.is_empty() {
-                self.live.remove(key);
+        let Some(group) = self.live.get_mut(key) else {
+            return;
+        };
+        group.retain(|i| {
+            if i.api().owner().instance != api.owner().instance {
+                return true;
             }
+            // 运行中的回调仍持有实例引用，摘除时必须同步撤权。
+            if let Some(s) = i.slot() {
+                s.stop();
+            }
+            false
+        });
+        if group.is_empty() {
+            self.live.remove(key);
         }
     }
 
     fn slot(&self, symbol: &str) -> Option<&Arc<Slot>> {
-        self.live.get(symbol)?.iter().find_map(Instance::slot)
+        self.live.get(symbol)?.iter().find_map(|i| i.slot())
     }
     fn slots(&self) -> impl Iterator<Item = &Arc<Slot>> {
-        self.live.values().flatten().filter_map(Instance::slot)
+        self.live.values().flatten().filter_map(|i| i.slot())
     }
     fn feed(&self, symbol: &str) -> Option<SharedFeed> {
-        self.live.get(symbol)?.iter().find_map(Instance::feed)
+        self.live.get(symbol)?.iter().find_map(|i| i.feed())
     }
 }
 
+#[derive(Default)]
 pub(super) struct Runtime {
-    account: i64,
-    schedule: MarketSchedule,
-    ledger: super::Ledger,
-    clock: Arc<Clock>,
     pub(super) gate: tokio::sync::RwLock<()>,
     instances: Mutex<Registry>,
     waiting: Mutex<BTreeMap<String, String>>,
@@ -339,31 +337,14 @@ pub(super) struct Runtime {
     dirty: Arc<Notify>,
 }
 
-impl Runtime {
-    pub(super) fn for_account(
-        clock: Arc<Clock>,
-        schedule: MarketSchedule,
-        account: i64,
-        ledger: super::Ledger,
-    ) -> Self {
-        Self {
-            clock,
-            schedule,
-            account,
-            ledger,
-            gate: Default::default(),
-            waiting: Default::default(),
-            orders: Default::default(),
-            revision: AtomicU64::new(0),
-            instances: Mutex::default(),
-            wake: Arc::default(),
-            dirty: Arc::default(),
-        }
-    }
-
+impl Account {
     /// Start disarmed. Only an authoritative snapshot can release this barrier.
-    fn start(&self, saved: Option<Checkpoint>, plugin: plugin::Adapter) -> Result<Arc<Slot>> {
-        let assignment = plugin.assignment.clone();
+    fn resident_instance(
+        &self,
+        saved: Option<Checkpoint>,
+        plugin: plugin::Adapter,
+    ) -> Result<Instance> {
+        let assignment = &plugin.assignment;
         let role = if assignment.base.is_some() {
             Role::Enhancement
         } else {
@@ -378,7 +359,7 @@ impl Runtime {
         {
             return Err(Error::invalid("常驻实例配置无效"));
         }
-        let account = Some(self.account);
+        let account = Some(self.account_id);
         let checkpoint = saved.unwrap_or_else(|| Checkpoint {
             account,
             role,
@@ -402,23 +383,19 @@ impl Runtime {
         let api = TradingApi::assigned(assignment.owner.clone(), assignment.contract());
         let slot = Arc::new(Slot {
             ledger: self.ledger.clone(),
-            schedule: self.schedule,
+            schedule: self.market_schedule,
             state: Mutex::new(State::new(checkpoint, &api, plugin.binding.paused)),
             api,
             clock: self.clock.clone(),
-            ready: Condvar::new(),
             revoked: Notify::new(),
-            wake: self.wake.clone(),
-            dirty: self.dirty.clone(),
+            wake: self.plugins.wake.clone(),
+            dirty: self.plugins.dirty.clone(),
         });
-        let worker = slot.clone();
-        std::thread::Builder::new()
-            .name(format!("resident-{}", slot.api.owner().instance.get()))
-            .spawn(move || worker.run(plugin))
-            .map_err(|e| Error::internal(e.to_string()))?;
-        Ok(slot)
+        Ok(Instance::Callback(slot, Mutex::new(plugin)))
     }
+}
 
+impl Runtime {
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.instances.lock().unwrap()
     }
@@ -517,11 +494,6 @@ impl Runtime {
                 slot.push(event);
             }
         }
-    }
-
-    fn poll(&self) -> Option<i64> {
-        let now = self.clock.time_us();
-        self.slots().iter().filter_map(|s| s.poll(now)).min()
     }
 }
 

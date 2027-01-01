@@ -53,6 +53,19 @@ pub enum Yield {
     Pending,
     Finished(Option<Failure>),
 }
+// 一次只消费一个输入。同步产生的新输入继续交付，直到挂起、结束或失败。
+pub(in crate::runtime) fn run_ready(
+    mut step: impl FnMut() -> Result<Option<Yield>>,
+) -> Result<Yield> {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    catch_unwind(AssertUnwindSafe(|| loop {
+        if let Some(outcome) = step()? {
+            return Ok(outcome);
+        }
+    }))
+    .unwrap_or_else(|_| Err(Error::internal("插件异常退出")))
+}
+
 impl Task {
     pub fn start(
         plan: Arc<Plan>,
@@ -92,13 +105,7 @@ impl Task {
         }
         Ok(())
     }
-    pub(in crate::runtime) fn needs_wake(&self) -> bool {
-        self.instance
-            .wake
-            .as_ref()
-            .is_some_and(|w| w.1.pending.load(std::sync::atomic::Ordering::Acquire))
-    }
-    pub(in crate::runtime) fn wake(&mut self) -> bool {
+    pub(in crate::runtime) fn ready(&mut self) -> bool {
         if self
             .instance
             .wake
@@ -112,16 +119,20 @@ impl Task {
                 },
                 Payload::Data(Value::Null),
             ));
-            return true;
         }
-        false
+        !self.ready.is_empty()
     }
     pub fn tickets(&self) -> impl Iterator<Item = u64> + '_ {
         self.pending.keys().copied()
     }
     pub fn complete(&mut self, n: &axile_accounting::engine::Notice) -> Result<()> {
+        self.accept(n)
+            .then_some(())
+            .ok_or_else(|| Error::invalid("插件票据失效"))
+    }
+    pub(in crate::runtime) fn accept(&mut self, n: &axile_accounting::engine::Notice) -> bool {
         let Some(mut event) = self.pending.remove(&n.ticket) else {
-            return Err(Error::invalid("插件票据失效"));
+            return false;
         };
         receipt(&mut event, n.status, n.handle, n.trade.as_ref());
         if let Some(f) = &n.error {
@@ -131,7 +142,7 @@ impl Task {
             event,
             Payload::Data(n.trade.as_ref().map_or(Value::Null, trade)),
         ));
-        Ok(())
+        true
     }
     pub fn stop(&mut self, host: &mut impl Execution) {
         self.instance.wake.take();
@@ -162,15 +173,25 @@ impl Task {
         }
     }
     pub fn drive(&mut self, host: &mut impl Execution) -> Result<Yield> {
-        let result = self.drain(host);
+        let result = self.drain(host, None);
         if !matches!(result, Ok(Yield::Pending)) {
             self.stop(host);
         }
         result
     }
-    fn drain(&mut self, host: &mut impl Execution) -> Result<Yield> {
+    pub(in crate::runtime) fn drain(
+        &mut self,
+        host: &mut impl Execution,
+        deadline: Option<(&crate::runtime::clock::Clock, i64)>,
+    ) -> Result<Yield> {
         let mut budget = 4096usize;
-        while let Some((mut event, payload)) = self.ready.pop_front() {
+        run_ready(|| {
+            let Some((mut event, payload)) = self.ready.pop_front() else {
+                if self.pending.is_empty() && !self.instance.armed {
+                    return Err(Error::invalid("插件没有挂起请求且未结束"));
+                }
+                return Ok(Some(Yield::Pending));
+            };
             let mut data = match payload {
                 Payload::Data(v) => v,
                 Payload::Quote(q) => self.snapshot(&mut event, *q),
@@ -190,7 +211,7 @@ impl Task {
             } else {
                 serde_json::to_vec(&data)?
             };
-            let actions = self.instance.step(&event, &bytes)?;
+            let actions = self.instance.step(&event, &bytes, deadline)?;
             budget = budget
                 .checked_sub(actions.len())
                 .ok_or_else(|| Error::invalid("插件连续同步请求超限"))?;
@@ -200,22 +221,19 @@ impl Task {
                     Action::Submit(mut r, input, quote) => {
                         if r.op == FINISH {
                             self.instance.finished = true;
-                            return Ok(Yield::Finished((r.code[0] != 0).then(|| Failure {
+                            return Ok(Some(Yield::Finished((r.code[0] != 0).then(|| Failure {
                                 code: text(&r.code).into(),
                                 message: text(&r.message).into(),
                                 blocked: r.blocked != 0,
                                 retry_after: (r.has_retry_after != 0).then_some(r.retry_after),
-                            })));
+                            }))));
                         }
                         self.issue(host, &mut r, input, quote)?;
                     }
                 }
             }
-        }
-        if self.pending.is_empty() && !self.instance.armed {
-            return Err(Error::invalid("插件没有挂起请求且未结束"));
-        }
-        Ok(Yield::Pending)
+            Ok(None)
+        })
     }
     fn read_ready(
         &mut self,

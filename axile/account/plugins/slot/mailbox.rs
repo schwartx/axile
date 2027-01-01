@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct Mailbox {
     pub(super) sequence: u64,
     pub(super) peak: usize,
-    queue: VecDeque<Delivery>,
+    pub(super) queue: VecDeque<Delivery>,
     // Includes the in-flight callback until its checkpoint is committed.
     pub(super) queued_timers: std::collections::BTreeSet<String>,
 }
@@ -84,20 +84,8 @@ impl Slot {
             event,
         });
         mailbox.peak = mailbox.peak.max(mailbox.queue.len());
-        self.ready.notify_one();
-    }
-
-    pub(super) fn drain(self: &Arc<Self>, plugin: &mut plugin::Adapter) -> Result<()> {
-        loop {
-            let mut s = self.state.lock().unwrap();
-            while s.mailbox.queue.is_empty() && s.live() {
-                s = self.ready.wait(s).unwrap();
-            }
-            if !s.live() {
-                return Ok(());
-            }
-            let pending = s.mailbox.queue.pop_front().unwrap();
-            self.deliver(s, pending, plugin)?;
+        if !s.busy && mailbox.queue.len() == 1 {
+            self.wake.notify_one();
         }
     }
 }

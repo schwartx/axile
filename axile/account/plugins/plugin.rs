@@ -1,4 +1,4 @@
-//! 语言适配只做事件与命令的编解码。加载、回调及销毁都发生在该实例自己的工作线程。
+//! 语言适配只做事件与命令的编解码。同一实例的原生调用串行执行。
 use super::{
     host::{kind, Assignment},
     trading::{Command, Port},
@@ -100,25 +100,29 @@ impl Adapter {
         if self.instance.is_none() && !matches!(event.event, Event::Reconciled { .. }) {
             return Ok(());
         }
-        self.load(a)?;
+        let commands = ctx.slot.invoke(|deadline| {
+            self.load(a)?;
+            if matches!(
+                event.event,
+                Event::Reconciled { .. }
+                    | Event::Stale(_)
+                    | Event::Connection(false)
+                    | Event::Position(None)
+            ) {
+                a.notify(Topic::Basic);
+            }
+            let (kind, data) = self.payload(a, event, &ctx.slot);
+            let message = json!({
+                "kind": kind, "data": data, "sequence": event.sequence, "time_us": event.time_us,
+                "symbol": event.event.symbol().unwrap_or(&self.assignment.symbol),
+                "owner": self.assignment.owner, "base": self.assignment.base
+            });
+            self.instance
+                .as_mut()
+                .unwrap()
+                .resident_event(event.time_us, &message, deadline)
+        })?;
         let symbol = event.event.symbol().unwrap_or(&self.assignment.symbol);
-        if matches!(
-            event.event,
-            Event::Reconciled { .. }
-                | Event::Stale(_)
-                | Event::Connection(false)
-                | Event::Position(None)
-        ) {
-            a.notify(Topic::Basic);
-        }
-        let (kind, data) = self.payload(a, event, &ctx.slot);
-        let message = json!({"kind":kind,"data":data,"sequence":event.sequence,"time_us":event.time_us,
-            "symbol":symbol,"owner":self.assignment.owner,"base":self.assignment.base});
-        let commands = self
-            .instance
-            .as_mut()
-            .unwrap()
-            .resident_event(event.time_us, &message)?;
         // 先完整解码，再产生任何交易副作用。
         let batch = commands
             .into_iter()
@@ -196,7 +200,7 @@ impl Adapter {
                         },
                         permit,
                     };
-                    let result = match ctx.slot.host_call(|| match command {
+                    let reply = match command {
                         Command::Subscribe { symbols } => ctx
                             .slot
                             .subscribe(symbols, true, event.epoch)
@@ -206,7 +210,8 @@ impl Adapter {
                             .subscribe(symbols, false, event.epoch)
                             .map(|v| json!({"subscriptions":v})),
                         cmd => port.execute(cmd),
-                    })? {
+                    };
+                    let result = match reply {
                         Ok(result) => json!({"ok":true,"value":result}),
                         Err(e) => {
                             // @trace 常驻交易请求被拒绝或尚未核清
@@ -246,10 +251,15 @@ impl Adapter {
         )?;
         Ok(())
     }
+}
 
-    pub(super) fn on_stop(&mut self) {
-        self.instance.take();
+impl Drop for Adapter {
+    fn drop(&mut self) {
         if let Some(a) = self.account.upgrade() {
+            if let Some(plugin) = self.instance.take() {
+                // 最后一个引用可能由登记表释放。不要在锁内调用外部 stop / destroy。
+                a.runtime.spawn_blocking(move || drop(plugin));
+            }
             a.notify(Topic::Basic);
         }
     }

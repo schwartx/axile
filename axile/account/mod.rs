@@ -186,12 +186,7 @@ impl Account {
                 .lock()
                 .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
         }
-        let plugins = Arc::new(plugins::Runtime::for_account(
-            clock.clone(),
-            market_schedule,
-            account_id,
-            ledger.clone(),
-        ));
+        let plugins = Arc::new(plugins::Runtime::default());
         ledger.attach_plugins(Arc::downgrade(&plugins));
         let conditional = conditional::Engine::load(&database, account_id)?;
         clock.install();
@@ -351,7 +346,7 @@ impl Account {
         writer: ledger::TradeWriter,
         _lock: File,
     ) -> Result<()> {
-        let mut plugin_clock = tokio::spawn(self.plugins.clone().drive_clock());
+        let mut plugin_clock = tokio::spawn(self.clone().drive_plugins());
         let mut subscriptions = tokio::spawn(self.clone().maintain_plugins());
         if self.conditional.has_active() {
             self.maintenance.notify_one();

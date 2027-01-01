@@ -2,37 +2,28 @@
 use super::*;
 
 impl Slot {
-    // 插件已返回后，宿主排队等额度、报单、核对回执的时间不计入插件回调预算。
-    // 期间断线、失效、停机、过期和队列上限仍然生效。仅供本模块受信任的适配器调用。
-    pub fn host_call<T>(&self, call: impl FnOnce() -> T) -> Result<T> {
-        let remaining = {
-            let mut s = self.state.lock().unwrap();
-            let end = s
-                .callback_until
-                .take()
-                .ok_or_else(|| Error::invalid("缺少活动回调"))?;
-            let remaining = end.saturating_sub(self.clock.time_us());
-            if !s.live() || remaining <= 0 {
-                return Err(Error::unavailable("常驻回调已失效"));
-            }
-            remaining
-        };
-        let result = call();
+    // 只监控插件实际执行的时间。检查点、等待额度和柜台调用由各自的超时与撤权约束。
+    pub fn invoke<T>(&self, call: impl FnOnce((&Clock, i64)) -> Result<T>) -> Result<T> {
         let mut s = self.state.lock().unwrap();
-        if s.live() {
-            let end = self.clock.time_us().saturating_add(remaining);
-            s.callback_until = Some(end);
-            self.wake_by(&mut s, end);
+        if !s.live() {
+            return Err(Error::unavailable("常驻回调已失效"));
         }
-        Ok(result)
+        let end = self.clock.time_us().saturating_add(CALLBACK_TIMEOUT_US);
+        s.callback_until = Some(end);
+        self.wake_by(&mut s, end);
+        drop(s);
+        let result = call((&self.clock, end));
+        self.state.lock().unwrap().callback_until = None;
+        result
     }
 
-    pub(super) fn deliver(
-        self: &Arc<Self>,
-        mut s: std::sync::MutexGuard<'_, State>,
-        mut input: Delivery,
-        plugin: &mut plugin::Adapter,
-    ) -> Result<()> {
+    pub fn deliver(self: &Arc<Self>, plugin: &mut plugin::Adapter) -> Result<Option<Yield>> {
+        let mut s = self.state.lock().unwrap();
+        let Some(mut input) = s.mailbox.queue.pop_front() else {
+            // 检查队列与交还消费权在同一把锁下。随后入队的首帧一定会再次唤醒。
+            s.busy = false;
+            return Ok(Some(Yield::Pending));
+        };
         let mut epoch = input.epoch;
         let previous = s.checkpoint.processed;
         let start = self.clock.time_us();
@@ -44,7 +35,7 @@ impl Slot {
                 // notice for this key, never another live order opportunity.
                 let Some(timer) = Arc::make_mut(&mut s.checkpoint).timers.get_mut(key) else {
                     s.mailbox.queued_timers.remove(key);
-                    return Ok(());
+                    return Ok(None);
                 };
                 expires_us = timer.expires_us.replace(timer.due_us);
                 *expired |= expires_us.is_some_and(|end| start >= end);
@@ -59,13 +50,10 @@ impl Slot {
             | Event::Paused => epoch = 0,
             _ => (),
         }
-        let end = start.saturating_add(CALLBACK_TIMEOUT_US);
-        s.callback_until = Some(end);
-        self.wake_by(&mut s, end);
         let disarmed = matches!(input.event, Event::Timer { .. }).then(|| s.checkpoint.clone());
         drop(s);
         if let Some(c) = disarmed {
-            self.host_call(|| plugin.persist(&c, self.api.owner().instance.get()))??;
+            plugin.persist(&c, self.api.owner().instance.get())?;
         }
         let mut context = Context {
             slot: self.clone(),
@@ -89,12 +77,8 @@ impl Slot {
         };
         plugin.on_event(&input, &mut context)?;
         let mut s = self.state.lock().unwrap();
-        let end = s.callback_until.take().unwrap_or(start);
         if !s.live() {
-            return Ok(());
-        }
-        if self.clock.time_us() >= end {
-            return Err(Error::unavailable("插件回调超时"));
+            return Ok(None);
         }
         let committed = input.epoch == s.epoch;
         let due = context.timers.values().flatten().map(|t| t.due_us).min();
@@ -119,6 +103,6 @@ impl Slot {
             plugin.persist(&c, self.api.owner().instance.get())?;
         }
         self.record(&input, previous, committed);
-        Ok(())
+        Ok(None)
     }
 }

@@ -253,6 +253,7 @@ impl Instance {
         &mut self,
         time_us: i64,
         data: &serde_json::Value,
+        deadline: (&crate::runtime::clock::Clock, i64),
     ) -> Result<Vec<(u64, serde_json::Value)>> {
         let event = Event {
             op: RESIDENT,
@@ -260,7 +261,7 @@ impl Instance {
             now: time_us as f64 / 1_000_000.,
             ..Default::default()
         };
-        let batch = self.step(&event, &serde_json::to_vec(data)?)?;
+        let batch = self.step(&event, &serde_json::to_vec(data)?, Some(deadline))?;
         self.ids.clear();
         // 常驻命令只在本次回调返回后串行执行。回调内撤回的请求没有副作用。
         let mut submitted = Vec::new();
@@ -273,7 +274,12 @@ impl Instance {
         Ok(submitted)
     }
 
-    fn step(&mut self, event: &Event, data: &[u8]) -> Result<Vec<Action>> {
+    fn step(
+        &mut self,
+        event: &Event,
+        data: &[u8],
+        deadline: Option<(&crate::runtime::clock::Clock, i64)>,
+    ) -> Result<Vec<Action>> {
         if !matches!(event.op, START | WAKE | RESIDENT) && !self.ids.remove(&event.request_id) {
             return Err(Error::invalid("插件请求已失效"));
         }
@@ -301,6 +307,10 @@ impl Instance {
         }
         if result != 0 {
             return Err(Error::invalid(format!("插件回调失败 {result}")));
+        }
+        // 外部代码只产生提案。超时后丢弃整批动作，不能先下单再报告超时。
+        if deadline.is_some_and(|(clock, end)| clock.time_us() >= end) {
+            return Err(Error::unavailable("插件回调超时"));
         }
         self.ids = callback.ids;
         self.quotes = callback.quotes;

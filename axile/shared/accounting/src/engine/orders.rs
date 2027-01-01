@@ -638,25 +638,21 @@ impl TradingInstance {
         let leg = &mut self.orders;
         leg.waits.retain(|w| {
             if let Some(f) = self.error.as_ref().filter(|_| book.account.invalid) {
-                batch.reject(w.ticket, f.clone());
+                batch.complete(leg.instance, w.ticket, Err(f.clone()), 0, None);
                 return false;
             }
             match w
                 .condition
                 .poll(book, leg.id, &mut leg.fills_read, now, w.deadline)
             {
-                Ok(Some((status, trade))) => batch.completed.push(Notice {
-                    ticket: w.ticket,
-                    status,
-                    handle: 0,
-                    error: None,
-                    trade,
-                }),
+                Ok(Some((status, trade))) => {
+                    batch.complete(leg.instance, w.ticket, Ok(status), 0, trade)
+                }
                 Ok(None) => {
                     batch.by(w.deadline);
                     return true;
                 }
-                Err(error) => batch.reject(w.ticket, error.into()),
+                Err(error) => batch.complete(leg.instance, w.ticket, Err(error.into()), 0, None),
             }
             false
         });
@@ -1344,7 +1340,13 @@ impl TradingInstance {
                             self.orders.operations.push_front(cancel);
                         }
                     }
-                    Ok(status) => batch.resolve(op.ticket, status, op.handle()),
+                    Ok(status) => batch.complete(
+                        self.orders.instance,
+                        op.ticket,
+                        Ok(status),
+                        op.handle(),
+                        None,
+                    ),
                     Err(f) => {
                         if op.pieces.is_none()
                             && (op.ticket == 0 || !op.cancels.is_empty())
@@ -1358,7 +1360,7 @@ impl TradingInstance {
                                 .insert(op.handle(), LeaveOrder::CancelUnconfirmed);
                             self.error.get_or_insert(f.clone());
                         }
-                        batch.reject(op.ticket, f);
+                        batch.complete(self.orders.instance, op.ticket, Err(f), 0, None);
                     }
                 }
                 continue;

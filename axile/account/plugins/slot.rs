@@ -5,7 +5,6 @@ mod checkpoint;
 mod mailbox;
 use super::*;
 use mailbox::Mailbox;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub(super) struct Slot {
     pub ledger: crate::runtime::Ledger,
@@ -13,7 +12,6 @@ pub(super) struct Slot {
     pub schedule: MarketSchedule,
     pub state: Mutex<State>,
     pub clock: Arc<Clock>,
-    pub ready: Condvar,
     pub revoked: Notify,
     pub wake: Arc<Notify>,
     pub dirty: Arc<Notify>,
@@ -44,6 +42,7 @@ impl Contract {
 pub(super) struct State {
     epoch: u64,
     mailbox: Mailbox,
+    busy: bool,
     barrier: u64,
     phase: Phase,
     paused: bool,
@@ -66,6 +65,7 @@ impl State {
         Self {
             epoch: 1,
             mailbox: Mailbox::new(checkpoint.processed),
+            busy: false,
             barrier: u64::MAX,
             phase: Phase::Reconciling,
             paused,
@@ -226,7 +226,6 @@ impl Slot {
         s.fault = fault;
         s.contracts.clear();
         s.mailbox.clear();
-        self.ready.notify_one();
         self.dirty.notify_one();
         self.wake.notify_one();
     }
@@ -249,7 +248,7 @@ impl Slot {
     pub fn stop(&self) {
         self.retire(&mut self.state.lock().unwrap(), None);
     }
-    fn fail(&self, message: String) {
+    pub fn fail(&self, message: String) {
         self.retire(&mut self.state.lock().unwrap(), Some(message));
     }
 
@@ -463,8 +462,15 @@ impl Slot {
         Ok(())
     }
 
-    pub fn poll(&self, now: i64) -> Option<i64> {
+    pub fn poll(&self) -> (Option<i64>, bool) {
         let mut s = self.state.lock().unwrap();
+        let next = self.update_timers(&mut s, self.clock.time_us());
+        let ready = !s.busy && s.mailbox.depth() != 0;
+        s.busy |= ready;
+        (next, ready)
+    }
+
+    fn update_timers(&self, s: &mut State, now: i64) -> Option<i64> {
         if !s.live() {
             return None;
         }
@@ -473,7 +479,7 @@ impl Slot {
         }
         let mut next = s.callback_until;
         if next.is_some_and(|d| d <= now) {
-            self.retire(&mut s, Some("常驻插件超时，已撤回权限".into()));
+            self.retire(s, Some("常驻插件超时，已撤回权限".into()));
             return None;
         }
         if !s.synchronized() {
@@ -491,21 +497,11 @@ impl Slot {
             }
         }
         for symbol in expired {
-            if let Some(end) = self.expire_quote(&mut s, &symbol, now) {
+            if let Some(end) = self.expire_quote(s, &symbol, now) {
                 next = Some(next.map_or(end, |n| n.min(end)));
             }
         }
-        s.wake_at = self.next_timers(&mut s, now, next);
+        s.wake_at = self.next_timers(s, now, next);
         s.wake_at
-    }
-
-    pub fn run(self: Arc<Self>, mut plugin: plugin::Adapter) {
-        let outcome = catch_unwind(AssertUnwindSafe(|| self.drain(&mut plugin)));
-        match outcome {
-            Ok(Ok(())) => (),
-            Ok(Err(e)) => self.fail(e.message),
-            Err(_) => self.fail("常驻插件异常退出".into()),
-        }
-        plugin.on_stop();
     }
 }

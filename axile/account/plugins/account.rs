@@ -2,25 +2,25 @@
 use super::*;
 
 impl Runtime {
-    pub(in crate::runtime) async fn drive_clock(self: Arc<Self>) {
-        loop {
-            if let Some(next) = self.poll() {
-                tokio::select! {
-                    _=self.wake.notified()=>(),
-                    _=self.clock.wait_until(next)=>(),
-                }
-            } else {
-                self.wake.notified().await;
-            }
-        }
-    }
-
     pub(in crate::runtime) fn refresh(&self) {
         self.dirty.notify_one();
     }
 }
 
 impl Account {
+    pub(in crate::runtime) async fn drive_plugins(self: Arc<Self>) -> Result<()> {
+        loop {
+            if let Some(next) = self.plugins.advance(None, Vec::new())? {
+                tokio::select! {
+                    _=self.plugins.wake.notified()=>(),
+                    _=self.clock.wait_until(next)=>(),
+                }
+            } else {
+                self.plugins.wake.notified().await;
+            }
+        }
+    }
+
     fn sync_plugins(&self) -> Result<bool> {
         let runtime = &self.plugins;
         runtime.collect_failures();

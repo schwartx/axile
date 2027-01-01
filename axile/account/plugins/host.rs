@@ -105,8 +105,7 @@ impl Runtime {
             .any(|e| e.assignment.retiring)
     }
     pub(in crate::runtime) fn disarm(&self) {
-        let mut registry = self.registry();
-        registry.extract(|i| i.slot().is_some());
+        self.release(None);
     }
 
     pub(super) fn is_generation(&self, a: &Assignment, generation: u64) -> bool {
@@ -349,9 +348,8 @@ impl Account {
                 binding.clone(),
             );
             let result = self
-                .plugins
-                .start(checkpoint, plugin)
-                .and_then(|slot| entries.register(Instance::Callback(slot)));
+                .resident_instance(checkpoint, plugin)
+                .and_then(|instance| entries.register(instance));
             entries.bindings.get_mut(&symbol).unwrap().error = result.err().map(|e| e.message);
         }
         self.plugins.refresh();
