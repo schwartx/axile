@@ -1,4 +1,4 @@
-//! 账户持有条件单。行情回调只判断触发、撤回本地授权，持久化和报撤单在工作线程执行。
+//! 账户持有条件单。行情回调只判断触发，持久化和报撤单在工作线程执行。
 mod coordination;
 mod dispatch;
 mod model;
@@ -16,7 +16,6 @@ use std::{
         Arc, Mutex, MutexGuard,
     },
 };
-use store::{Allocation, Allocations};
 use tokio::sync::Notify;
 
 use super::resident::Permit;
@@ -32,7 +31,6 @@ pub(super) enum Protection<'a> {
 pub(super) struct Book {
     groups: BTreeMap<String, Group>,
     running: HashMap<String, String>,
-    allocations: Allocations,
     sending: HashSet<String>,
     prices: HashMap<String, VecDeque<worker::Observation>>,
     price_generation: u64,
@@ -49,30 +47,6 @@ pub(super) struct Book {
 }
 
 impl Book {
-    pub(super) fn blocks_orders(&self, symbol: &str, now: i64) -> bool {
-        self.recovering.contains_key(symbol)
-            || self
-                .groups
-                .values()
-                .chain(&self.unsaved)
-                .any(|g| g.symbol == symbol && g.blocks_orders(now))
-    }
-
-    // 待处理的行情和已到点的定时条件都由保护任务按顺序裁定。
-    // 尚未授权的主单只能跳过自身排队的行情，不能跳过撤余单或退出时间。
-    fn require_decided(&self, symbol: &str, attached: Option<&str>, now: i64) -> Result<()> {
-        if self.unsaved.iter().any(|g| g.symbol == symbol)
-            || self.groups.values().any(|g| {
-                g.symbol == symbol
-                    && ((Some(g.id.as_str()) != attached && self.prices.contains_key(&g.id))
-                        || g.deadline().is_some_and(|t| t <= now))
-            })
-        {
-            return Err(Error::unavailable("同合约保护决策尚未核清"));
-        }
-        Ok(())
-    }
-
     fn begin_recovery(&mut self) {
         self.recovering = self
             .groups
@@ -82,15 +56,13 @@ impl Book {
     }
 
     fn load(path: &str, id: i64, recover: bool) -> Result<Self> {
-        let (groups, allocations) = store::load_active(path, id, recover)?;
+        let groups = store::load_active(path, id, recover)?;
         let mut b = Self {
             status: if recover { "recovering" } else { "offline" }.into(),
-            allocations,
             ..Default::default()
         };
         for (data, staged, blocked) in groups {
             let g: Group = serde_json::from_str(&data)?;
-            b.allocation(&g.side())?;
             if recover {
                 let mut next: Group = match staged {
                     Some(doc) => serde_json::from_str(&doc)?,
@@ -99,6 +71,10 @@ impl Book {
                 if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
                     return Err(Error::unavailable("保护决策与原组不一致，禁止恢复"));
                 }
+                // 旧版可能为另一笔委托登记了撤单等待，只有本组主单影响本组份额。
+                next.uncertain_cancel = next
+                    .uncertain_cancel
+                    .filter(|id| id == &next.parent && !next.entry_done);
                 next.restore_receipt(path, id)?;
                 if let Some(at) = blocked {
                     b.waits
@@ -140,7 +116,6 @@ impl Book {
 
     // 只有详情需要数量和逐笔。执行进度由实际未核销份额和已平量决定。
     fn document(
-        &self,
         g: &Group,
         latest: Option<f64>,
         (state, reason): (&str, String),
@@ -151,7 +126,6 @@ impl Book {
         doc["source"] = g.execution.as_str().into();
         doc["remaining"] = g.remaining().into();
         doc["pending"] = g.pending().into();
-        doc["floor"] = self.allocation(&g.side())?.floor.into();
         doc["latest"] = latest.into();
         if let Some(i) = g.winner.filter(|&i| g.orders[i].state == State::Triggered) {
             if g.closed > EPS {
@@ -209,7 +183,7 @@ impl Book {
             }
             if detail {
                 let mut row: pb::ConditionalGroup =
-                    serde_json::from_value(self.document(g, latest, (state, reason))?)?;
+                    serde_json::from_value(Self::document(g, latest, (state, reason))?)?;
                 row.assigned = assigned.get(&g.side()).copied();
                 frame.conditional_groups.push(row);
             }
@@ -237,15 +211,9 @@ impl<'a> Writer<'a> {
         self.account.conditional.book.lock().unwrap()
     }
 
-    fn commit_changes(
-        &self,
-        b: Locked<'a>,
-        mut groups: Vec<Group>,
-        mut changes: Allocations,
-    ) -> Result<Locked<'a>> {
+    fn commit_changes(&self, b: Locked<'a>, mut groups: Vec<Group>) -> Result<Locked<'a>> {
         groups.retain(|g| b.groups.get(&g.id) != Some(g));
-        changes.retain(|key, side| b.allocations.get(key) != Some(side));
-        if groups.is_empty() && changes.is_empty() {
+        if groups.is_empty() {
             return Ok(b);
         }
         if groups
@@ -254,40 +222,28 @@ impl<'a> Writer<'a> {
         {
             return Err(Error::unavailable("触发记录等待落库，暂停变更"));
         }
-        self.write_groups(b, Some(groups), changes)
+        self.write_groups(b, Some(groups))
     }
 
     fn flush_decisions(&self, mut b: Locked<'a>) -> Result<Locked<'a>> {
         while !b.unsaved.is_empty() {
-            b = self.write_groups(b, None, Allocations::new())?;
+            b = self.write_groups(b, None)?;
         }
         Ok(b)
     }
 
-    // 普通变更由调用方传入。待提交决策留在原队列中，写库期间继续阻止同合约下单。
-    fn write_groups(
-        &self,
-        mut b: Locked<'a>,
-        updates: Option<Vec<Group>>,
-        mut changes: Allocations,
-    ) -> Result<Locked<'a>> {
+    // 普通变更由调用方传入。写库期间保留待提交决策，防止同组变更越过触发。
+    fn write_groups(&self, mut b: Locked<'a>, updates: Option<Vec<Group>>) -> Result<Locked<'a>> {
         let a = self.account;
         let groups = updates.as_deref().unwrap_or(&b.unsaved);
         let mut rows = Vec::with_capacity(groups.len());
-        let now_us = a.clock.time_us();
-        let now = now_us.div_euclid(1000);
         for g in groups {
-            let old = b.groups.get(&g.id);
-            let revoke = old.is_some_and(|previous| previous.blocks_orders(now))
-                != g.blocks_orders(now)
-                || g.taken() && !old.is_some_and(Group::taken);
             rows.push(store::Record {
                 id: g.id.clone(),
                 revision: g.revision + 1,
                 active: g.active(),
                 symbol: g.symbol.clone(),
                 execution: g.execution.clone(),
-                revoke_us: revoke.then_some(now_us),
                 document: serde_json::to_string(g)?,
             });
         }
@@ -298,7 +254,7 @@ impl<'a> Writer<'a> {
             }
         }
         drop(b);
-        let committed = store::commit(&a.path, a.account_id, &rows, &mut changes);
+        let committed = store::commit(&a.path, a.account_id, &rows);
         let mut b = self.book();
         for row in &rows {
             if b.prices.get(&row.id).is_some_and(VecDeque::is_empty) {
@@ -307,11 +263,6 @@ impl<'a> Writer<'a> {
         }
         if let Err(e) = committed {
             if updates.is_none() {
-                let now = a.clock.ms();
-                for g in b.unsaved.iter().filter(|g| g.blocks_orders(now)) {
-                    a.residents
-                        .invalidate_contract(&g.symbol, a.clock.time_us());
-                }
                 let staged = b
                     .unsaved
                     .iter()
@@ -325,13 +276,9 @@ impl<'a> Writer<'a> {
         }
         // 只取走已提交的前缀。后到的决定保持原顺序，下一批再提交。
         let groups = updates.unwrap_or_else(|| b.unsaved.drain(..rows.len()).collect());
-        b.allocations.extend(changes);
         let mut added = false;
         let mut retired = false;
         for (mut g, row) in groups.into_iter().zip(rows) {
-            if let Some(cutoff) = row.revoke_us {
-                a.residents.invalidate_contract(&row.symbol, cutoff);
-            }
             g.revision = row.revision;
             if row.active {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
@@ -349,14 +296,10 @@ impl<'a> Writer<'a> {
                 b.waits.remove(&g.id);
             }
         }
-        // 和落库归档一致，按整批提交后的活动组释放最后一份底仓与恢复标记。
         if retired {
             let b = &mut *b;
-            let live: HashSet<_> = b.groups.values().map(|g| (&g.symbol, g.long)).collect();
-            b.allocations
-                .retain(|(s, long), _| live.contains(&(s, *long)));
             b.recovering
-                .retain(|s, _| live.contains(&(s, true)) || live.contains(&(s, false)));
+                .retain(|s, _| b.groups.values().any(|g| g.symbol == *s));
         }
         if added || retired {
             a.conditional
@@ -498,7 +441,7 @@ impl Account {
         for g in &mut changes {
             g.begin_clear(now, execution);
         }
-        drop(writer.commit_changes(b, changes, Allocations::new())?);
+        drop(writer.commit_changes(b, changes)?);
         self.conditional.wake.notify_one();
         Ok(())
     }
@@ -566,7 +509,7 @@ impl Account {
             let b = self.conditional.book.lock().unwrap();
             if let Some(g) = b.groups.get(id) {
                 let (latest, warning) = prices(g);
-                let mut doc = b.document(g, latest, b.status(g, warning))?;
+                let mut doc = Book::document(g, latest, b.status(g, warning))?;
                 let count = g.exit_seq;
                 drop(b);
                 doc["exits"] =
@@ -592,9 +535,7 @@ impl Account {
             .cloned()
             .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
         f(&b, &mut g)?;
-        writer
-            .commit_changes(b, vec![g], Allocations::new())
-            .map(drop)
+        writer.commit_changes(b, vec![g]).map(drop)
     }
     pub(super) fn protect(
         &self,
@@ -621,10 +562,9 @@ impl Account {
         let writer = self.protection_writer();
         let (b, ledger) = writer.current(writer.book())?;
         permit.check(&group.symbol, false)?;
-        let allocation = b.assign(&ledger, self.clock.shanghai(), &mut group)?;
+        b.assign(&ledger, self.clock.shanghai(), &mut group)?;
         drop(ledger);
-        let changes = [(group.side(), allocation)].into();
-        drop(writer.commit_changes(b, vec![group], changes)?);
+        drop(writer.commit_changes(b, vec![group])?);
         self.conditional.wake.notify_one();
         Ok(id)
     }
@@ -634,7 +574,9 @@ impl Account {
         self.update_group(id, |b, g| {
             permit.check(&g.symbol, false)?;
             let now = self.clock.ms();
-            b.require_decided(&g.symbol, None, now)?;
+            if b.prices.contains_key(&g.id) || g.deadline().is_some_and(|t| t <= now) {
+                return Err(Error::unavailable("保护决策尚未核清"));
+            }
             if g.execution != owner || b.recovering.contains_key(&g.symbol) || !g.releasable() {
                 return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
             }
@@ -655,19 +597,24 @@ impl Account {
         let writer = self.protection_writer();
         permit.check(symbol, false)?;
         let b = writer.book();
-        if order.offset != "open" && b.allocations.contains_key(&(symbol.to_owned(), !order.buy)) {
-            return Err(Error::unavailable(
-                "该方向已有条件单保护，请先确认保护组归属",
-            ));
+        if b.recovering.contains_key(symbol) {
+            return Err(Error::unavailable("保护份额尚未恢复"));
         }
-        let mut ledger = self.ledger.lock();
-        let now = self.clock.ms();
-        b.require_decided(symbol, attached, now)?;
-        if b.blocks_orders(symbol, now) || attached.is_some_and(|id| !b.sending.contains(id)) {
-            return Err(Error::unavailable(
-                "条件单接管中或主单保护已失效，禁止继续报单",
-            ));
+        if let Some(id) = attached {
+            if !b.sending.contains(id)
+                || b.groups.get(id).is_none_or(|g| {
+                    g.cancel_due(self.clock.ms())
+                        || g.deadline().is_some_and(|t| t <= self.clock.ms())
+                })
+            {
+                return Err(Error::unavailable("主单保护已失效"));
+            }
         }
+        if order.offset == "open" || b.groups.is_empty() {
+            return begin(&mut self.ledger.lock());
+        }
+        let (b, mut ledger) = writer.current(b)?;
+        b.check_unprotected(&ledger, symbol, self.clock.shanghai(), order)?;
         begin(&mut ledger)
     }
     // 持有账户委托写锁时已无发送线程。遗留的交接只能按原请求号补读，不能再报单。

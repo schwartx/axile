@@ -260,13 +260,7 @@ impl Account {
         let mut saved = BTreeMap::new();
         for row in store::states(&self.path, self.account_id)? {
             let a: Assignment = serde_json::from_value(row["assignment"].clone())?;
-            let mut checkpoint: Option<Checkpoint> =
-                serde_json::from_value(row["checkpoint"].clone())?;
-            if let (Some(c), Some(cutoffs)) =
-                (&mut checkpoint, row["assignment"].get("timer_cutoffs"))
-            {
-                c.timer_cutoffs = serde_json::from_value(cutoffs.clone())?;
-            }
+            let checkpoint: Option<Checkpoint> = serde_json::from_value(row["checkpoint"].clone())?;
             saved.insert(a.symbol.clone(), (a, checkpoint));
         }
         self.residents.instances.lock().unwrap().retain(|s, e| {

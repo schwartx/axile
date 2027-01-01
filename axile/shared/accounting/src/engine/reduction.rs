@@ -48,19 +48,25 @@ impl Driver {
         let job = self
             .jobs
             .first()
-            .filter(|j| j.instance.reduction.is_some())
             .ok_or_else(|| invalid("缺少独立减仓任务"))?;
-        let symbol = &job.instance.symbol;
+        let request = job
+            .instance
+            .reduction
+            .as_ref()
+            .ok_or_else(|| invalid("缺少独立减仓任务"))?;
+        let symbol = &request.symbol;
+        let leg = job.instance.orders.id;
+        let progress = book.leg_progress(leg);
         let run = &mut book.session.execution;
         if run.reductions.get(symbol) != Some(&self.generation) {
             return Err(runtime("减仓会话已切换"));
         }
         run.reductions.remove(symbol);
-        run.owned.retain(|key, _| &key.0 != symbol);
+        run.owned.retain(|_, o| leg == 0 || o.leg != leg);
         if let Some(token) = run
             .reservations
             .get(symbol)
-            .filter(|r| r.leg != 0)
+            .filter(|r| leg != 0 && r.leg == leg)
             .map(|r| r.token)
         {
             book.fail_send(symbol, token, false)?;
@@ -68,12 +74,8 @@ impl Driver {
         if let Some(f) = &job.instance.error {
             return Err(runtime(f.message.clone()));
         }
-        let target = job
-            .target
-            .plan
-            .target()
-            .ok_or_else(|| runtime("减仓未启动"))?;
-        if !same(target, book.position_quantities(symbol)?.0) {
+        let (filled, _, settled) = progress?;
+        if leg == 0 || !settled || !crate::execution::same_fill(request.quantity, filled) {
             return Err(runtime("算法结束时未完成减仓，等待核对余量"));
         }
         Ok(())

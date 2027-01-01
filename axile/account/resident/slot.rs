@@ -57,13 +57,10 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(mut checkpoint: Checkpoint, assignment: &host::Assignment, paused: bool) -> Self {
+    pub fn new(checkpoint: Checkpoint, assignment: &host::Assignment, paused: bool) -> Self {
         let mut contracts = BTreeMap::<String, Contract>::new();
         if let Some(symbol) = assignment.contract() {
             contracts.entry(symbol.into()).or_default().subscribed = true;
-        }
-        for (symbol, cutoff) in std::mem::take(&mut checkpoint.timer_cutoffs) {
-            contracts.entry(symbol).or_default().cutoff = cutoff;
         }
         Self {
             epoch: 1,
@@ -73,7 +70,7 @@ impl State {
             paused,
             subscribed: false,
             callback_until: None,
-            prune: contracts.values().any(|c| !c.subscribed),
+            prune: false,
             contracts,
             fault: None,
             subscription_error: None,

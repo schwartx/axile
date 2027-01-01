@@ -26,23 +26,7 @@ CREATE TABLE conditional_audit (
  PRIMARY KEY(account_id,group_id)
 );";
 
-pub(crate) const ALLOCATIONS: &str = "
-CREATE TABLE conditional_allocation (
- account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
- symbol TEXT NOT NULL, long INTEGER NOT NULL, revision INTEGER NOT NULL,
- floor REAL NOT NULL CHECK (floor >= 0),
- PRIMARY KEY(account_id,symbol,long)
-);";
-
-#[derive(Clone, Default, PartialEq, serde::Serialize)]
-pub struct Allocation {
-    #[serde(skip)]
-    pub revision: i64,
-    pub floor: f64,
-}
-pub type Allocations = HashMap<(String, bool), Allocation>;
-
-// 归档只留交易证据，不保留连接指纹、底仓和在途状态。
+// 归档只留交易证据，不保留连接指纹和在途状态。
 fn archive_sql() -> String {
     let exits = crate::resident::exits_sql();
     format!("
@@ -73,7 +57,7 @@ pub fn load_active(
     path: &str,
     account: i64,
     recover: bool,
-) -> Result<(Vec<(String, Option<String>, Option<i64>)>, Allocations), AnalysisError> {
+) -> Result<Vec<(String, Option<String>, Option<i64>)>, AnalysisError> {
     let db = open_reader(Path::new(path))?;
     let conn = db.unchecked_transaction().map_err(sql)?;
     // 历史传送的活动副本没有交易权限。遇到残留时拒绝启动，不能把未知风险当作空账本。
@@ -93,22 +77,6 @@ pub fn load_active(
             "存在历史传送的条件单副本，禁止恢复交易",
         ));
     }
-    let mut allocations = Allocations::new();
-    let mut sides = conn
-        .prepare(
-            "SELECT symbol,long,revision,floor FROM conditional_allocation WHERE account_id=?1",
-        )
-        .map_err(sql)?;
-    let mut rows = sides.query([account]).map_err(sql)?;
-    while let Some(r) = rows.next().map_err(sql)? {
-        allocations.insert(
-            (r.get(0).map_err(sql)?, r.get(1).map_err(sql)?),
-            Allocation {
-                revision: r.get(2).map_err(sql)?,
-                floor: r.get(3).map_err(sql)?,
-            },
-        );
-    }
     let statement = if recover {
         "SELECT document, json_extract(document,'$.pending_decision'),
            (SELECT CASE WHEN state='blocked' THEN created_us/1000 END FROM resident_order
@@ -123,7 +91,7 @@ pub fn load_active(
         .map_err(sql)?
         .collect::<Result<_, _>>()
         .map_err(sql)?;
-    Ok((groups, allocations))
+    Ok(groups)
 }
 
 // 重启时只核对仍有归属的清仓成交。账户成交表已经按成交身份去重，手工补录没有报单归属。
@@ -195,7 +163,6 @@ pub struct Record {
     pub active: bool,
     pub symbol: String,
     pub execution: String,
-    pub revoke_us: Option<i64>,
     pub document: String,
 }
 
@@ -225,31 +192,9 @@ pub fn stage(
     })
 }
 
-pub fn commit(
-    path: &str,
-    account: i64,
-    rows: &[Record],
-    changes: &mut Allocations,
-) -> Result<(), AnalysisError> {
+pub fn commit(path: &str, account: i64, rows: &[Record]) -> Result<(), AnalysisError> {
     let c = writer_scope::open_writer(Path::new(path))?;
     writer_scope::immediate(&c, || {
-        for ((symbol, long), side) in changes {
-            let statement = if side.revision == 0 {
-                "INSERT OR IGNORE INTO conditional_allocation(account_id,symbol,long,revision,floor)
-                 VALUES(?1,?2,?3,?4+1,?5)"
-            } else {
-                "UPDATE conditional_allocation SET revision=?4+1, floor=?5
-                 WHERE account_id=?1 AND symbol=?2 AND long=?3 AND revision=?4"
-            };
-            require_one(
-                c.execute(
-                    statement,
-                    params![account, symbol, long, side.revision, side.floor],
-                )
-                .map_err(sql)?,
-            )?;
-            side.revision += 1;
-        }
         for row in rows {
             let statement = if row.revision == 1 {
                 "INSERT OR IGNORE INTO conditional_group(
@@ -276,15 +221,6 @@ pub fn commit(
                 )
                 .map_err(sql)?,
             )?;
-            if let Some(cutoff) = row.revoke_us {
-                // 仅账户级策略需要恢复合约撤权时间。
-                c.execute(
-                    "UPDATE resident_state SET assignment=json_patch(assignment,json_object('timer_cutoffs',json_object(?2,?3)))
-                     WHERE account_id=?1 AND symbol=''",
-                    params![account, row.symbol, cutoff],
-                )
-                .map_err(sql)?;
-            }
             if !row.active {
                 // 先检查版本并写入最后一笔成交，再归档。任一步失败，整组恢复到上次提交。
                 require_one(
@@ -299,10 +235,6 @@ pub fn commit(
                     .map_err(sql)?,
                 )?;
             }
-        }
-        if rows.iter().any(|row| !row.active) {
-            c.execute("DELETE FROM conditional_allocation WHERE account_id=?1
-                AND (symbol,long) NOT IN (SELECT symbol,json_extract(document,'$.long') FROM conditional_group WHERE account_id=?1)",[account]).map_err(sql)?;
         }
         Ok(())
     })

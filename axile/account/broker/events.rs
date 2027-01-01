@@ -63,7 +63,7 @@ impl Host {
             && q.valid_until_us.is_none_or(|until| at < until)
             && q.freshness_error(at as f64 / 1e6).is_none())
         .then(|| crate::runtime::price::validation::Validation::push(a, at));
-        // 推送进入共享缓存到保护判断完成之间，不能有报单越过 authorize_parent。
+        // 保护组按行情写入缓存的顺序判断触发，再交给策略。
         let monitor =
             protected && validation.is_some() && matches!(a.symbol_open(&q.row.0), Ok(true));
         let mut groups = monitor.then(|| a.conditional.book.lock().unwrap());

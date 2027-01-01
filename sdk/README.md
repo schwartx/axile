@@ -118,7 +118,7 @@ Rust 实现 [Resident](rust/src/resident.rs) 并调用 `axile_plugin_sdk::export
 - `subscribe(symbols)` 和 `unsubscribe(symbols)` 增减本插件订阅。原生命令如 `{"command":"subscribe","symbols":["c2701","m2701"]}`。回执中的 `subscriptions` 表示期望集合，实际可交易须等新鲜推送。订阅错误见账户运行状态。
 - `api.quote("c2701")` 读取当前有效推送，`api.assets()` 读取账户资金和持仓。原生命令为 `quote`（带 `symbol`）和 `assets`。账户策略的 `snapshot()` 和 `reconciled` 使用按合约索引的 `positions` 和全账户未结单。增强仍读取 `position`。
 - 行情、成交、委托、持仓变化和行情超时事件带实际 `symbol`。交易命令默认使用事件合约。跨合约或没有事件合约时，报撤单、保护、按单查询和交易分钟计时需显式指定合约，例如 `api.buy_open(1, 2300, intent="pair-42-a", symbol="c2701")`。C ABI 在命令 JSON 中加入 `symbol`，Rust 可调用 `send_for`。业务编号应在整个插件内唯一。
-- 保护接管期间继续接收事件，受限合约的交易申请会被拒绝。其他合约仍可按各自行情和权限交易。组合增强不能改订阅或跨合约交易。
+- 触发条件单后，策略仍可交易同合约的未保护份额。可能造成自成交的新单会被拦截，已有挂单保留。组合增强不能改订阅或跨合约交易。
 
 ### 事件与请求
 

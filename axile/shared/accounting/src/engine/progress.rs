@@ -601,7 +601,7 @@ impl Driver {
                     continue;
                 }
                 capacity += 1;
-                if !job.instance.resting {
+                if !job.instance.resting && job.instance.reduction.is_none() {
                     job.instance.orders.id = 0;
                 }
                 job.queue = match job.queue {
@@ -714,6 +714,7 @@ impl Job {
             if free < r.quantity || book.awaiting_receipt(&r.symbol) {
                 return Err(runtime("减仓可平量已变化，需重新核对"));
             }
+            // 插件仍可以查看启动时的目标。独立减仓的额度和完成条件只看本腿。
             self.target.plan.begin_phase(net + delta);
             return Ok(());
         }

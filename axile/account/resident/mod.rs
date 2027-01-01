@@ -100,9 +100,6 @@ pub struct Checkpoint {
     pub processed: u64,
     pub payload: Value,
     pub timers: BTreeMap<String, Timer>,
-    // 跟随授权单独持久化，插件检查点不能覆盖条件单提交的截止时间。
-    #[serde(skip)]
-    pub timer_cutoffs: BTreeMap<String, i64>,
 }
 
 pub enum Event {

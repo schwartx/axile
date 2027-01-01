@@ -173,6 +173,26 @@ impl Resident {
             .filter(move |(_, o)| o.leg == leg && handle.is_none_or(|h| h == o.handle))
     }
 
+    // 只统计本腿的实单。累计和逐笔存在缺口时不能把执行判为完成。
+    pub(crate) fn leg_progress(&self, leg: u64) -> LedgerResult<(f64, f64, bool)> {
+        let (mut filled, mut pending, mut settled) = (0., 0., true);
+        for (key, _) in self.owned_orders(leg, None) {
+            let order = self
+                .account
+                .orders
+                .get(key)
+                .ok_or_else(|| runtime("执行腿委托尚未核清"))?
+                .read();
+            let fill = order.view();
+            filled += fill.effective;
+            settled &= order.terminal() && fill.gap.is_none();
+            if !order.terminal() {
+                pending += fill.remaining;
+            }
+        }
+        Ok((filled, pending, settled))
+    }
+
     fn require_handle(&self, leg: u64, handle: u64) -> LedgerResult<()> {
         if self.owned_orders(leg, Some(handle)).next().is_none() {
             return Err(runtime("委托不属于当前执行"));
@@ -552,25 +572,24 @@ impl TradingInstance {
     fn view(&self, book: &Resident, execution: &TargetExecution) -> LedgerResult<PositionView> {
         let leg = &execution.leg;
         let target = execution.target();
-        let mut filled = 0.;
-        let mut pending = 0.;
-        let mut terminal = true;
-        for (k, _) in book.owned_orders(self.orders.id, None) {
-            let order = book.account.orders[k].read();
-            let fill = order.view();
-            filled += fill.effective;
-            if !order.terminal() {
-                terminal = false;
-                pending += fill.remaining;
-            }
-        }
-        if let Some(order) = book.session.execution.reservations.get(&self.symbol) {
+        let (filled, mut pending, mut terminal) = book.leg_progress(self.orders.id)?;
+        if let Some(order) = book
+            .session
+            .execution
+            .reservations
+            .get(&self.symbol)
+            .filter(|o| o.leg == self.orders.id)
+        {
             if !matches!(order.state, crate::execution::SendState::Registered(_)) {
                 pending += order.qty;
             }
             terminal = false;
         }
-        let remaining = ((target - leg.start).abs() - filled).max(0.);
+        let quantity = self
+            .reduction
+            .as_ref()
+            .map_or_else(|| (target - leg.start).abs(), |r| r.quantity);
+        let remaining = (quantity - filled).max(0.);
         let Ok(p) = book.position_quantities(&self.symbol) else {
             return Ok((
                 None,
@@ -579,20 +598,28 @@ impl TradingInstance {
                     target,
                     leg.started,
                     leg.buy,
-                    (target - leg.start) * leg.start < 0.,
+                    self.reduction.is_some() || (target - leg.start) * leg.start < 0.,
                     self.rules.clear,
                 ),
                 (filled, pending, remaining, 0., false),
             ));
         };
-        let closing = self.closing(p, execution);
-        let residual = if leg.buy { target - p.0 } else { p.0 - target };
-        let mut available = (residual.min(remaining) - pending).max(0.);
+        let closing = self.reduction.is_some() || self.closing(p, execution);
+        let (available, complete) = if self.reduction.is_some() {
+            (remaining, crate::execution::same_fill(filled, quantity))
+        } else {
+            let residual = if leg.buy { target - p.0 } else { p.0 - target };
+            (
+                residual.min(remaining),
+                same(target, p.0) && same(remaining, 0.),
+            )
+        };
+        let mut available = (available - pending).max(0.);
         if closing {
             available = available.min(if leg.buy { p.4 } else { p.3 });
         }
         available = self.orderable(available, p, leg.buy, closing)?;
-        let finished = terminal && same(target, p.0) && same(remaining, 0.);
+        let finished = terminal && complete;
         Ok((
             Some(p),
             (
@@ -978,9 +1005,7 @@ impl TradingInstance {
                             band: None,
                             max_position: 0.,
                         }),
-                        limit: crate::execution::VolumeLimit::Target(
-                            target.ok_or_else(|| runtime("减仓缺少授权"))?.target(),
-                        ),
+                        limit: crate::execution::VolumeLimit::Reduction(request.quantity),
                         protect: None,
                     }
                 }

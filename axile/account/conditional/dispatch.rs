@@ -1,9 +1,6 @@
 //! 条件单只有减仓权限。交易接口调用不持有条件单锁；授权前已落库，回执不明时只核对。
-use super::{coordination::Action, *};
-use crate::runtime::{
-    broker::{Broker, BrokerState},
-    execution::reduction::Exit,
-};
+use super::*;
+use crate::runtime::{broker::Broker, execution::reduction::Exit};
 use crate::runtime::{quota::session::Scope, Permit as AccountPermit};
 use axile_accounting::engine::{ExecutionRequest, PositionSide, Submission};
 
@@ -18,61 +15,6 @@ impl Account {
         Ok([slot, admission, orders])
     }
 
-    fn protection_action(
-        &self,
-        b: &Broker,
-        state: &BrokerState,
-        g: &Group,
-        groups: &Book,
-    ) -> Result<Action> {
-        if self.execution_frame().execution_id.is_some()
-            || !self.symbol_open(&g.symbol)?
-            || groups.recovering.contains_key(&g.symbol)
-            || groups
-                .groups
-                .get(&g.id)
-                .is_none_or(|row| row.revision != g.revision)
-        {
-            return Err(Error::unavailable("保护组或交易时段已变化"));
-        }
-        let price = if g.entry_done && state.market_available() {
-            self.order_quote(b, &g.symbol, None, false)
-                .ok()
-                .filter(|q| {
-                    q.timestamp >= g.price_since
-                        && q.price_tick.is_none_or(|n| (n - g.tick).abs() <= EPS)
-                })
-                .and_then(|q| {
-                    if g.long { &q.row.2 } else { &q.row.3 }
-                        .first()
-                        .map(|level| level.0)
-                })
-                .filter(|p| model::aligned(*p, g.tick))
-        } else {
-            None
-        };
-        let book = self.ledger.lock();
-        if book.awaiting_receipt(&g.symbol) {
-            return Err(Error::unavailable("等待同合约报单回执"));
-        }
-        groups
-            .route(g, &book, price, state.split_positions)
-            .map_err(|reason| {
-                let free = coordination::position(&book, &g.symbol, g.long)
-                    .map_or_else(|| "待核对".into(), |(_, free)| free.to_string());
-                let elapsed = g
-                    .winner
-                    .and_then(|i| g.orders[i].triggered_ms)
-                    .map_or(0, |at| (self.clock.ms() - at) / 1000);
-                let alert = if elapsed >= 30 {
-                    " · 等待已超过 30 秒"
-                } else {
-                    ""
-                };
-                Error::unavailable(format!("{reason} · 同向可平 {free}{alert}"))
-            })
-    }
-
     pub(super) fn dispatch_protection(
         &self,
         b: &Arc<Broker>,
@@ -84,60 +26,82 @@ impl Account {
         let state = b.state()?;
         let a = b.account()?;
         let b = b.clone();
-        let action = {
+        {
             let mut book = self.conditional.book.lock().unwrap();
             if book.busy(&g) {
                 return Ok(());
             }
-            let action = self.protection_action(&b, &state, &g, &book)?;
+            if self.execution_frame().execution_id.is_some()
+                || !self.symbol_open(&g.symbol)?
+                || book.recovering.contains_key(&g.symbol)
+                || book
+                    .groups
+                    .get(&g.id)
+                    .is_none_or(|row| row.revision != g.revision)
+            {
+                return Err(Error::unavailable("保护组或交易时段已变化"));
+            }
             book.running.insert(g.id.clone(), g.symbol.clone());
             book.waits.remove(&g.id);
-            action
-        };
+        }
         // 撤单和退出一样，额度等待不持有账户槽，也不阻塞其他合约。
         self.runtime.spawn_blocking(move || {
-            let result = a.risk.scoped(&a, Scope::Conditional, || match &action {
-                Action::Exit => a.execute_exit(
-                    &g.id,
-                    &g.symbol,
-                    generation,
-                    &state,
-                    g.tick,
-                    g.orders[g.winner.unwrap()].config(),
-                ),
-                Action::Cancel { group, order } => {
-                    let key = (g.symbol.clone(), order.clone());
-                    let mut slot = None;
-                    let result = b.cancel_order(&key, None, None, &mut || {
-                        let guards = a.protection_slot()?;
-                        a.current()?;
-                        a.check_protection_generation(generation)?;
-                        a.update_group(group, |book, row| {
-                            if !row.ready_to_act()
-                                || a.protection_action(&b, &state, &g, book)? != action
-                            {
-                                return Err(Error::unavailable("冲突委托已变化"));
-                            }
-                            row.uncertain_cancel = Some(order.clone());
-                            row.log(a.clock.ms(), format!("撤销冲突余单 {order}"));
-                            Ok(())
-                        })?;
-                        slot = Some(guards);
-                        Ok(())
-                    });
-                    if let (Some(_), Err(e)) = (&slot, &result) {
-                        a.update_group(group, |_, row| {
-                            if row.uncertain_cancel.as_ref() == Some(order) {
-                                if e.details["cancel_not_sent"] == true {
-                                    row.uncertain_cancel = None;
-                                }
-                                row.log(a.clock.ms(), &e.message);
-                            }
-                            Ok(())
-                        })?;
-                    }
-                    result
+            let result = a.risk.scoped(&a, Scope::Conditional, || {
+                if g.entry_done {
+                    return a.execute_exit(
+                        &g.id,
+                        &g.symbol,
+                        generation,
+                        &state,
+                        g.tick,
+                        g.orders[g.winner.unwrap()].config(),
+                    );
                 }
+                // OTOCO 只撤自身尚未成交的主单，撤中成交仍由该组认领。
+                let key = (g.symbol.clone(), g.parent.clone());
+                let mut slot = None;
+                let result = b.cancel_order(&key, None, None, &mut || {
+                    let guards = a.protection_slot()?;
+                    a.current()?;
+                    a.check_protection_generation(generation)?;
+                    a.update_group(&g.id, |book, row| {
+                        if row.revision != g.revision
+                            || !row.needs_action(a.clock.ms())
+                            || book.recovering.contains_key(&g.symbol)
+                            || a.execution_frame().execution_id.is_some()
+                            || !a.symbol_open(&g.symbol)?
+                        {
+                            return Err(Error::unavailable("主单保护已变化"));
+                        }
+                        let ledger = a.ledger.lock();
+                        if ledger.session.present(&key).is_none_or(|o| o.terminal())
+                            || ledger
+                                .order_execution(&key)
+                                .is_some_and(|owner| owner != g.execution)
+                        {
+                            return Err(Error::unavailable("等待本组主单核清"));
+                        }
+                        row.uncertain_cancel = Some(g.parent.clone());
+                        row.log(a.clock.ms(), format!("撤销主单余量 {}", g.parent));
+                        Ok(())
+                    })?;
+                    slot = Some(guards);
+                    Ok(())
+                });
+                if let (Some(_), Err(e)) = (&slot, &result) {
+                    a.update_group(&g.id, |_, row| {
+                        if row.uncertain_cancel.as_ref() == Some(&g.parent) {
+                            if e.details["cancel_not_sent"] == true
+                                || e.details["cancel_rejected"] == true
+                            {
+                                row.uncertain_cancel = None;
+                            }
+                            row.log(a.clock.ms(), &e.message);
+                        }
+                        Ok(())
+                    })?;
+                }
+                result
             });
             let mut book = a.conditional.book.lock().unwrap();
             book.running.remove(&g.id);
@@ -218,7 +182,7 @@ impl Account {
         Ok(key)
     }
 
-    // 取号后再按算法实际报价检查冲突。份额复核和发送登记共用同一份账本。
+    // 份额复核和发送登记共用同一份账本。
     pub(in crate::runtime) fn authorize_exit(
         &self,
         group: &str,
@@ -241,7 +205,6 @@ impl Account {
             .get(group)
             .ok_or_else(|| Error::unavailable("保护已结束"))?;
         let mut book = self.ledger.lock();
-        let owner = format!("exit:{group}");
         if !g.can_monitor()
             || g.blocked()
             || groups.recovering.contains_key(&g.symbol)
@@ -249,12 +212,8 @@ impl Account {
             || book.current_trading_day() != exit.day
             || !groups.sending.contains(group)
             || sub.buy == g.long
-            || book.pending(Some(&g.symbol)).iter().any(|r| {
-                book.managed_owner(&r.key) != Some(owner.as_str())
-                    && (sub.market || !groups.independent(g, r, sub.price, state.split_positions))
-            })
         {
-            return Err(Error::unavailable("保护授权、行情或冲突委托已变化"));
+            return Err(Error::unavailable("保护授权或行情已变化"));
         }
         let (free, (total, offset)) =
             groups.exit_capacity(&book, g, self.clock.shanghai(), exit.today_first)?;

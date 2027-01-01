@@ -202,6 +202,10 @@ impl Resident {
             if key.0 != symbol {
                 continue;
             }
+            // 独立减仓的冻结已经计入可平量，不能再算作自主委托。
+            if self.session.managed.contains_key(key) {
+                continue;
+            }
             let Some(original) = owner.direct else {
                 return Err(runtime("自主委托归属不明"));
             };
@@ -255,6 +259,15 @@ impl Resident {
             return Err(runtime("平仓量超过该方向可平持仓"));
         }
         let remaining = match order.limit {
+            VolumeLimit::Reduction(quantity) => {
+                let (filled, pending, _) = self.leg_progress(order.leg)?;
+                let total = qty + pending + filled;
+                if !qty.is_finite() || qty <= 0. || total > quantity && !same_fill(total, quantity)
+                {
+                    return Err(runtime("委托超过本次减仓剩余数量"));
+                }
+                return Ok(());
+            }
             VolumeLimit::ReduceTo(floor) => (if buy { short } else { long }) - floor,
             VolumeLimit::Target(target) => {
                 if buy {
@@ -301,6 +314,7 @@ impl Resident {
 pub(crate) enum VolumeLimit {
     Target(f64),
     ReduceTo(f64),
+    Reduction(f64),
     Direct {
         limits: crate::engine::TradingLimits,
         hedged: bool,
@@ -386,7 +400,37 @@ impl Resident {
 }
 impl Resident {
     fn validate_reservation(&self, symbol: &str, order: &Reservation) -> LedgerResult<()> {
+        use crate::activity::{BUY, LIMIT_ORDER, SELL};
         self.check_budget(symbol, order)?;
+        // 预留和实际发送共用检查。只拒绝新单，不改变已有委托。
+        let (side, opposite) = if order.buy { (BUY, SELL) } else { (SELL, BUY) };
+        for key in self.session.active_keys().filter(|k| k.0 == symbol) {
+            let existing = self
+                .session
+                .get(key)
+                .ok_or_else(|| runtime("挂单状态尚未核清"))?;
+            let info = &existing.info;
+            if info.direction == side {
+                continue;
+            }
+            let separate = !order.market
+                && info.order_type == LIMIT_ORDER
+                && info.price.is_finite()
+                && info.price > 0.
+                && info.direction == opposite
+                && !same_fill(order.price, info.price)
+                && if order.buy {
+                    order.price < info.price
+                } else {
+                    order.price > info.price
+                };
+            if !separate {
+                return Err(runtime(format!(
+                    "存在自成交风险，保留原委托 {}，本次未报单",
+                    key.1
+                )));
+            }
+        }
         // 直接下单按实例授权，减仓腿按 Driver 的执行额度和保护份额授权。
         if let Some(managed) = order.managed.as_ref().filter(|_| order.leg == 0) {
             self.check_managed(symbol, order.qty, Some(order.token), managed)?;

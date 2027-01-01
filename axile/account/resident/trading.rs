@@ -156,15 +156,6 @@ impl Port<'_> {
             return Err(Error::invalid("合约受到交易限制"));
         }
         drop(config);
-        if self.assignment.base.is_none()
-            && a.conditional
-                .book
-                .lock()
-                .unwrap()
-                .blocks_orders(symbol, a.clock.ms())
-        {
-            return Err(Error::busy("该合约已被条件单接管"));
-        }
         self.permit.check(symbol, opening)
     }
 

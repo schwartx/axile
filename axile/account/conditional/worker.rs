@@ -55,11 +55,12 @@ impl Book {
                 stamp: q.timestamp,
                 price,
             };
-            // 还不能确认保护数量时按组积压。已接管的组由工作线程继续核对。
+            // 还不能确认保护数量时按组积压，等待本组回报核清。
             if self.sending.contains(&g.id)
                 || self.recovering.contains_key(symbol)
                 || self.unsaved.iter().any(|row| row.id == g.id)
-                || g.blocks_orders(at)
+                || g.blocked()
+                || g.cancel_due(at)
                 || self.prices.contains_key(&g.id)
             {
                 let prices = self.prices.entry(g.id.clone()).or_default();
@@ -78,9 +79,6 @@ impl Book {
                     g.advance(a, &a.ledger.lock(), at, &mut self.prices, None)
                 };
             if let Some(next) = next {
-                if next.blocks_orders(at) {
-                    a.residents.invalidate_contract(symbol, a.clock.time_us());
-                }
                 self.unsaved.push(next);
                 wake = true;
             }
@@ -275,13 +273,6 @@ impl Group {
     }
     fn reconcile(&mut self, book: &Resident, now: i64, prices: &mut VecDeque<Observation>) {
         self.awaiting_fills = false;
-        if let Some(id) = &self.uncertain_cancel {
-            let key = (self.symbol.clone(), id.clone());
-            if book.account.order_ready(&key) {
-                self.log(now, format!("已确认撤单终态 {id}"));
-                self.uncertain_cancel = None;
-            }
-        }
         if !self.entry_done {
             if self.parent.is_empty() {
                 self.block(now, "主单回执未知，禁止重发");
@@ -365,13 +356,9 @@ impl Account {
                 }
                 // Driver 结束后的在途委托和撤单都由账户继续核对。
                 let parent =
-                    (!g.entry_done && !g.parent.is_empty() && (restore || g.awaiting_fills))
+                    (!g.entry_done && !g.parent.is_empty() && (restore || g.awaiting_report()))
                         .then_some(&g.parent);
-                for id in parent
-                    .into_iter()
-                    .chain(g.reserved.keys())
-                    .chain(&g.uncertain_cancel)
-                {
+                for id in parent.into_iter().chain(g.reserved.keys()) {
                     keys.insert((g.symbol.clone(), id.clone()));
                 }
             }
@@ -466,9 +453,9 @@ impl Account {
         if clearing {
             return Ok(None); // 清仓结束由 execution_changed 唤醒。
         }
-        let updates = b.check_coverage(&ledger, now, &broker)?;
+        let updates = b.check_coverage(&ledger, now, &broker);
         drop(ledger);
-        b = writer.commit_changes(b, updates, Allocations::new())?;
+        b = writer.commit_changes(b, updates)?;
         // 行情、账户回报和执行完成均会唤醒。定时只等待条件到点或失败重试。
         let mut queue = vec![];
         let mut next = i64::MAX;

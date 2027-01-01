@@ -354,15 +354,6 @@ impl Group {
     pub fn active(&self) -> bool {
         self.orders.iter().any(|o| o.state.active())
     }
-    // 撤余单只占用到主单终态和逐笔核清。已成交部分继续监控，等待真正的退出条件。
-    pub fn taken(&self) -> bool {
-        self.winner.is_some()
-            || !self.clear_id.is_empty()
-            || (!self.entry_done && self.uncertain_cancel.as_ref() == Some(&self.parent))
-    }
-    pub fn blocks_orders(&self, now: i64) -> bool {
-        self.active() && (self.taken() || self.blocked() || self.cancel_due(now))
-    }
     pub fn pending_reason(&self) -> Option<&str> {
         if self.awaiting_fills {
             Some("委托累计量与逐笔成交尚未核清")
@@ -538,6 +529,7 @@ impl Group {
         true
     }
     pub(super) fn entry_terminal(&mut self, now: i64) {
+        self.uncertain_cancel = None;
         self.entry_done = true;
         for o in &mut self.orders {
             if o.kind == Kind::CancelEntry && o.state.active() {
@@ -644,12 +636,10 @@ impl Group {
         }
         Some(next)
     }
-    pub(super) fn ready_to_act(&self) -> bool {
-        self.can_monitor() && !self.awaiting_report()
-    }
     // 只有尚能报撤单的组需要重试。结果未知等账本，明确拒绝的退出不自动重报。
     pub(super) fn needs_action(&self, now: i64) -> bool {
-        self.ready_to_act()
+        self.can_monitor()
+            && !self.awaiting_report()
             && (self.cancel_due(now)
                 || self.winner.is_some() && self.reconciled() && self.remaining() > EPS)
     }

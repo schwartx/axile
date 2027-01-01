@@ -274,7 +274,10 @@ impl Resident {
                 .session
                 .managed
                 .get(key)
-                .filter(|o| o.owner == order.owner)
+                .filter(|o| {
+                    o.owner == order.owner
+                        || order.band.is_none() && o.side.closing() && o.owner.starts_with("exit:")
+                })
                 .ok_or_else(|| runtime("同合约存在其他来源的委托"))?;
             if old.side == order.side && !opening {
                 closing += self.managed_remaining(key);
