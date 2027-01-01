@@ -11,7 +11,7 @@ pub(super) enum Action {
 }
 
 #[derive(Default)]
-pub(super) struct Coverage {
+struct Coverage {
     assigned: f64,
     floor: f64,
     in_flight: f64,
@@ -23,7 +23,7 @@ impl Coverage {
         self.in_flight += g.pending;
     }
 
-    pub fn shortfall(&self, held: f64) -> Option<String> {
+    fn shortfall(&self, held: f64) -> Option<String> {
         if held + EPS >= self.assigned + self.floor {
             return None;
         }
@@ -100,19 +100,15 @@ impl Group {
         }
         // 唯一保护组独占同向持仓时，今昨剩余份额也必须与账本逐项相符。
         if self.lots.split {
-            let Ok(day) =
-                crate::runtime::schedule::trading_day(crate::runtime::clock::local(now * 1000))
-            else {
+            let Ok((day, td, yd)) = split_position(
+                ledger,
+                &self.symbol,
+                self.long,
+                crate::runtime::clock::local(now * 1000),
+            ) else {
                 return false;
             };
             let Ok((today, yesterday)) = self.buckets(&day) else {
-                return false;
-            };
-            let Ok((td, yd)) = ledger
-                .account
-                .futures(&self.symbol, Some(self.long))
-                .and_then(|p| p.available_split(self.long))
-            else {
                 return false;
             };
             if (td + yd - held).abs() > EPS || td > today + EPS || yd > yesterday + EPS {
@@ -147,26 +143,36 @@ pub(super) fn credit(side: &mut Allocation, closed: impl Fn(&str) -> f64) -> boo
     changed
 }
 
+// 账本已扣柜台冻结。按方向取同一时点的持仓与可平量。
+fn position(ledger: &Resident, symbol: &str, long: bool) -> Option<(f64, f64)> {
+    let (_, l, s, fl, fs) = ledger.reconciled_position(symbol)?;
+    Some(if long { (l, fl) } else { (s, fs) })
+}
+
+fn split_position(
+    ledger: &Resident,
+    symbol: &str,
+    long: bool,
+    now: Local,
+) -> Result<(String, f64, f64)> {
+    let (td, yd) = ledger
+        .account
+        .futures(symbol, Some(long))
+        .and_then(|p| p.available_split(long))
+        .map_err(Error::unavailable)?;
+    Ok((crate::runtime::schedule::trading_day(now)?, td, yd))
+}
+
 struct Available {
-    side: Allocation,
     held: f64,
     free: f64,
     split: Option<(String, f64, f64)>,
 }
 
-impl Available {
-    fn check(&self, quantity: f64, offset: &str) -> Result<()> {
-        if quantity > self.held.min(self.free) + EPS {
-            return Err(Error::unavailable("减仓量超过未被条件单保护的可平持仓"));
-        }
-        if let Some((_, td, yd)) = &self.split {
-            let bucket = if offset == "close_today" { *td } else { *yd };
-            if *td < -EPS || *yd < -EPS || quantity > bucket + EPS {
-                return Err(Error::unavailable("减仓会占用保护组的今昨仓份额"));
-            }
-        }
-        Ok(())
-    }
+enum Claim<'a> {
+    Assign(&'a str),
+    Reduce(&'a str),
+    Exit,
 }
 
 impl Book {
@@ -229,76 +235,83 @@ impl Book {
             }
             sides.entry(g.side()).or_insert_with(Vec::new).push(g);
         }
-        let mut changes = Allocations::new();
-        {
-            let ledger = a.ledger.lock();
-            for (key, additions) in sides {
-                let side = self.assign(a, &ledger, &key, additions)?;
-                changes.insert(key, side);
-            }
-        }
-        Ok(changes)
+        let ledger = a.ledger.lock();
+        let now = a.clock.shanghai();
+        sides
+            .into_iter()
+            .map(|(key, additions)| {
+                let side = self.assign(&ledger, &key, &a.key, now, additions)?;
+                Ok((key, side))
+            })
+            .collect()
     }
 
-    // 新增保护与普通调仓减仓只能使用同一份未分配仓位。free 已扣柜台冻结。
-    fn available(
+    fn credited_side(&self, ledger: &Resident, key: &Side) -> Allocation {
+        let mut side = self.allocations.get(key).cloned().unwrap_or_default();
+        credit(&mut side, |run| ledger.execution_closed(run, &key.0, key.1));
+        side
+    }
+
+    // 分配和普通减仓使用未保护的可卖量。退出只校验全体份额，不能再扣本组的可卖量。
+    fn capacity(
         &self,
         ledger: &Resident,
         key: &Side,
-        binding: &str,
         now: Local,
         split: bool,
+        claim: Claim<'_>,
+        floor: f64,
     ) -> Result<Available> {
         let (symbol, long) = key;
-        let (_, l, s, fl, fs) = ledger
-            .reconciled_position(symbol)
+        let (held, mut free) = position(ledger, symbol, *long)
             .ok_or_else(|| Error::unavailable("保护组与持仓尚未核清"))?;
-        let (mut held, mut free) = if *long { (l, fl) } else { (s, fs) };
-        let mut split = if split {
-            let (td, yd) = ledger
-                .account
-                .futures(symbol, Some(*long))
-                .and_then(|p| p.available_split(*long))
-                .map_err(Error::unavailable)?;
-            Some((crate::runtime::schedule::trading_day(now)?, td, yd))
-        } else {
-            None
+        let mut split = split
+            .then(|| split_position(ledger, symbol, *long, now))
+            .transpose()?;
+        let mut coverage = Coverage {
+            floor,
+            ..Default::default()
         };
-        // 可能已有成交回报而保护任务还没处理。已分配量、可卖量和今昨仓必须使用同一快照。
         for prior in self
             .groups
             .values()
             .filter(|g| &g.symbol == symbol && g.long == *long)
         {
             let mut projected;
-            let g = if !prior.entry_done && !prior.parent.is_empty() {
-                projected = prior.clone();
-                projected.reconcile(ledger, now.timestamp_millis());
-                &projected
-            } else {
-                prior
-            };
-            if g.blocked() || g.taken() || self.sending.contains(&g.id) || g.bound_key != binding {
-                return Err(Error::unavailable(
-                    "同向保护正在退出或持仓未核清，暂不可分配",
-                ));
+            let mut g = prior;
+            if matches!(claim, Claim::Reduce(_)) && split.is_none() && prior.lots.split {
+                return Err(Error::unavailable("减仓需要明确平今或平昨"));
             }
-            held -= g.allocated();
-            free -= g.sellable(now)?;
+            if let Claim::Assign(binding) | Claim::Reduce(binding) = claim {
+                // 主单回报可能先于保护任务到达，临发分配须计入这批成交。
+                if !prior.entry_done && !prior.parent.is_empty() {
+                    projected = prior.clone();
+                    projected.reconcile(ledger, now.timestamp_millis());
+                    g = &projected;
+                }
+                if g.blocked()
+                    || g.taken()
+                    || self.sending.contains(&g.id)
+                    || g.bound_key != binding
+                {
+                    return Err(Error::unavailable(
+                        "同向保护正在退出或持仓未核清，暂不可分配",
+                    ));
+                }
+                free -= g.sellable(now)?;
+            }
+            coverage.include(g);
             if let Some((day, td, yd)) = &mut split {
                 let (today, yesterday) = g.buckets(day)?;
                 *td -= today;
                 *yd -= yesterday;
             }
         }
-        let mut side = self.allocations.get(key).cloned().unwrap_or_default();
-        credit(&mut side, |run| ledger.execution_closed(run, symbol, *long));
-        if held + EPS < side.floor {
-            return Err(Error::unavailable("保护组与持仓尚未核清"));
+        if let Some(reason) = coverage.shortfall(held) {
+            return Err(Error::unavailable(reason));
         }
         Ok(Available {
-            side,
-            held,
+            held: held - coverage.assigned,
             free,
             split,
         })
@@ -312,53 +325,54 @@ impl Book {
         binding: &str,
         now: Local,
     ) -> Result<()> {
-        let (symbol, long) = key;
         let split = matches!(order.offset, "close_today" | "close_yesterday");
-        if !split
-            && self
-                .groups
-                .values()
-                .any(|g| &g.symbol == symbol && g.long == *long && g.lots.split)
-        {
-            return Err(Error::unavailable("减仓需要明确平今或平昨"));
+        let floor = self.credited_side(ledger, key).floor;
+        let available = self.capacity(ledger, key, now, split, Claim::Reduce(binding), floor)?;
+        if order.quantity > available.held.min(available.free) + EPS {
+            return Err(Error::unavailable("减仓量超过未被条件单保护的可平持仓"));
         }
-        let available = self.available(ledger, key, binding, now, split)?;
-        available.check(order.quantity, order.offset)
+        if let Some((_, td, yd)) = available.split {
+            let bucket = if order.offset == "close_today" {
+                td
+            } else {
+                yd
+            };
+            if td < -EPS || yd < -EPS || order.quantity > bucket + EPS {
+                return Err(Error::unavailable("减仓会占用保护组的今昨仓份额"));
+            }
+        }
+        Ok(())
     }
 
     fn assign(
         &self,
-        a: &Account,
         ledger: &Resident,
         key: &Side,
+        binding: &str,
+        now: Local,
         additions: Vec<&mut Group>,
     ) -> Result<Allocation> {
-        let needs_split = additions.iter().any(|g| g.opened > EPS && g.lots.split);
-        let Available {
-            mut side,
-            mut held,
-            mut free,
-            mut split,
-        } = self.available(ledger, key, &a.key, a.clock.shanghai(), needs_split)?;
-        for g in additions {
-            if g.opened > EPS {
-                if g.opened > held.min(free) + EPS {
-                    return Err(Error::invalid("保护数量超过尚未分配的可平量"));
-                }
-                if let Some((day, td, yd)) = &mut split {
-                    if *td < 0. || *yd < 0. || *td + *yd < g.opened {
-                        return Err(Error::invalid("无法确定可分配今昨仓"));
-                    }
-                    let today = (g.opened - *yd).max(0.);
-                    g.assigned_today = Some((day.clone(), today));
-                    *td -= today;
-                    *yd -= g.opened - today;
-                }
-                held -= g.opened;
-                free -= g.opened;
+        let split = additions.iter().any(|g| g.opened > EPS && g.lots.split);
+        let mut side = self.credited_side(ledger, key);
+        let mut available =
+            self.capacity(ledger, key, now, split, Claim::Assign(binding), side.floor)?;
+        for g in additions.into_iter().filter(|g| g.opened > EPS) {
+            if g.opened > available.held.min(available.free) + EPS {
+                return Err(Error::invalid("保护数量超过尚未分配的可平量"));
             }
+            if let Some((day, td, yd)) = &mut available.split {
+                if *td < 0. || *yd < 0. || *td + *yd < g.opened {
+                    return Err(Error::invalid("无法确定可分配今昨仓"));
+                }
+                let today = (g.opened - *yd).max(0.);
+                g.assigned_today = Some((day.clone(), today));
+                *td -= today;
+                *yd -= g.opened - today;
+            }
+            available.held -= g.opened;
+            available.free -= g.opened;
         }
-        side.floor = held.max(0.);
+        side.floor = available.held.max(0.);
         Ok(side)
     }
 
@@ -370,51 +384,23 @@ impl Book {
         now: Local,
         today_first: Option<bool>,
     ) -> Result<(f64, axile_accounting::futures::CloseLeg)> {
-        let (_, l, s, fl, fs) = ledger
-            .reconciled_position(&g.symbol)
-            .ok_or_else(|| Error::unavailable("保护退出前需核清持仓和委托"))?;
-        let (held, free) = if g.long { (l, fl) } else { (s, fs) };
+        let key = g.side();
+        let floor = self.allocation(&key)?.floor;
+        let capacity =
+            self.capacity(ledger, &key, now, today_first.is_some(), Claim::Exit, floor)?;
         let available = g.sellable(now)?;
         if available <= EPS {
             return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
         }
-        let free = free.min(available);
+        let free = capacity.free.min(available);
         let total = g.remaining() - g.pending;
         if total.min(free) <= EPS {
             return Err(Error::unavailable("本组无剩余可平量"));
         }
-        let mut coverage = Coverage {
-            floor: self.allocation(&g.side())?.floor,
-            ..Default::default()
-        };
-        let split = today_first
-            .map(|first| crate::runtime::schedule::trading_day(now).map(|day| (first, day)))
-            .transpose()?;
-        let mut assigned = (0., 0.);
-        for row in self
-            .groups
-            .values()
-            .filter(|r| r.symbol == g.symbol && r.long == g.long)
-        {
-            coverage.include(row);
-            if let Some((_, day)) = &split {
-                let (t, y) = row.buckets(day)?;
-                assigned.0 += t;
-                assigned.1 += y;
-            }
-        }
-        if let Some(reason) = coverage.shortfall(held) {
-            return Err(Error::unavailable(reason));
-        }
-        let Some((first, day)) = split else {
+        let (Some(first), Some((day, td, yd))) = (today_first, capacity.split) else {
             return Ok((free, (total, "close")));
         };
-        let (td, yd) = ledger
-            .account
-            .futures(&g.symbol, Some(g.long))
-            .and_then(|p| p.available_split(g.long))
-            .map_err(Error::unavailable)?;
-        if td < assigned.0 || yd < assigned.1 {
+        if td < 0. || yd < 0. {
             return Err(Error::unavailable("今昨仓可平量与各组份额尚未核清"));
         }
         // 先分今昨，再按本腿的总量拆单，避免在优先平仓的一侧留下非法尾量。
@@ -461,7 +447,7 @@ impl Book {
         {
             return None;
         }
-        let (_, long, short, ..) = ledger.reconciled_position(symbol)?;
+        let (held, _) = position(ledger, symbol, base > 0.)?;
         let mut changes = Vec::new();
         let mut coverage = Coverage::default();
         for prior in self.groups.values().filter(|g| g.symbol == symbol) {
@@ -473,7 +459,6 @@ impl Book {
             if !g.reconciled() || g.winner.is_some() || g.deadline().is_some_and(|t| t <= now) {
                 return None;
             }
-            coverage.floor = self.allocation(&g.side()).ok()?.floor;
             coverage.include(&g);
             if g.active() {
                 g.finish(
@@ -487,10 +472,10 @@ impl Book {
             }
             changes.push(g);
         }
-        if coverage
-            .shortfall(if base > 0. { long } else { short })
-            .is_some()
-        {
+        if let Some(g) = changes.first() {
+            coverage.floor = self.allocation(&g.side()).ok()?.floor;
+        }
+        if coverage.shortfall(held).is_some() {
             return None;
         }
         ledger
@@ -619,15 +604,17 @@ impl Book {
         now: i64,
         idle: Option<&crate::runtime::broker::Broker>,
     ) -> Result<(Vec<Group>, Allocations)> {
-        let mut sides = HashMap::new();
+        let mut sides = HashMap::<Side, (Coverage, Vec<&Group>)>::new();
         for g in self.groups.values() {
-            sides.entry(g.side()).or_insert_with(Vec::new).push(g);
+            let (coverage, groups) = sides.entry(g.side()).or_default();
+            coverage.include(g);
+            groups.push(g);
         }
         let mut updates = vec![];
         let mut changes = Allocations::new();
         {
             let ledger = a.ledger.lock();
-            for (key, groups) in sides {
+            for (key, (mut coverage, groups)) in sides {
                 let (symbol, long) = &key;
                 // 同步成交可以先于回执和归属。等本次发送落账后再判定缺口。
                 if self.recovering.contains_key(symbol) || ledger.awaiting_receipt(symbol) {
@@ -640,21 +627,15 @@ impl Book {
                         .settled_holdings(&ledger, symbol)
                         .map(|(l, s)| if *long { l } else { s })
                 } else {
-                    let Some((_, l, s, ..)) = ledger.reconciled_position(symbol) else {
+                    let Some((held, _)) = position(&ledger, symbol, *long) else {
                         continue;
                     };
-                    Some(if *long { l } else { s })
+                    Some(held)
                 };
                 let mut side = self.allocation(&key)?.clone();
                 let credited = held.is_some()
                     && credit(&mut side, |run| ledger.execution_closed(run, symbol, *long));
-                let mut coverage = Coverage {
-                    floor: side.floor,
-                    ..Default::default()
-                };
-                for g in &groups {
-                    coverage.include(g);
-                }
+                coverage.floor = side.floor;
                 if clearing {
                     updates.extend(coverage.finish_clear(&groups, &ledger, held, now));
                 } else if let Some(reason) =
@@ -679,7 +660,7 @@ impl Book {
 
 // 证券解冻按每笔归属成交计算，跨周末和节假日只累计交易日。
 impl Group {
-    pub(super) fn sellable(&self, now: crate::runtime::clock::Local) -> Result<f64> {
+    fn sellable(&self, now: Local) -> Result<f64> {
         let wait = self.lots.trade_n;
         if wait == 0 || self.parent.is_empty() {
             return Ok(self.allocated());
@@ -701,7 +682,7 @@ impl Group {
     }
 
     // 旧仓分配时记下今仓份额。跨交易日后它和此前的成交一起转为昨仓。
-    pub(super) fn buckets(&self, day: &str) -> Result<(f64, f64)> {
+    fn buckets(&self, day: &str) -> Result<(f64, f64)> {
         let mut today = if self.parent.is_empty() {
             let (date, n) = self
                 .assigned_today
