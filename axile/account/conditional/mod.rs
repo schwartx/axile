@@ -29,6 +29,7 @@ use super::resident::Permit;
 #[derive(Default)]
 pub(super) struct Book {
     groups: BTreeMap<String, Group>,
+    running: HashSet<String>,
     allocations: Allocations,
     sending: HashSet<String>,
     prices: HashMap<String, VecDeque<worker::Observation>>,
@@ -38,7 +39,8 @@ pub(super) struct Book {
     unsaved: Vec<Group>,
     // 当前连接还未核清的合约。查询失败可重试，不写进保护组的永久阻断原因。
     recovering: BTreeMap<String, String>,
-    waits: HashMap<String, String>,
+    repaired: Option<worker::Recovery>,
+    waits: HashMap<String, (i64, String)>,
     status: String,
     revision: u64,
     updated: i64,
@@ -83,6 +85,7 @@ impl Book {
     }
 
     fn begin_recovery(&mut self) {
+        self.repaired = None;
         self.recovering = self
             .groups
             .values()
@@ -151,7 +154,7 @@ impl Book {
             .then_some(g.reason.as_str())
             .or_else(|| recovery.map(String::as_str))
             .or_else(|| g.pending_reason())
-            .or_else(|| self.waits.get(&g.id).map(String::as_str))
+            .or_else(|| self.waits.get(&g.id).map(|(_, reason)| reason.as_str()))
             .or(warning.as_deref())
             .unwrap_or_default()
             .to_owned();
@@ -351,7 +354,11 @@ impl<'a> Writer<'a> {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
                     b.waits.remove(&g.id);
                 }
-                if !g.entry_done && !b.groups.contains_key(&g.id) {
+                // 主单和每一笔退出共用回执屏障。同步推送先入账，回执交接后再核对。
+                if b.groups
+                    .get(&g.id)
+                    .map_or(!g.entry_done, |old| g.exits.len() > old.exits.len())
+                {
                     b.sending.insert(g.id.clone());
                 }
                 b.resume_prices(a, &g);
@@ -605,6 +612,17 @@ impl Account {
     }
 
     fn register_group(&self, permit: &Permit, mut group: Group) -> Result<()> {
+        let algorithms = (self.strategy.algorithms)();
+        let model = self.broker()?.state()?.parameter_model;
+        for rule in group.orders.iter().filter(|o| o.kind != Kind::CancelEntry) {
+            super::execution::reduction::prepare(
+                self,
+                &*algorithms,
+                &group.symbol,
+                rule.config(),
+                &model,
+            )?;
+        }
         let writer = self.protection_writer();
         let b = writer.book();
         permit.check(&group.symbol, false)?;
@@ -702,7 +720,11 @@ impl Account {
         check(&b, self.clock.ms())?;
         begin(&mut ledger)
     }
-    pub(super) fn parent_receipt(&self, id: &str, result: &SendResult) -> Result<()> {
+    pub(in crate::runtime) fn protection_receipt(
+        &self,
+        id: &str,
+        result: &SendResult,
+    ) -> Result<()> {
         let writer = self.protection_writer();
         let mut b = writer.book();
         // 回执移交给同一个写入方。落库期间的行情和此前等待回执的行情共用一条队列。
@@ -712,21 +734,28 @@ impl Account {
             .groups
             .get(id)
             .cloned()
-            .ok_or_else(|| Error::missing("主单保护已失效"))?;
+            .ok_or_else(|| Error::missing("保护组已失效"))?;
         let now = self.clock.ms();
-        match result {
-            Ok(order) => {
-                g.parent = order.clone();
-                g.log(now, format!("主单回执 {order}"))
+        if g.live_exit().is_some() {
+            match result {
+                Ok(order) => g.record_exit_id(order, now)?,
+                Err((kind, e)) => g.end_exit(now, Some((*kind, &e.message))),
             }
-            Err((SendFailure::Unknown, e)) => {
-                g.unknown_send = true;
-                g.log(now, format!("主单结果未知，禁止重发 · {}", e.message));
-            }
-            Err((_, e)) => {
-                // 账本已确认未发送或明确拒绝，没有待查主单。
-                g.entry_done = true;
-                g.finish(now, State::Invalidated, &e.message);
+        } else {
+            match result {
+                Ok(order) => {
+                    g.parent = order.clone();
+                    g.log(now, format!("主单回执 {order}"))
+                }
+                Err((SendFailure::Unknown, e)) => {
+                    g.unknown_send = true;
+                    g.log(now, format!("主单结果未知，禁止重发 · {}", e.message));
+                }
+                Err((_, e)) => {
+                    // 账本已确认未发送或明确拒绝，没有待查主单。
+                    g.entry_done = true;
+                    g.finish(now, State::Invalidated, &e.message);
+                }
             }
         }
         let saved = writer.commit(b, g).map(drop);

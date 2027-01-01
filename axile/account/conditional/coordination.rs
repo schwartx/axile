@@ -5,7 +5,7 @@ use crate::runtime::clock::Local;
 #[derive(Debug, PartialEq)]
 pub(super) enum Action {
     Cancel { group: String, order: String },
-    Exit(f64),
+    Exit,
 }
 
 #[derive(Default)]
@@ -273,7 +273,7 @@ impl Book {
             return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
         }
         let free = capacity.free.min(available);
-        let total = g.remaining() - g.pending;
+        let total = g.remaining();
         if total.min(free) <= EPS {
             return Err(Error::unavailable("本组无剩余可平量"));
         }
@@ -410,7 +410,7 @@ impl Book {
                 g.remaining()
             ));
         }
-        price.map(Action::Exit).ok_or_else(waiting_price)
+        price.map(|_| Action::Exit).ok_or_else(waiting_price)
     }
 
     pub(super) fn check_coverage(

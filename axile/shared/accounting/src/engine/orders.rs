@@ -397,7 +397,7 @@ impl OrderSession {
         active: bool,
     ) -> LedgerResult<Watch> {
         let leg = self.id;
-        if self.returned || self.retiring || deadline.is_some_and(|v| !v.is_finite()) {
+        if self.returned || deadline.is_some_and(|v| !v.is_finite()) {
             return Err(invalid("等待请求无效"));
         }
         let deadline = deadline.unwrap_or(f64::INFINITY);
@@ -462,7 +462,7 @@ impl OrderSession {
         no_retain: bool,
     ) -> LedgerResult<u64> {
         let intent = &op.intent;
-        if self.returned || self.retiring {
+        if self.returned {
             return Err(runtime("策略已退出"));
         }
         if let Some(h) = intent.handle() {
@@ -609,15 +609,6 @@ impl TradingInstance {
 
     pub(super) fn resolve_waits(&mut self, book: &Resident, now: f64, batch: &mut Batch) {
         let leg = &mut self.orders;
-        if leg.retiring {
-            for wait in leg.waits.drain(..) {
-                batch.reject(
-                    wait.ticket,
-                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本腿已被减仓请求接管"),
-                );
-            }
-            return;
-        }
         leg.waits.retain(|w| {
             if let Some(f) = self.error.as_ref().filter(|_| book.account.invalid) {
                 batch.reject(w.ticket, f.clone());
@@ -865,7 +856,9 @@ impl TradingInstance {
             )?;
         }
         // 所有原单共享同一批今昨仓，先按总可补量规划一次，再按原单额度切分。
-        let mut legs = if closing && self.rules.offset {
+        let mut legs = if let Some(r) = &self.reduction {
+            vec![(total, r.offset)]
+        } else if closing && self.rules.offset {
             let p = self
                 .rules
                 .close
@@ -968,7 +961,7 @@ impl TradingInstance {
                         limit: crate::execution::VolumeLimit::Target(
                             target.ok_or_else(|| runtime("减仓缺少授权"))?.target(),
                         ),
-                        protect: self.rules.managed().then_some(true),
+                        protect: None,
                     }
                 }
             };
@@ -996,16 +989,6 @@ impl TradingInstance {
         if op.pieces.as_ref().is_some_and(VecDeque::is_empty) {
             op.result = Some(Ok("sent"));
             return Ok(None);
-        }
-        if self.orders.retiring && matches!(op.intent, Intent::Replace(..)) && op.pieces.is_none() {
-            // 改报已经发出撤单时继续等待同一份终态，绝不补报或再撤一次。
-            op.intent = Intent::Cancel(op.handle());
-        }
-        if self.orders.retiring && !op.cancel() {
-            return Err(Failure::blocked(
-                "COMMON.EXECUTION.CANCELLED",
-                "本腿已被减仓请求接管",
-            ));
         }
         // 意图可在前一笔撤单或审计失败前入队，出队时仍须服从失败状态。
         if let Some(error) = &self.error {
@@ -1335,7 +1318,7 @@ impl TradingInstance {
                 }
                 continue;
             }
-            if !self.orders.returned && !self.orders.retiring && !book.account.invalid {
+            if !self.orders.returned && !book.account.invalid {
                 let Some(request) = self.repair_action(book) else {
                     self.orders.next_check = None;
                     return Ok(false);
@@ -1353,7 +1336,9 @@ impl TradingInstance {
                 }
                 match self.orders.leave.get(&owner.handle) {
                     Some(LeaveOrder::CancelUnconfirmed) => continue,
-                    Some(LeaveOrder::Retain) if self.error.is_none() && !self.orders.retiring => {
+                    Some(LeaveOrder::Retain)
+                        if self.error.is_none() && self.reduction.is_none() =>
+                    {
                         self.resting = true
                     }
                     _ => {

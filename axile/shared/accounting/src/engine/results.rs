@@ -192,10 +192,7 @@ impl Driver {
             let (orders, evidence) = book.result_orders(Some(&job.instance.symbol));
             let task = job.target.plan.baseline.map(|_| &job.target.plan);
             let start = job.target.plan.baseline;
-            let previous = job.reduction.as_ref().and_then(|r| r.original_target);
-            let target = previous
-                .or(job.opening)
-                .or_else(|| task.and_then(|t| t.goal()));
+            let target = job.opening.or_else(|| task.and_then(|t| t.goal()));
             let (net, outcome) = book.settlement(&job.instance.symbol, task, &evidence, degraded);
             let (expected, confirmed, terminal, progress, rejected, reached) = outcome;
             let actual = (net.is_finite() && confirmed != Some(false)).then_some(net);
@@ -233,11 +230,6 @@ impl Driver {
                             }
                             _ => "目标未完成".to_owned(),
                         },
-                    ))
-                } else if previous.is_some() {
-                    Some(Failure::blocked(
-                        "COMMON.TARGET.PREEMPTED",
-                        "原调仓目标已被接管，减仓目标已完成",
                     ))
                 } else {
                     None

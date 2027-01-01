@@ -51,14 +51,16 @@ impl Account {
         let active = retiring || self.residents.orders.load(Ordering::Acquire);
         let mut keys = if active { claim()? } else { BTreeSet::new() };
         let reclaim = !keys.is_empty();
-        let refresh = !recovering.is_empty()
+        let generation = self.generation.load(Ordering::Acquire);
+        let (protected, restore) = self.protection_keys(&mut keys);
+        let refresh = (!recovering.is_empty() || !protected.is_empty())
             && self.ledger.read(|book| {
-                keys.extend(
-                    book.order_gaps(|k| recovering.iter().any(|s| s.assignment.accepts(k))),
-                );
+                keys.extend(book.order_gaps(|k| {
+                    protected.contains(k) || recovering.iter().any(|s| s.assignment.accepts(k))
+                }));
                 book.needs_asset_refresh()
             });
-        if keys.is_empty() && !refresh {
+        if keys.is_empty() && !refresh && !restore {
             return Ok(());
         }
         // 正在调仓时仍允许已核清的合约恢复。缺单合约由 waiting 和账本继续阻断。
@@ -67,17 +69,17 @@ impl Account {
             Err(_) if !recovering.is_empty() => return Ok(()),
             Err(e) => return Err(e),
         };
-        if !keys.is_empty() {
-            self.risk
-                .scoped(self, "order_query", || broker.reconcile_orders(self, keys))?;
-        }
-        if reclaim {
-            claim()?;
-        }
-        if !recovering.is_empty() {
-            broker.refresh_reconciled_assets(self, false)?;
-        }
-        Ok(())
+        self.risk.scoped(self, "order_query", || {
+            let failed = broker.reconcile_orders(self, keys)?;
+            if reclaim {
+                claim()?;
+            }
+            if restore {
+                self.recover_protection(broker, failed, generation)
+            } else {
+                broker.refresh_reconciled_assets(self, false)
+            }
+        })
     }
 
     pub(super) fn restore_resident_orders(&self, scope: &store::Handoff) -> Result<BTreeSet<Key>> {

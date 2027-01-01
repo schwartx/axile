@@ -73,7 +73,7 @@ impl Executor {
         session: &Session,
         run: &str,
         deadline: Option<f64>,
-        input: engine::Start,
+        input: impl Into<engine::ExecutionMode>,
     ) -> LedgerResult<Self> {
         let limit = account.plugin.manifest["max_parallel_symbols"]
             .as_u64()

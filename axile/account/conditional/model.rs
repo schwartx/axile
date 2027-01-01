@@ -31,6 +31,8 @@ pub enum Kind {
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<serde_json::Value>,
     pub ticks: Option<u32>,
     pub price: Option<f64>,
     pub quantity: Option<f64>,
@@ -76,6 +78,8 @@ impl State {
 pub struct Order {
     pub id: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<serde_json::Value>,
     pub state: State,
     pub level: Option<f64>,
     pub ticks: Option<u32>,
@@ -210,6 +214,14 @@ pub struct ExitRules {
     pub split: bool,
 }
 
+impl Order {
+    pub(super) fn config(&self) -> &serde_json::Value {
+        static DEFAULT: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(
+            || serde_json::json!({"method":"SINGLE-MAKER","params":{"price_strategy":"ACTIVE","close_order_type":"LIMIT"}}),
+        );
+        self.algorithm.as_ref().unwrap_or(&DEFAULT)
+    }
+}
 impl ExitRules {
     // 合约规格可持久化，账户限额只在本次校验和拆单时使用。
     pub fn slice(&self, total: f64, free: f64, cap: Option<u64>) -> Result<f64> {
@@ -286,7 +298,7 @@ impl Plan {
                 return Err(Error::invalid("主单已超过撤单或退出时间"));
             }
             if r.kind == Kind::CancelEntry {
-                if !attached || has_cancel || r.quantity.is_some() {
+                if !attached || has_cancel || r.quantity.is_some() || r.algorithm.is_some() {
                     return Err(Error::invalid("撤余单条件必须唯一且关联主单"));
                 }
                 has_cancel = true;
@@ -296,6 +308,7 @@ impl Plan {
             orders.push(Order {
                 id: format!("{}-{}", self.id, i + 1),
                 kind: r.kind,
+                algorithm: r.algorithm.clone(),
                 state: if attached && r.kind != Kind::CancelEntry {
                     State::Waiting
                 } else {
@@ -752,12 +765,28 @@ impl Group {
                     _ => false,
                 }))
     }
+    pub(super) fn record_exit_id(&mut self, id: &str, now: i64) -> Result<()> {
+        let e = Arc::make_mut(&mut self.exits)
+            .last_mut()
+            .ok_or_else(|| Error::unavailable("退出意图丢失"))?;
+        match e.order_id.as_deref() {
+            Some(old) if old != id => return Err(Error::unavailable("退出委托编号冲突")),
+            Some(_) => return Ok(()),
+            None => e.order_id = Some(id.into()),
+        }
+        self.log(now, format!("退出委托 {id}"));
+        Ok(())
+    }
+
     pub fn reserve(&mut self, now: i64, sub: &Submission) -> Result<String> {
         let (qty, price) = (sub.quantity, sub.price);
         let idx = self
             .exit_candidate()
             .ok_or_else(|| Error::unavailable("当前保护组不可平仓"))?;
-        if !valid(qty) || qty > self.remaining() + EPS || !aligned(price, self.tick) {
+        if !valid(qty)
+            || qty > self.remaining() + EPS
+            || (!sub.market && !aligned(price, self.tick))
+        {
             return Err(Error::unavailable("平仓意图已占用或超出保护量"));
         }
         let id = format!("{}:{}", self.orders[idx].id, self.exits.len() + 1);

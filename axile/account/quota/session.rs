@@ -120,6 +120,16 @@ impl Guard {
         }
         Ok(())
     }
+    pub(in crate::runtime) fn with_scope<T>(
+        self: &Arc<Self>,
+        scope: Scope,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let previous = SCOPED.replace(Some((self.clone(), scope)));
+        let result = f();
+        SCOPED.set(previous);
+        result
+    }
     pub fn operation_source(&self) -> String {
         self.scope().name().to_owned()
     }
@@ -156,9 +166,7 @@ impl Risk {
         let mut native = self.native.lock().unwrap();
         native.flow.interrupt();
         native.wake();
-        if let Some(event) = &native.executor {
-            event.notify_one();
-        }
+        native.wake_executors();
     }
     fn create(
         &self,
@@ -352,9 +360,7 @@ impl Risk {
                 }
             }
         };
-        let previous = SCOPED.replace(Some((guard.clone(), scope)));
-        let result = call();
-        SCOPED.set(previous);
+        let result = guard.with_scope(scope, call);
         if background {
             self.release_lease(account, guard, false)?;
         } else if borrowed {

@@ -6,7 +6,7 @@ mod orders;
 mod progress;
 mod reduction;
 mod trading;
-pub use reduction::{ExecutionRequest, Reduction};
+pub use reduction::ExecutionRequest;
 pub use trading::{
     OrderOwner, PluginInstanceId, PositionSide, TargetUpdate, TradingApi, TradingEvent,
     TradingPermission,
@@ -57,7 +57,6 @@ enum Stage {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Queue {
     Reduce(bool),
-    Protect,
     Open,
     Finished,
 }
@@ -195,7 +194,6 @@ pub struct Notice {
 
 #[derive(Default)]
 pub struct Batch {
-    pub interrupts: Vec<u64>,
     pub commands: Vec<Command>,
     pub completed: Vec<Notice>,
     pub wake: Option<f64>,
@@ -251,7 +249,6 @@ struct Leg {
 struct OrderSession {
     id: u64,
     returned: bool,
-    retiring: bool,
     leave: std::collections::HashMap<u64, LeaveOrder>,
     waits: Vec<orders::Wait>,
     operations: VecDeque<orders::Operation>,
@@ -269,7 +266,7 @@ struct TradingInstance {
     pending: Option<u64>,
     error: Option<Failure>,
     resting: bool,
-    request_id: Option<String>,
+    reduction: Option<ExecutionRequest>,
 }
 
 impl TradingInstance {
@@ -284,7 +281,7 @@ impl TradingInstance {
             pending: None,
             error: None,
             resting: false,
-            request_id: None,
+            reduction: None,
         }
     }
 }
@@ -300,7 +297,6 @@ struct Job {
     target: TargetExecution,
     queue: Queue,
     opening: Option<f64>,
-    reduction: Option<Reduction>,
 }
 
 impl Rules {
@@ -339,9 +335,7 @@ impl Job {
     fn run(&self, stage: Stage) -> bool {
         matches!(
             (stage, self.queue),
-            (Stage::Reduce, Queue::Reduce(_))
-                | (Stage::Open, Queue::Open)
-                | (Stage::Open | Stage::Reduce, Queue::Protect)
+            (Stage::Reduce, Queue::Reduce(_)) | (Stage::Open, Queue::Open)
         )
     }
     fn fail(&mut self, error: Failure) {
@@ -359,6 +353,7 @@ pub struct Start {
 pub enum ExecutionMode {
     Portfolio(Start),
     Direct(Vec<DirectSpec>),
+    Reduction(ExecutionRequest, Box<Rules>),
 }
 impl From<Start> for ExecutionMode {
     fn from(start: Start) -> Self {
@@ -383,8 +378,6 @@ pub struct Driver {
     replan: bool,
     reduced: bool,
     subscribed: Option<Stage>,
-    subscription_dirty: bool,
-    interrupts: Vec<u64>,
     targets: Option<Targets>,
     evidence: HashMap<String, PlanEvidence>,
     rejections: Vec<Rejection>,
@@ -456,7 +449,9 @@ impl Driver {
         mode: impl Into<ExecutionMode>,
         control: String,
     ) -> LedgerResult<Self> {
-        book.require_execution(Some(execution))?;
+        let mode = mode.into();
+        let scoped = matches!(&mode, ExecutionMode::Reduction(..));
+        book.require_execution((!scoped).then_some(execution))?;
         risk.control(&control)?;
         if parallel == 0 {
             return Err(invalid("交易接口并发限制无效"));
@@ -464,7 +459,12 @@ impl Driver {
         if book.session.execution.command_owner.is_some() {
             return Err(runtime("账户执行引擎已启动"));
         }
-        let (stage, targets, clearing, direct) = match mode.into() {
+        let mut jobs = Vec::new();
+        let (stage, targets, clearing, direct) = match mode {
+            ExecutionMode::Reduction(request, rules) => {
+                jobs.push(request.prepare(book, *rules)?);
+                (Stage::Reduce, None, false, vec![])
+            }
             ExecutionMode::Portfolio(start) => {
                 (Stage::Plan, Some(start.targets), start.clearing, vec![])
             }
@@ -480,14 +480,21 @@ impl Driver {
         use std::sync::atomic::{AtomicU64, Ordering};
         static GENERATION: AtomicU64 = AtomicU64::new(1);
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-        book.session.execution.command_owner = Some(generation);
+        if scoped {
+            book.session
+                .execution
+                .reductions
+                .insert(jobs[0].instance.symbol.clone(), generation);
+        } else {
+            book.session.execution.command_owner = Some(generation);
+        }
         Ok(Driver {
             generation,
             owner,
             run: execution.into(),
             stage,
             direct,
-            jobs: vec![],
+            jobs,
             retained: Default::default(),
             handoff: false,
             pending: None,
@@ -497,9 +504,7 @@ impl Driver {
             prechecked,
             replan: false,
             reduced: false,
-            subscribed: None,
-            subscription_dirty: false,
-            interrupts: Vec::new(),
+            subscribed: scoped.then_some(Stage::Reduce),
             targets,
             evidence: HashMap::new(),
             rejections: vec![],
@@ -516,7 +521,15 @@ impl Driver {
     }
 
     fn require_owner(&self, book: &Resident, run: &str) -> LedgerResult<()> {
-        if book.session.execution.command_owner != Some(self.generation) {
+        let owner = match self
+            .jobs
+            .first()
+            .and_then(|j| j.instance.reduction.as_ref())
+        {
+            Some(r) => book.session.execution.reductions.get(&r.symbol).copied(),
+            None => book.session.execution.command_owner,
+        };
+        if owner != Some(self.generation) {
             return Err(runtime("账户执行已切换"));
         }
         self.require(run)
@@ -540,7 +553,7 @@ impl Driver {
         let job = self.jobs.iter().find(|j| j.instance.symbol == symbol)?;
         if self.clearing
             || job.instance.rules.clear
-            || job.reduction.is_some()
+            || job.instance.reduction.is_some()
             || job.instance.option
         {
             return None;
@@ -614,18 +627,7 @@ impl Driver {
         instance.orders.waits.clear();
         let pending = instance.pending.is_some();
         if let Some(f) = failure {
-            if instance.orders.retiring {
-                if let Some(r) = self
-                    .jobs
-                    .iter_mut()
-                    .find(|j| j.instance.orders.id == leg)
-                    .and_then(|j| j.reduction.as_mut())
-                {
-                    r.previous_failure = Some(f);
-                }
-            } else {
-                instance.error.get_or_insert(f);
-            }
+            instance.error.get_or_insert(f);
         }
         self.quota_watch |= pending;
         Ok(())
@@ -666,7 +668,7 @@ impl Driver {
                 "发送意图已失效",
             ));
         };
-        if cancel.is_none() && (job.orders.returned || job.orders.retiring) {
+        if cancel.is_none() && job.orders.returned {
             return Err(Failure::blocked("COMMON.EXECUTION.CANCELLED", "策略已退出"));
         }
         let remaining = Self::budget(op.deadline.min(limit), now)?;

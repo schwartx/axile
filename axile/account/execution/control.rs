@@ -45,7 +45,6 @@ pub struct Control {
     pub clock: Arc<Clock>,
     state: Mutex<State>,
     pub wake: Arc<Notify>,
-    pub(super) executor: Mutex<std::sync::Weak<super::executor::Executor>>,
 }
 
 impl Control {
@@ -54,7 +53,6 @@ impl Control {
             clock,
             state: Mutex::default(),
             wake: Arc::default(),
-            executor: Mutex::default(),
         }
     }
     pub fn start(&self, seconds: i64) {

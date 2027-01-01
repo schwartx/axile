@@ -44,7 +44,7 @@ impl Volume {
 
 pub type SharedFeed = Arc<Mutex<Feed>>;
 
-// 同一账户一次只执行一轮。每个品种上一条腿结束后才能启动下一条。
+// 同合约只允许一条执行腿。旧任务收尾不能移除另一轮的订阅。
 #[derive(Default)]
 pub struct Streams(Mutex<HashMap<String, SharedFeed>>);
 
@@ -55,11 +55,11 @@ impl Streams {
         self.0.lock().unwrap().insert(symbol, feed.clone());
         feed
     }
-    pub fn remove(&self, symbol: &str, leg: u64) {
+    pub(super) fn remove_owner(&self, symbol: &str, owner: u64) {
         let mut feeds = self.0.lock().unwrap();
         if feeds
             .get(symbol)
-            .is_some_and(|f| f.lock().unwrap().api.owner().instance.get() == leg)
+            .is_some_and(|f| f.lock().unwrap().engine.owner == owner)
         {
             feeds.remove(symbol);
         }

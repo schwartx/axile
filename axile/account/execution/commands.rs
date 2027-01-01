@@ -83,6 +83,11 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
                 return Ok(reply);
             }
             let mut before = || {
+                if let Some(exit) = &run.exit {
+                    let a = b.account()?;
+                    a.current()?;
+                    exit.check(&a)?;
+                }
                 if reserved && !authorize(run, cmd, None)? {
                     return Err(Error::blocked(
                         "COMMON.EXECUTION.CANCELLED",
@@ -290,7 +295,13 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
     result
 }
 
-fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f64) -> Result<()> {
+fn check_order(
+    run: &Run,
+    cmd: &Command,
+    sub: &Submission,
+    a: &Account,
+    tick: f64,
+) -> Result<PriceData> {
     let symbol = &cmd.symbol;
     run.checkpoint()?;
     if !super::planning::allows(
@@ -303,7 +314,10 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
             axile_accounting::conclusion::CLOSED_MESSAGE,
         ));
     }
-    if a.market_schedule == axile_accounting::market::MarketSchedule::CnStock && !sub.buy {
+    if run.exit.is_none()
+        && a.market_schedule == axile_accounting::market::MarketSchedule::CnStock
+        && !sub.buy
+    {
         let available = a
             .ledger
             .lock()
@@ -324,16 +338,16 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
         .streams
         .decision(symbol, cmd.leg, sub.intent)
         .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
-    a.submission_quote(&run.broker, symbol, Some(&decision), sub, tick)?;
+    let live = a.submission_quote(&run.broker, symbol, Some(&decision), sub, tick)?;
     authorize(run, cmd, None)?;
-    Ok(())
+    Ok(live)
 }
 
 fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let (conversion, instrument, algorithm, tick, reduction_id) = {
+    let (conversion, instrument, algorithm, tick) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
         (
@@ -341,7 +355,6 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             s.instrument.clone(),
             s.name.clone(),
             s.tick,
-            s.reduction_id.clone(),
         )
     };
     let (contract, multiplier) = pricing::submission_contract(&a, sub, instrument.as_ref())?;
@@ -352,17 +365,26 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let tick = tick.unwrap_or_default();
     let admitted = clock.monotonic();
     let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
-    if let Some(id) = reduction_id {
-        context["reduction_id"] = json!(id);
-    }
+    // 只在报单窗口与清仓互斥，算法等待不占用账户。
+    let (_guards, intent) = if let Some(exit) = &run.exit {
+        let slot = a.protection_slot()?;
+        exit.check(&a)?;
+        b.check_portfolio_orders(Some(symbol))?;
+        context["conditional_group"] = json!(run.key);
+        (Some(slot), Some(a.reserve_exit(&run.key, sub)?))
+    } else {
+        (None, None)
+    };
     let placement = Placement {
         symbol,
         order: sub,
         ticket: cmd.ticket,
         instrument: &contract,
         tick,
-        execution: &run.key,
-        intent: format!("{}:{}", run.key, sub.intent),
+        execution: intent.as_ref().unwrap_or(&run.key),
+        intent: intent
+            .clone()
+            .unwrap_or_else(|| format!("{}:{}", run.key, sub.intent)),
         leg: std::num::NonZeroU64::new(cmd.leg),
         parent: sub.parent.as_ref().map(|p| p.0.as_str()),
         conversion,
@@ -375,15 +397,26 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             control_seconds = admitted - queued,
             send_wait_seconds = clock.monotonic() - admitted
         );
-        check_order(run, cmd, sub, &a, tick)?;
+        let live = check_order(run, cmd, sub, &a, tick)?;
         let driver = run.engine.driver();
-        let mut book = a.ledger.lock();
-        let _view = b.portfolio_orders(Some(symbol))?;
-        driver
-            .begin_send(&mut book, &run.key, cmd, id, multiplier, clock.monotonic())
-            .map_err(|f| Error::blocked(&f.code, f.message))
+        let begin = |book: &mut axile_accounting::resident::Resident| {
+            let _view = b.portfolio_orders(Some(symbol))?;
+            driver
+                .begin_send(book, &run.key, cmd, id, multiplier, clock.monotonic())
+                .map_err(|f| Error::blocked(&f.code, f.message))
+        };
+        if let Some(exit) = &run.exit {
+            a.current()?;
+            exit.check(&a)?;
+            a.authorize_exit(&run.key, exit, sub, id, &live, begin)
+        } else {
+            begin(&mut a.ledger.lock())
+        }
     };
     a.place_order(b, charge, placement, before, |result| {
+        if run.exit.is_some() {
+            a.protection_receipt(&run.key, &result)?;
+        }
         result.map_err(|(_, e)| e)
     })
 }

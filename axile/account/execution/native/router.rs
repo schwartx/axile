@@ -233,19 +233,6 @@ impl Algorithms for Router {
         task.attach(&leg)?;
         self.resume(leg, task)
     }
-    fn interrupt(&self, id: u64) -> Result<()> {
-        let pair = {
-            let mut pending = self.pending.lock().unwrap();
-            pending.owners.retain(|_, owner| *owner != id);
-            pending.legs.remove(&id)
-        };
-        if let Some((mut leg, mut task)) = pair {
-            task.stop(&mut leg);
-            leg.feed.lock().unwrap().close();
-            leg.finish(None);
-        }
-        Ok(())
-    }
     fn deliver(&self, notices: Vec<Notice>) -> Result<()> {
         let mut ready = Vec::new();
         {

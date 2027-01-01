@@ -170,12 +170,12 @@ impl Driver {
                 generation: self.generation,
                 instance: PluginInstanceId(leg),
                 symbol: job.symbol.clone(),
-                request_id: job.request_id.clone(),
+                request_id: job.reduction.as_ref().map(|r| r.id.clone()),
             },
         })
     }
 
-    /// 预检与柜台实际取号之间可能发生抢占。持有同一驱动锁直至账本转换发送状态。
+    /// 预检与柜台实际取号之间可能撤权。持有同一驱动锁直至账本转换发送状态。
     pub fn begin_send(
         &self,
         book: &mut Resident,

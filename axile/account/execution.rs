@@ -3,6 +3,7 @@ mod commands;
 pub mod executor;
 pub mod feed;
 pub mod output;
+pub(in crate::runtime) mod reduction;
 pub(super) use feed::Streams;
 mod control;
 pub mod driver;
@@ -76,34 +77,6 @@ impl Command {
 }
 
 impl Account {
-    /// 仅供账户内已授权的触发源使用。执行编号必须与触发时观察到的编号相同。
-    pub fn request_reduction(
-        &self,
-        key: &str,
-        request: axile_accounting::engine::ExecutionRequest,
-    ) -> Result<bool> {
-        let control = self
-            .execution
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|e| e.progress.execution_id.as_deref() == Some(key))
-            .map(|e| e.control.clone())
-            .ok_or_else(|| Error::busy("执行已切换"))?;
-        let executor = control
-            .executor
-            .lock()
-            .unwrap()
-            .upgrade()
-            .ok_or_else(|| Error::busy("执行尚未启动或已经结束"))?;
-        let mut driver = executor.driver();
-        let book = executor.ledger.lock();
-        control.checkpoint(book.interruption())?;
-        let new = driver.request_reduction(&book, key, request)?;
-        control.wake.notify_one();
-        Ok(new)
-    }
-
     pub(super) fn receipt(&self, key: &str) -> Result<Value> {
         let row = db::lookup(
             &self.path,
@@ -246,6 +219,7 @@ impl Account {
     }
 
     fn execution_changed(&self) {
+        self.risk.native.lock().unwrap().wake_executors();
         self.conditional.wake.notify_one();
         self.watch.notify(Topic::Execution);
         self.wake();
@@ -388,9 +362,7 @@ impl Account {
         }
         self.activity_changed();
         self.balances_changed();
-        if let Some(run) = self.execution.lock().unwrap().as_ref() {
-            run.control.wake.notify_one();
-        }
+        self.risk.native.lock().unwrap().wake_executors();
     }
 
     pub fn disconnect_execution(&self, reason: String) {

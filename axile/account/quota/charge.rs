@@ -39,11 +39,8 @@ impl Drop for Waiting {
     }
 }
 
-pub(in crate::runtime) struct Attempt<'a> {
-    pub previous: Option<Waiting>,
-    pub waiting: Option<Waiting>,
-    pub wake: &'a Arc<Notify>,
-}
+// 撤主单时只试取一次，保留原排队位置，避免阻塞其他合约的保护。
+type TryCancel<'a> = (&'a mut Option<Waiting>, &'a Arc<Notify>);
 
 // 在发起请求的线程捕获来源和执行命令。柜台可在自己的线程上调用 meter。
 pub struct Meter<'a> {
@@ -67,7 +64,7 @@ impl<'a> Meter<'a> {
         symbol: Option<&str>,
         order: Option<&str>,
         ticket: Option<u64>,
-        mut attempt: Option<&mut Attempt<'_>>,
+        mut attempt: Option<TryCancel<'_>>,
     ) -> Result<usize> {
         if !axile_storage::operations().any(|name| name == op) {
             return Err(Error::invalid(format!("未知账户指令: {op}")));
@@ -112,7 +109,7 @@ impl<'a> Meter<'a> {
         }
         let previous = attempt
             .as_mut()
-            .and_then(|a| a.previous.take())
+            .and_then(|(slot, _)| slot.take())
             .filter(|q| {
                 Arc::ptr_eq(&q.session, session)
                     && q.order.as_deref() == order
@@ -157,7 +154,7 @@ impl<'a> Meter<'a> {
                     ))
                 }
                 Progress::Complete(index) => return Ok(index),
-                // 条件单补查按时钟重试，只有报撤动作需要跨轮排队。
+                // 退出任务的额外查询不占住账户等待额度。
                 Progress::Wait(_)
                     if attempt.is_none() && matches!(self.scope, Scope::Conditional) =>
                 {
@@ -172,9 +169,10 @@ impl<'a> Meter<'a> {
                         .entry(key.1)
                         .or_insert_with(|| {
                             entering = true;
-                            attempt
-                                .as_ref()
-                                .map_or_else(|| Arc::new(Notify::new()), |a| a.wake.clone())
+                            attempt.as_ref().map_or_else(
+                                || Arc::new(Notify::new()),
+                                |(_, wake)| (*wake).clone(),
+                            )
                         })
                         .clone();
                     state.signal_next(ms);
@@ -182,8 +180,8 @@ impl<'a> Meter<'a> {
                     if let Some(account) = session.account.as_ref().filter(|_| entering) {
                         account.stream.queue_changed();
                     }
-                    if let Some(retry) = attempt {
-                        retry.waiting = Some(request);
+                    if let Some((slot, _)) = attempt {
+                        *slot = Some(request);
                         return Err(Error::busy("条件单等待账户流控额度"));
                     }
                     let wait = Counters::wait(&event, &session.clock, delay.map(|d| now + d));
@@ -197,15 +195,15 @@ impl<'a> Meter<'a> {
         }
     }
 
-    pub(in crate::runtime) fn poll(
+    pub(in crate::runtime) fn try_cancel(
         &self,
-        attempt: &mut Attempt<'_>,
-        op: &str,
-        symbol: &str,
-        order: Option<&str>,
+        key: &(String, String),
+        slot: &mut Option<Waiting>,
+        wake: &Arc<Notify>,
     ) -> Result<Charge> {
-        let index = self.reserve(op, Some(symbol), order, None, Some(attempt))?;
-        self.charge(index, op, Some(symbol), order)
+        let (symbol, order) = (Some(key.0.as_str()), Some(key.1.as_str()));
+        let index = self.reserve("cancel_order", symbol, order, None, Some((slot, wake)))?;
+        self.charge(index, "cancel_order", symbol, order)
     }
 
     pub fn acquire(

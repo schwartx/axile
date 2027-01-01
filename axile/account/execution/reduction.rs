@@ -1,0 +1,128 @@
+//! 保护组只给本次执行腿授权。算法、Feed、额度调度和交易命令与组合执行共用。
+use super::{
+    driver::{Algorithms, Run},
+    planning::Inputs,
+    pricing, Control,
+};
+use crate::runtime::{broker::BrokerState, Account, Error, Result};
+use axile_accounting::{
+    engine::{Deadlines, ExecutionMode},
+    market::MarketSchedule,
+};
+use serde_json::Value;
+use std::sync::Arc;
+
+pub(in crate::runtime) fn prepare(
+    a: &Account,
+    algorithms: &dyn Algorithms,
+    symbol: &str,
+    config: &Value,
+    model: &str,
+) -> Result<String> {
+    let name = config["method"]
+        .as_str()
+        .filter(|m| !m.trim().is_empty())
+        .ok_or_else(|| Error::invalid("缺少退出算法名称"))?;
+    if config.get("params").is_some_and(|p| !p.is_object())
+        || algorithms.prepare(symbol, config, a.plugin.id(), model)?
+    {
+        return Err(Error::invalid("减仓需要有效的普通执行算法"));
+    }
+    Ok(name.into())
+}
+
+pub(in crate::runtime) struct Exit {
+    pub symbol: String,
+    pub generation: u64,
+    pub model: String,
+    pub tick: f64,
+    pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
+    pub today_first: Option<bool>,
+    pub day: String,
+}
+
+impl Exit {
+    pub(super) fn check(&self, a: &Account) -> Result<()> {
+        a.require_active()?;
+        a.check_protection_generation(self.generation)?;
+        if a.execution_frame().execution_id.is_some()
+            || !a.ready()?
+            || self.day != a.ledger.lock().current_trading_day()
+        {
+            return Err(Error::unavailable("退出授权已失效，等待账户重新核对"));
+        }
+        Ok(())
+    }
+}
+
+impl Account {
+    pub(in crate::runtime) fn execute_exit(
+        &self,
+        id: &str,
+        symbol: &str,
+        generation: u64,
+        state: &BrokerState,
+        tick: f64,
+        algorithm: &Value,
+    ) -> Result<()> {
+        let row = self.broker()?.specs(&[symbol.to_owned()])?.remove(symbol);
+        let contracts = pricing::Contracts::load(self, std::iter::once(symbol))?;
+        let (_, lots) = contracts.exit(symbol, row.as_ref(), Some(tick))?;
+        let cap = self.order_cap(symbol)?;
+        let policy = pricing::close_policy(&self.config.lock().unwrap())?;
+        let mut rules = contracts.order_rules(
+            symbol,
+            &state.parameter_model,
+            Some(tick),
+            row.as_ref(),
+            cap,
+            &policy,
+        )?;
+        rules.step = Some(lots.step);
+        rules.min_quantity.reduce = Some(lots.minimum);
+        let today_first = rules
+            .close
+            .as_ref()
+            .filter(|p| p.split)
+            .and_then(|p| p.today_first);
+        let (request, day) = self.exit_request(id, today_first, cap)?;
+        let exit = Exit {
+            symbol: symbol.into(),
+            generation,
+            tick,
+            model: state.parameter_model.clone(),
+            instrument: row.map(|r| (r, cap)),
+            today_first,
+            day,
+        };
+        let at = self.clock.shanghai();
+        let market = self.market(at, false);
+        let inputs = Inputs {
+            trigger: "conditional".into(),
+            account_id: self.account_id,
+            quantity: true,
+            algorithm: algorithm.clone(),
+            product_algorithms: Value::Null,
+            // 组合的品种报价偏好不能覆盖退出条件指定的算法价格。限量仍由引擎和临发复核约束。
+            trade_rules: Value::Null,
+            futures_close_policy: policy,
+            stock_session: (self.market_schedule == MarketSchedule::CnStock)
+                .then_some((market.phase, market.day)),
+            deadlines: Arc::new(Deadlines {
+                known: Default::default(),
+                market,
+                at,
+            }),
+        };
+        exit.check(self)?;
+        let run = Run::start(
+            self,
+            id,
+            Arc::new(Control::new(self.clock.clone())),
+            ExecutionMode::Reduction(request, Box::new(rules)),
+            inputs,
+            Some(exit),
+        )?;
+        Run::execute(&run, self)
+    }
+}

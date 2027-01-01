@@ -484,7 +484,7 @@ impl Port<'_> {
                 ),
             };
             if let Some(group) = &group {
-                a.parent_receipt(group, &result)?;
+                a.protection_receipt(group, &result)?;
             }
             saved?;
             result.map_err(|(_, e)| e)

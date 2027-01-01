@@ -247,32 +247,6 @@ impl Resident {
         Ok(())
     }
 
-    /// 账户条件单只可在已有方向上减仓，使用与执行腿相同的发送占用和临发复核。
-    pub fn reserve_reduction(
-        &mut self,
-        symbol: &str,
-        order: &crate::engine::Submission,
-    ) -> LedgerResult<u64> {
-        if !matches!(order.offset, "close" | "close_today" | "close_yesterday")
-            || order.parent.is_some()
-            || order
-                .side
-                .is_some_and(|s| s != if order.buy { "SHORT" } else { "LONG" })
-        {
-            return Err(runtime("条件单仅允许减仓"));
-        }
-        // 冻结本方向的减仓余量。对向成交不能释放本方向的额度。
-        let (_, long, short, ..) = self.position_quantities(symbol)?;
-        let held = if order.buy { short } else { long };
-        let budget = SubmissionBudget {
-            managed: None,
-            limit: VolumeLimit::ReduceTo((held - order.quantity).max(0.)),
-            protect: None,
-        };
-        let token = self.ticket();
-        self.reserve(symbol, order, budget, token, 0)?;
-        Ok(token)
-    }
     fn check_budget(&self, symbol: &str, order: &Reservation) -> LedgerResult<()> {
         let (buy, qty, opening) = (order.buy, order.qty, order.opening);
         let position = self.position_quantities(symbol)?;

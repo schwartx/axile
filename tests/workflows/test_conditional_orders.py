@@ -1,4 +1,4 @@
-"""重启后即使无人打开页面，同合约两组必须各退出一次，并保留未保护底仓。"""
+"""重启后即使无人打开页面，同合约两组必须按各自算法退出，并保留未保护底仓。"""
 
 import asyncio
 import json
@@ -9,7 +9,7 @@ from axile.algorithms.algorithm_loading import get_algorithm_directories, set_al
 from axile_protocol import account_pb2 as pb
 from tests.conftest import native_store_call
 from tests.support._business_facts_test_support import rows
-from tests.workflows.test_account_rpc import account_rpc, when_idle
+from tests.workflows.test_account_rpc import account_rpc
 from tests.workflows.test_execution_lifecycle import snapshot
 from tests.workflows.test_virtual_broker import assets
 from tests.workflows.test_virtual_broker import market_push as market_push
@@ -35,6 +35,8 @@ class Strategy:
                     {"kind": "stop_loss", "ticks": stop},
                     {"kind": "exit_at", "trading_minutes": 1}
                 ]}
+                if key == "second":
+                    plan["rules"][-1]["algorithm"] = {"method": "TWAP", "params": {"total_duration": 4, "slices": 2}}
                 api.buy_open(qty, 10, intent=key, protection=plan)
 """
 
@@ -97,7 +99,6 @@ async def activated_groups(stub, clock, portfolio):
 @pytest.mark.usefixtures("strategy")
 async def test_protection_survives_account_restart_without_client_sync(portfolio):
     async with account_rpc(portfolio, scheduled=True) as (stub, _, clock, _):
-        await when_idle(stub.Sync, pb.SyncRequest(facts=[pb.ASSETS]))
         await activated_groups(stub, clock, portfolio)
     history = portfolio.with_name("history.db")
     request = dict(action="export", snapshot=str(history), end_us=1_898_000_000_000_000)
@@ -112,7 +113,7 @@ async def test_protection_survives_account_restart_without_client_sync(portfolio
         audits = sorted(rows(portfolio, "conditional_audit"), key=lambda row: row["group_id"])
         assert [r["group_id"] for r in audits] == ["protected-buy", "second"]
         docs = [json.loads(r["document"]) for r in audits]
-        assert [(len(g["exits"]), g["closed"]) for g in docs] == [(1, 3), (1, 5)]
+        assert [(len(g["exits"]), g["closed"]) for g in docs] == [(1, 3), (2, 5)]
         (base,) = (await assets(stub)).positions
         assert base.volume == 2
         frame = await snapshot(stub, pb.WatchRequest.CONDITIONAL_SUMMARY)

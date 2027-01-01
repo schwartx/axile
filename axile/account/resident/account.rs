@@ -32,18 +32,24 @@ impl Account {
             .map(Arc::as_ref)
             .filter(|s| s.phase() == Phase::Reconciling)
             .collect();
-        let broker = if self.conditional.has_active() || slots.iter().any(|s| s.live()) {
-            self.subscription_broker(
+        let (broker, market) = if self.conditional.has_active() || slots.iter().any(|s| s.live()) {
+            let (broker, state) = self.subscription_broker(
                 recovering.iter().any(|s| s.initializing()),
-                !recovering.is_empty(),
-            )?
+                !recovering.is_empty() || self.conditional.has_active(),
+            )?;
+            (broker, state.market_available())
         } else if let Ok(broker) = self.broker() {
-            broker
+            (broker, true)
         } else {
             return Ok(());
         };
-        // 保护组不依赖策略的委托修复。先合并订阅，订阅失败时仍要继续核对已发出的委托。
-        let revision = self.apply_depth(&mut self.subscriptions.lock().unwrap(), false);
+        // 行情断开时先撤权，交易连接仍可补查已发出的委托。订阅恢复前不能重新授权。
+        let revision = if market {
+            self.apply_depth(&mut self.subscriptions.lock().unwrap(), false)
+        } else {
+            runtime.market_lost();
+            Err(Error::unavailable("行情连接未恢复"))
+        };
         // 迟到的终态或最后一组保护解除也能完成清仓交接，不需要下一次调仓。
         let retiring =
             self.residents.has_retiring() && self.config.lock().unwrap()["is_started"] != true;

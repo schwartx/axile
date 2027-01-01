@@ -213,7 +213,7 @@ impl Driver {
             let obsolete = match &cmd.action {
                 Action::Submit(_) => {
                     let leg = &self.instance(cmd.leg)?.orders;
-                    leg.returned || leg.retiring
+                    leg.returned
                 }
                 Action::Cancel(k, _) => book.session.is_terminal(k),
                 Action::Trades(k) => book

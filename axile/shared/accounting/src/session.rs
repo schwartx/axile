@@ -67,6 +67,7 @@ pub struct Execution {
     pub(crate) blocked_resizes: HashMap<Key, BlockedResize>,
     pub id: Option<String>,
     pub(crate) command_owner: Option<u64>,
+    pub(crate) reductions: HashMap<String, u64>,
     pub interruption: Option<Interruption>,
     // 迟到回报沿用原执行腿及逻辑委托身份。
     pub owned: HashMap<Key, Ownership>,

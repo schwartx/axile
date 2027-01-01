@@ -391,7 +391,7 @@ impl Account {
         &self,
         initializing: bool,
         reconciling: bool,
-    ) -> Result<Arc<Broker>> {
+    ) -> Result<(Arc<Broker>, BrokerState)> {
         // Bootstrap once on explicit registration. An explicit account
         // disconnect must not be undone by a background subscription retry.
         if self.broker().is_err() && initializing {
@@ -416,12 +416,6 @@ impl Account {
             self.maintenance.notify_one();
         }
         self.ready_broker()
-            .and_then(|(broker, state)| {
-                if !state.market_available() {
-                    return Err(Error::unavailable("行情连接未恢复"));
-                }
-                Ok(broker)
-            })
             .inspect_err(|_| self.residents.market_lost())
     }
 

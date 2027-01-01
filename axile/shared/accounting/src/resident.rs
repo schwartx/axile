@@ -365,16 +365,20 @@ impl Resident {
         }
         run.unclaimed.remove(&key);
         // 账户级订单不随当前调仓移交。早到回报与同步回执均按同一笔预留认领。
-        if let Some(r) = run.reservations.get(&key.0).filter(|r| r.leg == 0) {
-            if let Some(order) = &r.managed {
-                self.session.managed.insert(key, order.clone());
-            } else {
-                debug_assert!(!r.opening);
-                self.session.protected_exits.insert(key);
-            }
+        if let Some(managed) = run
+            .reservations
+            .get(&key.0)
+            .and_then(|r| r.managed.as_ref())
+        {
+            self.session.managed.insert(key, managed.clone());
             return;
         }
-        if run.id.is_some() {
+        let reduction =
+            run.reductions.contains_key(&key.0) && run.reservations.contains_key(&key.0);
+        if reduction {
+            self.session.protected_exits.insert(key.clone());
+        }
+        if run.id.is_some() || reduction {
             let mut reserved = run.reservations.get_mut(&key.0);
             if let Some(r) = reserved.as_deref_mut() {
                 if r.leg != 0 && !self.session.identity_conflict {
@@ -655,7 +659,9 @@ impl Resident {
         }
         self.cover_fills();
         self.session.basis = Some(basis);
-        self.set_execution(execution);
+        if execution.is_some() || self.session.execution.reductions.is_empty() {
+            self.set_execution(execution);
+        }
         Ok(true)
     }
 
