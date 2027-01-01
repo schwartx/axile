@@ -12,10 +12,10 @@ mod recording;
 mod slot;
 pub use super::timing::Timer;
 
-use super::{clock::Clock, price::PriceData, Account, Error, Result};
+use super::{clock::Clock, execution::feed::SharedFeed, price::PriceData, Account, Error, Result};
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
-    engine::{Notice, TradingApi},
+    engine::TradingApi,
     market::MarketSchedule,
     resident::PositionQuantities,
 };
@@ -103,8 +103,6 @@ pub struct Checkpoint {
 }
 
 pub(in crate::runtime) enum Event {
-    // 执行任务的协议回执按驱动批次交付，保持同一轮 Future 竞争的顺序。
-    Advance(Vec<Notice>),
     Reconciled {
         day: String,
         position: Option<PositionQuantities>,
@@ -240,14 +238,30 @@ struct Context {
     checkpoint: Option<Value>,
 }
 
+// 每个合约只有一个登记位置。清仓时仍需保留旧归属核单，账户策略使用空键。
+#[derive(Default)]
+struct Participants {
+    binding: Option<host::Entry>,
+    execution: Option<execution::Active>,
+}
+
+impl Participants {
+    fn feed(&self) -> Option<SharedFeed> {
+        Some(self.execution.as_ref()?.leg.feed.clone())
+    }
+
+    fn slot(&self) -> Option<&Arc<Slot>> {
+        self.binding.as_ref()?.slot.as_ref()
+    }
+}
+
 pub(super) struct Runtime {
     account: i64,
     schedule: MarketSchedule,
     ledger: super::Ledger,
     clock: Arc<Clock>,
     pub(super) gate: tokio::sync::RwLock<()>,
-    instances: Mutex<BTreeMap<String, host::Entry>>,
-    executing: Mutex<BTreeMap<String, execution::Active>>,
+    instances: Mutex<BTreeMap<String, Participants>>,
     waiting: Mutex<BTreeMap<String, String>>,
     pub(super) orders: std::sync::atomic::AtomicBool,
     wake: Arc<Notify>,
@@ -272,7 +286,6 @@ impl Runtime {
             orders: Default::default(),
             revision: AtomicU64::new(0),
             instances: Mutex::default(),
-            executing: Default::default(),
             wake: Arc::default(),
             dirty: Arc::default(),
         }
@@ -317,7 +330,17 @@ impl Runtime {
             Timer::at(timer.due_us, timer.expires_us)?;
         }
         let api = TradingApi::assigned(assignment.owner.clone(), assignment.contract());
-        let slot = self.slot(api, checkpoint, plugin.binding.paused);
+        let slot = Arc::new(Slot {
+            ledger: self.ledger.clone(),
+            schedule: self.schedule,
+            state: Mutex::new(State::new(checkpoint, &api, plugin.binding.paused)),
+            api,
+            clock: self.clock.clone(),
+            ready: Condvar::new(),
+            revoked: Notify::new(),
+            wake: self.wake.clone(),
+            dirty: self.dirty.clone(),
+        });
         let worker = slot.clone();
         std::thread::Builder::new()
             .name(format!("resident-{}", slot.api.owner().instance.get()))
@@ -326,26 +349,12 @@ impl Runtime {
         Ok(slot)
     }
 
-    fn slot(&self, api: TradingApi, checkpoint: Checkpoint, paused: bool) -> Arc<Slot> {
-        Arc::new(Slot {
-            ledger: self.ledger.clone(),
-            schedule: self.schedule,
-            state: Mutex::new(State::new(checkpoint, &api, paused)),
-            api,
-            clock: self.clock.clone(),
-            ready: Condvar::new(),
-            revoked: Notify::new(),
-            wake: self.wake.clone(),
-            dirty: self.dirty.clone(),
-        })
-    }
-
     fn slots(&self) -> Vec<Arc<Slot>> {
         self.instances
             .lock()
             .unwrap()
             .values()
-            .filter_map(|e| e.slot.clone())
+            .filter_map(|e| e.slot().cloned())
             .collect()
     }
 
@@ -365,20 +374,26 @@ impl Runtime {
         }
     }
 
-    // 账户策略和组合增强互斥，单合约事件至多有一个接收者。
-    fn recipient(&self, symbol: &str) -> Option<Arc<Slot>> {
+    // 同一帧固定两个接收方。空键是账户策略，单合约退出可以与它同时运行。
+    fn recipients(&self, symbol: &str) -> (Option<SharedFeed>, Option<Arc<Slot>>) {
         let entries = self.instances.lock().unwrap();
-        let lookup = |key: &str| entries.get(key).and_then(|e| e.slot.clone());
-        lookup(symbol).or_else(|| lookup(""))
+        let local = entries.get(symbol);
+        let slot = local
+            .and_then(Participants::slot)
+            .or_else(|| entries.get("").and_then(Participants::slot));
+        (local.and_then(Participants::feed), slot.cloned())
     }
 
-    // 先固定接收者，迟到的实例不能收到更早的行情。
-    pub(in crate::runtime) fn quote_sink(
+    pub(in crate::runtime) fn quote_sinks(
         &self,
         symbol: &str,
-    ) -> Option<impl FnOnce(Arc<PriceData>)> {
-        let slot = self.recipient(symbol).filter(|s| s.listens(symbol))?;
-        Some(move |q| slot.push(Event::Quote(q)))
+        pushed: bool,
+    ) -> (Option<SharedFeed>, Option<impl FnOnce(Arc<PriceData>)>) {
+        let (feed, slot) = self.recipients(symbol);
+        let deliver = slot
+            .filter(|s| pushed && s.listens(symbol))
+            .map(|slot| move |q| slot.push(Event::Quote(q)));
+        (feed, deliver)
     }
 
     pub fn shutdown(&self) {
@@ -397,7 +412,7 @@ impl Runtime {
     }
 
     pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
-        if let Some(slot) = self.recipient(symbol) {
+        if let Some(slot) = self.recipients(symbol).1 {
             slot.withdraw(symbol, cutoff);
         }
         self.refresh();
@@ -406,7 +421,7 @@ impl Runtime {
     pub fn disconnect(&self) {
         let entries = self.instances.lock().unwrap();
         self.revision.fetch_add(1, Ordering::AcqRel);
-        for s in entries.values().filter_map(|e| e.slot.as_ref()) {
+        for s in entries.values().filter_map(Participants::slot) {
             s.disconnect();
         }
         // 最后一个实例退出后，保护组或执行仍可能持有同一份订阅。
@@ -429,7 +444,7 @@ impl Runtime {
     /// Input for validated pushes or recorded events. Snapshots never enter here.
     pub fn publish(&self, symbol: &str, event: Event) {
         if event.symbol().is_none_or(|k| k == symbol) {
-            if let Some(slot) = self.recipient(symbol) {
+            if let Some(slot) = self.recipients(symbol).1 {
                 slot.push(event);
             }
         }

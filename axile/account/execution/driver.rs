@@ -196,9 +196,9 @@ impl Leg {
         Ok(ticket)
     }
 
-    pub fn finish(self, failure: Option<Failure>) {
+    pub fn finish(&self, failure: Option<Failure>) {
         self.run.complete(
-            self.command,
+            self.command.clone(),
             Response::Success(Reply {
                 failure,
                 ..Default::default()
@@ -387,8 +387,7 @@ impl Run {
                 let cmd = Arc::new(cmd);
                 if matches!(cmd.action, Action::Launch) {
                     run.trace_owner(cmd.leg);
-                    let api = run.engine.driver().trading_api(&run.key, cmd.leg)?;
-                    account.plugins.launch(run.clone(), cmd, api)?;
+                    account.plugins.launch(run.clone(), cmd)?;
                 } else {
                     if matches!(cmd.action, Action::Subscribe(_)) {
                         account.progress(&run.key, "executing");

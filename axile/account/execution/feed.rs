@@ -76,7 +76,15 @@ impl Feed {
             self.wake.notify_one();
         }
     }
-    pub(in crate::runtime) fn decision(&self, ticket: u64) -> Option<Arc<PriceData>> {
+    pub(in crate::runtime) fn decision(
+        &self,
+        owner: u64,
+        leg: u64,
+        ticket: u64,
+    ) -> Option<Arc<PriceData>> {
+        if self.engine.owner != owner || self.api.leg() != Some(leg) {
+            return None;
+        }
         self.decisions.get(&ticket).cloned()
     }
     pub(in crate::runtime) fn snapshot(&mut self, q: &PriceData) {

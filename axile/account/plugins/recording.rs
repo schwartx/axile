@@ -6,7 +6,6 @@ use serde_json::json;
 impl Delivery {
     pub(super) fn fact(&self) -> Value {
         match &self.event {
-            Event::Advance(_) => Value::Null,
             Event::Reconciled {
                 day,
                 position,

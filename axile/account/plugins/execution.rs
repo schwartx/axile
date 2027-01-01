@@ -1,224 +1,166 @@
-//! 账户按合约登记算法。只在收发事件时借用执行任务，不让任务结束清除其他实例。
+//! 账户只登记一次执行腿。驱动线程直接交付同批回执，调用插件时不持有登记锁。
 use super::*;
 use crate::runtime::execution::{
     driver::{Leg, Run},
-    feed::{Feed, SharedFeed},
+    feed::Feed,
     native::task::{Task, Yield},
 };
-use axile_accounting::engine::Command;
+use axile_accounting::engine::{Command, Notice};
 
 pub(super) struct Active {
-    owner: u64,
-    slot: Arc<Slot>,
-    feed: SharedFeed,
-    // 取出后释放注册表锁再进入插件。行情仍可写入同一条 Feed。
-    pending: Option<Algorithm>,
-}
-
-struct Algorithm {
-    leg: Leg,
-    task: Task,
-    result: Yield,
-}
-
-impl slot::Handler for Algorithm {
-    fn on_event(&mut self, input: &Delivery, _: &mut Context) -> Result<()> {
-        let Event::Advance(notices) = &input.event else {
-            return Err(Error::internal("无效的执行事件"));
-        };
-        for notice in notices {
-            self.leg.feed.lock().unwrap().forget(notice.ticket);
-            self.task.complete(notice)?;
-        }
-        self.task.wake();
-        self.result = self.task.drive(&mut self.leg)?;
-        Ok(())
-    }
-}
-
-impl Active {
-    fn stop(self) {
-        self.slot.stop();
-        if let Some(mut plugin) = self.pending {
-            plugin.task.stop(&mut plugin.leg);
-        }
-        self.feed.lock().unwrap().close();
-    }
+    pub(super) leg: Arc<Leg>,
+    // 推进插件时暂借任务，行情与下单校验仍能找到执行腿。
+    task: Option<Task>,
 }
 
 impl Runtime {
-    pub(in crate::runtime) fn launch(
-        &self,
-        run: Arc<Run>,
-        command: Arc<Command>,
-        api: TradingApi,
-    ) -> Result<()> {
-        let symbol = command.symbol.clone();
-        let slot = self.slot(api.clone(), Checkpoint::default(), false);
+    pub(in crate::runtime) fn launch(&self, run: Arc<Run>, command: Arc<Command>) -> Result<()> {
+        let api = run.engine.driver().trading_api(&run.key, command.leg)?;
         let feed = Arc::new(Mutex::new(Feed::new(&run, api.clone())));
-        {
-            let mut map = self.executing.lock().unwrap();
-            if map.contains_key(&symbol) {
-                return Err(Error::busy("合约正在执行其他插件"));
-            }
-            map.insert(
-                symbol,
-                Active {
-                    owner: run.engine.owner,
-                    slot: slot.clone(),
-                    feed: feed.clone(),
-                    pending: None,
-                },
-            );
-        }
-        let mut leg = Leg {
+        let mut leg = Arc::new(Leg {
             run: run.clone(),
             command,
             api,
             feed,
-        };
+        });
+        {
+            let mut map = self.instances.lock().unwrap();
+            let p = map.entry(leg.symbol().to_owned()).or_default();
+            if p.execution.is_some() {
+                return Err(Error::busy("合约正在执行其他插件"));
+            }
+            p.execution = Some(Active {
+                leg: leg.clone(),
+                task: None,
+            });
+        }
         let task = run.algorithms.start(&mut leg)?;
-        self.resume(
-            slot,
-            Algorithm {
-                leg,
-                task,
-                result: Yield::Pending,
-            },
-            Vec::new(),
-        )
+        self.resume(leg, task)
     }
 
-    fn resume(&self, slot: Arc<Slot>, mut plugin: Algorithm, notices: Vec<Notice>) -> Result<()> {
-        let _trace =
-            crate::runtime::trace::observe(plugin.leg.run.engine.trace_leg(plugin.leg.command.leg));
-        let symbol = plugin.leg.symbol().to_owned();
-        let result = slot.advance(notices, &mut plugin);
-        plugin
-            .leg
-            .run
-            .algorithms
-            .save(&symbol, plugin.task.memory.clone());
-        if let Err(e) = result {
-            plugin.task.stop(&mut plugin.leg);
-            return Err(e);
+    fn resume(&self, mut leg: Arc<Leg>, mut task: Task) -> Result<()> {
+        let _trace = crate::runtime::trace::observe(leg.run.engine.trace_leg(leg.command.leg));
+        let end = self.clock.time_us().saturating_add(CALLBACK_TIMEOUT_US);
+        let result = task.drive(&mut leg);
+        let symbol = leg.symbol();
+        leg.run.algorithms.save(symbol, task.memory.clone());
+        let result = result?;
+        if self.clock.time_us() >= end {
+            task.stop(&mut leg);
+            return Err(Error::unavailable("插件回调超时"));
         }
-        let mut map = self.executing.lock().unwrap();
-        let current = map
-            .get_mut(&symbol)
-            .filter(|entry| Arc::ptr_eq(&entry.slot, &slot))
+        let mut map = self.instances.lock().unwrap();
+        let p = map
+            .get_mut(symbol)
+            .filter(|p| {
+                p.execution
+                    .as_ref()
+                    .is_some_and(|e| Arc::ptr_eq(&e.leg, &leg))
+            })
             .ok_or_else(|| Error::unavailable("算法实例已切换"))?;
-        match plugin.result {
+        match result {
             Yield::Pending => {
-                plugin.leg.run.control.wake.notify_one();
-                current.pending = Some(plugin);
+                p.execution.as_mut().unwrap().task = Some(task);
+                leg.run.control.wake.notify_one();
             }
             Yield::Finished(issue) => {
-                let entry = map.remove(&symbol).unwrap();
+                p.execution = None;
+                if p.binding.is_none() {
+                    map.remove(symbol);
+                }
                 drop(map);
-                entry.stop();
-                plugin.leg.finish(issue);
+                leg.feed.lock().unwrap().close();
+                leg.finish(issue);
             }
         }
         Ok(())
     }
 
     pub(in crate::runtime) fn advance(&self, owner: u64, notices: Vec<Notice>) -> Result<()> {
-        let (order, mut batches) = {
-            let map = self.executing.lock().unwrap();
-            let owned = map
-                .iter()
-                .filter(|(_, v)| v.owner == owner)
-                .filter_map(|(symbol, v)| Some((symbol, &v.pending.as_ref()?.task)));
-            let mut order = Vec::new();
+        let mut ready = Vec::new();
+        {
+            let map = self.instances.lock().unwrap();
+            let active = map.iter().filter_map(|(symbol, p)| {
+                let e = p.execution.as_ref()?;
+                (e.leg.run.engine.owner == owner).then_some((symbol, e.task.as_ref()?))
+            });
+            // 同一实例的回执连续交付，实例按首条回执的顺序推进。已撤回票据直接忽略。
             let mut batches = BTreeMap::new();
             if !notices.is_empty() {
-                let mut tickets = owned
+                let mut tickets = active
                     .clone()
                     .flat_map(|(s, t)| t.tickets().map(move |id| (id, s)))
                     .collect::<std::collections::HashMap<_, _>>();
                 for n in notices {
-                    // 同一实例按回执顺序推进。撤回的请求可能有迟到回执。
-                    if let Some(symbol) = tickets.remove(&n.ticket) {
-                        let batch = batches.entry(symbol.clone()).or_insert_with(Vec::new);
-                        if batch.is_empty() {
-                            order.push(symbol.clone());
-                        }
-                        batch.push(n);
+                    if let Some(s) = tickets.remove(&n.ticket) {
+                        let index = *batches.entry(s).or_insert_with(|| {
+                            ready.push((s.clone(), Vec::new()));
+                            ready.len() - 1
+                        });
+                        ready[index].1.push(n);
                     }
                 }
             }
-            for (symbol, task) in owned {
-                if !batches.contains_key(symbol) && task.needs_wake() {
-                    order.push(symbol.clone());
+            for (s, t) in active {
+                if !batches.contains_key(s) && t.needs_wake() {
+                    ready.push((s.clone(), Vec::new()));
                 }
             }
-            (order, batches)
-        };
-        // 逐个取出。出错时其余任务仍在账户上，能正常撤回待办并执行 stop。
-        for symbol in order {
-            let (slot, plugin) = {
-                let mut map = self.executing.lock().unwrap();
-                let Some(entry) = map.get_mut(&symbol).filter(|v| v.owner == owner) else {
+        }
+        for (symbol, batch) in ready {
+            let (mut leg, mut task) = {
+                let mut map = self.instances.lock().unwrap();
+                let Some(e) = map
+                    .get_mut(&symbol)
+                    .and_then(|p| p.execution.as_mut())
+                    .filter(|e| e.leg.run.engine.owner == owner)
+                else {
                     continue;
                 };
-                let Some(plugin) = entry.pending.take() else {
-                    continue;
-                };
-                (entry.slot.clone(), plugin)
+                let Some(task) = e.task.take() else { continue };
+                (e.leg.clone(), task)
             };
-            self.resume(slot, plugin, batches.remove(&symbol).unwrap_or_default())?;
+            for n in batch {
+                leg.feed.lock().unwrap().forget(n.ticket);
+                if let Err(err) = task.complete(&n) {
+                    task.stop(&mut leg);
+                    return Err(err);
+                }
+            }
+            task.wake();
+            self.resume(leg, task)?;
         }
         Ok(())
     }
 
     pub(in crate::runtime) fn release(&self, owner: u64) {
-        let stale = self
-            .executing
-            .lock()
-            .unwrap()
-            .extract_if(.., |_, v| v.owner == owner)
-            .map(|(_, v)| v)
-            .collect::<Vec<_>>();
-        for entry in stale {
-            entry.stop();
+        let mut stale = Vec::new();
+        self.instances.lock().unwrap().retain(|_, p| {
+            if let Some(e) = p.execution.take_if(|e| e.leg.run.engine.owner == owner) {
+                stale.push(e);
+            }
+            p.binding.is_some() || p.execution.is_some()
+        });
+        for mut entry in stale {
+            if let Some(mut task) = entry.task {
+                task.stop(&mut entry.leg);
+            }
+            entry.leg.feed.lock().unwrap().close();
         }
     }
 
-    pub(in crate::runtime) fn decision(
-        &self,
-        owner: u64,
-        symbol: &str,
-        leg: u64,
-        ticket: u64,
-    ) -> Option<Arc<PriceData>> {
-        let feed = self
-            .executing
-            .lock()
-            .unwrap()
-            .get(symbol)
-            .filter(|e| e.owner == owner && e.slot.api.leg() == Some(leg))?
-            .feed
-            .clone();
-        let value = feed.lock().unwrap().decision(ticket);
-        value
-    }
-
     pub(in crate::runtime) fn feed(&self, symbol: &str) -> Option<SharedFeed> {
-        self.executing
-            .lock()
-            .unwrap()
-            .get(symbol)
-            .map(|entry| entry.feed.clone())
+        let map = self.instances.lock().unwrap();
+        map.get(symbol)?.feed()
     }
 
     pub(in crate::runtime) fn volume_lost(&self, trades: bool) {
         let feeds = self
-            .executing
+            .instances
             .lock()
             .unwrap()
             .values()
-            .map(|e| e.feed.clone())
+            .filter_map(Participants::feed)
             .collect::<Vec<_>>();
         for feed in feeds {
             feed.lock().unwrap().volume_lost(trades);

@@ -57,8 +57,7 @@ impl Host {
         let at = a.clock.time_us();
         let pushed = !matches!(source, QuoteSource::Query);
         let protected = pushed && a.conditional.has_active();
-        let feed = a.plugins.feed(&q.row.0);
-        let listener = pushed.then(|| a.plugins.quote_sink(&q.row.0)).flatten();
+        let (feed, listener) = a.plugins.quote_sinks(&q.row.0, pushed);
         let validation = ((protected || listener.is_some())
             && !q.valuation_reference
             && q.valid_until_us.is_none_or(|until| at < until)

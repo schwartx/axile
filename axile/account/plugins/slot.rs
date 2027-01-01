@@ -7,13 +7,6 @@ use super::*;
 use mailbox::Mailbox;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-pub(super) trait Handler {
-    fn on_event(&mut self, input: &Delivery, ctx: &mut Context) -> Result<()>;
-    fn persist(&mut self, _checkpoint: &Checkpoint, _generation: u64) -> Result<()> {
-        Ok(())
-    }
-}
-
 pub(super) struct Slot {
     pub ledger: crate::runtime::Ledger,
     pub api: TradingApi,
@@ -71,18 +64,14 @@ pub(super) struct State {
 impl State {
     pub fn new(checkpoint: Checkpoint, api: &TradingApi, paused: bool) -> Self {
         let mut contracts = BTreeMap::<String, Contract>::new();
-        if let Some(symbol) = api.contract().filter(|_| api.leg().is_none()) {
+        if let Some(symbol) = api.contract() {
             contracts.entry(symbol.into()).or_default().subscribed = true;
         }
         Self {
             epoch: 1,
             mailbox: Mailbox::new(checkpoint.processed),
-            barrier: if api.leg().is_some() { 0 } else { u64::MAX },
-            phase: if api.leg().is_some() {
-                Phase::Running
-            } else {
-                Phase::Reconciling
-            },
+            barrier: u64::MAX,
+            phase: Phase::Reconciling,
             paused,
             subscribed: false,
             callback_until: None,
@@ -235,9 +224,7 @@ impl Slot {
         s.contracts.clear();
         s.mailbox.clear();
         self.ready.notify_one();
-        if self.api.leg().is_none() {
-            self.dirty.notify_one();
-        }
+        self.dirty.notify_one();
         self.wake.notify_one();
     }
 

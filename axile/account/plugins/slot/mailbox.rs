@@ -87,38 +87,14 @@ impl Slot {
         self.ready.notify_one();
     }
 
-    pub fn advance(
-        self: &Arc<Self>,
-        notices: Vec<Notice>,
-        plugin: &mut impl Handler,
-    ) -> Result<()> {
-        self.enqueue(
-            &mut self.state.lock().unwrap(),
-            Event::Advance(notices),
-            self.clock.time_us(),
-        );
-        self.drain(plugin)
-    }
-
-    // 同一个串行消费入口。执行任务由账户工作线程推进，独立实例等待下一次推送。
-    pub fn drain(self: &Arc<Self>, plugin: &mut impl Handler) -> Result<()> {
-        let wait = self.api.leg().is_none();
+    pub(super) fn drain(self: &Arc<Self>, plugin: &mut plugin::Adapter) -> Result<()> {
         loop {
             let mut s = self.state.lock().unwrap();
             while s.mailbox.queue.is_empty() && s.live() {
-                if !wait {
-                    return Ok(());
-                }
                 s = self.ready.wait(s).unwrap();
             }
             if !s.live() {
-                return if wait {
-                    Ok(())
-                } else {
-                    Err(Error::unavailable(
-                        s.fault.clone().unwrap_or_else(|| "插件已停止".into()),
-                    ))
-                };
+                return Ok(());
             }
             let pending = s.mailbox.queue.pop_front().unwrap();
             self.deliver(s, pending, plugin)?;

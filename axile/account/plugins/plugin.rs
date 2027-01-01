@@ -51,7 +51,6 @@ impl Adapter {
 
     fn payload(&self, a: &Account, event: &Delivery, slot: &Slot) -> (&'static str, Value) {
         match &event.event {
-            Event::Advance(_) => unreachable!("执行回执由异步任务消费"),
             Event::Reconciled {
                 day,
                 position,
@@ -222,10 +221,8 @@ impl Adapter {
         }
         Ok(())
     }
-}
 
-impl super::slot::Handler for Adapter {
-    fn on_event(&mut self, input: &Delivery, ctx: &mut Context) -> Result<()> {
+    pub(super) fn on_event(&mut self, input: &Delivery, ctx: &mut Context) -> Result<()> {
         let a = self
             .account
             .upgrade()
@@ -233,7 +230,7 @@ impl super::slot::Handler for Adapter {
         Operation::new(a.account_id, self.assignment.owner.clone(), "resident")
             .run(|| self.handle(&a, input, ctx))
     }
-    fn persist(&mut self, checkpoint: &Checkpoint, generation: u64) -> Result<()> {
+    pub(super) fn persist(&mut self, checkpoint: &Checkpoint, generation: u64) -> Result<()> {
         let Some(a) = self.account.upgrade() else {
             return Ok(());
         };
@@ -250,8 +247,7 @@ impl super::slot::Handler for Adapter {
         )?;
         Ok(())
     }
-}
-impl Adapter {
+
     pub(super) fn on_stop(&mut self) {
         self.instance.take();
         if let Some(a) = self.account.upgrade() {

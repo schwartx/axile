@@ -129,7 +129,7 @@ impl Account {
                 .lock()
                 .unwrap()
                 .get(symbol)
-                .map(|e| e.assignment.clone())
+                .and_then(|p| Some(p.binding.as_ref()?.assignment.clone()))
             else {
                 continue;
             };

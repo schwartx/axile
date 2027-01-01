@@ -81,7 +81,8 @@ pub(super) struct Entry {
 
 impl Runtime {
     pub(in crate::runtime) fn stop_for_clear(&self) {
-        for entry in self.instances.lock().unwrap().values_mut() {
+        let mut entries = self.instances.lock().unwrap();
+        for entry in entries.values_mut().filter_map(|p| p.binding.as_mut()) {
             Arc::make_mut(&mut entry.assignment).retiring = true;
         }
     }
@@ -90,10 +91,11 @@ impl Runtime {
             .lock()
             .unwrap()
             .values()
-            .any(|entry| entry.assignment.retiring)
+            .any(|p| p.binding.as_ref().is_some_and(|e| e.assignment.retiring))
     }
     pub(in crate::runtime) fn disarm(&self) {
-        for entry in self.instances.lock().unwrap().values_mut() {
+        let mut entries = self.instances.lock().unwrap();
+        for entry in entries.values_mut().filter_map(|p| p.binding.as_mut()) {
             if let Some(handle) = entry.slot.take() {
                 handle.stop();
             }
@@ -105,6 +107,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .get(&a.symbol)
+            .and_then(|p| p.binding.as_ref())
             .filter(|e| !e.assignment.retiring && e.assignment.owner == a.owner)
             .and_then(|e| e.slot.as_ref())
             .is_some_and(|h| h.api.owner().instance.get() == generation && h.live())
@@ -112,12 +115,14 @@ impl Runtime {
 
     pub(super) fn collect_failures(&self) {
         let mut failed = Vec::new();
-        for entry in self.instances.lock().unwrap().values_mut() {
+        let mut entries = self.instances.lock().unwrap();
+        for entry in entries.values_mut().filter_map(|p| p.binding.as_mut()) {
             if let Some(slot) = entry.slot.take_if(|s| !s.live()) {
                 entry.failed = Some(slot.health());
                 failed.push(slot);
             }
         }
+        drop(entries);
         for slot in failed {
             slot.report_failure();
         }
@@ -128,7 +133,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .values()
-            .map(|e| e.assignment.clone())
+            .filter_map(|p| Some(p.binding.as_ref()?.assignment.clone()))
             .collect()
     }
 }
@@ -243,11 +248,20 @@ impl Account {
 
     pub(super) fn retire_resident(&self, a: &Assignment) -> Result<()> {
         store::retire(&self.path, self.account_id, &a.owner)?;
-        if let Some(e) = self.plugins.instances.lock().unwrap().remove(&a.symbol) {
-            if let Some(h) = e.slot {
+        let mut entries = self.plugins.instances.lock().unwrap();
+        if let Some(p) = entries.get_mut(&a.symbol) {
+            if let Some(h) = p
+                .binding
+                .take_if(|e| e.assignment.owner == a.owner)
+                .and_then(|e| e.slot)
+            {
                 h.stop();
             }
+            if p.binding.is_none() && p.execution.is_none() {
+                entries.remove(&a.symbol);
+            }
         }
+        drop(entries);
         self.notify(Topic::Basic);
         Ok(())
     }
@@ -263,7 +277,10 @@ impl Account {
             let checkpoint: Option<Checkpoint> = serde_json::from_value(row["checkpoint"].clone())?;
             saved.insert(a.symbol.clone(), (a, checkpoint));
         }
-        self.plugins.instances.lock().unwrap().retain(|s, e| {
+        self.plugins.instances.lock().unwrap().retain(|s, p| {
+            let Some(e) = &mut p.binding else {
+                return p.execution.is_some();
+            };
             let keep = saved.get(s).is_some_and(|(a, _)| {
                 a.owner == e.assignment.owner && a.retiring == e.assignment.retiring
             });
@@ -272,7 +289,10 @@ impl Account {
                     h.stop();
                 }
             }
-            keep
+            if !keep {
+                p.binding = None;
+            }
+            keep || p.execution.is_some()
         });
         for (key, binding) in d.bindings() {
             let symbol = key.to_owned();
@@ -296,16 +316,20 @@ impl Account {
             if entries.iter().any(|(key, e)| {
                 key != &symbol
                     && (key.is_empty() || symbol.is_empty())
-                    && e.slot.as_ref().is_some_and(|s| s.live())
+                    && e.slot().is_some_and(|s| s.live())
             }) {
                 return Err(Error::busy("独立策略和组合增强不能同时运行"));
             }
-            let entry = entries.entry(symbol.clone()).or_insert_with(|| Entry {
-                assignment: Arc::new(assignment),
-                slot: None,
-                failed: None,
-                error: None,
-            });
+            let entry = entries
+                .entry(symbol)
+                .or_default()
+                .binding
+                .get_or_insert_with(|| Entry {
+                    assignment: Arc::new(assignment),
+                    slot: None,
+                    failed: None,
+                    error: None,
+                });
             if !enabled || entry.assignment.retiring {
                 continue;
             }
@@ -353,7 +377,7 @@ impl Account {
         {
             let entries = self.plugins.instances.lock().unwrap();
             for (symbol, binding) in decision.bindings() {
-                let entry = entries.get(symbol);
+                let entry = entries.get(symbol).and_then(|p| p.binding.as_ref());
                 rows.insert(symbol, json!({
                     "symbol": symbol, "plugin": binding.plugin,
                     "owner": entry.map(|e| &e.assignment.owner),

@@ -15,7 +15,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-impl Execution for Leg {
+impl Execution for Arc<Leg> {
     fn now(&self) -> f64 {
         Leg::now(self)
     }
@@ -168,7 +168,7 @@ impl Plans {
         self.plans.lock().unwrap().insert(symbol.into(), plan);
         Ok(exercise)
     }
-    pub(in crate::runtime) fn start(&self, leg: &mut Leg) -> Result<Task> {
+    pub(in crate::runtime) fn start(&self, leg: &mut Arc<Leg>) -> Result<Task> {
         let plan = self.plans.lock().unwrap().get(leg.symbol()).cloned();
         let Some(plan) = plan else {
             return Err(Error::invalid("算法插件尚未准备"));

@@ -30,7 +30,7 @@ impl Slot {
         self: &Arc<Self>,
         mut s: std::sync::MutexGuard<'_, State>,
         mut input: Delivery,
-        plugin: &mut impl Handler,
+        plugin: &mut plugin::Adapter,
     ) -> Result<()> {
         let mut epoch = input.epoch;
         let previous = s.checkpoint.processed;
@@ -62,10 +62,7 @@ impl Slot {
         s.callback_until = Some(start.saturating_add(CALLBACK_TIMEOUT_US));
         let disarmed = matches!(input.event, Event::Timer { .. }).then(|| s.checkpoint.clone());
         drop(s);
-        let persistent = self.api.leg().is_none();
-        if persistent {
-            self.wake.notify_one();
-        }
+        self.wake.notify_one();
         if let Some(c) = disarmed {
             self.host_call(|| plugin.persist(&c, self.api.owner().instance.get()))??;
         }
@@ -93,10 +90,6 @@ impl Slot {
         }
         if self.clock.time_us() >= end {
             return Err(Error::unavailable("插件回调超时"));
-        }
-        // 单轮任务的进度和停止由 Driver 负责，不写常驻检查点，也不唤醒常驻计时器。
-        if !persistent {
-            return Ok(());
         }
         let committed = input.epoch == s.epoch;
         let durable = s.commit(&input, context, committed)?;
