@@ -82,7 +82,7 @@ impl Book {
         for g in self
             .groups
             .values()
-            .filter(|g| &g.symbol == symbol && g.clear_id.is_empty())
+            .filter(|g| &g.symbol == symbol && g.can_monitor())
         {
             if g.winner.is_some() {
                 wake |=

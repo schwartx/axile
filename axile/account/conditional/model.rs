@@ -465,6 +465,8 @@ impl Group {
             if !self.blocked() {
                 self.log(now, "清仓结束后仍有同向持仓，恢复保护并重新核对可平数量");
             }
+            // 清仓期间暂停了本组的时钟调度，交还余仓时立即补判已到期的规则。
+            self.evaluate(now, None);
             return;
         }
         // 只消除已经由清仓解决的余量风险，不能覆盖回报冲突或未知发送。
@@ -594,7 +596,7 @@ impl Group {
             || (if f.opening {
                 self.opened + f.quantity > self.entry_limit + EPS
             } else {
-                f.quantity > self.allocated() + EPS
+                f.quantity > self.pending.min(self.allocated()) + EPS
             })
         {
             self.block(now, "成交身份或数量异常");
@@ -644,7 +646,7 @@ impl Group {
         }
     }
     // 数量缺口可以阻止新的平仓，但不应阻止锁定触发、撤销自己的剩余开仓。
-    fn can_monitor(&self) -> bool {
+    pub(super) fn can_monitor(&self) -> bool {
         self.active() && self.clear_id.is_empty() && self.reason.is_empty()
     }
     // 撤余、退出与过期共用账户时钟。未成交的定时退出到点也要撤销主单。

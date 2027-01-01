@@ -213,10 +213,16 @@ impl Broker {
     ) -> Result<BTreeMap<String, String>> {
         let mut failed = BTreeMap::new();
         for key in keys {
-            // 终态已确认后只补逐笔，不能用在途快照覆盖终态。
-            let fills_only = a.ledger.read(|b| {
-                !b.session.missing(&key) && (b.session.is_terminal(&key) || b.missing_trades(&key))
-            });
+            // 等待查询槽期间可能已收到回报。核清的终态不查，终态缺逐笔只补逐笔。
+            let fills_only = {
+                let b = a.ledger.lock();
+                let known = !b.session.missing(&key);
+                let terminal = b.session.is_terminal(&key);
+                if known && terminal && b.account.order_ready(&key) {
+                    continue;
+                }
+                known && (terminal || b.missing_trades(&key))
+            };
             let repair = || {
                 if !fills_only {
                     self.reconcile_order(&key, None)?;
