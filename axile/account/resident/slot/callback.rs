@@ -29,15 +29,11 @@ impl Slot {
     pub(super) fn deliver(
         self: &Arc<Self>,
         mut s: std::sync::MutexGuard<'_, State>,
-        pending: Pending,
+        mut input: Delivery,
         plugin: &mut plugin::Adapter,
     ) -> Result<()> {
-        let Pending {
-            mut input,
-            mut epoch,
-            receipt,
-        } = pending;
-        let delivery_epoch = epoch;
+        let mut epoch = input.epoch;
+        let previous = s.checkpoint.processed;
         let start = self.clock.time_us();
         let mut expires_us = None;
         match &mut input.event {
@@ -55,13 +51,11 @@ impl Slot {
                     epoch = 0;
                 }
             }
-            Event::Reconciled { checkpoint, .. } => {
-                *checkpoint = s.checkpoint.clone();
-                epoch = 0;
-            }
-            Event::Stale(_) | Event::Connection(_) | Event::Position(None) | Event::Paused => {
-                epoch = 0
-            }
+            Event::Reconciled { .. }
+            | Event::Stale(_)
+            | Event::Connection(_)
+            | Event::Position(None)
+            | Event::Paused => epoch = 0,
             _ => (),
         }
         s.callback_until = Some(start.saturating_add(CALLBACK_TIMEOUT_US));
@@ -72,9 +66,8 @@ impl Slot {
             self.host_call(|| plugin.persist(&c, self.generation))??;
         }
         let mut context = Context {
-            delivery_epoch,
             slot: self.clone(),
-            permit: receipt.unwrap_or_else(|| Permit {
+            permit: input.receipt.take().unwrap_or_else(|| Permit {
                 slot: Arc::downgrade(self),
                 sequence: input.sequence,
                 target: None,
@@ -97,7 +90,7 @@ impl Slot {
         if self.clock.time_us() >= end {
             return Err(Error::unavailable("常驻插件超时"));
         }
-        let committed = delivery_epoch == s.epoch;
+        let committed = input.epoch == s.epoch;
         let durable = s.commit(&input, context, committed)?;
         // 串行回调已结束，此时旧授权只能存在于队列、回执或未触发的计时器中。
         if s.prune && (s.mailbox.depth() == 0 || input.sequence % CAPACITY as u64 == 0) {
@@ -114,7 +107,7 @@ impl Slot {
             plugin.persist(&c, self.generation)?;
         }
         self.wake.notify_one();
-        self.record(&input, committed);
+        self.record(&input, previous, committed);
         Ok(())
     }
 }

@@ -12,7 +12,7 @@ use serde_json::json;
 pub(super) struct Adapter {
     account: Weak<Account>,
     pub(super) assignment: Arc<Assignment>,
-    binding: Binding,
+    pub(super) binding: Binding,
     instance: Option<native::Instance>,
 }
 
@@ -49,15 +49,16 @@ impl Adapter {
         Ok(())
     }
 
-    fn payload(&self, a: &Account, event: &Delivery) -> (&'static str, Value) {
+    fn payload(&self, a: &Account, event: &Delivery, slot: &Slot) -> (&'static str, Value) {
         match &event.event {
             Event::Reconciled {
                 day,
                 position,
                 positions,
                 open,
-                checkpoint,
             } => {
+                // 同一实例串行消费，在交付时读取前一回调已提交的检查点。
+                let checkpoint = slot.state.lock().unwrap().checkpoint.clone();
                 let book = a.ledger.lock();
                 let orders = open
                     .iter()
@@ -110,7 +111,7 @@ impl Adapter {
         ) {
             a.notify(Topic::Basic);
         }
-        let (kind, data) = self.payload(a, event);
+        let (kind, data) = self.payload(a, event, &ctx.slot);
         let message = json!({"kind":kind,"data":data,"sequence":event.sequence,"time_us":event.time_us,
             "symbol":symbol,"owner":self.assignment.owner,"base":self.assignment.base});
         let commands = self
@@ -138,18 +139,8 @@ impl Adapter {
                     symbol
                 }
             });
-            let check = |key: &str| {
-                if key.is_empty() || key.len() > 128 {
-                    return Err(Error::invalid("计时器标识无效"));
-                }
-                if key.starts_with("__axile_") {
-                    Err(Error::invalid("计时器标识由宿主保留"))
-                } else {
-                    Ok(())
-                }
-            };
             let mut arm = |key: String, when: When, expires| {
-                check(&key)?;
+                check_timer_key(&key)?;
                 let timer = when.resolve(a.market_schedule, target, event.time_us, expires)?;
                 ctx.timers.insert(key, Some(timer));
                 Ok::<_, Error>(())
@@ -178,7 +169,7 @@ impl Adapter {
                     arm(key, When::Minutes(minutes), Some(cutoff_us))?;
                 }
                 Command::CancelTimer { key } => {
-                    check(&key)?;
+                    check_timer_key(&key)?;
                     ctx.timers.insert(key, None);
                 }
                 Command::Checkpoint { payload } => ctx.checkpoint = Some(payload),
@@ -207,11 +198,11 @@ impl Adapter {
                     let result = match ctx.slot.host_call(|| match command {
                         Command::Subscribe { symbols } => ctx
                             .slot
-                            .subscribe(symbols, true, ctx.delivery_epoch)
+                            .subscribe(symbols, true, event.epoch)
                             .map(|v| json!({"subscriptions":v})),
                         Command::Unsubscribe { symbols } => ctx
                             .slot
-                            .subscribe(symbols, false, ctx.delivery_epoch)
+                            .subscribe(symbols, false, event.epoch)
                             .map(|v| json!({"subscriptions":v})),
                         cmd => port.execute(cmd),
                     })? {

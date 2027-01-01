@@ -2,17 +2,11 @@
 //! permission transitions share the instance lock, never held over plugin code.
 use super::*;
 
-pub(super) struct Pending {
-    pub(super) input: Delivery,
-    pub(super) epoch: u64,
-    pub(super) receipt: Option<Permit>,
-}
-
 #[derive(Default)]
 pub(super) struct Mailbox {
     pub(super) sequence: u64,
     pub(super) peak: usize,
-    queue: VecDeque<Pending>,
+    queue: VecDeque<Delivery>,
     // Includes the in-flight callback until its checkpoint is committed.
     pub(super) queued_timers: std::collections::BTreeSet<String>,
 }
@@ -33,7 +27,7 @@ impl Mailbox {
             .iter()
             .fold((u64::MAX, i64::MAX), |(seq, due), p| match &p.receipt {
                 Some(r) => (seq.min(r.sequence), due.min(r.due_us.unwrap_or(i64::MAX))),
-                None => (seq.min(p.input.sequence), due),
+                None => (seq.min(p.sequence), due),
             })
     }
     pub(super) fn clear(&mut self) {
@@ -42,7 +36,7 @@ impl Mailbox {
     }
     pub(super) fn discard_timers(&mut self, cancel: impl Fn(&str) -> bool) {
         self.queue.retain(|p| {
-            if let Event::Timer { key, .. } = &p.input.event {
+            if let Event::Timer { key, .. } = &p.event {
                 if cancel(key) {
                     self.queued_timers.remove(key);
                     return false;
@@ -79,17 +73,15 @@ impl Slot {
             return;
         }
         mailbox.sequence += 1;
-        mailbox.queue.push_back(Pending {
+        mailbox.queue.push_back(Delivery {
             epoch: receipt
                 .as_ref()
                 .filter(|p| p.epoch != 0)
                 .map_or(s.epoch, |p| p.epoch),
             receipt,
-            input: Delivery {
-                sequence: mailbox.sequence,
-                time_us: now,
-                event,
-            },
+            sequence: mailbox.sequence,
+            time_us: now,
+            event,
         });
         mailbox.peak = mailbox.peak.max(mailbox.queue.len());
         self.ready.notify_one();

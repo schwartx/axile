@@ -11,9 +11,8 @@ impl Delivery {
                 position,
                 positions,
                 open,
-                checkpoint,
             } => json!({
-                "day":day,"positions":positions,"position":position,"restored":checkpoint.processed,
+                "day":day,"positions":positions,"position":position,
                 "orders":open.iter().map(|o|&o.key.1).collect::<Vec<_>>()
             }),
             Event::Connection(connected) => json!({"connected":connected}),
@@ -65,14 +64,18 @@ impl Slot {
         }
     }
 
-    pub fn record(&self, input: &Delivery, committed: bool) {
+    pub fn record(&self, input: &Delivery, previous: u64, committed: bool) {
         let Some(replay) = self.ledger.replay() else {
             return;
         };
         replay.observe("/resident", |_| {
+            let mut fact = input.fact();
+            if matches!(input.event, Event::Reconciled { .. }) {
+                fact["restored"] = json!(previous);
+            }
             Some(json!({
                 "instance":self.assignment.owner,"symbol":self.assignment.symbol,"generation":self.generation,
-                "sequence":input.sequence,"time_us":input.time_us,"event":input.fact(),"committed":committed
+                "sequence":input.sequence,"time_us":input.time_us,"event":fact,"committed":committed
             }))
         });
     }

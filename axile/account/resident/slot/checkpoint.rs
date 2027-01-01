@@ -49,9 +49,6 @@ impl State {
             }
         }
         saved.processed = input.sequence;
-        if let Event::Reconciled { day, .. } = &input.event {
-            saved.day.clone_from(day);
-        }
         if let Some(value) = context.checkpoint {
             saved.payload = value;
         }

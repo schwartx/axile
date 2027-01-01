@@ -280,10 +280,9 @@ impl Account {
             }
             keep
         });
-        for (key, b) in d.bindings() {
+        for (key, binding) in d.bindings() {
             let symbol = key.to_owned();
-            let binding = b;
-            let (assignment, mut checkpoint) = match saved.remove(&symbol) {
+            let (assignment, checkpoint) = match saved.remove(&symbol) {
                 Some((a, c))
                     if a.plugin == binding.plugin
                         && (a.base.is_some() == (d.mode == Mode::Portfolio)) =>
@@ -331,9 +330,6 @@ impl Account {
                 }
                 continue;
             }
-            if let Some(c) = checkpoint.as_mut() {
-                c.paused = binding.paused;
-            }
             let plugin = super::plugin::Adapter::new(
                 self.owner.clone(),
                 entry.assignment.clone(),
@@ -341,9 +337,6 @@ impl Account {
             );
             match self.residents.start(checkpoint, plugin) {
                 Ok(h) => {
-                    if binding.paused {
-                        h.pause(true)?;
-                    }
                     entry.slot = Some(h);
                     entry.error = None;
                 }

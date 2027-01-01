@@ -39,6 +39,16 @@ fn valid_symbol(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.contains([':', '\0']) && !s.contains(char::is_whitespace)
 }
 
+fn check_timer_key(key: &str) -> Result<()> {
+    if key.is_empty() || key.len() > 128 {
+        return Err(Error::invalid("计时器标识无效"));
+    }
+    if key.starts_with("__axile_") {
+        return Err(Error::invalid("计时器标识由宿主保留"));
+    }
+    Ok(())
+}
+
 const CAPACITY: usize = 1024;
 const QUOTE_TIMEOUT_US: i64 = 30_000_000;
 const CALLBACK_TIMEOUT_US: i64 = 5_000_000;
@@ -85,12 +95,9 @@ pub struct Health {
 pub struct Checkpoint {
     pub account: Option<i64>,
     pub role: Role,
-    pub day: String,
     pub id: String,
     pub symbol: String,
     pub processed: u64,
-    #[serde(default)]
-    pub paused: bool,
     pub payload: Value,
     pub timers: BTreeMap<String, Timer>,
     // 跟随授权单独持久化，插件检查点不能覆盖条件单提交的截止时间。
@@ -98,19 +105,17 @@ pub struct Checkpoint {
     pub timer_cutoffs: BTreeMap<String, i64>,
 }
 
-#[derive(Clone)]
 pub enum Event {
     Reconciled {
         day: String,
         position: Option<PositionQuantities>,
         positions: BTreeMap<String, PositionQuantities>,
         open: Vec<OrderRow>,
-        checkpoint: Arc<Checkpoint>,
     },
     Connection(bool),
     Quote(Arc<PriceData>),
-    Order(Arc<OrderRow>),
-    Fill(Arc<TradeRow>),
+    Order(Box<OrderRow>),
+    Fill(Box<TradeRow>),
     Position(Option<(String, PositionQuantities)>),
 
     Target {
@@ -148,8 +153,9 @@ impl Event {
     }
 }
 
-#[derive(Clone)]
-pub struct Delivery {
+struct Delivery {
+    epoch: u64,
+    receipt: Option<Permit>,
     pub sequence: u64,
     pub time_us: i64,
     pub event: Event,
@@ -225,7 +231,6 @@ impl Permit {
 }
 
 struct Context {
-    delivery_epoch: u64,
     permit: Permit,
     slot: Arc<Slot>,
     timers: BTreeMap<String, Option<Timer>>,
@@ -297,14 +302,12 @@ impl Runtime {
             return Err(Error::invalid("常驻检查点不属于当前插件或合约"));
         }
         for (key, timer) in &checkpoint.timers {
-            if key.is_empty() || key.len() > 128 {
-                return Err(Error::invalid("检查点计时器无效"));
-            }
+            check_timer_key(key)?;
             Timer::at(timer.due_us, timer.expires_us)?;
         }
         let slot = Arc::new(Slot {
             ledger: self.ledger.clone(),
-            state: Mutex::new(State::new(checkpoint, &assignment)),
+            state: Mutex::new(State::new(checkpoint, &assignment, plugin.binding.paused)),
             assignment,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             clock: self.clock.clone(),
@@ -451,8 +454,8 @@ impl Report {
         let orders = changes
             .orders
             .into_iter()
-            .map(|o| Event::Order(Arc::new(o)));
-        let fills = changes.fills.into_iter().map(|f| Event::Fill(Arc::new(f)));
+            .map(|o| Event::Order(Box::new(o)));
+        let fills = changes.fills.into_iter().map(|f| Event::Fill(Box::new(f)));
         let positions = changes
             .positions
             .into_iter()

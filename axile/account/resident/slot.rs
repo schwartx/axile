@@ -4,7 +4,7 @@ mod callback;
 mod checkpoint;
 mod mailbox;
 use super::*;
-use mailbox::{Mailbox, Pending};
+use mailbox::Mailbox;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub(super) struct Slot {
@@ -46,6 +46,7 @@ pub(super) struct State {
     mailbox: Mailbox,
     barrier: u64,
     phase: Phase,
+    paused: bool,
     subscribed: bool,
     callback_until: Option<i64>,
     prune: bool,
@@ -56,7 +57,7 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(mut checkpoint: Checkpoint, assignment: &host::Assignment) -> Self {
+    pub fn new(mut checkpoint: Checkpoint, assignment: &host::Assignment, paused: bool) -> Self {
         let mut contracts = BTreeMap::<String, Contract>::new();
         if let Some(symbol) = assignment.contract() {
             contracts.entry(symbol.into()).or_default().subscribed = true;
@@ -69,6 +70,7 @@ impl State {
             mailbox: Mailbox::new(checkpoint.processed),
             barrier: u64::MAX,
             phase: Phase::Reconciling,
+            paused,
             subscribed: false,
             callback_until: None,
             prune: contracts.values().any(|c| !c.subscribed),
@@ -363,13 +365,14 @@ impl Slot {
                 (None, all)
             }
         };
+        let open = book.session.active(contract, true);
         let mut s = self.state.lock().unwrap();
         if s.phase != Phase::Reconciling {
             return true;
         }
         let now = self.clock.time_us();
         self.revoke(&mut s);
-        s.phase = if s.checkpoint.paused {
+        s.phase = if s.paused {
             Phase::Paused
         } else {
             Phase::Running
@@ -377,7 +380,6 @@ impl Slot {
         for q in s.contracts.values_mut().filter(|c| c.subscribed) {
             q.stale_at = Some(now.saturating_add(QUOTE_TIMEOUT_US));
         }
-        let checkpoint = s.checkpoint.clone();
         if !s.subscribed {
             s.subscribed = true;
             self.enqueue(&mut s, Event::Connection(true), now);
@@ -388,8 +390,7 @@ impl Slot {
                 day: book.current_trading_day().into(),
                 position,
                 positions,
-                open: book.session.active(contract, true),
-                checkpoint,
+                open,
             },
             now,
         );
@@ -403,11 +404,11 @@ impl Slot {
         if !s.live() {
             return Err(Error::unavailable("常驻实例已退出"));
         }
-        if s.checkpoint.paused == pause {
+        if s.paused == pause {
             return Ok(());
         }
         self.revoke(&mut s);
-        Arc::make_mut(&mut s.checkpoint).paused = pause;
+        s.paused = pause;
         if s.synchronized() {
             s.phase = if pause { Phase::Paused } else { Phase::Running };
         }

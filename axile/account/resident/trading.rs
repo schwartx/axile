@@ -383,7 +383,6 @@ impl Port<'_> {
         let owner = &self.assignment.owner;
         let symbol = self.symbol;
         let opening = sub.offset == "open";
-        let (contract, multiplier) = pricing::submission_contract(a, sub, p.instrument.as_ref())?;
         let session = a
             .risk
             .primary()
@@ -391,6 +390,7 @@ impl Port<'_> {
         let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
         let _gate = a.residents.gate.blocking_read();
         self.check(opening)?;
+        let (contract, multiplier) = pricing::submission_contract(a, sub, p.instrument.as_ref())?;
         let (ticket, day) = {
             let mut book = a.ledger.lock();
             let token = p
