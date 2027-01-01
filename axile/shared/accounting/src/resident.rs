@@ -244,14 +244,6 @@ impl Resident {
         )
     }
 
-    /// 部分成交和终态都可能先于逐笔到达。按单查询，避免逐帧扫描账户全部委托。
-    pub fn missing_trades(&self, key: &Key) -> bool {
-        self.account
-            .orders
-            .get(key)
-            .is_some_and(|order| order.read().gap() == Some(crate::order_state::Gap::Trades))
-    }
-
     /// 回报消失和缺逐笔可能指向同一笔委托。只补查调用方负责的合约。
     pub fn order_gaps(&self, includes: impl Fn(&str) -> bool) -> std::collections::BTreeSet<Key> {
         self.session
@@ -364,24 +356,18 @@ impl Resident {
                 });
         }
         run.unclaimed.remove(&key);
-        // 账户级订单不随当前调仓移交。早到回报与同步回执均按同一笔预留认领。
-        if let Some(managed) = run
-            .reservations
-            .get(&key.0)
-            .and_then(|r| r.managed.as_ref())
-        {
-            self.session.managed.insert(key, managed.clone());
+        // 主单和减仓单共享预留归属。带执行腿的委托还要计入 Driver 的在途量。
+        let reserved = run.reservations.get(&key.0);
+        if let Some(order) = reserved.and_then(|r| r.managed.as_ref()) {
+            self.session.managed.insert(key.clone(), order.clone());
+        }
+        if reserved.is_some_and(|r| r.leg == 0) {
             return;
         }
-        let reduction =
-            run.reductions.contains_key(&key.0) && run.reservations.contains_key(&key.0);
-        if reduction {
-            self.session.protected_exits.insert(key.clone());
-        }
-        if run.id.is_some() || reduction {
+        if run.id.is_some() || reserved.is_some() && run.reductions.contains_key(&key.0) {
             let mut reserved = run.reservations.get_mut(&key.0);
             if let Some(r) = reserved.as_deref_mut() {
-                if r.leg != 0 && !self.session.identity_conflict {
+                if !self.session.identity_conflict {
                     for (id, reference) in r.early_traces.drain(..) {
                         if id == key.1 {
                             self.session.resolved_traces.push((reference, r.leg));

@@ -360,12 +360,6 @@ impl Quota {
         self.ready.insert(key);
         key
     }
-    pub fn queued_for(&self, key: Ticket, id: &str, op: &str, symbol: Option<&str>) -> bool {
-        self.queue
-            .get(&key)
-            .is_some_and(|e| e.matches(id, op, symbol))
-    }
-
     pub fn waiting_entries(
         &self,
     ) -> impl ExactSizeIterator<Item = (&str, &Request, Option<&(i64, Hit)>)> {

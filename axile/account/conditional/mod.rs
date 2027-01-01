@@ -3,12 +3,7 @@ mod coordination;
 mod dispatch;
 mod model;
 mod worker;
-use super::{
-    broker::{SendFailure, SendResult},
-    pb,
-    price::PriceData,
-    Account, Error, Result, Topic,
-};
+use super::{pb, price::PriceData, Account, Error, Result, Topic};
 use axile_accounting::resident::Resident;
 use axile_storage::conditional as store;
 pub(in crate::runtime) use model::ExitRules;
@@ -18,7 +13,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
     },
 };
 use store::{Allocation, Allocations};
@@ -102,29 +97,18 @@ impl Book {
             allocations,
             ..Default::default()
         };
-        // 只有最后一次发送可能尚未取得柜台编号。
-        let restore_group = |data: &str| -> Result<Group> {
-            let g: Group = serde_json::from_str(data)?;
-            for (i, e) in g.exits.iter().enumerate() {
-                if (!e.terminal && (e.not_sent || e.order_id.is_none() && i + 1 != g.exits.len()))
-                    || (e.terminal
-                        && !e.not_sent
-                        && e.order_id.as_deref().is_none_or(str::is_empty))
-                {
-                    return Err(Error::unavailable("保护退出记录与委托终态不一致，禁止恢复"));
-                }
-            }
-            Ok(g)
-        };
         for (data, staged) in groups {
-            let g = restore_group(&data)?;
+            let g: Group = serde_json::from_str(&data)?;
             b.allocation(&g.side())?;
-            // 暂存决策需走正式提交，连同策略撤权时间一起落库。
-            if let Some(data) = staged {
-                let next = restore_group(&data)?;
-                if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
-                    return Err(Error::unavailable("保护决策与原组不一致，禁止恢复"));
-                }
+            let mut next: Group = match staged {
+                Some(doc) => serde_json::from_str(&doc)?,
+                None => g.clone(),
+            };
+            if next.id != g.id || next.revision != g.revision || next.side() != g.side() {
+                return Err(Error::unavailable("保护决策与原组不一致，禁止恢复"));
+            }
+            next.apply_receipt(path, id)?;
+            if next != g {
                 b.unsaved.push(next);
             }
             b.updated = b.updated.max(g.events.last().map_or(0, |e| e.at));
@@ -360,10 +344,7 @@ impl<'a> Writer<'a> {
                     b.waits.remove(&g.id);
                 }
                 // 主单和每一笔退出共用回执屏障。同步推送先入账，回执交接后再核对。
-                if b.groups
-                    .get(&g.id)
-                    .map_or(!g.entry_done, |old| g.exits.len() > old.exits.len())
-                {
+                if !g.entry_done && !b.groups.contains_key(&g.id) {
                     b.sending.insert(g.id.clone());
                 }
                 b.resume_prices(a, &g);
@@ -454,21 +435,57 @@ impl Engine {
     }
 }
 
-impl Book {
-    fn claim_exits(&self, account_key: &str, ledger: &mut Resident, symbol: &str) -> Result<()> {
-        let mut exits = Vec::new();
-        for g in self.groups.values().filter(|g| g.symbol == symbol) {
-            for exit in g.live_exits() {
-                let unknown = || Error::unavailable("保护退出委托归属尚未核清");
-                if g.winner.is_none() || g.bound_key != account_key {
-                    return Err(unknown());
-                }
-                let key = (g.symbol.clone(), exit.order_id.clone().ok_or_else(unknown)?);
-                exits.push((key, exit.id.as_str(), g.long, exit.quantity));
+impl Group {
+    // 委托号、拒单和发送结果只读账户记录。每次最多一笔回执尚未计入份额。
+    fn apply_receipt(&mut self, path: &str, account: i64) -> Result<bool> {
+        let entry = !self.entry_done && self.parent.is_empty();
+        let (owner, key) = if entry {
+            (self.execution.clone(), self.entry_key.clone())
+        } else if let Some(key) = self.exit_key() {
+            (format!("exit:{}", self.id), key)
+        } else {
+            return Ok(false);
+        };
+        let Some(row) = axile_storage::resident::order(path, account, &owner, &key)? else {
+            if entry && !key.is_empty() {
+                return Err(Error::unavailable("缺少主单发送依据"));
             }
+            return Ok(false);
+        };
+        let now = row["created_ms"]
+            .as_i64()
+            .ok_or_else(|| Error::invalid("缺少委托时间"))?;
+        let rejected = row["state"] == "rejected";
+        let why = row["reason"].as_str().unwrap_or_default();
+        self.awaiting_fills |= row["state"] == "unknown" || row["state"] == "sending";
+        if entry {
+            if rejected {
+                self.entry_done = true;
+                self.finish(now, State::Invalidated, why);
+            } else {
+                self.parent = row["order_id"].as_str().unwrap_or_default().to_owned();
+                self.log(now, format!("主单回执 {}", self.parent));
+            }
+        } else {
+            let mut exit: model::ExitReceipt = serde_json::from_value(row.clone())?;
+            exit.not_sent = rejected || row["state"] == "blocked";
+            exit.terminal = exit.not_sent;
+            if rejected {
+                self.exit_issue = Some(format!("退出未成功，保留剩余风险 · {why}"));
+            }
+            if !exit.not_sent {
+                self.orders[self.winner.unwrap()].state = State::Executing;
+            }
+            self.log(
+                now,
+                format!(
+                    "退出 {} · {} × {} {why}",
+                    exit.id, exit.quantity, exit.price
+                ),
+            );
+            Arc::make_mut(&mut self.exits).push(exit);
         }
-        ledger.restore_exits(symbol, exits)?;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -657,6 +674,7 @@ impl Account {
         &self,
         (plan, lots): (Plan, ExitRules),
         owner: &str,
+        key: &str,
         permit: &Permit,
         symbol: &str,
         tick: f64,
@@ -665,7 +683,7 @@ impl Account {
         if sub.offset != "open" || sub.parent.is_some() {
             return Err(Error::invalid("只有新开仓主单可关联条件单"));
         }
-        let g = plan.prepare(
+        let mut g = plan.prepare(
             Origin {
                 now: self.clock.ms(),
                 market: self.market_schedule,
@@ -680,6 +698,7 @@ impl Account {
             lots,
             self.order_cap(symbol)?,
         )?;
+        g.entry_key = key.into();
         let id = g.id.clone();
         self.register_group(permit, g)?;
         Ok(id)
@@ -690,80 +709,44 @@ impl Account {
         permit: &Permit,
         symbol: &str,
         attached: Option<&str>,
-        id: &str,
         order: &axile_accounting::engine::Submission,
         begin: impl FnOnce(&mut Resident) -> Result<()>,
     ) -> Result<()> {
         let writer = self.protection_writer();
         permit.check(symbol, false)?;
-        let check = |b: &Book, now: i64| {
-            b.require_decided(symbol, attached, now)?;
-            if b.blocks_orders(symbol, now) {
-                return Err(Error::unavailable("条件单接管中，禁止继续报单"));
-            }
-            Ok(())
-        };
-        let mut b = writer.book();
+        let b = writer.book();
         if order.offset != "open" && b.allocations.contains_key(&(symbol.to_owned(), !order.buy)) {
             return Err(Error::unavailable(
                 "该方向已有条件单保护，请先确认保护组归属",
             ));
         }
-        if let Some(key) = attached {
-            check(&b, self.clock.ms())?;
-            let mut g = b
-                .groups
-                .get(key)
-                .cloned()
-                .ok_or_else(|| Error::unavailable("主单保护已失效"))?;
-            g.parent = id.into();
-            g.log(self.clock.ms(), format!("主单发送授权 {id}"));
-            b = writer.commit(b, g)?;
-        }
-        // 等待落库或账本期间可能已触发，临发时重新检查。
         let mut ledger = self.ledger.lock();
-        check(&b, self.clock.ms())?;
+        let now = self.clock.ms();
+        b.require_decided(symbol, attached, now)?;
+        if b.blocks_orders(symbol, now) || attached.is_some_and(|id| !b.sending.contains(id)) {
+            return Err(Error::unavailable(
+                "条件单接管中或主单保护已失效，禁止继续报单",
+            ));
+        }
         begin(&mut ledger)
     }
-    pub(in crate::runtime) fn protection_receipt(
-        &self,
-        id: &str,
-        result: &SendResult,
-    ) -> Result<()> {
+    pub(in crate::runtime) fn protection_receipt(&self, id: &str) -> Result<()> {
         let writer = self.protection_writer();
         let mut b = writer.book();
-        // 回执移交给同一个写入方。落库期间的行情和此前等待回执的行情共用一条队列。
-        b.sending.remove(id);
-        b.observed = None;
         let mut g = b
             .groups
             .get(id)
             .cloned()
             .ok_or_else(|| Error::missing("保护组已失效"))?;
-        let now = self.clock.ms();
-        if g.entry_done {
-            match result {
-                Ok(order) => g.record_exit_id(order, now)?,
-                Err((kind, e)) => g.fail_exit(now, *kind, &e.message),
-            }
-        } else {
-            match result {
-                Ok(order) => {
-                    g.parent = order.clone();
-                    g.log(now, format!("主单回执 {order}"))
-                }
-                Err((SendFailure::Unknown, e)) => {
-                    g.unknown_send = true;
-                    g.log(now, format!("主单结果未知，禁止重发 · {}", e.message));
-                }
-                Err((_, e)) => {
-                    // 账本已确认未发送或明确拒绝，没有待查主单。
-                    g.entry_done = true;
-                    g.finish(now, State::Invalidated, &e.message);
-                }
-            }
+        drop(b);
+        if !g.apply_receipt(&self.path, self.account_id)? {
+            return Err(Error::unavailable("缺少账户委托回执，禁止重报"));
         }
-        let saved = writer.commit(b, g).map(drop);
+        b = writer.book();
+        b.sending.remove(id);
+        b.observed = None;
+        b.unsaved.push(g);
+        let saved = writer.flush_decisions(b).map(drop);
         self.conditional.wake.notify_one();
         saved
     }

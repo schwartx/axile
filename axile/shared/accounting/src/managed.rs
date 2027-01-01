@@ -64,32 +64,6 @@ impl Resident {
         self.session.managed.get(key).map(|r| r.owner.as_str())
     }
 
-    // 重连后逐合约核实保护退出的归属，全部核清后才更新。
-    pub fn restore_exits<'a>(
-        &mut self,
-        symbol: &str,
-        exits: impl IntoIterator<Item = (Key, &'a str, bool, f64)>,
-    ) -> LedgerResult<()> {
-        let mut verified = std::collections::HashSet::new();
-        for (key, intent, long, quantity) in exits {
-            let side = if long {
-                OrderSide::SellClose
-            } else {
-                OrderSide::BuyClose
-            };
-            self.verify_account_order(&key, intent, side, quantity)?;
-            if symbol != key.0 || self.managed_owner(&key).is_some() || !verified.insert(key) {
-                return Err(invalid("保护退出委托归属冲突"));
-            }
-        }
-        for key in &verified {
-            self.restore_close(key);
-        }
-        self.session.protected_exits.retain(|k| k.0 != symbol);
-        self.session.protected_exits.extend(verified);
-        Ok(())
-    }
-
     // 现货柜台可能只报告买卖。核清原指令后把平仓方向补回同一委托实体，
     // 沿用首次查单的冻结差额，后续成交和撤单仍由回报释放。
     fn restore_close(&mut self, key: &Key) {
@@ -135,6 +109,35 @@ impl Resident {
         Ok(row)
     }
 
+    /// 与重连认领使用同一份身份验证。累计量、成交明细或委托回报有缺口时不能分配成交。
+    pub fn confirmed_order(
+        &self,
+        key: &Key,
+        owner: &str,
+        side: OrderSide,
+        quantity: f64,
+    ) -> LedgerResult<Option<(&'static str, Vec<crate::activity::TradeRow>)>> {
+        let Some(order) = self.session.present(key) else {
+            return Ok(None);
+        };
+        if !order.aligned() {
+            return Ok(None);
+        }
+        let status = order.status();
+        let trades = order.trades();
+        drop(order);
+        let row = self.verify_account_order(key, owner, side, quantity)?;
+        if trades.iter().any(|((_, _, _, id), (order, ..), info)| {
+            order != &key.1
+                || id.trim().is_empty()
+                || info.weak_identity
+                || !info.direction.is_empty() && info.direction != row.info.direction
+        }) {
+            return Err(invalid("成交归属或方向未核清"));
+        }
+        Ok(Some((status, trades)))
+    }
+
     pub fn restore_managed(
         &mut self,
         key: &Key,
@@ -146,9 +149,6 @@ impl Resident {
         let row = self.verify_account_order(key, owner, side, quantity)?;
         if !unit_cost.is_finite() || unit_cost < 0. {
             return Err(invalid("常驻订单单位成本无效"));
-        }
-        if self.session.protected_exits.contains(key) {
-            return Err(invalid("常驻委托与保护退出委托归属冲突"));
         }
         if side.closing() {
             self.restore_close(key);

@@ -965,8 +965,19 @@ impl TradingInstance {
                     if piece.buy != (side == PositionSide::Short) || piece.offset == "open" {
                         return Err(runtime("减仓权限禁止开仓或反向平仓"));
                     }
+                    let request = self
+                        .reduction
+                        .as_ref()
+                        .ok_or_else(|| runtime("减仓请求已失效"))?;
                     crate::execution::SubmissionBudget {
-                        managed: None,
+                        managed: Some(crate::managed::Managed {
+                            owner: format!("exit:{}", request.id),
+                            preserve: false,
+                            side: OrderSide::from_order(piece.buy, true),
+                            unit_cost: 0.,
+                            band: None,
+                            max_position: 0.,
+                        }),
                         limit: crate::execution::VolumeLimit::Target(
                             target.ok_or_else(|| runtime("减仓缺少授权"))?.target(),
                         ),

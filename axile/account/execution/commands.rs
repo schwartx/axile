@@ -366,25 +366,36 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let admitted = clock.monotonic();
     let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
     // 只在报单窗口与清仓互斥，算法等待不占用账户。
-    let (_guards, intent) = if let Some(exit) = &run.exit {
+    let (_guards, owner, intent) = if let Some(exit) = &run.exit {
         let slot = a.protection_slot()?;
+        let gate = a
+            .residents
+            .gate
+            .try_read()
+            .map_err(|_| Error::busy("正在交接委托"))?;
         exit.check(&a)?;
         b.check_portfolio_orders(Some(symbol))?;
+        let owner = format!("exit:{}", run.key);
         context["conditional_group"] = json!(run.key);
-        (Some(slot), Some(a.reserve_exit(&run.key, sub)?))
+        context["quantity"] = json!(sub.quantity);
+        context["price"] = json!(sub.price);
+        context["offset"] = json!(sub.offset);
+        context["side"] = json!(if sub.buy { "buy_close" } else { "sell_close" });
+        context["unit_cost"] = json!(0.);
+        let key = a.reserve_exit(&run.key, &owner, exit, &context)?;
+        (Some((slot, gate)), owner, key)
     } else {
-        (None, None)
+        (None, run.key.clone(), format!("{}:{}", run.key, sub.intent))
     };
     let placement = Placement {
+        journal: run.exit.is_some(),
         symbol,
         order: sub,
         ticket: cmd.ticket,
         instrument: &contract,
         tick,
-        execution: intent.as_ref().unwrap_or(&run.key),
-        intent: intent
-            .clone()
-            .unwrap_or_else(|| format!("{}:{}", run.key, sub.intent)),
+        execution: &owner,
+        intent,
         leg: std::num::NonZeroU64::new(cmd.leg),
         parent: sub.parent.as_ref().map(|p| p.0.as_str()),
         conversion,
@@ -408,15 +419,10 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         if let Some(exit) = &run.exit {
             a.current()?;
             exit.check(&a)?;
-            a.authorize_exit(&run.key, exit, sub, id, &live, begin)
+            a.authorize_exit(&run.key, exit, sub, &live, begin)
         } else {
             begin(&mut a.ledger.lock())
         }
     };
-    a.place_order(b, charge, placement, before, |result| {
-        if run.exit.is_some() {
-            a.protection_receipt(&run.key, &result)?;
-        }
-        result.map_err(|(_, e)| e)
-    })
+    a.place_order(b, charge, placement, before)
 }

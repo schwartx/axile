@@ -132,7 +132,6 @@ pub(crate) struct PendingFill {
 pub struct Session {
     pub execution: Execution,
     pub(crate) managed: HashMap<Key, crate::managed::Managed>,
-    pub(crate) protected_exits: HashSet<Key>,
     pub(crate) cash_holds: HashMap<Key, crate::managed::CashHold>,
     reports: HashMap<Key, Report>,
     pub(crate) published: Option<Vec<Key>>,
@@ -227,7 +226,7 @@ impl Session {
     }
 
     pub(crate) fn account_owned(&self, key: &Key) -> bool {
-        self.managed.contains_key(key) || self.protected_exits.contains(key)
+        self.managed.contains_key(key)
     }
 
     pub(crate) fn confirmed_account_order(&self, key: &Key) -> bool {
@@ -456,7 +455,7 @@ impl Resident {
             };
             let removed = session.terminal.remove(&version).unwrap();
             session.reports.remove(&removed);
-            session.protected_exits.remove(&removed);
+            session.managed.remove(&removed);
             self.account.forget_order(&removed);
         }
     }

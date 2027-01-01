@@ -70,15 +70,19 @@ impl Account {
             Err(e) => return Err(e),
         };
         self.risk.scoped(self, "order_query", || {
-            let failed = broker.reconcile_orders(self, keys)?;
+            if restore && !self.ledger.read(|b| b.complete()) {
+                broker.refresh_orders(None, None)?;
+            }
+            let mut failed = broker.reconcile_orders(self, keys)?;
             if reclaim {
                 claim()?;
             }
+            broker.refresh_reconciled_assets(self, restore)?;
             if restore {
-                self.recover_protection(broker, failed, generation)
-            } else {
-                broker.refresh_reconciled_assets(self, false)
+                failed.extend(self.residents.waiting.lock().unwrap().clone());
+                self.resume_protection(failed, generation)?;
             }
+            Ok(())
         })?;
         // 已发出的撤单即使没有终态推送，也由账户统一唤醒下一次核对。
         Ok(restore || !protected.is_empty())

@@ -1,8 +1,7 @@
 use super::*;
-use crate::runtime::quota::charge::Waiting;
-use crate::runtime::{broker::Broker, price::validation::Validation};
+use crate::runtime::price::validation::Validation;
 use axile_accounting::{activity, resident::Key};
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 // 到达时判断该帧是否有效，成交时间决定它适用的保护数量。委托价格仍在发送前重新查询。
 pub(super) struct Observation {
@@ -21,8 +20,10 @@ impl Book {
             .filter(|g| !self.sending.contains(&g.id) && !self.recovering.contains_key(&g.symbol))
     }
 
-    fn dispatch_at(&self, g: &Group, now: i64) -> Option<i64> {
-        if g.entry_done && self.running.contains_key(&g.symbol) {
+    pub(super) fn dispatch_at(&self, g: &Group, now: i64) -> Option<i64> {
+        if self.running.contains_key(&g.id)
+            || g.entry_done && self.running.values().any(|s| *s == g.symbol)
+        {
             return None;
         }
         let at = g.dispatch_at(now)?;
@@ -174,28 +175,27 @@ impl Group {
         book: &Resident,
         now: i64,
         id: &str,
-        opening: bool,
+        exit: Option<&model::ExitReceipt>,
         prices: &mut VecDeque<Observation>,
     ) -> bool {
         let key = (self.symbol.clone(), id.to_owned());
-        // 缺逐笔时无法确定这一帧对应的均价。整批保留到成交边界可信后再排序。
-        let Some(row) = book.session.present(&key) else {
-            self.awaiting_fills = true;
-            return false;
+        let opening = exit.is_none();
+        let side = axile_accounting::engine::OrderSide::from_order(opening == self.long, !opening);
+        let (owner, qty) = match exit {
+            None => (self.execution.clone(), self.entry_limit),
+            Some(e) => (format!("exit:{}", self.id), e.quantity),
         };
-        let gap = row.gap();
-        if gap == Some(axile_accounting::OrderGap::Trades) {
-            self.awaiting_fills = true;
-            if opening {
+        let (status, mut trades) = match book.confirmed_order(&key, &owner, side, qty) {
+            Ok(Some(report)) => report,
+            Ok(None) => {
+                self.awaiting_fills = true;
                 return false;
             }
-        }
-        let expected = if opening == self.long {
-            activity::BUY
-        } else {
-            activity::SELL
+            Err(e) => {
+                self.block(now, Error::from(e).message);
+                return false;
+            }
         };
-        let mut trades = row.trades();
         if opening && !prices.is_empty() {
             trades.sort_by_key(|(_, (_, time, ..), _)| model::fill_ms(time));
         }
@@ -206,15 +206,7 @@ impl Group {
             .filter(|f| f.order_id == id)
             .map(|f| (f.trade_id.as_str(), (f.opening, f.quantity, f.price)))
             .collect();
-        for ((_, day, exchange, trade), (order, time, quantity, price, _), info) in trades {
-            if order != id
-                || info.weak_identity
-                || (!info.direction.is_empty() && info.direction != expected)
-                || trade.trim().is_empty()
-            {
-                self.block(now, "成交归属或方向未核清");
-                return false;
-            }
+        for ((_, day, exchange, trade), (order, time, quantity, price, _), _) in trades {
             let trade_id = format!("{day}/{exchange}/{trade}");
             if let Some(prior) = saved.remove(trade_id.as_str()) {
                 if prior != (opening, quantity, price) {
@@ -243,29 +235,12 @@ impl Group {
                 return false;
             }
         }
-        let status = row.status();
-        let latest = opening || self.exits.last().and_then(|e| e.order_id.as_deref()) == Some(id);
-        if !row.terminal() {
-            // 预登记编号本身不是柜台回执。
-            if latest
-                && self.unknown_send
-                && row.info.direction == expected
-                && matches!(status, activity::PENDING | activity::PARTIALLY_FILLED)
-            {
-                self.unknown_send = false;
-                self.log(now, format!("已核实在途委托 {id}"));
-            }
+        if !activity::terminal(status) {
             return false;
         }
-        if gap == Some(axile_accounting::OrderGap::Trades) {
+        if !saved.is_empty() {
+            self.block(now, "核销过的成交不在账户逐笔中");
             return false;
-        }
-        if row.info.direction != expected || !saved.is_empty() || gap.is_some() {
-            self.block(now, "委托终态与逐笔成交尚未核清");
-            return false;
-        }
-        if latest {
-            self.unknown_send = false;
         }
         // 算法撤单、改报及清仓撤单仍由后续委托或清仓成交核销。
         let recalled = status == activity::CANCELED;
@@ -286,14 +261,9 @@ impl Group {
         prices: &mut VecDeque<Observation>,
     ) {
         self.awaiting_fills = false;
-        let terminal = |key: &_| book.session.present(key).is_some_and(|r| r.terminal());
-        self.cancel_backoff
-            .take_if(|(id, _)| terminal(&(self.symbol.clone(), id.clone())));
         if let Some(id) = &self.uncertain_cancel {
             let key = (self.symbol.clone(), id.clone());
-            if book.missing_trades(&key) {
-                self.awaiting_fills = true;
-            } else if terminal(&key) {
+            if book.account.order_ready(&key) {
                 self.log(now, format!("已确认撤单终态 {id}"));
                 self.uncertain_cancel = None;
                 self.cancel_rejected = false;
@@ -304,7 +274,7 @@ impl Group {
                 self.block(now, "主单回执未知，禁止重发");
                 return;
             }
-            if self.collect(book, now, &self.parent.clone(), true, prices) {
+            if self.collect(book, now, &self.parent.clone(), None, prices) {
                 self.entry_terminal(now)
             }
         }
@@ -314,7 +284,7 @@ impl Group {
                 self.block(now, "退出委托回执未知，禁止重发");
                 return;
             };
-            if self.collect(book, now, id, false, prices) {
+            if self.collect(book, now, id, Some(intent), prices) {
                 Arc::make_mut(&mut self.exits)[i].terminal = true;
             }
             if let Some(i) = self
@@ -328,24 +298,18 @@ impl Group {
             self.finish(now, State::Invalidated, "保护数量已平仓")
         }
     }
-    pub(super) fn overdue_exit(&self, now: i64) -> Option<&model::Intent> {
+    pub(super) fn overdue_exit(&self, now: i64) -> Option<&model::ExitReceipt> {
         self.live_exits()
             .find(|e| now - e.created_ms >= EXIT_CHECK_MS)
     }
     // Driver 接管执行中的退出。结束后遗留的委托立即交给账户补查，无须第二套超时调度。
     fn check_keys(&self, restore: bool) -> impl Iterator<Item = Key> + '_ {
-        let all = restore || self.unknown_send || self.awaiting_fills;
+        let all = restore || self.awaiting_fills;
         let parent = (all && !self.entry_done && !self.parent.is_empty()).then_some(&self.parent);
         parent
             .into_iter()
             .chain(self.live_exits().filter_map(|e| e.order_id.as_ref()))
             .chain(&self.uncertain_cancel)
-            .chain(
-                self.cancel_backoff
-                    .as_ref()
-                    .filter(|_| all)
-                    .map(|(id, _)| id),
-            )
             .map(|id| (self.symbol.clone(), id.clone()))
     }
     pub(super) fn checked_price(&self, q: &PriceData, v: &Validation) -> Result<f64> {
@@ -380,25 +344,7 @@ pub(super) struct Recovery {
     rules: HashMap<String, ExitRules>,
 }
 
-#[derive(Default)]
-struct Worker {
-    generation: Option<u64>,
-    waiting: HashMap<String, Waiting>,
-}
-
 impl Account {
-    pub(super) fn conditional_wait(&self, id: &str, reason: Option<String>) {
-        let mut b = self.conditional.book.lock().unwrap();
-        let reason = reason.map(|s| (0, s));
-        if b.waits.get(id) != reason.as_ref() {
-            if let Some(reason) = reason {
-                b.waits.insert(id.into(), reason);
-            } else {
-                b.waits.remove(id);
-            }
-            b.changed(self);
-        }
-    }
     fn conditional_status(&self, state: &str, reason: &str) {
         let mut b = self.conditional.book.lock().unwrap();
         if b.status != state || b.reason != reason {
@@ -423,7 +369,7 @@ impl Account {
             .filter(|g| g.bound_key == self.key && !b.sending.contains(&g.id))
         {
             let restore = b.recovering.contains_key(&g.symbol);
-            if restore || b.running.get(&g.symbol) != Some(&g.id) {
+            if restore || !b.running.contains_key(&g.id) {
                 keys.extend(g.check_keys(restore));
             }
             symbols.insert(g.symbol.clone());
@@ -431,10 +377,9 @@ impl Account {
         (symbols, !b.recovering.is_empty() && b.repaired.is_none())
     }
 
-    // 重连只额外核对保护归属及合约规格，先认领冻结量，再校准资产。
-    pub(in crate::runtime) fn recover_protection(
+    // 账户已核对委托与持仓。恢复触发前只需重读保护价与份额使用的合约规格。
+    pub(in crate::runtime) fn resume_protection(
         &self,
-        broker: &Broker,
         mut failed: BTreeMap<String, String>,
         generation: u64,
     ) -> Result<()> {
@@ -455,22 +400,8 @@ impl Account {
                     failed.insert(g.symbol.clone(), "等待报单回执".into());
                 }
             }
-            let mut ledger = self.ledger.lock();
-            symbols.retain(|s, _| {
-                if failed.contains_key(s) {
-                    return false;
-                }
-                if let Err(e) = b.claim_exits(&self.key, &mut ledger, s) {
-                    failed.insert(s.clone(), e.message);
-                    return false;
-                }
-                true
-            });
-            if !ledger.valid() && failed.keys().any(|s| ledger.unknown.contains(s)) {
-                return Err(Error::unavailable("发送结果未知，等待柜台确认关联委托"));
-            }
+            symbols.retain(|s, _| !failed.contains_key(s));
         }
-        broker.refresh_reconciled_assets(self, !symbols.is_empty())?;
         let mut rules = HashMap::new();
         for (symbol, tick) in symbols {
             if self.ledger.lock().reconciled_position(&symbol).is_none() {
@@ -500,7 +431,7 @@ impl Account {
         Ok(())
     }
 
-    fn protect_cycle(&self, w: &mut Worker) -> Result<Option<i64>> {
+    fn protect_cycle(&self, previous: Option<u64>) -> Result<Option<i64>> {
         {
             let writer = self.protection_writer();
             drop(writer.flush_decisions(writer.book())?);
@@ -511,28 +442,19 @@ impl Account {
             self.load_simulation()?;
         }
         let broker = self.broker()?;
-        let reconnect = w.generation != Some(generation);
+        let reconnect = previous != Some(generation);
         if !(simulation && reconnect) && !self.ready()? {
             return Err(Error::unavailable("交易连接中断或正在核对"));
         }
         if reconnect {
-            w.waiting.clear();
             if self.execution_frame().execution_id.is_some() {
                 return Err(Error::unavailable("当前执行收尾后核对保护组"));
             }
-            let _slot = self.reserve()?;
-            self.conditional_status("recovering", "");
-            {
-                let mut b = self.conditional.book.lock().unwrap();
-                b.begin_recovery();
-                for s in b.recovering.keys() {
-                    self.residents.invalidate_contract(s, self.clock.time_us());
-                }
+            let mut b = self.conditional.book.lock().unwrap();
+            b.begin_recovery();
+            for s in b.recovering.keys() {
+                self.residents.invalidate_contract(s, self.clock.time_us());
             }
-            self.risk
-                .scoped(self, "order_query", || broker.refresh_orders(None, None))?;
-            self.check_protection_generation(generation)?;
-            w.generation = Some(generation);
         }
         let now = self.clock.ms();
         self.conditional_status("running", "");
@@ -608,9 +530,6 @@ impl Account {
         }
         b = writer.flush_decisions(b)?;
         if clearing {
-            drop(b);
-            drop(writer);
-            w.waiting.clear();
             return Ok(None); // 清仓结束由 execution_changed 唤醒。
         }
         let updates = b.check_coverage(self, now, &broker)?;
@@ -622,24 +541,24 @@ impl Account {
             .collect::<Vec<_>>();
         drop(b);
         drop(writer);
-        // 每轮重新路由。只有仍在等待相同动作的组能续用旧排队位置。
-        let mut previous = std::mem::take(&mut w.waiting);
         queue.sort_by_key(|g| g.entry_done);
         for g in queue {
             if !self.active() {
                 break;
             }
-            let mut waiting = previous.remove(&g.id);
             let id = g.id.clone();
-            if let Err(e) = self.dispatch_protection(&broker, generation, g, &mut waiting) {
-                // 尚未取得发送意图的临时错误可重新检查。已取得意图由账本核对，不重发。
-                self.conditional_wait(&id, Some(e.message));
-            }
-            if let Some(entry) = waiting {
-                w.waiting.insert(id, entry);
+            if let Err(e) = self.dispatch_protection(&broker, generation, g) {
+                let mut book = self.conditional.book.lock().unwrap();
+                if book
+                    .waits
+                    .get(&id)
+                    .is_none_or(|(_, reason)| *reason != e.message)
+                {
+                    book.waits.insert(id, (0, e.message));
+                    book.changed(self);
+                }
             }
         }
-        drop(previous);
         let book = self.conditional.book.lock().unwrap();
         if changed {
             self.residents.refresh();
@@ -656,35 +575,21 @@ impl Account {
         Ok(next)
     }
     pub(in crate::runtime) async fn conditional_worker(self: Arc<Self>) {
-        let mut w = Worker {
-            generation: (!self.conditional.has_active())
-                .then(|| self.generation.load(Ordering::Acquire)),
-            ..Default::default()
-        };
+        let mut previous = None;
         while self.active() {
             if !self.conditional.has_active() {
-                w = Worker::default();
                 self.conditional.wake.notified().await;
                 // 空账本唤醒后的第一组属于当前连接，不能等到执行结束才开始保护。
-                w.generation = Some(self.generation.load(Ordering::Acquire));
+                previous = Some(self.generation.load(Ordering::Acquire));
                 continue;
             }
-            let result = self
-                .blocking(move |a| {
-                    let result = a.protect_cycle(&mut w);
-                    Ok((w, result))
-                })
-                .await;
-            let Ok((worker, status)) = result else {
-                self.stop(false);
-                break;
-            };
-            w = worker;
+            let generation = self.generation.load(Ordering::Acquire);
+            let status = self.blocking(move |a| a.protect_cycle(previous)).await;
+            previous = status.is_ok().then_some(generation);
             if !self.active() {
                 break;
             }
             if !self.conditional.has_active() {
-                w.waiting.clear();
                 continue;
             }
             match status {
@@ -694,7 +599,6 @@ impl Account {
                     _ = self.clock.wait_until(deadline.saturating_mul(1000)) => (),
                 },
                 Err(e) => {
-                    w = Worker::default();
                     self.conditional_status("degraded", &e.message);
                     // 恢复查询本身会发布活动事件。失败时不能被自己的通知唤醒反复抢占账户。
                     let retry = self.clock.time_us() + 1_000_000;
@@ -710,7 +614,7 @@ impl Account {
                 }
             }
         }
-        self.risk.native.lock().unwrap().wake_executors();
+        self.risk.interrupt();
         while !self.conditional.book.lock().unwrap().running.is_empty() {
             self.conditional.wake.notified().await;
         }

@@ -7,17 +7,8 @@ use crate::runtime::price::{
 };
 use axile_accounting::{assets::Conversion, engine::Submission, session::OrderMetadata};
 
-// 由临发授权和账本共同裁定。调用方不能单凭柜台错误码决定是否重发。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::runtime) enum SendFailure {
-    Blocked { retryable: bool },
-    Rejected,
-    Unknown,
-}
-
-pub(in crate::runtime) type SendResult = std::result::Result<String, (SendFailure, Error)>;
-
 pub(in crate::runtime) struct Placement<'a> {
+    pub journal: bool,
     pub symbol: &'a str,
     pub order: &'a Submission,
     pub ticket: u64,
@@ -108,15 +99,39 @@ impl Account {
         Ok(live)
     }
 
-    pub(in crate::runtime) fn place_order<T>(
+    pub(in crate::runtime) fn reserve_order(
+        &self,
+        symbol: &str,
+        owner: &str,
+        key: &str,
+        day: &str,
+        request: &Value,
+    ) -> Result<()> {
+        axile_storage::resident::Intent {
+            account: self.account_id,
+            symbol,
+            owner,
+            key,
+            day,
+            time_us: self.clock.time_us(),
+            request,
+        }
+        .reserve(&self.path)?;
+        self.residents
+            .orders
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
+    pub(in crate::runtime) fn place_order(
         &self,
         broker: &Broker,
         charge: Charge,
         placement: Placement<'_>,
         mut authorize: impl FnMut(&str) -> Result<()> + Send,
-        complete: impl FnOnce(SendResult) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<String> {
         let Placement {
+            journal,
             symbol,
             order,
             ticket,
@@ -129,6 +144,18 @@ impl Account {
             conversion,
             context,
         } = placement;
+        let save_receipt = |id: Option<&str>, state: &str, reason: Option<&str>| -> Result<()> {
+            axile_storage::resident::receipt(
+                &self.path,
+                self.account_id,
+                execution,
+                &intent,
+                id,
+                state,
+                reason,
+            )?;
+            Ok(())
+        };
         let direction = if order.buy { "BUY" } else { "SELL" };
         let kind = if order.market { "MARKET" } else { "LIMIT" };
         let request = AxOrderRequest {
@@ -147,6 +174,9 @@ impl Account {
         let mut authorized = false;
         let mut send = || {
             broker.send(charge.session(), &request, &mut |id| {
+                if journal && !id.is_empty() {
+                    save_receipt(Some(id), "sending", None)?;
+                }
                 authorize(id)?;
                 charge.confirm()?;
                 authorized = true;
@@ -174,7 +204,7 @@ impl Account {
                 OrderMetadata {
                     leg,
                     execution_id: Some(execution.into()),
-                    intent_id: Some(intent),
+                    intent_id: Some(intent.clone()),
                     parent_order_id: parent.map(String::from),
                     position_side: order.side.map(String::from),
                     context: (symbol.into(), context.to_string()),
@@ -186,23 +216,29 @@ impl Account {
             Ok(key.1)
         });
         let mut failure = Ok(false);
+        let mut state = "working";
         let result = result.map_err(|e| {
             let rejected = e.details["order_rejected"] == true;
             failure = book.fail_send(symbol, ticket, !authorized || rejected);
             // 同步拒单也可能与已收到的回报冲突，必须以账本核对结果为准。
-            let (outcome, label) = match &failure {
-                Ok(false) if rejected => (SendFailure::Rejected, "rejected"),
-                Ok(false) if !authorized => {
-                    let retryable = matches!(
-                        e.code,
-                        tonic::Code::FailedPrecondition
-                            | tonic::Code::Unavailable
-                            | tonic::Code::Aborted
-                            | tonic::Code::DeadlineExceeded
-                    );
-                    (SendFailure::Blocked { retryable }, "blocked")
-                }
-                _ => (SendFailure::Unknown, "unknown"),
+            let label = match &failure {
+                Ok(false) if rejected => "rejected",
+                Ok(false) if !authorized => "blocked",
+                _ => "unknown",
+            };
+            let retry = label == "blocked"
+                && context.get("conditional_group").is_some()
+                && matches!(
+                    e.code,
+                    tonic::Code::FailedPrecondition
+                        | tonic::Code::Unavailable
+                        | tonic::Code::Aborted
+                        | tonic::Code::DeadlineExceeded
+                );
+            state = if retry || label == "unknown" {
+                label
+            } else {
+                "rejected"
             };
             book.record_failure((
                 crate::runtime::id(),
@@ -213,19 +249,31 @@ impl Account {
                 e.message.clone(),
                 self.clock.now(),
             ));
-            (outcome, e)
+            e
         });
         let recorded = self.ledger.finish_report(book, cursor);
         self.orders_changed();
         // 三处都要完成。回执已入账后，持久化失败不能再次撤销发送占用。
-        let charged = charge.finish(
-            result.as_ref().err().map(|(_, e)| e),
-            result.as_ref().ok().cloned(),
-        );
-        let completed = complete(result);
+        let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
+        if journal {
+            let saved = save_receipt(
+                result.as_deref().ok(),
+                state,
+                result.as_ref().err().map(|e| e.message.as_str()),
+            );
+            self.residents.refresh();
+            self.notify(crate::runtime::Topic::Basic);
+            saved?;
+            if let Some(id) = context["conditional_group"]
+                .as_str()
+                .or_else(|| context["group_id"].as_str())
+            {
+                self.protection_receipt(id)?;
+            }
+        }
         recorded?;
         charged?;
         failure?;
-        completed
+        result
     }
 }

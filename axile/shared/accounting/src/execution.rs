@@ -387,7 +387,8 @@ impl Resident {
 impl Resident {
     fn validate_reservation(&self, symbol: &str, order: &Reservation) -> LedgerResult<()> {
         self.check_budget(symbol, order)?;
-        if let Some(managed) = &order.managed {
+        // 直接下单按实例授权，减仓腿按 Driver 的执行额度和保护份额授权。
+        if let Some(managed) = order.managed.as_ref().filter(|_| order.leg == 0) {
             self.check_managed(symbol, order.qty, Some(order.token), managed)?;
         }
         if let Some(today) = order.split {
@@ -482,7 +483,6 @@ impl Resident {
                 if self.account.not_sent(&key) {
                     self.session.execution.owned.remove(&key);
                     self.session.managed.remove(&key);
-                    self.session.protected_exits.remove(&key);
                     self.session.cash_holds.remove(&key);
                 } else {
                     // 回报已到，不能按同步拒单释放补单额度。

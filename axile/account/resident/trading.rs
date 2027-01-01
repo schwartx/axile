@@ -1,7 +1,7 @@
 //! 每个事件的命令都经过同一份可撤回授权。插件没有账户、柜台或账本的句柄。
 use super::{host::Assignment, *};
 use crate::runtime::{
-    broker::{Broker, Placement, SendFailure},
+    broker::{Broker, Placement},
     conditional::{ExitRules, Plan},
     execution::pricing,
     ledger::snapshot,
@@ -398,36 +398,31 @@ impl Port<'_> {
                 .reserve(&mut book, sub, owner, p.unit_cost, p.band)?;
             (token, book.current_trading_day().to_owned())
         };
-        let intent = store::Intent {
-            symbol,
-            account: a.account_id,
-            owner,
-            key,
-            day: &day,
-            time_us: a.clock.time_us(),
-            request: detail,
-        };
-        if let Err(e) = intent.reserve(&a.path) {
+        if let Err(e) = a.reserve_order(symbol, owner, key, &day, detail) {
             a.ledger.lock().fail_send(symbol, ticket, true)?;
-            return Err(e.into());
+            return Err(e);
         }
-        a.residents.orders.store(true, Ordering::Release);
-        let receipt = |id: Option<&str>, state: &str, reason: Option<&str>| -> Result<()> {
-            store::receipt(&a.path, a.account_id, owner, key, id, state, reason)?;
-            Ok(())
-        };
         let group = match plan
-            .map(|g| a.attach(g, owner, &self.permit, symbol, p.tick, sub))
+            .map(|g| a.attach(g, owner, key, &self.permit, symbol, p.tick, sub))
             .transpose()
         {
             Ok(group) => group,
             Err(e) => {
                 a.ledger.lock().fail_send(symbol, ticket, true)?;
-                receipt(None, "rejected", Some(&e.message))?;
+                store::receipt(
+                    &a.path,
+                    a.account_id,
+                    owner,
+                    key,
+                    None,
+                    "rejected",
+                    Some(&e.message),
+                )?;
                 return Err(e);
             }
         };
         let placement = Placement {
+            journal: true,
             symbol,
             order: sub,
             ticket,
@@ -451,9 +446,6 @@ impl Port<'_> {
             {
                 return Err(Error::unavailable("市价单所需资金已超过原预留"));
             }
-            if !id.is_empty() {
-                receipt(Some(id), "sending", None)?;
-            }
             let begin = |book: &mut axile_accounting::resident::Resident| {
                 let _view = b.portfolio_orders(Some(symbol))?;
                 if book.current_trading_day() != day {
@@ -467,31 +459,10 @@ impl Port<'_> {
             if self.assignment.base.is_some() {
                 begin(&mut a.ledger.lock())
             } else {
-                a.authorize_strategy_order(&self.permit, symbol, group.as_deref(), id, sub, begin)
+                a.authorize_strategy_order(&self.permit, symbol, group.as_deref(), sub, begin)
             }
         };
-        let result = a.place_order(b, charge, placement, before, |result| {
-            let saved = match &result {
-                Ok(id) => receipt(Some(id), "working", None),
-                Err((kind, e)) => receipt(
-                    None,
-                    if *kind == SendFailure::Unknown {
-                        "unknown"
-                    } else {
-                        "rejected"
-                    },
-                    Some(&e.message),
-                ),
-            };
-            if let Some(group) = &group {
-                a.protection_receipt(group, &result)?;
-            }
-            saved?;
-            result.map_err(|(_, e)| e)
-        });
-        a.residents.refresh();
-        a.notify(crate::runtime::Topic::Basic);
-        result
+        a.place_order(b, charge, placement, before)
     }
 
     fn cancel(&self, b: &Broker, id: String) -> Result<Value> {

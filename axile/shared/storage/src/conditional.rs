@@ -1,4 +1,4 @@
-//! 一个保护组是最小提交单位，子单、逐笔归属、执行意图和审计随组一起提交。
+//! 保护组提交规则、份额和核销证据。发送身份和委托回执由账户委托表记录。
 //! 运行表仅供恢复。核清后同一事务移入只读审计，永久保留组编号。
 use crate::{error::AnalysisError, storage_connection::open_reader, writer_scope};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -47,7 +47,7 @@ const ARCHIVE: &str = "
 INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,document)
 SELECT account_id,group_id,revision,symbol,execution_id,
        json_set(json_remove(document, '$.bound_key', '$.entry_done', '$.awaiting_fills',
-                   '$.uncertain_cancel', '$.cancel_rejected', '$.cancel_backoff', '$.clear_pending', '$.pending'), '$.state','closed','$.source',execution_id)
+                   '$.uncertain_cancel', '$.cancel_rejected', '$.entry_key', '$.clear_pending'), '$.state','closed','$.source',execution_id)
 FROM conditional_group WHERE account_id=?1 AND group_id=?2";
 
 pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), AnalysisError> {

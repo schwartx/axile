@@ -74,7 +74,7 @@ impl Group {
     }
 
     // 临发前可能已取得预登记编号。账本确认未发送后，该编号只作审计，不能再认领委托。
-    fn exit_for(&self, order: &str) -> Option<&model::Intent> {
+    fn exit_for(&self, order: &str) -> Option<&model::ExitReceipt> {
         self.exits
             .iter()
             .find(|e| !e.not_sent && e.order_id.as_deref() == Some(order))
@@ -174,10 +174,10 @@ impl Book {
         let mut side = self.allocations.get(&key).cloned().unwrap_or_default();
         let available = self.capacity(
             &a.ledger.lock(),
-            &key,
+            g,
             a.clock.shanghai(),
             g.opened > EPS && g.lots.split,
-            Some(&a.key),
+            true,
             side.floor,
         )?;
         if g.opened > EPS {
@@ -199,13 +199,13 @@ impl Book {
     fn capacity(
         &self,
         ledger: &Resident,
-        key: &Side,
+        subject: &Group,
         now: Local,
         split: bool,
-        assign_to: Option<&str>,
+        assign: bool,
         floor: f64,
     ) -> Result<Available> {
-        let (symbol, long) = key;
+        let (symbol, long) = &subject.side();
         let (held, mut free) = position(ledger, symbol, *long)
             .ok_or_else(|| Error::unavailable("保护组与持仓尚未核清"))?;
         let mut split = split
@@ -221,8 +221,12 @@ impl Book {
             .filter(|g| &g.symbol == symbol && g.long == *long)
         {
             let mut projected;
-            let mut g = prior;
-            if let Some(binding) = assign_to {
+            let mut g = if prior.id == subject.id {
+                subject
+            } else {
+                prior
+            };
+            if assign {
                 // 主单回报可能先于保护任务到达，临发分配须计入这批成交。
                 if !prior.entry_done && !prior.parent.is_empty() {
                     projected = prior.clone();
@@ -232,7 +236,7 @@ impl Book {
                 if g.blocked()
                     || g.taken()
                     || self.sending.contains(&g.id)
-                    || g.bound_key != binding
+                    || g.bound_key != subject.bound_key
                 {
                     return Err(Error::unavailable(
                         "同向保护正在退出或持仓未核清，暂不可分配",
@@ -264,11 +268,11 @@ impl Book {
         g: &Group,
         now: Local,
         today_first: Option<bool>,
-        prior: f64,
     ) -> Result<(f64, axile_accounting::futures::CloseLeg)> {
         let key = g.side();
         let floor = self.allocation(&key)?.floor;
-        let capacity = self.capacity(ledger, &key, now, today_first.is_some(), None, floor)?;
+        let capacity = self.capacity(ledger, g, now, today_first.is_some(), false, floor)?;
+        let prior = g.pending();
         let available = g.sellable(now)? - prior;
         if available <= EPS {
             return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
@@ -448,7 +452,10 @@ impl Book {
             for (key, (mut coverage, groups)) in sides {
                 let (symbol, long) = &key;
                 // 同步成交可以先于回执和归属。等本次发送落账后再判定缺口。
-                if self.recovering.contains_key(symbol) || ledger.awaiting_receipt(symbol) {
+                if self.recovering.contains_key(symbol)
+                    || ledger.awaiting_receipt(symbol)
+                    || groups.iter().any(|g| self.sending.contains(&g.id))
+                {
                     continue;
                 }
                 let clearing = groups.iter().any(|g| !g.clear_id.is_empty());

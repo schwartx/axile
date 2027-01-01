@@ -85,7 +85,7 @@ pub fn history(
     let (owner, intent) = request.unzip();
     // 成交量价只从账户成交表汇总。先截取委托，再按精确归属关联，避免部分成交挤掉其他委托。
     query(path,params![account, owner, intent],"WITH recent AS (
-            SELECT * FROM resident_order WHERE account_id=?1 AND
+            SELECT * FROM resident_order WHERE account_id=?1 AND json_extract(request,'$.conditional_group') IS NULL AND
                 (?2 IS NULL OR (owner=?2 AND json_extract(request,'$.intent')=?3))
             ORDER BY created_us DESC, intent LIMIT CASE WHEN ?2 IS NULL THEN 100 ELSE -1 END
         )
@@ -188,14 +188,33 @@ impl Intent<'_> {
     pub fn reserve(&self, path: &str) -> Result<(), AnalysisError> {
         let changed = writer_scope::open_writer(Path::new(path))?.execute(
             "INSERT OR IGNORE INTO resident_order(account_id,symbol,owner,intent,day,created_us,request,state)
-             SELECT account_id,?7,owner,?3,?4,?5,?6,'sending' FROM resident_state
-             WHERE account_id=?1 AND owner=?2 AND coalesce(json_extract(assignment,'$.retiring'),0)=0",
+             SELECT ?1,?7,?2,?3,?4,?5,?6,'sending' WHERE
+             CASE WHEN json_extract(?6,'$.conditional_group') IS NOT NULL THEN EXISTS(
+                 SELECT 1 FROM conditional_group WHERE account_id=?1 AND symbol=?7
+                 AND group_id=json_extract(?6,'$.conditional_group') AND ?2='exit:'||group_id
+                 AND json_extract(document,'$.winner') IS NOT NULL AND json_extract(document,'$.clear_id')='')
+             ELSE EXISTS(SELECT 1 FROM resident_state WHERE account_id=?1 AND owner=?2
+                 AND coalesce(json_extract(assignment,'$.retiring'),0)=0) END",
             params![self.account,self.owner,self.key,self.day,self.time_us,self.request.to_string(),self.symbol]).map_err(sql)?;
         if changed != 1 {
             return Err(conflict());
         }
         Ok(())
     }
+}
+
+// 回执先于份额提交时，恢复只读取同一请求键，不能按价格或时间匹配。
+pub fn order(
+    path: &str,
+    account: i64,
+    owner: &str,
+    key: &str,
+) -> Result<Option<Value>, AnalysisError> {
+    Ok(query(path, params![account,owner,key],
+        "SELECT json_object('id',intent,'order_id',order_id,'quantity',json_extract(request,'$.quantity'),
+         'price',json_extract(request,'$.price'),'offset',json_extract(request,'$.offset'),
+         'created_ms',created_us/1000,'state',state,'reason',reason)
+         FROM resident_order WHERE account_id=?1 AND owner=?2 AND intent=?3")?.pop())
 }
 
 pub fn receipt(

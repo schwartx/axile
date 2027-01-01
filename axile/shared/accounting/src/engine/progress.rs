@@ -478,7 +478,7 @@ impl Driver {
                 .execution
                 .reservations
                 .values()
-                .all(|r| r.managed.is_some())
+                .all(|r| r.leg == 0)
     }
     fn open(&mut self, book: &Resident) {
         // 未能定量的持仓不会创建减仓任务。除按交易时段隔离的品种外，不能假定它无需减仓。

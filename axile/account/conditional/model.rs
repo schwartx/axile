@@ -1,7 +1,7 @@
 //! 纯状态机。所有时间由账户传入，状态转移本身不访问数据库或柜台。
-use super::{pb, Error, Result, SendFailure};
+use super::{pb, Error, Result};
 use crate::runtime::timing::{day_close, When};
-use axile_accounting::{engine::Submission, market::MarketSchedule};
+use axile_accounting::market::MarketSchedule;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -91,12 +91,14 @@ pub struct Order {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct Intent {
+pub struct ExitReceipt {
     pub id: String,
     pub quantity: f64,
     pub price: f64,
     pub order_id: Option<String>,
+    #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
     pub not_sent: bool,
     pub created_ms: i64,
     pub offset: String,
@@ -115,13 +117,15 @@ pub struct Group {
     pub relation: String,
     pub orders: Vec<Order>,
     pub parent: String,
+    #[serde(default)]
+    pub entry_key: String,
     pub entry_done: bool,
     pub entry_limit: f64,
     pub uncertain_cancel: Option<String>,
     pub awaiting_fills: bool,
     pub winner: Option<usize>,
     // 试算、派发和写库草稿共享历史。只有追加或修订对应记录时才分离。
-    pub exits: Arc<Vec<Intent>>,
+    pub exits: Arc<Vec<ExitReceipt>>,
     pub fills: Arc<Vec<pb::ConditionalFill>>,
     pub events: Arc<Vec<pb::ConditionalEvent>>,
     pub average: Option<f64>,
@@ -139,14 +143,10 @@ pub struct Group {
     pub clear_pending: bool,
     pub shortfall: Option<String>,
     pub exit_issue: Option<String>,
-    pub unknown_send: bool,
     pub bound_key: String,
     pub price_since: i64,
     pub lots: ExitRules,
     pub assigned_today: Option<(String, f64)>,
-    // 仅限制同一笔未发出的撤单重试。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel_backoff: Option<(String, i64)>,
     pub cancel_rejected: bool,
 }
 
@@ -341,6 +341,7 @@ impl Plan {
             relation: relation.into(),
             orders,
             parent: String::new(),
+            entry_key: String::new(),
             entry_done: !attached,
             entry_limit: ctx.quantity,
             uncertain_cancel: None,
@@ -360,12 +361,10 @@ impl Plan {
             clear_pending: false,
             shortfall: None,
             exit_issue: None,
-            unknown_send: false,
             bound_key: ctx.bound_key.into(),
             price_since: ctx.now,
             lots,
             assigned_today: None,
-            cancel_backoff: None,
             cancel_rejected: false,
         };
         g.log(ctx.now, "创建保护组");
@@ -399,8 +398,6 @@ impl Group {
             Some("柜台拒绝撤单，请核对原委托，等待终态前不重复撤单")
         } else if self.uncertain_cancel.is_some() {
             Some("撤单结果未知，保留保护并禁止重复退出")
-        } else if self.unknown_send {
-            Some("报单结果未知，等待核对，禁止重发")
         } else if let Some(reason) = self.exit_issue.as_deref().or(self.shortfall.as_deref()) {
             Some(reason)
         } else if self.clear_pending {
@@ -423,10 +420,10 @@ impl Group {
         }
     }
     // 同一执行腿可有多笔在途。逐笔核销，每个柜台编号只使用自己的授权量。
-    pub(super) fn live_exits(&self) -> impl Iterator<Item = &Intent> {
+    pub(super) fn live_exits(&self) -> impl Iterator<Item = &ExitReceipt> {
         self.exits.iter().filter(|e| !e.terminal)
     }
-    fn outstanding(&self, e: &Intent) -> f64 {
+    fn outstanding(&self, e: &ExitReceipt) -> f64 {
         let filled: f64 = self
             .fills
             .iter()
@@ -439,7 +436,7 @@ impl Group {
         self.live_exits().map(|e| self.outstanding(e)).sum()
     }
     pub(super) fn awaiting_report(&self) -> bool {
-        self.unknown_send || self.awaiting_fills || self.uncertain_cancel.is_some()
+        self.awaiting_fills || self.uncertain_cancel.is_some()
     }
     // 对手方的终态、逐笔成交和撤单结果必须全部核清，持仓为零本身不足以结束保护。
     pub(super) fn settled(&self) -> bool {
@@ -484,41 +481,6 @@ impl Group {
         self.shortfall = None;
         self.exit_issue = None;
         self.finish(now, State::Invalidated, "已核实整户清仓结果");
-    }
-    // 只有账本核清终态，或引擎确认没有发出有效委托，才能释放在途量。
-    pub(super) fn fail_exit(&mut self, now: i64, kind: SendFailure, why: &str) {
-        if kind == SendFailure::Unknown {
-            self.unknown_send = true;
-            self.log(now, format!("退出发送待核对 · {why}"));
-            return;
-        }
-        let Some(exit) = Arc::make_mut(&mut self.exits)
-            .last_mut()
-            .filter(|e| !e.terminal)
-        else {
-            return;
-        };
-        exit.terminal = true;
-        exit.not_sent = true;
-        if matches!(kind, SendFailure::Blocked { retryable: true }) {
-            if let Some(i) = self.winner {
-                self.orders[i].state = if self.closed > EPS {
-                    State::Partial
-                } else {
-                    State::Triggered
-                };
-            }
-            self.log(now, format!("退出未发出，等待重新校验 · {why}"));
-            return;
-        }
-        let cause = if kind == SendFailure::Rejected {
-            "柜台拒绝退出"
-        } else {
-            "退出未发出"
-        };
-        let msg = format!("{cause}，保留剩余风险 · {why}");
-        self.log(now, &msg);
-        self.exit_issue = Some(msg);
     }
     pub fn finish(&mut self, now: i64, state: State, why: &str) {
         let remaining = self.remaining();
@@ -598,10 +560,7 @@ impl Group {
         let limit = if f.opening {
             self.entry_limit - self.opened
         } else {
-            self.live_exits()
-                .find(|e| e.order_id.as_ref() == Some(&f.order_id))
-                .map_or(0., |e| self.outstanding(e))
-                .min(self.allocated())
+            self.allocated()
         };
         if f.quantity > limit + EPS {
             self.block(now, "成交数量超过保护组授权");
@@ -742,12 +701,7 @@ impl Group {
     // 只有尚能报撤单的组需要重试。结果未知等账本，明确拒绝的退出不自动重报。
     pub(super) fn dispatch_at(&self, now: i64) -> Option<i64> {
         if self.cancel_due(now) {
-            return self.ready_to_act().then(|| {
-                self.cancel_backoff
-                    .as_ref()
-                    .filter(|(id, _)| id == &self.parent)
-                    .map_or(now, |(_, until)| *until)
-            });
+            return self.ready_to_act().then_some(now);
         }
         self.winner
             .filter(|_| self.can_monitor() && self.reconciled() && self.remaining() > EPS)
@@ -768,45 +722,8 @@ impl Group {
                     _ => false,
                 }))
     }
-    pub(super) fn record_exit_id(&mut self, id: &str, now: i64) -> Result<()> {
-        let e = Arc::make_mut(&mut self.exits)
-            .last_mut()
-            .ok_or_else(|| Error::unavailable("退出意图丢失"))?;
-        match e.order_id.as_deref() {
-            Some(old) if old != id => return Err(Error::unavailable("退出委托编号冲突")),
-            Some(_) => return Ok(()),
-            None => e.order_id = Some(id.into()),
-        }
-        self.log(now, format!("退出委托 {id}"));
-        Ok(())
-    }
-
-    pub fn reserve(&mut self, now: i64, sub: &Submission) -> Result<String> {
-        let (qty, price) = (sub.quantity, sub.price);
-        let idx = self
-            .winner
-            .filter(|_| self.entry_done && self.can_monitor() && !self.blocked())
-            .ok_or_else(|| Error::unavailable("当前保护组不可平仓"))?;
-        if !valid(qty)
-            || qty + self.pending() > self.remaining() + EPS
-            || (!sub.market && !aligned(price, self.tick))
-        {
-            return Err(Error::unavailable("平仓意图已占用或超出保护量"));
-        }
-        let id = format!("{}:{}", self.orders[idx].id, self.exits.len() + 1);
-        Arc::make_mut(&mut self.exits).push(Intent {
-            id: id.clone(),
-            quantity: qty,
-            price,
-            order_id: None,
-            terminal: false,
-            not_sent: false,
-            created_ms: now,
-            offset: sub.offset.into(),
-        });
-        self.orders[idx].state = State::Executing;
-
-        self.log(now, format!("退出意图 {id} · {qty} × {price}"));
-        Ok(id)
+    pub(super) fn exit_key(&self) -> Option<String> {
+        self.winner
+            .map(|i| format!("{}:{}", self.orders[i].id, self.exits.len() + 1))
     }
 }

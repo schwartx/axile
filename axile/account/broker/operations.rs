@@ -403,18 +403,6 @@ impl Broker {
         ticket: Option<u64>,
         before: &mut (dyn FnMut() -> Result<()> + Send),
     ) -> Result<()> {
-        self.cancel_metered(key, manual_event, before, |s| {
-            Meter::new(s).acquire("cancel_order", Some(&key.0), Some(&key.1), ticket)
-        })
-    }
-
-    pub(in crate::runtime) fn cancel_metered(
-        &self,
-        key: &Key,
-        manual_event: Option<&str>,
-        before: &mut (dyn FnMut() -> Result<()> + Send),
-        acquire: impl FnOnce(&Session) -> Result<Charge>,
-    ) -> Result<()> {
         let a = self.account()?;
         let book = &a.ledger;
         let event = manual_event.map_or_else(crate::runtime::id, str::to_owned);
@@ -423,10 +411,11 @@ impl Broker {
         let mut result = with_session(&a, false, |s| {
             let scope = s.scope();
             if matches!(scope, Scope::Conditional) && book.lock().session.cancel_sent(key) {
-                // 策略已经撤过。保护组已持久化撤单意图，后续只查终态和成交。
-                return Ok(());
+                // 已发送的撤单仍要完成调用方的授权核对与交接，不再向柜台发送。
+                return before();
             }
-            let charge = acquire(s)?;
+            let charge =
+                Meter::new(s).acquire("cancel_order", Some(&key.0), Some(&key.1), ticket)?;
             let identity = book
                 .lock()
                 .session

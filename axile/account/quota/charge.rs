@@ -19,11 +19,9 @@ pub struct Charge {
 }
 
 // 只保留排队顺序，不保留额度、交易权限或待发送的指令。未再次申请即释放。
-pub(in crate::runtime) struct Waiting {
+struct Waiting {
     session: Session,
     key: Ticket,
-    // 队列已记录操作和合约，只有撤单目标需要额外核对。
-    order: Option<String>,
 }
 
 impl Drop for Waiting {
@@ -38,9 +36,6 @@ impl Drop for Waiting {
         }
     }
 }
-
-// 撤主单时只试取一次，保留原排队位置，避免阻塞其他合约的保护。
-type TryCancel<'a> = (&'a mut Option<Waiting>, &'a Arc<Notify>);
 
 // 在发起请求的线程捕获来源和执行命令。柜台可在自己的线程上调用 meter。
 pub struct Meter<'a> {
@@ -64,7 +59,6 @@ impl<'a> Meter<'a> {
         symbol: Option<&str>,
         order: Option<&str>,
         ticket: Option<u64>,
-        mut attempt: Option<TryCancel<'_>>,
     ) -> Result<usize> {
         if !axile_storage::operations().any(|name| name == op) {
             return Err(Error::invalid(format!("未知账户指令: {op}")));
@@ -107,33 +101,15 @@ impl<'a> Meter<'a> {
             state.signal_next(ms);
             return Ok(result?);
         }
-        let previous = attempt
-            .as_mut()
-            .and_then(|(slot, _)| slot.take())
-            .filter(|q| {
-                Arc::ptr_eq(&q.session, session)
-                    && q.order.as_deref() == order
-                    && session
-                        .risk
-                        .lock()
-                        .unwrap()
-                        .flow
-                        .quota
-                        .queued_for(q.key, id, op, symbol)
-            });
-        let request = match previous {
-            Some(q) => q,
-            None => Waiting {
-                session: session.clone(),
-                key: session.risk.lock().unwrap().flow.enqueue_operation(
-                    id,
-                    op,
-                    symbol,
-                    session.clock.ms(),
-                    deadline,
-                )?,
-                order: attempt.as_ref().and(order).map(str::to_owned),
-            },
+        let request = Waiting {
+            session: session.clone(),
+            key: session.risk.lock().unwrap().flow.enqueue_operation(
+                id,
+                op,
+                symbol,
+                session.clock.ms(),
+                deadline,
+            )?,
         };
         let key = request.key;
         loop {
@@ -156,7 +132,7 @@ impl<'a> Meter<'a> {
                 Progress::Complete(index) => return Ok(index),
                 // 退出任务的额外查询不占住账户等待额度。
                 Progress::Wait(_)
-                    if attempt.is_none() && matches!(self.scope, Scope::Conditional) =>
+                    if op != "cancel_order" && matches!(self.scope, Scope::Conditional) =>
                 {
                     return Err(Error::busy("条件单等待账户流控额度"));
                 }
@@ -169,20 +145,13 @@ impl<'a> Meter<'a> {
                         .entry(key.1)
                         .or_insert_with(|| {
                             entering = true;
-                            attempt.as_ref().map_or_else(
-                                || Arc::new(Notify::new()),
-                                |(_, wake)| (*wake).clone(),
-                            )
+                            Arc::new(Notify::new())
                         })
                         .clone();
                     state.signal_next(ms);
                     drop(state);
                     if let Some(account) = session.account.as_ref().filter(|_| entering) {
                         account.stream.queue_changed();
-                    }
-                    if let Some((slot, _)) = attempt {
-                        *slot = Some(request);
-                        return Err(Error::busy("条件单等待账户流控额度"));
                     }
                     let wait = Counters::wait(&event, &session.clock, delay.map(|d| now + d));
                     if let Scope::Resident(permit) = &self.scope {
@@ -195,17 +164,6 @@ impl<'a> Meter<'a> {
         }
     }
 
-    pub(in crate::runtime) fn try_cancel(
-        &self,
-        key: &(String, String),
-        slot: &mut Option<Waiting>,
-        wake: &Arc<Notify>,
-    ) -> Result<Charge> {
-        let (symbol, order) = (Some(key.0.as_str()), Some(key.1.as_str()));
-        let index = self.reserve("cancel_order", symbol, order, None, Some((slot, wake)))?;
-        self.charge(index, "cancel_order", symbol, order)
-    }
-
     pub fn acquire(
         &self,
         op: &str,
@@ -213,7 +171,7 @@ impl<'a> Meter<'a> {
         order: Option<&str>,
         ticket: Option<u64>,
     ) -> Result<Charge> {
-        let index = self.reserve(op, symbol, order, ticket, None)?;
+        let index = self.reserve(op, symbol, order, ticket)?;
         self.charge(index, op, symbol, order)
     }
 

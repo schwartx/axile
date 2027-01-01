@@ -16,7 +16,7 @@ impl OrderSide {
     pub(crate) fn closing(self) -> bool {
         matches!(self, Self::BuyClose | Self::SellClose)
     }
-    pub(crate) fn from_order(buy: bool, closing: bool) -> Self {
+    pub fn from_order(buy: bool, closing: bool) -> Self {
         match (buy, closing) {
             (true, false) => Self::BuyOpen,
             (false, false) => Self::SellOpen,
