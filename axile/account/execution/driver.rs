@@ -17,11 +17,9 @@ pub(super) struct AlgorithmState {
     pub name: String,
     pub initial: Option<super::price::PriceData>,
     pub reference: Option<(f64, i64)>,
-    pub conversion: Option<Box<axile_accounting::assets::Conversion>>,
+    pub terms: super::pricing::OrderTerms,
     pub rejection: Option<axile_accounting::sizing::Sizing>,
     pub option: Option<(String, String)>,
-    pub tick: Option<f64>,
-    pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
 }
 
 pub enum Response {
@@ -164,7 +162,9 @@ impl Run {
 
 impl Leg {
     pub fn tick_size(&self) -> Option<f64> {
-        self.run.strategies.lock().unwrap()[self.symbol()].tick
+        self.run.strategies.lock().unwrap()[self.symbol()]
+            .terms
+            .tick
     }
     pub fn execution_id(&self) -> &str {
         self.run.id()
@@ -448,8 +448,7 @@ impl Run {
                 r.symbol.clone(),
                 AlgorithmState {
                     name,
-                    instrument: r.instrument.clone(),
-                    tick: Some(r.tick),
+                    terms: r.terms.clone(),
                     ..Default::default()
                 },
             );

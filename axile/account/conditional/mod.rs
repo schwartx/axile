@@ -542,11 +542,10 @@ impl Account {
         owner: &str,
         permit: &Permit,
         symbol: &str,
-        tick: f64,
         (plan, rules): (Plan, CloseRules),
         source: Protection<'_>,
     ) -> Result<String> {
-        let mut group = plan.prepare(self, owner, symbol, tick, rules, source)?;
+        let mut group = plan.prepare(self, owner, symbol, rules.tick, rules, source)?;
         let id = group.id.clone();
         let algorithms = super::execution::native::Plans::default();
         let model = self.broker()?.state()?.parameter_model;

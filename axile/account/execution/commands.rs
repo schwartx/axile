@@ -1,9 +1,6 @@
 //! Broker commands execute on the worker that owns the quota reservation.
 //! Neither foreign calls nor synchronous reports run under a Python borrow.
-use super::{
-    driver::{Response, Run},
-    pricing,
-};
+use super::driver::{Response, Run};
 use crate::runtime::trace::observe;
 use crate::runtime::{
     broker::Placement,
@@ -222,7 +219,8 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
         _ => unreachable!(),
     };
     let symbol = &cmd.symbol;
-    let (option, _) = run.strategies.lock().unwrap()[symbol]
+    let option = run.strategies.lock().unwrap()[symbol]
+        .terms
         .instrument
         .clone()
         .ok_or_else(|| Error::invalid("缺少期权合约"))?;
@@ -329,22 +327,14 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let (conversion, instrument, algorithm, tick) = {
+    let (terms, algorithm) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
-        (
-            s.conversion.as_deref().cloned(),
-            s.instrument.clone(),
-            s.name.clone(),
-            s.tick,
-        )
+        (s.terms.clone(), s.name.clone())
     };
-    let (contract, multiplier) = pricing::submission_contract(&a, sub, instrument.as_ref())?;
     let clock = &run.control.clock;
     let queued = clock.monotonic();
-    let charge =
-        Meter::new(&run.session).acquire("place_order", Some(symbol), None, Some(cmd.ticket))?;
-    let tick = tick.unwrap_or_default();
+    let charge = a.admit_order(symbol, sub, &terms, Some(cmd.ticket))?;
     let admitted = clock.monotonic();
     let decision = a
         .plugins
@@ -385,13 +375,10 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         symbol,
         order: sub,
         ticket: cmd.ticket,
-        instrument: &contract,
-        tick,
+        terms: &terms,
         execution: &owner,
         intent,
         leg: std::num::NonZeroU64::new(cmd.leg),
-        parent: sub.parent.as_ref().map(|p| p.0.as_str()),
-        conversion,
         context,
     };
     let before = |id: &str, live: &PriceData| {
@@ -402,6 +389,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
             send_wait_seconds = clock.monotonic() - admitted
         );
         check_order(run, cmd, sub, &a)?;
+        let multiplier = terms.instrument.as_ref().map(|r| r.multiplier);
         let driver = run.engine.driver();
         let begin = |book: &mut axile_accounting::resident::Resident| {
             let _view = b.portfolio_orders(Some(symbol))?;

@@ -1,13 +1,12 @@
 //! 每个来源先取得额度和账本占用，再交给同一条报单和回执路径。
 //! 只有临发授权与业务落账由来源负责。柜台可在返回回执前同步推送回报。
 use super::*;
+use crate::runtime::execution::pricing::OrderTerms;
 use crate::runtime::price::{
     validation::{price_in_bounds, Validation},
     PriceData,
 };
-use axile_accounting::{
-    assets::Conversion, engine::Submission, market::MarketSession, session::OrderMetadata,
-};
+use axile_accounting::{engine::Submission, market::MarketSession, session::OrderMetadata};
 
 pub(in crate::runtime) struct Placement<'a> {
     pub journal: bool,
@@ -15,17 +14,30 @@ pub(in crate::runtime) struct Placement<'a> {
     pub decision: Option<&'a PriceData>,
     pub order: &'a Submission,
     pub ticket: u64,
-    pub instrument: &'a str,
-    pub tick: f64,
+    pub terms: &'a OrderTerms,
     pub execution: &'a str,
     pub intent: String,
     pub leg: Option<std::num::NonZeroU64>,
-    pub parent: Option<&'a str>,
-    pub conversion: Option<Conversion>,
     pub context: Value,
 }
 
 impl Account {
+    // Driver 和常驻调用都已绑定各自的额度会话。排队期间不占用交接锁。
+    pub(in crate::runtime) fn admit_order(
+        &self,
+        symbol: &str,
+        order: &Submission,
+        terms: &OrderTerms,
+        ticket: Option<u64>,
+    ) -> Result<Charge> {
+        let session = self
+            .risk
+            .primary()
+            .ok_or_else(|| Error::unavailable("额度会话已过期"))?;
+        terms.validate(self, order)?;
+        Meter::new(&session).acquire("place_order", Some(symbol), None, ticket)
+    }
+
     // 决策快照和临发盘口分别校验。估值行情、已过有效期的推送都不能作为报单依据。
     pub(in crate::runtime) fn order_quote(
         &self,
@@ -148,15 +160,18 @@ impl Account {
             symbol,
             order,
             ticket,
-            instrument,
-            tick,
+            terms,
             execution,
             intent,
             leg,
-            parent,
-            conversion,
             context,
         } = placement;
+        let instrument = terms
+            .instrument
+            .as_ref()
+            .map(|r| r.key())
+            .unwrap_or_default();
+        let tick = terms.tick.unwrap_or_default();
         let group = context["conditional_group"]
             .as_str()
             .or_else(|| context["group_id"].as_str());
@@ -183,7 +198,7 @@ impl Account {
             offset: S::borrow(order.offset),
             position_side: S::borrow(order.side.unwrap_or_default()),
             reduce_only: order.reduce_only.into(),
-            instrument: S::borrow(instrument),
+            instrument: S::borrow(&instrument),
             tick,
             execution_id: S::borrow(execution),
         };
@@ -194,6 +209,9 @@ impl Account {
                     save_receipt(Some(id), "sending", None)?;
                 }
                 // 等额度和柜台取号后再次验证决策及实时盘口，所有插件共用。
+                if let Some(row) = &terms.instrument {
+                    row.check_trading_day(self)?;
+                }
                 let now = self.clock.shanghai();
                 let session = self
                     .market_schedule
@@ -223,8 +241,8 @@ impl Account {
         let (mut book, cursor) = self.ledger.begin_report(Some(symbol));
         let result = receipt.and_then(|mut receipt| -> Result<String> {
             let key = receipt.key.clone();
-            if conversion.is_some() {
-                receipt.info.conversion = conversion;
+            if let Some(c) = terms.conversion.as_deref() {
+                receipt.info.conversion = Some(c.clone());
             }
             book.submitted(symbol, Some(ticket), receipt, self.clock.now())?;
             book.remember_metadata(
@@ -233,7 +251,7 @@ impl Account {
                     leg,
                     execution_id: Some(execution.into()),
                     intent_id: Some(intent.clone()),
-                    parent_order_id: parent.map(String::from),
+                    parent_order_id: order.parent.as_ref().map(|p| p.0.clone()),
                     position_side: order.side.map(String::from),
                     context: (symbol.into(), context.to_string()),
                 },

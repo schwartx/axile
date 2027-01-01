@@ -5,10 +5,9 @@ use crate::runtime::{
     conditional::{Plan, Protection},
     execution::pricing,
     ledger::snapshot,
-    quota::{charge::Meter, session::Scope},
+    quota::session::Scope,
 };
 use axile_accounting::{
-    assets::Conversion,
     engine::{
         DirectPlan, DirectSpec, OrderPrice, OrderRequest, OrderSide, Submission, TradingApi,
         TradingLimits,
@@ -110,10 +109,8 @@ pub(super) struct Port<'a> {
 struct Prepared {
     direct: DirectPlan,
     protection: Option<(Plan, pricing::CloseRules)>,
-    tick: f64,
-    instrument: Option<(crate::pb::Instrument, Option<u64>)>,
+    terms: pricing::OrderTerms,
     multiplier: f64,
-    conversion: Option<Conversion>,
     unit_cost: f64,
     risk_price: f64,
     band: Option<BasePosition>,
@@ -140,15 +137,11 @@ impl Port<'_> {
         {
             return Err(Error::unavailable("决策实例与账户模式不符"));
         }
-        let product = a
-            .uses_catalog()
-            .then(|| axile_accounting::engine::futures_scope(symbol))
-            .flatten();
         let restricted = |key: &str| {
             config[key].as_array().is_some_and(|codes| {
-                codes
-                    .iter()
-                    .any(|v| v == symbol || product.as_ref().is_some_and(|p| v == p))
+                axile_accounting::engine::matches_control(symbol, a.uses_catalog(), |k| {
+                    codes.iter().any(|v| v == k)
+                })
             })
         };
         if restricted("forbidden_symbols") || opening && restricted("risk_symbols") {
@@ -183,7 +176,7 @@ impl Port<'_> {
     ) -> Result<Prepared> {
         let a = self.account;
         let symbol = self.symbol;
-        let opening = matches!(side, OrderSide::BuyOpen | OrderSide::SellOpen);
+        let opening = !side.closing();
         self.check(opening)?;
         // 已有执行时由 Driver 管理资金刷新，常驻单在此期间仍扣除全部在途占用。
         if opening
@@ -201,8 +194,7 @@ impl Port<'_> {
         }
         let model = self.check_connection(b)?;
         let q = a.order_quote(b, symbol, self.quote, market, session)?;
-        let mut specs = b.specs(std::slice::from_ref(symbol))?;
-        let row = specs.remove(symbol);
+        let row = b.specs(std::slice::from_ref(symbol))?.remove(symbol);
         let (rule, policy) = {
             let config = a.config.lock().unwrap();
             (
@@ -228,7 +220,7 @@ impl Port<'_> {
             &Value::Null,
         )?;
         let (spec, conversion, tick) = match priced {
-            pricing::Price::Ready(spec, c, t) => (spec, c.map(|c| *c), t.or(q.price_tick)),
+            pricing::Price::Ready(spec, c, t) => (spec, c, t.or(q.price_tick)),
             pricing::Price::Rejected(row, issue) => {
                 return Err(Error::invalid(issue.unwrap_or(row.values.8)))
             }
@@ -236,19 +228,20 @@ impl Port<'_> {
         let tick = tick
             .filter(|t| t.is_finite() && *t > 0.)
             .ok_or_else(|| Error::invalid("缺少有效最小价位"))?;
-        let mut rules = pricing.contracts.order_rules(
-            symbol,
-            &model,
-            Some(tick),
-            row.as_ref(),
+        let terms = pricing::OrderTerms {
+            tick: Some(tick),
+            instrument: row,
+            conversion,
             cap,
-            &policy,
-        )?;
+        };
+        let mut rules = pricing
+            .contracts
+            .order_rules(symbol, &model, &terms, &policy)?;
         rules.apply_sizing(&spec, spec.4);
-        // 附带保护的每一笔拆单使用主单取得的合约规格，进入发送区后不再查询柜台。
         let protection = if let Some(plan) = protection {
-            let (_, lots) = pricing.contracts.exit(symbol, row.as_ref(), Some(tick))?;
-            Some((plan, lots))
+            let contracts = &pricing.contracts;
+            let exit = contracts.exit(symbol, terms.instrument.as_ref(), terms.tick)?;
+            Some((plan, exit))
         } else {
             None
         };
@@ -274,27 +267,21 @@ impl Port<'_> {
                 reference: q.reference_price(),
             }),
         };
+        let contract = DirectSpec {
+            symbol: symbol.into(),
+            rules,
+            limits,
+        };
         let direct = self
             .api
-            .plan_direct(
-                &a.ledger.lock(),
-                DirectSpec {
-                    symbol: symbol.into(),
-                    rules,
-                    limits,
-                },
-                request,
-            )
+            .plan_direct(&a.ledger.lock(), contract, request)
             .map_err(|e| Error::blocked(&e.code, e.message))?;
         let multiplier = spec.3;
         // 柜台未提供实时保证金率时按全额名义价值占用，不用组合杠杆推算。
         let reference = price.unwrap_or_else(|| q.upper_limit_price.max(q.reference_price()));
         let unit_cost = if opening {
-            b.opening_cost(
-                symbol,
-                matches!(side, OrderSide::BuyOpen),
-                reference * multiplier,
-            )? * conversion.as_ref().map_or(1., |c| c.2)
+            b.opening_cost(symbol, side.buy(), reference * multiplier)?
+                * terms.conversion.as_ref().map_or(1., |c| c.2)
         } else {
             0.
         };
@@ -303,10 +290,8 @@ impl Port<'_> {
             risk_price: reference,
             direct,
             protection,
-            tick,
-            instrument: row.map(|r| (r, cap)),
+            terms,
             multiplier,
-            conversion,
             unit_cost,
             band,
         })
@@ -380,14 +365,9 @@ impl Port<'_> {
         let owner = &self.api.owner().execution;
         let symbol = self.symbol;
         let opening = sub.offset == "open";
-        let session = a
-            .risk
-            .primary()
-            .ok_or_else(|| Error::unavailable("额度会话已过期"))?;
-        let charge = Meter::new(&session).acquire("place_order", Some(symbol), None, None)?;
+        let charge = a.admit_order(symbol, sub, &p.terms, None)?;
         let _gate = a.plugins.gate.blocking_read();
         self.check(opening)?;
-        let (contract, multiplier) = pricing::submission_contract(a, sub, p.instrument.as_ref())?;
         let (ticket, day) = {
             let mut book = a.ledger.lock();
             let token = p.direct.reserve(&mut book, sub, p.unit_cost, p.band)?;
@@ -398,10 +378,8 @@ impl Port<'_> {
             return Err(e);
         }
         let origin = Protection::Entry(key, sub);
-        let group = match plan
-            .map(|g| a.protect(owner, &self.permit, symbol, p.tick, g, origin))
-            .transpose()
-        {
+        let attach = |g| a.protect(owner, &self.permit, symbol, g, origin);
+        let group = match plan.map(attach).transpose() {
             Ok(group) => group,
             Err(e) => {
                 a.ledger.lock().fail_send(symbol, ticket, true)?;
@@ -424,13 +402,10 @@ impl Port<'_> {
             symbol,
             order: sub,
             ticket,
-            instrument: &contract,
-            tick: p.tick,
+            terms: &p.terms,
             execution: owner,
             intent: key.into(),
             leg: None,
-            parent: None,
-            conversion: p.conversion.clone(),
             context: detail.clone(),
         };
         let before = |id: &str, live: &PriceData| {
@@ -449,7 +424,7 @@ impl Port<'_> {
                     return Err(Error::unavailable("柜台交易日已切换"));
                 }
                 self.permit.with_authority(symbol, opening, || {
-                    book.sending(symbol, ticket, id, Some(multiplier.unwrap_or(p.multiplier)))?;
+                    book.sending(symbol, ticket, id, Some(p.multiplier))?;
                     Ok(())
                 })
             };
@@ -620,7 +595,7 @@ impl Port<'_> {
             } => {
                 self.check_connection(&b)?;
                 let q = a.order_quote(&b, symbol, self.quote, false, &session)?;
-                let (tick, lots) = a.instrument_exit_rules(symbol, q.price_tick)?;
+                let lots = a.instrument_exit_rules(symbol, q.price_tick)?;
                 let _gate = a.plugins.gate.blocking_read();
                 self.check(false)?;
                 a.current()?;
@@ -628,7 +603,7 @@ impl Port<'_> {
                     return Err(Error::unavailable("账户尚未就绪"));
                 }
                 let origin = Protection::Position(long, quantity, average);
-                let id = a.protect(owner, &self.permit, symbol, tick, (plan, lots), origin)?;
+                let id = a.protect(owner, &self.permit, symbol, (plan, lots), origin)?;
                 Ok(json!({"group_id":id}))
             }
             Command::CancelProtection { group_id } => {

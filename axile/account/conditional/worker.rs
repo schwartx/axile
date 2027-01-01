@@ -381,7 +381,7 @@ impl Account {
                 Err("等待持仓、委托和逐笔成交核清".into())
             } else {
                 match self.instrument_exit_rules(&symbol, Some(tick)) {
-                    Ok((_, r)) => Ok((r.trade_n, r.split)),
+                    Ok(r) => Ok((r.trade_n, r.split)),
                     Err(e) if e.interrupts_recovery() => return Err(e),
                     Err(e) => Err(e.message),
                 }

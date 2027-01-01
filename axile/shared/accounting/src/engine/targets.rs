@@ -40,6 +40,10 @@ pub fn futures_scope(symbol: &str) -> Option<String> {
     crate::china_futures::scope(symbol).map(|(venue, code, _)| format!("{venue}.{code}"))
 }
 
+pub fn matches_control(symbol: &str, products: bool, contains: impl Fn(&str) -> bool) -> bool {
+    contains(symbol) || products && futures_scope(symbol).is_some_and(|p| contains(&p))
+}
+
 /// 左闭右开；午夜前入场时，次日收盘分钟可超过 1440。
 pub fn session_end(start: u16, end: u16, now: u16) -> Option<u16> {
     let overnight = start >= end;
@@ -105,10 +109,7 @@ impl Targets {
     }
 
     fn matches(&self, symbol: &str, codes: &HashSet<String>) -> bool {
-        !codes.is_empty()
-            && (codes.contains(symbol)
-                || self.product_controls
-                    && futures_scope(symbol).is_some_and(|p| codes.contains(&p)))
+        !codes.is_empty() && matches_control(symbol, self.product_controls, |s| codes.contains(s))
     }
     pub(super) fn excluded(&self, symbol: &str) -> bool {
         self.matches(symbol, &self.forbidden)

@@ -125,7 +125,7 @@ pub(super) fn result(
             sizing_row(
                 symbol,
                 &size,
-                strategy.and_then(|s| s.conversion.as_deref()),
+                strategy.and_then(|s| s.terms.conversion.as_deref()),
                 broker,
             )
         } else {

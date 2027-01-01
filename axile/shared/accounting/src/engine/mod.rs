@@ -28,8 +28,8 @@ pub use orders::{
 pub use results::{ResultRow, Summary};
 use std::collections::{HashMap, HashSet, VecDeque};
 pub use targets::{
-    futures_scope, pricing_rejection, session_end, Candidate, Deadlines, Input, PricingIssue,
-    Targets,
+    futures_scope, matches_control, pricing_rejection, session_end, Candidate, Deadlines, Input,
+    PricingIssue, Targets,
 };
 #[derive(Default)]
 struct PlanEvidence {

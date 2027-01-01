@@ -78,7 +78,7 @@ impl Account {
         &self,
         symbol: &str,
         known_tick: Option<f64>,
-    ) -> crate::runtime::Result<(f64, CloseRules)> {
+    ) -> crate::runtime::Result<CloseRules> {
         let rows = self.broker()?.specs(&[symbol.to_owned()])?;
         Contracts::load(self, std::iter::once(symbol))?.exit(symbol, rows.get(symbol), known_tick)
     }
@@ -86,6 +86,7 @@ impl Account {
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime) struct CloseRules {
+    pub tick: f64,
     pub lots: OrderLots,
     pub trade_n: u8,
     pub split: bool,
@@ -133,35 +134,46 @@ impl Instrument {
     }
 }
 
-// 所有来源按实际报单类型校验合约，并用同一份规格登记乘数。
-pub(in crate::runtime) fn submission_contract(
-    account: &Account,
-    sub: &axile_accounting::engine::Submission,
-    instrument: Option<&(Instrument, Option<u64>)>,
-) -> crate::runtime::Result<(String, Option<f64>)> {
-    let Some((row, cap)) = instrument else {
-        return Ok((String::new(), None));
-    };
-    row.check_trading_day(account)?;
-    let (min, max) = row.bounds(sub.market, sub.offset == "open");
-    trace!(sub.quantity, sub.market, min, max, cap);
-    let quantity = sub.quantity;
-    if quantity <= 0. || quantity.fract() != 0. {
-        return Err(crate::runtime::Error::invalid("委托数量必须为正整数手"));
+// 同一份合约资料生成拆单规则，临发时按实际委托类型复核。
+#[derive(Clone, Default)]
+pub(in crate::runtime) struct OrderTerms {
+    pub tick: Option<f64>,
+    pub conversion: Option<Box<Conversion>>,
+    pub instrument: Option<Instrument>,
+    pub cap: Option<u64>,
+}
+
+impl OrderTerms {
+    pub(in crate::runtime) fn validate(
+        &self,
+        account: &Account,
+        sub: &axile_accounting::engine::Submission,
+    ) -> crate::runtime::Result<()> {
+        let cap = self.cap;
+        let Some(row) = &self.instrument else {
+            return Ok(());
+        };
+        row.check_trading_day(account)?;
+        let (min, max) = row.bounds(sub.market, sub.offset == "open");
+        trace!(sub.quantity, sub.market, min, max, cap);
+        let quantity = sub.quantity;
+        if quantity <= 0. || quantity.fract() != 0. {
+            return Err(crate::runtime::Error::invalid("委托数量必须为正整数手"));
+        }
+        let lots = quantity as u64;
+        let (min, max) = volume_bounds((min, max), cap)?;
+        if let Some(low) = min.filter(|n| lots < *n) {
+            return Err(crate::runtime::Error::invalid(format!(
+                "下单数量 {lots} 低于合约最小数量 {low}"
+            )));
+        }
+        if let Some(high) = max.filter(|n| lots > *n) {
+            return Err(crate::runtime::Error::invalid(format!(
+                "下单数量 {lots} 超过单笔上限 {high}"
+            )));
+        }
+        Ok(())
     }
-    let lots = quantity as u64;
-    let (min, max) = volume_bounds((min, max), *cap)?;
-    if let Some(low) = min.filter(|n| lots < *n) {
-        return Err(crate::runtime::Error::invalid(format!(
-            "下单数量 {lots} 低于合约最小数量 {low}"
-        )));
-    }
-    if let Some(high) = max.filter(|n| lots > *n) {
-        return Err(crate::runtime::Error::invalid(format!(
-            "下单数量 {lots} 超过单笔上限 {high}"
-        )));
-    }
-    Ok((row.key(), Some(row.multiplier)))
 }
 
 #[derive(serde::Deserialize)]
@@ -441,7 +453,7 @@ impl<'a> Contracts<'a> {
         symbol: &str,
         instrument: Option<&Instrument>,
         known_tick: Option<f64>,
-    ) -> crate::runtime::Result<(f64, CloseRules)> {
+    ) -> crate::runtime::Result<CloseRules> {
         use crate::runtime::Error;
         let tick = instrument
             .map(|r| r.tick)
@@ -466,6 +478,7 @@ impl<'a> Contracts<'a> {
                 .map(|r| r.bounds(false, false))
                 .unwrap_or_default();
             CloseRules {
+                tick,
                 lots: lots(1., min.unwrap_or(1) as f64, max.map(|n| n as f64)),
                 trade_n: 0,
                 split: instrument
@@ -473,6 +486,7 @@ impl<'a> Contracts<'a> {
             }
         } else if let Some((min, step)) = self.stock_lot(symbol) {
             CloseRules {
+                tick,
                 lots: lots(step.into(), min.into(), None),
                 trade_n: self.securities[symbol].trade_n,
                 split: false,
@@ -483,21 +497,20 @@ impl<'a> Contracts<'a> {
                 .get(symbol)
                 .ok_or_else(|| Error::invalid("缺少退出交易规则"))?;
             CloseRules {
+                tick,
                 lots: row.lots(false),
                 trade_n: 0,
                 split: false,
             }
         };
-        Ok((tick, rules))
+        Ok(rules)
     }
 
     pub(in crate::runtime) fn order_rules(
         &self,
         symbol: &str,
         model: &str,
-        tick: Option<f64>,
-        instrument: Option<&Instrument>,
-        cap: Option<u64>,
+        terms: &OrderTerms,
         policy: &FuturesClosePolicy,
     ) -> crate::runtime::Result<Rules> {
         let mut rules = Rules {
@@ -506,11 +519,13 @@ impl<'a> Contracts<'a> {
             lots: self.order_lots(symbol),
             offset: model == "offset",
             dual: model == "position_side",
-            tick,
+            tick: terms.tick,
             ..Rules::default()
         };
         if rules.offset {
-            let row = instrument
+            let row = terms
+                .instrument
+                .as_ref()
                 .ok_or_else(|| crate::runtime::Error::invalid(format!("缺少合约资料: {symbol}")))?;
             rules.close = Some(policy.resolve(symbol, &row.exchange));
             rules.limit = row.bounds(false, false);
@@ -518,8 +533,8 @@ impl<'a> Contracts<'a> {
             rules.open_limit = row.bounds(false, true);
             rules.open_market = row.bounds(true, true);
         }
-        rules.limit = volume_bounds(rules.limit, cap)?;
-        rules.market = volume_bounds(rules.market, cap)?;
+        rules.limit = volume_bounds(rules.limit, terms.cap)?;
+        rules.market = volume_bounds(rules.market, terms.cap)?;
 
         Ok(rules)
     }

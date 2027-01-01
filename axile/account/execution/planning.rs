@@ -340,8 +340,41 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
         let name = config["method"]
             .as_str()
             .ok_or_else(|| Error::invalid("缺少算法名称"))?;
-        let (spec, conversion, rejection, tick) = match priced {
-            Price::Ready(spec, conversion, tick) => (Some(spec), conversion, None, tick),
+        let mut terms = pricing::OrderTerms::default();
+        let rejection = match priced {
+            Price::Ready(spec, conversion, tick) => {
+                if stock_simulation {
+                    stock_orders.push((weight, stock_limits(config, &rule, quote.as_ref())));
+                }
+                let cap = if offset || matches!(spec.0.as_str(), "stock" | "board_lot") {
+                    pricing::order_cap(&rule)?
+                } else {
+                    None
+                };
+                terms = pricing::OrderTerms {
+                    instrument,
+                    tick,
+                    cap,
+                    conversion,
+                };
+                let option = run.algorithms.prepare(
+                    symbol,
+                    config,
+                    &run.session.identity.broker_type,
+                    &model,
+                )?;
+                let policy = &inputs.futures_close_policy;
+                let rules = pricing
+                    .contracts
+                    .order_rules(symbol, &model, &terms, policy)?;
+                plans.push(Plan {
+                    symbol: symbol.into(),
+                    pricing: spec,
+                    option,
+                    rules,
+                });
+                None
+            }
             Price::Rejected(row, issue) => {
                 let _trace = crate::runtime::trace::observe(run.engine.owner);
                 let reason = row.values.8;
@@ -353,56 +386,22 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
                     row.mode.clone(),
                     issue.map(str::to_owned),
                 )));
-                (None, None, Some(row), None)
+                Some(row)
             }
         };
-        if stock_simulation && spec.is_some() {
-            stock_orders.push((weight, stock_limits(config, &rule, quote.as_ref())));
+        let mut strategies = run.strategies.lock().unwrap();
+        let strategy = strategies
+            .entry(symbol.into())
+            .or_insert_with(|| AlgorithmState {
+                name: name.into(),
+                ..Default::default()
+            });
+        if rejection.is_none() || strategy.initial.is_none() {
+            strategy.initial = quote;
         }
-        {
-            let mut strategies = run.strategies.lock().unwrap();
-            let strategy = strategies
-                .entry(symbol.into())
-                .or_insert_with(|| AlgorithmState {
-                    name: name.into(),
-                    ..Default::default()
-                });
-            if spec.is_some() || (strategy.initial.is_none() && quote.is_some()) {
-                strategy.initial = quote;
-            }
-            strategy.conversion = conversion;
-            strategy.rejection = rejection;
-            strategy.reference = reference;
-        }
-        let Some(spec) = spec else { continue };
-        let cap = if offset || matches!(spec.0.as_str(), "stock" | "board_lot") {
-            pricing::order_cap(&rule)?
-        } else {
-            None
-        };
-        let option =
-            run.algorithms
-                .prepare(symbol, config, &run.session.identity.broker_type, &model)?;
-        let rules = pricing.contracts.order_rules(
-            symbol,
-            &model,
-            tick,
-            instrument.as_ref(),
-            cap,
-            &inputs.futures_close_policy,
-        )?;
-        {
-            let mut strategies = run.strategies.lock().unwrap();
-            let strategy = strategies.get_mut(symbol).unwrap();
-            strategy.tick = rules.tick;
-            strategy.instrument = instrument.map(|row| (row, cap));
-        }
-        plans.push(Plan {
-            symbol: symbol.into(),
-            pricing: spec,
-            option,
-            rules,
-        });
+        strategy.terms = terms;
+        strategy.rejection = rejection;
+        strategy.reference = reference;
     }
     // 和预览使用相同的目标换算。先释放账本锁，再由模拟柜台按本轮盘口核算资金。
     if stock_simulation {

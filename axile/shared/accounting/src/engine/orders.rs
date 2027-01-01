@@ -972,14 +972,7 @@ impl TradingInstance {
         let ticket = book.ticket();
         if let Action::Submit(piece) = &action {
             let budget = match self.permission {
-                TradingPermission::Direct(limits) => crate::execution::SubmissionBudget {
-                    managed: None,
-                    limit: crate::execution::VolumeLimit::Direct {
-                        limits,
-                        hedged: self.rules.dual || self.rules.offset,
-                    },
-                    protect: self.rules.managed().then_some(true),
-                },
+                TradingPermission::Direct(limits) => self.rules.direct_budget(limits, None),
                 TradingPermission::Target => target
                     .ok_or_else(|| runtime("调仓委托缺少授权"))?
                     .plan
@@ -1407,6 +1400,23 @@ impl TradingInstance {
     }
 }
 
+impl Rules {
+    fn direct_budget(
+        &self,
+        limits: TradingLimits,
+        managed: Option<crate::managed::Managed>,
+    ) -> crate::execution::SubmissionBudget {
+        crate::execution::SubmissionBudget {
+            managed,
+            limit: crate::execution::VolumeLimit::Direct {
+                limits,
+                hedged: self.dual || self.offset,
+            },
+            protect: self.managed().then_some(true),
+        }
+    }
+}
+
 /// 常驻回调只借用一次直接交易端口。复用任务实例的方向校验、拆单、平今平昨和最小金额规则，
 /// 不注册调仓 Job，不占用账户的执行编号。
 pub struct DirectPlan {
@@ -1414,8 +1424,7 @@ pub struct DirectPlan {
     pub pieces: VecDeque<Submission>,
     symbol: String,
     limits: TradingLimits,
-    hedged: bool,
-    protect: bool,
+    rules: Rules,
 }
 
 impl TradingApi {
@@ -1465,8 +1474,7 @@ impl TradingApi {
             pieces,
             symbol,
             limits,
-            hedged: instance.rules.dual || instance.rules.offset,
-            protect: instance.rules.managed(),
+            rules: instance.rules,
         })
     }
 }
@@ -1515,14 +1523,8 @@ impl DirectPlan {
         band: Option<crate::execution::BasePosition>,
     ) -> LedgerResult<u64> {
         let ticket = book.ticket();
-        let budget = crate::execution::SubmissionBudget {
-            managed: Some(self.managed(piece, unit_cost, band)),
-            limit: crate::execution::VolumeLimit::Direct {
-                limits: self.limits,
-                hedged: self.hedged,
-            },
-            protect: self.protect.then_some(true),
-        };
+        let managed = self.managed(piece, unit_cost, band);
+        let budget = self.rules.direct_budget(self.limits, Some(managed));
         book.reserve(&self.symbol, piece, budget, ticket, 0)?;
         Ok(ticket)
     }

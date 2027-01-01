@@ -10,10 +10,10 @@ pub enum OrderSide {
 }
 
 impl OrderSide {
-    pub(crate) fn buy(self) -> bool {
+    pub fn buy(self) -> bool {
         matches!(self, Self::BuyOpen | Self::BuyClose)
     }
-    pub(crate) fn closing(self) -> bool {
+    pub fn closing(self) -> bool {
         matches!(self, Self::BuyClose | Self::SellClose)
     }
     pub fn from_order(buy: bool, closing: bool) -> Self {
