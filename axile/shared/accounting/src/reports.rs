@@ -50,7 +50,7 @@ impl Order {
         self.gap().is_none()
     }
 
-    pub(crate) fn gap(&self) -> Option<Gap> {
+    pub fn gap(&self) -> Option<Gap> {
         self.view().gap
     }
 

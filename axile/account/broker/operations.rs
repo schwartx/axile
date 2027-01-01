@@ -6,7 +6,7 @@ use crate::runtime::{
     price::PriceData,
 };
 use axile_accounting::assets::Header;
-use axile_accounting::{activity::normalize_fill, resident::Key};
+use axile_accounting::{activity::normalize_fill, resident::Key, OrderGap};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
@@ -213,28 +213,28 @@ impl Broker {
     ) -> Result<BTreeMap<String, String>> {
         let mut failed = BTreeMap::new();
         for key in keys {
-            // 等待查询槽期间可能已收到回报。核清的终态不查，终态缺逐笔只补逐笔。
+            // 等待查询槽期间回报可能已经到达。与 Driver 一样，缺委托回报时先查委托。
             let fills_only = {
                 let b = a.ledger.lock();
-                let known = !b.session.missing(&key);
-                let terminal = b.session.is_terminal(&key);
-                if known && terminal && b.account.order_ready(&key) {
-                    continue;
+                let status = b.session.present(&key).map(|o| (o.terminal(), o.gap()));
+                match status {
+                    Some((true, None)) if b.account.order_ready(&key) => continue,
+                    Some((true, None)) | Some((_, Some(OrderGap::Trades))) => true,
+                    Some((_, Some(OrderGap::Report))) | Some((false, None)) | None => false,
                 }
-                known && (terminal || b.missing_trades(&key))
             };
             let repair = || {
                 if !fills_only {
                     self.reconcile_order(&key, None)?;
                 }
                 self.repair_order_trades(&key, None)?;
-                if a.ledger.read(|book| book.order(&key).is_none()) {
+                if a.ledger.read(|book| book.session.present(&key).is_none()) {
                     return Err(Error::unavailable("未找到关联委托，禁止重发"));
                 }
                 Ok(())
             };
             if let Err(e) = repair() {
-                if e.interrupts_execution() || e.details["error_scope"] == "account_connection" {
+                if e.interrupts_recovery() {
                     return Err(e);
                 }
                 // @trace 关联委托与成交尚未核清

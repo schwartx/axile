@@ -30,7 +30,7 @@ pub(crate) enum Conflict {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Gap {
+pub enum Gap {
     Trades,
     Report,
 }

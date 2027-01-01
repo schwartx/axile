@@ -18,6 +18,7 @@ pub mod wallet;
 pub use wallet::{WalletKey, WalletRow};
 mod correlation;
 mod order_state;
+pub use order_state::Gap as OrderGap;
 mod reports;
 pub use reports::{Account, ConfirmedFill};
 mod position;
