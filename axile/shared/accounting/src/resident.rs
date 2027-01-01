@@ -237,11 +237,14 @@ impl Resident {
             .is_some_and(|order| order.read().gap() == Some(crate::order_state::Gap::Trades))
     }
 
-    /// 委托消失和缺逐笔都妨碍同合约恢复。调用方按合约筛选并去重。
-    pub fn order_gaps(&self) -> impl Iterator<Item = &Key> {
+    /// 回报消失和缺逐笔可能指向同一笔委托。只补查调用方负责的合约。
+    pub fn order_gaps(&self, includes: impl Fn(&str) -> bool) -> std::collections::BTreeSet<Key> {
         self.session
             .unconfirmed_orders(None)
             .chain(self.account.missing_orders())
+            .filter(|key| includes(&key.0))
+            .cloned()
+            .collect()
     }
 
     pub fn needs_fills(&self, totals: &crate::Turnover) -> bool {

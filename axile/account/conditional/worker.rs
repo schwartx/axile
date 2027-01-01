@@ -22,32 +22,6 @@ impl Book {
             .filter(|g| !self.sending.contains(&g.id) && !self.recovering.contains_key(&g.symbol))
     }
 
-    fn pending_checks(
-        &self,
-        account_key: &str,
-        now: i64,
-        idle: Option<&Resident>,
-    ) -> BTreeSet<Key> {
-        let mut keys = BTreeSet::new();
-        let mut symbols = HashSet::new();
-        for g in self.ready_groups().filter(|g| g.bound_key == account_key) {
-            if idle.is_some() {
-                symbols.insert(g.symbol.as_str());
-            }
-            keys.extend(g.check_keys(Some(now)));
-        }
-        // 普通调仓的平仓委托也影响可平量。执行期间由 Driver 补查。
-        if let Some(ledger) = idle {
-            keys.extend(
-                ledger
-                    .order_gaps()
-                    .filter(|k| symbols.contains(k.0.as_str()))
-                    .cloned(),
-            );
-        }
-        keys
-    }
-
     fn price_session(&mut self, generation: u64) {
         if self.price_generation != generation {
             // 留下正在提交的组占位，旧会话的行情不能跨代回放。
@@ -461,13 +435,7 @@ impl Account {
                 self.conditional_status("recovering", "");
                 broker.refresh_orders(None, None)?;
             }
-            orders.extend(
-                self.ledger
-                    .lock()
-                    .order_gaps()
-                    .filter(|key| symbols.contains_key(&key.0))
-                    .cloned(),
-            );
+            orders.extend(self.ledger.lock().order_gaps(|s| symbols.contains_key(s)));
             orders.retain(|key| !result.failed.contains_key(&key.0));
             result.failed.extend(broker.reconcile_orders(self, orders)?);
             // 先认领已核清的退出委托，资产校准才能正确保留其冻结量。
@@ -483,19 +451,12 @@ impl Account {
                 }
                 true
             });
-            // 整户资产读取要求所有委托逐笔对齐。单合约有缺口时，沿用其他合约已核清的账本。
-            let refresh = {
-                let ledger = self.ledger.lock();
-                if !ledger.valid() && result.failed.keys().any(|s| ledger.unknown.contains(s)) {
-                    return Err(Error::unavailable("发送结果未知，等待柜台确认关联委托"));
-                }
-                ledger.needs_asset_refresh()
-                    || (ledger.settled() && (initial || !symbols.is_empty()))
-            };
-            if refresh {
-                broker.assets(None, false)?;
+            if self.ledger.read(|book| {
+                !book.valid() && result.failed.keys().any(|s| book.unknown.contains(s))
+            }) {
+                return Err(Error::unavailable("发送结果未知，等待柜台确认关联委托"));
             }
-            Ok(())
+            broker.refresh_reconciled_assets(self, initial || !symbols.is_empty())
         })?;
         for (symbol, tick) in symbols {
             if self.ledger.lock().reconciled_position(&symbol).is_none() {
@@ -529,10 +490,22 @@ impl Account {
         let now = self.clock.ms();
         let (recovering, keys, refresh) = {
             let b = self.conditional.book.lock().unwrap();
+            let mut keys = BTreeSet::new();
+            let mut symbols = HashSet::new();
+            for g in b.ready_groups().filter(|g| g.bound_key == self.key) {
+                keys.extend(g.check_keys(Some(now)));
+                if execution.is_none() {
+                    symbols.insert(g.symbol.as_str());
+                }
+            }
+            // 执行中的普通委托由 Driver 负责。空闲时合并账本缺口和保护特有的补查单号。
             let idle = execution.is_none().then(|| self.ledger.lock());
+            if let Some(book) = &idle {
+                keys.extend(book.order_gaps(|s| symbols.contains(s)));
+            }
             (
                 idle.is_some() && !b.recovering.is_empty(),
-                b.pending_checks(&self.key, now, idle.as_deref()),
+                keys,
                 idle.as_deref().is_some_and(Resident::needs_asset_refresh),
             )
         };
@@ -570,8 +543,8 @@ impl Account {
             })?;
         }
         // 先补齐逐笔，再校准整户资产。等待账户槽期间也可能已有其他路径完成校准。
-        if !recovering && refresh && self.ledger.read(Resident::needs_asset_refresh) {
-            broker.assets(None, false)?;
+        if !recovering && execution.is_none() {
+            broker.refresh_reconciled_assets(self, false)?;
         }
         self.conditional.wake.notify_one();
         Ok(())

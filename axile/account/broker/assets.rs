@@ -192,6 +192,20 @@ impl Broker {
         Ok(())
     }
 
+    // 补查后再读账本。重连时即使基准仍有效，也要在逐笔核清后重新校准。
+    pub(in crate::runtime) fn refresh_reconciled_assets(
+        &self,
+        a: &Account,
+        reconnect: bool,
+    ) -> Result<()> {
+        if a.ledger
+            .read(|book| book.needs_asset_refresh() || reconnect && book.settled())
+        {
+            self.assets(None, false)?;
+        }
+        Ok(())
+    }
+
     pub fn assets(&self, execution: Option<&str>, refresh: bool) -> Result<BasisRow> {
         self.try_assets(execution, refresh)?.ok_or_else(changed)
     }

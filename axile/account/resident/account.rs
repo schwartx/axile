@@ -76,12 +76,14 @@ impl Account {
         });
         if repair {
             let _slot = self.reserve()?;
-            broker.repair_order_gaps(self, |symbol| {
-                slots.iter().any(|s| s.assignment.accepts(symbol))
-            })?;
-            if self.ledger.read(|b| b.needs_asset_refresh()) {
-                broker.assets(None, false)?;
+            let gaps = self.ledger.read(|book| {
+                book.order_gaps(|symbol| slots.iter().any(|s| s.assignment.accepts(symbol)))
+            });
+            // 仍有缺口的合约在下方按账本独立判断，不能阻断其他实例恢复。
+            if let Some(reason) = broker.reconcile_orders(self, gaps)?.into_values().next() {
+                return Err(Error::unavailable(reason));
             }
+            broker.refresh_reconciled_assets(self, false)?;
         }
         Ok(())
     }
