@@ -45,25 +45,19 @@ pub struct Forms {
     pub default_notification: String,
 }
 
-pub struct Leg {
-    pub api: axile_accounting::engine::TradingApi,
+pub type Leg = crate::runtime::plugins::Instance<ExecutionLeg, Option<super::native::task::Task>>;
+
+pub struct ExecutionLeg {
     pub run: Arc<Run>,
     pub command: Arc<Command>,
     pub feed: super::feed::SharedFeed,
-    pub(in crate::runtime) task: Mutex<Option<super::native::task::Task>>,
 }
 
-impl Drop for Leg {
-    fn drop(&mut self) {
-        if let Some(mut task) = self
-            .task
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            task.stop(&mut &*self);
-        }
-        self.feed.lock().unwrap().close();
+// 保留公开的执行腿字段访问，身份和执行状态归实例所有。
+impl std::ops::Deref for Leg {
+    type Target = ExecutionLeg;
+    fn deref(&self) -> &ExecutionLeg {
+        &self.host
     }
 }
 
@@ -102,7 +96,7 @@ impl Leg {
             .tick
     }
     pub fn symbol(&self) -> &str {
-        &self.command.symbol
+        &self.api.owner().symbol
     }
 
     pub fn finish(&self, failure: Option<Failure>) {
