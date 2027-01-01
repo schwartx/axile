@@ -38,7 +38,7 @@ impl<'a> Source<'a> {
         }
     }
 
-    // 三种写入都在保护组写锁内检查。接管提交与原任务最后一次写入不能交错。
+    // 在保护组写锁内核实来源并返回清仓编号，防止授权与清仓交接跨轮。
     fn check(self, account: &Account, symbol: &str) -> Result<Option<&'a str>> {
         match self {
             Self::Execution(run) => account.with_execution(run, |e| {

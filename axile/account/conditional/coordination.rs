@@ -528,10 +528,10 @@ impl Book {
                 Err(format!("等待主单 {} 终态及逐笔成交", g.parent))
             };
         }
-        // 撤本组余单不依赖行情。跨组冲突判断和退出使用同一笔有效对手价。
-        let Some(price) = price else {
+        // 原执行的普通余单可以直接撤。涉及其他保护组的价格判断和退出使用同一笔有效对手价。
+        let waiting_price = || {
             let side = if g.long { "买一" } else { "卖一" };
-            return Err(format!("已触发，等待有效{side}和盘口，尚未报单"));
+            format!("已触发，等待有效{side}和盘口，尚未报单")
         };
         for other in self.groups.values().filter(|s| s.symbol == g.symbol) {
             if let Some(e) = other.live_exit() {
@@ -545,7 +545,7 @@ impl Book {
         }
         if let Some(row) = pending
             .iter()
-            .find(|row| !self.independent(g, row, price, split))
+            .find(|row| price.is_none_or(|p| !self.independent(g, row, p, split)))
         {
             let id = row.key.1.as_str();
             let owner = ledger.order_execution(&row.key);
@@ -566,6 +566,9 @@ impl Book {
                     && other.ready_to_act()
                     && !self.sending.contains(&other.id)
                 {
+                    if split && price.is_none() {
+                        return Err(waiting_price());
+                    }
                     return Ok(other.cancel(id));
                 }
                 return Err(format!(
@@ -595,7 +598,7 @@ impl Book {
                 g.remaining()
             ));
         }
-        Ok(Action::Exit(price))
+        price.map(Action::Exit).ok_or_else(waiting_price)
     }
 
     pub(super) fn check_coverage(
