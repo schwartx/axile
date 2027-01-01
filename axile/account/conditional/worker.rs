@@ -26,7 +26,6 @@ impl Book {
         let mut symbols = HashSet::new();
         for g in self.groups.values() {
             if !g.active()
-                || g.imported
                 || g.bound_key != account_key
                 || self.sending.contains(&g.id)
                 || self.recovering.contains_key(&g.symbol)
@@ -77,9 +76,11 @@ impl Book {
         self.price_session(a.generation.load(Ordering::Acquire));
         let symbol = &q.row.0;
         let mut revoke = false;
-        for g in self.groups.values().filter(|g| {
-            &g.symbol == symbol && !g.imported && g.clear_id.is_empty() && g.winner.is_none()
-        }) {
+        for g in self
+            .groups
+            .values()
+            .filter(|g| &g.symbol == symbol && g.clear_id.is_empty() && g.winner.is_none())
+        {
             let Ok(price) = g.checked_price(q, v) else {
                 continue;
             };
@@ -267,8 +268,8 @@ impl Group {
         }
         // 整户清仓撤掉在途退出后，余量由清仓交接统一核定。拒单仍需单独核查。
         let recalled = !self.clear_id.is_empty() && row.status == activity::CANCELED;
-        if !opening && row.status != activity::FILLED && !recalled && self.remaining > EPS {
-            let reason = format!("退出委托 {id} 未全部成交，剩余 {} 待核对", self.remaining);
+        if !opening && row.status != activity::FILLED && !recalled && self.remaining() > EPS {
+            let reason = format!("退出委托 {id} 未全部成交，剩余 {} 待核对", self.remaining());
             self.log(now, &reason);
             self.exit_issue = Some(reason);
         }
@@ -339,11 +340,11 @@ impl Group {
                 }
             }
         }
-        if self.winner.is_some() && self.remaining <= EPS && self.clear_id.is_empty() {
+        if self.winner.is_some() && self.remaining() <= EPS && self.clear_id.is_empty() {
             self.finish(now, State::Invalidated, "保护数量已平仓")
         }
     }
-    fn overdue_exit(&self, now: i64) -> Option<&model::Intent> {
+    pub(super) fn overdue_exit(&self, now: i64) -> Option<&model::Intent> {
         self.exits
             .last()
             .filter(|e| !e.terminal && now - e.created_ms >= 30_000)
@@ -370,7 +371,7 @@ impl Group {
         }
         ids
     }
-    fn checked_price(&self, q: &PriceData, v: &Validation) -> Result<f64> {
+    pub(super) fn checked_price(&self, q: &PriceData, v: &Validation) -> Result<f64> {
         if q.valuation_reference || q.price_tick.is_some_and(|n| (n - self.tick).abs() > EPS) {
             return Err(Error::unavailable("行情基准或最小变价单位无效"));
         }
@@ -406,10 +407,8 @@ struct Recovery {
 struct Worker {
     generation: Option<u64>,
     waiting: HashMap<String, Waiting>,
-    next_sample: i64,
     next_repair: i64,
     repaired: Option<Recovery>,
-    dirty: bool,
 }
 
 impl Account {
@@ -449,9 +448,11 @@ impl Account {
                         .invalidate_contract(symbol, self.clock.time_us());
                 }
             }
-            for g in b.groups.values().filter(|g| {
-                !g.imported && g.bound_key == self.key && b.recovering.contains_key(&g.symbol)
-            }) {
+            for g in b
+                .groups
+                .values()
+                .filter(|g| g.bound_key == self.key && b.recovering.contains_key(&g.symbol))
+            {
                 if b.sending.contains(&g.id) {
                     result
                         .failed
@@ -671,8 +672,6 @@ impl Account {
         }
         let now = self.clock.ms();
         self.conditional_status("running", "");
-        let v = Validation::new(self);
-        let healthy = broker.state()?.market_available();
         let mut queue = Vec::new();
         let mut changes = Vec::new();
         // 一轮决策与分配、清仓接管互斥，不能在版本竞争时丢掉已经取出的行情。
@@ -696,14 +695,11 @@ impl Account {
         let ids = b.groups.keys().cloned().collect::<Vec<_>>();
         for id in ids {
             let mut g = b.groups[&id].clone();
-            if g.imported {
-                continue;
-            }
             if b.sending.contains(&id) || b.recovering.contains_key(&g.symbol) {
                 continue;
             }
             if let Some(lots) = rules.get(&g.symbol) {
-                g.lots = Some(lots.clone());
+                g.lots = lots.clone();
             }
             let prices = b
                 .prices
@@ -711,7 +707,6 @@ impl Account {
                 .filter(|_| !clearing && g.clear_id.is_empty())
                 .unwrap_or_default();
             g.apply_prices(self, now, prices, &mut b.prices);
-            let live = self.symbol_open(&g.symbol);
             if clearing && g.active() {
                 if let Some(run) = progress
                     .execution_id
@@ -721,61 +716,12 @@ impl Account {
                     g.begin_clear(now, run);
                 }
             }
-            let mut warning = None;
-            let mut latest = None;
-            if matches!(live, Ok(true)) {
-                if !healthy {
-                    warning = Some("行情订阅中断".to_string());
-                } else {
-                    match broker
-                        .host
-                        .quotes
-                        .last_event(&g.symbol)
-                        .map(|q| g.checked_price(&q, &v).map(|price| (q.timestamp, price)))
-                    {
-                        Some(Ok((stamp, price))) => {
-                            if stamp > g.price_since
-                                || (stamp == g.price_since && g.parent.is_empty())
-                            {
-                                latest = Some(price);
-                            } else if g.opened > EPS {
-                                warning = Some("等待成交后的有效行情".into());
-                            }
-                        }
-                        Some(Err(e)) => warning = Some(e.message),
-                        None => warning = Some("等待有效行情".into()),
-                    }
-                }
-            } else if let Err(e) = live {
-                warning = Some(e.message)
-            }
             // 价格只由入站事件驱动。不能让较晚的到期事件抢走积压行情中的首次命中。
             if !g.awaiting_fills {
                 g.evaluate(now, None);
             }
-            if let Some(exit) = g.overdue_exit(now) {
-                warning = Some(format!(
-                    "退出委托 {} 已等待 {} 秒，仍在核对",
-                    exit.order_id.as_ref().unwrap_or(&exit.id),
-                    (now - exit.created_ms) / 1000
-                ));
-            }
             g.record_takeover(now, progress.execution_id.as_deref());
             {
-                if b.warnings.get(&id) != warning.as_ref() {
-                    b.warnings.remove(&id);
-                    if let Some(reason) = warning {
-                        b.warnings.insert(id.clone(), reason);
-                    }
-                    b.changed(self);
-                }
-                if latest != b.latest.get(&id).copied() {
-                    w.dirty = true;
-                    b.latest.remove(&id);
-                    if let Some(price) = latest {
-                        b.latest.insert(id.clone(), price);
-                    }
-                }
                 if g.active() && g.clear_id.is_empty() && (g.cancel_due(now) || g.winner.is_some())
                 {
                     queue.push((g.entry_done, id));
@@ -833,11 +779,6 @@ impl Account {
         // 先处理已核清合约的触发和退出，再用同一业务时钟补查尚未确认的订单。
         if now >= w.next_repair && !clearing {
             self.repair_protection(w, &broker, generation, progress.execution_id.as_deref())?;
-        }
-        if w.dirty && now >= w.next_sample {
-            self.notify(Topic::ConditionalDetail);
-            w.dirty = false;
-            w.next_sample = now + 250;
         }
         Ok(())
     }

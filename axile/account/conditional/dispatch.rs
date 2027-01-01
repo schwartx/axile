@@ -199,7 +199,7 @@ impl Account {
                 Ok(())
             });
         }
-        if !g.entry_done || g.winner.is_none() || g.remaining <= EPS {
+        if !g.entry_done || g.winner.is_none() || g.remaining() <= EPS {
             return Ok(());
         }
         self.risk.scoped(self, Scope::Conditional, || {
@@ -463,10 +463,6 @@ impl Book {
         cap: Option<u64>,
         now: Local,
     ) -> Result<f64> {
-        let lots = g
-            .lots
-            .as_ref()
-            .ok_or_else(|| Error::unavailable("缺少退出交易规则"))?;
         let coverage = self.coverage(g)?;
         if ledger
             .pending(Some(&g.symbol))
@@ -484,6 +480,6 @@ impl Book {
             return Err(Error::unavailable("本组买入股份尚未解冻，等待可卖日"));
         }
         let capacity = coverage.capacity(g, held, free.min(available))?;
-        lots.slice(g.remaining - g.pending, capacity, cap)
+        g.lots.slice(g.remaining() - g.pending, capacity, cap)
     }
 }

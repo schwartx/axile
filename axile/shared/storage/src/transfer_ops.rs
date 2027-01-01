@@ -542,20 +542,6 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
     if collision {
         return Err(err("执行记录身份冲突，接收端不能与发送端独立生成重叠记录"));
     }
-    // 旧版传送可能复制过活动记录。只清理已经由同源审计终结的副本。
-    c.execute_batch(
-        "DELETE FROM conditional_group AS g
-        WHERE EXISTS(SELECT 1 FROM transfer_rows WHERE table_name='conditional_group'
-                    AND row_key=json_array(g.account_id,g.group_id)
-                    AND row_hash IN (
-                        transfer_hash(json_array(g.account_id,g.group_id,g.revision,g.symbol,g.execution_id,g.taken,g.takeover,g.document)),
-                        transfer_hash(json_array(g.account_id,g.group_id,g.revision,1,g.symbol,g.execution_id,g.taken,g.takeover,g.document))
-                    ))
-          AND EXISTS(SELECT 1 FROM incoming.conditional_audit a
-                    WHERE a.account_id=g.account_id AND a.group_id=g.group_id
-                    AND a.execution_id=g.execution_id);",
-    )
-    .map_err(err)?;
     if c.query_row("SELECT EXISTS(SELECT 1 FROM conditional_group)", [], |r| {
         r.get::<_, bool>(0)
     })

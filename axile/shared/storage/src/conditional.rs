@@ -14,53 +14,31 @@ fn sql(e: rusqlite::Error) -> AnalysisError {
 pub const SCHEMA: &str = "
 CREATE TABLE conditional_group (
  account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
- group_id TEXT NOT NULL, revision INTEGER NOT NULL, active INTEGER NOT NULL,
- symbol TEXT NOT NULL, execution_id TEXT NOT NULL, taken INTEGER NOT NULL, takeover TEXT NOT NULL,
+ group_id TEXT NOT NULL, revision INTEGER NOT NULL, symbol TEXT NOT NULL,
+ execution_id TEXT NOT NULL, taken INTEGER NOT NULL, takeover TEXT NOT NULL,
  document TEXT NOT NULL, PRIMARY KEY(account_id,group_id)
 );
-CREATE INDEX ix_conditional_active ON conditional_group(account_id,active);
-CREATE INDEX ix_conditional_taken ON conditional_group(account_id,symbol,execution_id) WHERE taken=1;";
+CREATE INDEX ix_conditional_taken ON conditional_group(account_id,symbol,execution_id) WHERE taken=1;
+CREATE TABLE conditional_audit (
+ account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+ group_id TEXT NOT NULL, revision INTEGER NOT NULL, symbol TEXT NOT NULL,
+ execution_id TEXT NOT NULL, taken INTEGER NOT NULL, takeover TEXT NOT NULL,
+ document TEXT NOT NULL CHECK(json_extract(document,'$.state') IS 'closed'),
+ PRIMARY KEY(account_id,group_id)
+);
+CREATE INDEX ix_conditional_audit_taken ON conditional_audit(account_id,symbol,execution_id) WHERE taken=1;
+CREATE VIEW conditional_takeover AS
+ SELECT account_id,symbol,execution_id,takeover FROM conditional_group WHERE taken=1
+ UNION ALL
+ SELECT account_id,symbol,execution_id,takeover FROM conditional_audit WHERE taken=1;";
 
-// 版本升级与实时收尾共用同一份投影。审计保留条件、触发证据、委托与成交关联、终态和事件，
-// 不保留连接指纹、底仓占用、等待标志等恢复现场。
+// 归档只留交易证据，不保留连接指纹、底仓和在途状态。
 const ARCHIVE: &str = "
 INSERT INTO conditional_audit(account_id,group_id,revision,symbol,execution_id,taken,takeover,document)
 SELECT account_id,group_id,revision,symbol,execution_id,taken,takeover,
-       json_remove(document, '$.bound_key', '$.floor', '$.floor_reduced', '$.floor_credits', '$.entry_done', '$.awaiting_fills',
-                   '$.uncertain_cancel', '$.cancel_rejected', '$.retry_cancel', '$.cancel_backoff', '$.clear_pending', '$.pending', '$.remaining')
-FROM conditional_group";
-
-pub(crate) fn split_audit(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch(&format!("
-        CREATE TABLE conditional_audit (
-            account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-            group_id TEXT NOT NULL, revision INTEGER NOT NULL, symbol TEXT NOT NULL,
-            execution_id TEXT NOT NULL, taken INTEGER NOT NULL, takeover TEXT NOT NULL,
-            document TEXT NOT NULL CHECK(json_extract(document,'$.state') IS 'closed'),
-            PRIMARY KEY(account_id,group_id)
-        );
-        CREATE INDEX ix_conditional_audit_taken ON conditional_audit(account_id,symbol,execution_id) WHERE taken=1;
-        {ARCHIVE} WHERE active=0;
-        DELETE FROM conditional_group WHERE active=0;
-        DROP INDEX ix_conditional_active;
-        ALTER TABLE conditional_group DROP COLUMN active;
-        CREATE VIEW conditional_takeover AS
-            SELECT account_id,symbol,execution_id,takeover FROM conditional_group WHERE taken=1
-            UNION ALL
-            SELECT account_id,symbol,execution_id,takeover FROM conditional_audit WHERE taken=1;
-    "))
-}
-
-pub(crate) fn merge_audit(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch("
-        DROP VIEW conditional_takeover;
-        ALTER TABLE conditional_group ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
-        INSERT INTO conditional_group(account_id,group_id,revision,symbol,execution_id,taken,takeover,document,active)
-        SELECT account_id,group_id,revision,symbol,execution_id,taken,takeover,document,0 FROM conditional_audit;
-        CREATE INDEX ix_conditional_active ON conditional_group(account_id,active);
-        DROP TABLE conditional_audit;
-    ")
-}
+       json_set(json_remove(document, '$.bound_key', '$.floor', '$.floor_credits', '$.entry_done', '$.awaiting_fills',
+                   '$.uncertain_cancel', '$.cancel_rejected', '$.cancel_backoff', '$.clear_pending', '$.pending'), '$.state','closed')
+FROM conditional_group WHERE account_id=?1 AND group_id=?2";
 
 pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), AnalysisError> {
     require_inactive_for(c, account, None)
@@ -88,24 +66,34 @@ pub(crate) fn require_inactive_for(
 
 pub fn load_active(path: &str, account: i64) -> Result<Vec<String>, AnalysisError> {
     let conn = open_reader(Path::new(path))?;
-    // 旧接收库中的活动副本不得恢复执行权。保留原文，便于核查历史发送。
-    let received = conn
+    // 历史传送的活动副本没有交易权限。遇到残留时拒绝启动，不能把未知风险当作空账本。
+    if conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='transfer_rows')",
             [],
-            |r| r.get::<_, bool>(0),
+            |row| row.get::<_, bool>(0),
         )
-        .map_err(sql)?;
-    let imported = if received {
-        "EXISTS(SELECT 1 FROM transfer_rows WHERE table_name='conditional_group' AND row_key=json_array(g.account_id,g.group_id))"
-    } else {
-        "0"
-    };
+        .map_err(sql)?
+        && conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM conditional_group g JOIN transfer_rows r
+         ON r.table_name='conditional_group' AND r.row_key=json_array(g.account_id,g.group_id)
+         WHERE g.account_id=?1)",
+                [account],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(sql)?
+    {
+        return Err(AnalysisError::new(
+            "ACCOUNT_CONFLICT",
+            "存在历史传送的条件单副本，禁止恢复交易",
+        ));
+    }
     let mut query = conn
-        .prepare(&format!("SELECT CASE WHEN {imported} THEN json_set(document,'$.reason','历史传送副本，禁止执行','$.imported',json('true'))
-        ELSE coalesce(json_extract(document,'$.pending_decision'),document) END
-        FROM conditional_group g WHERE account_id=?1 AND NOT EXISTS(
-            SELECT 1 FROM conditional_audit a WHERE a.account_id=g.account_id AND a.group_id=g.group_id)"))
+        .prepare(
+            "SELECT coalesce(json_extract(document,'$.pending_decision'),document)
+         FROM conditional_group WHERE account_id=?1",
+        )
         .map_err(sql)?;
     let rows = query.query_map([account], |r| r.get(0)).map_err(sql)?;
     rows.collect::<Result<_, _>>().map_err(sql)
@@ -246,8 +234,7 @@ pub fn commit(path: &str, account: i64, rows: &[Record<'_>]) -> Result<(), Analy
             }
             if !row.active {
                 // 先检查版本并写入最后一笔成交，再归档。任一步失败，整组恢复到上次提交。
-                let archive = format!("{ARCHIVE} WHERE account_id=?1 AND group_id=?2");
-                require_one(c.execute(&archive, params![account, row.id]).map_err(sql)?)?;
+                require_one(c.execute(ARCHIVE, params![account, row.id]).map_err(sql)?)?;
                 require_one(
                     c.execute(
                         "DELETE FROM conditional_group WHERE account_id=?1 AND group_id=?2",
@@ -275,7 +262,7 @@ impl Takeovers {
     }
 }
 
-// 补发步骤已受理。一次快照读出整条链及已接管的合约，包含归档和旧版单编号记录。
+// 补发步骤已受理。一次快照读出整条链及已接管的合约，包含已归档的接管记录。
 pub fn supplement_takeovers(
     path: &str,
     account: i64,
@@ -293,8 +280,8 @@ pub fn supplement_takeovers(
             SELECT 0,id FROM runs
             UNION ALL
             SELECT 1,c.symbol FROM conditional_takeover c WHERE c.account_id=?1
-            AND (c.execution_id IN runs OR c.takeover IN runs OR EXISTS (
-                SELECT 1 FROM json_each(CASE WHEN json_valid(c.takeover) THEN c.takeover ELSE '[]' END)
+            AND (c.execution_id IN runs OR EXISTS (
+                SELECT 1 FROM json_each(c.takeover)
                 WHERE value IN runs
             ))",
         )

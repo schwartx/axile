@@ -66,14 +66,23 @@ pub(super) struct Book {
     unsaved: Vec<Group>,
     // 当前连接还未核清的合约。查询失败可重试，不写进保护组的永久阻断原因。
     recovering: BTreeMap<String, String>,
-    latest: HashMap<String, f64>,
     waits: HashMap<String, String>,
-    warnings: HashMap<String, String>,
     status: String,
     revision: u64,
     updated: i64,
     reason: String,
 }
+
+#[derive(serde::Serialize)]
+struct Detail<'a> {
+    #[serde(flatten)]
+    data: coordination::Snapshot<'a>,
+    state: &'static str,
+    reason: String,
+    remaining: f64,
+    latest: Option<f64>,
+}
+
 impl Book {
     pub(super) fn blocks_orders(&self, symbol: &str, now: i64) -> bool {
         self.recovering.contains_key(symbol)
@@ -109,21 +118,11 @@ impl Book {
         self.recovering = self
             .groups
             .values()
-            .filter(|g| !g.imported)
             .map(|g| (g.symbol.clone(), "等待核对关联委托和成交".into()))
             .collect();
     }
 
     fn restore(path: &str, id: i64) -> Result<Self> {
-        // 0060 旧文档的减仓量只归属创建保护组的那轮执行。
-        #[derive(serde::Deserialize)]
-        struct SavedAllocation {
-            floor: f64,
-            #[serde(default)]
-            floor_credits: BTreeMap<String, f64>,
-            floor_reduced: Option<f64>,
-        }
-
         let mut b = Self {
             status: "recovering".into(),
             ..Default::default()
@@ -131,42 +130,57 @@ impl Book {
         for data in store::load_active(path, id)? {
             // 直接从 JSON 读取两份类型。启用 arbitrary_precision 时不能用
             // serde 的 flatten 缓冲区反序列化保护组内的小数。
-            let mut g: Group = serde_json::from_str(&data)?;
-            // 旧记录只在归属编号中标记了常驻来源。
-            g.resident |= g.execution.starts_with("resident-");
-            if !g.imported {
-                let mut saved: SavedAllocation = serde_json::from_str(&data)?;
-                let side = b.allocations.entry(g.side()).or_default();
-                // 老版本同向组可能记录不同的底仓，按最保守的值恢复。
-                side.floor = side.floor.max(saved.floor);
-                if let Some(closed) = saved.floor_reduced {
-                    saved.floor_credits.insert(g.execution.clone(), closed);
-                }
-                for (run, closed) in saved.floor_credits {
-                    let credited = side.credited.entry(run).or_default();
-                    *credited = credited.max(closed);
-                }
-            }
-            if g.price_since == 0 {
-                g.price_since = g
-                    .fills
-                    .iter()
-                    .filter(|f| f.opening)
-                    .filter_map(|f| model::fill_ms(&f.time))
-                    .max()
-                    .or_else(|| g.events.first().map(|e| e.at))
-                    .unwrap_or(0);
-            }
-            // 旧版将部分退出记录为永久阻断。只迁移这个已知可通过整户清仓核清的原因。
-            if g.reason == "退出委托未全部成交，剩余保护待核对" {
-                g.exit_issue = Some(std::mem::take(&mut g.reason));
-            }
+            let g: Group = serde_json::from_str(&data)?;
+            let saved: coordination::Allocation = serde_json::from_str(&data)?;
+            b.allocations.insert(g.side(), saved);
             b.updated = b.updated.max(g.events.last().map_or(0, |e| e.at));
             b.groups.insert(g.id.clone(), g);
         }
         Ok(b)
     }
-    fn view(&self, frame: &mut pb::AccountUpdate, detail: bool) -> Result<()> {
+    // 摘要、订阅详情和插件查询共享同一份解释，不把瞬时行情和等待原因写进交易状态。
+    fn describe<'a>(
+        &'a self,
+        g: &'a Group,
+        (latest, warning): (Option<f64>, Option<String>),
+    ) -> Result<Detail<'a>> {
+        let recovery = self.recovering.get(&g.symbol);
+        let state = if g.blocked() || recovery.is_some() {
+            "blocked"
+        } else if g.winner.is_some() {
+            if g.pending <= EPS {
+                "triggered"
+            } else {
+                "exiting"
+            }
+        } else if g.opened <= EPS {
+            "pending"
+        } else {
+            "active"
+        };
+        let reason = (!g.reason.is_empty())
+            .then_some(g.reason.as_str())
+            .or_else(|| recovery.map(String::as_str))
+            .or_else(|| g.pending_reason())
+            .or_else(|| self.waits.get(&g.id).map(String::as_str))
+            .or(warning.as_deref())
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Detail {
+            data: self.snapshot(g, None)?,
+            state,
+            reason,
+            remaining: g.remaining(),
+            latest,
+        })
+    }
+
+    fn view(
+        &self,
+        frame: &mut pb::AccountUpdate,
+        detail: bool,
+        prices: impl Fn(&Group) -> (Option<f64>, Option<String>),
+    ) -> Result<()> {
         let mut s = pb::ConditionalSummary {
             state: self.status.clone(),
             revision: self.revision,
@@ -176,36 +190,20 @@ impl Book {
         };
         let mut assigned = HashMap::new();
         if detail {
-            for g in self.groups.values().filter(|g| !g.imported) {
+            for g in self.groups.values() {
                 *assigned.entry(g.side()).or_insert(0.) += g.allocated();
             }
         }
         for g in self.groups.values() {
             s.groups += 1;
-            let recovery = self.recovering.get(&g.symbol);
-            let blocked = g.blocked() || recovery.is_some();
-            let warn = recovery
-                .or_else(|| self.waits.get(&g.id))
-                .or_else(|| self.warnings.get(&g.id));
-            if blocked && s.state == "running" {
+            let row = self.describe(g, prices(g))?;
+            if !row.reason.is_empty() && s.state == "running" {
                 s.state = "degraded".into();
-                s.reason = recovery
-                    .map(String::as_str)
-                    .or_else(|| g.pending_reason())
-                    .unwrap_or(&g.reason)
-                    .to_string();
-            }
-            if let Some(reason) = warn {
-                if s.state == "running" {
-                    s.state = "degraded".into()
-                }
-                if s.reason.is_empty() {
-                    s.reason = reason.clone()
-                }
+                s.reason.clone_from(&row.reason);
             }
             for o in g.orders.iter().filter(|o| o.state.active()) {
                 s.active += 1;
-                if blocked || o.state == State::Blocked {
+                if row.state == "blocked" || o.state == State::Blocked {
                     if s.state == "running" {
                         s.state = "degraded".into();
                         s.reason = "存在无效保护价，请核对子单".into();
@@ -223,22 +221,8 @@ impl Book {
             }
             if detail {
                 let mut row: pb::ConditionalGroup =
-                    serde_json::from_value(serde_json::to_value(g)?)?;
-                row.latest = self.latest.get(&g.id).copied();
+                    serde_json::from_value(serde_json::to_value(row)?)?;
                 row.assigned = assigned.get(&g.side()).copied();
-                if g.winner.is_some() && g.pending <= EPS && !blocked {
-                    row.state = "triggered".into();
-                }
-                if blocked && row.state != "closed" {
-                    row.state = "blocked".into();
-                }
-                if row.reason.is_empty() {
-                    row.reason = g
-                        .pending_reason()
-                        .map(String::from)
-                        .or_else(|| warn.cloned())
-                        .unwrap_or_default()
-                }
                 frame.conditional_groups.push(row);
             }
         }
@@ -285,7 +269,7 @@ impl<'a> Writer<'a> {
                 .into_iter()
                 .map(|g| (g.id.clone(), g))
                 .collect::<BTreeMap<_, _>>();
-            for g in b.groups.values().filter(|g| !g.imported) {
+            for g in b.groups.values() {
                 let key = g.side();
                 let Some(next) = changes.get(&key) else {
                     continue;
@@ -421,16 +405,11 @@ impl<'a> Writer<'a> {
                 membership_changed |= b.groups.remove(&g.id).is_some();
                 b.prices.remove(&g.id);
                 if b.recovering.contains_key(&g.symbol)
-                    && !b
-                        .groups
-                        .values()
-                        .any(|other| !other.imported && other.symbol == g.symbol)
+                    && !b.groups.values().any(|other| other.symbol == g.symbol)
                 {
                     b.recovering.remove(&g.symbol);
                 }
                 b.release_allocation(&g);
-                b.latest.remove(&g.id);
-                b.warnings.remove(&g.id);
                 b.waits.remove(&g.id);
             }
         }
@@ -453,7 +432,7 @@ pub fn offline(path: &str, id: i64, detail: bool) -> Result<pb::AccountUpdate> {
         reset: true,
         ..Default::default()
     };
-    book.view(&mut view, detail)?;
+    book.view(&mut view, detail, |_| (None, None))?;
     Ok(view)
 }
 
@@ -469,15 +448,11 @@ impl Engine {
         let runs = book
             .groups
             .values()
-            .filter(|g| !g.imported && !g.clear_id.is_empty())
+            .filter(|g| !g.clear_id.is_empty())
             .map(|g| g.clear_id.as_str())
             .collect();
         let fills = store::closing_fills(path, id, &runs, true)?;
-        for g in book
-            .groups
-            .values_mut()
-            .filter(|g| !g.imported && !g.clear_id.is_empty())
-        {
+        for g in book.groups.values_mut().filter(|g| !g.clear_id.is_empty()) {
             g.restored_clear = fills
                 .get(&(g.clear_id.clone(), g.symbol.clone(), g.long))
                 .copied();
@@ -505,9 +480,6 @@ impl Engine {
             wake: Default::default(),
         })
     }
-    pub(super) fn view(&self, frame: &mut pb::AccountUpdate, detail: bool) -> Result<()> {
-        self.book.lock().unwrap().view(frame, detail)
-    }
     pub(super) fn has_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }
@@ -517,7 +489,7 @@ impl Engine {
             .unwrap()
             .groups
             .values()
-            .filter(|g| !g.imported && g.resident)
+            .filter(|g| g.resident)
             .map(|g| g.symbol.clone())
             .collect()
     }
@@ -527,7 +499,6 @@ impl Engine {
         let mut keys = b
             .groups
             .values()
-            .filter(|g| !g.imported)
             .map(|g| g.symbol.clone())
             .collect::<Vec<_>>();
         keys.sort();
@@ -547,7 +518,7 @@ impl Book {
         for g in self
             .groups
             .values()
-            .filter(|g| !g.imported && recovering.is_none_or(|s| g.symbol == s))
+            .filter(|g| recovering.is_none_or(|s| g.symbol == s))
         {
             for exit in g.exits.iter().filter(|e| !e.terminal) {
                 let unknown = || Error::unavailable("保护退出委托归属尚未核清");
@@ -638,7 +609,7 @@ impl Account {
         let b = writer.flush_decisions(writer.book())?;
         let mut changes = vec![];
         for mut g in b.groups.values().cloned() {
-            if g.imported || g.clear_id == execution {
+            if g.clear_id == execution {
                 continue;
             }
             g.begin_clear(self.clock.ms(), execution);
@@ -649,29 +620,74 @@ impl Account {
         }
         Ok(())
     }
+    // 只在有读者时读取订阅缓存。在取得保护锁之前检查连接，不能持锁调用柜台。
+    fn protection_prices(&self) -> impl Fn(&Group) -> (Option<f64>, Option<String>) + '_ {
+        let now = self.clock.time_us();
+        let broker = self
+            .conditional
+            .has_active()
+            .then(|| self.broker().ok())
+            .flatten()
+            .filter(|b| b.state().is_ok_and(|s| s.market_available()));
+        let v = super::price::validation::Validation::push(self, now);
+        move |g| {
+            let price = || -> Result<Option<f64>> {
+                if !self.symbol_open(&g.symbol)? {
+                    return Ok(None);
+                }
+                let b = broker
+                    .as_ref()
+                    .ok_or_else(|| Error::unavailable("行情订阅中断"))?;
+                let q = b
+                    .host
+                    .quotes
+                    .last_event(&g.symbol)
+                    .ok_or_else(|| Error::unavailable("等待有效行情"))?;
+                let price = g.checked_price(&q, &v)?;
+                if q.timestamp > g.price_since
+                    || (q.timestamp == g.price_since && g.parent.is_empty())
+                {
+                    Ok(Some(price))
+                } else if g.opened > EPS {
+                    Err(Error::unavailable("等待成交后的有效行情"))
+                } else {
+                    Ok(None)
+                }
+            };
+            let latest = price();
+            let warning = g.overdue_exit(now / 1000).map(|e| {
+                format!(
+                    "退出委托 {} 已等待 {} 秒，仍在核对",
+                    e.order_id.as_deref().unwrap_or(&e.id),
+                    (now / 1000 - e.created_ms) / 1000
+                )
+            });
+            match latest {
+                Ok(value) => (value, warning),
+                Err(e) => (None, warning.or(Some(e.message))),
+            }
+        }
+    }
+
+    pub(super) fn conditional_view(
+        &self,
+        frame: &mut pb::AccountUpdate,
+        detail: bool,
+    ) -> Result<()> {
+        let prices = self.protection_prices();
+        self.conditional
+            .book
+            .lock()
+            .unwrap()
+            .view(frame, detail, prices)
+    }
+
     pub fn conditional_detail(&self, id: &str) -> Result<Option<serde_json::Value>> {
         {
+            let prices = self.protection_prices();
             let b = self.conditional.book.lock().unwrap();
             if let Some(g) = b.groups.get(id) {
-                let mut detail = if g.imported {
-                    serde_json::to_value(g)?
-                } else {
-                    serde_json::to_value(b.snapshot(g, None)?)?
-                };
-                let recovery = b.recovering.get(&g.symbol);
-                if g.blocked() || recovery.is_some() {
-                    detail["state"] = "blocked".into();
-                }
-                if g.reason.is_empty() {
-                    if let Some(reason) = recovery
-                        .map(String::as_str)
-                        .or_else(|| g.pending_reason())
-                        .or_else(|| b.waits.get(id).map(String::as_str))
-                    {
-                        detail["reason"] = reason.into();
-                    }
-                }
-                return Ok(Some(detail));
+                return Ok(Some(serde_json::to_value(b.describe(g, prices(g))?)?));
             }
         }
         store::detail(&self.path, self.account_id, id)?

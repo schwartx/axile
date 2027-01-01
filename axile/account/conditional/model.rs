@@ -83,7 +83,6 @@ pub struct Order {
     pub quantity: Option<f64>,
     pub triggered_ms: Option<i64>,
     pub evidence: Option<f64>,
-    #[serde(default)]
     pub quote_ms: Option<i64>,
 }
 
@@ -94,10 +93,8 @@ pub struct Intent {
     pub price: f64,
     pub order_id: Option<String>,
     pub terminal: bool,
-    #[serde(default)]
     pub not_sent: bool,
     pub created_ms: i64,
-    #[serde(default)]
     pub offset: String,
 }
 
@@ -108,7 +105,6 @@ pub struct Group {
     pub long: bool,
     pub tick: f64,
     pub execution: String,
-    #[serde(default)]
     pub resident: bool,
     pub source: String,
     pub basis: Basis,
@@ -130,58 +126,28 @@ pub struct Group {
     pub opened: f64,
     pub closed: f64,
     // 清仓成交不属于条件退出，不能占用子单的限量，也不能伪造退出逐笔。
-    #[serde(default)]
     pub cleared: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_today: Option<(String, f64)>,
-    pub remaining: f64,
     pub pending: f64,
     pub reason: String,
     pub clear_id: String,
     // 只在重启核对旧清仓时从账户成交表读取。不会随保护组写回，也不跨执行复用。
     #[serde(skip)]
     pub restored_clear: Option<f64>,
-    #[serde(default)]
     pub clear_pending: bool,
-    #[serde(default)]
     pub shortfall: Option<String>,
-    #[serde(default)]
     pub exit_issue: Option<String>,
-    #[serde(default)]
     pub unknown_send: bool,
-    pub state: String,
     pub bound_key: String,
-    #[serde(default, alias = "takeover", deserialize_with = "read_takeovers")]
     pub takeovers: BTreeSet<String>,
-    #[serde(default)]
     pub price_since: i64,
-    #[serde(default)]
-    pub imported: bool,
-    #[serde(default)]
-    pub lots: Option<ExitRules>,
-    #[serde(default)]
+    pub lots: ExitRules,
     pub assigned_today: Option<(String, f64)>,
-    // 仅限制同一笔未发出的撤单重试。旧快照的 retry_cancel 只有提示文本，恢复后按账本重新路由。
+    // 仅限制同一笔未发出的撤单重试。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_backoff: Option<(String, i64)>,
-    #[serde(default)]
     pub cancel_rejected: bool,
-}
-
-// 旧版只记录首次接管的单轮任务。恢复后原编号和后续接管一起归档。
-fn read_takeovers<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<BTreeSet<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum History {
-        One(String),
-        Many(BTreeSet<String>),
-    }
-    Ok(match History::deserialize(d)? {
-        History::One(id) => [id].into_iter().filter(|id| !id.is_empty()).collect(),
-        History::Many(ids) => ids,
-    })
 }
 
 pub fn fill_ms(time: &str) -> Option<i64> {
@@ -387,7 +353,6 @@ impl Plan {
             closed: 0.,
             cleared: 0.,
             cleared_today: None,
-            remaining: 0.,
             pending: 0.,
             reason: String::new(),
             clear_id: String::new(),
@@ -396,12 +361,10 @@ impl Plan {
             shortfall: None,
             exit_issue: None,
             unknown_send: false,
-            state: if attached { "pending" } else { "active" }.into(),
             bound_key: ctx.bound_key.into(),
             takeovers: BTreeSet::new(),
-            imported: false,
             price_since: ctx.now,
-            lots: Some(lots),
+            lots,
             assigned_today: None,
             cancel_backoff: None,
             cancel_rejected: false,
@@ -419,7 +382,7 @@ impl Group {
         })
     }
     pub fn active(&self) -> bool {
-        self.state != "closed"
+        self.orders.iter().any(|o| o.state.active())
     }
     // 撤余单只占用到主单终态和逐笔核清。已成交部分继续监控，等待真正的退出条件。
     pub fn taken(&self) -> bool {
@@ -468,7 +431,6 @@ impl Group {
             self.log(now, &msg)
         }
         self.reason = msg;
-        self.state = "blocked".into();
         if let Some(i) = self.winner {
             self.orders[i].state = State::Blocked
         }
@@ -546,22 +508,21 @@ impl Group {
         }
     }
     pub fn finish(&mut self, now: i64, state: State, why: &str) {
+        let remaining = self.remaining();
         if !self.reconciled()
-            || (self.winner.is_some() && self.remaining > EPS && self.clear_id.is_empty())
+            || (self.winner.is_some() && remaining > EPS && self.clear_id.is_empty())
         {
             return;
         }
         for (i, o) in self.orders.iter_mut().enumerate() {
             if o.state.active() {
-                o.state = if self.winner == Some(i) && self.remaining <= EPS {
+                o.state = if self.winner == Some(i) && remaining <= EPS {
                     State::Completed
                 } else {
                     state
                 };
             }
         }
-        self.state = "closed".into();
-        self.remaining = 0.;
         self.reason.clear();
         self.pending = 0.;
         self.log(now, why)
@@ -569,14 +530,15 @@ impl Group {
     pub(super) fn allocated(&self) -> f64 {
         (self.opened - self.closed - self.cleared).max(0.)
     }
-    fn quantity(&self) -> f64 {
-        self.winner
+    pub(super) fn remaining(&self) -> f64 {
+        let target = self
+            .winner
             .and_then(|i| self.orders[i].quantity)
             .unwrap_or(self.opened)
-            .min(self.opened - self.cleared)
+            .min(self.opened - self.cleared);
+        (target - self.closed).max(0.)
     }
     fn reprice(&mut self, now: i64) {
-        self.remaining = (self.quantity() - self.closed).max(0.);
         let Some(avg) = self.average else { return };
         let mut activated = false;
         let mut invalid = Vec::new();
@@ -612,9 +574,6 @@ impl Group {
             }
         }
         if activated {
-            if self.reason.is_empty() {
-                self.state = "active".into();
-            }
             self.log(now, "首笔成交，保护已激活")
         }
         for id in invalid {
@@ -691,7 +650,7 @@ impl Group {
     }
     // 数量缺口可以阻止新的平仓，但不应阻止锁定触发、撤销自己的剩余开仓。
     fn can_monitor(&self) -> bool {
-        self.active() && self.clear_id.is_empty() && self.reason.is_empty() && !self.imported
+        self.active() && self.clear_id.is_empty() && self.reason.is_empty()
     }
     pub fn evaluate(&mut self, now: i64, quote: Option<(i64, f64)>) {
         if let Some(next) = self.decision(now, quote) {
@@ -761,7 +720,6 @@ impl Group {
             _ => 2,
         }) {
             next.winner = Some(i);
-            next.state = "exiting".into();
             for (n, other) in next.orders.iter_mut().enumerate() {
                 if n != i && other.state.active() {
                     other.state = State::Invalidated
@@ -811,7 +769,7 @@ impl Group {
             || !self.clear_id.is_empty()
             || self.exits.iter().any(|x| !x.terminal)
             || !valid(qty)
-            || qty > self.remaining + EPS
+            || qty > self.remaining() + EPS
             || !aligned(price, self.tick)
         {
             return Err(Error::unavailable("平仓意图已占用或超出保护量"));

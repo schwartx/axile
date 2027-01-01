@@ -54,8 +54,6 @@ const REALIZED_REVISION: u32 = 55;
 const RATE_SOURCE_REVISION: u32 = 56;
 const ANALYSIS_SAMPLE_REVISION: u32 = 57;
 const CASH_INDEX_REVISION: u32 = 58;
-const CONDITIONAL_REVISION: u32 = 59;
-const CONDITIONAL_AUDIT_REVISION: u32 = 60;
 const PUBLIC_HEAD_NUMBER: u32 = 61;
 const TRADE_ROWS: &[(&str, &str)] = &[("account_trade", "account_id,trade_key")];
 const INCOME_ROWS: &[(&str, &str)] = &[("account_income_adjustment", "account_id,external_id")];
@@ -162,8 +160,6 @@ impl<'a> Policy<'a> {
                             | RATE_SOURCE_REVISION
                             | ANALYSIS_SAMPLE_REVISION
                             | CASH_INDEX_REVISION
-                            | CONDITIONAL_REVISION
-                            | CONDITIONAL_AUDIT_REVISION
                             | PUBLIC_HEAD_NUMBER
                     )
                 })
@@ -187,11 +183,11 @@ impl<'a> Policy<'a> {
     fn target_error(&self) -> AnalysisError {
         if self.codes.is_some() {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0059/0060/0061, private base/axon_0001",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0061, private base/axon_0001",
             )
         } else {
             invalid(
-                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0059/0060/0061",
+                "supported targets: public 0033/0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0061",
             )
         }
     }
@@ -351,7 +347,7 @@ fn state(connection: Option<&Connection>) -> Result<State, AnalysisError> {
             if number < BASELINE_REVISION {
                 return Err(invalid(format!("当前数据库版本为 {revision}，本版本仅支持从 0033 升级。请先安装 Axile v0.23.1 并完成数据库升级，再安装本版本。")));
             }
-            if number > PUBLIC_HEAD_NUMBER {
+            if number > CASH_INDEX_REVISION && number != PUBLIC_HEAD_NUMBER {
                 return Err(invalid(format!(
                     "unsupported development database revision: {revision}"
                 )));
@@ -760,17 +756,10 @@ fn move_public(
                 .map_err(sql)?;
             current.public = CASH_INDEX_REVISION;
         }
-        if current.public == CASH_INDEX_REVISION && target >= CONDITIONAL_REVISION {
+        if current.public == CASH_INDEX_REVISION && target == PUBLIC_HEAD_NUMBER {
             connection
                 .execute_batch(crate::conditional::SCHEMA)
                 .map_err(sql)?;
-            current.public = CONDITIONAL_REVISION;
-        }
-        if current.public == CONDITIONAL_REVISION && target >= CONDITIONAL_AUDIT_REVISION {
-            crate::conditional::split_audit(connection).map_err(sql)?;
-            current.public = CONDITIONAL_AUDIT_REVISION;
-        }
-        if current.public == CONDITIONAL_AUDIT_REVISION && target >= PUBLIC_HEAD_NUMBER {
             connection
                 .execute_batch(crate::resident::SCHEMA)
                 .map_err(sql)?;
@@ -784,16 +773,9 @@ fn move_public(
             connection
                 .execute_batch("DROP TABLE resident_order; DROP TABLE resident_state;")
                 .map_err(sql)?;
-            current.public = CONDITIONAL_AUDIT_REVISION;
-        }
-        if current.public == CONDITIONAL_AUDIT_REVISION && target < CONDITIONAL_AUDIT_REVISION {
-            crate::conditional::merge_audit(connection).map_err(sql)?;
-            current.public = CONDITIONAL_REVISION;
-        }
-        if current.public == CONDITIONAL_REVISION && target < CONDITIONAL_REVISION {
             if connection
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM conditional_group)",
+                    "SELECT EXISTS(SELECT 1 FROM conditional_group UNION ALL SELECT 1 FROM conditional_audit)",
                     [],
                     |row| row.get::<_, bool>(0),
                 )
@@ -802,7 +784,7 @@ fn move_public(
                 return Err(invalid("旧版本无法保留条件单和执行审计"));
             }
             connection
-                .execute_batch("DROP TABLE conditional_group;")
+                .execute_batch("DROP VIEW conditional_takeover; DROP TABLE conditional_audit; DROP TABLE conditional_group;")
                 .map_err(sql)?;
             current.public = CASH_INDEX_REVISION;
         }
@@ -1254,7 +1236,7 @@ pub fn migration_upgrade(path: &str, request: &Value) -> Result<Value, AnalysisE
         let current = state(connection)?;
         if current.public == 0 && targets.public < STRUCTURED_REVISION {
             return Err(invalid(
-                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0059/0060/0061",
+                "empty databases can only be initialized at 0034/0035/0036/0037/0038/0039/0040/0041/0042/0043/0044/0045/0046/0047/0048/0049/0050/0051/0052/0053/0054/0055/0056/0057/0058/0061",
             ));
         }
         if current.public == BASELINE_REVISION && targets.public >= STRUCTURED_REVISION {

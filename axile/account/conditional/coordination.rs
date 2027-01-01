@@ -40,7 +40,7 @@ impl Coverage {
             return Err(Error::unavailable(reason));
         }
         // free 已扣柜台冻结。在途平仓由 route 串行，不能再扣一次冻结量。
-        let qty = (g.remaining - g.pending).min(free);
+        let qty = (g.remaining() - g.pending).min(free);
         if qty <= EPS {
             return Err(Error::unavailable("本组无剩余可平量"));
         }
@@ -84,10 +84,14 @@ impl Coverage {
 pub(super) type Side = (String, bool);
 pub(super) type Allocations = HashMap<Side, Allocation>;
 
-#[derive(Clone, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Allocation {
     pub floor: f64,
-    #[serde(rename = "floor_credits", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        rename = "floor_credits",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub credited: BTreeMap<String, f64>,
 }
 
@@ -128,8 +132,7 @@ impl Group {
             return false;
         }
         // 唯一保护组独占同向持仓时，今昨剩余份额也必须与账本逐项相符。
-        let Some(lots) = &self.lots else { return false };
-        if lots.split {
+        if self.lots.split {
             let Ok(day) =
                 crate::runtime::schedule::trading_day(crate::runtime::clock::local(now * 1000))
             else {
@@ -229,7 +232,7 @@ impl Book {
         if !self
             .groups
             .values()
-            .any(|s| !s.imported && s.symbol == g.symbol && s.long == g.long)
+            .any(|s| s.symbol == g.symbol && s.long == g.long)
         {
             self.allocations.remove(&key);
         }
@@ -363,9 +366,10 @@ impl Book {
         let (symbol, long) = key;
         let split = matches!(order.offset, "close_today" | "close_yesterday");
         if !split
-            && self.groups.values().any(|g| {
-                &g.symbol == symbol && g.long == *long && g.lots.as_ref().is_some_and(|r| r.split)
-            })
+            && self
+                .groups
+                .values()
+                .any(|g| &g.symbol == symbol && g.long == *long && g.lots.split)
         {
             return Err(Error::unavailable("减仓需要明确平今或平昨"));
         }
@@ -380,9 +384,7 @@ impl Book {
         key: &Side,
         additions: Vec<&mut Group>,
     ) -> Result<Allocation> {
-        let needs_split = additions
-            .iter()
-            .any(|g| g.opened > EPS && g.lots.as_ref().is_some_and(|r| r.split));
+        let needs_split = additions.iter().any(|g| g.opened > EPS && g.lots.split);
         let Available {
             mut side,
             mut held,
@@ -419,7 +421,7 @@ impl Book {
         for s in self
             .groups
             .values()
-            .filter(|s| !s.imported && s.symbol == g.symbol && s.long == g.long)
+            .filter(|s| s.symbol == g.symbol && s.long == g.long)
         {
             c.include(s);
         }
@@ -436,7 +438,6 @@ impl Book {
                 .filter(|g| g.symbol == symbol)
                 .all(|g| {
                     g.resident
-                        && !g.imported
                         && g.execution == owner
                         && g.bound_key == key
                         && !self.sending.contains(&g.id)
@@ -483,7 +484,7 @@ impl Book {
                     State::Invalidated,
                     &format!(
                         "组合调仓 {run} 接回增强仓位，原基准 {base}，解除未触发保护 {}",
-                        g.remaining
+                        g.remaining()
                     ),
                 );
             }
@@ -584,7 +585,8 @@ impl Book {
                 }
                 return Action::Wait(format!(
                     "等待组 {} 的冲突委托 {id} 核清，待平 {}",
-                    other.id, g.remaining
+                    other.id,
+                    g.remaining()
                 ));
             }
             if owner.is_some_and(|run| run == g.execution || g.takeovers.contains(run)) {
@@ -592,7 +594,7 @@ impl Book {
             }
             return Action::Wait(format!(
                 "外部委托 {id} 归属未核清，禁止跨组撤平，待平 {}",
-                g.remaining
+                g.remaining()
             ));
         }
         // 柜台已移出在途列表，但上一组可能还未拿到撤单终态和撤中成交。
@@ -606,7 +608,8 @@ impl Book {
         }) {
             return Action::Wait(format!(
                 "等待组 {} 核对委托及成交，待平 {}",
-                other.id, g.remaining
+                other.id,
+                g.remaining()
             ));
         }
         Action::Exit
@@ -619,7 +622,7 @@ impl Book {
         idle: Option<&crate::runtime::broker::Broker>,
     ) -> Result<(Vec<Group>, Allocations)> {
         let mut sides = HashMap::new();
-        for g in self.groups.values().filter(|g| !g.imported) {
+        for g in self.groups.values() {
             sides.entry(g.side()).or_insert_with(Vec::new).push(g);
         }
         let mut updates = vec![];
@@ -679,11 +682,7 @@ impl Book {
 // 证券解冻按每笔归属成交计算，跨周末和节假日只累计交易日。
 impl Group {
     pub(super) fn sellable(&self, now: crate::runtime::clock::Local) -> Result<f64> {
-        let wait = self
-            .lots
-            .as_ref()
-            .ok_or_else(|| Error::unavailable("缺少退出交易规则"))?
-            .trade_n;
+        let wait = self.lots.trade_n;
         if wait == 0 || self.parent.is_empty() {
             return Ok(self.allocated());
         }
