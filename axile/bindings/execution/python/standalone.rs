@@ -378,6 +378,31 @@ impl Execution for Replay<'_, '_> {
     fn now(&self) -> f64 {
         self.now
     }
+    fn timer_deadline(&self, when: axile_core::runtime::timing::When) -> HostResult<f64> {
+        // Standalone replay owns its virtual clock. Never fall back to wall time.
+        let (us, symbol, market) = (|| -> PyResult<_> {
+            let owner = self.ctx.getattr("owner")?;
+            let us = owner
+                .getattr("clock")?
+                .call_method0("time_us")?
+                .extract::<i64>()?;
+            let symbol = self.ctx.getattr("symbol")?.extract::<String>()?;
+            let market = owner
+                .getattr("config")?
+                .call_method1("get", ("market_schedule", "unrestricted"))?
+                .extract::<String>()?;
+            Ok((us, symbol, market))
+        })()
+        .map_err(from_py)?;
+        when.deadline(
+            market
+                .parse()
+                .map_err(axile_core::runtime::Error::invalid)?,
+            &symbol,
+            us,
+            self.now,
+        )
+    }
     fn position(&self) -> HostResult<PositionView> {
         let x = &self.engine;
         Ok(x.driver.strategy_position(&x.ledger.lock(), RUN, x.leg)?)

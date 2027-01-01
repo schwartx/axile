@@ -369,6 +369,14 @@ class _TradingContext:
         trace(seconds, timestamp)
         await self._bridge.wait("timer", deadline=timestamp)
 
+    async def until_us(self, due_us: int) -> None:
+        """等待账户时钟到达指定 Unix 微秒。"""
+        await self._bridge.wait("timer", deadline=0, data={"due_us": due_us})
+
+    async def sleep_trading(self, minutes: int) -> None:
+        """只累计当前合约的有效交易分钟。"""
+        await self._bridge.wait("timer", deadline=0, data={"minutes": minutes})
+
     async def until(self, timestamp: float) -> None:
         """等到指定的单调时间点。"""
         trace(timestamp)

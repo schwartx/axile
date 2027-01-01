@@ -12,6 +12,7 @@ use std::{
 
 pub trait Execution {
     fn now(&self) -> f64;
+    fn timer_deadline(&self, when: crate::runtime::timing::When) -> Result<f64>;
     fn position(&self) -> Result<PositionView>;
     fn order(&self, handle: u64) -> Result<OrderView>;
     fn orders(&self) -> Result<Vec<u64>>;
@@ -202,7 +203,7 @@ impl Task {
             for action in actions {
                 match action {
                     Action::Withdraw(id) => self.withdraw(host, id),
-                    Action::Submit(r, input, quote) => {
+                    Action::Submit(mut r, input, quote) => {
                         if r.op == FINISH {
                             self.instance.finished = true;
                             return Ok(Yield::Finished((r.code[0] != 0).then(|| Failure {
@@ -212,7 +213,7 @@ impl Task {
                                 retry_after: (r.has_retry_after != 0).then_some(r.retry_after),
                             })));
                         }
-                        self.issue(host, &r, input, quote)?;
+                        self.issue(host, &mut r, input, quote)?;
                     }
                 }
             }
@@ -268,7 +269,7 @@ impl Task {
     fn issue(
         &mut self,
         host: &mut impl Execution,
-        r: &Request,
+        r: &mut Request,
         input: Value,
         quote: Option<Box<PriceData>>,
     ) -> Result<()> {
@@ -326,7 +327,7 @@ impl Task {
     fn dispatch(
         &mut self,
         host: &mut impl Execution,
-        r: &Request,
+        r: &mut Request,
         input: Value,
         quote: Option<Box<PriceData>>,
         data: &mut Value,
@@ -467,6 +468,14 @@ impl Task {
                         put(&mut e.status, "consumed");
                         return Ok(None);
                     }
+                }
+                // Resolve calendar time once. Cancellation, wakeups and the leg
+                // timeout still belong to the existing Driver watch.
+                if r.op == TIMER && !input.is_null() {
+                    if r.deadline != 0. {
+                        return Err(Error::invalid("不能同时指定两种计时方式"));
+                    }
+                    r.deadline = host.timer_deadline(serde_json::from_value(input)?)?;
                 }
                 match host.watch(r)? {
                     Watch::Ready(status, t) => {

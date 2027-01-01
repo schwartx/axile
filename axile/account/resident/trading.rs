@@ -65,6 +65,11 @@ pub(super) enum Command {
         due_us: i64,
         expires_us: Option<i64>,
     },
+    AfterTimer {
+        key: String,
+        after_us: i64,
+        expires_us: Option<i64>,
+    },
     TradingTimer {
         key: String,
         minutes: u32,

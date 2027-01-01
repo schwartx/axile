@@ -23,6 +23,11 @@ impl Execution for Leg {
     fn now(&self) -> f64 {
         Leg::now(self)
     }
+    fn timer_deadline(&self, when: crate::runtime::timing::When) -> Result<f64> {
+        let account = self.run.broker.account()?;
+        let (us, mono) = account.clock.reading();
+        when.deadline(account.market_schedule, self.symbol(), us, mono)
+    }
     fn position(&self) -> Result<PositionView> {
         if self.direct() {
             return Ok((

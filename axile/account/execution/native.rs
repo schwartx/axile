@@ -97,7 +97,7 @@ unsafe extern "C" fn submit(token: u64, request: *const Request, json: Bytes) ->
         } else {
             if !matches!(
                 (*request).op,
-                MEMORY | TRACE | EXERCISE | PROTECTED..=DIRECT | RESIDENT
+                TIMER | MEMORY | TRACE | EXERCISE | PROTECTED..=DIRECT | RESIDENT
             ) || json.data.is_null()
                 || json.len > 1_048_576
             {

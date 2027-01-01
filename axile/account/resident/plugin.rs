@@ -4,6 +4,7 @@ use super::{
     trading::{Command, Port},
     *,
 };
+use crate::runtime::timing::When;
 use crate::runtime::{execution::native, ledger::snapshot, trace::Operation, Topic};
 use axile_storage::resident::{self as store, Binding, Mode};
 use serde_json::json;
@@ -125,41 +126,43 @@ impl Adapter {
             .map(|(id, value)| serde_json::from_value(value).map(|c: Command| (id, c)))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for (id, command) in batch {
-            let key_check = |key: &str| {
+            let check = |key: &str| {
                 if key.starts_with("__axile_") {
                     Err(Error::invalid("计时器标识由宿主保留"))
                 } else {
                     Ok(())
                 }
             };
+            let mut arm = |key: String, when: When, expires| {
+                check(&key)?;
+                ctx.set_timer(
+                    key,
+                    when.resolve(
+                        a.market_schedule,
+                        &self.assignment.symbol,
+                        event.time_us,
+                        expires,
+                    )?,
+                )
+            };
             match command {
                 Command::Timer {
                     key,
                     due_us,
                     expires_us,
-                } => {
-                    key_check(&key)?;
-                    ctx.set_timer(key, Timer::at(due_us, expires_us)?)?;
-                }
+                } => arm(key, When::DueUs(due_us), expires_us)?,
+                Command::AfterTimer {
+                    key,
+                    after_us,
+                    expires_us,
+                } => arm(key, When::AfterUs(after_us), expires_us)?,
                 Command::TradingTimer {
                     key,
                     minutes,
                     cutoff_us,
-                } => {
-                    key_check(&key)?;
-                    ctx.set_timer(
-                        key,
-                        Timer::trading(
-                            a.market_schedule,
-                            &self.assignment.symbol,
-                            event.time_us,
-                            minutes,
-                            cutoff_us,
-                        )?,
-                    )?;
-                }
+                } => arm(key, When::Minutes(minutes), Some(cutoff_us))?,
                 Command::CancelTimer { key } => {
-                    key_check(&key)?;
+                    check(&key)?;
                     ctx.cancel_timer(key);
                 }
                 Command::Checkpoint { payload } => ctx.checkpoint(payload),

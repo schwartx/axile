@@ -136,7 +136,7 @@ impl Context {
         Ok(self.exchange(r, None).await?.event)
     }
     pub async fn exchange(&self, mut r: Request, input: Option<&Value>) -> Result<Response> {
-        if !r.valid_input() || input.is_some() && !matches!(r.op, MEMORY | TRACE) {
+        if !r.valid_input() || input.is_some() && !matches!(r.op, TIMER | MEMORY | TRACE) {
             return Err(Error::blocked(
                 "COMMON.ORDER.INVALID",
                 "无效请求，显式数量和限价必须为正数",
@@ -413,6 +413,25 @@ impl Context {
             ..Default::default()
         })
         .await
+    }
+    async fn timer(&self, when: Value) -> Result<Event> {
+        Ok(self
+            .exchange(
+                Request {
+                    op: TIMER,
+                    ..Default::default()
+                },
+                Some(&when),
+            )
+            .await?
+            .event)
+    }
+    /// Wait for a Unix timestamp in microseconds on the account clock.
+    pub async fn until_us(&self, due_us: i64) -> Result<Event> {
+        self.timer(serde_json::json!({"due_us":due_us})).await
+    }
+    pub async fn sleep_trading(&self, minutes: u32) -> Result<Event> {
+        self.timer(serde_json::json!({"minutes":minutes})).await
     }
     pub async fn until(&self, deadline: f64) -> Result<Event> {
         self.request(Request {

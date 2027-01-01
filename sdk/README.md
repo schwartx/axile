@@ -65,6 +65,16 @@ required 可以声明 quote、depth、quote_stream、market_trade、volume、ord
 
 Schema 使用 JSON Schema 的对象子集。支持 properties、required、additionalProperties=false、default、boolean、string、integer、number、array/items、enum、minimum、maximum。其他业务约束由 validate 检查。失败时向 error 缓冲区写入含 NUL 在内不超过 capacity 字节的 UTF-8 诊断。宿主在创建实例前先补齐默认值、检查字段并调用 validate。官方参数表与 Python SingleMakerParams 和 TwapParams 对应。修改参数时须同时同步 params.schema.json 和 Rust 解析器。
 
+## 插件计时
+
+| 时间 | 调仓算法异步等待 | 常驻插件注册回调 |
+|---|---|---|
+| Unix 微秒 | `until_us(due_us)` | `set_timer(key, due_us, expires_us)` |
+| 相对时间 | `sleep(seconds)` | `after_timer(key, after_us, expires_us)` |
+| 合约交易分钟 | `sleep_trading(minutes)` | `trading_timer(key, minutes, cutoff_us)` |
+
+Python 和 Rust 使用同名接口。算法原有 `until(deadline)` 仍接收单调秒，执行超时和取消照常生效。常驻插件按事件时间起算，断线和重启不会重置等待时长。交易分钟跳过休市，常驻交易计时触及当日上限时仅收到过期通知。独立回放从虚拟交易所时钟取时，可通过配置 `market_schedule` 指定 `cn_stock`、`cn_futures`，未指定时沿用连续交易。
+
 ## 常驻算法和事件策略
 
 账户按合约绑定插件 ID。配置、底仓、安全边界和故障恢复见[账户常驻运行时](../docs/architecture/resident-runtime.md)。外部目录仍由 `AXILE_ALGORITHM_DIRECTORIES` 指定。将下列 `plugin.json`、入口文件和参数 Schema 放在同一子目录。无参数时 `params.schema.json` 可写为 `{"type":"object","properties":{},"additionalProperties":false}`。
@@ -111,7 +121,7 @@ Rust 实现 [Resident](rust/src/resident.rs) 并调用 `axile_plugin_sdk::export
 - `snapshot()` 获取核清的持仓和本实例未结单，`order(order_id)` 读取当前账本的委托和成交，`intent(key)` 查询持久化的子单和成交汇总。原生请求分别为 `snapshot`、`order` 和 `intent`。Rust 的 `TradingApi::send` 也接受相同的 JSON 命令。
 - 开仓可附 `protection`，已有仓位可用 `api.protect_position(long=True, quantity=2, average=10.0, plan=plan)`。规则沿用条件单 Plan。用 `conditional_detail(group_id)` 查询或 `cancel_protection(group_id)` 撤回本实例尚可取消的保护。保护组由账户独立监控。
 - 带保护的开仓拆成多笔时，组编号最多 100 字节，退出规则省略 `quantity`，每组只保护对应子单的实际成交。例如 `protect` 拆成两笔后，组编号分别为 `protect-1` 和 `protect-2`。从成功回执的 `result.value.orders` 或失败回执的 `result.accepted` 读取已受理的子单和 `group_id`。若首笔触发保护，后续子单可能被拦截。先用 `intent(key)` 核对原请求，避免重复报单。
-- `set_timer(key, due_us, expires_us)` 对应命令 `timer`，`trading_timer(key, minutes, cutoff_us)` 按交易分钟计时。键以 `__axile_` 开头时由宿主保留。`cancel_timer`、`checkpoint(payload)`、`trace(message)` 和设置计时器一样不产生回执。插件可实现 `on_stop()` 释放资源。
+- `set_timer(key, due_us, expires_us)` 使用 Unix 微秒，`after_timer(key, after_us, expires_us)` 相对本次事件等待指定微秒，`trading_timer(key, minutes, cutoff_us)` 按交易分钟计时。键以 `__axile_` 开头时由宿主保留。`cancel_timer`、`checkpoint(payload)`、`trace(message)` 和设置计时器一样不产生回执。插件可实现 `on_stop()` 释放资源。
 
 ## 单轮任务事件协议
 

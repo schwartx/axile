@@ -1,9 +1,7 @@
 //! 纯状态机。所有时间由账户传入，状态转移本身不访问数据库或柜台。
 use super::{pb, Error, Result, SendFailure};
-use axile_accounting::{
-    china_futures,
-    market::{MarketSchedule, ProductSession},
-};
+use crate::runtime::timing::{day_close, When};
+use axile_accounting::market::MarketSchedule;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -206,54 +204,20 @@ fn deadline(rule: &Rule, market: MarketSchedule, symbol: &str, start: i64) -> Re
         return Err(invalid());
     }
     let mut due = rule.at_ms.unwrap_or(i64::MAX);
-    let windows = market.windows(|_| false);
-    let point = |ms: i64| crate::runtime::clock::local(ms * 1000);
+    let from_us = start.checked_mul(1000).ok_or_else(invalid)?;
     if let Some(seconds) = rule.before_close_seconds {
-        let end = match market {
-            MarketSchedule::CnFutures => china_futures::scope(symbol)
-                .and_then(|(_, _, w)| w.iter().filter(|(s, _)| *s < 1260).map(|(_, e)| *e).max()),
-            MarketSchedule::CnStock => Some(900),
-            _ => None,
-        }
-        .ok_or_else(invalid)?;
-        let session = market.market_session(point(start), &windows);
-        let close = session
-            .day
-            .and_hms_opt((end / 60).into(), (end % 60).into(), 0)
-            .unwrap()
-            .and_local_timezone(*point(start).offset())
-            .unwrap()
-            .timestamp_millis();
+        let close = day_close(market, symbol, from_us)? / 1000;
         due = due.min(close - i64::from(seconds) * 1000);
     }
     if let Some(minutes) = rule.trading_minutes {
-        if !(1..=1440).contains(&minutes) {
+        if !(1..=1440).contains(&minutes) || due <= start {
             return Err(invalid());
         }
-        let mut ms = start;
-        let mut left = i64::from(minutes) * 60_000;
-        while left > 0 && ms < due {
-            if ms - start > 31 * 86400_000 {
-                return Err(invalid());
-            }
-            let now = point(ms);
-            match market
-                .market_session(now, &windows)
-                .product_session(symbol, now)
-                .map_err(Error::invalid)?
-            {
-                ProductSession::Open(end) => {
-                    let span = end.map_or(left, |end| left.min(end * 1000 - ms));
-                    if span <= 0 {
-                        return Err(invalid());
-                    }
-                    left -= span;
-                    ms += span;
-                }
-                ProductSession::Closed => ms += 60_000 - ms.rem_euclid(60_000),
-            }
-        }
-        due = due.min(ms);
+        let cutoff = rule.before_close_seconds.map(|_| due * 1000);
+        due = When::Minutes(minutes)
+            .resolve(market, symbol, from_us, cutoff)?
+            .due_us
+            / 1000;
     }
     if due <= start || due == i64::MAX {
         return Err(invalid());

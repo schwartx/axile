@@ -78,6 +78,22 @@ impl TradingApi<'_> {
             .map(drop)
     }
 
+    pub fn after_timer(&mut self, key: &str, after_us: i64, expires_us: Option<i64>) -> Result<()> {
+        self.send(
+            json!({"command":"after_timer","key":key,"after_us":after_us,"expires_us":expires_us}),
+        )
+        .map(drop)
+    }
+    pub fn trading_timer(&mut self, key: &str, minutes: u32, cutoff_us: i64) -> Result<()> {
+        self.send(
+            json!({"command":"trading_timer","key":key,"minutes":minutes,"cutoff_us":cutoff_us}),
+        )
+        .map(drop)
+    }
+    pub fn cancel_timer(&mut self, key: &str) -> Result<()> {
+        self.send(json!({"command":"cancel_timer","key":key}))
+            .map(drop)
+    }
     pub fn set_timer(&mut self, key: &str, due_us: i64, expires_us: Option<i64>) -> Result<()> {
         self.send(json!({"command":"timer","key":key,"due_us":due_us,"expires_us":expires_us}))
             .map(drop)

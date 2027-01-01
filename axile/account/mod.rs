@@ -23,6 +23,7 @@ mod server;
 pub mod service;
 mod signal;
 pub use signal::signal_market;
+pub mod timing;
 pub mod trace;
 mod watch;
 

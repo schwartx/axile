@@ -9,8 +9,7 @@ mod trading;
 pub(super) use host::{validate_config, Host};
 mod mailbox;
 mod recording;
-mod timers;
-pub use timers::Timer;
+pub use super::timing::Timer;
 
 use super::{clock::Clock, price::PriceData, Account, Error, Result};
 use axile_accounting::{
@@ -99,6 +98,14 @@ pub struct Health {
     pub processed: u64,
     pub fault: Option<String>,
     pub subscription_error: Option<String>,
+}
+
+impl Checkpoint {
+    fn expire_through(&mut self, cutoff_us: i64) {
+        for timer in self.timers.values_mut().filter(|t| t.due_us <= cutoff_us) {
+            timer.expires_us = Some(timer.due_us);
+        }
+    }
 }
 
 /// The payload and sequence describe the last committed input. A timer whose

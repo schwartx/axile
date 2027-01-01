@@ -82,6 +82,10 @@ class TradingApi:
         """按宿主微秒时钟设置或替换同名计时器。"""
         self._send("timer", key=key, due_us=due_us, expires_us=expires_us)
 
+    def after_timer(self, key: str, after_us: int, expires_us: int | None = None) -> None:
+        """从本次事件时间起等待指定微秒。"""
+        self._send("after_timer", key=key, after_us=after_us, expires_us=expires_us)
+
     def trading_timer(self, key: str, minutes: int, cutoff_us: int) -> None:
         """按合约交易分钟计时，跳过休市并受截止时间约束。"""
         self._send("trading_timer", key=key, minutes=minutes, cutoff_us=cutoff_us)

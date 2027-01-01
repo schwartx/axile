@@ -19,6 +19,9 @@ enum AxileOperation { AX_START=0, AX_QUOTE=1, AX_PROGRESS=2, AX_ORDER=3, AX_LIMI
        AX_ORDERS=15, AX_TRADES=16, AX_STREAM_OPEN=17, AX_STREAM_CLOSE=18,
        AX_MARKET_TRADE=19, AX_VOLUME=20, AX_MEMORY=21, AX_CLOCK=22, AX_EXERCISE=23, AX_WAKE=24,
        AX_PROTECTED=25, AX_PROTECT_POSITION=26, AX_CANCEL_PROTECTION=27, AX_CONDITIONAL_DETAIL=28, AX_DIRECT=29, AX_RESIDENT=30 };
+/* AX_TIMER accepts a monotonic deadline, or deadline=0 and one JSON member:
+   {"due_us":Unix microseconds}, {"after_us":duration}, or {"minutes":open trading minutes}.
+   The normal request cancellation and task deadline still apply. */
 /* lifecycle=resident only. The host delivers AX_RESIDENT with request_id=0
    and a UTF-8 event object. Submit AX_RESIDENT with a nonzero request_id and
    a command object during the callback. The callback may return without
