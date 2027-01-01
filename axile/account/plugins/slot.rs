@@ -248,7 +248,7 @@ impl Slot {
     pub fn stop(&self) {
         self.retire(&mut self.state.lock().unwrap(), None);
     }
-    pub fn dispatch(self: Arc<Self>, plugin: Box<plugin::Adapter>) {
+    fn dispatch(self: Arc<Self>, plugin: Box<plugin::Adapter>) {
         let result = self.resume(plugin, |p| {
             crate::runtime::execution::native::task::run_ready(|| self.deliver(p))
         });
@@ -350,9 +350,6 @@ impl Slot {
         }
         let now = self.clock.time_us();
         let mut s = self.state.lock().unwrap();
-        if !s.live() {
-            return;
-        }
         // Startup queries seed the authoritative snapshot. They cannot
         // replay this morning's fills as fresh signals on process restart.
         if s.barrier == u64::MAX {
@@ -475,7 +472,7 @@ impl Slot {
         Ok(())
     }
 
-    pub fn poll(&self, next: &mut Option<i64>) -> Option<Box<plugin::Adapter>> {
+    pub fn poll(self: Arc<Self>, next: &mut Option<i64>) -> Option<Job> {
         let mut s = self.state.lock().unwrap();
         if let Some(at) = self.update_timers(&mut s, self.clock.time_us()) {
             *next = Some(next.map_or(at, |n| n.min(at)));
@@ -483,7 +480,9 @@ impl Slot {
         if s.mailbox.queue.is_empty() {
             return None;
         }
-        self.take()
+        let plugin = self.take()?;
+        drop(s);
+        Some(Box::new(move || self.dispatch(plugin)))
     }
 
     fn update_timers(&self, s: &mut State, now: i64) -> Option<i64> {

@@ -97,7 +97,7 @@ impl Task {
         self.instance.register(leg.run.control.wake.clone());
         if let Some((_, Payload::Data(meta))) = self.ready.front_mut() {
             meta["direct"] = json!(direct);
-            meta["leg"] = json!(leg.command.leg);
+            meta["leg"] = json!(leg.id());
             meta["stock_session"] = json!(leg
                 .run
                 .inputs

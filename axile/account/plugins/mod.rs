@@ -32,7 +32,9 @@ use std::{
         Arc, Mutex, Weak,
     },
 };
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, oneshot, Notify};
+
+pub(super) type Job = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Role {

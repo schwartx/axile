@@ -73,6 +73,7 @@ pub struct Account {
     pub ledger: Ledger,
     subscriptions: Mutex<broker::Subscriptions>,
     plugins: Arc<plugins::Runtime>,
+    plugin_jobs: tokio::sync::mpsc::Sender<plugins::Job>,
     pub conditional: conditional::Engine,
     pub risk: Risk,
     replay: Mutex<Replay>,
@@ -187,6 +188,7 @@ impl Account {
                 .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
         }
         let plugins = Arc::new(plugins::Runtime::default());
+        let (plugin_jobs, jobs) = tokio::sync::mpsc::channel(1);
         ledger.attach_plugins(Arc::downgrade(&plugins));
         let conditional = conditional::Engine::load(&database, account_id)?;
         clock.install();
@@ -211,6 +213,7 @@ impl Account {
             ledger,
             subscriptions: Mutex::default(),
             plugins,
+            plugin_jobs,
             conditional,
             risk: Risk::default(),
             replay: Mutex::default(),
@@ -257,7 +260,7 @@ impl Account {
         let writer = account.ledger.start_writer(&account.path, account_id)?;
         let server = server::start(account.clone(), token, socket)?;
         let port = server.port;
-        let worker = tokio::spawn(account.clone().run(server, writer, lock));
+        let worker = tokio::spawn(account.clone().run(server, writer, lock, jobs));
         Ok(Some(Running {
             account,
             port,
@@ -345,8 +348,9 @@ impl Account {
         server: server::Server,
         writer: ledger::TradeWriter,
         _lock: File,
+        jobs: tokio::sync::mpsc::Receiver<plugins::Job>,
     ) -> Result<()> {
-        let mut plugin_clock = tokio::spawn(self.clone().drive_plugins());
+        let mut scheduler = tokio::spawn(self.clone().drive_plugins(jobs));
         let mut subscriptions = tokio::spawn(self.clone().maintain_plugins());
         if self.conditional.has_active() {
             self.maintenance.notify_one();
@@ -357,13 +361,12 @@ impl Account {
         tokio::select! {
             _ = self.shutdown.notified()=>(),
             _ = &mut maintenance=>(),
-            _ = &mut plugin_clock=>(),
+            _ = &mut scheduler=>(),
             _ = &mut subscriptions=>(),
             _ = &mut timer=>(),
             _ = &mut protection=>(),
         }
         self.stop(false);
-        plugin_clock.abort();
         subscriptions.abort();
         self.conditional.wake.notify_one();
         if !protection.is_finished() {
@@ -375,6 +378,7 @@ impl Account {
             let _ = self.terminate_active().await;
         }
         let _slot = self.slot.lock().await;
+        scheduler.abort();
         let _orders = self.orders.lock().await;
         let _termination = self.terminating.lock().await;
         let result = self

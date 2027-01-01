@@ -8,15 +8,28 @@ impl Runtime {
 }
 
 impl Account {
-    pub(in crate::runtime) async fn drive_plugins(self: Arc<Self>) -> Result<()> {
+    // 每个执行批次等待上一批结束。账户调度只派发就绪工作，不在时钟线程执行插件。
+    pub(in crate::runtime) async fn drive_plugins(self: Arc<Self>, mut jobs: mpsc::Receiver<Job>) {
+        let mut next = None;
+        let mut ready = Vec::<Job>::new();
         loop {
-            if let Some(next) = self.plugins.advance(None, Vec::new())? {
-                tokio::select! {
-                    _=self.plugins.wake.notified()=>(),
-                    _=self.clock.wait_until(next)=>(),
-                }
-            } else {
-                self.plugins.wake.notified().await;
+            // 只有账户事件或定时器到期才扫描常驻实例。调仓批次已经带有就绪实例。
+            if ready.is_empty() {
+                next = None;
+                ready.extend(
+                    self.plugins
+                        .slots()
+                        .into_iter()
+                        .filter_map(|s| s.poll(&mut next)),
+                );
+            }
+            for job in ready.drain(..) {
+                tokio::task::spawn_blocking(job);
+            }
+            tokio::select! {
+                Some(job) = jobs.recv() => ready.push(job),
+                _ = self.plugins.wake.notified() => (),
+                _ = self.clock.wait_until(next.unwrap_or_default()), if next.is_some() => (),
             }
         }
     }
@@ -55,7 +68,7 @@ impl Account {
             self.plugins.has_retiring() && self.config.lock().unwrap()["is_started"] != true;
         let retry = self.repair_resident_orders(&recovering, &broker, retiring)?;
         let revision = revision?;
-        if slots.is_empty() {
+        if recovering.is_empty() {
             return Ok(retry);
         }
         // Keep the account snapshot and its position in each FIFO atomic with
@@ -68,15 +81,10 @@ impl Account {
             return Err(Error::unavailable("订阅期间账户会话已变化"));
         }
         let mut pending = false;
-        for slot in slots {
-            if slot.phase() != Phase::Reconciling {
-                continue;
-            }
+        // 只恢复本轮实际核对过的实例。核对期间新失效的实例已请求下一轮恢复。
+        for slot in recovering {
             let contract = slot.api.contract();
-            let blocked = match contract {
-                Some(k) => waiting.contains_key(k),
-                None => !waiting.is_empty(),
-            };
+            let blocked = contract.map_or(!waiting.is_empty(), |k| waiting.contains_key(k));
             if blocked || read_only.check(contract).is_err() || !slot.restore(&book) {
                 pending = true;
             }

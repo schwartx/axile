@@ -1,4 +1,4 @@
-//! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
+//! Driver 推进调仓、额度与柜台命令。插件由账户按引擎批次调度。
 use super::{executor::Executor, planning::Inputs, reduction, Control};
 use crate::runtime::{
     quota::{counters::Counters, session::Session},
@@ -49,7 +49,6 @@ pub type Leg = crate::runtime::plugins::Instance<ExecutionLeg, super::native::ta
 
 pub struct ExecutionLeg {
     pub run: Arc<Run>,
-    pub command: Arc<Command>,
     pub feed: Mutex<super::feed::Feed>,
 }
 
@@ -91,14 +90,8 @@ impl Leg {
         &self.api.owner().symbol
     }
 
-    pub fn finish(&self, failure: Option<Failure>) {
-        self.run.complete(
-            self.command.clone(),
-            Response::Success(Reply {
-                failure,
-                ..Default::default()
-            }),
-        );
+    pub(in crate::runtime) fn id(&self) -> u64 {
+        self.api.leg().expect("执行腿由 Driver 授权")
     }
 }
 
@@ -111,26 +104,21 @@ pub struct Run {
     pub control: Arc<Control>,
     pub(super) session: Session,
     pub(super) exit: Option<super::reduction::Exit>,
-    completed: Mutex<Vec<(Arc<Command>, Response)>>,
     pub(super) strategies: Mutex<HashMap<String, AlgorithmState>>,
     pub(in crate::runtime) algorithms: super::native::Plans,
 }
 impl Run {
-    fn trace_owner(&self, id: u64) {
+    pub(in crate::runtime) fn trace_owner(&self, id: u64) {
         crate::runtime::trace::owner(id, self.inputs.account_id, &self.key);
-    }
-    pub fn complete(&self, cmd: Arc<Command>, reply: Response) {
-        self.completed.lock().unwrap().push((cmd, reply));
-        self.control.wake.notify_one();
     }
     pub(super) fn checkpoint(&self) -> Result<()> {
         self.engine
             .ledger
             .read(|book| self.control.checkpoint(book.interruption()))
     }
-    async fn respond(&self, cmd: &Command, response: Response) -> Result<()> {
+    async fn respond(&self, (cmd, response): (Arc<Command>, Response)) -> Result<()> {
+        self.discard(cmd.ticket);
         let _trace = crate::runtime::trace::observe(self.engine.trace_leg(cmd.leg));
-        let launch = matches!(cmd.action, Action::Launch);
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
         let mut risk = self.engine.risk.lock().unwrap();
@@ -145,9 +133,6 @@ impl Run {
                         return Err(error);
                     }
                     driver.stop_engine(&self.key, stop["mode"] == "cancel_pending")?;
-                    if launch {
-                        return Ok(());
-                    }
                 } else if matches!(
                     cmd.action,
                     Action::Plan(_)
@@ -164,50 +149,46 @@ impl Run {
                 }
             }
         };
-        if launch {
-            driver.strategy_finished(&self.key, cmd.leg, reply.failure)?;
-        } else {
-            if book.execution() != Some(&self.key) {
-                self.control.checkpoint(book.interruption())?;
-            }
-            driver.respond(
-                &mut book,
-                &mut risk.flow,
-                &self.key,
-                cmd,
-                reply,
-                self.control.clock.monotonic(),
-            )?;
-            if let Action::Plan(candidates) = &cmd.action {
-                drop(risk);
-                drop(book);
-                drop(driver);
-                let account = self.broker.account()?;
-                account.route_bases(self, candidates).await?;
-                let driver = self.engine.driver();
-                for (symbol, _) in super::planning::tradable(candidates) {
-                    if let Some((initial, target)) = driver.planned_position(symbol) {
-                        account.plugins.publish(
-                            symbol,
-                            crate::runtime::plugins::Event::Target {
-                                execution: self.key.clone(),
-                                initial,
-                                target,
-                            },
-                        );
-                    }
+        if book.execution() != Some(&self.key) {
+            self.control.checkpoint(book.interruption())?;
+        }
+        driver.respond(
+            &mut book,
+            &mut risk.flow,
+            &self.key,
+            &cmd,
+            reply,
+            self.control.clock.monotonic(),
+        )?;
+        if let Action::Plan(candidates) = &cmd.action {
+            drop(risk);
+            drop(book);
+            drop(driver);
+            let account = self.broker.account()?;
+            account.route_bases(self, candidates).await?;
+            let driver = self.engine.driver();
+            for (symbol, _) in super::planning::tradable(candidates) {
+                if let Some((initial, target)) = driver.planned_position(symbol) {
+                    account.plugins.publish(
+                        symbol,
+                        crate::runtime::plugins::Event::Target {
+                            execution: self.key.clone(),
+                            initial,
+                            target,
+                        },
+                    );
                 }
-                if let Some(replay) = self.engine.ledger.replay() {
-                    let strategies = self.strategies.lock().unwrap();
-                    for (symbol, _) in super::planning::tradable(candidates) {
-                        if let (Some((start, target)), Some(strategy)) =
-                            (driver.planned_position(symbol), strategies.get(symbol))
-                        {
-                            replay.observe("/execution", |_| Some(serde_json::json!({
-                                "phase":"target", "execution_id":self.key, "symbol":symbol,
-                                "algorithm":strategy.name, "start_position":start, "target_quantity":target
-                            })));
-                        }
+            }
+            if let Some(replay) = self.engine.ledger.replay() {
+                let strategies = self.strategies.lock().unwrap();
+                for (symbol, _) in super::planning::tradable(candidates) {
+                    if let (Some((start, target)), Some(strategy)) =
+                        (driver.planned_position(symbol), strategies.get(symbol))
+                    {
+                        replay.observe("/execution", |_| Some(serde_json::json!({
+                            "phase":"target", "execution_id":self.key, "symbol":symbol,
+                            "algorithm":strategy.name, "start_position":start, "target_quantity":target
+                        })));
                     }
                 }
             }
@@ -260,14 +241,8 @@ impl Run {
         workers: &mut JoinSet<(Arc<Command>, Response)>,
     ) -> Result<()> {
         loop {
-            let replies = std::mem::take(&mut *run.completed.lock().unwrap());
-            for (cmd, reply) in replies {
-                run.respond(&cmd, reply).await?;
-            }
             while let Some(done) = workers.try_join_next() {
-                let (cmd, reply) = done?;
-                run.discard(cmd.ticket);
-                run.respond(&cmd, reply).await?;
+                run.respond(done?).await?;
             }
             if let Some(exit) = &run.exit {
                 exit.check(account)?;
@@ -276,19 +251,12 @@ impl Run {
             if activity_changed {
                 account.activity_changed();
             }
-            // A plugin can wake the account without producing a ledger notice.
             account
-                .plugins
-                .advance(Some(run.engine.owner), batch.completed)?;
-            for cmd in batch.commands {
-                let cmd = Arc::new(cmd);
-                if matches!(cmd.action, Action::Launch) {
-                    run.trace_owner(cmd.leg);
-                    account.plugins.launch(run.clone(), cmd)?;
-                } else {
+                .schedule_plugins(run, &batch.completed, batch.commands, |cmd| {
                     if matches!(cmd.action, Action::Subscribe(_)) {
                         account.progress(&run.key, "executing");
                     }
+                    let cmd = Arc::new(cmd);
                     let run = run.clone();
                     let scope = run.session.scope();
                     workers.spawn_blocking(crate::runtime::trace::Operation::capture(move || {
@@ -303,16 +271,14 @@ impl Run {
                         );
                         (cmd, reply)
                     }));
-                }
-            }
+                })
+                .await?;
             if batch.finished {
                 return Ok(());
             }
             tokio::select! {
                 done=workers.join_next(),if !workers.is_empty()=>{
-                    let (cmd,reply)=done.unwrap()?;
-                    run.discard(cmd.ticket);
-                    run.respond(&cmd,reply).await?;
+                    run.respond(done.unwrap()?).await?;
                 }
                 _=Counters::wait(&run.control.wake,&run.control.clock,batch.wake)=>()
             }
@@ -365,7 +331,6 @@ impl Run {
             inputs,
             session,
             control,
-            completed: Default::default(),
             strategies: Mutex::new(strategies),
             algorithms,
             exit,

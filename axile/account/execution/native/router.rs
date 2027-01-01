@@ -149,7 +149,7 @@ fn position(leg: &Leg) -> Result<(bool, PositionView)> {
             Default::default(),
         )
     } else {
-        driver.strategy_position(&book, &leg.run.key, leg.command.leg)?
+        driver.strategy_position(&book, &leg.run.key, leg.id())?
     };
     Ok((direct, view))
 }

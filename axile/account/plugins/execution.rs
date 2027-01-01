@@ -4,7 +4,7 @@ use crate::runtime::execution::{
     driver::{ExecutionLeg, Run},
     native::task::Task,
 };
-use axile_accounting::engine::{Command, Notice};
+use axile_accounting::engine::{Action, Command, Notice};
 use std::collections::HashMap;
 
 impl Leg {
@@ -23,17 +23,77 @@ impl Leg {
     }
 }
 
-impl Runtime {
-    pub(in crate::runtime) fn launch(&self, run: Arc<Run>, command: Arc<Command>) -> Result<()> {
-        let api = run.engine.driver().trading_api(&run.key, command.leg)?;
+impl Account {
+    pub(in crate::runtime) async fn schedule_plugins(
+        &self,
+        run: &Arc<Run>,
+        notices: &[Notice],
+        commands: Vec<Command>,
+        mut broker: impl FnMut(Command),
+    ) -> Result<()> {
+        // 首条有效回执决定同批顺序。纯插件唤醒没有回执，也要检查一次。
+        let mut inputs = HashMap::<_, Vec<_>>::new();
+        for (index, n) in notices.iter().enumerate() {
+            inputs.entry(n.instance).or_default().push((index, n));
+        }
+        let legs: Vec<_> = self
+            .plugins
+            .registry()
+            .tasks
+            .values()
+            .filter(|l| Arc::ptr_eq(&l.run, run))
+            .cloned()
+            .collect();
+        let mut ready: Vec<_> = legs
+            .into_iter()
+            .filter_map(|leg| {
+                leg.poll(inputs.get(&leg.api.owner().instance))
+                    .map(|rank| (rank, leg))
+            })
+            .collect();
+        ready.sort_by_key(|(rank, _)| *rank);
 
+        // 连续启动合为一次派发，不能跨过中间的柜台命令。
+        let mut commands = commands.into_iter().peekable();
+        loop {
+            let mut starts = Vec::new();
+            while let Some(cmd) = commands.next_if(|c| matches!(c.action, Action::Launch)) {
+                starts.push(cmd.leg);
+            }
+            if !ready.is_empty() || !starts.is_empty() {
+                let runtime = self.plugins.clone();
+                let run = run.clone();
+                let batch = std::mem::take(&mut ready);
+                let (done, result) = oneshot::channel();
+                let job = crate::runtime::trace::Operation::capture(move || {
+                    let _ = done.send(runtime.execute(&run, batch, starts));
+                });
+                self.plugin_jobs
+                    .send(Box::new(job))
+                    .await
+                    .map_err(|_| Error::unavailable("账户插件调度已停止"))?;
+                result
+                    .await
+                    .map_err(|_| Error::internal("插件执行中断"))??;
+            }
+            let Some(cmd) = commands.next() else {
+                return Ok(());
+            };
+            broker(cmd);
+        }
+    }
+}
+
+impl Runtime {
+    fn launch(&self, run: Arc<Run>, id: u64) -> Result<(Arc<Leg>, Box<Task>)> {
+        run.trace_owner(id);
+        let api = run.engine.driver().trading_api(&run.key, id)?;
         let leg = Arc::new(Instance {
             api,
             clock: run.control.clock.clone(),
             wake: run.control.wake.clone(),
             host: ExecutionLeg {
                 run,
-                command,
                 feed: Mutex::default(),
             },
             plugin: Mutex::new(None),
@@ -45,73 +105,40 @@ impl Runtime {
             }
             registry.tasks.insert(leg.symbol().into(), leg.clone());
         }
-        let task = leg.run.algorithms.start(&leg).inspect_err(|_| {
-            self.registry().tasks.remove(leg.symbol());
-        })?;
-        self.execute(&leg, Box::new(task))
+        let task = leg.run.algorithms.start(&leg)?;
+        Ok((leg, Box::new(task)))
     }
 
-    fn execute(&self, leg: &Leg, task: Box<Task>) -> Result<()> {
-        let _trace = crate::runtime::trace::observe(leg.run.engine.trace_leg(leg.command.leg));
-        let outcome = leg.resume(task, |task| {
-            let result = task.drive(&mut &*leg, Some((&leg.clock, leg.deadline())));
-            leg.run.algorithms.save(leg.symbol(), task.memory.clone());
-            result
-        });
-        if matches!(outcome, Ok(Yield::Pending)) {
-            leg.wake.notify_one();
-        } else {
-            self.registry().tasks.remove(leg.symbol());
-            if let Yield::Finished(issue) = outcome? {
-                leg.finish(issue);
-            }
-        }
-        Ok(())
-    }
-
-    pub(in crate::runtime) fn advance(
+    fn execute(
         &self,
-        owner: Option<u64>,
-        notices: Vec<Notice>,
-    ) -> Result<Option<i64>> {
-        let Some(id) = owner else {
-            let mut next = None;
-            let ready: Vec<_> = self
-                .slots()
-                .into_iter()
-                .filter_map(|s| s.poll(&mut next).map(|p| (s, p)))
-                .collect();
-            for (slot, plugin) in ready {
-                tokio::task::spawn_blocking(move || slot.dispatch(plugin));
-            }
-            return Ok(next);
-        };
-        let mut inputs = HashMap::<_, Vec<_>>::new();
-        for (index, n) in notices.iter().enumerate() {
-            inputs.entry(n.instance).or_default().push((index, n));
-        }
-        let instances: Vec<_> = self
-            .registry()
-            .tasks
-            .values()
-            .filter(|l| l.run.engine.owner == id)
-            .cloned()
-            .collect();
-        // 先收齐本批输入，再按首条有效回执的次序推进。
-        let mut ready: Vec<_> = instances
-            .into_iter()
-            .filter_map(|l| {
-                l.poll(inputs.get(&l.api.owner().instance))
-                    .map(|rank| (rank, l))
-            })
-            .collect();
-        ready.sort_by_key(|(rank, _)| *rank);
-        for (_, leg) in ready {
-            if let Some(task) = leg.take() {
-                self.execute(&leg, task)?;
+        run: &Arc<Run>,
+        ready: Vec<(usize, Arc<Leg>)>,
+        starts: Vec<u64>,
+    ) -> Result<()> {
+        let resumed = ready.into_iter().map(|(_, leg)| {
+            let task = leg
+                .take()
+                .ok_or_else(|| Error::internal("执行腿已被取走"))?;
+            Ok((leg, task))
+        });
+        let starting = starts.into_iter().map(|id| self.launch(run.clone(), id));
+        for item in resumed.chain(starting) {
+            let (leg, task) = item?;
+            let _trace = crate::runtime::trace::observe(run.engine.trace_leg(leg.id()));
+            let outcome = leg.resume(task, |task| {
+                let result = task.drive(&mut leg.as_ref(), Some((&leg.clock, leg.deadline())));
+                run.algorithms.save(leg.symbol(), task.memory.clone());
+                result
+            })?;
+            if let Yield::Finished(issue) = outcome {
+                self.registry().tasks.remove(leg.symbol());
+                run.engine
+                    .driver()
+                    .strategy_finished(&run.key, leg.id(), issue)?;
             }
         }
-        Ok(None)
+        run.control.wake.notify_one();
+        Ok(())
     }
 
     pub(in crate::runtime) fn release(&self, owner: u64) {
