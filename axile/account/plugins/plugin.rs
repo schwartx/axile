@@ -65,7 +65,7 @@ impl Adapter {
                 open,
             } => {
                 // 同一实例串行消费，在交付时读取前一回调已提交的检查点。
-                let checkpoint = slot.state.lock().unwrap().input.checkpoint.clone();
+                let checkpoint = slot.state.lock().unwrap().checkpoint.clone();
                 let book = a.ledger.lock();
                 let orders = open
                     .iter()

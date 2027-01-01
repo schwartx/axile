@@ -53,7 +53,7 @@ impl Slot {
             let generation = self.api.owner().instance.get();
             // @trace 常驻实例异常，已阻断意图，需要核对后重建
             trace!(generation, reason);
-            if let Some(replay) = self.host.ledger.replay() {
+            if let Some(replay) = self.ledger.replay() {
                 replay.observe("/resident", |_| {
                     Some(json!({
                         "instance":self.api.owner().execution, "generation":generation,
@@ -65,7 +65,7 @@ impl Slot {
     }
 
     pub fn record(&self, input: &Delivery, previous: u64, committed: bool) {
-        let Some(replay) = self.host.ledger.replay() else {
+        let Some(replay) = self.ledger.replay() else {
             return;
         };
         replay.observe("/resident", |_| {

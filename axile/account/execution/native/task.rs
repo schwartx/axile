@@ -176,20 +176,13 @@ impl Task {
             }
         }
     }
-    pub fn drive(&mut self, host: &mut impl Execution) -> Result<Yield> {
-        let result = self.drain(host, None);
-        if !matches!(result, Ok(Yield::Pending)) {
-            self.stop(host);
-        }
-        result
-    }
-    pub(in crate::runtime) fn drain(
+    pub fn drive(
         &mut self,
         host: &mut impl Execution,
         deadline: Option<(&crate::runtime::clock::Clock, i64)>,
     ) -> Result<Yield> {
         let mut budget = 4096usize;
-        run_ready(|| {
+        let result = run_ready(|| {
             let Some((mut event, payload)) = self.ready.pop_front() else {
                 if self.pending.is_empty() && !self.instance.armed {
                     return Err(Error::invalid("插件没有挂起请求且未结束"));
@@ -237,7 +230,11 @@ impl Task {
                 }
             }
             Ok(None)
-        })
+        });
+        if !matches!(result, Ok(Yield::Pending)) {
+            self.stop(host);
+        }
+        result
     }
     fn read_ready(
         &mut self,

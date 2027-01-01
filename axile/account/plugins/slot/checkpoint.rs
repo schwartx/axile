@@ -10,7 +10,7 @@ impl State {
         committed: bool,
     ) -> Result<Option<Arc<Checkpoint>>> {
         let fired = if let Event::Timer { key, .. } = &input.event {
-            self.input.mailbox.queued_timers.remove(key);
+            self.mailbox.queued_timers.remove(key);
             Some(key)
         } else {
             None
@@ -25,7 +25,7 @@ impl State {
                 input.event,
                 Event::Reconciled { .. } | Event::Paused | Event::Resumed
             );
-        let saved = Arc::make_mut(&mut self.input.checkpoint);
+        let saved = Arc::make_mut(&mut self.checkpoint);
         if !context.timers.is_empty() {
             let retained = saved
                 .timers
@@ -35,8 +35,7 @@ impl State {
             if retained + context.timers.values().filter(|t| t.is_some()).count() > CAPACITY {
                 return Err(Error::invalid("计时器数量超过上限"));
             }
-            self.input
-                .mailbox
+            self.mailbox
                 .discard_timers(|key| context.timers.contains_key(key));
         }
         if let Some(key) = fired {
@@ -53,7 +52,7 @@ impl State {
         if let Some(value) = context.checkpoint {
             saved.payload = value;
         }
-        Ok(changed.then(|| self.input.checkpoint.clone()))
+        Ok(changed.then(|| self.checkpoint.clone()))
     }
 }
 
@@ -65,8 +64,8 @@ impl Slot {
         mut next: Option<i64>,
     ) -> Option<i64> {
         let mut due = Vec::new();
-        for (key, timer) in &s.input.checkpoint.timers {
-            if s.input.mailbox.queued_timers.contains(key) {
+        for (key, timer) in &s.checkpoint.timers {
+            if s.mailbox.queued_timers.contains(key) {
                 continue;
             }
             if timer.due_us <= now {
@@ -81,7 +80,7 @@ impl Slot {
         }
         due.sort();
         for (due_us, key, expired) in due {
-            s.input.mailbox.queued_timers.insert(key.clone());
+            s.mailbox.queued_timers.insert(key.clone());
             self.enqueue(
                 s,
                 Event::Timer {

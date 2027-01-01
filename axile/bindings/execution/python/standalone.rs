@@ -144,11 +144,14 @@ impl StandaloneExecution {
             Task::start(plan, &symbol, b"{}", self.tick, position).map_err(to_py)?
         };
         let result = task
-            .drive(&mut Replay {
-                engine: self,
-                ctx,
-                now,
-            })
+            .drive(
+                &mut Replay {
+                    engine: self,
+                    ctx,
+                    now,
+                },
+                None,
+            )
             .map_err(to_py)?;
         ctx.call_method1("_plugin_memory", (task.memory.to_string(),))?;
         match result {

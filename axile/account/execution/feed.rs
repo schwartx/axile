@@ -150,10 +150,6 @@ impl Feed {
     pub fn close_market(&mut self) {
         self.market = None;
     }
-    pub fn close(&mut self) {
-        self.streams.clear();
-        self.close_market();
-    }
     pub fn pop_trade(&mut self) -> Option<MarketTrade> {
         self.market.as_mut()?.pop_front()
     }

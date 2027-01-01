@@ -24,7 +24,7 @@ use axile_accounting::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use slot::{Callback, Events, Slot};
+use slot::{Callback, Slot, State};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
@@ -188,7 +188,7 @@ impl Permit {
             .slot
             .upgrade()
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
-        let revoked = slot.host.revoked.notified();
+        let revoked = slot.revoked.notified();
         let symbol = self
             .target
             .as_deref()
@@ -309,22 +309,21 @@ impl Account {
             Timer::at(timer.due_us, timer.expires_us)?;
         }
         let api = TradingApi::assigned(assignment.owner.clone(), assignment.contract());
-        let events = Events::new(checkpoint, &api, plugin.binding.paused);
+        let state = State::new(checkpoint, &api, plugin.binding.paused);
         let host = Callback {
+            state: Mutex::new(state),
             ledger: self.ledger.clone(),
             schedule: self.market_schedule,
             revoked: Notify::new(),
             dirty: self.plugins.dirty.clone(),
         };
-        Ok(Instance::new(
+        Ok(Arc::new(Instance {
             api,
-            &self.clock,
-            &self.plugins.wake,
             host,
-            plugin,
-            events,
-            Phase::Reconciling,
-        ))
+            clock: self.clock.clone(),
+            wake: self.plugins.wake.clone(),
+            plugin: Mutex::new(Some(Box::new(plugin))),
+        }))
     }
 }
 

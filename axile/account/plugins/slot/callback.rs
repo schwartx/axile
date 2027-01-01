@@ -9,21 +9,21 @@ impl Slot {
             return Err(Error::unavailable("常驻回调已失效"));
         }
         let end = self.deadline();
-        s.input.callback_until = Some(end);
+        s.callback_until = Some(end);
         self.wake_by(&mut s, end);
         drop(s);
         let result = call((&self.clock, end));
-        self.state.lock().unwrap().input.callback_until = None;
+        self.state.lock().unwrap().callback_until = None;
         result
     }
 
     pub fn deliver(self: &Arc<Self>, plugin: &mut plugin::Adapter) -> Result<Option<Yield>> {
         let mut s = self.state.lock().unwrap();
-        let Some(mut input) = s.input.mailbox.queue.pop_front() else {
+        let Some(mut input) = s.mailbox.queue.pop_front() else {
             return Ok(Some(Yield::Pending));
         };
         let mut epoch = input.epoch;
-        let previous = s.input.checkpoint.processed;
+        let previous = s.checkpoint.processed;
         let start = self.clock.time_us();
         let mut expires_us = None;
         match &mut input.event {
@@ -31,8 +31,8 @@ impl Slot {
                 // A callback can send before it returns. From this point a
                 // checkpoint reader may only restore a non-trading expiry
                 // notice for this key, never another live order opportunity.
-                let Some(timer) = Arc::make_mut(&mut s.input.checkpoint).timers.get_mut(key) else {
-                    s.input.mailbox.queued_timers.remove(key);
+                let Some(timer) = Arc::make_mut(&mut s.checkpoint).timers.get_mut(key) else {
+                    s.mailbox.queued_timers.remove(key);
                     return Ok(None);
                 };
                 expires_us = timer.expires_us.replace(timer.due_us);
@@ -48,8 +48,7 @@ impl Slot {
             | Event::Paused => epoch = 0,
             _ => (),
         }
-        let disarmed =
-            matches!(input.event, Event::Timer { .. }).then(|| s.input.checkpoint.clone());
+        let disarmed = matches!(input.event, Event::Timer { .. }).then(|| s.checkpoint.clone());
         drop(s);
         if let Some(c) = disarmed {
             plugin.persist(&c, self.api.owner().instance.get())?;
@@ -79,7 +78,7 @@ impl Slot {
         if !s.live() {
             return Ok(None);
         }
-        let committed = input.epoch == s.input.epoch;
+        let committed = input.epoch == s.epoch;
         let due = context.timers.values().flatten().map(|t| t.due_us).min();
         let durable = s.commit(&input, context, committed)?;
         if !committed && matches!(input.event, Event::Timer { .. }) {
@@ -88,16 +87,14 @@ impl Slot {
             self.wake_by(&mut s, at);
         }
         // 串行回调已结束，此时旧授权只能存在于队列、回执或未触发的计时器中。
-        if s.input.prune && (s.input.mailbox.depth() == 0 || input.sequence % CAPACITY as u64 == 0)
-        {
-            let (seq, mut due) = s.input.mailbox.oldest_signal();
-            for t in s.input.checkpoint.timers.values() {
+        if s.prune && (s.mailbox.depth() == 0 || input.sequence % CAPACITY as u64 == 0) {
+            let (seq, mut due) = s.mailbox.oldest_signal();
+            for t in s.checkpoint.timers.values() {
                 due = due.min(t.due_us);
             }
-            s.input
-                .contracts
+            s.contracts
                 .retain(|_, c| c.subscribed || seq <= c.through || due <= c.cutoff);
-            s.input.prune = s.input.contracts.values().any(|c| !c.subscribed);
+            s.prune = s.contracts.values().any(|c| !c.subscribed);
         }
         drop(s);
         if let Some(c) = durable {

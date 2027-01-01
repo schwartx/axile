@@ -67,7 +67,7 @@ impl Slot {
         if !s.live() {
             return;
         }
-        let mailbox = &mut s.input.mailbox;
+        let mailbox = &mut s.mailbox;
         if mailbox.queue.len() >= CAPACITY || mailbox.sequence == u64::MAX {
             self.retire(s, Some("事件积压超限，需核对账本并从检查点重建".into()));
             return;
@@ -77,14 +77,14 @@ impl Slot {
             epoch: receipt
                 .as_ref()
                 .filter(|p| p.epoch != 0)
-                .map_or(s.input.epoch, |p| p.epoch),
+                .map_or(s.epoch, |p| p.epoch),
             receipt,
             sequence: mailbox.sequence,
             time_us: now,
             event,
         });
         mailbox.peak = mailbox.peak.max(mailbox.queue.len());
-        if !s.busy && mailbox.queue.len() == 1 {
+        if mailbox.queue.len() == 1 {
             self.wake.notify_one();
         }
     }

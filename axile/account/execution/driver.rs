@@ -45,20 +45,12 @@ pub struct Forms {
     pub default_notification: String,
 }
 
-pub type Leg = crate::runtime::plugins::Instance<ExecutionLeg, Option<super::native::task::Task>>;
+pub type Leg = crate::runtime::plugins::Instance<ExecutionLeg, super::native::task::Task>;
 
 pub struct ExecutionLeg {
     pub run: Arc<Run>,
     pub command: Arc<Command>,
     pub feed: super::feed::SharedFeed,
-}
-
-// 保留公开的执行腿字段访问，身份和执行状态归实例所有。
-impl std::ops::Deref for Leg {
-    type Target = ExecutionLeg;
-    fn deref(&self) -> &ExecutionLeg {
-        &self.host
-    }
 }
 
 impl Run {
