@@ -35,8 +35,20 @@ def quotes(code, symbols, starts=None, *, ask=10.0):
     }
 
 
+@pytest.fixture(autouse=True)
+def market_push(monkeypatch):
+    from axile.brokers.local import quotes as source
+
+    def subscribe(config, symbols, emit):
+        for row in source.read_custom_quotes(config["code"], symbols).values():
+            emit(row)
+        return lambda: None
+
+    monkeypatch.setattr(source, "subscribe_quotes", subscribe)
+
+
 @pytest.fixture
-def portfolio(native_database, monkeypatch, request):
+def portfolio(native_database, monkeypatch, request, market_push):
     code = "def calculate_portfolio(context): return {'rb2705': 1000 / context.account.total_asset}"
     create_portfolio(native_database, "cn_futures", code)
     signal_account(native_database, portfolio_id=1, **getattr(request, "param", {}))

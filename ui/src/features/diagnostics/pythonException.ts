@@ -3,7 +3,7 @@
 const scripts = {
   portfolio: '目标函数',
   notification: '通知函数',
-  fetch_quotes: '行情函数',
+  subscribe: '行情函数',
 }
 
 export interface DiagnosticEditor {
@@ -17,7 +17,7 @@ export function pythonException(traceback: string) {
   const start = lines.lastIndexOf('Traceback (most recent call last):')
   let frame
   for (let i = start + 1; i < lines.length; i++) {
-    const match = /^  File "<(portfolio|notification|fetch_quotes)>", line (\d+)(?:, in .*)?$/.exec(lines[i])
+    const match = /^  File "<(portfolio|notification|subscribe)>", line (\d+)(?:, in .*)?$/.exec(lines[i])
     if (match) {
       const script = match[1] as keyof typeof scripts
       const code = lines[i + 1]?.startsWith('    ') ? lines[i + 1].slice(4) : ''

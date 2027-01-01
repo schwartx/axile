@@ -112,6 +112,22 @@ impl Account {
         }
         let kind = source["kind"].as_str().unwrap_or_default();
         if kind == "custom" {
+            // 已订阅标的直接复用新鲜推送。持仓事件补查仍须运行用户的历史函数。
+            if let Ok(broker) = self.broker() {
+                let mut rows = json!({});
+                let now = self.clock.time_us() as f64 / 1e6;
+                for symbol in &symbols {
+                    if let Some(q) = broker.host.quotes.last_event(symbol).filter(|q| {
+                        q.freshness_error(now).is_none()
+                            && (args["starts"].get(symbol).is_none() || q.follow_events.is_some())
+                    }) {
+                        rows[symbol] = q.payload();
+                    }
+                }
+                if symbols.iter().all(|s| rows[s].is_object()) {
+                    return Ok(rows);
+                }
+            }
             let hooks = self
                 .strategy
                 .forms

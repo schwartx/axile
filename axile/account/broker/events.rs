@@ -72,14 +72,13 @@ impl Host {
             protected && validation.is_some() && matches!(a.symbol_open(&q.row.0), Ok(true));
         let mut groups = monitor.then(|| a.conditional.book.lock().unwrap());
         let accepted = if pushed {
-            self.quotes
-                .observe(&mut q, settlement, matches!(source, QuoteSource::Sample))
+            self.quotes.observe(&mut q, settlement)
         } else {
             self.quotes.apply(&mut q, settlement)
         };
         if !accepted {
             // 本地柜台按本次查询的盘口撮合，不能用宿主缓存掩盖行情回退。
-            if a.plugin.manifest["signal"] == true && !matches!(source, QuoteSource::Sample) {
+            if a.plugin.manifest["signal"] == true && !pushed {
                 return Err(Error::unavailable(format!("{} 模拟行情时间回退", q.row.0)));
             }
             return Ok(self.quotes.get(&q.row.0));
@@ -276,6 +275,8 @@ unsafe extern "C" fn on_trade(ctx: Ptr, r: *const AxTrade, o: *const AxOrder) ->
     })
 }
 unsafe extern "C" fn on_quote(ctx: Ptr, r: *const AxQuote) -> i32 {
+    let target = (&*ctx.cast::<Host>()).forward.upgrade();
+    let ctx = target.as_ref().map_or(ctx, |b| b.host.callbacks.ctx);
     deliver(ctx, |host, a| {
         let q = r.as_ref().ok_or_else(|| Error::invalid("缺少行情回报"))?;
         host.accept_quote(a, rows::quote(q, &host.clock)?, QuoteSource::Push)

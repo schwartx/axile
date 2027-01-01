@@ -98,8 +98,10 @@ class TQRuntime:
         *,
         command_timeout: float = 30.0,
         broker: Broker | None = None,
+        on_quote: Callable | None = None,
     ) -> None:
         self._broker = broker
+        self._on_quote = on_quote
         self._connection = broker.connection if broker is not None else ConnectionMonitor()
         self._api_factory = api_factory
         self._command_timeout = command_timeout
@@ -231,6 +233,8 @@ class TQRuntime:
             state.snapshot = quote
             execution = symbol in self._execution
             self._quote_condition.notify_all()
+        if self._on_quote is not None:
+            self._deliver(self._on_quote, quote)
         # get_position() 只读当前 SDK 截面，不发请求。
         if self._broker is not None and (execution or has_position(api.get_position().get(symbol))):
             self._deliver(self._broker.on_quote, quote)
@@ -273,6 +277,9 @@ class TQRuntime:
             }
         finally:
             self._quote_condition.release()
+
+    def wait_closed(self) -> None:
+        self._stopped.wait()
 
     def close(self) -> None:
         """停止事件泵并关闭 TqApi."""

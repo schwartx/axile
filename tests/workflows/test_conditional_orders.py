@@ -12,6 +12,7 @@ from tests.support._business_facts_test_support import rows
 from tests.workflows.test_account_rpc import account_rpc, when_idle
 from tests.workflows.test_execution_lifecycle import snapshot
 from tests.workflows.test_virtual_broker import assets, finish
+from tests.workflows.test_virtual_broker import market_push as market_push
 from tests.workflows.test_virtual_broker import portfolio as portfolio
 
 submit_entry = AlgorithmContext.submit

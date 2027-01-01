@@ -51,7 +51,11 @@ pub struct Strategy {
 
 pub type Portfolio = dyn Fn(&Account, &str, Option<&str>, &Value) -> Result<Value> + Send + Sync;
 
+pub type QuoteCallback = Box<dyn Fn(Option<super::price::PriceData>) + Send + Sync>;
+pub type Unsubscribe = Box<dyn FnOnce() + Send>;
 pub struct Forms {
+    pub subscribe_quotes:
+        Box<dyn Fn(&Value, &[String], QuoteCallback) -> Result<Unsubscribe> + Send + Sync>,
     pub custom_quotes: Box<dyn Fn(&str, Vec<String>, &Value) -> Result<Value> + Send + Sync>,
     pub algorithms: Box<dyn Fn(&Value) -> Result<()> + Send + Sync>,
     pub notification: Box<dyn Fn(&str) -> Result<()> + Send + Sync>,

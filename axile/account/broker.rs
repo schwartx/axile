@@ -5,6 +5,8 @@ mod events;
 mod operations;
 mod probe;
 mod submission;
+mod subscription;
+mod tushare;
 pub(super) use submission::{Placement, SendFailure, SendResult};
 mod validation;
 pub use validation::run_validation_worker;
@@ -43,7 +45,6 @@ fn decode(data: &S) -> Result<Value> {
 pub enum QuoteUse {
     Planning,
     Snapshot,
-    Sample,
     Execution,
     Valuation,
 }
@@ -51,7 +52,6 @@ pub enum QuoteUse {
 #[derive(Clone, Copy)]
 enum QuoteSource {
     Push,
-    Sample,
     Query,
 }
 
@@ -59,6 +59,7 @@ pub(super) struct Host {
     // 断开连接取得写锁，等在途回报入账后再清除账本。
     account: RwLock<Weak<Account>>,
     simulation: Option<Arc<Broker>>,
+    forward: Weak<Broker>,
     trace_linked: bool,
     clock: Arc<Clock>,
     callbacks: AxHost,
@@ -108,6 +109,7 @@ pub struct Broker {
     api: AxBrokerApi,
     handle: Ptr,
     pub(super) host: Box<Host>,
+    market: Mutex<Option<subscription::Subscription>>,
     opening_rates: Mutex<std::collections::HashMap<String, (u64, String, crate::pb::Rates)>>,
 }
 
@@ -328,6 +330,7 @@ impl Broker {
         let (api, trace_linked) = entry.load()?;
         let mut host = Box::new(Host {
             simulation: None,
+            forward: Weak::new(),
             trace_linked,
             account: RwLock::new(account),
             clock,
@@ -356,6 +359,7 @@ impl Broker {
             api,
             handle,
             host,
+            market: Mutex::default(),
             opening_rates: Mutex::default(),
         })
     }
@@ -586,6 +590,7 @@ impl Account {
             } else {
                 Ok(())
             };
+            b.market.lock().unwrap().take();
             *b.host.account.write().unwrap() = Weak::new();
             saved?;
         }

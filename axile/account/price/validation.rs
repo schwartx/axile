@@ -8,12 +8,7 @@ pub const FUTURE: f64 = 1.;
 
 type Issue = Option<&'static str>;
 
-pub(in crate::runtime) fn quote_time_error(
-    timestamp_ms: i64,
-    now: f64,
-    max_age: f64,
-    future_tolerance: f64,
-) -> Issue {
+fn quote_time_error(timestamp_ms: i64, now: f64, max_age: f64, future_tolerance: f64) -> Issue {
     if !now.is_finite() || timestamp_ms <= 0 {
         // @trace 行情时间无效
         trace!(timestamp_ms, now);

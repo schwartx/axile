@@ -119,17 +119,10 @@ impl Quotes {
     pub fn apply(&self, quote: &mut PriceData, strict: bool) -> bool {
         self.lock().apply(quote, strict)
     }
-    pub(super) fn observe(&self, quote: &mut PriceData, strict: bool, sample: bool) -> bool {
+    pub(super) fn observe(&self, quote: &mut PriceData, strict: bool) -> bool {
         let mut cache = self.lock();
         let entry = cache.rows.entry(quote.row.0.clone()).or_default();
-        if !Entry::newer(quote, &entry.event, strict)
-            || sample
-                && entry.event.as_ref().is_some_and(|p| {
-                    p.timestamp == quote.timestamp
-                        && p.row == quote.row
-                        && p.sim_seq == quote.sim_seq
-                })
-        {
+        if !Entry::newer(quote, &entry.event, strict) {
             return false;
         }
         // 同时间的真实推送优先于快照。更早的推送仍可供逐帧决策，但不能回滚最新盘口。

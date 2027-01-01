@@ -36,7 +36,7 @@ CONTRACTS: dict[EditorKind, EntryContract] = {
     "portfolio": EntryContract("calculate_portfolio", "axile.portfolio.context", "Context"),
     "account_notification": EntryContract("notify", "axile.notifications.context", "AccountNotificationContext"),
     "system_notification": EntryContract("notify", "axile.notifications.context", "SystemNotificationContext"),
-    "signal_quotes": EntryContract("fetch_quotes", None, "list[str]", "symbols"),
+    "signal_quotes": EntryContract("subscribe", None, "list[str]", "symbols, on_quote"),
 }
 
 
@@ -119,7 +119,9 @@ def contract(payload: dict) -> dict[str, list[dict[str, object]]]:
         return {"diagnostics": diagnostics, "fixes": fixes}
     function = functions[-1]
     line = function.lineno - 1
-    if kind in {"portfolio", "signal_quotes"} and isinstance(function, ast.AsyncFunctionDef):
+    if kind == "signal_quotes" and not isinstance(function, ast.AsyncFunctionDef):
+        diagnostics.append(_diagnostic("subscribe 必须是异步函数", line, 0, len("def subscribe")))
+    if kind == "portfolio" and isinstance(function, ast.AsyncFunctionDef):
         diagnostics.append(
             _diagnostic(
                 f"{entry.name} 必须是同步函数", line, function.col_offset, function.col_offset + len("async def")
@@ -136,10 +138,10 @@ def contract(payload: dict) -> dict[str, list[dict[str, object]]]:
         )
     args = function.args
     positional = [*args.posonlyargs, *args.args]
-    if len(positional) != 1 or args.vararg or args.kwarg or args.kwonlyargs:
+    if len(positional) != (2 if kind == "signal_quotes" else 1) or args.vararg or args.kwarg or args.kwonlyargs:
         diagnostics.append(
             _diagnostic(
-                f"{entry.name} 必须且只能接收一个位置参数 {entry.parameter_name}",
+                f"{entry.name} 必须且只能接收位置参数 {entry.parameter_name}",
                 line,
                 function.col_offset,
                 function.col_offset + len(function.name),

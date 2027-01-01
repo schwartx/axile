@@ -96,12 +96,7 @@ impl Broker {
         purpose: QuoteUse,
         specs: &crate::instrument::Rows,
     ) -> Result<pricing::Quotes> {
-        if symbols.is_empty()
-            && matches!(
-                purpose,
-                QuoteUse::Snapshot | QuoteUse::Planning | QuoteUse::Sample
-            )
-        {
+        if symbols.is_empty() && matches!(purpose, QuoteUse::Snapshot | QuoteUse::Planning) {
             return Ok(HashMap::new());
         }
         let mut contracts = json!({});
@@ -114,7 +109,7 @@ impl Broker {
         let mut args = json!({"symbols":symbols,"contracts":contracts});
         let operation = match purpose {
             QuoteUse::Planning => "planning_quotes",
-            QuoteUse::Snapshot | QuoteUse::Sample => "quotes",
+            QuoteUse::Snapshot => "quotes",
             QuoteUse::Execution => "subscribe",
             QuoteUse::Valuation => {
                 args["valuation"] = Value::Bool(true);
@@ -124,13 +119,8 @@ impl Broker {
         let out = self.query(operation, args)?;
         let a = self.account()?;
         let mut result = HashMap::new();
-        let source = if matches!(purpose, QuoteUse::Sample) {
-            QuoteSource::Sample
-        } else {
-            QuoteSource::Query
-        };
         for q in out.quotes {
-            if let Some(q) = self.host.accept_quote(&a, q, source)? {
+            if let Some(q) = self.host.accept_quote(&a, q, QuoteSource::Query)? {
                 result.insert(q.row.0.clone(), q);
             }
         }

@@ -34,8 +34,20 @@ struct Callbacks {
     notify_timeout: bool,
     portfolio: Py<PyAny>,
     custom_quotes: Py<PyAny>,
+    subscribe_quotes: Py<PyAny>,
     validate_algorithms: Py<PyAny>,
     validate_notification: Py<PyAny>,
+}
+
+#[pyclass]
+struct QuoteSink(axile_core::runtime::execution::driver::QuoteCallback);
+
+#[pymethods]
+impl QuoteSink {
+    fn __call__(&self, py: Python<'_>, quote: Option<&PriceData>) {
+        let row = quote.map(|q| q.0.clone());
+        py.detach(|| (self.0)(row));
+    }
 }
 
 pub(crate) fn strategy_view(account: &Account, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -166,6 +178,26 @@ impl AccountWorker {
                 }),
                 forms: Some(Forms {
                     default_notification: settings.default_notification,
+                    subscribe_quotes: Box::new(move |source, symbols, callback| {
+                        let close = Python::attach(|py| {
+                            settings.subscribe_quotes.call1(
+                                py,
+                                (
+                                    json_to_py(py, source)?,
+                                    symbols.to_vec(),
+                                    QuoteSink(callback),
+                                ),
+                            )
+                        })
+                        .map_err(from_py)?;
+                        Ok(Box::new(move || {
+                            Python::attach(|py| {
+                                if let Err(e) = close.call0(py) {
+                                    e.write_unraisable(py, None);
+                                }
+                            })
+                        }))
+                    }),
                     custom_quotes: Box::new(move |code, symbols, starts| {
                         Python::attach(|py| {
                             let rows = settings

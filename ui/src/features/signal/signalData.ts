@@ -126,14 +126,15 @@ export const initialSignalDraft: SignalDraft = {
   followTodayFirst: false, followSingleMargin: false, quoteBroker: '',
   quoteKind: 'gm', gmToken: '', gmMode: 'service', gmTerminalPath: '', gmAddress: '', tushareToken: '', tushareUrl: TUSHARE_API_URL,
   md_front: '', tq_username: '', tq_password: '',
-  quoteCode: `from axile.algorithms.utils.clock import clock_now
+  quoteCode: `import asyncio
+from axile.algorithms.utils.clock import clock_now
 from axile import PriceData
 
-def fetch_quotes(symbols: list[str]) -> dict[str, PriceData]:
+async def subscribe(symbols: list[str], on_quote):
     # 测试用的演示行情。接入实际行情时，替换下方的价格和盘口数据。
     now = clock_now()
-    return {
-        symbol: PriceData(
+    for symbol in symbols:
+        on_quote(PriceData(
             symbol=symbol,
             last_price=10.0,
             bids=[
@@ -153,9 +154,8 @@ def fetch_quotes(symbols: list[str]) -> dict[str, PriceData]:
             volume=1000.0,
             timestamp=int(now.timestamp() * 1000),
             update_time=now.isoformat(),
-        )
-        for symbol in symbols
-    }
+        ))
+    await asyncio.Event().wait()
 `,
 }
 

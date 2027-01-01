@@ -53,6 +53,25 @@ class GMMarketDataConfig:
             validate_windows_directory(terminal_path) if terminal_path is not None else None,
         )
 
+    def prepared(self, deadline: float) -> GMMarketDataConfig:
+        config = self
+        if config.terminal_path is not None:
+            directory = Path(config.terminal_path)
+            try:
+                port = gm_rpc_port(directory)
+                if not wait_for_gm_port(port, 0.1):
+                    launch_gm_terminal(directory)
+                    if not wait_for_gm_port(port, deadline - clock_monotonic()):
+                        raise TimeoutError("掘金本机终端仍在启动，请就绪后重试")
+            except TimeoutError:
+                raise
+            except (OSError, ValueError, KeyError):
+                # @trace 掘金本机终端未就绪
+                trace()
+                raise MarketDataUnavailable("准备掘金本机终端失败，请检查安装目录") from None
+            config = replace(config, address=f"127.0.0.1:{port}")
+        return config
+
     def open(self) -> GMMarketData:
         """准备独立行情源，首次读取时启动子进程。"""
         return GMMarketData(self)
@@ -208,22 +227,7 @@ class GMMarketData:
         return rows
 
     def _start(self, deadline: float) -> Connection:
-        config = self._config
-        if config.terminal_path is not None:
-            directory = Path(config.terminal_path)
-            try:
-                port = gm_rpc_port(directory)
-                if not wait_for_gm_port(port, 0.1):
-                    launch_gm_terminal(directory)
-                    if not wait_for_gm_port(port, deadline - clock_monotonic()):
-                        raise TimeoutError("掘金本机终端仍在启动，请就绪后重试")
-            except TimeoutError:
-                raise
-            except (OSError, ValueError, KeyError):
-                # @trace 掘金本机终端未就绪
-                trace()
-                raise MarketDataUnavailable("准备掘金本机终端失败，请检查安装目录") from None
-            config = replace(config, address=f"127.0.0.1:{port}")
+        config = self._config.prepared(deadline)
         context = cast(SpawnContext, get_context("spawn"))
         parent, child = cast("tuple[Connection, Connection]", context.Pipe())
         process = context.Process(target=_gm_quotes_worker, args=(child, config), daemon=True)
