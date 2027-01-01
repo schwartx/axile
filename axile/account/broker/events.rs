@@ -334,7 +334,6 @@ unsafe extern "C" fn on_market_trade(ctx: Ptr, row: *const AxMarketTrade) -> i32
                 }))
             });
         }
-        a.residents.market_trade(symbol, time, price);
         host.streams.trade(symbol, (time, price, quantity, maker));
         Ok(())
     })

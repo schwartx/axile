@@ -30,8 +30,6 @@ function serialize(mode: Mode, rows: Draft[]): AccountDecision {
     if (!(binding.max_order > 0) || (mode === 'strategy' ? !(binding.max_position > 0)
       : !(binding.max_add >= 0 && binding.max_reduce >= 0 && binding.max_add + binding.max_reduce > 0)))
       throw new Error(symbol + ' 的单笔和持仓上限需大于零，增减仓至少放开一项')
-    if (binding.bar_minutes != null && (!Number.isInteger(binding.bar_minutes) || binding.bar_minutes < 1 || binding.bar_minutes > 1440))
-      throw new Error('K 线周期应为 1 到 1440 的整数')
     try {
       const value: unknown = JSON.parse(params)
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
@@ -48,12 +46,12 @@ function BindingEditor({ row, mode, catalog = [], change, remove }: {
   const selected = options.find(p => p.id === row.plugin)
   const choices = options.map(p => ({ value: p.id, label: [p.id, p.language, p.version].join(' · ') }))
   if (row.plugin && !selected) choices.push({ value: row.plugin, label: row.plugin + ' · 当前不可用' })
-  const number = (key: 'max_order' | 'max_position' | 'max_add' | 'max_reduce' | 'bar_minutes', label: string) =>
+  const number = (key: 'max_order' | 'max_position' | 'max_add' | 'max_reduce', label: string) =>
     <label className="min-w-0 space-y-1"><span>{label}</span>
-      <input className={TEXT} type="number" step={key === 'bar_minutes' ? 1 : 'any'} min={0}
-        placeholder={key === 'bar_minutes' ? '仅行情' : '必填'}
+      <input className={TEXT} type="number" step="any" min={0}
+        placeholder="必填"
         value={row[key] == null || Number.isNaN(row[key]) ? '' : row[key]}
-        onChange={e => change({ [key]: key === 'bar_minutes' && !e.target.value ? null : e.target.valueAsNumber })} />
+        onChange={e => change({ [key]: e.target.valueAsNumber })} />
     </label>
   return <fieldset className="min-w-0 space-y-3 border-t border-line py-3 text-sm text-ink-2">
     <legend className="sr-only">{row.symbol || '新合约'}插件</legend>
@@ -67,7 +65,6 @@ function BindingEditor({ row, mode, catalog = [], change, remove }: {
     <div className="grid grid-cols-2 gap-3 @md:grid-cols-4">
       {number('max_order', '单笔上限')}
       {mode === 'strategy' ? number('max_position', '持仓上限') : <>{number('max_add', '最多增仓')}{number('max_reduce', '最多减仓')}</>}
-      {number('bar_minutes', 'K 线周期（分）')}
     </div>
     <label className="block space-y-1"><span>插件参数</span>
       <textarea spellCheck={false} className={TEXT + ' block font-mono text-sm'} value={row.params} rows={2}
@@ -132,7 +129,7 @@ export function AccountDecisionSettings({ accountId, account, onSaved, onSavingC
           <h4 className="font-medium">{mode === 'strategy' ? '独立策略' : '常驻增强'}</h4>
           <button type="button" className={action} onClick={() => update([...rows, {
             id: (rows.at(-1)?.id ?? -1) + 1, symbol: '', plugin: '', params: '{}', max_order: 1,
-            max_position: mode === 'strategy' ? 1 : 0, max_add: mode === 'portfolio' ? 1 : 0, max_reduce: 0, bar_minutes: null, paused: true,
+            max_position: mode === 'strategy' ? 1 : 0, max_add: mode === 'portfolio' ? 1 : 0, max_reduce: 0, paused: true,
           }])}>添加合约</button>
         </div>
         {view?.catalog_error && <p role="alert" className="text-sm text-warn">{view.catalog_error}</p>}

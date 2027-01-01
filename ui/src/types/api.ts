@@ -248,7 +248,6 @@ export interface ResidentBinding {
   max_position: number
   max_add: number
   max_reduce: number
-  bar_minutes: number | null
   paused: boolean
 }
 export interface AccountDecision {

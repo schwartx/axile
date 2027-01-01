@@ -19,7 +19,6 @@ impl Delivery {
             Event::Quote(q) => {
                 json!({"timestamp":q.timestamp,"seq":q.sim_seq,"book":q.row.as_ref()})
             }
-            Event::Bar(bar) => json!({"bar":bar}),
             Event::Order(o) => json!({"order_id":o.key.1,"status":o.status,"filled":o.filled}),
             Event::Fill(f) => json!({"fill_key":f.0,"fill":f.1}),
             Event::Position(p) => json!({"position":p}),

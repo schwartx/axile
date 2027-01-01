@@ -40,8 +40,7 @@ impl Adapter {
         let plan = native::Plan::resident(&self.binding, kind(mode), a.plugin.id(), &model)?;
         let rules = json!({"mode":mode,"broker":a.plugin.id(),"model":model,"owner":self.assignment.owner,
             "plugin":plan.identity,"base":self.assignment.base,"max_order":self.binding.max_order,
-            "max_position":self.binding.max_position,"max_add":self.binding.max_add,"max_reduce":self.binding.max_reduce,
-            "bar_minutes":self.binding.bar_minutes});
+            "max_position":self.binding.max_position,"max_add":self.binding.max_add,"max_reduce":self.binding.max_reduce});
         self.instance = Some(native::Instance::new(
             plan,
             &self.assignment.symbol,
@@ -71,7 +70,6 @@ impl Adapter {
                 )
             }
             Event::Quote(q) => ("quote", q.payload()),
-            Event::Bar(bar) => ("bar", json!(bar)),
             Event::Order(o) => (
                 "order",
                 snapshot::order(o, a.ledger.lock().order_execution(&o.key).map(String::from)),

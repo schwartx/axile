@@ -2,7 +2,7 @@
 //! cannot grant another full time window to an existing order.
 use super::*;
 use crate::runtime::clock::local;
-use axile_accounting::market::{CalendarStatus, ProductSession};
+use axile_accounting::market::{CalendarStatus, MarketSchedule, ProductSession};
 
 impl Checkpoint {
     pub(super) fn expire_through(&mut self, cutoff_us: i64) {

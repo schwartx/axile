@@ -267,8 +267,6 @@ pub struct Binding {
     #[serde(default)]
     pub max_reduce: f64,
     #[serde(default)]
-    pub bar_minutes: Option<u32>,
-    #[serde(default)]
     pub paused: bool,
 }
 
@@ -291,7 +289,6 @@ impl Decision {
                 || [b.max_order, b.max_position, b.max_add, b.max_reduce]
                     .iter()
                     .any(|v| !v.is_finite() || *v < 0.)
-                || b.bar_minutes.is_some_and(|n| n == 0 || n > 1440)
                 || match decision.mode {
                     Mode::Strategy => b.max_position <= 0. || b.max_add != 0. || b.max_reduce != 0.,
                     Mode::Portfolio => {

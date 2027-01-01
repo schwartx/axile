@@ -177,7 +177,6 @@ fn resident_compatible(m: &Manifest, kind: &str, broker: &str, model: &str) -> R
         if !matches!(
             cap.as_str(),
             "quote"
-                | "bar"
                 | "order"
                 | "trade"
                 | "position"
@@ -230,9 +229,6 @@ fn resident_manifest(
         .remove(&binding.plugin)
         .ok_or_else(|| Error::invalid(format!("未安装或已禁用常驻插件 {}", binding.plugin)))?;
     resident_compatible(&m, kind, broker, model)?;
-    if binding.bar_minutes.is_none() && m.required.iter().any(|c| c == "bar") {
-        return Err(Error::invalid("插件需要指定实时 K 线周期"));
-    }
     let params = serde_json::from_slice(&params(
         &json!({"params":binding.params}),
         &read(&local(&path, &m.schema)?)?,
