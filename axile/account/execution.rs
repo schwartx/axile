@@ -22,7 +22,7 @@ use super::{
 };
 use axile_accounting::market::MarketSession;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 pub(super) struct Execution {
     pub progress: pb::Progress,
@@ -111,12 +111,33 @@ impl Account {
         Ok((control, executor))
     }
 
-    // 定量前尚无执行腿，计划回执会从本轮接管集合重放。
-    pub(super) fn preempt_execution(&self, key: &str, symbols: &[&str]) {
-        if let Ok((control, executor)) = self.active_executor(key) {
+    // 落库后先更新本轮接管集合。定量前尚无执行腿，计划回执会重放该集合。
+    pub(super) fn preempt_execution(&self, groups: Vec<(String, HashSet<String>)>) {
+        let mut current = self.execution.lock().unwrap();
+        let Some(active) = current
+            .as_mut()
+            .filter(|e| e.progress.kind != "clear_positions")
+        else {
+            return;
+        };
+        let Some(run) = active.progress.execution_id.clone() else {
+            return;
+        };
+        let taken = &mut active.takeovers;
+        let mut added = Vec::new();
+        for (symbol, runs) in groups {
+            if !taken.executions.is_disjoint(&runs) && taken.symbols.insert(symbol.clone()) {
+                added.push(symbol);
+            }
+        }
+        drop(current);
+        if added.is_empty() {
+            return;
+        }
+        if let Ok((control, executor)) = self.active_executor(&run) {
             let mut driver = executor.driver();
-            for symbol in symbols {
-                driver.preempt(symbol);
+            for symbol in added {
+                driver.preempt(&symbol);
             }
             control.wake.notify_one();
         }

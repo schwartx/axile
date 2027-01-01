@@ -185,12 +185,12 @@ pub fn archived(path: &str, account: i64, id: &str) -> Result<Option<String>, An
     .map_err(sql)
 }
 
-pub struct Record<'a> {
-    pub id: &'a str,
+pub struct Record {
+    pub id: String,
     pub revision: i64,
     pub active: bool,
-    pub symbol: &'a str,
-    pub execution: &'a str,
+    pub symbol: String,
+    pub execution: String,
     pub taken: bool,
     pub revoke_us: Option<i64>,
     pub document: String,
@@ -225,7 +225,7 @@ pub fn stage(
 pub fn commit(
     path: &str,
     account: i64,
-    rows: &[Record<'_>],
+    rows: &[Record],
     changes: &mut Allocations,
 ) -> Result<(), AnalysisError> {
     let c = writer_scope::open_writer(Path::new(path))?;
@@ -253,11 +253,11 @@ pub fn commit(
             let statement = if row.revision == 1 {
                 "INSERT OR IGNORE INTO conditional_group(
                     account_id,group_id,revision,symbol,execution_id,taken,takeover,document
-                 ) SELECT ?1,?2,?3,?4,?5,?6,json_extract(?7,'$.takeovers'),?7
+                 ) SELECT ?1,?2,?3,?4,?5,?6,json_extract(?7,'$.takeovers'),json_set(?7,'$.revision',?3)
                    WHERE NOT EXISTS (SELECT 1 FROM conditional_audit WHERE account_id=?1 AND group_id=?2)
                    AND EXISTS(SELECT 1 FROM account WHERE id=?1 AND archived_at_us IS NULL)"
             } else {
-                "UPDATE conditional_group SET revision=?3,taken=?6,takeover=json_extract(?7,'$.takeovers'),document=?7
+                "UPDATE conditional_group SET revision=?3,taken=?6,takeover=json_extract(?7,'$.takeovers'),document=json_set(?7,'$.revision',?3)
                  WHERE account_id=?1 AND group_id=?2 AND revision=?3-1
                    AND symbol=?4 AND execution_id=?5"
             };

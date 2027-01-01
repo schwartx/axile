@@ -298,70 +298,46 @@ impl<'a> Writer<'a> {
         {
             return Err(Error::unavailable("触发记录等待落库，暂停变更"));
         }
-        self.write_groups(b, groups, changes)
+        self.write_groups(b, Some(groups), changes)
     }
 
     fn flush_decisions(&self, mut b: Locked<'a>) -> Result<Locked<'a>> {
-        let a = self.account;
         while !b.unsaved.is_empty() {
-            // 锁外提交期间，其他组仍可锁定触发。只确认这一批，不覆盖后来的决定。
-            let pending = b.unsaved.clone();
-            let n = pending.len();
-            b = match self.write_groups(b, pending, Allocations::new()) {
-                Ok(mut b) => {
-                    b.unsaved.drain(..n);
-                    b
-                }
-                Err(e) => {
-                    let b = self.book();
-                    let now = a.clock.ms();
-                    for g in b.unsaved.iter().filter(|g| g.blocks_orders(now)) {
-                        a.residents
-                            .invalidate_contract(&g.symbol, a.clock.time_us());
-                    }
-                    let rows = b
-                        .unsaved
-                        .iter()
-                        .filter(|g| g.active())
-                        .map(|g| Ok((g.id.clone(), g.revision, serde_json::to_string(g)?)))
-                        .collect::<Result<Vec<_>>>()?;
-                    drop(b);
-                    let _ = store::stage(&a.path, a.account_id, &rows);
-                    return Err(e);
-                }
-            };
+            b = self.write_groups(b, None, Allocations::new())?;
         }
         Ok(b)
     }
 
+    // 普通变更由调用方传入。待提交决策留在原队列中，写库期间继续阻止同合约下单。
     fn write_groups(
         &self,
         mut b: Locked<'a>,
-        mut groups: Vec<Group>,
+        updates: Option<Vec<Group>>,
         mut changes: Allocations,
     ) -> Result<Locked<'a>> {
         let a = self.account;
+        let groups = updates.as_deref().unwrap_or(&b.unsaved);
         let mut rows = Vec::with_capacity(groups.len());
         let mut takeovers = Vec::new();
         let now_us = a.clock.time_us();
         let now = now_us.div_euclid(1000);
-        for g in &mut groups {
+        for g in groups {
             let old = b.groups.get(&g.id);
             let revoke = old.is_some_and(|previous| previous.blocks_orders(now))
                 != g.blocks_orders(now)
                 || g.taken() && !old.is_some_and(Group::taken);
-            g.revision += 1;
             let taken = g.took_over();
             if taken && old.is_none_or(|prior| !prior.took_over() || prior.takeovers != g.takeovers)
             {
-                takeovers.push(&*g);
+                let runs = g.takeovers.iter().chain([&g.execution]).cloned().collect();
+                takeovers.push((g.symbol.clone(), runs));
             }
             rows.push(store::Record {
-                id: &g.id,
-                revision: g.revision,
+                id: g.id.clone(),
+                revision: g.revision + 1,
                 active: g.active(),
-                symbol: &g.symbol,
-                execution: &g.execution,
+                symbol: g.symbol.clone(),
+                execution: g.execution.clone(),
                 taken,
                 revoke_us: revoke.then_some(now_us),
                 document: serde_json::to_string(g)?,
@@ -369,32 +345,55 @@ impl<'a> Writer<'a> {
         }
         // 版本切换中沿用原有的逐组行情队列。成功以新版本回放，失败仍以旧版本回放。
         for row in &rows {
-            if b.groups.contains_key(row.id) {
+            if b.groups.contains_key(&row.id) {
                 b.prices.entry(row.id.to_owned()).or_default();
             }
         }
         drop(b);
         let committed = store::commit(&a.path, a.account_id, &rows, &mut changes);
         if committed.is_ok() && !takeovers.is_empty() {
-            a.record_takeovers(takeovers);
+            a.preempt_execution(takeovers);
         }
         let mut b = self.book();
         for row in &rows {
-            if b.prices.get(row.id).is_some_and(VecDeque::is_empty) {
-                b.prices.remove(row.id);
+            if b.prices.get(&row.id).is_some_and(VecDeque::is_empty) {
+                b.prices.remove(&row.id);
             }
         }
-        committed?;
+        if let Err(e) = committed {
+            if updates.is_none() {
+                let now = a.clock.ms();
+                for g in b.unsaved.iter().filter(|g| g.blocks_orders(now)) {
+                    a.residents
+                        .invalidate_contract(&g.symbol, a.clock.time_us());
+                }
+                // 复用原版本的文档，只序列化写库期间追加的决定。
+                let mut staged = Vec::new();
+                for (i, g) in b.unsaved.iter().enumerate().filter(|(_, g)| g.active()) {
+                    let doc = match rows.get_mut(i) {
+                        Some(row) => std::mem::take(&mut row.document),
+                        None => serde_json::to_string(g)?,
+                    };
+                    staged.push((g.id.clone(), g.revision, doc));
+                }
+                drop(b);
+                let _ = store::stage(&a.path, a.account_id, &staged);
+            }
+            return Err(e.into());
+        }
+        // 只取走已提交的前缀。后到的决定保持原顺序，下一批再提交。
+        let groups = updates.unwrap_or_else(|| b.unsaved.drain(..rows.len()).collect());
         b.allocations.extend(changes);
-        // 与授权、恢复共用条件单锁。落库和内存使用同一批撤权决定。
-        for row in rows {
+        // 先撤回整批授权，再回放提交期间积压的行情。
+        for row in &rows {
             if let Some(cutoff) = row.revoke_us {
                 a.residents.invalidate_contract(&row.symbol, cutoff);
             }
         }
         let mut membership_changed = false;
-        for g in groups {
-            if g.active() {
+        for (mut g, row) in groups.into_iter().zip(rows) {
+            g.revision = row.revision;
+            if row.active {
                 if g.blocked() || !g.clear_id.is_empty() || (g.entry_done && g.winner.is_none()) {
                     b.waits.remove(&g.id);
                 }
@@ -402,7 +401,7 @@ impl<'a> Writer<'a> {
                     b.sending.insert(g.id.clone());
                 }
                 b.resume_prices(a, &g);
-                membership_changed |= b.groups.insert(g.id.clone(), g).is_none();
+                membership_changed |= b.groups.insert(row.id, g).is_none();
             } else {
                 membership_changed |= b.groups.remove(&g.id).is_some();
                 b.prices.remove(&g.id);
@@ -608,17 +607,18 @@ impl Account {
     pub(super) fn conditional_clear(&self, execution: &str) -> Result<()> {
         let writer = self.protection_writer();
         let b = writer.flush_decisions(writer.book())?;
-        let mut changes = vec![];
-        for mut g in b.groups.values().cloned() {
-            if g.clear_id == execution {
-                continue;
-            }
-            g.begin_clear(self.clock.ms(), execution);
-            changes.push(g);
-        }
-        if !changes.is_empty() {
-            drop(writer.commit_changes(b, changes, Allocations::new())?);
-        }
+        let now = self.clock.ms();
+        let changes = b
+            .groups
+            .values()
+            .filter(|g| g.clear_id != execution)
+            .cloned()
+            .map(|mut g| {
+                g.begin_clear(now, execution);
+                g
+            })
+            .collect();
+        drop(writer.commit_changes(b, changes, Allocations::new())?);
         Ok(())
     }
     // 只在有读者时读取订阅缓存。在取得保护锁之前检查连接，不能持锁调用柜台。
@@ -868,36 +868,6 @@ impl Account {
             e.takeovers.executions.extend(history.executions);
             e.takeovers.symbols.extend(history.symbols);
         })
-    }
-
-    // 调用方已提交这一批保护组。原执行、显式接管和补发步骤共用同一份判定，归档不能解禁。
-    fn record_takeovers(&self, groups: Vec<&Group>) {
-        let mut current = self.execution.lock().unwrap();
-        let Some(active) = current
-            .as_mut()
-            .filter(|e| e.progress.kind != "clear_positions")
-        else {
-            return;
-        };
-        let Some(run) = active.progress.execution_id.as_ref() else {
-            return;
-        };
-        let taken = &mut active.takeovers;
-        let mut added = Vec::new();
-        for g in groups {
-            if !taken.symbols.contains(&g.symbol)
-                && (taken.executions.contains(&g.execution)
-                    || g.takeovers.iter().any(|run| taken.executions.contains(run)))
-            {
-                taken.symbols.insert(g.symbol.clone());
-                added.push(g.symbol.as_str());
-            }
-        }
-        if !added.is_empty() {
-            let run = run.clone();
-            drop(current);
-            self.preempt_execution(&run, &added);
-        }
     }
 
     // 每批定量或底仓交接只在边界刷新一次。临发授权始终读取本轮最新集合。
