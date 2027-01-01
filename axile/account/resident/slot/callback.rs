@@ -59,11 +59,9 @@ impl Slot {
                 *checkpoint = s.checkpoint.clone();
                 epoch = 0;
             }
-            Event::QuoteExpired(_)
-            | Event::Stale
-            | Event::Connection(_)
-            | Event::Position(None)
-            | Event::Paused => epoch = 0,
+            Event::Stale(_) | Event::Connection(_) | Event::Position(None) | Event::Paused => {
+                epoch = 0
+            }
             _ => (),
         }
         s.callback_until = Some(start.saturating_add(self.spec.callback_timeout_us));

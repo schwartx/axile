@@ -537,7 +537,7 @@ impl Port<'_> {
         let owner = &self.assignment.owner;
         let symbol = self.symbol;
         // 恢复和暂停期间仍可核单。只读请求不引导连接，不创建委托，也不赋予发送权限。
-        if !self.assignment.symbol.is_empty() && *symbol != self.assignment.symbol {
+        if self.assignment.base.is_some() && *symbol != self.assignment.symbol {
             return Err(Error::invalid("组合增强只能操作绑定合约"));
         }
         match &command {

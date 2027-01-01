@@ -3,7 +3,6 @@
 use super::*;
 use crate::runtime::broker::{Broker, QuoteUse};
 use serde_json::json;
-use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Subscriptions {
@@ -61,7 +60,7 @@ impl Account {
         self.require_active()?;
         if spec.role.decides() {
             let strategy = self.config.lock().unwrap()["decision"]["mode"] == "strategy";
-            if strategy != (spec.role == Role::Strategy) || (strategy && !spec.symbol.is_empty()) {
+            if strategy != (spec.role == Role::Strategy) {
                 return Err(Error::invalid("常驻实例不属于当前账户模式"));
             }
         }
@@ -184,30 +183,24 @@ impl Account {
             .inspect_err(|_| {
                 if slots
                     .iter()
-                    .any(|s| matches!(s.health().phase, Phase::Running | Phase::Paused))
+                    .any(|s| matches!(s.phase(), Phase::Running | Phase::Paused))
                 {
                     self.residents.disconnect();
                 }
             })
     }
 
-    fn repair_resident_orders(&self, symbols: &HashSet<&str>, broker: &Broker) -> Result<()> {
-        // Reuse connection recovery for orders and fills. A missing order
-        // need not imply a broken connection or an invalid asset snapshot.
-        if !symbols.is_empty()
-            && self.ledger.read(|book| {
-                if symbols.contains("") {
-                    return !account_ready(book) || book.needs_asset_refresh();
-                }
-                symbols
-                    .iter()
-                    .any(|s| book.reconciled_position(s).is_none())
+    fn repair_resident_orders(&self, slots: &[&Slot], broker: &Broker) -> Result<()> {
+        let repair = self.ledger.read(|book| {
+            slots.iter().any(|s| match s.spec.contract() {
+                None => !account_ready(book) || book.needs_asset_refresh(),
+                Some(k) => book.reconciled_position(k).is_none(),
             })
-        {
+        });
+        if repair {
             let _slot = self.reserve()?;
-            broker.repair_order_gaps(self, |symbol| {
-                symbols.contains("") || symbols.contains(symbol)
-            })?;
+            broker
+                .repair_order_gaps(self, |symbol| slots.iter().any(|s| s.spec.accepts(symbol)))?;
             if self.ledger.read(|b| b.needs_asset_refresh()) {
                 broker.assets(None, false)?;
             }
@@ -221,13 +214,13 @@ impl Account {
         let slots = runtime.slots();
         // Even the last instance has a depth lease to release.
         let before = runtime.revision.load(Ordering::Acquire);
-        let symbols = slots
+        let recovering: Vec<_> = slots
             .iter()
-            .filter(|s| s.health().phase == Phase::Reconciling)
-            .map(|s| s.spec.symbol.as_str())
-            .collect::<HashSet<_>>();
+            .map(Arc::as_ref)
+            .filter(|s| s.phase() == Phase::Reconciling)
+            .collect();
         let broker = if self.conditional.has_active() || slots.iter().any(|s| s.live()) {
-            self.prepare_residents(&slots, !symbols.is_empty())?
+            self.prepare_residents(&slots, !recovering.is_empty())?
         } else if let Ok(broker) = self.broker() {
             broker
         } else {
@@ -244,7 +237,7 @@ impl Account {
                 self.release_flat_assignments()?;
             }
         }
-        let repair = self.repair_resident_orders(&symbols, &broker);
+        let repair = self.repair_resident_orders(&recovering, &broker);
         let revision = revision?;
         if slots.is_empty() {
             return Ok(());
@@ -261,11 +254,10 @@ impl Account {
         }
         let mut pending = false;
         for slot in slots {
-            if slot.health().phase != Phase::Reconciling {
+            if slot.phase() != Phase::Reconciling {
                 continue;
             }
-            let symbol = &slot.spec.symbol;
-            if symbol.is_empty() {
+            let Some(symbol) = slot.spec.contract() else {
                 if read_only.check(None).is_err() || !self.host.waiting.lock().unwrap().is_empty() {
                     pending = true;
                     continue;
@@ -273,7 +265,7 @@ impl Account {
                 if let Some(positions) = account_positions(&book) {
                     slot.restore(
                         book.current_trading_day(),
-                        Default::default(),
+                        None,
                         &book.session.active(None, true),
                         positions,
                     );
@@ -281,7 +273,7 @@ impl Account {
                     pending = true;
                 }
                 continue;
-            }
+            };
             if slot.spec.role.decides() && groups.blocks_orders(symbol, self.clock.ms()) {
                 // 解除接管时由条件单唤醒，无需在这里轮询。
                 continue;

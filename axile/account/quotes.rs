@@ -13,7 +13,7 @@ pub struct Entry {
     pub last: Option<PriceData>,
     pub mark: Option<(f64, i64)>,
     // 查询可以刷新报单参考价，但不能推进推送水位或伪造订阅健康。
-    event: Option<PriceData>,
+    event: Option<Arc<PriceData>>,
 }
 
 impl Entry {
@@ -23,8 +23,8 @@ impl Entry {
     }
 
     // CTP 同一交易所时间只接收一次。其他柜台允许在同一毫秒补全盘口。
-    fn newer(quote: &PriceData, old: &Option<PriceData>, strict: bool) -> bool {
-        old.as_ref().is_none_or(|previous| {
+    fn newer(quote: &PriceData, old: Option<&PriceData>, strict: bool) -> bool {
+        old.is_none_or(|previous| {
             Self::ahead(previous)
                 || quote.timestamp > previous.timestamp
                 || (!strict && quote.timestamp == previous.timestamp)
@@ -32,12 +32,12 @@ impl Entry {
     }
 
     pub fn update(&mut self, quote: &mut PriceData, strict: bool) -> bool {
-        if !Self::newer(quote, &self.book, strict) {
+        if !Self::newer(quote, self.book.as_ref(), strict) {
             return false;
         }
         if quote.row.1.is_finite()
             && quote.row.1 > 0.
-            && Self::newer(quote, &self.last, strict)
+            && Self::newer(quote, self.last.as_ref(), strict)
             && quote.timestamp > 0
             && !Self::ahead(quote)
         {
@@ -119,21 +119,22 @@ impl Quotes {
     pub fn apply(&self, quote: &mut PriceData, strict: bool) -> bool {
         self.lock().apply(quote, strict)
     }
-    pub(super) fn observe(&self, quote: &mut PriceData, strict: bool) -> bool {
+    pub(super) fn observe(&self, quote: &mut PriceData, strict: bool) -> Option<Arc<PriceData>> {
         let mut cache = self.lock();
         let entry = cache.rows.entry(quote.row.0.clone()).or_default();
-        if !Entry::newer(quote, &entry.event, strict) {
-            return false;
+        if !Entry::newer(quote, entry.event.as_deref(), strict) {
+            return None;
         }
         // 同时间的真实推送优先于快照。更早的推送仍可供逐帧决策，但不能回滚最新盘口。
         let updated = entry.update(quote, false);
-        entry.event = Some(quote.clone());
+        let push = Arc::new(quote.clone());
+        entry.event = Some(push.clone());
         if updated {
             cache.changed(&quote.row.0);
         }
-        true
+        Some(push)
     }
-    pub(super) fn last_event(&self, symbol: &str) -> Option<PriceData> {
+    pub(super) fn last_event(&self, symbol: &str) -> Option<Arc<PriceData>> {
         self.lock().rows.get(symbol)?.event.clone()
     }
     pub fn get(&self, symbol: &str) -> Option<PriceData> {

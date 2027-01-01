@@ -155,7 +155,7 @@ impl Ledger {
 
     fn invalidate_residents(&self) {
         if let Some(runtime) = self.residents() {
-            runtime.invalidate();
+            runtime.invalidate_where(|_| true);
         }
     }
 

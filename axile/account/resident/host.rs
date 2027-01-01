@@ -428,7 +428,7 @@ impl Account {
         let ready = {
             let book = self.ledger.lock();
             for (symbol, row) in &mut rows {
-                if symbol.is_empty() {
+                if decision.mode == Mode::Strategy {
                     continue;
                 }
                 if let Some((net, long, short, free_long, free_short)) =

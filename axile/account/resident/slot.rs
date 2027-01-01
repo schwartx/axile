@@ -20,12 +20,22 @@ pub(super) struct Slot {
 }
 
 #[derive(Default)]
-struct Stream {
+struct Contract {
+    // 只持有账户已校验推送的引用。退订后仍需拒绝旧回执和迟到的计时器。
+    subscribed: bool,
+    through: u64,
+    cutoff: i64,
     last: Option<Arc<PriceData>>,
     last_us: Option<i64>,
     stale_at: Option<i64>,
 }
-impl Stream {
+impl Contract {
+    fn revoke(&mut self, seq: u64, cutoff: i64) {
+        self.through = seq;
+        self.cutoff = self.cutoff.max(cutoff);
+        self.last_us = None;
+    }
+
     fn fresh(&self, now: i64) -> bool {
         self.last_us.is_some() && self.stale_at.is_some_and(|t| now < t)
     }
@@ -38,11 +48,7 @@ pub(super) struct State {
     phase: Phase,
     subscribed: bool,
     callback_until: Option<i64>,
-    streams: BTreeMap<String, Stream>,
-    holdings: BTreeMap<String, PositionQuantities>,
-    // 截断该合约在接管前入队的回调、回执以及接管期间到期的定时器。
-    withdrawn: BTreeMap<String, (u64, i64)>,
-    position: Option<PositionQuantities>,
+    contracts: BTreeMap<String, Contract>,
     fault: Option<String>,
     subscription_error: Option<String>,
     pub checkpoint: Arc<Checkpoint>,
@@ -50,6 +56,13 @@ pub(super) struct State {
 
 impl State {
     pub fn new(mut checkpoint: Checkpoint, spec: &Spec) -> Self {
+        let mut contracts = BTreeMap::<String, Contract>::new();
+        if let Some(symbol) = spec.contract() {
+            contracts.entry(symbol.into()).or_default().subscribed = true;
+        }
+        for (symbol, cutoff) in std::mem::take(&mut checkpoint.timer_cutoffs) {
+            contracts.entry(symbol).or_default().cutoff = cutoff;
+        }
         Self {
             epoch: 1,
             mailbox: Mailbox::new(checkpoint.processed),
@@ -57,17 +70,7 @@ impl State {
             phase: Phase::Reconciling,
             subscribed: false,
             callback_until: None,
-            streams: if spec.symbol.is_empty() {
-                BTreeMap::new()
-            } else {
-                BTreeMap::from([(spec.symbol.clone(), Stream::default())])
-            },
-            holdings: BTreeMap::new(),
-            withdrawn: std::mem::take(&mut checkpoint.timer_cutoffs)
-                .into_iter()
-                .map(|(k, t)| (k, (0, t)))
-                .collect(),
-            position: None,
+            contracts,
             fault: None,
             subscription_error: None,
             checkpoint: Arc::new(checkpoint),
@@ -80,47 +83,52 @@ impl State {
     fn synchronized(&self) -> bool {
         matches!(self.phase, Phase::Running | Phase::Paused)
     }
+    fn symbols(&self) -> Vec<String> {
+        self.contracts
+            .iter()
+            .filter(|(_, c)| c.subscribed)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
     pub fn authorized(&self, now: i64, permit: &Permit, symbol: &str, opening: bool) -> bool {
+        let contract = self.contracts.get(symbol);
         self.epoch == permit.epoch
-            && self.withdrawn.get(symbol).is_none_or(|(seq, cutoff)| {
-                permit.sequence > *seq && permit.due_us.is_none_or(|due| due > *cutoff)
+            && contract.is_none_or(|c| {
+                permit.sequence > c.through && permit.due_us.is_none_or(|due| due > c.cutoff)
             })
             && self.phase == Phase::Running
             && self.checkpoint.processed >= self.barrier
-            && (!opening || self.streams.get(symbol).is_some_and(|q| q.fresh(now)))
+            && (!opening || contract.is_some_and(|q| q.fresh(now)))
             && self.callback_until.is_none_or(|end| now < end)
     }
 }
 
 impl Slot {
     pub fn symbols(&self) -> Vec<String> {
-        self.state.lock().unwrap().streams.keys().cloned().collect()
+        self.state.lock().unwrap().symbols()
     }
-    pub fn held(&self) -> Vec<String> {
+
+    pub fn listens(&self, symbol: &str) -> bool {
         self.state
             .lock()
             .unwrap()
-            .holdings
-            .keys()
-            .cloned()
-            .collect()
+            .contracts
+            .get(symbol)
+            .is_some_and(|c| c.subscribed)
     }
-    pub fn listens(&self, symbol: &str) -> bool {
-        let s = self.state.lock().unwrap();
-        s.live() && s.streams.contains_key(symbol)
-    }
+
     pub fn withdraw(&self, symbol: &str, cutoff: i64) {
         let mut s = self.state.lock().unwrap();
         let seq = s.mailbox.sequence;
-        let old = s.withdrawn.entry(symbol.into()).or_default();
-        *old = (seq, cutoff.max(old.1));
-        if let Some(q) = s.streams.get_mut(symbol) {
-            q.last_us = None;
-        }
+        s.contracts
+            .entry(symbol.into())
+            .or_default()
+            .revoke(seq, cutoff);
         self.revoked.notify_waiters();
     }
     pub fn subscribe(&self, symbols: Vec<String>, add: bool, epoch: u64) -> Result<Vec<String>> {
-        if !self.spec.symbol.is_empty() || symbols.iter().any(|k| !valid_symbol(k)) {
+        if self.spec.role != Role::Strategy || symbols.iter().any(|k| !valid_symbol(k)) {
             return Err(Error::invalid("仅账户策略可调整订阅，需提供有效合约"));
         }
         let mut s = self.state.lock().unwrap();
@@ -128,28 +136,36 @@ impl Slot {
             return Err(Error::unavailable("订阅请求已过期"));
         }
         let now = self.clock.time_us();
+        let seq = s.mailbox.sequence;
         for key in symbols {
-            if add {
-                s.streams.entry(key).or_insert_with(|| Stream {
-                    stale_at: Some(now.saturating_add(self.spec.quote_timeout_us)),
-                    ..Default::default()
-                });
-            } else if s.streams.remove(&key).is_some() {
-                let seq = s.mailbox.sequence;
-                s.withdrawn.insert(key, (seq, now));
+            if !add && !s.contracts.contains_key(&key) {
+                continue;
+            }
+            let c = s.contracts.entry(key).or_default();
+            if c.subscribed == add {
+                continue;
+            }
+            c.subscribed = add;
+            c.stale_at = add.then(|| now.saturating_add(self.spec.quote_timeout_us));
+            if !add {
+                c.revoke(seq, now);
+                c.last = None;
             }
         }
         self.wake.notify_one();
         self.dirty.notify_one();
-        Ok(s.streams.keys().cloned().collect())
+        Ok(s.symbols())
     }
     pub fn quote(&self, symbol: &str) -> Option<Arc<PriceData>> {
         let s = self.state.lock().unwrap();
-        s.streams
+        s.contracts
             .get(symbol)
             .filter(|q| q.fresh(self.clock.time_us()))?
             .last
             .clone()
+    }
+    pub fn phase(&self) -> Phase {
+        self.state.lock().unwrap().phase
     }
     pub fn live(&self) -> bool {
         self.state.lock().unwrap().live()
@@ -162,11 +178,15 @@ impl Slot {
             depth: s.mailbox.depth(),
             peak: s.mailbox.peak,
             coalesced: s.mailbox.coalesced,
-            last_quote_us: s.streams.values().filter_map(|q| q.last_us).max(),
-            subscriptions: s.streams.keys().cloned().collect(),
+            last_quote_us: s.contracts.values().filter_map(|q| q.last_us).max(),
+            subscriptions: s.symbols(),
             subscribed: s.subscribed,
             reconciled: s.synchronized() && s.checkpoint.processed >= s.barrier,
-            fresh: s.streams.values().all(|q| q.fresh(self.clock.time_us())),
+            fresh: s
+                .contracts
+                .values()
+                .filter(|c| c.subscribed)
+                .all(|q| q.fresh(self.clock.time_us())),
             processed: s.checkpoint.processed,
             fault: s.fault.clone(),
             subscription_error: s.subscription_error.clone(),
@@ -190,7 +210,7 @@ impl Slot {
         };
         s.subscribed = false;
         s.fault = fault;
-        s.streams.clear();
+        s.contracts.clear();
         s.mailbox.clear();
         self.ready.notify_one();
         self.dirty.notify_one();
@@ -215,20 +235,19 @@ impl Slot {
     }
 
     fn expire_quote(&self, s: &mut State, symbol: &str, now: i64) {
-        let Some(q) = s.streams.get_mut(symbol) else {
+        let Some(q) = s.contracts.get_mut(symbol) else {
             return;
         };
         if q.stale_at.is_some_and(|due| now >= due) {
             q.stale_at = None;
-            q.last_us = None;
-            if self.spec.symbol.is_empty() {
-                s.withdrawn.insert(symbol.into(), (s.mailbox.sequence, now));
+            if self.spec.role == Role::Strategy {
+                q.revoke(s.mailbox.sequence, now);
                 self.revoked.notify_waiters();
-                self.enqueue(s, Event::QuoteExpired(symbol.into()), now);
             } else {
+                q.last_us = None;
                 self.revoke(s);
-                self.enqueue(s, Event::Stale, now);
             }
+            self.enqueue(s, Event::Stale(symbol.into()), now);
         }
     }
 
@@ -249,10 +268,11 @@ impl Slot {
         match &event {
             Event::Quote(q) => {
                 let symbol = &q.row.0;
-                let Some(stream) = s.streams.get(symbol) else {
+                let Some(stream) = s.contracts.get(symbol) else {
                     return;
                 };
                 if !s.subscribed
+                    || !stream.subscribed
                     || q.valid_until_us.is_some_and(|end| end <= now)
                     || stream.last.as_ref().is_some_and(|prev| {
                         prev.timestamp > q.timestamp
@@ -265,31 +285,20 @@ impl Slot {
                 }
                 // The stream continues while the ledger is unavailable.
                 // Remember its watermark so a duplicate cannot reopen trading.
-                s.streams.get_mut(symbol).unwrap().last = Some(q.clone());
+                s.contracts.get_mut(symbol).unwrap().last = Some(q.clone());
                 if !s.synchronized() {
                     return;
                 }
                 self.expire_quote(&mut s, symbol, now);
-                let stream = s.streams.get_mut(symbol).unwrap();
+                let Some(stream) = s.contracts.get_mut(symbol) else {
+                    return;
+                };
                 let deadline = now.saturating_add(self.spec.quote_timeout_us);
                 stream.stale_at = Some(q.valid_until_us.map_or(deadline, |end| end.min(deadline)));
                 stream.last_us = Some(now);
                 self.wake.notify_one();
             }
-            Event::Holding(symbol, p) => {
-                if !s.synchronized() || s.holdings.get(symbol) == Some(p) {
-                    return;
-                }
-                s.holdings.insert(symbol.clone(), *p);
-            }
-            Event::Position(p) => {
-                // Asset and order queries can finish separately. Only the
-                // reconciled snapshot may restore a known position.
-                if !s.synchronized() || s.position == *p {
-                    return;
-                }
-                s.position = *p;
-            }
+            Event::Position(Some(_)) if s.synchronized() => (),
             Event::Target { .. } | Event::Outcome { .. } | Event::Fill(_) | Event::Order(_) => (),
             _ => return,
         }
@@ -328,8 +337,7 @@ impl Slot {
     fn suspend(&self, s: &mut State) {
         self.revoke(s);
         s.phase = Phase::Reconciling;
-        s.position = None;
-        for q in s.streams.values_mut() {
+        for q in s.contracts.values_mut() {
             q.last_us = None;
             q.stale_at = None;
         }
@@ -339,12 +347,12 @@ impl Slot {
     }
 
     pub fn reconcile(&self, day: &str, position: PositionQuantities, open: &[OrderRow]) {
-        self.restore(day, position, open, BTreeMap::new())
+        self.restore(day, Some(position), open, BTreeMap::new())
     }
     pub fn restore(
         &self,
         day: &str,
-        position: PositionQuantities,
+        position: Option<PositionQuantities>,
         open: &[OrderRow],
         positions: BTreeMap<String, PositionQuantities>,
     ) {
@@ -354,14 +362,12 @@ impl Slot {
         }
         let now = self.clock.time_us();
         self.revoke(&mut s);
-        s.position = Some(position);
         s.phase = if s.checkpoint.paused {
             Phase::Paused
         } else {
             Phase::Running
         };
-        s.holdings = positions.clone();
-        for q in s.streams.values_mut() {
+        for q in s.contracts.values_mut().filter(|c| c.subscribed) {
             q.stale_at = Some(now.saturating_add(self.spec.quote_timeout_us));
         }
         let checkpoint = s.checkpoint.clone();
@@ -419,7 +425,7 @@ impl Slot {
             return next;
         }
         let mut expired = Vec::new();
-        for (k, q) in &s.streams {
+        for (k, q) in &s.contracts {
             if let Some(end) = q.stale_at {
                 if end <= now {
                     expired.push(k.clone());

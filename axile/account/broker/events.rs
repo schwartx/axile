@@ -29,15 +29,8 @@ impl Host {
             *view = next;
             // Serialize the snapshot with resident re-arming. These orders
             // cannot be represented in the ordinary execution ledger.
-            if view.check(None).is_err() {
-                a.residents.invalidate_decisions(str::is_empty);
-            }
-            for symbol in a.residents.symbols() {
-                if view.check(Some(&symbol)).is_err() {
-                    a.residents
-                        .publish(&symbol, crate::runtime::resident::Event::Position(None));
-                }
-            }
+            a.residents
+                .invalidate_where(|spec| view.check(spec.contract()).is_err());
             drop(view);
             a.residents.refresh();
             a.notify(Topic::Orders);
@@ -74,12 +67,10 @@ impl Host {
         let monitor =
             protected && validation.is_some() && matches!(a.symbol_open(&q.row.0), Ok(true));
         let mut groups = monitor.then(|| a.conditional.book.lock().unwrap());
-        let accepted = if pushed {
-            self.quotes.observe(&mut q, settlement)
-        } else {
-            self.quotes.apply(&mut q, settlement)
-        };
-        if !accepted {
+        let push = pushed
+            .then(|| self.quotes.observe(&mut q, settlement))
+            .flatten();
+        if (pushed && push.is_none()) || (!pushed && !self.quotes.apply(&mut q, settlement)) {
             // 本地柜台按本次查询的盘口撮合，不能用宿主缓存掩盖行情回退。
             if a.plugin.manifest["signal"] == true && !pushed {
                 return Err(Error::unavailable(format!("{} 模拟行情时间回退", q.row.0)));
@@ -93,8 +84,7 @@ impl Host {
             book.quote(a, &q, v, at.div_euclid(1000));
         }
         // Snapshot reads can update cumulative volume, never trigger a strategy.
-        let snapshot = if pushed {
-            let q = Arc::new(q);
+        let snapshot = if let Some(q) = push {
             if let (Some(deliver), Some(v)) = (resident, validation) {
                 if v.error(&q.row.0, Some(&q), "sizing").is_none() {
                     deliver(q.clone());

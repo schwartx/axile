@@ -24,9 +24,8 @@ impl Delivery {
                 json!({"symbol":o.key.0,"order_id":o.key.1,"status":o.status,"filled":o.filled})
             }
             Event::Fill(f) => json!({"fill_key":f.0,"fill":f.1}),
-            Event::Holding(symbol, p) => json!({"symbol":symbol,"position":p}),
-            Event::QuoteExpired(symbol) => json!({"symbol":symbol}),
-            Event::Position(p) => json!({"position":p}),
+            Event::Position(Some((symbol, p))) => json!({"symbol":symbol,"position":p}),
+            Event::Position(None) => json!({"position":null}),
             Event::Target {
                 execution,
                 initial,
@@ -41,7 +40,7 @@ impl Delivery {
                 due_us,
                 expired,
             } => json!({"timer":key,"due_us":due_us,"expired":expired}),
-            Event::Stale => json!("stale"),
+            Event::Stale(symbol) => json!({"symbol":symbol}),
             Event::Paused => json!("paused"),
             Event::Resumed => json!("resumed"),
         }

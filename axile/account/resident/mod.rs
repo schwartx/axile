@@ -62,7 +62,7 @@ fn valid_symbol(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.contains([':', '\0']) && !s.contains(char::is_whitespace)
 }
 impl Role {
-    fn decides(self) -> bool {
+    pub(in crate::runtime) fn decides(self) -> bool {
         matches!(self, Self::Strategy | Self::Enhancement)
     }
 }
@@ -85,6 +85,14 @@ pub struct Spec {
 }
 
 impl Spec {
+    // Role 决定实例范围。空字符串只用于存储及插件协议。
+    pub(in crate::runtime) fn contract(&self) -> Option<&str> {
+        (self.role != Role::Strategy).then_some(self.symbol.as_str())
+    }
+    fn accepts(&self, symbol: &str) -> bool {
+        self.contract().is_none_or(|k| k == symbol)
+    }
+
     pub fn new(id: impl Into<String>, symbol: impl Into<String>, role: Role) -> Self {
         Self {
             id: id.into(),
@@ -157,7 +165,7 @@ pub struct Checkpoint {
 pub enum Event {
     Reconciled {
         day: String,
-        position: PositionQuantities,
+        position: Option<PositionQuantities>,
         positions: BTreeMap<String, PositionQuantities>,
         open: Vec<OrderRow>,
         checkpoint: Arc<Checkpoint>,
@@ -166,9 +174,8 @@ pub enum Event {
     Quote(Arc<PriceData>),
     Order(Arc<OrderRow>),
     Fill(Arc<TradeRow>),
-    Position(Option<PositionQuantities>),
-    Holding(String, PositionQuantities),
-    QuoteExpired(String),
+    Position(Option<(String, PositionQuantities)>),
+
     Target {
         execution: String,
         initial: f64,
@@ -187,9 +194,21 @@ pub enum Event {
         due_us: i64,
         expired: bool,
     },
-    Stale,
+    Stale(String),
     Paused,
     Resumed,
+}
+
+impl Event {
+    fn symbol(&self) -> Option<&String> {
+        match self {
+            Self::Quote(q) => Some(&q.row.0),
+            Self::Order(o) => Some(&o.key.0),
+            Self::Fill(f) => Some(&f.0 .0),
+            Self::Position(Some((k, _))) | Self::Stale(k) => Some(k),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -235,13 +254,18 @@ impl Permit {
             .upgrade()
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
         let revoked = slot.revoked.notified();
-        self.check(self.target.as_deref().unwrap_or(&slot.spec.symbol), false)?;
+        let symbol = self
+            .target
+            .as_deref()
+            .or_else(|| slot.spec.contract())
+            .ok_or_else(|| Error::invalid("交易请求缺少合约"))?;
+        self.check(symbol, false)?;
         tokio::select! {
             _ = wait => (),
             _ = revoked => (),
             _ = slot.clock.wait_until(self.expires_us.unwrap_or_default()), if self.expires_us.is_some() => (),
         }
-        self.check(self.target.as_deref().unwrap_or(&slot.spec.symbol), false)
+        self.check(symbol, false)
     }
 
     // Serialize the driver's local transition with revocation. No broker I/O here.
@@ -257,7 +281,7 @@ impl Permit {
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
         if symbol.is_empty()
             || self.target.as_ref().is_some_and(|t| t != symbol)
-            || (!slot.spec.symbol.is_empty() && slot.spec.symbol != symbol)
+            || !slot.spec.accepts(symbol)
             || slot.spec.role == Role::Observer
             || (opening && slot.spec.role == Role::Protection)
         {
@@ -372,9 +396,10 @@ impl Runtime {
         static GENERATION: AtomicU64 = AtomicU64::new(1);
         if spec.id.trim().is_empty()
             || spec.id.len() > 128
-            || (spec.symbol.trim().is_empty()
-                && !(spec.role == Role::Strategy && spec.symbol.is_empty()))
-            || spec.symbol.len() > 1024
+            || match spec.contract() {
+                None => !spec.symbol.is_empty(),
+                Some(k) => k.trim().is_empty() || k.len() > 1024,
+            }
             || !(4..=65536).contains(&spec.capacity)
             || spec.callback_timeout_us <= 0
             || spec.quote_timeout_us <= 0
@@ -413,10 +438,8 @@ impl Runtime {
         if spec.role.decides()
             && registry.slots.values().any(|s| {
                 s.live()
-                    && (s.spec.symbol == spec.symbol
-                        || s.spec.symbol.is_empty()
-                        || spec.symbol.is_empty())
                     && s.spec.role.decides()
+                    && (spec.contract().is_none() || s.spec.accepts(&spec.symbol))
             })
         {
             return Err(Error::busy("同一合约仅可授权一个决策实例"));
@@ -530,32 +553,23 @@ impl Runtime {
 
     /// Keep the market subscription and its revision. Only the account
     /// snapshot needs to be rebuilt, independently of UI or execution work.
-    pub(in crate::runtime) fn invalidate(&self) {
-        let registry = self.registry.lock().unwrap();
-        for slot in registry.slots.values() {
-            slot.invalidate(None);
+    pub(in crate::runtime) fn invalidate_where(&self, affected: impl Fn(&Spec) -> bool) {
+        for slot in self.registry.lock().unwrap().slots.values() {
+            if affected(&slot.spec) {
+                slot.invalidate(None);
+            }
         }
     }
 
     pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
         for slot in self.registry.lock().unwrap().slots.values() {
-            if slot.spec.symbol.is_empty() {
+            if slot.spec.role == Role::Strategy {
                 slot.withdraw(symbol, cutoff);
             } else if slot.spec.role.decides() && slot.spec.symbol == symbol {
                 slot.invalidate(Some(cutoff));
             }
         }
         self.refresh();
-    }
-
-    pub(in crate::runtime) fn invalidate_decisions(&self, affected: impl Fn(&str) -> bool) {
-        let registry = self.registry.lock().unwrap();
-        for slot in registry.slots.values() {
-            if slot.spec.role.decides() && affected(&slot.spec.symbol) {
-                slot.invalidate(None);
-                self.refresh();
-            }
-        }
     }
 
     pub fn disconnect(&self) {
@@ -584,45 +598,31 @@ impl Runtime {
         &self,
         book: &mut axile_accounting::resident::Resident,
     ) -> Option<Report> {
-        let mut recipients = BTreeMap::<String, Vec<Arc<Slot>>>::new();
-        for slot in self
-            .registry
-            .lock()
-            .unwrap()
-            .slots
-            .values()
-            .filter(|s| s.live())
-        {
-            recipients
-                .entry(slot.spec.symbol.clone())
-                .or_default()
-                .push(slot.clone());
+        let recipients: Vec<_> = self.slots().into_iter().filter(|s| s.live()).collect();
+        if recipients.is_empty() {
+            return None;
         }
-        (!recipients.is_empty()).then(|| Report {
+        let mut before = BTreeMap::new();
+        for slot in &recipients {
+            if let Some(k) = slot.spec.contract() {
+                before.insert(k.to_owned(), book.reconciled_position(k));
+            } else {
+                for k in book.symbols() {
+                    before.insert(k.to_owned(), book.reconciled_position(k));
+                }
+            }
+        }
+        Some(Report {
             recipients,
+            before,
             since: book.begin_events(),
         })
     }
 
     /// Input for validated pushes or recorded events. Snapshots never enter here.
     pub fn publish(&self, symbol: &str, event: Event) {
-        if matches!(event,Event::Quote(ref q) if q.row.0!=symbol)
-            || matches!(event,Event::Order(ref o) if o.key.0!=symbol)
-            || matches!(event,Event::Fill(ref f) if f.0.0!=symbol)
-        {
-            return;
-        }
-        for s in self
-            .slots()
-            .iter()
-            .filter(|s| s.spec.symbol == symbol || s.spec.symbol.is_empty())
-        {
-            match event {
-                Event::Position(Some(p)) if s.spec.symbol.is_empty() => {
-                    s.push(Event::Holding(symbol.into(), p))
-                }
-                _ => s.push(event.clone()),
-            }
+        if event.symbol().is_none_or(|k| k == symbol) {
+            dispatch(&self.slots(), symbol, &event);
         }
     }
 
@@ -639,67 +639,57 @@ impl Drop for Runtime {
     }
 }
 
-// One ledger transaction, one fixed set of consumers and one position per symbol.
+fn dispatch(slots: &[Arc<Slot>], symbol: &str, event: &Event) {
+    for slot in slots.iter().filter(|s| s.spec.accepts(symbol)) {
+        slot.push(event.clone());
+    }
+}
+
+// 持仓差异只在同一次账本事务中存在。平完后消失的合约也要交付零仓。
 pub(in crate::runtime) struct Report {
-    recipients: BTreeMap<String, Vec<Arc<Slot>>>,
+    recipients: Vec<Arc<Slot>>,
+    before: BTreeMap<String, Option<PositionQuantities>>,
     since: usize,
 }
 
 impl Report {
     pub(in crate::runtime) fn finish(self, book: &mut axile_accounting::resident::Resident) {
-        let Self { recipients, since } = self;
+        let Self {
+            recipients,
+            mut before,
+            since,
+        } = self;
         let (orders, fills) = book.finish_events(since);
-        let account = recipients.get("");
-        let publish = |symbol: &str, event: Event| {
-            if let Some(targets) = account {
-                for slot in targets {
-                    match event {
-                        Event::Position(Some(p)) => slot.push(Event::Holding(symbol.into(), p)),
-                        _ => slot.push(event.clone()),
-                    }
-                }
-            }
-            if let Some(targets) = recipients.get(symbol) {
-                for slot in targets {
-                    slot.push(event.clone());
-                }
-            }
-        };
-        // 撤权先于订单和成交，已核清的持仓最后交付。每个合约只向账本求值一次。
-        let mut positions = Vec::with_capacity(recipients.len());
-        let mut symbols: std::collections::BTreeSet<_> = recipients
-            .keys()
-            .filter(|k| !k.is_empty())
-            .cloned()
-            .collect();
-        if let Some(slots) = account {
-            symbols.extend(book.symbols().into_iter().map(str::to_owned));
-            symbols.extend(orders.iter().map(|o| o.key.0.clone()));
-            symbols.extend(fills.iter().map(|f| f.0 .0.clone()));
-            symbols.extend(slots.iter().flat_map(|s| s.held()));
+        if let Some(strategy) = recipients.iter().find(|s| s.spec.role == Role::Strategy) {
             if !account_ready(book) {
-                for slot in slots {
-                    slot.invalidate(None);
-                }
+                strategy.invalidate(None);
+            }
+            for symbol in book
+                .symbols()
+                .into_iter()
+                .chain(orders.iter().map(|o| o.key.0.as_str()))
+                .chain(fills.iter().map(|f| f.0 .0.as_str()))
+            {
+                before
+                    .entry(symbol.into())
+                    .or_insert(Some(Default::default()));
             }
         }
-        for symbol in &symbols {
-            if let Some(position) = book.reconciled_position(symbol) {
-                positions.push((symbol, position));
-            } else {
-                publish(symbol, Event::Position(None));
+        let mut changes = Vec::new();
+        for (symbol, old) in before {
+            match book.reconciled_position(&symbol) {
+                None => dispatch(&recipients, &symbol, &Event::Position(None)),
+                Some(p) if Some(p) != old => changes.push((symbol, p)),
+                _ => (),
             }
         }
-        for row in orders {
-            let row = Arc::new(row);
-            publish(&row.key.0, Event::Order(row.clone()));
-        }
-        for row in fills {
-            let row = Arc::new(row);
-            publish(&row.0 .0, Event::Fill(row.clone()));
-        }
-        for (symbol, position) in positions {
-            publish(symbol, Event::Position(Some(position)));
+        let orders = orders.into_iter().map(|o| Event::Order(Arc::new(o)));
+        let fills = fills.into_iter().map(|f| Event::Fill(Arc::new(f)));
+        let positions = changes.into_iter().map(|v| Event::Position(Some(v)));
+        for event in orders.chain(fills).chain(positions) {
+            if let Some(symbol) = event.symbol() {
+                dispatch(&recipients, symbol, &event);
+            }
         }
     }
 }

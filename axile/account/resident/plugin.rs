@@ -65,7 +65,7 @@ impl Adapter {
                     .collect::<Vec<_>>();
                 (
                     "reconciled",
-                    json!({"day":day,"position":self.assignment.base.as_ref().map(|_|position),"positions":positions,"orders":orders,
+                    json!({"day":day,"position":position,"positions":positions,"orders":orders,
                     "checkpoint":checkpoint.payload,"processed":checkpoint.processed,"timers":checkpoint.timers}),
                 )
             }
@@ -83,12 +83,11 @@ impl Adapter {
                 ("fill", trade)
             }
             Event::Connection(_) => ("connection", event.fact()),
-            Event::Holding(..) | Event::Position(_) => ("position", event.fact()),
+            Event::Position(_) => ("position", event.fact()),
             Event::Target { .. } => ("target", event.fact()),
             Event::Outcome { .. } => ("outcome", event.fact()),
             Event::Timer { .. } => ("timer", event.fact()),
-            Event::QuoteExpired(_) => ("stale", event.fact()),
-            Event::Stale => ("stale", Value::Null),
+            Event::Stale(_) => ("stale", event.fact()),
             Event::Paused => ("paused", Value::Null),
             Event::Resumed => ("resumed", Value::Null),
             Event::Receipt { .. } => ("receipt", event.fact()),
@@ -101,18 +100,11 @@ impl Adapter {
             return Ok(());
         }
         self.load(a)?;
-        let symbol = match &event.event {
-            Event::Quote(q) => &q.row.0,
-            Event::Order(o) => &o.key.0,
-            Event::Fill(f) => &f.0 .0,
-            Event::Holding(symbol, _) | Event::QuoteExpired(symbol) => symbol,
-            _ => &self.assignment.symbol,
-        };
+        let symbol = event.event.symbol().unwrap_or(&self.assignment.symbol);
         if matches!(
             event.event,
             Event::Reconciled { .. }
-                | Event::Stale
-                | Event::QuoteExpired(_)
+                | Event::Stale(_)
                 | Event::Connection(false)
                 | Event::Position(None)
         ) {
