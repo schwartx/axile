@@ -658,9 +658,7 @@ impl Account {
         // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
         let idle = progress.execution_id.is_none().then_some(broker.as_ref());
         let (updates, allocations) = b.check_coverage(self, now, idle)?;
-        if !updates.is_empty() || !allocations.is_empty() {
-            b = writer.commit_changes(b, updates, allocations)?;
-        }
+        b = writer.commit_changes(b, updates, allocations)?;
         let mut queue = b
             .ready_groups()
             .filter(|g| g.dispatch_at(now).is_some_and(|t| t <= now))

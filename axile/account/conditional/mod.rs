@@ -390,7 +390,8 @@ impl<'a> Writer<'a> {
                 a.residents.invalidate_contract(&row.symbol, cutoff);
             }
         }
-        let mut membership_changed = false;
+        let mut added = false;
+        let mut retired = false;
         for (mut g, row) in groups.into_iter().zip(rows) {
             g.revision = row.revision;
             if row.active {
@@ -401,20 +402,27 @@ impl<'a> Writer<'a> {
                     b.sending.insert(g.id.clone());
                 }
                 b.resume_prices(a, &g);
-                membership_changed |= b.groups.insert(row.id, g).is_none();
+                added |= b.groups.insert(row.id, g).is_none();
             } else {
-                membership_changed |= b.groups.remove(&g.id).is_some();
+                b.groups.remove(&g.id);
                 b.prices.remove(&g.id);
-                if b.recovering.contains_key(&g.symbol)
-                    && !b.groups.values().any(|other| other.symbol == g.symbol)
-                {
-                    b.recovering.remove(&g.symbol);
-                }
-                b.release_allocation(&g);
+                retired = true;
                 b.waits.remove(&g.id);
             }
         }
-        if membership_changed {
+        // 和落库归档一致，按整批提交后的活动组释放最后一份底仓与恢复标记。
+        if retired {
+            let Book {
+                groups,
+                allocations,
+                recovering,
+                ..
+            } = &mut *b;
+            let live: HashSet<_> = groups.values().map(|g| (&g.symbol, g.long)).collect();
+            allocations.retain(|(s, long), _| live.contains(&(s, *long)));
+            recovering.retain(|s, _| live.contains(&(s, true)) || live.contains(&(s, false)));
+        }
+        if added || retired {
             a.conditional
                 .active
                 .store(!b.groups.is_empty(), Ordering::Release);
