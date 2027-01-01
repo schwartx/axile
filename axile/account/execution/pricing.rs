@@ -1,5 +1,4 @@
 //! 预览、交易计划和组合权重换算共用相同的账本输入。
-use super::planning::{apply_bounds, volume_bounds, Bounds};
 use super::price::{validation::Validation, PriceData};
 use crate::runtime::{catalog::InstrumentRules, conditional::ExitRules};
 use crate::{futures_close::FuturesClosePolicy, pb::Instrument, runtime::Account};
@@ -32,7 +31,22 @@ pub fn rules(rule: Option<&Value>, quantity: bool) -> Cow<'_, Value> {
     rule
 }
 
-pub(in crate::runtime) fn order_cap(value: &Value) -> crate::runtime::Result<Option<u64>> {
+pub(in crate::runtime) type Bounds = (Option<u64>, Option<u64>);
+fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> crate::runtime::Result<Bounds> {
+    let (min, max) = bounds;
+    let max = max.into_iter().chain(cap).min();
+    if let (Some(low), Some(high)) = (min, max) {
+        if low > high {
+            return Err(crate::runtime::Error::invalid(format!(
+                "有效数量限制冲突: 最小 {low} > 最大 {high}"
+            )));
+        }
+    }
+    Ok((min, max))
+}
+
+pub(in crate::runtime) fn order_cap(rule: &Value) -> crate::runtime::Result<Option<u64>> {
+    let value = &rule["max_single_order_size"];
     if value.is_null() {
         return Ok(None);
     }
@@ -53,6 +67,13 @@ pub(in crate::runtime) fn close_policy(
 }
 
 impl Account {
+    pub(in crate::runtime) fn order_cap(
+        &self,
+        symbol: &str,
+    ) -> crate::runtime::Result<Option<u64>> {
+        order_cap(&self.config.lock().unwrap()["trade_rules"][symbol])
+    }
+
     pub(in crate::runtime) fn instrument_exit_rules(
         &self,
         symbol: &str,
@@ -128,7 +149,7 @@ pub(in crate::runtime) fn check_volume(
         return Err(crate::runtime::Error::invalid("委托数量必须为正整数手"));
     }
     let lots = quantity as u64;
-    let (min, max) = volume_bounds(bounds, cap).map_err(crate::runtime::Error::invalid)?;
+    let (min, max) = volume_bounds(bounds, cap)?;
     if let Some(low) = min.filter(|n| lots < *n) {
         return Err(crate::runtime::Error::invalid(format!(
             "下单数量 {lots} 低于合约最小数量 {low}"
@@ -487,7 +508,18 @@ impl<'a> Contracts<'a> {
             tick,
             ..Rules::default()
         };
-        apply_bounds(symbol, &mut rules, instrument, cap, policy)?;
+        if rules.offset {
+            let row = instrument
+                .ok_or_else(|| crate::runtime::Error::invalid(format!("缺少合约资料: {symbol}")))?;
+            rules.close = Some(policy.resolve(symbol, &row.exchange));
+            rules.limit = row.bounds(false, false);
+            rules.market = row.bounds(true, false);
+            rules.open_limit = row.bounds(false, true);
+            rules.open_market = row.bounds(true, true);
+        }
+        rules.limit = volume_bounds(rules.limit, cap)?;
+        rules.market = volume_bounds(rules.market, cap)?;
+
         Ok(rules)
     }
 

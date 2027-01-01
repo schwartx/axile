@@ -61,7 +61,7 @@ pub(super) struct Assignment {
 }
 
 pub(super) struct Entry {
-    assignment: Assignment,
+    assignment: Arc<Assignment>,
     pub(super) slot: Option<Arc<Slot>>,
     failed: Option<Health>,
     error: Option<String>,
@@ -70,7 +70,7 @@ pub(super) struct Entry {
 impl Runtime {
     pub(in crate::runtime) fn stop_for_clear(&self) {
         for entry in self.instances.lock().unwrap().values_mut() {
-            entry.assignment.retiring = true;
+            Arc::make_mut(&mut entry.assignment).retiring = true;
         }
     }
     pub(super) fn has_retiring(&self) -> bool {
@@ -116,7 +116,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .values()
-            .map(|e| e.assignment.clone())
+            .map(|e| (*e.assignment).clone())
             .collect()
     }
 }
@@ -270,7 +270,7 @@ impl Account {
         }
         store::withdraw_base(&self.path, self.account_id, &a.owner)?;
         if let Some(entry) = self.residents.instances.lock().unwrap().get_mut(&a.symbol) {
-            entry.assignment.retiring = true;
+            Arc::make_mut(&mut entry.assignment).retiring = true;
             if let Some(h) = entry.slot.take() {
                 h.stop();
             }
@@ -326,7 +326,7 @@ impl Account {
         });
         for (key, b) in d.bindings() {
             let symbol = key.to_owned();
-            let binding = b.clone();
+            let binding = b;
             let (assignment, mut checkpoint) = match saved.remove(&symbol) {
                 Some((a, c))
                     if a.plugin == binding.plugin
@@ -336,7 +336,7 @@ impl Account {
                 }
                 Some(_) => return Err(Error::invalid("常驻授权与配置不一致，需要核对")),
                 None if enabled && d.mode == Mode::Strategy => {
-                    (self.new_assignment(&symbol, &binding, None)?, None)
+                    (self.new_assignment(&symbol, binding, None)?, None)
                 }
                 None => continue,
             };
@@ -350,12 +350,12 @@ impl Account {
                 return Err(Error::busy("独立策略和组合增强不能同时运行"));
             }
             let entry = entries.entry(symbol.clone()).or_insert_with(|| Entry {
-                assignment: assignment.clone(),
+                assignment: Arc::new(assignment),
                 slot: None,
                 failed: None,
                 error: None,
             });
-            if !enabled || assignment.retiring {
+            if !enabled || entry.assignment.retiring {
                 continue;
             }
             if let Some(slot) = &entry.slot {
@@ -373,18 +373,15 @@ impl Account {
                 }
                 continue;
             }
-            let role = if d.mode == Mode::Strategy {
-                Role::Strategy
-            } else {
-                Role::Enhancement
-            };
             if let Some(c) = checkpoint.as_mut() {
                 c.paused = binding.paused;
             }
-            let spec = Spec::new(&assignment.owner, &symbol, role);
-            let plugin =
-                super::plugin::Adapter::new(self.owner.clone(), assignment, binding.clone());
-            match self.residents.start(spec, checkpoint, plugin) {
+            let plugin = super::plugin::Adapter::new(
+                self.owner.clone(),
+                entry.assignment.clone(),
+                binding.clone(),
+            );
+            match self.residents.start(checkpoint, plugin) {
                 Ok(h) => {
                     if binding.paused {
                         h.pause(true)?;

@@ -380,11 +380,15 @@ impl Account {
     }
 
     pub(super) fn require_ready(&self) -> Result<Arc<Broker>> {
+        self.ready_broker().map(|(broker, _)| broker)
+    }
+
+    pub(super) fn ready_broker(&self) -> Result<(Arc<Broker>, BrokerState)> {
         self.advance_day()?;
         let broker = self.broker()?;
         let state = broker.state()?;
         if self.ready_at(Some(&state)) {
-            return Ok(broker);
+            return Ok((broker, state));
         }
         if !state.connected && !state.recovering && !self.connection.lock().unwrap().failed {
             self.ledger

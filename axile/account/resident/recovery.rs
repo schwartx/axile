@@ -121,7 +121,7 @@ impl Account {
         );
         let key = (symbol.to_owned(), id.to_owned());
         let request = &row["request"];
-        let side = super::trading::side(&request["side"])?;
+        let side = super::trading::side(request["side"].as_str().unwrap_or_default())?;
         let quantity = request["quantity"]
             .as_f64()
             .ok_or_else(|| Error::invalid("委托量缺失"))?;

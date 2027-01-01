@@ -58,34 +58,17 @@ fn account_positions(
 fn valid_symbol(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.contains([':', '\0']) && !s.contains(char::is_whitespace)
 }
-#[derive(Clone, Debug)]
-pub struct Spec {
-    pub id: String,
-    pub symbol: String,
-    pub role: Role,
-    pub capacity: usize,
-    pub quote_timeout_us: i64,
-    pub callback_timeout_us: i64,
-}
 
-impl Spec {
-    // Role 决定实例范围。空字符串只用于存储及插件协议。
-    pub(in crate::runtime) fn contract(&self) -> Option<&str> {
-        (self.role != Role::Strategy).then_some(self.symbol.as_str())
+const CAPACITY: usize = 1024;
+const QUOTE_TIMEOUT_US: i64 = 30_000_000;
+const CALLBACK_TIMEOUT_US: i64 = 5_000_000;
+
+impl host::Assignment {
+    fn contract(&self) -> Option<&str> {
+        self.base.as_ref().map(|_| self.symbol.as_str())
     }
     fn accepts(&self, symbol: &str) -> bool {
         self.contract().is_none_or(|k| k == symbol)
-    }
-
-    pub fn new(id: impl Into<String>, symbol: impl Into<String>, role: Role) -> Self {
-        Self {
-            id: id.into(),
-            symbol: symbol.into(),
-            role,
-            capacity: 1024,
-            quote_timeout_us: 30_000_000,
-            callback_timeout_us: 5_000_000,
-        }
     }
 }
 
@@ -200,15 +183,6 @@ pub struct Delivery {
     pub event: Event,
 }
 
-/// A plugin lives on one dedicated thread. Language adapters own their state.
-pub trait Plugin: Send + 'static {
-    fn on_event(&mut self, input: &Delivery, context: &mut Context) -> Result<()>;
-    fn persist(&mut self, _checkpoint: &Checkpoint, _generation: u64) -> Result<()> {
-        Ok(())
-    }
-    fn on_stop(&mut self) {}
-}
-
 /// Only the host can couple this revocable authority to an existing TradingApi.
 /// It cannot be used to obtain a broker, another symbol or a different account.
 #[derive(Clone)]
@@ -239,7 +213,7 @@ impl Permit {
         let symbol = self
             .target
             .as_deref()
-            .or_else(|| slot.spec.contract())
+            .or_else(|| slot.assignment.contract())
             .ok_or_else(|| Error::invalid("交易请求缺少合约"))?;
         self.check(symbol, false)?;
         tokio::select! {
@@ -263,7 +237,7 @@ impl Permit {
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
         if symbol.is_empty()
             || self.target.as_ref().is_some_and(|t| t != symbol)
-            || !slot.spec.accepts(symbol)
+            || !slot.assignment.accepts(symbol)
         {
             return Err(Error::invalid("常驻实例未获该合约或方向的权限"));
         }
@@ -278,36 +252,12 @@ impl Permit {
     }
 }
 
-pub struct Context {
+struct Context {
     delivery_epoch: u64,
     permit: Permit,
     slot: Arc<Slot>,
     timers: BTreeMap<String, Option<Timer>>,
     checkpoint: Option<Value>,
-}
-
-impl Context {
-    pub fn permit(&self) -> Permit {
-        self.permit.clone()
-    }
-    pub fn now_us(&self) -> i64 {
-        self.slot.clock.time_us()
-    }
-    pub fn set_timer(&mut self, key: impl Into<String>, timer: Timer) -> Result<()> {
-        let key = key.into();
-        if key.is_empty() || key.len() > 128 {
-            return Err(Error::invalid("计时器标识无效"));
-        }
-        self.timers
-            .insert(key, Some(Timer::at(timer.due_us, timer.expires_us)?));
-        Ok(())
-    }
-    pub fn cancel_timer(&mut self, key: impl Into<String>) {
-        self.timers.insert(key.into(), None);
-    }
-    pub fn checkpoint(&mut self, payload: Value) {
-        self.checkpoint = Some(payload);
-    }
 }
 
 pub(super) struct Runtime {
@@ -318,7 +268,6 @@ pub(super) struct Runtime {
     instances: Mutex<BTreeMap<String, host::Entry>>,
     waiting: Mutex<BTreeMap<String, String>>,
     pub(super) orders: std::sync::atomic::AtomicBool,
-    closed: std::sync::atomic::AtomicBool,
     wake: Arc<Notify>,
     pub(super) revision: AtomicU64,
     dirty: Arc<Notify>,
@@ -333,7 +282,6 @@ impl Runtime {
             gate: Default::default(),
             waiting: Default::default(),
             orders: Default::default(),
-            closed: Default::default(),
             revision: AtomicU64::new(0),
             instances: Mutex::default(),
             wake: Arc::default(),
@@ -342,38 +290,36 @@ impl Runtime {
     }
 
     /// Start disarmed. Only an authoritative snapshot can release this barrier.
-    fn start(
-        &self,
-        spec: Spec,
-        saved: Option<Checkpoint>,
-        plugin: impl Plugin,
-    ) -> Result<Arc<Slot>> {
+    fn start(&self, saved: Option<Checkpoint>, plugin: plugin::Adapter) -> Result<Arc<Slot>> {
         static GENERATION: AtomicU64 = AtomicU64::new(1);
-        if spec.id.trim().is_empty()
-            || spec.id.len() > 128
-            || match spec.contract() {
-                None => !spec.symbol.is_empty(),
+        let assignment = plugin.assignment.clone();
+        let role = if assignment.base.is_some() {
+            Role::Enhancement
+        } else {
+            Role::Strategy
+        };
+        if assignment.owner.trim().is_empty()
+            || assignment.owner.len() > 128
+            || match assignment.contract() {
+                None => !assignment.symbol.is_empty(),
                 Some(k) => k.trim().is_empty() || k.len() > 1024,
             }
-            || !(4..=65536).contains(&spec.capacity)
-            || spec.callback_timeout_us <= 0
-            || spec.quote_timeout_us <= 0
         {
             return Err(Error::invalid("常驻实例配置无效"));
         }
         let account = Some(self.account);
         let checkpoint = saved.unwrap_or_else(|| Checkpoint {
             account,
-            role: spec.role,
-            id: spec.id.clone(),
-            symbol: spec.symbol.clone(),
+            role,
+            id: assignment.owner.clone(),
+            symbol: assignment.symbol.clone(),
             ..Default::default()
         });
         if checkpoint.account != account
-            || checkpoint.role != spec.role
-            || checkpoint.id != spec.id
-            || checkpoint.symbol != spec.symbol
-            || checkpoint.timers.len() > spec.capacity
+            || checkpoint.role != role
+            || checkpoint.id != assignment.owner
+            || checkpoint.symbol != assignment.symbol
+            || checkpoint.timers.len() > CAPACITY
             || checkpoint.processed == u64::MAX
         {
             return Err(Error::invalid("常驻检查点不属于当前插件或合约"));
@@ -384,13 +330,10 @@ impl Runtime {
             }
             Timer::at(timer.due_us, timer.expires_us)?;
         }
-        if self.closed.load(Ordering::Acquire) {
-            return Err(Error::busy("账户正在关闭"));
-        }
         let slot = Arc::new(Slot {
             ledger: self.ledger.clone(),
-            state: Mutex::new(State::new(checkpoint, &spec)),
-            spec,
+            state: Mutex::new(State::new(checkpoint, &assignment)),
+            assignment,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             clock: self.clock.clone(),
             ready: Condvar::new(),
@@ -426,13 +369,13 @@ impl Runtime {
     }
 
     pub(super) fn market_lost(&self) {
-        if self.slots().iter().any(|s| s.health().subscribed) {
+        if self.slots().iter().any(|s| s.subscribed()) {
             self.disconnect();
         }
     }
 
     // Snapshot the consumers before accepting a push; late subscribers must
-    // not receive an earlier signal. Never hold the registry across dispatch.
+    // not receive an earlier signal. Release the instance table before delivery.
     pub(in crate::runtime) fn quote_sink(
         &self,
         symbol: &str,
@@ -452,16 +395,15 @@ impl Runtime {
     }
 
     pub fn shutdown(&self) {
-        self.closed.store(true, Ordering::Release);
         self.disarm();
         self.wake.notify_one();
     }
 
     /// Keep the market subscription and its revision. Only the account
     /// snapshot needs to be rebuilt, independently of UI or execution work.
-    pub(in crate::runtime) fn invalidate_where(&self, affected: impl Fn(&Spec) -> bool) {
+    pub(in crate::runtime) fn invalidate_where(&self, affected: impl Fn(Option<&str>) -> bool) {
         for slot in self.slots() {
-            if affected(&slot.spec) {
+            if affected(slot.assignment.contract()) {
                 slot.invalidate(None);
             }
         }
@@ -469,9 +411,9 @@ impl Runtime {
 
     pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
         for slot in self.slots() {
-            if slot.spec.role == Role::Strategy {
+            if slot.assignment.contract().is_none() {
                 slot.withdraw(symbol, cutoff);
-            } else if slot.spec.symbol == symbol {
+            } else if slot.assignment.symbol == symbol {
                 slot.invalidate(Some(cutoff));
             }
         }
@@ -501,18 +443,18 @@ impl Runtime {
         let symbol = symbol.filter(|_| book.pending_fill_keys().next().is_none());
         let mut before = BTreeMap::new();
         if let Some(k) = symbol {
-            if recipients.iter().any(|s| s.spec.accepts(k)) {
+            if recipients.iter().any(|s| s.assignment.accepts(k)) {
                 before.insert(k.to_owned(), book.reconciled_position(k));
             }
-        } else if recipients.iter().any(|s| s.spec.contract().is_none()) {
+        } else if recipients.iter().any(|s| s.assignment.contract().is_none()) {
             for k in book.symbols() {
                 before.insert(k.to_owned(), book.reconciled_position(k));
             }
         } else {
             for s in &recipients {
                 before.insert(
-                    s.spec.symbol.clone(),
-                    book.reconciled_position(&s.spec.symbol),
+                    s.assignment.symbol.clone(),
+                    book.reconciled_position(&s.assignment.symbol),
                 );
             }
         }
@@ -544,7 +486,7 @@ impl Drop for Runtime {
 }
 
 fn dispatch(slots: &[Arc<Slot>], symbol: &str, event: &Event) {
-    for slot in slots.iter().filter(|s| s.spec.accepts(symbol)) {
+    for slot in slots.iter().filter(|s| s.assignment.accepts(symbol)) {
         slot.push(event.clone());
     }
 }
@@ -571,7 +513,10 @@ impl Report {
                 s.invalidate(None);
             }
         }
-        if let Some(strategy) = recipients.iter().find(|s| s.spec.role == Role::Strategy) {
+        if let Some(strategy) = recipients
+            .iter()
+            .find(|s| s.assignment.contract().is_none())
+        {
             if !account_ready(book) {
                 strategy.invalidate(None);
             }

@@ -4,7 +4,7 @@ use super::{
     pricing::{self, Price},
 };
 use crate::runtime::{broker::QuoteUse, clock::Local, Error};
-use axile_accounting::engine::{self, Candidate, Plan, Rules};
+use axile_accounting::engine::{self, Candidate, Plan};
 use axile_accounting::market::{MarketSession, ProductSession};
 use serde_json::Value;
 use std::{
@@ -190,18 +190,6 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
     assert!(!allows(&plan.deadlines, "au2612", close as f64));
 }
 
-pub(crate) type Bounds = (Option<u64>, Option<u64>);
-pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds, String> {
-    let (min, max) = bounds;
-    let max = max.into_iter().chain(cap).min();
-    if let (Some(low), Some(high)) = (min, max) {
-        if low > high {
-            return Err(format!("有效数量限制冲突: 最小 {low} > 最大 {high}"));
-        }
-    }
-    Ok((min, max))
-}
-
 pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> crate::runtime::Result<&'a Value> {
     let inputs = &run.inputs;
     selected_algorithm(
@@ -273,26 +261,6 @@ fn stock_limits(
                 .unwrap_or(q.row.1),
         )
     })
-}
-
-pub(super) fn apply_bounds(
-    symbol: &str,
-    rules: &mut Rules,
-    instrument: Option<&crate::pb::Instrument>,
-    cap: Option<u64>,
-    policy: &crate::futures_close::FuturesClosePolicy,
-) -> crate::runtime::Result<()> {
-    if rules.offset {
-        let row = instrument.ok_or_else(|| Error::invalid(format!("缺少合约资料: {symbol}")))?;
-        rules.close = Some(policy.resolve(symbol, &row.exchange));
-        rules.limit = row.bounds(false, false);
-        rules.market = row.bounds(true, false);
-        rules.open_limit = row.bounds(false, true);
-        rules.open_market = row.bounds(true, true);
-    }
-    rules.limit = volume_bounds(rules.limit, cap).map_err(Error::invalid)?;
-    rules.market = volume_bounds(rules.market, cap).map_err(Error::invalid)?;
-    Ok(())
 }
 
 pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<engine::Reply> {
@@ -406,7 +374,7 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
         }
         let Some(spec) = spec else { continue };
         let cap = if offset || matches!(spec.0.as_str(), "stock" | "board_lot") {
-            pricing::order_cap(&rule["max_single_order_size"])?
+            pricing::order_cap(&rule)?
         } else {
             None
         };

@@ -18,12 +18,12 @@ use axile_accounting::{
 use axile_storage::resident::{self as store, Binding};
 use serde_json::json;
 
-pub(super) fn side(v: &Value) -> Result<OrderSide> {
-    match v.as_str() {
-        Some("buy_open") => Ok(OrderSide::BuyOpen),
-        Some("sell_open") => Ok(OrderSide::SellOpen),
-        Some("buy_close") => Ok(OrderSide::BuyClose),
-        Some("sell_close") => Ok(OrderSide::SellClose),
+pub(super) fn side(v: &str) -> Result<OrderSide> {
+    match v {
+        "buy_open" => Ok(OrderSide::BuyOpen),
+        "sell_open" => Ok(OrderSide::SellOpen),
+        "buy_close" => Ok(OrderSide::BuyClose),
+        "sell_close" => Ok(OrderSide::SellClose),
         _ => Err(Error::invalid("自主委托方向或开平无效")),
     }
 }
@@ -144,11 +144,15 @@ impl Port<'_> {
         {
             return Err(Error::unavailable("决策实例与账户模式不符"));
         }
+        let product = a
+            .uses_catalog()
+            .then(|| axile_accounting::engine::futures_scope(symbol))
+            .flatten();
         let restricted = |key: &str| {
-            config[key].as_array().into_iter().flatten().any(|v| {
-                v == symbol
-                    || a.uses_catalog()
-                        && axile_accounting::engine::futures_scope(symbol).is_some_and(|p| v == &p)
+            config[key].as_array().is_some_and(|codes| {
+                codes
+                    .iter()
+                    .any(|v| v == symbol || product.as_ref().is_some_and(|p| v == p))
             })
         };
         if restricted("forbidden_symbols") || opening && restricted("risk_symbols") {
@@ -166,12 +170,18 @@ impl Port<'_> {
         self.permit.check(symbol, opening)
     }
 
-    fn check_market(&self, b: &Broker) -> Result<()> {
+    fn check_market(&self, b: &Broker) -> Result<String> {
         let a = self.account;
-        if !a.symbol_open(self.symbol)? || !b.state()?.market_available() || !a.ready()? {
+        let state = b.state()?;
+        let ready = if a.plugin.manifest["signal"] == true {
+            a.ready()?
+        } else {
+            a.ready_at(Some(&state))
+        };
+        if !ready || !state.market_available() || !a.symbol_open(self.symbol)? {
             return Err(Error::unavailable("行情连接、交易会话或合约时段不可用"));
         }
-        Ok(())
+        Ok(state.parameter_model)
     }
 
     fn prepare(
@@ -200,11 +210,10 @@ impl Port<'_> {
         {
             return Err(Error::invalid("当前柜台或交易时段不允许市价单"));
         }
-        self.check_market(b)?;
+        let model = self.check_market(b)?;
         let q = a.order_quote(b, symbol, self.quote, market)?;
         let mut specs = b.specs(std::slice::from_ref(symbol))?;
         let row = specs.remove(symbol);
-        let model = b.state()?.parameter_model;
         let (rule, policy) = {
             let config = a.config.lock().unwrap();
             (
@@ -212,7 +221,7 @@ impl Port<'_> {
                 pricing::close_policy(&config)?,
             )
         };
-        let cap = pricing::order_cap(&rule["max_single_order_size"])?;
+        let cap = pricing::order_cap(&rule)?;
         let header = a
             .ledger
             .read(|book| book.asset_basis(book.execution()).map(|(_, h)| h))?;
@@ -333,7 +342,7 @@ impl Port<'_> {
         if intent.trim().is_empty() || intent.len() > 128 || intent.contains('\0') {
             return Err(Error::invalid("委托需要稳定且不超过 128 字节的请求编号"));
         }
-        let side = side(&json!(direction))?;
+        let side = side(&direction)?;
         let prepared = self.prepare(b, side, quantity, price, protection)?;
         let pieces = &prepared.direct.pieces;
         if let Some((group, _)) = &prepared.protection {

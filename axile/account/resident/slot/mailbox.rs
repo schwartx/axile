@@ -74,7 +74,7 @@ impl Slot {
             return;
         }
         let mailbox = &mut s.mailbox;
-        if mailbox.queue.len() >= self.spec.capacity || mailbox.sequence == u64::MAX {
+        if mailbox.queue.len() >= CAPACITY || mailbox.sequence == u64::MAX {
             self.retire(s, Some("事件积压超限，需核对账本并从检查点重建".into()));
             return;
         }
@@ -95,7 +95,7 @@ impl Slot {
         self.ready.notify_one();
     }
 
-    pub(super) fn consume(self: &Arc<Self>, plugin: &mut impl Plugin) -> Result<()> {
+    pub(super) fn consume(self: &Arc<Self>, plugin: &mut plugin::Adapter) -> Result<()> {
         loop {
             let mut s = self.state.lock().unwrap();
             while s.mailbox.queue.is_empty() && s.live() {

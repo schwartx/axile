@@ -30,7 +30,7 @@ impl Host {
             // Serialize the snapshot with resident re-arming. These orders
             // cannot be represented in the ordinary execution ledger.
             a.residents
-                .invalidate_where(|spec| view.check(spec.contract()).is_err());
+                .invalidate_where(|contract| view.check(contract).is_err());
             drop(view);
             a.residents.refresh();
             a.notify(Topic::Orders);

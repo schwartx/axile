@@ -11,13 +11,13 @@ use serde_json::json;
 
 pub(super) struct Adapter {
     account: Weak<Account>,
-    assignment: Assignment,
+    pub(super) assignment: Arc<Assignment>,
     binding: Binding,
     instance: Option<native::Instance>,
 }
 
 impl Adapter {
-    pub fn new(account: Weak<Account>, assignment: Assignment, binding: Binding) -> Self {
+    pub fn new(account: Weak<Account>, assignment: Arc<Assignment>, binding: Binding) -> Self {
         Self {
             account,
             assignment,
@@ -139,6 +139,9 @@ impl Adapter {
                 }
             });
             let check = |key: &str| {
+                if key.is_empty() || key.len() > 128 {
+                    return Err(Error::invalid("计时器标识无效"));
+                }
                 if key.starts_with("__axile_") {
                     Err(Error::invalid("计时器标识由宿主保留"))
                 } else {
@@ -147,10 +150,9 @@ impl Adapter {
             };
             let mut arm = |key: String, when: When, expires| {
                 check(&key)?;
-                ctx.set_timer(
-                    key,
-                    when.resolve(a.market_schedule, target, event.time_us, expires)?,
-                )
+                let timer = when.resolve(a.market_schedule, target, event.time_us, expires)?;
+                ctx.timers.insert(key, Some(timer));
+                Ok::<_, Error>(())
             };
             match command {
                 Command::Timer {
@@ -177,9 +179,9 @@ impl Adapter {
                 }
                 Command::CancelTimer { key } => {
                     check(&key)?;
-                    ctx.cancel_timer(key);
+                    ctx.timers.insert(key, None);
                 }
-                Command::Checkpoint { payload } => ctx.checkpoint(payload),
+                Command::Checkpoint { payload } => ctx.checkpoint = Some(payload),
                 Command::Trace { message } => {
                     // @trace 常驻插件日志
                     trace!(self.assignment.owner, self.assignment.symbol, message);
@@ -187,7 +189,7 @@ impl Adapter {
                 Command::Fail { message } => return Err(Error::invalid(message)),
                 command => {
                     let quote = ctx.slot.quote(target);
-                    let mut permit = ctx.permit();
+                    let mut permit = ctx.permit.clone();
                     permit.target = Some(target.clone());
                     let port = Port {
                         symbol: target,
@@ -226,10 +228,8 @@ impl Adapter {
         }
         Ok(())
     }
-}
 
-impl Plugin for Adapter {
-    fn on_event(&mut self, input: &Delivery, ctx: &mut Context) -> Result<()> {
+    pub(super) fn on_event(&mut self, input: &Delivery, ctx: &mut Context) -> Result<()> {
         let a = self
             .account
             .upgrade()
@@ -237,7 +237,7 @@ impl Plugin for Adapter {
         Operation::new(a.account_id, self.assignment.owner.clone(), "resident")
             .run(|| self.handle(&a, input, ctx))
     }
-    fn persist(&mut self, checkpoint: &Checkpoint, generation: u64) -> Result<()> {
+    pub(super) fn persist(&mut self, checkpoint: &Checkpoint, generation: u64) -> Result<()> {
         let Some(a) = self.account.upgrade() else {
             return Ok(());
         };
@@ -254,7 +254,7 @@ impl Plugin for Adapter {
         )?;
         Ok(())
     }
-    fn on_stop(&mut self) {
+    pub(super) fn on_stop(&mut self) {
         self.instance.take();
         if let Some(a) = self.account.upgrade() {
             a.notify(Topic::Basic);

@@ -30,7 +30,7 @@ impl Slot {
         self: &Arc<Self>,
         mut s: std::sync::MutexGuard<'_, State>,
         pending: Pending,
-        plugin: &mut impl Plugin,
+        plugin: &mut plugin::Adapter,
     ) -> Result<()> {
         let Pending {
             mut input,
@@ -64,7 +64,7 @@ impl Slot {
             }
             _ => (),
         }
-        s.callback_until = Some(start.saturating_add(self.spec.callback_timeout_us));
+        s.callback_until = Some(start.saturating_add(CALLBACK_TIMEOUT_US));
         let disarmed = matches!(input.event, Event::Timer { .. }).then(|| s.checkpoint.clone());
         drop(s);
         self.wake.notify_one();
@@ -100,7 +100,7 @@ impl Slot {
         let committed = delivery_epoch == s.epoch;
         let durable = s.commit(&input, context, committed)?;
         // 串行回调已结束，此时旧授权只能存在于队列、回执或未触发的计时器中。
-        if s.prune && (s.mailbox.depth() == 0 || input.sequence % self.spec.capacity as u64 == 0) {
+        if s.prune && (s.mailbox.depth() == 0 || input.sequence % CAPACITY as u64 == 0) {
             let (seq, mut due) = s.mailbox.oldest_signal();
             for t in s.checkpoint.timers.values() {
                 due = due.min(t.due_us);

@@ -270,10 +270,10 @@ impl Account {
             .any(|k| previous[*k] != config[*k]);
         let close = previous["futures_close_policy"] != config["futures_close_policy"];
         // 持有交接写锁。按实际保存的配置撤回旧授权，等待额度的旧拆单也必须重新决策。
-        self.residents.invalidate_where(|spec| {
+        self.residents.invalidate_where(|contract| {
             controls
                 || close
-                || match spec.contract() {
+                || match contract {
                     None => previous["trade_rules"] != config["trade_rules"],
                     Some(k) => previous["trade_rules"][k] != config["trade_rules"][k],
                 }

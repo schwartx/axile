@@ -9,7 +9,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 pub(super) struct Slot {
     pub ledger: crate::runtime::Ledger,
-    pub spec: Spec,
+    pub assignment: Arc<host::Assignment>,
     pub generation: u64,
     pub state: Mutex<State>,
     pub clock: Arc<Clock>,
@@ -56,9 +56,9 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(mut checkpoint: Checkpoint, spec: &Spec) -> Self {
+    pub fn new(mut checkpoint: Checkpoint, assignment: &host::Assignment) -> Self {
         let mut contracts = BTreeMap::<String, Contract>::new();
-        if let Some(symbol) = spec.contract() {
+        if let Some(symbol) = assignment.contract() {
             contracts.entry(symbol.into()).or_default().subscribed = true;
         }
         for (symbol, cutoff) in std::mem::take(&mut checkpoint.timer_cutoffs) {
@@ -131,7 +131,7 @@ impl Slot {
         self.revoked.notify_waiters();
     }
     pub fn subscribe(&self, symbols: Vec<String>, add: bool, epoch: u64) -> Result<Vec<String>> {
-        if self.spec.role != Role::Strategy || symbols.iter().any(|k| !valid_symbol(k)) {
+        if self.assignment.contract().is_some() || symbols.iter().any(|k| !valid_symbol(k)) {
             return Err(Error::invalid("仅账户策略可调整订阅，需提供有效合约"));
         }
         let mut s = self.state.lock().unwrap();
@@ -149,7 +149,7 @@ impl Slot {
                 continue;
             }
             c.subscribed = add;
-            c.stale_at = add.then(|| now.saturating_add(self.spec.quote_timeout_us));
+            c.stale_at = add.then(|| now.saturating_add(QUOTE_TIMEOUT_US));
             if !add {
                 c.revoke(seq, now);
                 c.last = None;
@@ -220,6 +220,9 @@ impl Slot {
         self.wake.notify_one();
     }
 
+    pub fn subscribed(&self) -> bool {
+        self.state.lock().unwrap().subscribed
+    }
     pub fn initializing(&self) -> bool {
         let s = self.state.lock().unwrap();
         s.phase == Phase::Reconciling && s.barrier == u64::MAX
@@ -243,7 +246,7 @@ impl Slot {
         };
         if q.stale_at.is_some_and(|due| now >= due) {
             q.stale_at = None;
-            if self.spec.role == Role::Strategy {
+            if self.assignment.contract().is_none() {
                 q.revoke(s.mailbox.sequence, now);
                 self.revoked.notify_waiters();
             } else {
@@ -296,7 +299,7 @@ impl Slot {
                 let Some(stream) = s.contracts.get_mut(symbol) else {
                     return;
                 };
-                let deadline = now.saturating_add(self.spec.quote_timeout_us);
+                let deadline = now.saturating_add(QUOTE_TIMEOUT_US);
                 stream.stale_at = Some(q.valid_until_us.map_or(deadline, |end| end.min(deadline)));
                 stream.last_us = Some(now);
                 self.wake.notify_one();
@@ -349,14 +352,11 @@ impl Slot {
         s.mailbox.discard_timers(|_| true);
     }
 
-    pub fn reconcile(&self, day: &str, position: PositionQuantities, open: &[OrderRow]) {
-        self.restore(day, Some(position), open, BTreeMap::new())
-    }
     pub fn restore(
         &self,
         day: &str,
         position: Option<PositionQuantities>,
-        open: &[OrderRow],
+        open: Vec<OrderRow>,
         positions: BTreeMap<String, PositionQuantities>,
     ) {
         let mut s = self.state.lock().unwrap();
@@ -371,7 +371,7 @@ impl Slot {
             Phase::Running
         };
         for q in s.contracts.values_mut().filter(|c| c.subscribed) {
-            q.stale_at = Some(now.saturating_add(self.spec.quote_timeout_us));
+            q.stale_at = Some(now.saturating_add(QUOTE_TIMEOUT_US));
         }
         let checkpoint = s.checkpoint.clone();
         if !s.subscribed {
@@ -384,7 +384,7 @@ impl Slot {
                 day: day.into(),
                 position,
                 positions,
-                open: open.to_vec(),
+                open,
                 checkpoint,
             },
             now,
@@ -443,7 +443,7 @@ impl Slot {
         self.next_timers(&mut s, now, next)
     }
 
-    pub fn run(self: Arc<Self>, mut plugin: impl Plugin) {
+    pub fn run(self: Arc<Self>, mut plugin: plugin::Adapter) {
         let outcome = catch_unwind(AssertUnwindSafe(|| self.consume(&mut plugin)));
         match outcome {
             Ok(Ok(())) => (),

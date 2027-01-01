@@ -228,7 +228,8 @@ impl Account {
             wait_book();
             return Ok(());
         };
-        if !b.state()?.market_available()
+        let state = b.state()?;
+        if !state.market_available()
             || q.timestamp < g.price_since
             || q.price_tick.is_some_and(|n| (n - g.tick).abs() > EPS)
         {
@@ -236,13 +237,12 @@ impl Account {
             return Ok(());
         }
         let price = if g.long { q.row.2[0].0 } else { q.row.3[0].0 };
-        let cap = self.exit_cap(&g.symbol)?;
+        let cap = self.order_cap(&g.symbol)?;
         let mut qty = {
             let groups = self.conditional.book.lock().unwrap();
             let ledger = self.ledger.lock();
             groups.exit_quantity(&ledger, g, price, split, cap, self.clock.shanghai())?
         };
-        let state = b.state()?;
         let dual = state.parameter_model == "position_side";
         let offset_model = state.parameter_model == "offset";
         let mut contract = String::new();
@@ -375,7 +375,7 @@ impl Account {
                 return Err(Error::unavailable("临发时行情、持仓或交易时段已变化"));
             }
             // 取号落库期间可能收到成交或冻结变化，临发核量与发送登记共用同一份账本。
-            let cap = self.exit_cap(symbol)?;
+            let cap = self.order_cap(symbol)?;
             let groups = self.conditional.book.lock().unwrap();
             let mut book = self.ledger.lock();
             let now = self.clock.shanghai();

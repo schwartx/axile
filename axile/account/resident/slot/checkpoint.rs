@@ -32,9 +32,7 @@ impl State {
                 .keys()
                 .filter(|k| Some(*k) != fired && !context.timers.contains_key(*k))
                 .count();
-            if retained + context.timers.values().filter(|t| t.is_some()).count()
-                > context.slot.spec.capacity
-            {
+            if retained + context.timers.values().filter(|t| t.is_some()).count() > CAPACITY {
                 return Err(Error::invalid("计时器数量超过上限"));
             }
             self.mailbox

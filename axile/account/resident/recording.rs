@@ -57,8 +57,8 @@ impl Slot {
             if let Some(replay) = self.ledger.replay() {
                 replay.observe("/resident", |_| {
                     Some(json!({
-                        "instance":self.spec.id, "generation":generation,
-                        "symbol":self.spec.symbol, "phase":"failed", "processed":health.processed
+                        "instance":self.assignment.owner, "generation":generation,
+                        "symbol":self.assignment.symbol, "phase":"failed", "processed":health.processed
                     }))
                 });
             }
@@ -71,7 +71,7 @@ impl Slot {
         };
         replay.observe("/resident", |_| {
             Some(json!({
-                "instance":self.spec.id,"symbol":self.spec.symbol,"generation":self.generation,
+                "instance":self.assignment.owner,"symbol":self.assignment.symbol,"generation":self.generation,
                 "sequence":input.sequence,"time_us":input.time_us,"event":input.fact(),"committed":committed
             }))
         });

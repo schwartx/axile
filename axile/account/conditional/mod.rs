@@ -691,12 +691,6 @@ impl Account {
         drop(writer.commit(b, g)?);
         Ok(output)
     }
-    fn exit_cap(&self, symbol: &str) -> Result<Option<u64>> {
-        super::execution::pricing::order_cap(
-            &self.config.lock().unwrap()["trade_rules"][symbol]["max_single_order_size"],
-        )
-    }
-    // 账户内插件可保护已确认的持仓。数量必须由来源显式分配，不自动认领同合约底仓。
     pub(super) fn protect_position(
         &self,
         source: Source<'_>,
@@ -779,7 +773,7 @@ impl Account {
                 position_price: Some(r.average),
             },
             lots,
-            self.exit_cap(&r.symbol)?,
+            self.order_cap(&r.symbol)?,
         )
     }
 
@@ -853,7 +847,7 @@ impl Account {
                 position_price: None,
             },
             lots,
-            self.exit_cap(symbol)?,
+            self.order_cap(symbol)?,
         )?;
         let id = g.id.clone();
         self.register_groups(owner, vec![g])?;

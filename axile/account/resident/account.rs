@@ -1,5 +1,4 @@
-//! Serialize replacement subscriptions, never called from a vendor callback.
-//! Valuation (valuation=true / signal_hold) already has its own broker lease.
+//! 账户时钟驱动插件计时。先恢复订阅和账本，再向实例交付可交易快照。
 use super::*;
 use crate::runtime::broker::Broker;
 
@@ -51,9 +50,9 @@ impl Account {
         if reconciling && self.ledger.read(|b| b.error().is_some()) {
             self.maintenance.notify_one();
         }
-        self.require_ready()
-            .and_then(|broker| {
-                if !broker.state()?.market_available() {
+        self.ready_broker()
+            .and_then(|(broker, state)| {
+                if !state.market_available() {
                     return Err(Error::unavailable("行情连接未恢复"));
                 }
                 Ok(broker)
@@ -70,15 +69,16 @@ impl Account {
 
     fn repair_resident_orders(&self, slots: &[&Slot], broker: &Broker) -> Result<()> {
         let repair = self.ledger.read(|book| {
-            slots.iter().any(|s| match s.spec.contract() {
+            slots.iter().any(|s| match s.assignment.contract() {
                 None => !account_ready(book) || book.needs_asset_refresh(),
                 Some(k) => book.reconciled_position(k).is_none(),
             })
         });
         if repair {
             let _slot = self.reserve()?;
-            broker
-                .repair_order_gaps(self, |symbol| slots.iter().any(|s| s.spec.accepts(symbol)))?;
+            broker.repair_order_gaps(self, |symbol| {
+                slots.iter().any(|s| s.assignment.accepts(symbol))
+            })?;
             if self.ledger.read(|b| b.needs_asset_refresh()) {
                 broker.assets(None, false)?;
             }
@@ -126,7 +126,7 @@ impl Account {
         let groups = self.conditional.book.lock().unwrap();
         let book = self.ledger.lock();
         let read_only = broker.host.read_only_orders.lock().unwrap();
-        let _registry = runtime.instances.lock().unwrap();
+        let _instances = runtime.instances.lock().unwrap();
         if before != revision || revision != runtime.revision.load(Ordering::Acquire) {
             return Err(Error::unavailable("订阅期间账户会话已变化"));
         }
@@ -135,7 +135,7 @@ impl Account {
             if slot.phase() != Phase::Reconciling {
                 continue;
             }
-            let Some(symbol) = slot.spec.contract() else {
+            let Some(symbol) = slot.assignment.contract() else {
                 if read_only.check(None).is_err()
                     || !self.residents.waiting.lock().unwrap().is_empty()
                 {
@@ -146,7 +146,7 @@ impl Account {
                     slot.restore(
                         book.current_trading_day(),
                         None,
-                        &book.session.active(None, true),
+                        book.session.active(None, true),
                         positions,
                     );
                 } else {
@@ -167,7 +167,12 @@ impl Account {
                 .filter(|_| read_only.check(Some(symbol)).is_ok())
             {
                 let open = book.session.active(Some(symbol), true);
-                slot.reconcile(book.current_trading_day(), position, &open);
+                slot.restore(
+                    book.current_trading_day(),
+                    Some(position),
+                    open,
+                    BTreeMap::new(),
+                );
                 continue;
             }
             pending = true;
