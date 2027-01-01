@@ -62,7 +62,7 @@ impl Account {
         // report delivery. No broker access or plugin code under either lock.
         let book = self.ledger.lock();
         let read_only = broker.host.read_only_orders.lock().unwrap();
-        let _instances = runtime.instances.lock().unwrap();
+        let _instances = runtime.registry();
         let waiting = runtime.waiting.lock().unwrap();
         if before != revision || revision != runtime.revision.load(Ordering::Acquire) {
             return Err(Error::unavailable("订阅期间账户会话已变化"));

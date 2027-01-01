@@ -74,53 +74,57 @@ impl Assignment {
 
 pub(super) struct Entry {
     pub(super) assignment: Arc<Assignment>,
-    pub(super) slot: Option<Arc<Slot>>,
     failed: Option<Health>,
     error: Option<String>,
 }
 
+impl Registry {
+    fn detach(&mut self, symbol: &str) {
+        if let Some(slot) = self.slot(symbol).cloned() {
+            self.remove(&slot.api);
+        }
+    }
+    fn failed(&mut self, slot: &Arc<Slot>) {
+        self.remove(&slot.api);
+        if let Some(entry) = self.bindings.get_mut(&slot.api.owner().symbol) {
+            entry.failed = Some(slot.health());
+        }
+    }
+}
+
 impl Runtime {
     pub(in crate::runtime) fn stop_for_clear(&self) {
-        let mut entries = self.instances.lock().unwrap();
-        for entry in entries.values_mut().filter_map(|p| p.binding.as_mut()) {
+        for entry in self.registry().bindings.values_mut() {
             Arc::make_mut(&mut entry.assignment).retiring = true;
         }
     }
     pub(super) fn has_retiring(&self) -> bool {
-        self.instances
-            .lock()
-            .unwrap()
+        self.registry()
+            .bindings
             .values()
-            .any(|p| p.binding.as_ref().is_some_and(|e| e.assignment.retiring))
+            .any(|e| e.assignment.retiring)
     }
     pub(in crate::runtime) fn disarm(&self) {
-        let mut entries = self.instances.lock().unwrap();
-        for entry in entries.values_mut().filter_map(|p| p.binding.as_mut()) {
-            if let Some(handle) = entry.slot.take() {
-                handle.stop();
-            }
-        }
+        let mut registry = self.registry();
+        registry.extract(|i| i.slot().is_some());
     }
 
     pub(super) fn is_generation(&self, a: &Assignment, generation: u64) -> bool {
-        self.instances
-            .lock()
-            .unwrap()
+        let entries = self.registry();
+        entries
+            .bindings
             .get(&a.symbol)
-            .and_then(|p| p.binding.as_ref())
-            .filter(|e| !e.assignment.retiring && e.assignment.owner == a.owner)
-            .and_then(|e| e.slot.as_ref())
-            .is_some_and(|h| h.api.owner().instance.get() == generation && h.live())
+            .is_some_and(|e| !e.assignment.retiring && e.assignment.owner == a.owner)
+            && entries
+                .slot(&a.symbol)
+                .is_some_and(|h| h.api.owner().instance.get() == generation && h.live())
     }
 
     pub(super) fn collect_failures(&self) {
-        let mut failed = Vec::new();
-        let mut entries = self.instances.lock().unwrap();
-        for entry in entries.values_mut().filter_map(|p| p.binding.as_mut()) {
-            if let Some(slot) = entry.slot.take_if(|s| !s.live()) {
-                entry.failed = Some(slot.health());
-                failed.push(slot);
-            }
+        let mut entries = self.registry();
+        let failed: Vec<_> = entries.slots().filter(|s| !s.live()).cloned().collect();
+        for slot in &failed {
+            entries.failed(slot);
         }
         drop(entries);
         for slot in failed {
@@ -129,11 +133,10 @@ impl Runtime {
     }
 
     pub(super) fn assignments(&self) -> Vec<Arc<Assignment>> {
-        self.instances
-            .lock()
-            .unwrap()
+        self.registry()
+            .bindings
             .values()
-            .filter_map(|p| Some(p.binding.as_ref()?.assignment.clone()))
+            .map(|e| e.assignment.clone())
             .collect()
     }
 }
@@ -248,18 +251,14 @@ impl Account {
 
     pub(super) fn retire_resident(&self, a: &Assignment) -> Result<()> {
         store::retire(&self.path, self.account_id, &a.owner)?;
-        let mut entries = self.plugins.instances.lock().unwrap();
-        if let Some(p) = entries.get_mut(&a.symbol) {
-            if let Some(h) = p
-                .binding
-                .take_if(|e| e.assignment.owner == a.owner)
-                .and_then(|e| e.slot)
-            {
-                h.stop();
-            }
-            if p.binding.is_none() && p.execution.is_none() {
-                entries.remove(&a.symbol);
-            }
+        let mut entries = self.plugins.registry();
+        if entries
+            .bindings
+            .get(&a.symbol)
+            .is_some_and(|e| e.assignment.owner == a.owner)
+        {
+            entries.detach(&a.symbol);
+            entries.bindings.remove(&a.symbol);
         }
         drop(entries);
         self.notify(Topic::Basic);
@@ -277,23 +276,22 @@ impl Account {
             let checkpoint: Option<Checkpoint> = serde_json::from_value(row["checkpoint"].clone())?;
             saved.insert(a.symbol.clone(), (a, checkpoint));
         }
-        self.plugins.instances.lock().unwrap().retain(|s, p| {
-            let Some(e) = &mut p.binding else {
-                return p.execution.is_some();
-            };
-            let keep = saved.get(s).is_some_and(|(a, _)| {
-                a.owner == e.assignment.owner && a.retiring == e.assignment.retiring
+        {
+            let mut entries = self.plugins.registry();
+            entries.bindings.retain(|s, e| {
+                saved.get(s).is_some_and(|(a, _)| {
+                    a.owner == e.assignment.owner && a.retiring == e.assignment.retiring
+                })
             });
-            if !keep || !enabled {
-                if let Some(h) = e.slot.take() {
-                    h.stop();
-                }
+            let stopped: Vec<_> = entries
+                .slots()
+                .filter(|s| !enabled || !entries.bindings.contains_key(&s.api.owner().symbol))
+                .cloned()
+                .collect();
+            for s in stopped {
+                entries.remove(&s.api);
             }
-            if !keep {
-                p.binding = None;
-            }
-            keep || p.execution.is_some()
-        });
+        }
         for (key, binding) in d.bindings() {
             let symbol = key.to_owned();
             let (assignment, checkpoint) = match saved.remove(&symbol) {
@@ -311,36 +309,33 @@ impl Account {
                 }
                 None => continue,
             };
-            let mut entries = self.plugins.instances.lock().unwrap();
+            let mut entries = self.plugins.registry();
             self.require_active()?;
-            if entries.iter().any(|(key, e)| {
-                key != &symbol
-                    && (key.is_empty() || symbol.is_empty())
-                    && e.slot().is_some_and(|s| s.live())
+            if entries.slots().any(|s| {
+                let key = &s.api.owner().symbol;
+                key != &symbol && (key.is_empty() || symbol.is_empty()) && s.live()
             }) {
                 return Err(Error::busy("独立策略和组合增强不能同时运行"));
             }
             let entry = entries
-                .entry(symbol)
-                .or_default()
-                .binding
-                .get_or_insert_with(|| Entry {
+                .bindings
+                .entry(symbol.clone())
+                .or_insert_with(|| Entry {
                     assignment: Arc::new(assignment),
-                    slot: None,
                     failed: None,
                     error: None,
                 });
             if !enabled || entry.assignment.retiring {
                 continue;
             }
-            if let Some(slot) = &entry.slot {
+            if let Some(slot) = entries.slot(&symbol).cloned() {
                 if slot.live() {
                     slot.pause(binding.paused)?;
                     continue;
                 }
-                entry.failed = Some(slot.health());
-                entry.slot = None;
+                entries.failed(&slot);
             }
+            let entry = entries.bindings.get_mut(&symbol).unwrap();
             if entry.failed.is_some() {
                 if binding.paused {
                     entry.failed = None;
@@ -353,13 +348,11 @@ impl Account {
                 entry.assignment.clone(),
                 binding.clone(),
             );
-            match self.plugins.start(checkpoint, plugin) {
-                Ok(h) => {
-                    entry.slot = Some(h);
-                    entry.error = None;
-                }
-                Err(e) => entry.error = Some(e.message),
-            }
+            let result = self
+                .plugins
+                .start(checkpoint, plugin)
+                .and_then(|slot| entries.register(Instance::Callback(slot)));
+            entries.bindings.get_mut(&symbol).unwrap().error = result.err().map(|e| e.message);
         }
         self.plugins.refresh();
         self.notify(Topic::Basic);
@@ -375,14 +368,14 @@ impl Account {
         let waiting = self.plugins.waiting.lock().unwrap().clone();
         let mut rows = BTreeMap::new();
         {
-            let entries = self.plugins.instances.lock().unwrap();
+            let entries = self.plugins.registry();
             for (symbol, binding) in decision.bindings() {
-                let entry = entries.get(symbol).and_then(|p| p.binding.as_ref());
+                let entry = entries.bindings.get(symbol);
                 rows.insert(symbol, json!({
                     "symbol": symbol, "plugin": binding.plugin,
                     "owner": entry.map(|e| &e.assignment.owner),
                     "base": entry.and_then(|e| e.assignment.base.as_ref()),
-                    "health": entry.and_then(|e| e.slot.as_ref().map(|s|s.health()).or_else(||e.failed.clone())),
+                    "health": entry.and_then(|e| entries.slot(symbol).map(|s|s.health()).or_else(||e.failed.clone())),
                     "error": waiting.get(symbol).map(String::as_str).or_else(|| entry.and_then(|e| {
                         match (e.assignment.retiring, e.assignment.base.is_some()) {
                             (true, true) => Some("清仓已撤回增强权限，等待核清委托与持仓"),

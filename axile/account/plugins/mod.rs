@@ -12,6 +12,7 @@ mod recording;
 mod slot;
 pub use super::timing::Timer;
 
+use super::execution::{driver::Leg, native::task::Task};
 use super::{clock::Clock, execution::feed::SharedFeed, price::PriceData, Account, Error, Result};
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
@@ -232,20 +233,95 @@ struct Context {
     checkpoint: Option<Value>,
 }
 
-// 每个合约只有一个登记位置。清仓时仍需保留旧归属核单，账户策略使用空键。
+// 归属在停机、清仓核单期间仍然有效。只有正在运行的实例才参与事件分发。
 #[derive(Default)]
-struct Participants {
-    binding: Option<host::Entry>,
-    execution: Option<execution::Active>,
+struct Registry {
+    bindings: BTreeMap<String, host::Entry>,
+    live: BTreeMap<String, Vec<Instance>>,
 }
 
-impl Participants {
+enum Instance {
+    Task(Arc<Leg>, Option<Box<Task>>),
+    Callback(Arc<Slot>),
+}
+
+impl Instance {
+    fn api(&self) -> &TradingApi {
+        match self {
+            Self::Task(leg, _) => &leg.api,
+            Self::Callback(slot) => &slot.api,
+        }
+    }
+    fn slot(&self) -> Option<&Arc<Slot>> {
+        match self {
+            Self::Callback(s) => Some(s),
+            _ => None,
+        }
+    }
     fn feed(&self) -> Option<SharedFeed> {
-        Some(self.execution.as_ref()?.leg.feed.clone())
+        match self {
+            Self::Task(leg, _) => Some(leg.feed.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        match self {
+            Self::Callback(s) => s.stop(),
+            Self::Task(leg, task) => {
+                if let Some(t) = task {
+                    t.stop(leg);
+                }
+                leg.feed.lock().unwrap().close();
+            }
+        }
+    }
+}
+
+impl Registry {
+    fn register(&mut self, instance: Instance) -> Result<()> {
+        let api = instance.api();
+        let group = self.live.entry(api.owner().symbol.clone()).or_default();
+        if group
+            .iter()
+            .any(|i| i.api().leg().is_some() == api.leg().is_some())
+        {
+            return Err(Error::busy("合约已有同类运行实例"));
+        }
+        group.push(instance);
+        Ok(())
     }
 
-    fn slot(&self) -> Option<&Arc<Slot>> {
-        self.binding.as_ref()?.slot.as_ref()
+    // 批量停止也走同一条摘除路径。算法的析构有可能回调引擎，交给调用方在锁外完成。
+    fn extract(&mut self, select: impl Fn(&Instance) -> bool) -> Vec<Instance> {
+        let mut removed = Vec::new();
+        self.live.retain(|_, group| {
+            removed.extend(group.extract_if(.., |i| select(i)));
+            !group.is_empty()
+        });
+        removed
+    }
+
+    fn remove(&mut self, api: &TradingApi) {
+        let key = &api.owner().symbol;
+        if let Some(group) = self.live.get_mut(key) {
+            group.retain(|i| i.api().owner().instance != api.owner().instance);
+            if group.is_empty() {
+                self.live.remove(key);
+            }
+        }
+    }
+
+    fn slot(&self, symbol: &str) -> Option<&Arc<Slot>> {
+        self.live.get(symbol)?.iter().find_map(Instance::slot)
+    }
+    fn slots(&self) -> impl Iterator<Item = &Arc<Slot>> {
+        self.live.values().flatten().filter_map(Instance::slot)
+    }
+    fn feed(&self, symbol: &str) -> Option<SharedFeed> {
+        self.live.get(symbol)?.iter().find_map(Instance::feed)
     }
 }
 
@@ -255,7 +331,7 @@ pub(super) struct Runtime {
     ledger: super::Ledger,
     clock: Arc<Clock>,
     pub(super) gate: tokio::sync::RwLock<()>,
-    instances: Mutex<BTreeMap<String, Participants>>,
+    instances: Mutex<Registry>,
     waiting: Mutex<BTreeMap<String, String>>,
     pub(super) orders: std::sync::atomic::AtomicBool,
     wake: Arc<Notify>,
@@ -343,13 +419,12 @@ impl Runtime {
         Ok(slot)
     }
 
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.instances.lock().unwrap()
+    }
+
     fn slots(&self) -> Vec<Arc<Slot>> {
-        self.instances
-            .lock()
-            .unwrap()
-            .values()
-            .filter_map(|e| e.slot().cloned())
-            .collect()
+        self.registry().slots().cloned().collect()
     }
 
     pub fn symbols(&self) -> Vec<String> {
@@ -370,12 +445,9 @@ impl Runtime {
 
     // 同一帧固定两个接收方。空键是账户策略，单合约退出可以与它同时运行。
     fn recipients(&self, symbol: &str) -> (Option<SharedFeed>, Option<Arc<Slot>>) {
-        let entries = self.instances.lock().unwrap();
-        let local = entries.get(symbol);
-        let slot = local
-            .and_then(Participants::slot)
-            .or_else(|| entries.get("").and_then(Participants::slot));
-        (local.and_then(Participants::feed), slot.cloned())
+        let entries = self.registry();
+        let slot = entries.slot(symbol).or_else(|| entries.slot(""));
+        (entries.feed(symbol), slot.cloned())
     }
 
     pub(in crate::runtime) fn quote_sinks(
@@ -416,9 +488,9 @@ impl Runtime {
     }
 
     pub fn disconnect(&self) {
-        let entries = self.instances.lock().unwrap();
+        let entries = self.registry();
         self.revision.fetch_add(1, Ordering::AcqRel);
-        for s in entries.values().filter_map(Participants::slot) {
+        for s in entries.slots() {
             s.disconnect();
         }
         // 最后一个实例退出后，保护组或执行仍可能持有同一份订阅。

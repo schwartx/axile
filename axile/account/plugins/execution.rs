@@ -7,10 +7,27 @@ use crate::runtime::execution::{
 };
 use axile_accounting::engine::{Command, Notice};
 
-pub(super) struct Active {
-    pub(super) leg: Arc<Leg>,
-    // 推进插件时暂借任务，行情与下单校验仍能找到执行腿。
-    task: Option<Task>,
+impl Registry {
+    fn tasks(&self, owner: u64) -> impl Iterator<Item = (&Arc<Leg>, &Task)> {
+        self.live.values().flatten().filter_map(move |i| match i {
+            Instance::Task(leg, Some(t)) if leg.run.engine.owner == owner => {
+                Some((leg, t.as_ref()))
+            }
+            _ => None,
+        })
+    }
+
+    fn task(&mut self, leg: &Leg) -> Option<&mut Option<Box<Task>>> {
+        self.live
+            .get_mut(leg.symbol())?
+            .iter_mut()
+            .find_map(|i| match i {
+                Instance::Task(l, t) if l.api.owner().instance == leg.api.owner().instance => {
+                    Some(t)
+                }
+                _ => None,
+            })
+    }
 }
 
 impl Runtime {
@@ -23,22 +40,13 @@ impl Runtime {
             api,
             feed,
         });
-        {
-            let mut map = self.instances.lock().unwrap();
-            let p = map.entry(leg.symbol().to_owned()).or_default();
-            if p.execution.is_some() {
-                return Err(Error::busy("合约正在执行其他插件"));
-            }
-            p.execution = Some(Active {
-                leg: leg.clone(),
-                task: None,
-            });
-        }
+        self.registry()
+            .register(Instance::Task(leg.clone(), None))?;
         let task = run.algorithms.start(&mut leg)?;
-        self.resume(leg, task)
+        self.resume(leg, Box::new(task))
     }
 
-    fn resume(&self, mut leg: Arc<Leg>, mut task: Task) -> Result<()> {
+    fn resume(&self, mut leg: Arc<Leg>, mut task: Box<Task>) -> Result<()> {
         let _trace = crate::runtime::trace::observe(leg.run.engine.trace_leg(leg.command.leg));
         let end = self.clock.time_us().saturating_add(CALLBACK_TIMEOUT_US);
         let result = task.drive(&mut leg);
@@ -49,27 +57,19 @@ impl Runtime {
             task.stop(&mut leg);
             return Err(Error::unavailable("插件回调超时"));
         }
-        let mut map = self.instances.lock().unwrap();
-        let p = map
-            .get_mut(symbol)
-            .filter(|p| {
-                p.execution
-                    .as_ref()
-                    .is_some_and(|e| Arc::ptr_eq(&e.leg, &leg))
-            })
-            .ok_or_else(|| Error::unavailable("算法实例已切换"))?;
         match result {
             Yield::Pending => {
-                p.execution.as_mut().unwrap().task = Some(task);
+                let mut registry = self.registry();
+                let Some(pending) = registry.task(&leg) else {
+                    drop(registry);
+                    task.stop(&mut leg);
+                    return Err(Error::unavailable("算法实例已切换"));
+                };
+                *pending = Some(task);
                 leg.run.control.wake.notify_one();
             }
             Yield::Finished(issue) => {
-                p.execution = None;
-                if p.binding.is_none() {
-                    map.remove(symbol);
-                }
-                drop(map);
-                leg.feed.lock().unwrap().close();
+                self.registry().remove(&leg.api);
                 leg.finish(issue);
             }
         }
@@ -79,21 +79,17 @@ impl Runtime {
     pub(in crate::runtime) fn advance(&self, owner: u64, notices: Vec<Notice>) -> Result<()> {
         let mut ready = Vec::new();
         {
-            let map = self.instances.lock().unwrap();
-            let active = map.iter().filter_map(|(symbol, p)| {
-                let e = p.execution.as_ref()?;
-                (e.leg.run.engine.owner == owner).then_some((symbol, e.task.as_ref()?))
-            });
+            let map = self.registry();
             // 同一实例的回执连续交付，实例按首条回执的顺序推进。已撤回票据直接忽略。
             let mut batches = BTreeMap::new();
             if !notices.is_empty() {
-                let mut tickets = active
-                    .clone()
+                let mut tickets = map
+                    .tasks(owner)
                     .flat_map(|(s, t)| t.tickets().map(move |id| (id, s)))
                     .collect::<std::collections::HashMap<_, _>>();
                 for n in notices {
                     if let Some(s) = tickets.remove(&n.ticket) {
-                        let index = *batches.entry(s).or_insert_with(|| {
+                        let index = *batches.entry(s.symbol()).or_insert_with(|| {
                             ready.push((s.clone(), Vec::new()));
                             ready.len() - 1
                         });
@@ -101,24 +97,15 @@ impl Runtime {
                     }
                 }
             }
-            for (s, t) in active {
-                if !batches.contains_key(s) && t.needs_wake() {
+            for (s, t) in map.tasks(owner) {
+                if !batches.contains_key(s.symbol()) && t.needs_wake() {
                     ready.push((s.clone(), Vec::new()));
                 }
             }
         }
-        for (symbol, batch) in ready {
-            let (mut leg, mut task) = {
-                let mut map = self.instances.lock().unwrap();
-                let Some(e) = map
-                    .get_mut(&symbol)
-                    .and_then(|p| p.execution.as_mut())
-                    .filter(|e| e.leg.run.engine.owner == owner)
-                else {
-                    continue;
-                };
-                let Some(task) = e.task.take() else { continue };
-                (e.leg.clone(), task)
+        for (mut leg, batch) in ready {
+            let Some(mut task) = self.registry().task(&leg).and_then(Option::take) else {
+                continue;
             };
             for n in batch {
                 leg.feed.lock().unwrap().forget(n.ticket);
@@ -134,33 +121,23 @@ impl Runtime {
     }
 
     pub(in crate::runtime) fn release(&self, owner: u64) {
-        let mut stale = Vec::new();
-        self.instances.lock().unwrap().retain(|_, p| {
-            if let Some(e) = p.execution.take_if(|e| e.leg.run.engine.owner == owner) {
-                stale.push(e);
-            }
-            p.binding.is_some() || p.execution.is_some()
-        });
-        for mut entry in stale {
-            if let Some(mut task) = entry.task {
-                task.stop(&mut entry.leg);
-            }
-            entry.leg.feed.lock().unwrap().close();
-        }
+        let stale = self
+            .registry()
+            .extract(|i| matches!(i, Instance::Task(l, _) if l.run.engine.owner == owner));
+        drop(stale);
     }
 
     pub(in crate::runtime) fn feed(&self, symbol: &str) -> Option<SharedFeed> {
-        let map = self.instances.lock().unwrap();
-        map.get(symbol)?.feed()
+        self.registry().feed(symbol)
     }
 
     pub(in crate::runtime) fn volume_lost(&self, trades: bool) {
         let feeds = self
-            .instances
-            .lock()
-            .unwrap()
+            .registry()
+            .live
             .values()
-            .filter_map(Participants::feed)
+            .flatten()
+            .filter_map(Instance::feed)
             .collect::<Vec<_>>();
         for feed in feeds {
             feed.lock().unwrap().volume_lost(trades);

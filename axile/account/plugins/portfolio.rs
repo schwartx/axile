@@ -125,11 +125,10 @@ impl Account {
             }
             let Some(a) = self
                 .plugins
-                .instances
-                .lock()
-                .unwrap()
+                .registry()
+                .bindings
                 .get(symbol)
-                .and_then(|p| Some(p.binding.as_ref()?.assignment.clone()))
+                .map(|e| e.assignment.clone())
             else {
                 continue;
             };
