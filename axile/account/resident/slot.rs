@@ -230,7 +230,9 @@ impl Slot {
 
     pub fn subscription_error(&self, reason: Option<&str>) {
         let mut s = self.state.lock().unwrap();
-        s.subscription_error = reason.map(String::from);
+        s.subscription_error = reason
+            .filter(|_| s.contracts.values().any(|c| c.subscribed))
+            .map(String::from);
     }
 
     pub fn stop(&self) {

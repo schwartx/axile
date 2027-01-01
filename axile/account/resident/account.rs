@@ -127,6 +127,7 @@ impl Account {
         let book = self.ledger.lock();
         let read_only = broker.host.read_only_orders.lock().unwrap();
         let _instances = runtime.instances.lock().unwrap();
+        let waiting = runtime.waiting.lock().unwrap();
         if before != revision || revision != runtime.revision.load(Ordering::Acquire) {
             return Err(Error::unavailable("订阅期间账户会话已变化"));
         }
@@ -136,9 +137,7 @@ impl Account {
                 continue;
             }
             let Some(symbol) = slot.assignment.contract() else {
-                if read_only.check(None).is_err()
-                    || !self.residents.waiting.lock().unwrap().is_empty()
-                {
+                if read_only.check(None).is_err() || !waiting.is_empty() {
                     pending = true;
                     continue;
                 }
@@ -158,7 +157,7 @@ impl Account {
                 // 解除接管时由条件单唤醒，无需在这里轮询。
                 continue;
             }
-            if self.residents.waiting.lock().unwrap().contains_key(symbol) {
+            if waiting.contains_key(symbol) {
                 pending = true;
                 continue;
             }

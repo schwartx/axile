@@ -51,7 +51,7 @@ fn account_positions(
     }
     book.symbols()
         .into_iter()
-        .map(|k| book.reconciled_position(k).map(|p| (k.to_owned(), p)))
+        .map(|k| book.position_quantities(k).ok().map(|p| (k.to_owned(), p)))
         .collect()
 }
 
@@ -374,24 +374,20 @@ impl Runtime {
         }
     }
 
-    // Snapshot the consumers before accepting a push; late subscribers must
-    // not receive an earlier signal. Release the instance table before delivery.
+    // 账户策略和组合增强互斥，单合约事件至多有一个接收者。
+    fn recipient(&self, symbol: &str) -> Option<Arc<Slot>> {
+        let entries = self.instances.lock().unwrap();
+        let lookup = |key: &str| entries.get(key).and_then(|e| e.slot.clone());
+        lookup(symbol).or_else(|| lookup(""))
+    }
+
+    // 先固定接收者，迟到的实例不能收到更早的行情。
     pub(in crate::runtime) fn quote_sink(
         &self,
         symbol: &str,
     ) -> Option<impl FnOnce(Arc<PriceData>)> {
-        let targets: Vec<_> = self
-            .slots()
-            .into_iter()
-            .filter(|slot| slot.listens(symbol))
-            .collect();
-        (!targets.is_empty()).then(|| {
-            move |q: Arc<PriceData>| {
-                for slot in targets {
-                    slot.push(Event::Quote(q.clone()));
-                }
-            }
-        })
+        let slot = self.recipient(symbol).filter(|s| s.listens(symbol))?;
+        Some(move |q| slot.push(Event::Quote(q)))
     }
 
     pub fn shutdown(&self) {
@@ -410,10 +406,10 @@ impl Runtime {
     }
 
     pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
-        for slot in self.slots() {
+        if let Some(slot) = self.recipient(symbol) {
             if slot.assignment.contract().is_none() {
                 slot.withdraw(symbol, cutoff);
-            } else if slot.assignment.symbol == symbol {
+            } else {
                 slot.invalidate(Some(cutoff));
             }
         }
@@ -469,7 +465,9 @@ impl Runtime {
     /// Input for validated pushes or recorded events. Snapshots never enter here.
     pub fn publish(&self, symbol: &str, event: Event) {
         if event.symbol().is_none_or(|k| k == symbol) {
-            dispatch(&self.slots(), symbol, &event);
+            if let Some(slot) = self.recipient(symbol) {
+                slot.push(event);
+            }
         }
     }
 

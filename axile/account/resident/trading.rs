@@ -127,7 +127,8 @@ impl Port<'_> {
         let a = self.account;
         let symbol = self.symbol;
         a.require_active()?;
-        if a.residents.waiting.lock().unwrap().contains_key(symbol)
+        let waiting = a.residents.waiting.lock().unwrap().contains_key(symbol);
+        if waiting
             || !self
                 .permit
                 .slot
