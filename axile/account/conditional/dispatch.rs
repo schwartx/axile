@@ -33,7 +33,7 @@ impl Account {
         if let Some(run) = progress.execution_id.as_deref() {
             if !g.takeovers.contains(run) {
                 // 触发决定和派发之间可能换轮。先持久化新归属、停旧腿，再按新版本派发。
-                self.update_group(&g.id, |row| {
+                self.update_group(&g.id, |_, row| {
                     row.record_takeover(self.clock.ms(), Some(run));
                     Ok(())
                 })?;
@@ -123,7 +123,7 @@ impl Account {
             }
             let order = &key.1;
             // 撤单意图及其待查身份必须一起落库。恢复旧记录也只加入补查，不能再次撤单。
-            let charge = self.update_group(group, |row| {
+            let charge = self.update_group(group, |_, row| {
                 let now = self.clock.ms();
                 if !row.ready_to_act()
                     || (group != &g.id && (row.entry_done || &row.parent != order))
@@ -156,7 +156,7 @@ impl Account {
             let result = charge
                 .map(|charge| b.cancel_metered(&key, None, &mut || self.current(), |_| Ok(charge)));
             if let Some(Err(e)) = result {
-                self.update_group(group, |row| {
+                self.update_group(group, |_, row| {
                     let now = self.clock.ms();
                     if e.details["cancel_rejected"] == true {
                         row.cancel_rejected = true;
@@ -235,7 +235,7 @@ impl Account {
         // 原执行可能先取得同合约的发送占用。此时只等待，
         // 不能把一次本地竞争记成柜台拒单，或持久化并不存在的退出意图。
         let token = self.ledger.lock().reserve_reduction(symbol, &sub)?;
-        let intent = match self.update_group(&g.id, |row| {
+        let intent = match self.update_group(&g.id, |_, row| {
             if row.revision != g.revision {
                 return Err(Error::unavailable("平仓前保护组已变化"));
             }
@@ -291,14 +291,14 @@ impl Account {
         };
         self.place_order(b, charge, placement, before, |result| match result {
             Ok(id) => self.record_exit_id(g, &id),
-            Err((kind, e)) => self.update_group(&g.id, |row| {
+            Err((kind, e)) => self.update_group(&g.id, |_, row| {
                 row.end_exit(self.clock.ms(), Some((kind, &e.message)));
                 Ok(())
             }),
         })
     }
     fn record_exit_id(&self, g: &Group, id: &str) -> Result<()> {
-        self.update_group(&g.id, |row| {
+        self.update_group(&g.id, |_, row| {
             if row.exits.last().and_then(|e| e.order_id.as_deref()) == Some(id) {
                 return Ok(());
             }

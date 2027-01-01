@@ -592,6 +592,14 @@ impl Account {
         let progress = self.execution_frame();
         let clearing = progress.kind == "clear_positions";
         self.check_protection_generation(generation)?;
+        // 清仓受理先于交接落库。等待执行入口唤醒，保留尚未消费的回报游标和恢复结果。
+        if clearing
+            && b.groups
+                .values()
+                .any(|g| Some(&g.clear_id) != progress.execution_id.as_ref())
+        {
+            return Ok(None);
+        }
         // 补查期间仍阻止同合约下单。使用同一把锁回放暂存行情、核对成交和保护数量，再允许重新授权。
         let mut rules = HashMap::new();
         if let Some(mut repaired) = w.repaired.take() {
@@ -608,7 +616,7 @@ impl Account {
         let changed = b.observed != Some(cursor);
         // 回执移交会重置游标，恢复成功则通过 rules 强制核对该合约。
         b.observed = Some(cursor);
-        let run = progress.execution_id.as_deref();
+        let run = progress.execution_id.as_deref().filter(|_| !clearing);
         let Book {
             groups,
             prices,
@@ -621,10 +629,8 @@ impl Account {
             if sending.contains(id) || recovering.contains_key(&prior.symbol) {
                 continue;
             }
-            let clear = run.filter(|r| clearing && *r != prior.clear_id);
             let takeover = run.is_some_and(|r| prior.taken() && !prior.takeovers.contains(r));
-            if clear.is_none()
-                && !takeover
+            if !takeover
                 && !prices.contains_key(id)
                 && !rules.contains_key(&prior.symbol)
                 && prior.bound_key == self.key
@@ -639,12 +645,9 @@ impl Account {
             }
             let samples = prices
                 .remove(id)
-                .filter(|_| !clearing && g.clear_id.is_empty())
+                .filter(|_| g.clear_id.is_empty())
                 .unwrap_or_default();
             g.apply_prices(self, now, samples, prices);
-            if let Some(run) = clear.filter(|_| g.active()) {
-                g.begin_clear(now, run);
-            }
             // 不能让较晚的到期事件抢走积压行情中的首次命中。
             if !g.awaiting_fills {
                 g.evaluate(now, None);
@@ -655,8 +658,13 @@ impl Account {
             }
         }
         b = writer.flush_decisions(b)?;
-        // 先核对本轮全部逐笔，再处理每组撤单，最后才分配退出额度。
-        let idle = progress.execution_id.is_none().then_some(broker.as_ref());
+        if clearing {
+            drop(b);
+            drop(writer);
+            w.waiting.clear();
+            return Ok(None); // 清仓结束由 execution_changed 唤醒。
+        }
+        let idle = run.is_none().then_some(broker.as_ref());
         let (updates, allocations) = b.check_coverage(self, now, idle)?;
         b = writer.commit_changes(b, updates, allocations)?;
         let mut queue = b
@@ -688,12 +696,8 @@ impl Account {
         }
         drop(previous);
         // 先处理已核清合约的触发和退出，再用同一业务时钟补查尚未确认的订单。
-        // 清仓交接完成由账户事件唤醒。
-        if clearing {
-            return Ok(None);
-        }
         if now >= w.next_repair {
-            self.repair_protection(w, &broker, generation, progress.execution_id.as_deref())?;
+            self.repair_protection(w, &broker, generation, run)?;
         }
         let book = self.conditional.book.lock().unwrap();
         let mut next = (w.next_repair > 0).then_some(w.next_repair);

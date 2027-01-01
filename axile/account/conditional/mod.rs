@@ -39,10 +39,13 @@ impl<'a> Source<'a> {
     }
 
     // 三种写入都在保护组写锁内检查。接管提交与原任务最后一次写入不能交错。
-    fn check(self, account: &Account, symbol: &str) -> Result<()> {
+    fn check(self, account: &Account, symbol: &str) -> Result<Option<&'a str>> {
         match self {
-            Self::Execution(run) => account.with_execution(run, |e| e.authorize(symbol))?,
-            Self::Resident(_, permit) => permit.check(symbol, false),
+            Self::Execution(run) => account.with_execution(run, |e| {
+                e.authorize(symbol)?;
+                Ok((e.progress.kind == "clear_positions").then_some(run))
+            })?,
+            Self::Resident(_, permit) => permit.check(symbol, false).map(|_| None),
         }
     }
 }
@@ -616,17 +619,12 @@ impl Account {
         let writer = self.protection_writer();
         let b = writer.flush_decisions(writer.book())?;
         let now = self.clock.ms();
-        let changes = b
-            .groups
-            .values()
-            .filter(|g| g.clear_id != execution)
-            .cloned()
-            .map(|mut g| {
-                g.begin_clear(now, execution);
-                g
-            })
-            .collect();
+        let mut changes: Vec<_> = b.groups.values().cloned().collect();
+        for g in &mut changes {
+            g.begin_clear(now, execution);
+        }
         drop(writer.commit_changes(b, changes, Allocations::new())?);
+        self.conditional.wake.notify_one();
         Ok(())
     }
     // 只在有读者时读取订阅缓存。在取得保护锁之前检查连接，不能持锁调用柜台。
@@ -704,7 +702,11 @@ impl Account {
             .map(|s| serde_json::from_str(s).map_err(Into::into))
             .transpose()
     }
-    fn update_group<T>(&self, id: &str, f: impl FnOnce(&mut Group) -> Result<T>) -> Result<T> {
+    fn update_group<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&Book, &mut Group) -> Result<T>,
+    ) -> Result<T> {
         let writer = self.protection_writer();
         let b = writer.book();
         let mut g = b
@@ -712,7 +714,7 @@ impl Account {
             .get(id)
             .cloned()
             .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
-        let output = f(&mut g)?;
+        let output = f(&b, &mut g)?;
         drop(writer.commit(b, g)?);
         Ok(output)
     }
@@ -806,8 +808,11 @@ impl Account {
     fn register_groups(&self, owner: Source<'_>, mut groups: Vec<Group>) -> Result<()> {
         let writer = self.protection_writer();
         let b = writer.book();
-        for g in &groups {
-            owner.check(self, &g.symbol)?;
+        // 与清仓交接共用写锁。清仓算法后注册的保护从创建时即归入本轮。
+        for g in &mut groups {
+            if let Some(run) = owner.check(self, &g.symbol)? {
+                g.begin_clear(self.clock.ms(), run);
+            }
         }
         let changes = b.assign_groups(self, &mut groups)?;
         drop(writer.commit_changes(b, groups, changes)?);
@@ -817,21 +822,17 @@ impl Account {
 
     pub(super) fn cancel_protection(&self, source: Source<'_>, id: &str) -> Result<()> {
         self.current()?;
-        let writer = self.protection_writer();
-        let b = writer.book();
-        let mut g = b
-            .groups
-            .get(id)
-            .cloned()
-            .ok_or_else(|| Error::missing("条件单组不存在或已结束"))?;
-        source.check(self, &g.symbol)?;
-        let now = self.clock.ms();
-        b.require_decided(&g.symbol, None, now)?;
-        if g.execution != source.id() || b.recovering.contains_key(&g.symbol) || !g.releasable() {
-            return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
-        }
-        g.finish(now, State::Cancelled, "来源实例撤销保护");
-        drop(writer.commit(b, g)?);
+        self.update_group(id, |b, g| {
+            source.check(self, &g.symbol)?;
+            let now = self.clock.ms();
+            b.require_decided(&g.symbol, None, now)?;
+            if g.execution != source.id() || b.recovering.contains_key(&g.symbol) || !g.releasable()
+            {
+                return Err(Error::invalid("仅来源实例可撤销未触发且主单已核清的保护"));
+            }
+            g.finish(now, State::Cancelled, "来源实例撤销保护");
+            Ok(())
+        })?;
         self.conditional.wake.notify_one();
         Ok(())
     }
