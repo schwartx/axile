@@ -319,13 +319,13 @@ fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f6
             )));
         }
     }
-    let quote = run
+    let decision = run
         .broker
         .host
         .streams
         .decision(symbol, cmd.leg, sub.intent)
         .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
-    a.submission_quote(&run.broker, symbol, Some(&quote), sub, tick)?;
+    a.submission_quote(&run.broker, symbol, Some(&decision.quote), sub, tick)?;
     authorize(run, cmd, None)?;
     Ok(())
 }
@@ -334,7 +334,11 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let plan = b.host.streams.protection(symbol, cmd.leg, sub.intent);
+    let plan = b
+        .host
+        .streams
+        .decision(symbol, cmd.leg, sub.intent)
+        .and_then(|d| d.protection.clone());
     let (conversion, instrument, algorithm, tick, reduction_id, protection) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];

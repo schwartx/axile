@@ -1,7 +1,7 @@
 //! 交易算法订阅的逐笔行情与决策快照。
 use super::{driver::Run, executor::Executor};
-use crate::runtime::price::PriceData;
-use axile_accounting::engine::{Intent, TradingApi, TradingEvent};
+use crate::runtime::{conditional::Plan, price::PriceData};
+use axile_accounting::engine::{TradingApi, TradingEvent};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 type MarketTrade = (i64, f64, f64, bool);
@@ -70,20 +70,7 @@ impl Streams {
     fn get(&self, symbol: &str) -> Option<SharedFeed> {
         self.0.lock().unwrap().get(symbol).cloned()
     }
-    pub fn protection(
-        &self,
-        symbol: &str,
-        leg: u64,
-        ticket: u64,
-    ) -> Option<crate::runtime::conditional::Plan> {
-        let feed = self.get(symbol)?;
-        let feed = feed.lock().unwrap();
-        if feed.api.owner().instance.get() != leg {
-            return None;
-        }
-        feed.plans.get(&ticket).cloned()
-    }
-    pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<PriceData> {
+    pub fn decision(&self, symbol: &str, leg: u64, ticket: u64) -> Option<Arc<Decision>> {
         let feed = self.get(symbol)?;
         let feed = feed.lock().unwrap();
         if feed.api.owner().instance.get() != leg {
@@ -91,9 +78,14 @@ impl Streams {
         }
         feed.decisions.get(&ticket).cloned()
     }
-    pub fn quote(&self, q: &PriceData, pushed: bool) {
+    pub fn snapshot(&self, q: &PriceData) {
         if let Some(feed) = self.get(&q.row.0) {
-            feed.lock().unwrap().quote(q, pushed);
+            feed.lock().unwrap().volume.observe(q, false);
+        }
+    }
+    pub fn quote(&self, q: &Arc<PriceData>) {
+        if let Some(feed) = self.get(&q.row.0) {
+            feed.lock().unwrap().quote(q);
         }
     }
     pub fn trade(&self, symbol: &str, t: MarketTrade) {
@@ -115,17 +107,30 @@ impl Streams {
 }
 
 // 每条执行腿独占订阅。仅逐帧消费者需要队列，盘口和决策证据共享不可变快照。
+pub struct Decision {
+    pub quote: PriceData,
+    pub protection: Option<Plan>,
+}
+
+impl From<PriceData> for Decision {
+    fn from(quote: PriceData) -> Self {
+        Self {
+            quote,
+            protection: None,
+        }
+    }
+}
+
 pub struct Feed {
-    pub api: TradingApi,
+    api: TradingApi,
     engine: Arc<Executor>,
     wake: Arc<tokio::sync::Notify>,
     unread: bool,
     volume: Volume,
     serial: u64,
-    streams: HashMap<u64, VecDeque<PriceData>>,
+    streams: HashMap<u64, VecDeque<Arc<PriceData>>>,
     market: Option<VecDeque<MarketTrade>>,
-    decisions: HashMap<u64, PriceData>,
-    plans: HashMap<u64, crate::runtime::conditional::Plan>,
+    decisions: HashMap<u64, Arc<Decision>>,
 }
 
 impl Feed {
@@ -140,25 +145,16 @@ impl Feed {
             streams: HashMap::new(),
             market: None,
             decisions: HashMap::new(),
-            plans: HashMap::new(),
         }
     }
-    fn notify(&self, trade: bool) {
-        let event = if trade {
-            TradingEvent::MarketTrade
-        } else {
-            TradingEvent::Quote
-        };
+    fn notify(&self, event: TradingEvent) {
         if self.api.notify(&mut self.engine.driver(), event) {
             self.wake.notify_one();
         }
     }
-    fn quote(&mut self, data: &PriceData, pushed: bool) {
+    fn quote(&mut self, data: &Arc<PriceData>) {
         debug_assert_eq!(data.row.0, self.api.owner().symbol);
-        self.volume.observe(data, pushed);
-        if !pushed {
-            return;
-        }
+        self.volume.observe(data, true);
         let mut notify = !self.unread;
         for queue in self.streams.values_mut() {
             notify |= queue.is_empty();
@@ -166,7 +162,7 @@ impl Feed {
         }
         self.unread = true;
         if notify {
-            self.notify(false);
+            self.notify(TradingEvent::Quote);
         }
     }
     fn trade(&mut self, trade: MarketTrade) {
@@ -176,7 +172,7 @@ impl Feed {
         if let Some(queue) = self.market.as_mut() {
             queue.push_back(trade);
             if queue.len() == 1 {
-                self.notify(true);
+                self.notify(TradingEvent::MarketTrade);
             }
         }
     }
@@ -193,7 +189,10 @@ impl Feed {
         self.streams.remove(&id);
     }
     pub fn pop_quote(&mut self, id: u64) -> Option<PriceData> {
-        self.streams.get_mut(&id)?.pop_front()
+        self.streams
+            .get_mut(&id)?
+            .pop_front()
+            .map(Arc::unwrap_or_clone)
     }
     pub fn open_market(&mut self) -> bool {
         if self.market.is_some() {
@@ -256,36 +255,10 @@ impl Feed {
         };
         Ok(Some(0.))
     }
-    pub fn request(
-        &mut self,
-        intent: Intent,
-        deadline: Option<f64>,
-        quote: Option<PriceData>,
-    ) -> crate::runtime::Result<u64> {
-        let ticket = self.api.request(
-            &mut self.engine.driver(),
-            &mut self.engine.ledger.lock(),
-            intent,
-            deadline,
-        )?;
-        if let Some(data) = quote {
-            self.decisions.insert(ticket, data);
-        }
-        Ok(ticket)
-    }
-    pub fn protected(
-        &mut self,
-        order: axile_accounting::engine::QuoteRequest,
-        deadline: Option<f64>,
-        quote: PriceData,
-        plan: crate::runtime::conditional::Plan,
-    ) -> crate::runtime::Result<u64> {
-        let ticket = self.request(Intent::Submit(order), deadline, Some(quote))?;
-        self.plans.insert(ticket, plan);
-        Ok(ticket)
+    pub(super) fn remember(&mut self, ticket: u64, decision: Decision) {
+        self.decisions.insert(ticket, Arc::new(decision));
     }
     pub fn forget(&mut self, ticket: u64) {
-        self.plans.remove(&ticket);
         self.decisions.remove(&ticket);
     }
 }

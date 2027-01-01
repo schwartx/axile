@@ -61,8 +61,8 @@ impl Host {
         let at = a.clock.time_us();
         let pushed = !matches!(source, QuoteSource::Query);
         let protected = pushed && a.conditional.has_active();
-        let resident = pushed && a.residents.interested(&q.row.0);
-        let validation = ((protected || resident)
+        let resident = pushed.then(|| a.residents.quote_sink(&q.row.0)).flatten();
+        let validation = ((protected || resident.is_some())
             && !q.valuation_reference
             && q.valid_until_us.is_none_or(|until| at < until)
             && q.freshness_error(at as f64 / 1e6).is_none())
@@ -89,20 +89,26 @@ impl Host {
         if let (Some(book), Some(v)) = (&mut groups, &validation) {
             book.quote(a, &q, v, at.div_euclid(1000));
         }
-        if resident && validation.is_some_and(|v| v.error(&q.row.0, Some(&q), "sizing").is_none()) {
-            a.residents.publish(
-                &q.row.0,
-                crate::runtime::resident::Event::Quote(Arc::new(q.clone())),
-            );
-        }
-        drop(groups);
-        // 查询快照可以更新参考价，不能重复推送或重复计入市场增量。
-        self.streams.quote(&q, pushed);
+        // Snapshot reads can update cumulative volume, never trigger a strategy.
+        let snapshot = if pushed {
+            let q = Arc::new(q);
+            if let (Some(deliver), Some(v)) = (resident, validation) {
+                if v.error(&q.row.0, Some(&q), "sizing").is_none() {
+                    deliver(q.clone());
+                }
+            }
+            drop(groups);
+            self.streams.quote(&q);
+            None
+        } else {
+            self.streams.snapshot(&q);
+            Some(q)
+        };
         // 钱包按标记价估值，盘口推送不会改变权益。
         if a.plugin.descriptor()["valuation"] != "wallet" {
             a.notify(Topic::Estimate);
         }
-        Ok(Some(q))
+        Ok(snapshot)
     }
 
     pub(super) fn step(&self, name: &str, status: &str, details: &Value) {

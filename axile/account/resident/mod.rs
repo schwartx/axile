@@ -7,8 +7,8 @@ mod portfolio;
 mod recovery;
 mod trading;
 pub(super) use host::{validate_config, Host};
-mod mailbox;
 mod recording;
+mod slot;
 pub use super::timing::Timer;
 
 use super::{clock::Clock, price::PriceData, Account, Error, Result};
@@ -16,9 +16,9 @@ use axile_accounting::{
     activity::{OrderRow, TradeRow},
     resident::PositionQuantities,
 };
-use mailbox::{Slot, State};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use slot::{Slot, State};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
@@ -229,8 +229,7 @@ impl Permit {
         }
         let s = slot.state.lock().unwrap();
         let now = slot.clock.time_us();
-        if self.expires_us.is_some_and(|end| now >= end)
-            || !s.authorized(&slot.spec, now, self.epoch, opening)
+        if self.expires_us.is_some_and(|end| now >= end) || !s.authorized(now, self.epoch, opening)
         {
             return Err(Error::unavailable("常驻授权已撤回或行情未恢复"));
         }
@@ -454,22 +453,28 @@ impl Runtime {
         symbols
     }
 
-    pub(in crate::runtime) fn watching(&self) -> bool {
-        self.registry
+    // Snapshot the consumers before accepting a push; late subscribers must
+    // not receive an earlier signal. Never hold the registry across dispatch.
+    pub(in crate::runtime) fn quote_sink(
+        &self,
+        symbol: &str,
+    ) -> Option<impl FnOnce(Arc<PriceData>)> {
+        let targets: Vec<_> = self
+            .registry
             .lock()
             .unwrap()
             .slots
             .values()
-            .any(|s| s.live())
-    }
-
-    pub fn interested(&self, symbol: &str) -> bool {
-        self.registry
-            .lock()
-            .unwrap()
-            .slots
-            .values()
-            .any(|s| s.spec.symbol == symbol && s.live())
+            .filter(|slot| slot.spec.symbol == symbol && slot.live())
+            .cloned()
+            .collect();
+        (!targets.is_empty()).then(|| {
+            move |q: Arc<PriceData>| {
+                for slot in targets {
+                    slot.push(Event::Quote(q.clone()));
+                }
+            }
+        })
     }
 
     pub fn shutdown(&self) {
@@ -527,45 +532,28 @@ impl Runtime {
         }
     }
 
-    // 同一批账户回报只快照一次订阅者。资产失效或缺失逐笔可能影响没有本次回报的合约。
-    pub(in crate::runtime) fn publish_report(
+    pub(in crate::runtime) fn begin_report(
         &self,
-        book: &axile_accounting::resident::Resident,
-        orders: Vec<OrderRow>,
-        fills: Vec<TradeRow>,
-    ) {
-        let slots = self.slots();
-        let mut recipients = BTreeMap::<&str, Vec<&Slot>>::new();
-        for slot in slots.iter().filter(|s| s.live()) {
-            recipients.entry(&slot.spec.symbol).or_default().push(slot);
+        book: &mut axile_accounting::resident::Resident,
+    ) -> Option<Report> {
+        let mut recipients = BTreeMap::<String, Vec<Arc<Slot>>>::new();
+        for slot in self
+            .registry
+            .lock()
+            .unwrap()
+            .slots
+            .values()
+            .filter(|s| s.live())
+        {
+            recipients
+                .entry(slot.spec.symbol.clone())
+                .or_default()
+                .push(slot.clone());
         }
-        let publish = |symbol: &str, event: Event| {
-            if let Some(targets) = recipients.get(symbol) {
-                for slot in targets {
-                    slot.push(event.clone());
-                }
-            }
-        };
-        // 撤权先于订单和成交，已核清的持仓最后交付。每个合约只向账本求值一次。
-        let mut positions = Vec::with_capacity(recipients.len());
-        for &symbol in recipients.keys() {
-            if let Some(position) = book.reconciled_position(symbol) {
-                positions.push((symbol, position));
-            } else {
-                publish(symbol, Event::Position(None));
-            }
-        }
-        for row in orders {
-            let row = Arc::new(row);
-            publish(&row.key.0, Event::Order(row.clone()));
-        }
-        for row in fills {
-            let row = Arc::new(row);
-            publish(&row.0 .0, Event::Fill(row.clone()));
-        }
-        for (symbol, position) in positions {
-            publish(symbol, Event::Position(Some(position)));
-        }
+        (!recipients.is_empty()).then(|| Report {
+            recipients,
+            since: book.begin_events(),
+        })
     }
 
     /// Input for validated pushes or recorded events. Snapshots never enter here.
@@ -591,5 +579,45 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+// One ledger transaction, one fixed set of consumers and one position per symbol.
+pub(in crate::runtime) struct Report {
+    recipients: BTreeMap<String, Vec<Arc<Slot>>>,
+    since: usize,
+}
+
+impl Report {
+    pub(in crate::runtime) fn finish(self, book: &mut axile_accounting::resident::Resident) {
+        let Self { recipients, since } = self;
+        let (orders, fills) = book.finish_events(since);
+        let publish = |symbol: &str, event: Event| {
+            if let Some(targets) = recipients.get(symbol) {
+                for slot in targets {
+                    slot.push(event.clone());
+                }
+            }
+        };
+        // 撤权先于订单和成交，已核清的持仓最后交付。每个合约只向账本求值一次。
+        let mut positions = Vec::with_capacity(recipients.len());
+        for symbol in recipients.keys() {
+            if let Some(position) = book.reconciled_position(symbol) {
+                positions.push((symbol, position));
+            } else {
+                publish(symbol, Event::Position(None));
+            }
+        }
+        for row in orders {
+            let row = Arc::new(row);
+            publish(&row.key.0, Event::Order(row.clone()));
+        }
+        for row in fills {
+            let row = Arc::new(row);
+            publish(&row.0 .0, Event::Fill(row.clone()));
+        }
+        for (symbol, position) in positions {
+            publish(symbol, Event::Position(Some(position)));
+        }
     }
 }

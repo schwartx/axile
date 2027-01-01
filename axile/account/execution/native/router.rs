@@ -109,7 +109,7 @@ impl Execution for Leg {
         data.ok_or_else(|| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", "缺少行情快照"))
     }
     fn send(&mut self, intent: Intent, deadline: Option<f64>, q: Option<PriceData>) -> Result<u64> {
-        self.feed.lock().unwrap().request(intent, deadline, q)
+        self.request(intent, deadline, q.map(Into::into))
     }
     fn protected(
         &mut self,
@@ -119,10 +119,14 @@ impl Execution for Leg {
         input: Value,
     ) -> Result<u64> {
         let plan = serde_json::from_value(input["plan"].clone())?;
-        self.feed
-            .lock()
-            .unwrap()
-            .protected(order, deadline, quote, plan)
+        self.request(
+            Intent::Submit(order),
+            deadline,
+            Some(crate::runtime::execution::feed::Decision {
+                quote,
+                protection: Some(plan),
+            }),
+        )
     }
     fn protection(&self, op: u32, input: Value) -> Result<Value> {
         let account = self.run.broker.account()?;

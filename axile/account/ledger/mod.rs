@@ -222,22 +222,23 @@ impl From<OrderRow> for OrderData {
     }
 }
 
-pub(in crate::runtime) type Cursor = (
-    (u64, u64, bool),
-    replay::Cursor,
-    Option<(Arc<super::resident::Runtime>, usize)>,
-);
+pub struct Cursor {
+    changes: (u64, u64, bool),
+    pub replay: replay::Cursor,
+    events: Option<super::resident::Report>,
+}
 
 impl Ledger {
     // 从读取变更前状态到录制回报都持有同一份账本，防止另一条回报提前覆盖它。
     pub fn begin_report(&self) -> (MutexGuard<'_, Resident>, Cursor) {
         let mut book = self.lock();
         let pending = self.replay().map(|r| r.cursor(&book)).unwrap_or_default();
-        let events = self
-            .residents()
-            .filter(|r| r.watching())
-            .map(|r| (r, book.begin_events()));
-        let before = (book.change_cursor(), pending, events);
+        let events = self.residents().and_then(|r| r.begin_report(&mut book));
+        let before = Cursor {
+            changes: book.change_cursor(),
+            replay: pending,
+            events,
+        };
         (book, before)
     }
 
@@ -261,7 +262,7 @@ impl Ledger {
         apply: impl FnOnce(&mut Resident, &mut replay::Cursor) -> Result<T>,
     ) -> Result<(T, bool)> {
         let (mut book, mut before) = self.begin_report();
-        let result = apply(&mut book, &mut before.1);
+        let result = apply(&mut book, &mut before.replay);
         let changed = self.finish_report(book, before)?;
         Ok((result?, changed))
     }
@@ -272,14 +273,13 @@ impl Ledger {
         before: Cursor,
     ) -> Result<bool> {
         if let Some(replay) = self.replay() {
-            replay.capture_resolved(&book, before.1);
+            replay.capture_resolved(&book, before.replay);
         }
-        if let Some((runtime, since)) = before.2 {
-            let (orders, fills) = book.finish_events(since);
-            runtime.publish_report(&book, orders, fills);
+        if let Some(report) = before.events {
+            report.finish(&mut book);
         }
         let result = self.publish_trades(&mut book);
-        let changed = book.change_cursor() != before.0;
+        let changed = book.change_cursor() != before.changes;
         let resolved = book.take_resolved_traces();
         drop(book);
         super::trace::bind_resolved(resolved);

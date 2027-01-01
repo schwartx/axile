@@ -63,7 +63,7 @@ impl StandaloneReports {
                 order.map(|o| &o.row.key),
                 order.map(|o| &o.0),
                 delivered,
-                &mut before.1,
+                &mut before.replay,
             );
         }
         self.ledger

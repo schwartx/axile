@@ -1,5 +1,5 @@
 //! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
-use super::{executor::Executor, planning::Inputs, Control};
+use super::{executor::Executor, feed::Decision, planning::Inputs, Control};
 use crate::runtime::{
     conditional::ExitRules,
     quota::{counters::Counters, session::Session},
@@ -109,19 +109,42 @@ impl Leg {
         self.api.position(&engine.driver(), &engine.ledger.lock())
     }
 
-    /// 自主实例显式给出买卖和开平，仍由 Feed 绑定行情证据、唤醒原执行器。
-    pub fn submit_order(&self, order: OrderRequest, deadline: Option<f64>) -> Result<u64> {
-        let quote = self
-            .run
+    // Keep the feed locked until the driver ticket and its decision are visible together.
+    pub(super) fn request(
+        &self,
+        intent: Intent,
+        deadline: Option<f64>,
+        decision: Option<Decision>,
+    ) -> Result<u64> {
+        let engine = &self.run.engine;
+        let mut feed = self.feed.lock().unwrap();
+        let ticket = self.api.request(
+            &mut engine.driver(),
+            &mut engine.ledger.lock(),
+            intent,
+            deadline,
+        )?;
+        if let Some(decision) = decision {
+            feed.remember(ticket, decision);
+        }
+        Ok(ticket)
+    }
+
+    fn decision_quote(&self) -> Result<super::price::PriceData> {
+        self.run
             .engine
             .quotes
             .get(self.symbol())
-            .ok_or_else(|| Error::unavailable("执行缺少行情快照"))?;
-        let ticket =
-            self.feed
-                .lock()
-                .unwrap()
-                .request(Intent::Direct(order), deadline, Some(quote))?;
+            .ok_or_else(|| Error::unavailable("执行缺少行情快照"))
+    }
+
+    /// 自主实例显式给出买卖和开平，仍由 Feed 绑定行情证据、唤醒原执行器。
+    pub fn submit_order(&self, order: OrderRequest, deadline: Option<f64>) -> Result<u64> {
+        let ticket = self.request(
+            Intent::Direct(order),
+            deadline,
+            Some(self.decision_quote()?.into()),
+        )?;
         self.run.control.wake.notify_one();
         Ok(ticket)
     }
@@ -188,31 +211,18 @@ impl Leg {
         &self,
         decide: impl FnOnce(&Value, &Value) -> Result<QuoteRequest>,
     ) -> Result<u64> {
-        let quote = self
-            .run
-            .engine
-            .quotes
-            .get(self.symbol())
-            .ok_or_else(|| Error::unavailable("执行缺少行情快照"))?;
+        let quote = self.decision_quote()?;
         let order = decide(
             super::planning::algorithm(&self.run, self.symbol())?,
             &quote.payload(),
         )?;
-        let ticket = self
-            .feed
-            .lock()
-            .unwrap()
-            .request(Intent::Submit(order), None, Some(quote))?;
+        let ticket = self.request(Intent::Submit(order), None, Some(quote.into()))?;
         self.run.control.wake.notify_one();
         Ok(ticket)
     }
 
     pub fn cancel(&self, handle: u64, deadline: f64) -> Result<u64> {
-        let ticket =
-            self.feed
-                .lock()
-                .unwrap()
-                .request(Intent::Cancel(handle), Some(deadline), None)?;
+        let ticket = self.request(Intent::Cancel(handle), Some(deadline), None)?;
         self.run.control.wake.notify_one();
         Ok(ticket)
     }
