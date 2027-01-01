@@ -253,8 +253,4 @@ impl Resident {
         }
         Ok(())
     }
-
-    pub fn sending_on(&self, symbol: &str) -> bool {
-        self.session.execution.reservations.contains_key(symbol)
-    }
 }

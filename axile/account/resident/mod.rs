@@ -35,26 +35,6 @@ pub enum Role {
     Enhancement,
 }
 
-fn account_ready(book: &axile_accounting::resident::Resident) -> bool {
-    book.positions_trusted()
-        && book.readable(None)
-        && book.unknown.is_empty()
-        && book.pending_fill_keys().next().is_none()
-        && book.session.unconfirmed_orders(None).next().is_none()
-}
-
-fn account_positions(
-    book: &axile_accounting::resident::Resident,
-) -> Option<BTreeMap<String, PositionQuantities>> {
-    if !account_ready(book) {
-        return None;
-    }
-    book.symbols()
-        .into_iter()
-        .map(|k| book.position_quantities(k).ok().map(|p| (k.to_owned(), p)))
-        .collect()
-}
-
 fn valid_symbol(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.contains([':', '\0']) && !s.contains(char::is_whitespace)
 }
@@ -423,31 +403,8 @@ impl Runtime {
         if recipients.is_empty() {
             return None;
         }
-        // 有待关联成交时，一笔委托也可能使其他合约的成交入账。
-        let symbol = symbol.filter(|_| book.pending_fill_keys().next().is_none());
-        let mut before = BTreeMap::new();
-        if let Some(k) = symbol {
-            if recipients.iter().any(|s| s.assignment.accepts(k)) {
-                before.insert(k.to_owned(), book.reconciled_position(k));
-            }
-        } else if recipients.iter().any(|s| s.assignment.contract().is_none()) {
-            for k in book.symbols() {
-                before.insert(k.to_owned(), book.reconciled_position(k));
-            }
-        } else {
-            for s in &recipients {
-                before.insert(
-                    s.assignment.symbol.clone(),
-                    book.reconciled_position(&s.assignment.symbol),
-                );
-            }
-        }
-        Some(Report {
-            recipients,
-            before,
-            full: symbol.is_none(),
-            since: book.begin_events(),
-        })
+        let cursor = book.begin_events(symbol, recipients.iter().map(|s| s.assignment.contract()));
+        Some(Report { recipients, cursor })
     }
 
     /// Input for validated pushes or recorded events. Snapshots never enter here.
@@ -471,68 +428,41 @@ impl Drop for Runtime {
     }
 }
 
-fn dispatch(slots: &[Arc<Slot>], symbol: &str, event: &Event) {
-    for slot in slots.iter().filter(|s| s.assignment.accepts(symbol)) {
-        slot.push(event.clone());
-    }
-}
-
-// 持仓差异只在同一次账本事务中存在。平完后消失的合约也要交付零仓。
+// 同一次回报只投递给事务开始时已注册的实例。
 pub(in crate::runtime) struct Report {
     recipients: Vec<Arc<Slot>>,
-    before: BTreeMap<String, Option<PositionQuantities>>,
-    full: bool,
-    since: usize,
+    cursor: axile_accounting::resident::EventCursor,
 }
 
 impl Report {
     pub(in crate::runtime) fn finish(self, book: &mut axile_accounting::resident::Resident) {
-        let Self {
-            recipients,
-            mut before,
-            full,
-            since,
-        } = self;
-        let (orders, fills) = book.finish_events(since);
-        if !book.positions_trusted() {
-            for s in &recipients {
-                s.invalidate();
-            }
-        }
-        if let Some(strategy) = recipients
-            .iter()
-            .find(|s| s.assignment.contract().is_none())
-        {
-            if !account_ready(book) {
-                strategy.invalidate();
-            }
-            if full {
-                for symbol in book
-                    .symbols()
-                    .into_iter()
-                    .chain(orders.iter().map(|o| o.key.0.as_str()))
-                    .chain(fills.iter().map(|f| f.0 .0.as_str()))
-                {
-                    before
-                        .entry(symbol.into())
-                        .or_insert(Some(Default::default()));
+        let changes = book.finish_events(self.cursor);
+        for slot in &self.recipients {
+            let ready = match slot.assignment.contract() {
+                None => {
+                    book.account_reconciled() && changes.positions.values().all(Option::is_some)
                 }
+                Some(k) => book.positions_trusted() && changes.positions.get(k) != Some(&None),
+            };
+            if !ready {
+                slot.invalidate();
             }
         }
-        let mut changes = Vec::new();
-        for (symbol, old) in before {
-            match book.reconciled_position(&symbol) {
-                None => dispatch(&recipients, &symbol, &Event::Position(None)),
-                Some(p) if Some(p) != old => changes.push((symbol, p)),
-                _ => (),
-            }
-        }
-        let orders = orders.into_iter().map(|o| Event::Order(Arc::new(o)));
-        let fills = fills.into_iter().map(|f| Event::Fill(Arc::new(f)));
-        let positions = changes.into_iter().map(|v| Event::Position(Some(v)));
+        let orders = changes
+            .orders
+            .into_iter()
+            .map(|o| Event::Order(Arc::new(o)));
+        let fills = changes.fills.into_iter().map(|f| Event::Fill(Arc::new(f)));
+        let positions = changes
+            .positions
+            .into_iter()
+            .filter_map(|(k, p)| Some(Event::Position(Some((k, p?)))));
         for event in orders.chain(fills).chain(positions) {
-            if let Some(symbol) = event.symbol() {
-                dispatch(&recipients, symbol, &event);
+            if let Some(slot) = event
+                .symbol()
+                .and_then(|k| self.recipients.iter().find(|s| s.assignment.accepts(k)))
+            {
+                slot.push(event);
             }
         }
     }

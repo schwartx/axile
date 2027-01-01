@@ -379,6 +379,52 @@ impl Account {
         issue
     }
 
+    pub(super) fn connect_trading(&self) -> Result<()> {
+        if self.plugin.manifest["signal"] == true {
+            self.load_simulation()
+        } else {
+            self.connect(false, false)
+        }
+    }
+
+    pub(super) fn subscription_broker(
+        &self,
+        initializing: bool,
+        reconciling: bool,
+    ) -> Result<Arc<Broker>> {
+        // Bootstrap once on explicit registration. An explicit account
+        // disconnect must not be undone by a background subscription retry.
+        if self.broker().is_err() && initializing {
+            let _slot = self.reserve()?;
+            if self.connection.lock().unwrap().status() == "disconnected" {
+                return Err(Error::unavailable("账户已主动断开"));
+            }
+            self.current()?;
+            self.connect_trading()?;
+        }
+        // Real sessions clear order uncertainty during connection recovery.
+        // The local simulator has no login loop. A full order query must
+        // clear its ledger error before require_ready can succeed.
+        if reconciling
+            && self.plugin.manifest["signal"] == true
+            && self.ledger.read(|b| !b.complete() && b.error().is_some())
+        {
+            let _slot = self.reserve()?;
+            self.broker()?.refresh_orders(None, None)?;
+        }
+        if reconciling && self.ledger.read(|b| b.error().is_some()) {
+            self.maintenance.notify_one();
+        }
+        self.ready_broker()
+            .and_then(|(broker, state)| {
+                if !state.market_available() {
+                    return Err(Error::unavailable("行情连接未恢复"));
+                }
+                Ok(broker)
+            })
+            .inspect_err(|_| self.residents.market_lost())
+    }
+
     pub(super) fn require_ready(&self) -> Result<Arc<Broker>> {
         self.ready_broker().map(|(broker, _)| broker)
     }

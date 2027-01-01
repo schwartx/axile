@@ -4,6 +4,8 @@ use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
 use crate::session::{self, OrderMetadata, Session};
 use crate::{Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot};
+use std::collections::BTreeMap;
+
 #[derive(Debug)]
 pub enum Error {
     Invalid(String),
@@ -26,6 +28,19 @@ pub struct Resident {
     pub unknown: std::collections::HashSet<String>,
     pub(crate) serial: u64,
     trading_day: String,
+}
+
+// 一次账本事务的水位和持仓前值，不跨回报缓存。
+pub struct EventCursor {
+    since: usize,
+    before: BTreeMap<String, Option<PositionQuantities>>,
+    full_account: bool,
+}
+
+pub struct Changes {
+    pub orders: Vec<OrderRow>,
+    pub fills: Vec<TradeRow>,
+    pub positions: BTreeMap<String, Option<PositionQuantities>>,
 }
 
 pub type AccountTrade = (TradeRow, Option<String>, Option<f64>);
@@ -495,6 +510,24 @@ impl Resident {
         }
         self.check_symbol_orders(symbol).ok()?;
         self.position_quantities(symbol).ok()
+    }
+
+    pub fn account_reconciled(&self) -> bool {
+        self.positions_trusted()
+            && self.readable(None)
+            && self.unknown.is_empty()
+            && self.pending_fill_keys().next().is_none()
+            && self.session.unconfirmed_orders(None).next().is_none()
+    }
+
+    pub fn reconciled_positions(&self) -> Option<BTreeMap<String, PositionQuantities>> {
+        if !self.account_reconciled() {
+            return None;
+        }
+        self.symbols()
+            .into_iter()
+            .map(|k| self.position_quantities(k).ok().map(|p| (k.to_owned(), p)))
+            .collect()
     }
 
     pub fn check_submission(&self, symbol: &str) -> LedgerResult<()> {
@@ -1039,14 +1072,47 @@ impl Resident {
 
     /// Track effective order changes and the ledger booking watermark for
     /// one atomic report. Corrections to already booked trades are not fills.
-    pub fn begin_events(&mut self) -> usize {
+    pub fn begin_events<'a>(
+        &mut self,
+        symbol: Option<&str>,
+        scopes: impl Iterator<Item = Option<&'a str>>,
+    ) -> EventCursor {
+        // 关联积压成交时，一笔委托可能使其他合约同时入账。
+        let symbol = symbol.filter(|_| self.pending_fill_keys().next().is_none());
+        let mut before = BTreeMap::new();
+        let mut full_account = false;
+        for scope in scopes {
+            if let Some(k) = symbol {
+                if scope.is_none_or(|s| s == k) {
+                    before.insert(k.to_owned(), self.reconciled_position(k));
+                    break;
+                }
+            } else if let Some(k) = scope {
+                before.insert(k.to_owned(), self.reconciled_position(k));
+            } else {
+                full_account = true;
+                for k in self.symbols() {
+                    before.insert(k.to_owned(), self.reconciled_position(k));
+                }
+                break;
+            }
+        }
         self.session.published = Some(Vec::new());
-        self.account.booked_count
+        EventCursor {
+            since: self.account.booked_count,
+            before,
+            full_account,
+        }
     }
 
-    pub fn finish_events(&mut self, since: usize) -> (Vec<OrderRow>, Vec<TradeRow>) {
+    pub fn finish_events(&mut self, cursor: EventCursor) -> Changes {
+        let EventCursor {
+            since,
+            mut before,
+            full_account,
+        } = cursor;
         let mut seen = std::collections::HashSet::new();
-        let orders = self
+        let orders: Vec<_> = self
             .session
             .published
             .take()
@@ -1068,7 +1134,29 @@ impl Resident {
             })
             .collect();
         fills.sort_unstable_by_key(|(i, _)| *i);
-        (orders, fills.into_iter().map(|(_, row)| row).collect())
+        let fills: Vec<_> = fills.into_iter().map(|(_, row)| row).collect();
+        if full_account {
+            for k in self
+                .symbols()
+                .into_iter()
+                .chain(orders.iter().map(|o| o.key.0.as_str()))
+                .chain(fills.iter().map(|f| f.0 .0.as_str()))
+            {
+                before.entry(k.into()).or_insert(Some(Default::default()));
+            }
+        }
+        // 即使合约已消失也要发布零仓。无法核清时先交付失效信号。
+        before.retain(|k, old| {
+            let current = self.reconciled_position(k);
+            let changed = current.is_none() || *old != current;
+            *old = current;
+            changed
+        });
+        Changes {
+            orders,
+            fills,
+            positions: before,
+        }
     }
 
     pub fn booked_trade(&self, key: &session::FillKey) -> Option<TradeRow> {

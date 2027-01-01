@@ -347,16 +347,25 @@ impl Slot {
         s.mailbox.discard_timers(|_| true);
     }
 
-    pub fn restore(
-        &self,
-        day: &str,
-        position: Option<PositionQuantities>,
-        open: Vec<OrderRow>,
-        positions: BTreeMap<String, PositionQuantities>,
-    ) {
+    pub fn restore(&self, book: &axile_accounting::resident::Resident) -> bool {
+        let contract = self.assignment.contract();
+        let (position, positions) = match contract {
+            Some(k) => {
+                let Some(p) = book.reconciled_position(k) else {
+                    return false;
+                };
+                (Some(p), BTreeMap::new())
+            }
+            None => {
+                let Some(all) = book.reconciled_positions() else {
+                    return false;
+                };
+                (None, all)
+            }
+        };
         let mut s = self.state.lock().unwrap();
         if s.phase != Phase::Reconciling {
-            return;
+            return true;
         }
         let now = self.clock.time_us();
         self.revoke(&mut s);
@@ -376,16 +385,17 @@ impl Slot {
         self.enqueue(
             &mut s,
             Event::Reconciled {
-                day: day.into(),
+                day: book.current_trading_day().into(),
                 position,
                 positions,
-                open,
+                open: book.session.active(contract, true),
                 checkpoint,
             },
             now,
         );
         s.barrier = s.mailbox.sequence;
         self.wake.notify_one();
+        true
     }
 
     pub fn pause(&self, pause: bool) -> Result<()> {

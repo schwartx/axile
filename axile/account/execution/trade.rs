@@ -76,11 +76,7 @@ impl<'a> Trade<'a> {
     fn run_open_market(&mut self, market: &MarketSession) -> Result<Option<Value>> {
         let account = self.account;
         account.current()?;
-        if account.plugin.manifest["signal"] == true {
-            account.load_simulation()?;
-        } else {
-            account.connect(false, false)?;
-        }
+        account.connect_trading()?;
         account.current()?;
         if !account.broker_ready()? {
             return Err(Error::unavailable("执行前必须完成账户核对"));

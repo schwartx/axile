@@ -547,8 +547,9 @@ impl Port<'_> {
             Command::Assets => return Ok(snapshot::basis_json(&a.ledger.assets(None, None)?)),
             Command::Snapshot if symbol.is_empty() => {
                 let book = a.ledger.lock();
-                let positions =
-                    account_positions(&book).ok_or_else(|| Error::unavailable("账户未核清"))?;
+                let positions = book
+                    .reconciled_positions()
+                    .ok_or_else(|| Error::unavailable("账户未核清"))?;
                 let orders = book
                     .pending(None)
                     .iter()

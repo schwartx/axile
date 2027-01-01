@@ -16,7 +16,7 @@ impl Account {
             .assignments()
             .into_iter()
             .filter(|a| a.base.is_some())
-            .map(|a| a.symbol)
+            .map(|a| a.symbol.clone())
             .collect()
     }
 
@@ -38,7 +38,7 @@ impl Account {
                 self.retire_resident(&a)?;
                 continue;
             }
-            owners.push(a.owner);
+            owners.push(a.owner.clone());
         }
         self.ledger.lock().preserve_managed(&owners);
         Ok(())
@@ -116,36 +116,40 @@ impl Account {
         candidates: &[Candidate],
     ) -> Result<()> {
         let _gate = self.residents.gate.write().await;
-        let entries = self.residents.assignments();
-        let continuing = |symbol: &str| entries.iter().find(|a| a.symbol == symbol);
-        if run.inputs.trigger == "empty_positions" || entries.is_empty() {
+        if run.inputs.trigger == "empty_positions" {
             return Ok(());
         }
         for (symbol, weight, risk, closed) in candidates {
             if *closed {
                 continue;
             }
-            let target = run.engine.driver().base_target(symbol);
-            if let Some(a) = continuing(symbol) {
-                let Some(base) = &a.base else {
-                    continue;
-                };
-                if !a.retiring
-                    && !risk
-                    && target
-                        .is_some_and(|(net, sides)| same(base.target, net) && base.sides == sides)
+            let Some(a) = self
+                .residents
+                .instances
+                .lock()
+                .unwrap()
+                .get(symbol)
+                .map(|e| e.assignment.clone())
+            else {
+                continue;
+            };
+            let Some(base) = &a.base else {
+                continue;
+            };
+            let mut driver = run.engine.driver();
+            match driver.base_target(symbol) {
+                Some((net, sides))
+                    if !a.retiring && !risk && same(base.target, net) && base.sides == sides =>
                 {
-                    run.engine
-                        .driver()
-                        .retain_base(&self.ledger.lock(), symbol)?;
+                    driver.retain_base(&self.ledger.lock(), symbol, net)?;
                     continue;
                 }
-                if target.is_none() && !risk && !same(*weight, 0.) {
-                    continue;
-                }
-                self.retire_resident(a)?;
-                run.engine.driver().reclaim(&mut self.ledger.lock(), symbol);
+                None if !risk && !same(*weight, 0.) => continue,
+                _ => (),
             }
+            drop(driver);
+            self.retire_resident(&a)?;
+            run.engine.driver().reclaim(&mut self.ledger.lock(), symbol);
         }
         Ok(())
     }
@@ -210,30 +214,26 @@ impl Account {
             if same(target, 0.) {
                 continue;
             }
-            let book = self.ledger.lock();
-            let Some((net, long, short, ..)) = book.reconciled_position(symbol) else {
+            let Some((long, short)) = run.broker.settled_holdings(&self.ledger.lock(), symbol)
+            else {
                 continue;
             };
-            if book.session.has_active(symbol)
-                || book.sending_on(symbol)
-                || !same(net, target)
+            if !same(long - short, target)
                 || sides.is_some_and(|(l, s)| !same(l, long) || !same(s, short))
             {
                 continue;
             }
-            let assignment = Assignment {
-                owner: format!("resident-{}", crate::runtime::id()),
-                symbol: symbol.clone(),
-                plugin: binding.plugin.clone(),
-                retiring: false,
-                base: Some(Base {
+            let assignment = Assignment::new(
+                symbol,
+                binding,
+                Some(Base {
                     version: execution.into(),
                     target,
                     long,
                     short,
                     sides,
                 }),
-            };
+            );
             out.push(json!(assignment));
         }
         Ok(out)

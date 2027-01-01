@@ -1,6 +1,5 @@
 //! 账户时钟驱动插件计时。先恢复订阅和账本，再向实例交付可交易快照。
 use super::*;
-use crate::runtime::broker::Broker;
 
 impl Runtime {
     pub(in crate::runtime) async fn drive_clock(self: Arc<Self>) {
@@ -22,51 +21,6 @@ impl Runtime {
 }
 
 impl Account {
-    fn prepare_residents(&self, slots: &[Arc<Slot>], reconciling: bool) -> Result<Arc<Broker>> {
-        // Bootstrap once on explicit registration. An explicit account
-        // disconnect must not be undone by a background subscription retry.
-        if self.broker().is_err() && slots.iter().any(|s| s.initializing()) {
-            let _slot = self.reserve()?;
-            if self.connection.lock().unwrap().status() == "disconnected" {
-                return Err(Error::unavailable("账户已主动断开"));
-            }
-            self.current()?;
-            if self.plugin.manifest["signal"] == true {
-                self.load_simulation()?;
-            } else {
-                self.connect(false, false)?;
-            }
-        }
-        // Real sessions clear order uncertainty during connection recovery.
-        // The local simulator has no login loop. A full order query must
-        // clear its ledger error before require_ready can succeed.
-        if reconciling
-            && self.plugin.manifest["signal"] == true
-            && self.ledger.read(|b| !b.complete() && b.error().is_some())
-        {
-            let _slot = self.reserve()?;
-            self.broker()?.refresh_orders(None, None)?;
-        }
-        if reconciling && self.ledger.read(|b| b.error().is_some()) {
-            self.maintenance.notify_one();
-        }
-        self.ready_broker()
-            .and_then(|(broker, state)| {
-                if !state.market_available() {
-                    return Err(Error::unavailable("行情连接未恢复"));
-                }
-                Ok(broker)
-            })
-            .inspect_err(|_| {
-                if slots
-                    .iter()
-                    .any(|s| matches!(s.phase(), Phase::Running | Phase::Paused))
-                {
-                    self.residents.disconnect();
-                }
-            })
-    }
-
     fn sync_residents(&self) -> Result<()> {
         let runtime = &self.residents;
         runtime.collect_failures();
@@ -79,7 +33,10 @@ impl Account {
             .filter(|s| s.phase() == Phase::Reconciling)
             .collect();
         let broker = if self.conditional.has_active() || slots.iter().any(|s| s.live()) {
-            self.prepare_residents(&slots, !recovering.is_empty())?
+            self.subscription_broker(
+                recovering.iter().any(|s| s.initializing()),
+                !recovering.is_empty(),
+            )?
         } else if let Ok(broker) = self.broker() {
             broker
         } else {
@@ -109,41 +66,14 @@ impl Account {
             if slot.phase() != Phase::Reconciling {
                 continue;
             }
-            let Some(symbol) = slot.assignment.contract() else {
-                if read_only.check(None).is_err() || !waiting.is_empty() {
-                    pending = true;
-                    continue;
-                }
-                if let Some(positions) = account_positions(&book) {
-                    slot.restore(
-                        book.current_trading_day(),
-                        None,
-                        book.session.active(None, true),
-                        positions,
-                    );
-                } else {
-                    pending = true;
-                }
-                continue;
+            let contract = slot.assignment.contract();
+            let blocked = match contract {
+                Some(k) => waiting.contains_key(k),
+                None => !waiting.is_empty(),
             };
-            if waiting.contains_key(symbol) {
+            if blocked || read_only.check(contract).is_err() || !slot.restore(&book) {
                 pending = true;
-                continue;
             }
-            if let Some(position) = book
-                .reconciled_position(symbol)
-                .filter(|_| read_only.check(Some(symbol)).is_ok())
-            {
-                let open = book.session.active(Some(symbol), true);
-                slot.restore(
-                    book.current_trading_day(),
-                    Some(position),
-                    open,
-                    BTreeMap::new(),
-                );
-                continue;
-            }
-            pending = true;
         }
         if pending {
             return Err(Error::unavailable("常驻实例等待持仓和委托核对"));

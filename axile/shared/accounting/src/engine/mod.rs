@@ -553,10 +553,7 @@ impl Driver {
         Some((target, sides))
     }
 
-    pub fn retain_base(&mut self, book: &Resident, symbol: &str) -> LedgerResult<()> {
-        let (target, _) = self
-            .base_target(symbol)
-            .ok_or_else(|| invalid("缺少增强基准目标"))?;
+    pub fn retain_base(&mut self, book: &Resident, symbol: &str, target: f64) -> LedgerResult<()> {
         self.retained
             .insert(symbol.into(), (book.net(symbol)?, target));
         self.jobs.retain(|j| j.instance.symbol != symbol);

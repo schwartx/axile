@@ -60,8 +60,20 @@ pub(super) struct Assignment {
     pub retiring: bool,
 }
 
+impl Assignment {
+    pub(super) fn new(symbol: &str, binding: &Binding, base: Option<Base>) -> Self {
+        Self {
+            owner: format!("resident-{}", crate::runtime::id()),
+            symbol: symbol.into(),
+            plugin: binding.plugin.clone(),
+            base,
+            retiring: false,
+        }
+    }
+}
+
 pub(super) struct Entry {
-    assignment: Arc<Assignment>,
+    pub(super) assignment: Arc<Assignment>,
     pub(super) slot: Option<Arc<Slot>>,
     failed: Option<Health>,
     error: Option<String>,
@@ -111,12 +123,12 @@ impl Runtime {
         }
     }
 
-    pub(super) fn assignments(&self) -> Vec<Assignment> {
+    pub(super) fn assignments(&self) -> Vec<Arc<Assignment>> {
         self.instances
             .lock()
             .unwrap()
             .values()
-            .map(|e| (*e.assignment).clone())
+            .map(|e| e.assignment.clone())
             .collect()
     }
 }
@@ -154,13 +166,7 @@ impl Account {
         {
             return Ok(());
         }
-        if self.plugin.manifest["signal"] == true {
-            if self.broker().is_err() {
-                self.load_simulation()?;
-            }
-        } else {
-            self.connect(false, false)?;
-        }
+        self.connect_trading()?;
         let broker = self.require_ready()?;
         self.risk.scoped(self, "order_query", || {
             if let Handoff::Contracts(symbols) = &handoff {
@@ -211,7 +217,7 @@ impl Account {
             Handoff::Contracts(symbols) => {
                 for symbol in symbols {
                     broker.check_portfolio_orders(Some(symbol))?;
-                    if book.sending_on(symbol) || !book.pending(Some(symbol)).is_empty() {
+                    if book.awaiting_receipt(symbol) || !book.pending(Some(symbol)).is_empty() {
                         return Err(unresolved());
                     }
                     confirm(symbol)?;
@@ -233,29 +239,6 @@ impl Account {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn new_assignment(
-        &self,
-        symbol: &str,
-        binding: &Binding,
-        base: Option<Base>,
-    ) -> Result<Assignment> {
-        let assignment = Assignment {
-            owner: format!("resident-{}", crate::runtime::id()),
-            symbol: symbol.into(),
-            plugin: binding.plugin.clone(),
-            base,
-            retiring: false,
-        };
-        store::assign(
-            &self.path,
-            self.account_id,
-            symbol,
-            &assignment.owner,
-            &json!(assignment),
-        )?;
-        Ok(assignment)
     }
 
     pub(super) fn retire_resident(&self, a: &Assignment) -> Result<()> {
@@ -309,7 +292,9 @@ impl Account {
                 }
                 Some(_) => return Err(Error::invalid("常驻授权与配置不一致，需要核对")),
                 None if enabled && d.mode == Mode::Strategy => {
-                    (self.new_assignment(&symbol, binding, None)?, None)
+                    let a = Assignment::new(&symbol, binding, None);
+                    store::assign(&self.path, self.account_id, &symbol, &a.owner, &json!(a))?;
+                    (a, None)
                 }
                 None => continue,
             };
