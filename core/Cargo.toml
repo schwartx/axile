@@ -35,7 +35,7 @@ axile-replay = { path = "../axile/shared/replay" }
 serde_json = { version = "1" }
 axile-accounting = { path = "../axile/shared/accounting" }
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 rust_decimal = { version = "1.42.1", default-features = false }
 
 [build-dependencies]

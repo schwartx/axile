@@ -299,17 +299,17 @@ impl Account {
     }
     fn record_exit_id(&self, g: &Group, id: &str) -> Result<()> {
         self.update_group(&g.id, |row| {
-            let last = row
-                .exits
+            if row.exits.last().and_then(|e| e.order_id.as_deref()) == Some(id) {
+                return Ok(());
+            }
+            let last = std::sync::Arc::make_mut(&mut row.exits)
                 .last_mut()
                 .ok_or_else(|| Error::unavailable("退出意图丢失"))?;
-            if last.order_id.as_deref().is_some_and(|old| old != id) {
+            if last.order_id.is_some() {
                 return Err(Error::unavailable("退出委托编号冲突"));
             }
-            if last.order_id.is_none() {
-                last.order_id = Some(id.into());
-                row.log(self.clock.ms(), format!("退出委托 {id}"))
-            }
+            last.order_id = Some(id.into());
+            row.log(self.clock.ms(), format!("退出委托 {id}"));
             Ok(())
         })
     }

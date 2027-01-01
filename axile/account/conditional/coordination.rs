@@ -700,7 +700,7 @@ impl Group {
         } else {
             0.
         };
-        for f in &self.fills {
+        for f in self.fills.iter() {
             if f.opening {
                 let trade_day = f.trade_id.split('/').next().unwrap_or_default();
                 let date = if trade_day.is_empty() {

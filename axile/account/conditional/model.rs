@@ -3,7 +3,7 @@ use super::{pb, Error, Result, SendFailure};
 use crate::runtime::timing::{day_close, When};
 use axile_accounting::{engine::Submission, market::MarketSchedule};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub const EPS: f64 = 1e-9;
 
@@ -119,9 +119,10 @@ pub struct Group {
     pub uncertain_cancel: Option<String>,
     pub awaiting_fills: bool,
     pub winner: Option<usize>,
-    pub exits: Vec<Intent>,
-    pub fills: Vec<pb::ConditionalFill>,
-    pub events: Vec<pb::ConditionalEvent>,
+    // 试算、派发和写库草稿共享历史。只有追加或修订对应记录时才分离。
+    pub exits: Arc<Vec<Intent>>,
+    pub fills: Arc<Vec<pb::ConditionalFill>>,
+    pub events: Arc<Vec<pb::ConditionalEvent>>,
     pub average: Option<f64>,
     pub opened: f64,
     pub closed: f64,
@@ -342,9 +343,9 @@ impl Plan {
             uncertain_cancel: None,
             awaiting_fills: false,
             winner: None,
-            exits: vec![],
-            fills: vec![],
-            events: vec![],
+            exits: Default::default(),
+            fills: Default::default(),
+            events: Default::default(),
             average: ctx.position_price,
             opened: if attached { 0. } else { ctx.quantity },
             closed: 0.,
@@ -373,7 +374,7 @@ impl Plan {
 }
 impl Group {
     pub fn log(&mut self, at: i64, msg: impl Into<String>) {
-        self.events.push(pb::ConditionalEvent {
+        Arc::make_mut(&mut self.events).push(pb::ConditionalEvent {
             at,
             message: msg.into(),
         })
@@ -491,7 +492,10 @@ impl Group {
             self.log(now, format!("退出发送待核对 · {why}"));
             return;
         }
-        let Some(exit) = self.exits.last_mut().filter(|e| !e.terminal) else {
+        let Some(exit) = Arc::make_mut(&mut self.exits)
+            .last_mut()
+            .filter(|e| !e.terminal)
+        else {
             return;
         };
         exit.terminal = true;
@@ -619,7 +623,7 @@ impl Group {
             now,
             format!("{kind}成交 {} × {} · {}", f.quantity, f.price, f.trade_id),
         );
-        self.fills.push(f);
+        Arc::make_mut(&mut self.fills).push(f);
         if opening {
             self.reprice(now);
         }
@@ -775,7 +779,7 @@ impl Group {
             return Err(Error::unavailable("平仓意图已占用或超出保护量"));
         }
         let id = format!("{}:{}", self.orders[idx].id, self.exits.len() + 1);
-        self.exits.push(Intent {
+        Arc::make_mut(&mut self.exits).push(Intent {
             id: id.clone(),
             quantity: qty,
             price,

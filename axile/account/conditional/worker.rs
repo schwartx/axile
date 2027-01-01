@@ -187,11 +187,11 @@ impl Group {
             trades.sort_by_key(|(_, (_, time, ..), _)| model::fill_ms(time));
         }
         // 账本已按委托关联和去重。重启后只需与本单已入组的审计逐笔比对。
-        let mut saved: HashMap<_, _> = self
-            .fills
+        let history = self.fills.clone();
+        let mut saved: HashMap<_, _> = history
             .iter()
             .filter(|f| f.order_id == id)
-            .map(|f| (f.trade_id.clone(), (f.opening, f.quantity, f.price)))
+            .map(|f| (f.trade_id.as_str(), (f.opening, f.quantity, f.price)))
             .collect();
         for ((_, day, exchange, trade), (order, time, quantity, price, _), info) in trades {
             if order != id
@@ -203,7 +203,7 @@ impl Group {
                 return false;
             }
             let trade_id = format!("{day}/{exchange}/{trade}");
-            if let Some(prior) = saved.remove(&trade_id) {
+            if let Some(prior) = saved.remove(trade_id.as_str()) {
                 if prior != (opening, quantity, price) {
                     self.block(now, "同一成交回报内容冲突");
                     return false;
