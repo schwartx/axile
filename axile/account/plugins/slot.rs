@@ -7,6 +7,7 @@ use super::*;
 use mailbox::Mailbox;
 
 pub(super) struct Slot {
+    pub plugin: Mutex<plugin::Adapter>,
     pub ledger: crate::runtime::Ledger,
     pub api: TradingApi,
     pub schedule: MarketSchedule,

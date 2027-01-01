@@ -6,7 +6,9 @@ use crate::runtime::{price::PriceData, Error, Result};
 use abi::*;
 use axile_accounting::engine::{Failure, OrderView, PositionView};
 pub use axile_plugin_sys as abi;
-pub use loader::{catalog, resident_catalog, set_adapter, set_paths, validate_resident, Plan};
+pub use loader::{
+    catalog, resident_catalog, set_adapter, set_paths, validate_resident, Batch, Plan,
+};
 pub(in crate::runtime) use router::Plans;
 use std::{
     cell::RefCell,

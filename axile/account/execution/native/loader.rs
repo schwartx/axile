@@ -1,14 +1,15 @@
 //! Metadata-only discovery. Only the selected trusted binary is opened.
 use super::abi::*;
 use crate::runtime::{Error, Result};
+use axile_storage::resident::{Binding, Decision, Mode};
 use libloading::Library;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, OnceLock, RwLock},
 };
 
 const ADAPTER: &str = "axile.algorithm.python";
@@ -44,12 +45,19 @@ struct Manifest {
     #[serde(default)]
     optional: Vec<String>,
     schema: String,
+    #[serde(skip)]
+    path: PathBuf,
+    #[serde(skip)]
+    schema_doc: OnceLock<Result<Value>>,
+    #[serde(skip)]
+    doc: Value,
 }
 fn read(path: &Path) -> Result<Value> {
     let data = fs::read(path).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))?;
     serde_json::from_slice(&data).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
 }
-fn discover() -> Result<BTreeMap<String, (PathBuf, Manifest)>> {
+type Catalog = BTreeMap<String, Manifest>;
+fn discover() -> Result<Catalog> {
     let mut found = BTreeMap::new();
     for (index, root) in PATHS.read().unwrap().iter().enumerate() {
         if !root.exists() {
@@ -60,12 +68,9 @@ fn discover() -> Result<BTreeMap<String, (PathBuf, Manifest)>> {
             if !path.is_file() {
                 continue;
             }
-            let doc = read(&path)?;
-            if doc["enabled"] == false {
+            let Some(m) = Manifest::read(&path)? else {
                 continue;
-            }
-            let m: Manifest = serde_json::from_value(doc)
-                .map_err(|e| Error::invalid(format!("{}: {e}", path.display())))?;
+            };
             let id = m.id.clone();
             if id.is_empty()
                 || m.lifecycle == "task" && m.method.is_empty()
@@ -79,10 +84,10 @@ fn discover() -> Result<BTreeMap<String, (PathBuf, Manifest)>> {
                     path.display()
                 )));
             }
-            if let Some((other, _)) = found.insert(id.clone(), (path.clone(), m)) {
+            if let Some(other) = found.insert(id.clone(), m) {
                 return Err(Error::invalid(format!(
                     "重复插件 {id}: {} / {}",
-                    other.display(),
+                    other.path.display(),
                     path.display()
                 )));
             }
@@ -96,155 +101,133 @@ fn local(path: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(path.with_file_name(name))
 }
-fn compatible(m: &Manifest, method: &str, broker: &str, model: &str) -> Result<()> {
-    if m.method != method
-        || m.kind != "algorithm"
-        || m.lifecycle != "task"
-        || m.abi_min > ABI
-        || m.abi_max < ABI
-        || m.entry != "axile_plugin_init"
-    {
-        return Err(Error::invalid("任务类型、入口、算法或 ABI 不兼容"));
-    }
-    if (!m.brokers.is_empty() && !m.brokers.iter().any(|b| b == broker))
-        || (!model.is_empty() && !m.models.is_empty() && !m.models.iter().any(|s| s == model))
-    {
-        return Err(Error::invalid(format!("不兼容交易接口 {broker}/{model}")));
-    }
-    for cap in &m.required {
-        if !matches!(
-            cap.as_str(),
-            "quote"
-                | "limit"
-                | "market"
-                | "order"
-                | "position"
-                | "cancel"
-                | "replace"
-                | "timer"
-                | "concurrent"
-                | "trade"
-                | "trace"
-                | "depth"
-                | "quote_stream"
-                | "volume"
-                | "market_trade"
-                | "retain"
-                | "memory"
-        ) || broker == "sim" && matches!(cap.as_str(), "market" | "market_trade")
-        {
-            return Err(Error::invalid(format!("不支持插件能力 {cap}")));
+impl Manifest {
+    fn read(path: &Path) -> Result<Option<Self>> {
+        let doc = read(path)?;
+        if doc["enabled"] == false {
+            return Ok(None);
         }
+        let mut m = Self::deserialize(&doc)
+            .map_err(|e| Error::invalid(format!("{}: {e}", path.display())))?;
+        m.path = path.to_owned();
+        m.doc = doc;
+        Ok(Some(m))
     }
-    Ok(())
-}
-pub fn catalog(filter: Option<(&str, &str)>) -> Result<Vec<Value>> {
-    discover()?
-        .into_values()
-        .filter(|(_, m)| {
-            m.lifecycle == "task"
-                && m.kind == "algorithm"
-                && filter
-                    .is_none_or(|(broker, model)| compatible(m, &m.method, broker, model).is_ok())
-        })
-        .map(|(path, m)| {
-            let mut doc = read(&path)?;
-            doc["params_schema"] = read(&local(&path, &m.schema)?)?;
-            Ok(doc)
-        })
-        .collect()
-}
-fn resident_compatible(m: &Manifest, kind: &str, broker: &str, model: &str) -> Result<()> {
-    let python = m.language == "python";
-    if m.kind != kind
-        || m.lifecycle != "resident"
-        || m.abi_min > ABI
-        || m.abi_max < ABI
-        || m.entry
-            != if python {
-                "create"
-            } else {
-                "axile_plugin_init"
-            }
-        || (!m.brokers.is_empty() && !m.brokers.iter().any(|b| b == broker))
-        || (!model.is_empty() && !m.models.is_empty() && !m.models.iter().any(|s| s == model))
-    {
-        return Err(Error::invalid(format!(
-            "常驻插件 {} 不兼容 {kind}/{broker}/{model} 或 ABI",
-            m.id
-        )));
+
+    fn schema(&self) -> Result<&Value> {
+        self.schema_doc
+            .get_or_init(|| read(&local(&self.path, &self.schema)?))
+            .as_ref()
+            .map_err(Clone::clone)
     }
-    for cap in &m.required {
-        if !matches!(
-            cap.as_str(),
-            "quote"
-                | "order"
-                | "trade"
-                | "position"
-                | "limit"
-                | "market"
-                | "cancel"
-                | "depth"
-                | "timer"
-                | "trace"
-                | "checkpoint"
-                | "conditional"
-                | "direct"
-                | "target"
-        ) || kind == "strategy" && cap == "target"
-            || kind != "strategy" && cap == "conditional"
-            || broker == "sim" && cap == "market"
+
+    // method 只由调仓任务提供。常驻算法和独立策略按清单 ID 选择。
+    fn compatible(
+        &self,
+        kind: &str,
+        method: Option<&str>,
+        broker: &str,
+        model: &str,
+    ) -> Result<()> {
+        let task = method.is_some();
+        let entry = match (task, self.language.as_str()) {
+            (false, "python") => "create",
+            _ => "axile_plugin_init",
+        };
+        if self.kind != kind
+            || method.is_some_and(|v| v != self.method)
+            || self.lifecycle != if task { "task" } else { "resident" }
+            || self.entry != entry
+            || !(self.abi_min..=self.abi_max).contains(&ABI)
+            || (!self.brokers.is_empty() && !self.brokers.iter().any(|b| b == broker))
+            || (!model.is_empty()
+                && !self.models.is_empty()
+                && !self.models.iter().any(|s| s == model))
         {
             return Err(Error::invalid(format!(
-                "常驻插件 {} 要求不支持的能力 {cap}",
-                m.id
+                "插件 {} 不兼容 {kind}/{broker}/{model}、入口或 ABI",
+                self.id
             )));
+        }
+        for cap in &self.required {
+            let supported = match cap.as_str() {
+                "quote" | "limit" | "order" | "position" | "cancel" | "timer" | "trade"
+                | "trace" | "depth" => true,
+                "market" => broker != "sim",
+                "market_trade" => task && broker != "sim",
+                "replace" | "concurrent" | "quote_stream" | "volume" | "retain" | "memory" => task,
+                "checkpoint" | "direct" => !task,
+                "conditional" => !task && kind == "strategy",
+                "target" => !task && kind == "algorithm",
+                _ => false,
+            };
+            if !supported {
+                return Err(Error::invalid(format!("{} 不支持插件能力 {cap}", self.id)));
+            }
+        }
+        Ok(())
+    }
+}
+
+// 目录预览只读取清单，普通算法保留原始扩展字段，常驻面板只公开展示字段。
+fn list(resident: bool, filter: Option<(&str, &str)>) -> Result<Vec<Value>> {
+    let mut docs = Vec::new();
+    for m in discover()?.into_values() {
+        if !(m.kind == "algorithm" || resident && m.kind == "strategy")
+            || m.lifecycle != if resident { "resident" } else { "task" }
+            || filter.is_some_and(|(b, model)| {
+                m.compatible(&m.kind, (!resident).then_some(&m.method), b, model)
+                    .is_err()
+            })
+        {
+            continue;
+        }
+        let schema = m.schema()?.clone();
+        let mut doc = if resident {
+            json!({"id":m.id,"version":m.version,"kind":m.kind,"language":m.language,"required":m.required})
+        } else {
+            m.doc
+        };
+        doc["params_schema"] = schema;
+        docs.push(doc);
+    }
+    Ok(docs)
+}
+pub fn catalog(filter: Option<(&str, &str)>) -> Result<Vec<Value>> {
+    list(false, filter)
+}
+pub fn resident_catalog(broker: &str, model: &str) -> Result<Vec<Value>> {
+    list(true, Some((broker, model)))
+}
+
+fn resident<'a>(
+    catalog: &'a Catalog,
+    b: &Binding,
+    mode: Mode,
+    broker: &str,
+    model: &str,
+) -> Result<(&'a Manifest, Value)> {
+    let m = catalog
+        .get(&b.plugin)
+        .ok_or_else(|| Error::invalid(format!("未安装或已禁用常驻插件 {}", b.plugin)))?;
+    let kind = if mode == Mode::Strategy {
+        "strategy"
+    } else {
+        "algorithm"
+    };
+    m.compatible(kind, None, broker, model)?;
+    Ok((m, params(Value::Object(b.params.clone()), m.schema()?)?))
+}
+
+pub fn validate_resident(decision: &Decision, broker: &str, model: &str) -> Result<()> {
+    let catalog = discover()?;
+    let mut seen = HashSet::new();
+    for (_, b) in decision.bindings() {
+        if seen.insert((&b.plugin, Value::Object(b.params.clone()))) {
+            resident(&catalog, b, decision.mode, broker, model)?;
         }
     }
     Ok(())
-}
-
-/// 目录和参数校验不执行用户代码。路径仅取自受信目录中的清单。
-pub fn resident_catalog(broker: &str, model: &str) -> Result<Vec<Value>> {
-    discover()?
-        .into_values()
-        .filter(|(_, m)| {
-            matches!(m.kind.as_str(), "algorithm" | "strategy")
-                && resident_compatible(m, &m.kind, broker, model).is_ok()
-        })
-        .map(|(path, m)| {
-            Ok(
-                json!({"id":m.id,"version":m.version,"kind":m.kind,"language":m.language,
-                "required":m.required,"params_schema":read(&local(&path,&m.schema)?)?}),
-            )
-        })
-        .collect()
-}
-
-fn resident_manifest(
-    binding: &axile_storage::resident::Binding,
-    kind: &str,
-    broker: &str,
-    model: &str,
-) -> Result<(PathBuf, Manifest, Value)> {
-    let (path, m) = discover()?
-        .remove(&binding.plugin)
-        .ok_or_else(|| Error::invalid(format!("未安装或已禁用常驻插件 {}", binding.plugin)))?;
-    resident_compatible(&m, kind, broker, model)?;
-    let params = serde_json::from_slice(&params(
-        &json!({"params":binding.params}),
-        &read(&local(&path, &m.schema)?)?,
-    )?)?;
-    Ok((path, m, params))
-}
-
-pub fn validate_resident(
-    binding: &axile_storage::resident::Binding,
-    kind: &str,
-    broker: &str,
-    model: &str,
-) -> Result<()> {
-    resident_manifest(binding, kind, broker, model).map(drop)
 }
 
 fn check(key: &str, v: &Value, s: &Value) -> Result<()> {
@@ -277,11 +260,10 @@ fn check(key: &str, v: &Value, s: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn params(config: &Value, schema: &Value) -> Result<Vec<u8>> {
+fn params(mut data: Value, schema: &Value) -> Result<Value> {
     let properties = schema["properties"]
         .as_object()
         .ok_or_else(|| Error::invalid("插件参数缺少 properties"))?;
-    let mut data = config["params"].clone();
     if data.is_null() {
         data = json!({})
     }
@@ -308,7 +290,7 @@ fn params(config: &Value, schema: &Value) -> Result<Vec<u8>> {
             }
         }
     }
-    Ok(serde_json::to_vec(&data)?)
+    Ok(data)
 }
 
 pub struct Plan {
@@ -325,139 +307,166 @@ pub struct Plan {
 // Mutable plugin data is owned by a single Instance and never shared.
 unsafe impl Send for Plan {}
 unsafe impl Sync for Plan {}
-impl Plan {
-    pub fn resident(
-        binding: &axile_storage::resident::Binding,
-        kind: &str,
-        broker: &str,
-        model: &str,
-    ) -> Result<Arc<Self>> {
-        let (path, m, params) = resident_manifest(binding, kind, broker, model)?;
-        if m.language != "python" {
-            return Self::open(&path, m, &json!({"params":params}), broker).map(Arc::new);
-        }
-        let source = local(&path, &m.library)?.canonicalize()?;
-        if source.extension().is_none_or(|e| e != "py")
-            || source.parent() != path.canonicalize()?.parent()
-        {
-            return Err(Error::invalid("Python 常驻插件必须是清单同目录的 .py 文件"));
-        }
-        let adapter = ADAPTER_PATH
-            .read()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| Error::invalid("未安装 Python 适配器"))?
-            .join("plugin.json");
-        let doc = read(&adapter)?;
-        if doc["enabled"] == false || doc["id"] != ADAPTER {
-            return Err(Error::invalid("Python 适配器已停用或损坏"));
-        }
-        let config = json!({"params":{"method":m.id,"params":params,"broker":broker,"model":model,
-            "resident":{"source":source,"version":m.version}}});
-        let mut plan = Self::load(
-            &adapter,
-            serde_json::from_value(doc)?,
-            "*",
-            &config,
-            broker,
-            model,
-        )?;
-        plan.identity = json!({"id":m.id,"version":m.version,"abi":ABI,"implementation":"python"});
-        Ok(Arc::new(plan))
-    }
-    /// Both account and replay must resolve an actual plugin before launching a leg.
-    pub fn execution(config: &Value, broker: &str, model: &str) -> Result<Arc<Self>> {
-        if let Some(plan) = Self::resolve(config, broker, model)? {
-            return Ok(plan);
-        }
-        let path = ADAPTER_PATH
-            .read()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| Error::invalid("Python 算法适配器尚未安装"))?
-            .join("plugin.json");
-        let doc = read(&path)?;
-        if doc["enabled"] == false || doc["id"] != ADAPTER || doc["method"] != "*" {
-            return Err(Error::invalid("无效或停用的 Python 算法适配器"));
-        }
-        let m = serde_json::from_value(doc)?;
-        let input = json!({"params":{"method":config["method"],"params":config["params"],"broker":broker,"model":model}});
-        Self::load(&path, m, "*", &input, broker, model)
-            .map(Arc::new)
-            .map_err(|e| Error::invalid(format!("{ADAPTER} ({}): {}", path.display(), e.message)))
+// 仅在一次调仓或一次账户配置内共享。每种参数单独初始化，不持有目录锁执行插件代码。
+type PlanCell = Arc<OnceLock<Result<Arc<Plan>>>>;
+#[derive(Default)]
+pub struct Batch {
+    catalog: OnceLock<Result<Catalog>>,
+    adapter: OnceLock<Result<Manifest>>,
+    plans: Mutex<HashMap<(Value, String, String), PlanCell>>,
+}
+impl Batch {
+    fn catalog(&self) -> Result<&Catalog> {
+        self.catalog
+            .get_or_init(discover)
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
-    pub fn resolve(config: &Value, broker: &str, model: &str) -> Result<Option<Arc<Self>>> {
+    fn cached(
+        &self,
+        key: Value,
+        broker: &str,
+        model: &str,
+        load: impl FnOnce() -> Result<Arc<Plan>>,
+    ) -> Result<Arc<Plan>> {
+        let cell = self
+            .plans
+            .lock()
+            .unwrap()
+            .entry((key, broker.into(), model.into()))
+            .or_default()
+            .clone();
+        cell.get_or_init(load).clone()
+    }
+
+    pub fn resident(
+        &self,
+        b: &Binding,
+        mode: Mode,
+        broker: &str,
+        model: &str,
+    ) -> Result<Arc<Plan>> {
+        let key = json!([mode, b.plugin, b.params]);
+        self.cached(key, broker, model, || {
+            let (m, values) = resident(self.catalog()?, b, mode, broker, model)?;
+            if m.language != "python" {
+                return Plan::open(m, values).map(Arc::new);
+            }
+            let source = local(&m.path, &m.library)?.canonicalize()?;
+            if source.extension().is_none_or(|e| e != "py")
+                || source.parent() != m.path.canonicalize()?.parent()
+            {
+                return Err(Error::invalid("Python 常驻插件必须是清单同目录的 .py 文件"));
+            }
+            let input = json!({
+                "method":m.id, "params":values, "resident":{"source":source,"version":m.version}
+            });
+            let mut plan = self.python(input, broker, model)?;
+            plan.identity = json!({
+                "id":m.id, "version":m.version, "abi":ABI, "implementation":"python"
+            });
+            Ok(Arc::new(plan))
+        })
+    }
+
+    pub fn execution(&self, config: &Value, broker: &str, model: &str) -> Result<Arc<Plan>> {
+        self.cached(config.clone(), broker, model, || {
+            if let Some(plan) = self.resolve(config, broker, model)? {
+                return Ok(plan);
+            }
+            let input = json!({"method":config["method"],"params":config["params"]});
+            self.python(input, broker, model).map(Arc::new)
+        })
+    }
+
+    pub fn resolve(&self, config: &Value, broker: &str, model: &str) -> Result<Option<Arc<Plan>>> {
         let method = config["method"]
             .as_str()
             .ok_or_else(|| Error::invalid("缺少算法名称"))?;
+        let builtin = match method {
+            "SINGLE-MAKER" => Some(BUILTIN),
+            "TWAP" => Some(TWAP),
+            _ => None,
+        };
         let implementation = match config.get("implementation") {
-            None if matches!(method, "SINGLE-MAKER" | "TWAP") => "native",
-            None => return Ok(None),
+            None => builtin.unwrap_or("python"),
+            Some(v) if v == "native" => builtin.unwrap_or("native"),
             Some(v) => v
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| Error::invalid("无效算法实现"))?,
         };
         if implementation == "python" {
-            if matches!(method, "SINGLE-MAKER" | "TWAP") {
+            if builtin.is_some() {
                 return Err(Error::invalid(format!(
                     "{method} 仅提供原生实现，请移除 implementation: python"
                 )));
             }
             return Ok(None);
         }
-        let mut found = discover()?;
-        let id = match implementation {
-            "native" if method == "SINGLE-MAKER" => BUILTIN.to_owned(),
-            "native" if method == "TWAP" => TWAP.to_owned(),
-            "native" => {
-                let matches = found
-                    .iter()
-                    .filter(|(_, (_, m))| compatible(m, method, broker, model).is_ok())
-                    .map(|(id, _)| id.clone())
-                    .collect::<Vec<_>>();
-                if matches.len() != 1 {
+        let found = self.catalog()?;
+        let compatible = |m: &Manifest| m.compatible("algorithm", Some(method), broker, model);
+        let m = if implementation == "native" {
+            let mut options = found.values().filter(|m| compatible(m).is_ok());
+            match (options.next(), options.next()) {
+                (Some(m), None) => m,
+                _ => {
                     return Err(Error::invalid(format!(
                         "{method} 需要唯一的原生实现，请指定插件 ID"
-                    )));
+                    )))
                 }
-                matches[0].clone()
             }
-            id => id.to_owned(),
+        } else {
+            let id = implementation;
+            let m = found
+                .get(id)
+                .ok_or_else(|| Error::invalid(format!("{method}: 找不到原生插件 {id}")))?;
+            compatible(m)?;
+            m
         };
-        let (path, m) = found
-            .remove(&id)
-            .ok_or_else(|| Error::invalid(format!("{method}: 找不到原生插件 {id}")))?;
-        Self::load(&path, m, method, config, broker, model)
+        Plan::task(m, config, broker)
             .map(|p| Some(Arc::new(p)))
-            .map_err(|e| Error::invalid(format!("{id} ({}): {}", path.display(), e.message)))
+            .map_err(|e| Error::invalid(format!("{} ({}): {}", m.id, m.path.display(), e.message)))
     }
-    fn load(
-        path: &Path,
-        m: Manifest,
-        method: &str,
-        config: &Value,
-        broker: &str,
-        model: &str,
-    ) -> Result<Self> {
-        compatible(&m, method, broker, model)?;
-        Self::open(path, m, config, broker)
+
+    fn python(&self, mut input: Value, broker: &str, model: &str) -> Result<Plan> {
+        let m = self
+            .adapter
+            .get_or_init(|| {
+                let path = ADAPTER_PATH
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .ok_or_else(|| Error::invalid("Python 算法适配器尚未安装"))?
+                    .join("plugin.json");
+                Manifest::read(&path)?
+                    .filter(|m| m.id == ADAPTER)
+                    .ok_or_else(|| Error::invalid("无效或停用的 Python 算法适配器"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        m.compatible("algorithm", Some("*"), broker, model)?;
+        input["broker"] = json!(broker);
+        input["model"] = json!(model);
+        Plan::open(m, params(input, m.schema()?)?)
     }
-    fn open(path: &Path, m: Manifest, config: &Value, broker: &str) -> Result<Self> {
+}
+
+impl Plan {
+    fn task(m: &Manifest, config: &Value, broker: &str) -> Result<Self> {
         if broker == "sim"
             && config["volume_available"] == false
             && m.required.iter().any(|c| c == "volume")
         {
             return Err(Error::invalid("回放行情缺少 volume"));
         }
-        let mut schema = read(&local(path, &m.schema)?)?;
+        let mut schema = m.schema()?.clone();
         if m.id == BUILTIN {
             schema["additionalProperties"] = json!(false);
         }
-        let params = params(config, &schema)?;
+        let p = params(config["params"].clone(), &schema)?;
         if m.id == BUILTIN && broker == "sim" {
-            let p: Value = serde_json::from_slice(&params)?;
             let key = if config["side"] == "sell" {
                 "close_order_type"
             } else {
@@ -470,8 +479,12 @@ impl Plan {
                 return Err(Error::invalid(format!("现金仿真只支持限价单，请检查 {key}、on_missing_book 和 market_fallback_enabled")));
             }
         }
+        Self::open(m, p)
+    }
+    fn open(m: &Manifest, values: Value) -> Result<Self> {
+        let params = serde_json::to_vec(&values)?;
         let file = local(
-            path,
+            &m.path,
             &format!(
                 "{}{}{}",
                 std::env::consts::DLL_PREFIX,

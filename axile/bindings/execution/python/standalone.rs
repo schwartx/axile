@@ -110,7 +110,9 @@ impl StandaloneExecution {
         }
         let value =
             serde_json::from_str(config).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let plan = native::Plan::execution(&value, "sim", "directional").map_err(to_py)?;
+        let plan = native::Batch::default()
+            .execution(&value, "sim", "directional")
+            .map_err(to_py)?;
         let identity = plan.identity.to_string();
         self.plan = Some(plan);
         Ok(identity)

@@ -12,10 +12,7 @@ mod recording;
 mod slot;
 pub use super::timing::Timer;
 
-use super::execution::{
-    driver::Leg,
-    native::task::{Task, Yield},
-};
+use super::execution::{driver::Leg, native::task::Yield};
 use super::{clock::Clock, execution::feed::SharedFeed, price::PriceData, Account, Error, Result};
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
@@ -240,89 +237,18 @@ struct Context {
 #[derive(Default)]
 struct Registry {
     bindings: BTreeMap<String, host::Entry>,
-    live: BTreeMap<String, Vec<Arc<Instance>>>,
-}
-
-enum Instance {
-    Task(Arc<Leg>, Mutex<Option<Box<Task>>>),
-    Callback(Arc<Slot>, Mutex<plugin::Adapter>),
-}
-
-impl Instance {
-    fn api(&self) -> &TradingApi {
-        match self {
-            Self::Task(leg, _) => &leg.api,
-            Self::Callback(slot, _) => &slot.api,
-        }
-    }
-    fn slot(&self) -> Option<&Arc<Slot>> {
-        match self {
-            Self::Callback(s, _) => Some(s),
-            _ => None,
-        }
-    }
-    fn feed(&self) -> Option<SharedFeed> {
-        match self {
-            Self::Task(leg, _) => Some(leg.feed.clone()),
-            _ => None,
-        }
-    }
-}
-
-impl Drop for Instance {
-    fn drop(&mut self) {
-        if let Self::Task(leg, task) = self {
-            if let Some(t) = task.get_mut().unwrap_or_else(|e| e.into_inner()) {
-                t.stop(leg);
-            }
-            leg.feed.lock().unwrap().close();
-        }
-    }
+    tasks: BTreeMap<String, Arc<Leg>>,
 }
 
 impl Registry {
-    fn register(&mut self, instance: Instance) -> Result<Arc<Instance>> {
-        let api = instance.api();
-        let group = self.live.entry(api.owner().symbol.clone()).or_default();
-        if group
-            .iter()
-            .any(|i| i.api().leg().is_some() == api.leg().is_some())
-        {
-            return Err(Error::busy("合约已有同类运行实例"));
-        }
-        let instance = Arc::new(instance);
-        group.push(instance.clone());
-        Ok(instance)
-    }
-
-    fn remove(&mut self, api: &TradingApi) {
-        let key = &api.owner().symbol;
-        let Some(group) = self.live.get_mut(key) else {
-            return;
-        };
-        group.retain(|i| {
-            if i.api().owner().instance != api.owner().instance {
-                return true;
-            }
-            // 运行中的回调仍持有实例引用，摘除时必须同步撤权。
-            if let Some(s) = i.slot() {
-                s.stop();
-            }
-            false
-        });
-        if group.is_empty() {
-            self.live.remove(key);
-        }
-    }
-
     fn slot(&self, symbol: &str) -> Option<&Arc<Slot>> {
-        self.live.get(symbol)?.iter().find_map(|i| i.slot())
+        self.bindings.get(symbol)?.slot.as_ref()
     }
     fn slots(&self) -> impl Iterator<Item = &Arc<Slot>> {
-        self.live.values().flatten().filter_map(|i| i.slot())
+        self.bindings.values().filter_map(|e| e.slot.as_ref())
     }
     fn feed(&self, symbol: &str) -> Option<SharedFeed> {
-        self.live.get(symbol)?.iter().find_map(|i| i.feed())
+        Some(self.tasks.get(symbol)?.feed.clone())
     }
 }
 
@@ -343,7 +269,7 @@ impl Account {
         &self,
         saved: Option<Checkpoint>,
         plugin: plugin::Adapter,
-    ) -> Result<Instance> {
+    ) -> Result<Arc<Slot>> {
         let assignment = &plugin.assignment;
         let role = if assignment.base.is_some() {
             Role::Enhancement
@@ -381,7 +307,7 @@ impl Account {
             Timer::at(timer.due_us, timer.expires_us)?;
         }
         let api = TradingApi::assigned(assignment.owner.clone(), assignment.contract());
-        let slot = Arc::new(Slot {
+        Ok(Arc::new(Slot {
             ledger: self.ledger.clone(),
             schedule: self.market_schedule,
             state: Mutex::new(State::new(checkpoint, &api, plugin.binding.paused)),
@@ -390,8 +316,8 @@ impl Account {
             revoked: Notify::new(),
             wake: self.plugins.wake.clone(),
             dirty: self.plugins.dirty.clone(),
-        });
-        Ok(Instance::Callback(slot, Mutex::new(plugin)))
+            plugin: Mutex::new(plugin),
+        }))
     }
 }
 

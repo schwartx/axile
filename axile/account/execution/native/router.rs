@@ -8,16 +8,16 @@ use crate::runtime::{
     price::{validation::Validation, PriceData},
     Error, Result,
 };
-use axile_accounting::engine::{Intent, OrderView, PositionView, Watch};
+use axile_accounting::engine::{Intent, OrderView, PositionView, TradingPermission, Watch};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 
-impl Execution for Arc<Leg> {
+impl Execution for &Leg {
     fn now(&self) -> f64 {
-        Leg::now(self)
+        self.run.control.clock.monotonic()
     }
     fn timer_deadline(&self, when: crate::runtime::timing::When) -> Result<f64> {
         let account = self.run.broker.account()?;
@@ -25,14 +25,7 @@ impl Execution for Arc<Leg> {
         when.deadline(account.market_schedule, self.symbol(), us, mono)
     }
     fn position(&self) -> Result<PositionView> {
-        if self.direct() {
-            return Ok((
-                Some(self.holdings()?),
-                Default::default(),
-                Default::default(),
-            ));
-        }
-        Ok(Leg::position(self)?)
+        Ok(position(self)?.1)
     }
     fn order(&self, h: u64) -> Result<OrderView> {
         Ok(self
@@ -97,7 +90,19 @@ impl Execution for Arc<Leg> {
         data.ok_or_else(|| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", "缺少行情快照"))
     }
     fn send(&mut self, intent: Intent, deadline: Option<f64>, q: Option<PriceData>) -> Result<u64> {
-        self.request(intent, deadline, q)
+        // 在放开 Feed 前把本次委托的决策快照绑定到票据。
+        let engine = &self.run.engine;
+        let mut feed = self.feed.lock().unwrap();
+        let ticket = self.api.request(
+            &mut engine.driver(),
+            &mut engine.ledger.lock(),
+            intent,
+            deadline,
+        )?;
+        if let Some(quote) = q {
+            feed.remember(ticket, quote);
+        }
+        Ok(ticket)
     }
     fn withdraw(&mut self, ticket: u64) {
         self.api.withdraw(&mut self.run.engine.driver(), ticket);
@@ -131,6 +136,24 @@ impl Execution for Arc<Leg> {
     }
 }
 
+// 启动元数据和首个仓位快照使用同一次授权判断。
+fn position(leg: &Leg) -> Result<(bool, PositionView)> {
+    let engine = &leg.run.engine;
+    let driver = engine.driver();
+    let book = engine.ledger.lock();
+    let direct = matches!(leg.api.permission(&driver)?, TradingPermission::Direct(_));
+    let view = if direct {
+        (
+            Some(leg.api.position(&driver, &book)?),
+            Default::default(),
+            Default::default(),
+        )
+    } else {
+        driver.strategy_position(&book, &leg.run.key, leg.command.leg)?
+    };
+    Ok((direct, view))
+}
+
 fn enable_market(leg: &Leg) -> Result<()> {
     if leg.feed.lock().unwrap().open_market() {
         leg.run
@@ -143,8 +166,7 @@ fn enable_market(leg: &Leg) -> Result<()> {
 #[derive(Default)]
 pub struct Plans {
     plans: Mutex<HashMap<String, Arc<Plan>>>,
-    // Freeze a resolved implementation for every symbol using this configuration.
-    cache: Mutex<HashMap<(Value, String, String), Arc<Plan>>>,
+    batch: super::Batch,
     memory: Mutex<HashMap<String, Value>>,
 }
 impl Plans {
@@ -155,20 +177,12 @@ impl Plans {
         broker: &str,
         model: &str,
     ) -> Result<bool> {
-        let key = (config.clone(), broker.to_owned(), model.to_owned());
-        let cached = self.cache.lock().unwrap().get(&key).cloned();
-        let plan = if let Some(plan) = cached {
-            plan
-        } else {
-            let plan = Plan::execution(config, broker, model)?;
-            self.cache.lock().unwrap().insert(key, plan.clone());
-            plan
-        };
+        let plan = self.batch.execution(config, broker, model)?;
         let exercise = plan.exercise;
         self.plans.lock().unwrap().insert(symbol.into(), plan);
         Ok(exercise)
     }
-    pub(in crate::runtime) fn start(&self, leg: &mut Arc<Leg>) -> Result<Task> {
+    pub(in crate::runtime) fn start(&self, mut leg: &Leg) -> Result<Task> {
         let plan = self.plans.lock().unwrap().get(leg.symbol()).cloned();
         let Some(plan) = plan else {
             return Err(Error::invalid("算法插件尚未准备"));
@@ -181,17 +195,18 @@ impl Plans {
         }
         let inputs = &leg.run.inputs;
         let rules = pricing::rules(inputs.trade_rules.get(leg.symbol()), inputs.quantity);
+        let (direct, setup) = position(leg)?;
         let mut task = Task::start(
             plan,
             leg.symbol(),
             &serde_json::to_vec(&rules)?,
             leg.tick_size().unwrap_or_default(),
-            Execution::position(leg)?,
+            setup,
         )?;
         if let Some(memory) = self.memory.lock().unwrap().get(leg.symbol()) {
             task.memory = memory.clone();
         }
-        task.attach(leg)?;
+        task.attach(leg, direct)?;
         Ok(task)
     }
     pub(in crate::runtime) fn save(&self, symbol: &str, memory: Value) {

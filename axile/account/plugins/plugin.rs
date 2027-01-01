@@ -1,6 +1,6 @@
 //! 语言适配只做事件与命令的编解码。同一实例的原生调用串行执行。
 use super::{
-    host::{kind, Assignment},
+    host::Assignment,
     trading::{Command, Port},
     *,
 };
@@ -13,22 +13,29 @@ pub(super) struct Adapter {
     account: Weak<Account>,
     pub(super) assignment: Arc<Assignment>,
     pub(super) binding: Binding,
+    batch: Option<Arc<native::Batch>>,
     instance: Option<native::Instance>,
 }
 
 impl Adapter {
-    pub fn new(account: Weak<Account>, assignment: Arc<Assignment>, binding: Binding) -> Self {
+    pub fn new(
+        account: Weak<Account>,
+        assignment: Arc<Assignment>,
+        binding: Binding,
+        batch: Arc<native::Batch>,
+    ) -> Self {
         Self {
             account,
             assignment,
             binding,
+            batch: Some(batch),
             instance: None,
         }
     }
     fn load(&mut self, a: &Account) -> Result<()> {
-        if self.instance.is_some() {
+        let Some(batch) = self.batch.take() else {
             return Ok(());
-        }
+        };
         let broker = a.broker()?;
         let model = broker.state()?.parameter_model;
         let mode = if self.assignment.base.is_some() {
@@ -36,7 +43,7 @@ impl Adapter {
         } else {
             Mode::Strategy
         };
-        let plan = native::Plan::resident(&self.binding, kind(mode), a.plugin.id(), &model)?;
+        let plan = batch.resident(&self.binding, mode, a.plugin.id(), &model)?;
         let rules = json!({"mode":mode,"broker":a.plugin.id(),"model":model,"owner":self.assignment.owner,
             "plugin":plan.identity,"base":self.assignment.base,"max_order":self.binding.max_order,
             "max_position":self.binding.max_position,"max_add":self.binding.max_add,"max_reduce":self.binding.max_reduce});
@@ -256,7 +263,8 @@ impl Adapter {
 impl Drop for Adapter {
     fn drop(&mut self) {
         if let Some(a) = self.account.upgrade() {
-            if let Some(plugin) = self.instance.take() {
+            let plugin = (self.instance.take(), self.batch.take());
+            if plugin.0.is_some() || plugin.1.is_some() {
                 // 最后一个引用可能由登记表释放。不要在锁内调用外部 stop / destroy。
                 a.runtime.spawn_blocking(move || drop(plugin));
             }

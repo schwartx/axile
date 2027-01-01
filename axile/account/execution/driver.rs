@@ -4,9 +4,7 @@ use crate::runtime::{
     quota::{counters::Counters, session::Session},
     Account, Error, Result,
 };
-use axile_accounting::engine::{
-    Action, Command, Failure, OrderRequest, Reply, Start, TradingPermission,
-};
+use axile_accounting::engine::{Action, Command, Failure, Reply, Start};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -52,81 +50,22 @@ pub struct Leg {
     pub run: Arc<Run>,
     pub command: Arc<Command>,
     pub feed: super::feed::SharedFeed,
+    pub(in crate::runtime) task: Mutex<Option<super::native::task::Task>>,
 }
 
-impl Leg {
-    /// Deadlines use the account's monotonic clock, including during offline runs.
-    pub fn now(&self) -> f64 {
-        self.run.control.clock.monotonic()
-    }
-
-    pub fn direct(&self) -> bool {
-        matches!(
-            self.api.permission(&self.run.engine.driver()),
-            Ok(TradingPermission::Direct(_))
-        )
-    }
-
-    pub fn holdings(
-        &self,
-    ) -> axile_accounting::resident::LedgerResult<axile_accounting::resident::PositionQuantities>
-    {
-        let engine = &self.run.engine;
-        self.api.position(&engine.driver(), &engine.ledger.lock())
-    }
-
-    // Keep the feed locked until the driver ticket and its decision are visible together.
-    pub(super) fn request(
-        &self,
-        intent: Intent,
-        deadline: Option<f64>,
-        decision: Option<super::price::PriceData>,
-    ) -> Result<u64> {
-        let engine = &self.run.engine;
-        let mut feed = self.feed.lock().unwrap();
-        let ticket = self.api.request(
-            &mut engine.driver(),
-            &mut engine.ledger.lock(),
-            intent,
-            deadline,
-        )?;
-        if let Some(decision) = decision {
-            feed.remember(ticket, decision);
+impl Drop for Leg {
+    fn drop(&mut self) {
+        if let Some(mut task) = self
+            .task
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            task.stop(&mut &*self);
         }
-        Ok(ticket)
-    }
-
-    fn decision_quote(&self) -> Result<super::price::PriceData> {
-        self.run
-            .engine
-            .quotes
-            .get(self.symbol())
-            .ok_or_else(|| Error::unavailable("执行缺少行情快照"))
-    }
-
-    /// 自主实例显式给出买卖和开平，仍由 Feed 绑定行情证据、唤醒原执行器。
-    pub fn submit_order(&self, order: OrderRequest, deadline: Option<f64>) -> Result<u64> {
-        let ticket = self.request(
-            Intent::Direct(order),
-            deadline,
-            Some(self.decision_quote()?.into()),
-        )?;
-        self.run.control.wake.notify_one();
-        Ok(ticket)
-    }
-
-    /// 调仓和独立减仓算法读取本腿进度。
-    pub fn position(
-        &self,
-    ) -> axile_accounting::resident::LedgerResult<axile_accounting::engine::PositionView> {
-        let engine = &self.run.engine;
-        engine
-            .driver()
-            .strategy_position(&engine.ledger.lock(), &self.run.key, self.command.leg)
+        self.feed.lock().unwrap().close();
     }
 }
-
-use axile_accounting::engine::{Intent, QuoteRequest};
 
 impl Run {
     pub fn require_market_trades(&self, symbol: &str) -> Result<()> {
@@ -154,10 +93,6 @@ impl Run {
         }
         Ok(())
     }
-
-    pub fn id(&self) -> &str {
-        &self.key
-    }
 }
 
 impl Leg {
@@ -166,33 +101,8 @@ impl Leg {
             .terms
             .tick
     }
-    pub fn execution_id(&self) -> &str {
-        self.run.id()
-    }
-
     pub fn symbol(&self) -> &str {
         &self.command.symbol
-    }
-
-    /// Freeze the quote used for the host decision with its order intent.
-    pub fn submit(
-        &self,
-        decide: impl FnOnce(&Value, &Value) -> Result<QuoteRequest>,
-    ) -> Result<u64> {
-        let quote = self.decision_quote()?;
-        let order = decide(
-            super::planning::algorithm(&self.run, self.symbol())?,
-            &quote.payload(),
-        )?;
-        let ticket = self.request(Intent::Submit(order), None, Some(quote))?;
-        self.run.control.wake.notify_one();
-        Ok(ticket)
-    }
-
-    pub fn cancel(&self, handle: u64, deadline: f64) -> Result<u64> {
-        let ticket = self.request(Intent::Cancel(handle), Some(deadline), None)?;
-        self.run.control.wake.notify_one();
-        Ok(ticket)
     }
 
     pub fn finish(&self, failure: Option<Failure>) {
@@ -477,7 +387,7 @@ impl Run {
     }
     pub(super) fn execute(run: &Arc<Self>, account: &Account) -> Result<()> {
         let engine = &run.engine;
-        let key = run.id();
+        let key = run.key.as_str();
         run.trace_owner(engine.owner);
         engine
             .risk
@@ -500,7 +410,7 @@ impl Run {
             }
             result
         });
-        account.plugins.release(Some(engine.owner));
+        account.plugins.release(engine.owner);
         if run.market_stream.is_some() {
             account
                 .mark_pending

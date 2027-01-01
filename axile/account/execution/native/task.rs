@@ -89,10 +89,14 @@ impl Task {
             memory: json!({}),
         })
     }
-    pub(super) fn attach(&mut self, leg: &crate::runtime::execution::driver::Leg) -> Result<()> {
+    pub(super) fn attach(
+        &mut self,
+        leg: &crate::runtime::execution::driver::Leg,
+        direct: bool,
+    ) -> Result<()> {
         self.instance.register(leg.run.control.wake.clone());
         if let Some((_, Payload::Data(meta))) = self.ready.front_mut() {
-            meta["direct"] = json!(leg.direct());
+            meta["direct"] = json!(direct);
             meta["leg"] = json!(leg.command.leg);
             meta["stock_session"] = json!(leg
                 .run

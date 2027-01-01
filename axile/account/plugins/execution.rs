@@ -1,25 +1,28 @@
 //! Driver 和账户时钟只提供输入。实例串行推进到下一个等待点，空闲时不占用线程。
 use super::*;
 use crate::runtime::execution::{driver::Run, feed::Feed, native::task};
-use axile_accounting::engine::{Command, Notice};
+use axile_accounting::engine::{Command, Notice, PluginInstanceId};
 use std::collections::HashMap;
 
-impl Instance {
-    fn owner(&self) -> Option<u64> {
-        match self {
-            Self::Task(leg, _) => Some(leg.run.engine.owner),
-            Self::Callback(..) => None,
-        }
-    }
+enum Instance {
+    Task(Arc<Leg>),
+    Callback(Arc<Slot>),
+}
 
+impl Instance {
     // 只收输入，不执行插件。返回首条有效回执的次序，定时和自主唤醒排在回执之后。
-    fn poll(&self, notices: &[(usize, &Notice)], next: &mut Option<i64>) -> Option<usize> {
+    fn poll(
+        &self,
+        inputs: &HashMap<PluginInstanceId, Vec<(usize, &Notice)>>,
+        next: &mut Option<i64>,
+    ) -> Option<usize> {
         let mut rank = usize::MAX;
         let ready = match self {
-            Self::Task(leg, state) => {
-                let mut state = state.lock().unwrap();
+            Self::Task(leg) => {
+                let mut state = leg.task.lock().unwrap();
                 let task = state.as_mut()?;
-                for &(index, notice) in notices {
+                for &(index, notice) in inputs.get(&leg.api.owner().instance).into_iter().flatten()
+                {
                     if task.accept(notice) {
                         leg.feed.lock().unwrap().forget(notice.ticket);
                         rank = rank.min(index);
@@ -27,20 +30,33 @@ impl Instance {
                 }
                 task.ready()
             }
-            Self::Callback(slot, _) => slot.poll(next),
+            Self::Callback(slot) => slot.poll(next),
         };
         ready.then_some(rank)
     }
 }
 
 impl Registry {
-    fn instances(&self, owner: Option<u64>) -> Vec<Arc<Instance>> {
-        self.live
-            .values()
-            .flatten()
-            .filter(|i| i.owner() == owner)
-            .cloned()
-            .collect()
+    fn instances(&self, owner: Option<u64>) -> Vec<Instance> {
+        match owner {
+            Some(id) => self
+                .tasks
+                .values()
+                .filter(|l| l.run.engine.owner == id)
+                .cloned()
+                .map(Instance::Task)
+                .collect(),
+            None => self.slots().cloned().map(Instance::Callback).collect(),
+        }
+    }
+    fn remove_task(&mut self, leg: &Arc<Leg>) {
+        if self
+            .tasks
+            .get(leg.symbol())
+            .is_some_and(|l| Arc::ptr_eq(l, leg))
+        {
+            self.tasks.remove(leg.symbol());
+        }
     }
 }
 
@@ -53,27 +69,32 @@ impl Runtime {
             command,
             api,
             feed,
+            task: Mutex::default(),
         });
-        let instance = self
-            .registry()
-            .register(Instance::Task(leg, Mutex::default()))?;
-        self.drive(&instance)
+        {
+            let mut registry = self.registry();
+            if registry.tasks.contains_key(leg.symbol()) {
+                return Err(Error::busy("合约已有运行任务"));
+            }
+            registry.tasks.insert(leg.symbol().into(), leg.clone());
+        }
+        self.drive(Instance::Task(leg))
     }
 
-    fn drive(&self, instance: &Instance) -> Result<()> {
+    fn drive(&self, instance: Instance) -> Result<()> {
         match instance {
-            Instance::Task(leg, task) => {
-                let mut state = task.lock().unwrap();
-                let mut host = leg.clone();
+            Instance::Task(leg) => {
+                let mut state = leg.task.lock().unwrap();
+                let mut host = leg.as_ref();
                 let t = match state.as_mut() {
                     Some(t) => t,
                     None => {
                         let started = leg
                             .run
                             .algorithms
-                            .start(&mut host)
-                            .inspect_err(|_| self.registry().remove(&leg.api))?;
-                        state.insert(Box::new(started))
+                            .start(host)
+                            .inspect_err(|_| self.registry().remove_task(&leg))?;
+                        state.insert(started)
                     }
                 };
                 let _trace =
@@ -84,15 +105,15 @@ impl Runtime {
                 leg.run.algorithms.save(leg.symbol(), t.memory.clone());
                 // 失败也要立即注销唤醒和挂起票据，不能等其他合约的柜台请求收尾。
                 if !matches!(result, Ok(Yield::Pending)) {
-                    self.registry().remove(&leg.api);
+                    self.registry().remove_task(&leg);
                 }
                 match result? {
                     Yield::Pending => leg.run.control.wake.notify_one(),
                     Yield::Finished(issue) => leg.finish(issue),
                 }
             }
-            Instance::Callback(slot, plugin) => {
-                let mut plugin = plugin.lock().unwrap();
+            Instance::Callback(slot) => {
+                let mut plugin = slot.plugin.lock().unwrap();
                 if let Err(e) = task::run_ready(|| slot.deliver(&mut plugin)) {
                     slot.fail(e.message);
                 }
@@ -115,8 +136,7 @@ impl Runtime {
         let instances = self.registry().instances(owner);
         let mut ready = Vec::new();
         for instance in instances {
-            let batch = inputs.get(&instance.api().owner().instance);
-            if let Some(rank) = instance.poll(batch.map_or(&[], Vec::as_slice), &mut next) {
+            if let Some(rank) = instance.poll(&inputs, &mut next) {
                 ready.push((rank, instance));
             }
         }
@@ -126,23 +146,22 @@ impl Runtime {
         for (_, instance) in ready {
             // Driver 必须等本批执行完，账户时钟必须能继续撤权、处理其他实例。
             if owner.is_some() {
-                self.drive(&instance)?;
+                self.drive(instance)?;
             } else {
                 let runtime = self.clone();
-                tokio::task::spawn_blocking(move || runtime.drive(&instance));
+                tokio::task::spawn_blocking(move || runtime.drive(instance));
             }
         }
         Ok(next)
     }
 
-    pub(in crate::runtime) fn release(&self, owner: Option<u64>) {
-        let mut registry = self.registry();
-        let instances = registry.instances(owner);
-        for i in &instances {
-            registry.remove(i.api());
-        }
+    pub(in crate::runtime) fn release(&self, owner: u64) {
         // 析构可能回调交易引擎，先释放登记锁。
-        drop(registry);
+        let _retired: Vec<_> = self
+            .registry()
+            .tasks
+            .extract_if(.., |_, l| l.run.engine.owner == owner)
+            .collect();
     }
 
     pub(in crate::runtime) fn feed(&self, symbol: &str) -> Option<SharedFeed> {
@@ -152,10 +171,9 @@ impl Runtime {
     pub(in crate::runtime) fn volume_lost(&self, trades: bool) {
         let feeds = self
             .registry()
-            .live
+            .tasks
             .values()
-            .flatten()
-            .filter_map(|i| i.feed())
+            .map(|l| l.feed.clone())
             .collect::<Vec<_>>();
         for feed in feeds {
             feed.lock().unwrap().volume_lost(trades);

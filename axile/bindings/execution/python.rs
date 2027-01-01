@@ -153,7 +153,8 @@ fn plugin_paths(paths: Vec<std::path::PathBuf>) {
 fn resolve_native(config: &str, broker: &str, model: &str) -> PyResult<Option<String>> {
     let config: Value =
         serde_json::from_str(config).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let plan = axile_core::runtime::execution::native::Plan::resolve(&config, broker, model)
+    let plan = axile_core::runtime::execution::native::Batch::default()
+        .resolve(&config, broker, model)
         .map_err(|e| PyValueError::new_err(e.message))?;
     Ok(plan.map(|plan| String::from_utf8_lossy(&plan.params).into_owned()))
 }
