@@ -576,31 +576,16 @@ impl Group {
             self.log(now, format!("{id} 相对保护价无效，仅暂停该子单"));
         }
     }
-    pub fn fill(&mut self, now: i64, f: pb::ConditionalFill) {
-        if let Some(previous) = self
-            .fills
-            .iter()
-            .find(|p| p.trade_id == f.trade_id && p.order_id == f.order_id)
-        {
-            if previous.quantity != f.quantity
-                || previous.price != f.price
-                || previous.opening != f.opening
-            {
-                self.block(now, "同一成交回报内容冲突")
-            }
-            return;
-        }
-        if !valid(f.quantity)
-            || !valid(f.price)
-            || f.trade_id.is_empty()
-            || (if f.opening {
-                self.opened + f.quantity > self.entry_limit + EPS
-            } else {
-                f.quantity > self.pending.min(self.allocated()) + EPS
-            })
-        {
-            self.block(now, "成交身份或数量异常");
-            return;
+    // 账本已验证成交数量和价格，这里只约束本组获准认领的份额。
+    pub(super) fn fill(&mut self, now: i64, f: pb::ConditionalFill) -> bool {
+        let limit = if f.opening {
+            self.entry_limit - self.opened
+        } else {
+            self.pending.min(self.allocated())
+        };
+        if f.quantity > limit + EPS {
+            self.block(now, "成交数量超过保护组授权");
+            return false;
         }
         if f.opening {
             self.price_since = self.price_since.max(fill_ms(&f.time).unwrap_or(now));
@@ -613,23 +598,19 @@ impl Group {
             self.closed += f.quantity;
             self.pending = (self.pending - f.quantity).max(0.);
         }
+        let opening = f.opening;
+        let kind = if opening { "主单" } else { "退出" };
         self.log(
             now,
-            format!(
-                "{}成交 {} × {} · {}",
-                if f.opening { "主单" } else { "退出" },
-                f.quantity,
-                f.price,
-                f.trade_id
-            ),
+            format!("{kind}成交 {} × {} · {}", f.quantity, f.price, f.trade_id),
         );
         self.fills.push(f);
-        self.reprice(now);
-    }
-    pub fn entry_terminal(&mut self, now: i64) {
-        if self.entry_done {
-            return;
+        if opening {
+            self.reprice(now);
         }
+        true
+    }
+    pub(super) fn entry_terminal(&mut self, now: i64) {
         self.entry_done = true;
         for o in &mut self.orders {
             if o.kind == Kind::CancelEntry && o.state.active() {

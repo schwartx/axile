@@ -207,6 +207,13 @@ impl Session {
         self.reports.get(key).is_some_and(|r| r.missing)
     }
 
+    pub fn present(&self, key: &Key) -> Option<std::sync::RwLockReadGuard<'_, Order>> {
+        self.reports
+            .get(key)
+            .filter(|r| !r.missing)
+            .map(|r| r.order.read())
+    }
+
     pub fn is_terminal(&self, key: &Key) -> bool {
         self.reports
             .get(key)

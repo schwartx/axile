@@ -46,7 +46,7 @@ impl Order {
         volume == 0. || self.state.validate(volume, traded, self.replaced).is_ok()
     }
 
-    pub(crate) fn aligned(&self) -> bool {
+    pub fn aligned(&self) -> bool {
         self.gap().is_none()
     }
 

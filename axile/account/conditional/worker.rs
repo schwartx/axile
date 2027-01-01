@@ -209,7 +209,8 @@ impl Group {
     ) -> bool {
         let key = (self.symbol.clone(), id.to_owned());
         // 缺逐笔时无法确定这一帧对应的均价。整批保留到成交边界可信后再排序。
-        if opening && book.missing_trades(&key) {
+        let missing = book.missing_trades(&key);
+        if opening && missing {
             self.awaiting_fills = true;
             return false;
         }
@@ -222,6 +223,13 @@ impl Group {
         if opening && !prices.is_empty() {
             trades.sort_by_key(|(_, (_, time, ..), _)| model::fill_ms(time));
         }
+        // 账本已按委托关联和去重。重启后只需与本单已入组的审计逐笔比对。
+        let mut saved: HashMap<_, _> = self
+            .fills
+            .iter()
+            .filter(|f| f.order_id == id)
+            .map(|f| (f.trade_id.clone(), (f.opening, f.quantity, f.price)))
+            .collect();
         for ((_, day, exchange, trade), (order, time, quantity, price, _), info) in trades {
             if order != id
                 || info.weak_identity
@@ -231,6 +239,14 @@ impl Group {
                 self.block(now, "成交归属或方向未核清");
                 return false;
             }
+            let trade_id = format!("{day}/{exchange}/{trade}");
+            if let Some(prior) = saved.remove(&trade_id) {
+                if prior != (opening, quantity, price) {
+                    self.block(now, "同一成交回报内容冲突");
+                    return false;
+                }
+                continue;
+            }
             // 同批中较早的行情属于上一次成交均价，先判定它，再重算阈值。
             if opening && !prices.is_empty() {
                 let boundary = model::fill_ms(&time).unwrap_or(now);
@@ -239,50 +255,45 @@ impl Group {
                     self.evaluate(p.at, Some((p.stamp, p.price)));
                 }
             }
-            self.fill(
-                now,
-                pb::ConditionalFill {
-                    order_id: order,
-                    trade_id: format!("{day}/{exchange}/{trade}"),
-                    quantity,
-                    price,
-                    opening,
-                    time,
-                },
-            );
+            let fill = pb::ConditionalFill {
+                order_id: order,
+                trade_id,
+                quantity,
+                price,
+                opening,
+                time,
+            };
+            if !self.fill(now, fill) {
+                return false;
+            }
         }
-        let Some(row) = book.terminal_order(&key) else {
-            // 发送超时后取得真实在途回报才恢复跟踪。预登记编号本身不是柜台回执。
+        let Some(row) = book.session.present(&key) else {
+            return false;
+        };
+        let status = row.status();
+        if !row.terminal() {
+            // 预登记编号本身不是柜台回执。
             if self.unknown_send
-                && book.order(&key).is_some_and(|row| {
-                    matches!(
-                        row.status.as_str(),
-                        activity::PENDING | activity::PARTIALLY_FILLED
-                    ) && row.info.direction == expected
-                })
+                && row.info.direction == expected
+                && matches!(status, activity::PENDING | activity::PARTIALLY_FILLED)
             {
                 self.unknown_send = false;
                 self.log(now, format!("已核实在途委托 {id}"));
             }
             return false;
-        };
-        let sum: f64 = self
-            .fills
-            .iter()
-            .filter(|f| f.order_id == id && f.opening == opening)
-            .map(|f| f.quantity)
-            .sum();
-        if row.filled > sum + EPS {
+        }
+        if missing {
             self.awaiting_fills = true;
             return false;
         }
-        if row.info.direction != expected || (row.filled - sum).abs() > EPS {
+        if row.info.direction != expected || !row.aligned() || !saved.is_empty() {
             self.block(now, "委托终态与逐笔成交尚未核清");
             return false;
         }
+        self.unknown_send = false;
         // 整户清仓撤掉在途退出后，余量由清仓交接统一核定。拒单仍需单独核查。
-        let recalled = !self.clear_id.is_empty() && row.status == activity::CANCELED;
-        if !opening && row.status != activity::FILLED && !recalled && self.remaining() > EPS {
+        let recalled = !self.clear_id.is_empty() && status == activity::CANCELED;
+        if !opening && status != activity::FILLED && !recalled && self.remaining() > EPS {
             let reason = format!("退出委托 {id} 未全部成交，剩余 {} 待核对", self.remaining());
             self.log(now, &reason);
             self.exit_issue = Some(reason);
@@ -299,19 +310,14 @@ impl Group {
         prices: &mut VecDeque<Observation>,
     ) {
         self.awaiting_fills = false;
-        if let Some((id, _)) = &self.cancel_backoff {
-            if book
-                .terminal_order(&(self.symbol.clone(), id.clone()))
-                .is_some()
-            {
-                self.cancel_backoff = None;
-            }
-        }
+        let terminal = |key: &_| book.session.present(key).is_some_and(|r| r.terminal());
+        self.cancel_backoff
+            .take_if(|(id, _)| terminal(&(self.symbol.clone(), id.clone())));
         if let Some(id) = &self.uncertain_cancel {
             let key = (self.symbol.clone(), id.clone());
             if book.missing_trades(&key) {
                 self.awaiting_fills = true;
-            } else if book.terminal_order(&key).is_some() {
+            } else if terminal(&key) {
                 self.log(now, format!("已确认撤单终态 {id}"));
                 self.uncertain_cancel = None;
                 self.cancel_rejected = false;
@@ -323,19 +329,16 @@ impl Group {
                 return;
             }
             if self.collect(book, now, &self.parent.clone(), true, prices) {
-                self.unknown_send = false;
                 self.entry_terminal(now)
             }
         }
-        if let Some(intent) = self.exits.last().filter(|x| !x.terminal).cloned() {
-            let Some(id) = intent.order_id else {
+        if let Some(intent) = self.exits.last().filter(|x| !x.terminal) {
+            let Some(id) = intent.order_id.clone() else {
                 self.block(now, "退出委托回执未知，禁止重发");
                 return;
             };
-            let done = self.collect(book, now, &id, false, prices);
-            if done {
+            if self.collect(book, now, &id, false, prices) {
                 self.pending = 0.;
-                self.unknown_send = false;
                 self.exits.last_mut().unwrap().terminal = true
             }
             if self.closed > EPS && self.reason.is_empty() {

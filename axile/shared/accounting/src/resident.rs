@@ -738,10 +738,7 @@ impl Resident {
     }
 
     pub fn order(&self, key: &Key) -> Option<OrderRow> {
-        if self.session.missing(key) {
-            return None;
-        }
-        let mut row = self.session.get(key)?.row(key);
+        let mut row = self.session.present(key)?.row(key);
         self.session
             .activity
             .enrich(std::slice::from_mut(&mut row), &self.account);
