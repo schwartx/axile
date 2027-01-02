@@ -23,6 +23,11 @@ export const SIGNAL_STEPS: Step[] = [
   { path: '/setup/acct/signal?step=6', label: '确认' },
 ]
 
+export function accountSteps(steps: Step[], strategy: boolean) {
+  if (!strategy) return steps
+  return steps === SIGNAL_STEPS ? steps.filter((_, i) => i !== 4) : [steps[0], steps[1], steps[5]]
+}
+
 /** 由当前路径推断所属流程与步骤序号。组合新建不走向导（列表页弹层 → 编辑器）。 */
 export function flowOf(pathname: string, search = '', signalSelected = false): { flow: 'acct' | null; steps: Step[]; index: number } {
   if (pathname === SIGNAL_STEPS[1].path) {

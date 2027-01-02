@@ -12,6 +12,7 @@ name = "axile-validate"
 path = "../axile/main/validate.rs"
 
 [dependencies]
+axile-plugin-sys = { path = "../sdk/sys" }
 libc = "0.2"
 axile-broker-abi = { path = "../axile/brokers/abi" }
 libloading = { version = "0.8" }
@@ -34,7 +35,7 @@ axile-replay = { path = "../axile/shared/replay" }
 serde_json = { version = "1" }
 axile-accounting = { path = "../axile/shared/accounting" }
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 rust_decimal = { version = "1.42.1", default-features = false }
 
 [build-dependencies]

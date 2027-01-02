@@ -66,6 +66,9 @@ impl Error {
         self.details["requires_session_recovery"] == true
             || self.details.get("termination").is_some()
     }
+    pub fn interrupts_recovery(&self) -> bool {
+        self.interrupts_execution() || self.details["error_scope"] == "account_connection"
+    }
     pub fn reason(&self) -> Option<&str> {
         self.details["code"].as_str()
     }

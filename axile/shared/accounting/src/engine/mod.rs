@@ -6,7 +6,7 @@ mod orders;
 mod progress;
 mod reduction;
 mod trading;
-pub use reduction::{ExecutionRequest, Reduction};
+pub use reduction::ExecutionRequest;
 pub use trading::{
     OrderOwner, PluginInstanceId, PositionSide, TargetUpdate, TradingApi, TradingEvent,
     TradingPermission,
@@ -22,14 +22,14 @@ use crate::control::Risk;
 use crate::execution::same;
 use crate::resident::{invalid, runtime, Key, LedgerResult, Resident};
 pub use orders::{
-    position_side, stock_order_quantity, Condition, Intent, OrderView, PositionView, QuoteRequest,
-    Submission, Watch,
+    position_side, stock_order_quantity, Condition, DirectPlan, Intent, OrderView, PositionView,
+    QuoteRequest, Submission, Watch,
 };
 pub use results::{ResultRow, Summary};
 use std::collections::{HashMap, HashSet, VecDeque};
 pub use targets::{
-    futures_scope, pricing_rejection, session_end, Candidate, Deadlines, Input, PricingIssue,
-    Targets,
+    futures_scope, matches_control, pricing_rejection, session_end, Candidate, Deadlines, Input,
+    PricingIssue, Targets,
 };
 #[derive(Default)]
 struct PlanEvidence {
@@ -57,7 +57,6 @@ enum Stage {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Queue {
     Reduce(bool),
-    Protect,
     Open,
     Finished,
 }
@@ -186,6 +185,7 @@ pub struct Reply {
 }
 
 pub struct Notice {
+    pub instance: PluginInstanceId,
     pub ticket: u64,
     pub status: &'static str,
     pub handle: u64,
@@ -195,7 +195,6 @@ pub struct Notice {
 
 #[derive(Default)]
 pub struct Batch {
-    pub interrupts: Vec<u64>,
     pub commands: Vec<Command>,
     pub completed: Vec<Notice>,
     pub wake: Option<f64>,
@@ -208,25 +207,23 @@ impl Batch {
             self.wake = Some(self.wake.map_or(at, |t| at.min(t)));
         }
     }
-    fn resolve(&mut self, ticket: u64, status: &'static str, handle: u64) {
+    // 等待和报撤单都由原实例收取。内部清理操作没有插件票据。
+    fn complete(
+        &mut self,
+        instance: PluginInstanceId,
+        ticket: u64,
+        result: Result<&'static str, Failure>,
+        handle: u64,
+        trade: Option<crate::activity::TradeRow>,
+    ) {
         if ticket != 0 {
             self.completed.push(Notice {
+                instance,
                 ticket,
-                status,
+                status: result.as_ref().copied().unwrap_or("error"),
                 handle,
-                error: None,
-                trade: None,
-            });
-        }
-    }
-    fn reject(&mut self, ticket: u64, error: Failure) {
-        if ticket != 0 {
-            self.completed.push(Notice {
-                ticket,
-                status: "error",
-                handle: 0,
-                error: Some(error),
-                trade: None,
+                trade,
+                error: result.err(),
             });
         }
     }
@@ -249,9 +246,9 @@ struct Leg {
 /// 实例独占的委托、等待与逐笔游标，不包含调仓目标和定量规则。
 #[derive(Default)]
 struct OrderSession {
+    instance: PluginInstanceId,
     id: u64,
     returned: bool,
-    retiring: bool,
     leave: std::collections::HashMap<u64, LeaveOrder>,
     waits: Vec<orders::Wait>,
     operations: VecDeque<orders::Operation>,
@@ -269,7 +266,7 @@ struct TradingInstance {
     pending: Option<u64>,
     error: Option<Failure>,
     resting: bool,
-    request_id: Option<String>,
+    reduction: Option<ExecutionRequest>,
 }
 
 impl TradingInstance {
@@ -284,7 +281,7 @@ impl TradingInstance {
             pending: None,
             error: None,
             resting: false,
-            request_id: None,
+            reduction: None,
         }
     }
 }
@@ -300,10 +297,27 @@ struct Job {
     target: TargetExecution,
     queue: Queue,
     opening: Option<f64>,
-    reduction: Option<Reduction>,
 }
 
 impl Rules {
+    /// 组合使用定量后的步长，自主委托直接使用合约步长。两者共用数量和金额门槛。
+    pub fn apply_sizing(&mut self, spec: &crate::sizing::Specification, step: Option<f64>) {
+        self.step = if self.offset || self.stock {
+            Some(1.)
+        } else if self.side_targets.is_some() {
+            spec.4.or(step)
+        } else {
+            step
+        };
+        self.min_quantity = if self.offset {
+            Default::default()
+        } else {
+            spec.6
+        };
+        // 审计证据会折算计价币，发送校验必须与委托价格使用同一原币。
+        self.min_notional = spec.7.unwrap_or(0.);
+    }
+
     fn managed(&self) -> bool {
         self.offset && (self.clear || self.close.as_ref().is_some_and(|policy| policy.protect))
     }
@@ -321,9 +335,7 @@ impl Job {
     fn run(&self, stage: Stage) -> bool {
         matches!(
             (stage, self.queue),
-            (Stage::Reduce, Queue::Reduce(_))
-                | (Stage::Open, Queue::Open)
-                | (Stage::Open | Stage::Reduce, Queue::Protect)
+            (Stage::Reduce, Queue::Reduce(_)) | (Stage::Open, Queue::Open)
         )
     }
     fn fail(&mut self, error: Failure) {
@@ -341,6 +353,7 @@ pub struct Start {
 pub enum ExecutionMode {
     Portfolio(Start),
     Direct(Vec<DirectSpec>),
+    Reduction(ExecutionRequest, Box<Rules>),
 }
 impl From<Start> for ExecutionMode {
     fn from(start: Start) -> Self {
@@ -354,6 +367,8 @@ pub struct Driver {
     owner: u64,
     stage: Stage,
     jobs: Vec<Job>,
+    retained: std::collections::BTreeMap<String, (f64, f64)>,
+    handoff: bool,
     direct: Vec<direct::DirectInstance>,
     pending: Option<u64>,
     deadline: Option<f64>,
@@ -363,8 +378,6 @@ pub struct Driver {
     replan: bool,
     reduced: bool,
     subscribed: Option<Stage>,
-    subscription_dirty: bool,
-    interrupts: Vec<u64>,
     targets: Option<Targets>,
     evidence: HashMap<String, PlanEvidence>,
     rejections: Vec<Rejection>,
@@ -436,7 +449,9 @@ impl Driver {
         mode: impl Into<ExecutionMode>,
         control: String,
     ) -> LedgerResult<Self> {
-        book.require_execution(Some(execution))?;
+        let mode = mode.into();
+        let scoped = matches!(&mode, ExecutionMode::Reduction(..));
+        book.require_execution((!scoped).then_some(execution))?;
         risk.control(&control)?;
         if parallel == 0 {
             return Err(invalid("交易接口并发限制无效"));
@@ -444,7 +459,12 @@ impl Driver {
         if book.session.execution.command_owner.is_some() {
             return Err(runtime("账户执行引擎已启动"));
         }
-        let (stage, targets, clearing, direct) = match mode.into() {
+        let mut jobs = Vec::new();
+        let (stage, targets, clearing, direct) = match mode {
+            ExecutionMode::Reduction(request, rules) => {
+                jobs.push(request.prepare(book, *rules)?);
+                (Stage::Reduce, None, false, vec![])
+            }
             ExecutionMode::Portfolio(start) => {
                 (Stage::Plan, Some(start.targets), start.clearing, vec![])
             }
@@ -460,14 +480,23 @@ impl Driver {
         use std::sync::atomic::{AtomicU64, Ordering};
         static GENERATION: AtomicU64 = AtomicU64::new(1);
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-        book.session.execution.command_owner = Some(generation);
+        if scoped {
+            book.session
+                .execution
+                .reductions
+                .insert(jobs[0].instance.symbol.clone(), generation);
+        } else {
+            book.session.execution.command_owner = Some(generation);
+        }
         Ok(Driver {
             generation,
             owner,
             run: execution.into(),
             stage,
             direct,
-            jobs: vec![],
+            jobs,
+            retained: Default::default(),
+            handoff: false,
             pending: None,
             deadline,
             parallel,
@@ -475,9 +504,7 @@ impl Driver {
             prechecked,
             replan: false,
             reduced: false,
-            subscribed: None,
-            subscription_dirty: false,
-            interrupts: Vec::new(),
+            subscribed: scoped.then_some(Stage::Reduce),
             targets,
             evidence: HashMap::new(),
             rejections: vec![],
@@ -494,7 +521,15 @@ impl Driver {
     }
 
     fn require_owner(&self, book: &Resident, run: &str) -> LedgerResult<()> {
-        if book.session.execution.command_owner != Some(self.generation) {
+        let owner = match self
+            .jobs
+            .first()
+            .and_then(|j| j.instance.reduction.as_ref())
+        {
+            Some(r) => book.session.execution.reductions.get(&r.symbol).copied(),
+            None => book.session.execution.command_owner,
+        };
+        if owner != Some(self.generation) {
             return Err(runtime("账户执行已切换"));
         }
         self.require(run)
@@ -513,6 +548,43 @@ impl Driver {
         let size = self.evidence.get(symbol)?.sizing.as_ref()?;
         Some((size.values.3?, size.values.2?))
     }
+    /// 定量完成且未启动执行腿时，账户可把未变化的目标留给同合约增强实例。
+    pub fn base_target(&self, symbol: &str) -> Option<(f64, Option<(f64, f64)>)> {
+        let job = self.jobs.iter().find(|j| j.instance.symbol == symbol)?;
+        if self.clearing
+            || job.instance.rules.clear
+            || job.instance.reduction.is_some()
+            || job.instance.option
+        {
+            return None;
+        }
+        let sides = job.instance.rules.side_targets;
+        let target = match sides {
+            Some((long, short)) => long - short,
+            None => self.evidence.get(symbol)?.sizing.as_ref()?.values.2?,
+        };
+        Some((target, sides))
+    }
+
+    pub fn retain_base(&mut self, book: &Resident, symbol: &str, target: f64) -> LedgerResult<()> {
+        self.retained
+            .insert(symbol.into(), (book.net(symbol)?, target));
+        self.jobs.retain(|j| j.instance.symbol != symbol);
+        Ok(())
+    }
+
+    /// 先撤回原插件权限，再把指定合约交还原有撤单、补查成交与重新定量流程。
+    /// 首次交接返回 true，撤单后重新定量的同一合约不再重复扫描。
+    pub fn reclaim(&mut self, book: &mut Resident, symbol: &str) {
+        if !book.session.execution.reclaim.insert(symbol.into()) {
+            return;
+        }
+        self.prechecked = false;
+        self.sweep = None;
+        self.handoff = true;
+        self.stage = Stage::Sweep;
+    }
+
     pub fn respond(
         &mut self,
         book: &mut Resident,
@@ -555,18 +627,7 @@ impl Driver {
         instance.orders.waits.clear();
         let pending = instance.pending.is_some();
         if let Some(f) = failure {
-            if instance.orders.retiring {
-                if let Some(r) = self
-                    .jobs
-                    .iter_mut()
-                    .find(|j| j.instance.orders.id == leg)
-                    .and_then(|j| j.reduction.as_mut())
-                {
-                    r.previous_failure = Some(f);
-                }
-            } else {
-                instance.error.get_or_insert(f);
-            }
+            instance.error.get_or_insert(f);
         }
         self.quota_watch |= pending;
         Ok(())
@@ -607,7 +668,7 @@ impl Driver {
                 "发送意图已失效",
             ));
         };
-        if cancel.is_none() && (job.orders.returned || job.orders.retiring) {
+        if cancel.is_none() && job.orders.returned {
             return Err(Failure::blocked("COMMON.EXECUTION.CANCELLED", "策略已退出"));
         }
         let remaining = Self::budget(op.deadline.min(limit), now)?;

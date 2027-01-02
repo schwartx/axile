@@ -35,14 +35,10 @@ impl Local {
                 starts[symbol] = time.into();
             }
         }
-        let mut rows = if kind == "tushare" {
-            tushare::read(source, symbols)?
-        } else {
-            self.lookup(
-                "signal_quotes",
-                &json!({"symbols":symbols,"starts":starts,"include_depth_ids":true}),
-            )?
-        };
+        let mut rows = self.lookup(
+            "signal_quotes",
+            &json!({"symbols":symbols,"starts":starts,"include_depth_ids":true}),
+        )?;
         if self.stock() {
             let data = self.lookup("signal_securities", &json!({"symbols":symbols}))?;
             for symbol in symbols {

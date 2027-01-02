@@ -843,6 +843,8 @@ class WatchRequest(_message.Message):
         PERFORMANCE: _ClassVar[WatchRequest.Topic]
         RESULT: _ClassVar[WatchRequest.Topic]
         TARGET: _ClassVar[WatchRequest.Topic]
+        CONDITIONAL_SUMMARY: _ClassVar[WatchRequest.Topic]
+        CONDITIONAL_DETAIL: _ClassVar[WatchRequest.Topic]
         RECORDING: _ClassVar[WatchRequest.Topic]
         REPAIR: _ClassVar[WatchRequest.Topic]
         JOURNAL: _ClassVar[WatchRequest.Topic]
@@ -860,6 +862,8 @@ class WatchRequest(_message.Message):
     PERFORMANCE: WatchRequest.Topic
     RESULT: WatchRequest.Topic
     TARGET: WatchRequest.Topic
+    CONDITIONAL_SUMMARY: WatchRequest.Topic
+    CONDITIONAL_DETAIL: WatchRequest.Topic
     RECORDING: WatchRequest.Topic
     REPAIR: WatchRequest.Topic
     JOURNAL: WatchRequest.Topic
@@ -915,7 +919,7 @@ class RepairProgress(_message.Message):
     def __init__(self, progress_id: _Optional[str] = ..., done: _Optional[int] = ..., total: _Optional[int] = ...) -> None: ...
 
 class AccountBasic(_message.Message):
-    __slots__ = ("name", "remark", "broker_type", "market", "currency", "long_leverage", "short_leverage", "portfolio_id", "updated_at", "forbidden_symbols")
+    __slots__ = ("name", "remark", "broker_type", "market", "currency", "long_leverage", "short_leverage", "portfolio_id", "updated_at", "forbidden_symbols", "decision_mode")
     NAME_FIELD_NUMBER: _ClassVar[int]
     REMARK_FIELD_NUMBER: _ClassVar[int]
     BROKER_TYPE_FIELD_NUMBER: _ClassVar[int]
@@ -926,6 +930,7 @@ class AccountBasic(_message.Message):
     PORTFOLIO_ID_FIELD_NUMBER: _ClassVar[int]
     UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
     FORBIDDEN_SYMBOLS_FIELD_NUMBER: _ClassVar[int]
+    DECISION_MODE_FIELD_NUMBER: _ClassVar[int]
     name: str
     remark: str
     broker_type: str
@@ -936,7 +941,8 @@ class AccountBasic(_message.Message):
     portfolio_id: int
     updated_at: str
     forbidden_symbols: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, name: _Optional[str] = ..., remark: _Optional[str] = ..., broker_type: _Optional[str] = ..., market: _Optional[str] = ..., currency: _Optional[str] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., portfolio_id: _Optional[int] = ..., updated_at: _Optional[str] = ..., forbidden_symbols: _Optional[_Iterable[str]] = ...) -> None: ...
+    decision_mode: str
+    def __init__(self, name: _Optional[str] = ..., remark: _Optional[str] = ..., broker_type: _Optional[str] = ..., market: _Optional[str] = ..., currency: _Optional[str] = ..., long_leverage: _Optional[float] = ..., short_leverage: _Optional[float] = ..., portfolio_id: _Optional[int] = ..., updated_at: _Optional[str] = ..., forbidden_symbols: _Optional[_Iterable[str]] = ..., decision_mode: _Optional[str] = ...) -> None: ...
 
 class AccountSchedule(_message.Message):
     __slots__ = ("is_started", "is_scheduled", "next_run_time")
@@ -982,8 +988,132 @@ class PositionDelta(_message.Message):
     indices: _containers.RepeatedScalarFieldContainer[int]
     def __init__(self, base_revision: _Optional[int] = ..., indices: _Optional[_Iterable[int]] = ...) -> None: ...
 
+class ConditionalSummary(_message.Message):
+    __slots__ = ("state", "active", "groups", "executing", "blocked", "waiting", "monitoring", "updated_ms", "revision", "reason", "triggered")
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    ACTIVE_FIELD_NUMBER: _ClassVar[int]
+    GROUPS_FIELD_NUMBER: _ClassVar[int]
+    EXECUTING_FIELD_NUMBER: _ClassVar[int]
+    BLOCKED_FIELD_NUMBER: _ClassVar[int]
+    WAITING_FIELD_NUMBER: _ClassVar[int]
+    MONITORING_FIELD_NUMBER: _ClassVar[int]
+    UPDATED_MS_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    TRIGGERED_FIELD_NUMBER: _ClassVar[int]
+    state: str
+    active: int
+    groups: int
+    executing: int
+    blocked: int
+    waiting: int
+    monitoring: int
+    updated_ms: int
+    revision: int
+    reason: str
+    triggered: int
+    def __init__(self, state: _Optional[str] = ..., active: _Optional[int] = ..., groups: _Optional[int] = ..., executing: _Optional[int] = ..., blocked: _Optional[int] = ..., waiting: _Optional[int] = ..., monitoring: _Optional[int] = ..., updated_ms: _Optional[int] = ..., revision: _Optional[int] = ..., reason: _Optional[str] = ..., triggered: _Optional[int] = ...) -> None: ...
+
+class ConditionalOrder(_message.Message):
+    __slots__ = ("id", "kind", "state", "level", "due_ms", "quantity", "triggered_ms", "evidence", "quote_ms")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    LEVEL_FIELD_NUMBER: _ClassVar[int]
+    DUE_MS_FIELD_NUMBER: _ClassVar[int]
+    QUANTITY_FIELD_NUMBER: _ClassVar[int]
+    TRIGGERED_MS_FIELD_NUMBER: _ClassVar[int]
+    EVIDENCE_FIELD_NUMBER: _ClassVar[int]
+    QUOTE_MS_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    kind: str
+    state: str
+    level: float
+    due_ms: int
+    quantity: float
+    triggered_ms: int
+    evidence: float
+    quote_ms: int
+    def __init__(self, id: _Optional[str] = ..., kind: _Optional[str] = ..., state: _Optional[str] = ..., level: _Optional[float] = ..., due_ms: _Optional[int] = ..., quantity: _Optional[float] = ..., triggered_ms: _Optional[int] = ..., evidence: _Optional[float] = ..., quote_ms: _Optional[int] = ...) -> None: ...
+
+class ConditionalEvent(_message.Message):
+    __slots__ = ("at", "message")
+    AT_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    at: int
+    message: str
+    def __init__(self, at: _Optional[int] = ..., message: _Optional[str] = ...) -> None: ...
+
+class ConditionalFill(_message.Message):
+    __slots__ = ("order_id", "trade_id", "quantity", "price", "opening", "time")
+    ORDER_ID_FIELD_NUMBER: _ClassVar[int]
+    TRADE_ID_FIELD_NUMBER: _ClassVar[int]
+    QUANTITY_FIELD_NUMBER: _ClassVar[int]
+    PRICE_FIELD_NUMBER: _ClassVar[int]
+    OPENING_FIELD_NUMBER: _ClassVar[int]
+    TIME_FIELD_NUMBER: _ClassVar[int]
+    order_id: str
+    trade_id: str
+    quantity: float
+    price: float
+    opening: bool
+    time: str
+    def __init__(self, order_id: _Optional[str] = ..., trade_id: _Optional[str] = ..., quantity: _Optional[float] = ..., price: _Optional[float] = ..., opening: bool = ..., time: _Optional[str] = ...) -> None: ...
+
+class ConditionalGroup(_message.Message):
+    __slots__ = ("id", "source", "symbol", "long", "state", "remaining", "average", "latest", "closed", "pending", "reason", "execution", "parent", "orders", "events", "fills", "basis", "expires_ms", "relation", "clear_id", "available", "held", "assigned")
+    ID_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    SYMBOL_FIELD_NUMBER: _ClassVar[int]
+    LONG_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    REMAINING_FIELD_NUMBER: _ClassVar[int]
+    AVERAGE_FIELD_NUMBER: _ClassVar[int]
+    LATEST_FIELD_NUMBER: _ClassVar[int]
+    CLOSED_FIELD_NUMBER: _ClassVar[int]
+    PENDING_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    EXECUTION_FIELD_NUMBER: _ClassVar[int]
+    PARENT_FIELD_NUMBER: _ClassVar[int]
+    ORDERS_FIELD_NUMBER: _ClassVar[int]
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
+    FILLS_FIELD_NUMBER: _ClassVar[int]
+    BASIS_FIELD_NUMBER: _ClassVar[int]
+    EXPIRES_MS_FIELD_NUMBER: _ClassVar[int]
+    RELATION_FIELD_NUMBER: _ClassVar[int]
+    CLEAR_ID_FIELD_NUMBER: _ClassVar[int]
+    AVAILABLE_FIELD_NUMBER: _ClassVar[int]
+    HELD_FIELD_NUMBER: _ClassVar[int]
+    ASSIGNED_FIELD_NUMBER: _ClassVar[int]
+    id: str
+    source: str
+    symbol: str
+    long: bool
+    state: str
+    remaining: float
+    average: float
+    latest: float
+    closed: float
+    pending: float
+    reason: str
+    execution: str
+    parent: str
+    orders: _containers.RepeatedCompositeFieldContainer[ConditionalOrder]
+    events: _containers.RepeatedCompositeFieldContainer[ConditionalEvent]
+    fills: _containers.RepeatedCompositeFieldContainer[ConditionalFill]
+    basis: str
+    expires_ms: int
+    relation: str
+    clear_id: str
+    available: float
+    held: float
+    assigned: float
+    def __init__(self, id: _Optional[str] = ..., source: _Optional[str] = ..., symbol: _Optional[str] = ..., long: bool = ..., state: _Optional[str] = ..., remaining: _Optional[float] = ..., average: _Optional[float] = ..., latest: _Optional[float] = ..., closed: _Optional[float] = ..., pending: _Optional[float] = ..., reason: _Optional[str] = ..., execution: _Optional[str] = ..., parent: _Optional[str] = ..., orders: _Optional[_Iterable[_Union[ConditionalOrder, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[ConditionalEvent, _Mapping]]] = ..., fills: _Optional[_Iterable[_Union[ConditionalFill, _Mapping]]] = ..., basis: _Optional[str] = ..., expires_ms: _Optional[int] = ..., relation: _Optional[str] = ..., clear_id: _Optional[str] = ..., available: _Optional[float] = ..., held: _Optional[float] = ..., assigned: _Optional[float] = ...) -> None: ...
+
 class AccountUpdate(_message.Message):
-    __slots__ = ("position_delta", "account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets", "activity", "current_orders", "basic", "schedule", "observation", "performance", "result", "target", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")
+    __slots__ = ("conditional_summary", "conditional_groups", "position_delta", "account_id", "instance_id", "revision", "reset", "connection", "execution", "equity", "assets", "activity", "current_orders", "basic", "schedule", "observation", "performance", "result", "target", "generation", "recording", "repair", "journal_event_id", "flow_updated_at_us")
+    CONDITIONAL_SUMMARY_FIELD_NUMBER: _ClassVar[int]
+    CONDITIONAL_GROUPS_FIELD_NUMBER: _ClassVar[int]
     POSITION_DELTA_FIELD_NUMBER: _ClassVar[int]
     ACCOUNT_ID_FIELD_NUMBER: _ClassVar[int]
     INSTANCE_ID_FIELD_NUMBER: _ClassVar[int]
@@ -1006,6 +1136,8 @@ class AccountUpdate(_message.Message):
     REPAIR_FIELD_NUMBER: _ClassVar[int]
     JOURNAL_EVENT_ID_FIELD_NUMBER: _ClassVar[int]
     FLOW_UPDATED_AT_US_FIELD_NUMBER: _ClassVar[int]
+    conditional_summary: ConditionalSummary
+    conditional_groups: _containers.RepeatedCompositeFieldContainer[ConditionalGroup]
     position_delta: PositionDelta
     account_id: int
     instance_id: str
@@ -1028,7 +1160,7 @@ class AccountUpdate(_message.Message):
     repair: RepairProgress
     journal_event_id: int
     flow_updated_at_us: int
-    def __init__(self, position_delta: _Optional[_Union[PositionDelta, _Mapping]] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets: _Optional[_Union[AccountAssets, _Mapping]] = ..., activity: _Optional[_Union[AccountActivity, _Mapping]] = ..., current_orders: _Optional[_Union[OrderSnapshot, _Mapping]] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation: _Optional[_Union[Observation, _Mapping]] = ..., performance: _Optional[_Union[AccountReturns, _Mapping]] = ..., result: _Optional[_Union[LastExecution, _Mapping]] = ..., target: _Optional[_Union[TargetSnapshot, _Mapping]] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
+    def __init__(self, conditional_summary: _Optional[_Union[ConditionalSummary, _Mapping]] = ..., conditional_groups: _Optional[_Iterable[_Union[ConditionalGroup, _Mapping]]] = ..., position_delta: _Optional[_Union[PositionDelta, _Mapping]] = ..., account_id: _Optional[int] = ..., instance_id: _Optional[str] = ..., revision: _Optional[int] = ..., reset: bool = ..., connection: _Optional[_Union[Connection, _Mapping]] = ..., execution: _Optional[_Union[Progress, _Mapping]] = ..., equity: _Optional[_Union[Equity, _Mapping]] = ..., assets: _Optional[_Union[AccountAssets, _Mapping]] = ..., activity: _Optional[_Union[AccountActivity, _Mapping]] = ..., current_orders: _Optional[_Union[OrderSnapshot, _Mapping]] = ..., basic: _Optional[_Union[AccountBasic, _Mapping]] = ..., schedule: _Optional[_Union[AccountSchedule, _Mapping]] = ..., observation: _Optional[_Union[Observation, _Mapping]] = ..., performance: _Optional[_Union[AccountReturns, _Mapping]] = ..., result: _Optional[_Union[LastExecution, _Mapping]] = ..., target: _Optional[_Union[TargetSnapshot, _Mapping]] = ..., generation: _Optional[int] = ..., recording: _Optional[_Union[ReplayStatus, _Mapping]] = ..., repair: _Optional[_Union[RepairProgress, _Mapping]] = ..., journal_event_id: _Optional[int] = ..., flow_updated_at_us: _Optional[int] = ...) -> None: ...
 
 class QuotaPacket(_message.Message):
     __slots__ = ("instance_id", "state")
@@ -1866,3 +1998,11 @@ class SymbolControls(_message.Message):
     forbidden_symbols: _containers.RepeatedScalarFieldContainer[str]
     risk_symbols: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, forbidden_symbols: _Optional[_Iterable[str]] = ..., risk_symbols: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class ResidentQuery(_message.Message):
+    __slots__ = ("catalog", "recent")
+    CATALOG_FIELD_NUMBER: _ClassVar[int]
+    RECENT_FIELD_NUMBER: _ClassVar[int]
+    catalog: bool
+    recent: bool
+    def __init__(self, catalog: bool = ..., recent: bool = ...) -> None: ...

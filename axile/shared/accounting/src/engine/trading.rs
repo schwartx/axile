@@ -39,7 +39,7 @@ pub struct TargetUpdate {
     pub permission: TradingPermission,
 }
 
-/// 只传递唤醒原因，逐帧数据仍由订阅者的 Feed 持有。
+/// 只传递唤醒原因，逐帧数据由订阅者保留。
 pub enum TradingEvent {
     Quote,
     MarketTrade,
@@ -49,19 +49,79 @@ pub enum TradingEvent {
 #[derive(Clone, Debug)]
 pub struct TradingApi {
     owner: OrderOwner,
+    // 实例身份跨请求保留。执行腿只供本轮 Driver 校验。
+    leg: Option<u64>,
+}
+
+impl Default for PluginInstanceId {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        PluginInstanceId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 impl TradingApi {
+    pub fn assigned(owner: String, symbol: Option<&str>) -> Self {
+        let instance = PluginInstanceId::default();
+        Self {
+            leg: None,
+            owner: OrderOwner {
+                execution: owner,
+                generation: instance.get(),
+                instance,
+                symbol: symbol.unwrap_or_default().to_owned(),
+                request_id: None,
+            },
+        }
+    }
+
+    pub fn leg(&self) -> Option<u64> {
+        self.leg
+    }
+
+    pub fn contract(&self) -> Option<&str> {
+        (!self.owner.symbol.is_empty()).then_some(self.owner.symbol.as_str())
+    }
+
+    pub fn accepts(&self, symbol: &str) -> bool {
+        !symbol.is_empty() && self.contract().is_none_or(|s| s == symbol)
+    }
+
+    pub fn holdings(
+        &self,
+        book: &Resident,
+        symbol: &str,
+    ) -> LedgerResult<crate::resident::PositionQuantities> {
+        if !self.accepts(symbol) {
+            return Err(runtime("合约超出实例授权"));
+        }
+        book.reconciled_position(symbol)
+            .ok_or_else(|| runtime("合约持仓与委托尚未核清"))
+    }
+
+    pub fn owns(&self, book: &Resident, key: &crate::resident::Key) -> bool {
+        self.accepts(&key.0)
+            && match self.leg {
+                None => book.managed_owner(key) == Some(&self.owner.execution),
+                Some(leg) => {
+                    book.order_leg(key) == Some(leg)
+                        && book.order_execution(key) == Some(&self.owner.execution)
+                }
+            }
+    }
+
     pub fn owner(&self) -> &OrderOwner {
         &self.owner
     }
 
     fn check(&self, driver: &Driver) -> LedgerResult<u64> {
         let owner = &self.owner;
-        let leg = owner.instance.get();
+        let leg = self.leg.ok_or_else(|| runtime("账户插件没有调仓执行腿"))?;
+        let active = driver.instance(leg)?;
         if driver.generation != owner.generation
             || driver.run != owner.execution
-            || driver.instance(leg)?.symbol != owner.symbol
+            || active.orders.instance != owner.instance
+            || active.symbol != owner.symbol
         {
             return Err(runtime("交易实例已切换"));
         }
@@ -165,17 +225,18 @@ impl Driver {
         self.require(run)?;
         let job = self.instance(leg)?;
         Ok(TradingApi {
+            leg: Some(leg),
             owner: OrderOwner {
                 execution: run.to_owned(),
                 generation: self.generation,
-                instance: PluginInstanceId(leg),
+                instance: job.orders.instance,
                 symbol: job.symbol.clone(),
-                request_id: job.request_id.clone(),
+                request_id: job.reduction.as_ref().map(|r| r.id.clone()),
             },
         })
     }
 
-    /// 预检与柜台实际取号之间可能发生抢占。持有同一驱动锁直至账本转换发送状态。
+    /// 预检与柜台实际取号之间可能撤权。持有同一驱动锁直至账本转换发送状态。
     pub fn begin_send(
         &self,
         book: &mut Resident,

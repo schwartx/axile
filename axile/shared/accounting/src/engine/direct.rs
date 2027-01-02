@@ -10,13 +10,13 @@ pub enum OrderSide {
 }
 
 impl OrderSide {
-    pub(crate) fn buy(self) -> bool {
+    pub fn buy(self) -> bool {
         matches!(self, Self::BuyOpen | Self::BuyClose)
     }
-    pub(crate) fn closing(self) -> bool {
+    pub fn closing(self) -> bool {
         matches!(self, Self::BuyClose | Self::SellClose)
     }
-    pub(crate) fn from_order(buy: bool, closing: bool) -> Self {
+    pub fn from_order(buy: bool, closing: bool) -> Self {
         match (buy, closing) {
             (true, false) => Self::BuyOpen,
             (false, false) => Self::SellOpen,
@@ -54,6 +54,41 @@ pub struct DirectSpec {
     pub limits: TradingLimits,
 }
 
+impl DirectSpec {
+    pub(super) fn into_instance(self) -> LedgerResult<TradingInstance> {
+        let Self {
+            symbol,
+            mut rules,
+            limits,
+        } = self;
+        if symbol.trim().is_empty()
+            || rules.clear
+            || rules.side_targets.is_some()
+            || rules.stock && (rules.dual || rules.offset)
+            || rules
+                .step
+                .into_iter()
+                .chain(rules.tick)
+                .any(|v| !v.is_finite() || v <= 0.)
+            || rules.offset && rules.close.is_none()
+            || [limits.max_order, limits.max_position]
+                .iter()
+                .any(|v| !v.is_finite() || *v <= 0.)
+        {
+            return Err(invalid("自主交易的合约、规则或授权上限无效"));
+        }
+        if rules.stock || rules.offset {
+            rules.step = Some(1.);
+        }
+        Ok(TradingInstance::new(
+            symbol,
+            rules,
+            TradingPermission::Direct(limits),
+            false,
+        ))
+    }
+}
+
 pub(super) struct DirectInstance {
     pub instance: TradingInstance,
     pub baseline: f64,
@@ -74,39 +109,19 @@ pub(super) fn prepare(
     }
     let mut symbols = HashSet::new();
     let mut instances = Vec::new();
-    for DirectSpec {
-        symbol,
-        mut rules,
-        limits,
-    } in specs
-    {
-        if symbol.trim().is_empty()
-            || !symbols.insert(symbol.clone())
-            || rules.clear
-            || rules.side_targets.is_some()
-            || rules.stock && (rules.dual || rules.offset)
-            || rules
-                .step
-                .into_iter()
-                .chain(rules.tick)
-                .any(|v| !v.is_finite() || v <= 0.)
-            || rules.offset && rules.close.is_none()
-            || [limits.max_order, limits.max_position]
-                .iter()
-                .any(|v| !v.is_finite() || *v <= 0.)
-        {
-            return Err(invalid("自主交易的合约、规则或授权上限无效"));
+    for spec in specs {
+        let instance = spec.into_instance()?;
+        let symbol = &instance.symbol;
+        if !symbols.insert(symbol.clone()) {
+            return Err(invalid("自主交易合约重复"));
         }
-        book.check_submission(&symbol)?;
-        if book.session.has_active(&symbol) {
+        book.check_submission(symbol)?;
+        if book.session.has_active(symbol) {
             return Err(runtime("自主交易启动前需核清该合约旧单"));
         }
-        if rules.stock || rules.offset {
-            rules.step = Some(1.);
-        }
         instances.push(DirectInstance {
-            baseline: book.net(&symbol)?,
-            instance: TradingInstance::new(symbol, rules, TradingPermission::Direct(limits), false),
+            baseline: book.net(symbol)?,
+            instance,
             done: false,
         });
     }

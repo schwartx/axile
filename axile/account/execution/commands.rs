@@ -1,12 +1,9 @@
 //! Broker commands execute on the worker that owns the quota reservation.
 //! Neither foreign calls nor synchronous reports run under a Python borrow.
-use super::{
-    driver::{Response, Run},
-    pricing,
-};
+use super::driver::{Response, Run};
 use crate::runtime::trace::observe;
 use crate::runtime::{
-    broker::QuoteUse,
+    broker::Placement,
     price::{validation, PriceData},
     quota::charge::Meter,
     Account, Error, Result,
@@ -14,9 +11,7 @@ use crate::runtime::{
 use axile_accounting::{
     assets,
     engine::{Action, Cleanup, Command, Failure, Reply, Submission},
-    session::OrderMetadata,
 };
-use axile_broker_abi::{AxOrderRequest, AxStr as S};
 use serde_json::{json, Value};
 
 fn authorize(run: &Run, cmd: &Command, valuable: Option<bool>) -> Result<bool> {
@@ -54,19 +49,7 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
     let ticket = Some(cmd.ticket);
     match &cmd.action {
         Action::Subscribe(symbols) => {
-            if let Some(stream) = &run.market_stream {
-                stream.request(
-                    "signal_subscribe",
-                    &serde_json::json!({"symbols":symbols}),
-                    None,
-                    None,
-                )?;
-            } else {
-                b.quotes(
-                    &symbols.iter().map(String::as_str).collect::<Vec<_>>(),
-                    QuoteUse::Execution,
-                )?;
-            }
+            b.account()?.set_execution_symbols(symbols)?;
             let mut strategies = run.strategies.lock().unwrap();
             for symbol in symbols {
                 let strategy = strategies
@@ -97,6 +80,11 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
                 return Ok(reply);
             }
             let mut before = || {
+                if let Some(exit) = &run.exit {
+                    let a = b.account()?;
+                    a.current()?;
+                    exit.check(&a)?;
+                }
                 if reserved && !authorize(run, cmd, None)? {
                     return Err(Error::blocked(
                         "COMMON.EXECUTION.CANCELLED",
@@ -109,7 +97,7 @@ fn execute(run: &Run, cmd: &Command) -> Result<Reply> {
         }
         Action::CheckOrders => {
             run.checkpoint()?;
-            if !b.state()?.connected || !run.engine.ledger.lock().orders_idle(false) {
+            if !b.state()?.connected || !run.engine.ledger.lock().portfolio_idle(false) {
                 return Err(Error::unavailable("规划后出现未决委托或成交，请重新执行"));
             }
         }
@@ -231,7 +219,8 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
         _ => unreachable!(),
     };
     let symbol = &cmd.symbol;
-    let (option, _) = run.strategies.lock().unwrap()[symbol]
+    let option = run.strategies.lock().unwrap()[symbol]
+        .terms
         .instrument
         .clone()
         .ok_or_else(|| Error::invalid("缺少期权合约"))?;
@@ -249,7 +238,8 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
         if option.underlying.is_empty() {
             return Err(Error::invalid("缺少期权标的"));
         }
-        b.quotes(&[symbol, &option.underlying], QuoteUse::Execution)?;
+        b.account()?
+            .extend_execution_symbols(&[symbol, &option.underlying])?;
     }
     let a = b.account()?;
     let charge = Meter::new(&run.session).acquire(op, Some(symbol), None, None)?;
@@ -281,11 +271,11 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
         };
         authorize(run, cmd, valuable)?;
         {
-            let mut book = a.ledger.lock();
+            let book = a.ledger.lock();
             book.require_execution(Some(&run.key))?;
             book.check_submission(symbol)?;
             charge.confirm()?;
-            book.invalidate();
+            a.ledger.invalidate_assets(book);
         }
         reference = Some(id.to_owned());
         a.balances_changed();
@@ -303,217 +293,114 @@ fn exercise(run: &Run, cmd: &Command) -> Result<Value> {
     result
 }
 
-fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account, tick: f64) -> Result<()> {
+fn check_order(run: &Run, cmd: &Command, sub: &Submission, a: &Account) -> Result<()> {
     let symbol = &cmd.symbol;
     run.checkpoint()?;
-    if !super::planning::allows(
-        &run.inputs.deadlines,
-        symbol,
-        run.control.clock.time_us() as f64 / 1e6,
-    ) {
+    if !super::planning::allows(&run.inputs.deadlines, symbol, run.control.clock.shanghai()) {
         return Err(Error::blocked(
             axile_accounting::conclusion::CLOSED,
             axile_accounting::conclusion::CLOSED_MESSAGE,
         ));
     }
-    let validation = validation::Validation::new(a);
-    if validation.stock {
-        if sub.market && a.stock_auction() {
-            return Err(Error::blocked(
-                axile_accounting::conclusion::CLOSED,
-                "集合竞价仅允许限价委托",
-            ));
-        }
-        if !sub.buy {
-            let available = a
-                .ledger
-                .lock()
-                .execution_position(symbol, Some(&run.key))?
-                .ok_or_else(|| Error::unavailable("卖平前持仓未核清，请重新查询可平数量"))?
-                .3;
-            trace!(available, sub.quantity);
-            if available + 1e-9 < sub.quantity {
-                return Err(Error::invalid(format!(
-                    "{symbol} 卖出数量 {} 超过可卖数量 {available}",
-                    sub.quantity
-                )));
-            }
+    if run.exit.is_none()
+        && a.market_schedule == axile_accounting::market::MarketSchedule::CnStock
+        && !sub.buy
+    {
+        let available = a
+            .ledger
+            .lock()
+            .execution_position(symbol, Some(&run.key))?
+            .ok_or_else(|| Error::unavailable("卖平前持仓未核清，请重新查询可平数量"))?
+            .3;
+        trace!(available, sub.quantity);
+        if available + 1e-9 < sub.quantity {
+            return Err(Error::invalid(format!(
+                "{symbol} 卖出数量 {} 超过可卖数量 {available}",
+                sub.quantity
+            )));
         }
     }
-    let quote = run
-        .broker
-        .host
-        .streams
-        .decision(symbol, cmd.leg, sub.intent)
-        .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
-    let purpose = if sub.market && sub.parent.is_none() {
-        "sizing"
-    } else {
-        "order"
-    };
-    if let Some(reason) = validation.error(symbol, Some(&quote), purpose) {
-        return Err(Error::blocked(
-            "COMMON.MARKET_DATA.UNAVAILABLE",
-            format!("发送前决策报价校验失败，{reason}"),
-        ));
-    }
-    // 决策时的报价不能代替排队后的盘口，断流清空行情后尤其如此。
-    let limits = a.plugin.manifest["daily_limits"] == true;
-    let live = current_quote(
-        run,
-        &validation,
-        symbol,
-        if limits { "order" } else { purpose },
-    )?;
-    if limits && !sub.market {
-        let valid = validation::price_in_bounds(
-            sub.price,
-            tick,
-            live.lower_limit_price,
-            live.upper_limit_price,
-        );
-        if !valid {
-            return Err(Error::invalid("委托价格不符合最小变价单位或涨跌停范围"));
-        }
-    }
-    authorize(run, cmd, None)?;
-    Ok(())
+    authorize(run, cmd, None).map(drop)
 }
 
 fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
     let b = &run.broker;
     let symbol = &cmd.symbol;
     let a = b.account()?;
-    let ledger = &a.ledger;
-    let (conversion, instrument, algorithm, tick, reduction_id) = {
+    let (terms, algorithm) = {
         let strategies = run.strategies.lock().unwrap();
         let s = &strategies[symbol];
-        (
-            s.conversion.as_deref().cloned(),
-            s.instrument.clone(),
-            s.name.clone(),
-            s.tick,
-            s.reduction_id.clone(),
-        )
+        (s.terms.clone(), s.name.clone())
     };
-    let (contract, multiplier) = if let Some((row, cap)) = &instrument {
-        let now = a.clock.shanghai();
-        if !row.current(&now.format("%Y%m%d").to_string())
-            || (a.plugin.manifest["daily_limits"] == true
-                && row.limits_day != crate::runtime::schedule::trading_day(now)?)
-        {
-            return Err(Error::invalid("合约资料已过期，请重新生成计划"));
-        }
-        let (min, max) = row.bounds(sub.market, sub.offset == "open");
-        trace!(sub.quantity, sub.market, min, max, cap);
-        pricing::check_volume((min, max), sub.quantity, *cap)?;
-        (row.key(), Some(row.multiplier))
-    } else {
-        (String::new(), None)
-    };
-    let side = if sub.buy { "BUY" } else { "SELL" };
-    let kind = if sub.market { "MARKET" } else { "LIMIT" };
-    let request = AxOrderRequest {
-        symbol: S::borrow(symbol),
-        direction: S::borrow(side),
-        order_type: S::borrow(kind),
-        volume: sub.quantity,
-        price: sub.price,
-        offset: S::borrow(sub.offset),
-        position_side: S::borrow(sub.side.unwrap_or_default()),
-        reduce_only: sub.reduce_only.into(),
-        instrument: S::borrow(&contract),
-        tick: tick.unwrap_or_default(),
-        execution_id: S::borrow(&run.key),
-    };
-    let ticket = Some(cmd.ticket);
     let clock = &run.control.clock;
     let queued = clock.monotonic();
-    let charge = Meter::new(&run.session).acquire("place_order", Some(symbol), None, ticket)?;
+    let charge = a.admit_order(symbol, sub, &terms, Some(cmd.ticket))?;
     let admitted = clock.monotonic();
-    let mut authorized = false;
-    let mut before = |id: &str| {
+    let decision = a
+        .plugins
+        .leg(symbol)
+        .and_then(|leg| leg.decision(run.engine.owner, cmd.leg, sub.intent))
+        .ok_or_else(|| Error::blocked("COMMON.EXECUTION.CANCELLED", "发送请求已撤回"))?;
+
+    let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
+    // 只在报单窗口与清仓互斥，算法等待不占用账户。
+    let (_guards, owner, intent) = if let Some(exit) = &run.exit {
+        let slot = a.protection_slot()?;
+        let gate = a
+            .plugins
+            .gate
+            .try_read()
+            .map_err(|_| Error::busy("正在交接委托"))?;
+        exit.check(&a)?;
+        b.check_portfolio_orders(Some(symbol))?;
+        let owner = format!("exit:{}", run.key);
+        context["conditional_group"] = json!(run.key);
+        context["conditional_intent"] = json!(exit.intent_id);
+        context["quantity"] = json!(sub.quantity);
+        context["price"] = json!(sub.price);
+        context["offset"] = json!(sub.offset);
+        context["side"] = json!(if sub.buy { "buy_close" } else { "sell_close" });
+        context["unit_cost"] = json!(0.);
+        let key = a.reserve_exit(&run.key, &owner, exit, &context)?;
+        (Some((slot, gate)), owner, key)
+    } else {
+        (None, run.key.clone(), format!("{}:{}", run.key, sub.intent))
+    };
+    let placement = Placement {
+        decision: Some(&decision),
+        journal: run.exit.is_some(),
+        symbol,
+        order: sub,
+        ticket: cmd.ticket,
+        terms: &terms,
+        execution: &owner,
+        intent,
+        leg: std::num::NonZeroU64::new(cmd.leg),
+        context,
+    };
+    let before = |id: &str, live: &PriceData| {
         // @trace 报单前流控及发送等待时间（秒）
         trace!(
             symbol,
             control_seconds = admitted - queued,
             send_wait_seconds = clock.monotonic() - admitted
         );
-        check_order(run, cmd, sub, &a, request.tick)?;
-        run.engine
-            .driver()
-            .begin_send(
-                &mut ledger.lock(),
-                &run.key,
-                cmd,
-                id,
-                multiplier,
-                clock.monotonic(),
-            )
-            .map_err(|f| Error::blocked(&f.code, f.message))?;
-        charge.confirm()?;
-        authorized = true;
-        Ok(())
-    };
-    let mut send = || b.send(&run.session, &request, &mut before);
-    let result = if let Some(r) = ledger.replay() {
-        let fields = json!({"operation":"place_order","symbol":symbol,"quantity":sub.quantity,"price":sub.price,"direction":side,"order_type":kind});
-        r.command(Some(&run.key), fields, send, |fields, receipt| {
-            fields["order_id"] = json!(receipt.key.1)
-        })
-    } else {
-        send()
-    };
-    let (mut book, cursor) = ledger.begin_report();
-    let result = result.and_then(|mut receipt| -> Result<String> {
-        let key = receipt.key.clone();
-        receipt.info.conversion = conversion;
-        book.submitted(symbol, ticket, receipt, a.clock.now())?;
-        let mut context = json!({"trigger_source":run.inputs.trigger,"account_id":run.inputs.account_id,"algorithm":algorithm,"symbol":symbol});
-        if let Some(id) = reduction_id {
-            context["reduction_id"] = json!(id);
-        }
-        book.remember_metadata(key.clone(), OrderMetadata {
-            leg: std::num::NonZeroU64::new(cmd.leg),
-            execution_id: Some(run.key.clone()),
-            intent_id: Some(format!("{}:{}", run.key, sub.intent)),
-            parent_order_id: sub.parent.as_ref().map(|p| p.0.clone()),
-            position_side: sub.side.map(String::from),
-            context: (symbol.clone(), context.to_string()),
-        });
-        if let Some(r) = ledger.replay() {
-            r.capture_order(&book, &key, None, "submitted");
-        }
-        Ok(key.1)
-    });
-    let failure = if let Err(e) = &result {
-        let rejected = e.details["order_rejected"] == true;
-        let failure = book.fail_send(symbol, cmd.ticket, !authorized || rejected);
-        // 即使同步拒单，账本已有相冲突的回报时仍需核对。
-        let outcome = match &failure {
-            Ok(false) if !authorized => "blocked",
-            Ok(false) if rejected => "rejected",
-            _ => "unknown",
+        check_order(run, cmd, sub, &a)?;
+        let multiplier = terms.instrument.as_ref().map(|r| r.multiplier);
+        let driver = run.engine.driver();
+        let begin = |book: &mut axile_accounting::resident::Resident| {
+            let _view = b.portfolio_orders(Some(symbol))?;
+            driver
+                .begin_send(book, &run.key, cmd, id, multiplier, clock.monotonic())
+                .map_err(|f| Error::blocked(&f.code, f.message))
         };
-        book.record_failure((
-            crate::runtime::id(),
-            "place_order".into(),
-            outcome.into(),
-            symbol.clone(),
-            None,
-            e.message.clone(),
-            a.clock.now(),
-        ));
-        failure
-    } else {
-        Ok(false)
+        if let Some(exit) = &run.exit {
+            a.current()?;
+            exit.check(&a)?;
+            a.authorize_exit(&run.key, exit, sub, live, begin)
+        } else {
+            begin(&mut a.ledger.lock())
+        }
     };
-    let recorded = ledger.finish_report(book, cursor);
-    a.orders_changed();
-    // 柜台回执已经入账。写入失败不能再次撤销发送占用。
-    let charged = charge.finish(result.as_ref().err(), result.as_ref().ok().cloned());
-    recorded?;
-    charged?;
-    failure?;
-    result
+    a.place_order(b, charge, placement, before)
 }

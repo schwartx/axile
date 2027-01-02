@@ -4,7 +4,6 @@ axile_broker_abi::install_trace!();
 mod quotes;
 mod settlement;
 mod trace;
-mod tushare;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use axile_broker_abi::*;
@@ -212,18 +211,10 @@ impl Local {
 
     fn depth(&self, book: &mut Book, tick: &Value, c: &AxCall) -> Result<()> {
         let symbol = tick["symbol"].as_str().context("盘口缺少标的")?;
-        let q = &mut book.quotes[symbol];
-        ensure!(
-            book.contracts[symbol].is_object(),
-            "{symbol} 未准备合约规则"
-        );
         let id = tick["depth_id"].as_i64().context("缺少盘口编号")?;
+        let q = &mut book.quotes[symbol];
         if q["depth_id"].as_i64().is_some_and(|previous| id < previous) {
             return Ok(());
-        }
-        // 盘口推进撮合，估值时间仍由标记价和资金费事件推进。
-        for key in ["bids", "asks", "depth_id"] {
-            q[key] = tick[key].clone();
         }
         let pending: Vec<_> = book
             .records
@@ -232,11 +223,25 @@ impl Local {
             .filter(|(_, r)| r.pending && r.symbol == symbol)
             .map(|(i, _)| i)
             .collect();
+        if !pending.is_empty() {
+            ensure!(
+                q.is_object() && book.contracts[symbol].is_object(),
+                "{symbol} 挂单缺少行情或合约规则"
+            );
+        }
+        // 空仓策略可以先收盘口。单帧深度不能替代首次报单时查询的完整估值快照。
+        if q.is_object() {
+            for key in ["bids", "asks", "depth_id"] {
+                q[key] = tick[key].clone();
+            }
+        }
         for i in pending {
             let row = book.records[i].clone();
             // 行情线程可依次撮合多笔挂单。仅在本轮结算中恢复各自的下单归属。
-            let (fill, forced) =
-                axile_broker_abi::trace::resume(row.trace_owner, || self.settle(book, &row))?;
+            let (fill, forced) = axile_broker_abi::trace::resume(row.trace_owner, || {
+                let matched = self.match_order(book, &row)?;
+                self.settle(book, matched)
+            })?;
             drop(row);
             if fill.volume == 0. && fill.rejection.is_empty() {
                 continue;
@@ -327,7 +332,7 @@ impl Local {
         if op == "state" {
             reply(
                 c,
-                json!({"connected":!self.market.is_empty(),"revision":0,"recovering":false,
+                json!({"connected":true,"revision":0,"recovering":false,
                 "market_status":null,"account_mark":self.mark,"split_positions":!self.stock(),
                 "parameter_model":if self.stock() {"directional"} else {"position_side"}}),
             );
@@ -335,16 +340,6 @@ impl Local {
         }
         let mut book = self.book.lock().unwrap();
         match op {
-            "market_connect" => {}
-            "subscribe" if self.market.is_empty() => {
-                let symbols: Vec<String> = serde_json::from_value(args["symbols"].clone())?;
-                let rows = tushare::read(&self.config, &symbols)?;
-                for key in symbols {
-                    if let Some(row) = rows.get(&key) {
-                        quotes::emit(row, c)?;
-                    }
-                }
-            }
             "checkpoint" if self.streaming() => {
                 if !book.assets["contract_state"].is_null() {
                     let assets = book.assets.clone();
@@ -414,15 +409,15 @@ unsafe extern "C" fn create(host: *const AxHost, config: S, call: *const AxCall)
     let mut handle = std::ptr::null_mut();
     invoke(&*call, || {
         let mut spec: Value = serde_json::from_str(config.text().map_err(|e| anyhow!(e))?)?;
-        let (market, mark) = if spec["market_only"] == true {
-            (String::new(), String::new())
-        } else {
-            let id = spec["account_id"]
-                .as_i64()
-                .context("本地柜台需要绑定账户")?;
-            let market = spec["market"].as_str().context("缺少模拟市场")?.to_owned();
-            (market, format!("本地模拟 {id}"))
-        };
+        let id = spec["account_id"]
+            .as_i64()
+            .context("本地柜台需要绑定账户")?;
+        let market = spec["market"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .context("缺少模拟市场")?
+            .to_owned();
+        let mark = format!("本地模拟 {id}");
         let mut local = Local {
             host: *host,
             config: spec["account_config"].take(),
@@ -430,9 +425,7 @@ unsafe extern "C" fn create(host: *const AxHost, config: S, call: *const AxCall)
             mark,
             book: Mutex::default(),
         };
-        if !local.market.is_empty() {
-            local.restore()?;
-        }
+        local.restore()?;
         handle = Box::into_raw(Box::new(local)).cast();
         Ok(())
     });
@@ -455,7 +448,6 @@ unsafe extern "C" fn request(ptr: Ptr, name: S, args: S, call: *const AxCall) ->
 unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const AxCall) -> i32 {
     let (local, r, c) = (&*ptr.cast::<Local>(), &*r, &*call);
     invoke(c, || {
-        ensure!(!local.market.is_empty(), "独立行情实例不能提交模拟委托");
         let mut book = local.book.lock().unwrap();
         let symbol = r.symbol.text().map_err(|e| anyhow!(e))?;
         let side = r.position_side.text().map_err(|e| anyhow!(e))?;
@@ -503,11 +495,12 @@ unsafe extern "C" fn send_order(ptr: Ptr, r: *const AxOrderRequest, call: *const
             trades: vec![],
             fill: Fill::default(),
         };
+        let matched = local.match_order(&mut book, &row)?;
         ensure!(
             c.authorize.unwrap()(c.ctx, S::borrow(&row.id)) == 0,
             "委托未获授权"
         );
-        let (fill, forced) = local.settle(&mut book, &row)?;
+        let (fill, forced) = local.settle(&mut book, matched)?;
         row.apply(
             fill,
             now.to_rfc3339(),

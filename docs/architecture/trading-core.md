@@ -1,6 +1,6 @@
-# 交易核心与单合约接管
+# 交易核心与条件退出
 
-账户持有唯一的常驻账本、行情订阅和额度队列。每轮执行使用一个 Driver。宿主将交易端口交给算法，算法通过端口提交意图，只有账户执行器可以向柜台发送委托。
+账户持有统一的插件运行时、常驻账本、行情订阅和额度队列。组合按轮、条件退出按合约启动 Driver。宿主将交易端口交给算法，算法通过端口提交意图，只有账户执行器可以向柜台发送委托。
 
 ## 接口边界
 
@@ -8,32 +8,17 @@
 | --- | --- |
 | `OrderOwner`、`PluginInstanceId` | 执行编号、进程内代次、实例票号、合约和可选的减仓请求编号。新腿重新签发，重启后不能复用运行时票号。 |
 | `TradingApi` | 读取真实持仓、归属委托和成交，提交、撤销、替换委托，登记等待或撤回等待。异步持有端口无需持有账本锁。 |
-| `TargetUpdate`、`TradingPermission` | 仅调仓使用 `Driver::target_update` 读取起始净仓和目标。权限由实例持有，分为目标调仓、指定方向减仓与自主交易。 |
+| `TargetUpdate`、`TradingPermission` | 执行算法使用 `Driver::target_update` 读取起始净仓和目标。权限由实例持有，分为目标调仓、指定方向减仓与自主交易。 |
 | `TradingEvent`、`Condition`、`Notice` | 行情和市场逐笔从 Feed 唤醒，订单状态、自有成交和定时等待由 Driver 结算。通知按票号交付。 |
-| `ExecutionRequest` | 宿主传入请求编号、合约、持仓方向和数量。数量为空表示核清后平该方向全部持仓。 |
+| `ExecutionRequest` | 宿主传入请求编号、合约、持仓方向、本腿数量和平仓标志。禁止开仓和借用其他组的份额。 |
 
 ## 自主交易
 
-启动时账户选择一种执行模式。组合调仓沿用 `Start`，等价于 `ExecutionMode::Portfolio(start)`。自主策略使用 `ExecutionMode::Direct(specs)`，不创建调仓 Job、目标或差额，不触发组合换算、补零或全账户撤单。两种模式共用同一账户执行权，无法同时运行。
+账户启动时决定由组合还是独立策略下单。组合调仓和整户清仓将 `Start` 交给单轮 Driver。独立策略和组合增强由同一个[账户插件运行时](resident-runtime.md)订阅行情，收到信号后直接调用 `TradingApi::plan_direct`。它们不创建调仓 Job，不触发组合换算、补零或全账户撤单。
 
-1. 宿主打开账户执行会话和流控会话，确认账本和起始持仓可用。为每个合约传入 `DirectSpec { symbol, rules, limits }`。合约不可重复，数量不能超过并发上限，已有未核清委托时拒绝启动。
-2. 调用 `Driver::start_engine` 并推进 `advance`。处理 `Subscribe` 后，每个合约收到一次 `Launch`。宿主以执行编号和实例票号取得 `driver.trading_api(run, cmd.leg)`。空仓和成交后都可以继续等待行情。
-3. 收到信号时，用 `api.submit` 提交 `OrderRequest { side, quantity, price }`。方向为 `BuyOpen`、`SellOpen`、`BuyClose` 或 `SellClose`。价格为 `Limit(price)` 或带参考价的 `Market { reference }`。返回票号用于等待发送回执，成交通过订单和逐笔确认。
-4. 策略退出时调用 `strategy_finished`。引擎收回未完成挂单、核对成交与持仓，结算保留起始仓、实际仓和按成交推算的仓位，目标字段为空。
+常驻插件提供方向、数量、价格和稳定的业务编号。宿主按 `DirectSpec` 和账本校验额度、拆单并提交给柜台。投递的 `receipt` 返回受理结果，`order` 和 `fill` 交付实际委托与成交。Python 和原生插件使用[同一事件协议](../../sdk/README.md#常驻算法和事件策略)。
 
-### Python 插件示例
-
-以下函数演示高 4 回踩信号到达后如何买开一手。信号判定由插件传入。自主策略使用 `DirectContext`，与调仓算法共享行情、等待、委托句柄和成交接口。盘口的买卖方向由策略选择。
-
-```python
-async def enter_on_pullback(ctx, triggered):
-    async for quote in ctx.quotes():
-        if ctx.position.net == 0 and triggered(quote):
-            order = await ctx.buy_open(1, price=quote.ask)
-            return await order.wait(timeout=5)
-```
-
-直接委托必须给出数量。可用 `sell_close` 平多，用 `sell_open`、`buy_close` 开平空仓。改价按句柄沿用原委托方向、开平与未成交余量。独立仿真通过 `StandaloneExecution.direct(reports, policy, symbol, step, tick, max_order, max_position, deadline)` 启动，使用 `send_order("BUY_OPEN", 1, price, None)` 等限价委托，沿用原来的时钟推进和回报接口。
+独立仿真仍可通过 `StandaloneExecution.direct(reports, policy, symbol, step, tick, max_order, max_position, deadline)` 启动。它使用交易引擎的 `ExecutionMode::Direct`，并通过 `send_order("BUY_OPEN", 1, price, None)` 等接口提交限价委托，沿用仿真时钟和回报接口。
 
 ### 授权与边界
 
@@ -41,17 +26,9 @@ async def enter_on_pullback(ctx, triggered):
 - 整笔校验后沿用交易所步长、拆单、今昨仓分配、额度排队与发送前复核。调仓和只减仓实例都不可借自主委托绕开原有权限。
 - 本层提供执行器和插件接口。账户常驻调度、策略注册配置、信号计算和断线恢复由宿主负责。现有账户调仓入口仍使用组合模式，无新增手工下单接口。
 
-## 单合约减仓的两种入口
+## 条件退出
 
-- 空闲时，宿主用带交易范围与交易时段的 `Targets` 调用 `Start::reduction`，按正常流程启动执行。只规划请求合约，不补零其他持仓，不执行全账户撤单。存在本合约未核清的旧单时阻断。
-- 调仓时，账户内的触发源调用 `Account::request_reduction`，传入观察到的执行编号。当前轮处于减仓或开仓阶段，且合约已通过规划时才允许接管，包括无差额、排队中、正在执行和已留单的合约。清仓、行权、已有错误或已被接管时拒绝。调用方应保留未受理的请求并核对状态。
-
-同一轮内，同编号同内容重投返回 `Ok(false)`，首次受理返回 `Ok(true)`。受理仅表示冻结旧目标，成交以账本为准。跨执行去重、持久化、条件监控和重启恢复由触发源负责。
-
-## 接管顺序
-
-1. 在 Driver 锁内撤销旧实例的新增报单权限，丢弃该合约剩余开仓目标。按实例通知 Python 协程退出。其他合约继续使用原来的实例。
-2. 额度排队和发送前都重新检查权限。已经进入发送状态的委托等待柜台回执。撤回旧挂单，核对终态、逐笔、持仓与发送占用。旧算法退出并且核清后才能换腿。
-3. 按指定方向重新计算数量。例如触发时有 4 手多仓，指定平 2 手，撤旧单时已平 1 手，新腿最多再平 1 手。若原为全平，撤旧买单时新增的成交也要平掉。
-4. 用新的实例执行减仓。默认使用 SINGLE-MAKER 主动限价，仍受品种规则、可平量、今昨仓、交易时段和账户额度约束。未核清时不补单，减仓结束后本轮不恢复旧目标。
-5. 结算沿用整轮持仓基准。原调仓被接管且减仓完成时，合约结果保留原目标并标记 `COMMON.TARGET.PREEMPTED`。在 `memory.reduction` 查看请求、旧腿、新腿和交接数量。减仓委托的上下文包含 `reduction_id`。
+1. 只有事件策略可以登记保护。每组独立判断触发，仅撤本组开仓主单余量。其他委托保留，策略可以继续交易未保护份额。新增保护和自主平仓共用账本可平量，扣除已分配且尚未冻结的保护份额。
+2. 每组按今昨仓和可平量把退出数量交给 `ExecutionMode::Reduction`。同合约的减仓算法串行执行。算法可以拆单、撤单和改价。可报量和完成判断只统计本腿委托，其他交易改变净持仓不会改变本次退出数量。
+3. 主单和退出单的请求、柜台编号和回执只存入账户的 `resident_order`。保护组只按单号保留尚未核销的份额。交易引擎预留和发送时检查自成交风险，发现可能相交的反向挂单就拒绝新单，保留原单。
+4. 账户统一认领委托、补查回报和核对成交。账本按成交身份核验已记份额，只交付新增逐笔。保护组按这些成交核减份额，撤中成交仍归原组。重启只恢复已确认的交易事实，核清在途后按剩余份额重新启动算法，不续跑旧协程。

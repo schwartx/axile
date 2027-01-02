@@ -16,6 +16,7 @@ pub type Fill = (String, String, f64, f64, f64);
 struct Report {
     order: Shared<Order>,
     missing: bool,
+    cancel_sent: bool,
     changed: u64,
 }
 
@@ -66,11 +67,13 @@ pub struct Execution {
     pub(crate) blocked_resizes: HashMap<Key, BlockedResize>,
     pub id: Option<String>,
     pub(crate) command_owner: Option<u64>,
+    pub(crate) reductions: HashMap<String, u64>,
     pub interruption: Option<Interruption>,
     // 迟到回报沿用原执行腿及逻辑委托身份。
     pub owned: HashMap<Key, Ownership>,
     pub(crate) reservations: HashMap<String, crate::execution::Reservation>,
     pub cancelling: HashMap<Key, f64>,
+    pub(crate) reclaim: HashSet<String>,
     pub unclaimed: HashSet<Key>,
     pub(crate) unknown_without_id: HashSet<String>,
 }
@@ -109,6 +112,7 @@ impl Execution {
     }
 }
 
+#[derive(Default)]
 pub struct OrderMetadata {
     /// 原始提交的执行腿。历史导入和外部委托没有此身份。
     pub leg: Option<std::num::NonZeroU64>,
@@ -128,7 +132,10 @@ pub(crate) struct PendingFill {
 #[derive(Default)]
 pub struct Session {
     pub execution: Execution,
+    pub(crate) managed: HashMap<Key, crate::managed::Managed>,
+    pub(crate) cash_holds: HashMap<Key, crate::managed::CashHold>,
     reports: HashMap<Key, Report>,
+    pub(crate) published: Option<Vec<Key>>,
     pub(crate) exchange_orders: HashMap<Key, String>,
     // 合约、交易日、交易所、柜台委托号共同定位本地委托。
     pub(crate) order_ids: HashMap<(String, String, String, String), String>,
@@ -184,8 +191,28 @@ impl Session {
         }
     }
 
+    /// 接管时沿用本连接已发送或结果未知的撤单，直到收到终态。未发出和明确拒绝不占用。
+    pub fn cancel_sent(&self, key: &Key) -> bool {
+        self.reports.get(key).is_some_and(|r| r.cancel_sent)
+    }
+
+    pub fn mark_cancel_sent(&mut self, key: &Key) {
+        if let Some(r) = self.reports.get_mut(key) {
+            r.cancel_sent = true;
+        }
+    }
+
     pub fn missing(&self, key: &Key) -> bool {
         self.reports.get(key).is_some_and(|r| r.missing)
+    }
+
+    pub fn present(&self, key: &Key) -> Option<std::sync::RwLockReadGuard<'_, Order>> {
+        self.present_order(key).map(Shared::read)
+    }
+
+    pub(crate) fn present_order(&self, key: &Key) -> Option<&Shared<Order>> {
+        let report = self.reports.get(key)?;
+        (!report.missing).then_some(&report.order)
     }
 
     pub fn is_terminal(&self, key: &Key) -> bool {
@@ -194,11 +221,68 @@ impl Session {
             .is_some_and(|r| r.order.read().terminal())
     }
 
+    pub(crate) fn active_orders(
+        &self,
+    ) -> impl Iterator<Item = (&Key, std::sync::RwLockReadGuard<'_, Order>)> {
+        self.reports.iter().filter_map(|(key, report)| {
+            if report.missing {
+                return None;
+            }
+            let order = report.order.read();
+            (!order.terminal()).then_some((key, order))
+        })
+    }
+
     pub fn active_keys(&self) -> impl Iterator<Item = &Key> {
-        self.reports
-            .iter()
-            .filter(|(_, r)| !r.missing && !r.order.read().terminal())
-            .map(|(key, _)| key)
+        self.active_orders().map(|(key, _)| key)
+    }
+
+    pub(crate) fn account_owned(&self, key: &Key) -> bool {
+        self.managed.contains_key(key)
+    }
+
+    pub(crate) fn confirmed_account_order(&self, key: &Key) -> bool {
+        self.complete
+            && self.error.is_none()
+            && self.account_owned(key)
+            && self.reports.get(key).is_some_and(|r| !r.missing)
+    }
+
+    // 同步快照可能已经包含部分冻结。按合约和方向补足已核清的挂单余量，只扣一次。
+    pub(crate) fn apply_pending_closes(&self, positions: &mut [crate::assets::Detail]) {
+        if !self.has_outstanding() || positions.is_empty() {
+            return;
+        }
+        let mut held = HashMap::<(&str, bool), f64>::new();
+        for (key, report) in &self.reports {
+            if !self.account_owned(key) {
+                continue;
+            }
+            let order = report.order.read();
+            let frozen = order.frozen();
+            if let Some(side) = order.close.filter(|_| frozen > 0.) {
+                *held.entry((&key.0, side > 0)).or_default() += frozen;
+            }
+        }
+        for (symbol, long, qty, free, .., facts) in positions {
+            if let Some(frozen) = held.get(&(symbol.as_str(), *long)) {
+                *free = free.min((*qty - frozen).max(0.));
+                facts.4 = Some(*qty - *free);
+            }
+        }
+    }
+
+    fn retained(&self, key: &Key) -> bool {
+        self.managed.get(key).is_some_and(|r| r.preserve)
+            && !self.execution.reclaim.contains(&key.0)
+    }
+
+    pub fn portfolio_idle(&self) -> bool {
+        self.complete
+            && self
+                .reports
+                .iter()
+                .all(|(k, r)| r.order.read().terminal() || (!r.missing && self.retained(k)))
     }
 
     pub fn idle(&self) -> bool {
@@ -207,6 +291,22 @@ impl Session {
 
     pub fn has_outstanding(&self) -> bool {
         self.reports.len() != self.terminal.len()
+    }
+
+    // An order missing from an open-order snapshot still occupies its position.
+    // A terminal report, not disappearance from the list, releases it.
+    pub fn unconfirmed_orders<'a>(
+        &'a self,
+        symbol: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a Key> {
+        self.reports.iter().filter_map(move |(key, report)| {
+            if symbol.is_some_and(|s| key.0 != s) {
+                return None;
+            }
+            let order = report.order.read();
+            (!order.terminal() && (report.missing || !crate::activity::active(order.status())))
+                .then_some(key)
+        })
     }
 
     pub fn has_active(&self, symbol: &str) -> bool {
@@ -220,7 +320,7 @@ impl Session {
             .iter()
             .filter_map(|(key, report)| {
                 let order = report.order.read();
-                (!order.terminal()).then(|| (key.clone(), order.effective()))
+                (!order.terminal() && !self.retained(key)).then(|| (key.clone(), order.effective()))
             })
             .collect()
     }
@@ -301,6 +401,9 @@ impl Resident {
             if let Some(report) = self.session.reports.remove(&old) {
                 self.session.terminal.remove(&report.changed);
                 self.publish(key.clone(), self.session.sampled.clone());
+                if report.cancel_sent {
+                    self.session.mark_cancel_sent(key);
+                }
             }
             let run = &mut self.session.execution;
             if let Some(reservation) = run.reservations.get_mut(&key.0) {
@@ -326,15 +429,20 @@ impl Resident {
         let order = self.account.orders[&key].clone();
         let terminal = order.read().terminal();
         let session = &mut self.session;
+        if let Some(keys) = &mut session.published {
+            keys.push(key.clone());
+        }
         session.version += 1;
         session.sampled = sampled;
         session.activity.observe(key.clone(), order.clone());
         let changed = session.version;
+        let cancel_sent = session.cancel_sent(&key);
         let old = session.reports.insert(
             key.clone(),
             Report {
                 order,
                 missing: false,
+                cancel_sent,
                 changed,
             },
         );
@@ -359,6 +467,7 @@ impl Resident {
             };
             let removed = session.terminal.remove(&version).unwrap();
             session.reports.remove(&removed);
+            session.managed.remove(&removed);
             self.account.forget_order(&removed);
         }
     }
@@ -527,6 +636,15 @@ impl Resident {
         {
             self.bind_order_id(&key, &next.exchange_order_id)?;
         }
+        // Reject an impossible first report before entity() creates an
+        // unobserved order. Such a placeholder would block every later snapshot.
+        if !self.account.orders.contains_key(&key)
+            && matches!(source, Update::Report)
+            && state.validate(next.volume, 0., 0.).is_err()
+        {
+            self.invalidate_orders(format!("委托 {} {} 首次回报数量冲突", key.0, key.1));
+            return Ok(false);
+        }
         let entity = self.account.entity(&key);
         let mut order = entity.write();
         let submitted = matches!(source, Update::Submission { .. });
@@ -586,6 +704,7 @@ impl Resident {
                     .adjust_frozen(&key.0, sign, delta, query && prior.3.is_none());
             }
             if !submitted
+                && !self.session.account_owned(&key)
                 && (!terminal || (increased && !(query && self.account.order_ready(&key))))
             {
                 self.session.execution.external(key.clone());

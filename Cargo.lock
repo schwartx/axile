@@ -104,6 +104,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "axile-algorithm-python"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sys",
+ "pyo3",
+ "pyo3-build-config",
+ "serde_json",
+]
+
+[[package]]
 name = "axile-analysis-core"
 version = "0.1.0"
 dependencies = [
@@ -128,6 +138,7 @@ dependencies = [
  "async-stream",
  "axile-accounting",
  "axile-broker-abi",
+ "axile-plugin-sys",
  "axile-replay",
  "axile-storage",
  "axile-trace",
@@ -154,6 +165,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "axile-plugin-sdk"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sys",
+ "futures-util",
+ "serde_json",
+]
+
+[[package]]
+name = "axile-plugin-sys"
+version = "1.0.0"
+dependencies = [
+ "bindgen",
+]
+
+[[package]]
 name = "axile-rebalance-signal"
 version = "0.1.0"
 dependencies = [
@@ -162,7 +189,6 @@ dependencies = [
  "axile-broker-abi",
  "axile-trading",
  "chrono",
- "reqwest",
  "serde_json",
  "sha2",
  "uuid",
@@ -181,6 +207,16 @@ dependencies = [
  "sha2",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "axile-single-maker"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sdk",
+ "rust_decimal",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -286,6 +322,15 @@ dependencies = [
  "url",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "axile-twap"
+version = "1.0.0"
+dependencies = [
+ "axile-plugin-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -800,7 +845,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
- "futures-sink",
 ]
 
 [[package]]
@@ -1998,7 +2042,6 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "futures-channel",
  "futures-core",
  "futures-util",
  "http",

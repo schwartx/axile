@@ -27,7 +27,7 @@ spec = importlib.util.spec_from_file_location(name, sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 def verify_trading(module):
-    if not all(callable(getattr(module, entry, None)) for entry in ('Leg', 'Quota', 'dispatch', 'start_account_storage', 'mark_contracts', 'settle_follow', 'StandaloneReports', 'ReplayCapture', 'InstrumentRules')):
+    if not all(callable(getattr(module, entry, None)) for entry in ('plugin_adapter', 'plugin_paths', 'Quota', 'dispatch', 'start_account_storage', 'mark_contracts', 'settle_follow', 'StandaloneReports', 'ReplayCapture', 'InstrumentRules')):
         raise RuntimeError('Missing trading functions')
     if not module.futures_close_presets(True) or not module.futures_close_presets(False):
         raise RuntimeError('Missing futures close presets')
@@ -37,7 +37,7 @@ def verify_trading(module):
         raise RuntimeError('Missing account operations')
     if hasattr(module, 'Risk') or not callable(module.Quota.dispatch):
         raise RuntimeError('Incompatible account quota API')
-    if any(hasattr(module, name) for name in ('Executor', 'prepare_execution', 'AccountLedger', 'preview_weights')):
+    if any(hasattr(module, name) for name in ('Leg', 'Executor', 'prepare_execution', 'AccountLedger', 'preview_weights')):
         raise RuntimeError('Unexpected standalone execution API')
     # This isolated probe loads only the extension. Supply the clock normally bound by the Python package.
     module._bind(lambda: 1_000_000, None, {})
@@ -56,8 +56,8 @@ if not callable(module.StrategyAccount.size_weights):
     raise RuntimeError('Missing account target sizing')
 if getattr(module, 'ANALYSIS_FACT_SCHEMA', None) != 42:
     raise RuntimeError('Native extension requires analysis fact schema 42')
-if getattr(module, 'PUBLIC_HEAD', None) != '0058':
-    raise RuntimeError('Native extension requires public migration head 0058')
+if getattr(module, 'PUBLIC_HEAD', None) != '0064':
+    raise RuntimeError('Native extension requires public migration head 0064')
 if getattr(module, 'EXECUTION_REPLAY_SCHEMA', None) != 2 or not hasattr(module.ExecutionReplayWriter, 'append_bytes'):
     raise RuntimeError('Native extension requires execution replay schema 2')
 if getattr(module, 'TRANSFER_PACKAGE_VERSION', None) != 1:
@@ -109,6 +109,22 @@ class NativeAnalysisBuildHook(BuildHookInterface):
         native_dir = Path(self.root) / "axile" / "shared" / "_native"
         extension = native_dir / ("_core.pyd" if os.name == "nt" else "_core.abi3.so")
         identity, _ = verify_native_extension(extension)
+        for folder, name, lib in (
+            ("plugins", "single-maker", "single_maker"),
+            ("plugins", "twap", "twap"),
+            ("adapters", "python", "algorithm_python"),
+        ):
+            plugin = native_dir / folder / name
+            binary = {"win32": f"axile_{lib}.dll", "darwin": f"libaxile_{lib}.dylib"}.get(
+                sys.platform, f"libaxile_{lib}.so"
+            )
+            for file in ("plugin.json", "params.schema.json", binary):
+                artifact = plugin / file
+                if not artifact.is_file():
+                    raise RuntimeError(f"Missing algorithm plugin artifact: {artifact}")
+                build_data.setdefault("force_include", {})[str(artifact)] = artifact.relative_to(self.root).as_posix()
+        header = Path(self.root) / "sdk/include/axile_plugin.h"
+        build_data["force_include"][str(header)] = "axile/sdk/include/axile_plugin.h"
         self._trace_temp = tempfile.TemporaryDirectory(prefix="axile-trace-")
         local = native_dir / "brokers" / "rebalance_signal"
         library = next((p for p in local.glob("*") if p.suffix in {".so", ".dll", ".dylib"}), None)

@@ -1,12 +1,10 @@
-//! 账户的阻塞工作线程推进引擎。插件只接收命令和完成通知，不参与定时和额度调度。
-use super::{executor::Executor, planning::Inputs, Control};
+//! Driver 推进调仓、额度与柜台命令。插件由账户按引擎批次调度。
+use super::{executor::Executor, planning::Inputs, reduction, Control};
 use crate::runtime::{
     quota::{counters::Counters, session::Session},
-    Account, Error, Result,
+    Account, AccountEvent, Error, Result,
 };
-use axile_accounting::engine::{
-    Action, Command, ExecutionMode, Failure, Notice, OrderRequest, Reply, TradingPermission,
-};
+use axile_accounting::engine::{Action, Command, Failure, Reply, Start};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,15 +13,11 @@ use tokio::task::JoinSet;
 #[derive(Default)]
 pub(super) struct AlgorithmState {
     pub name: String,
-    pub previous_algorithm: Option<String>,
-    pub reduction_id: Option<String>,
     pub initial: Option<super::price::PriceData>,
     pub reference: Option<(f64, i64)>,
-    pub conversion: Option<Box<axile_accounting::assets::Conversion>>,
+    pub terms: super::pricing::OrderTerms,
     pub rejection: Option<axile_accounting::sizing::Sizing>,
     pub option: Option<(String, String)>,
-    pub tick: Option<f64>,
-    pub instrument: Option<(crate::pb::Instrument, Option<u64>)>,
 }
 
 pub enum Response {
@@ -35,95 +29,33 @@ pub enum Response {
 /// account engine submits orders, enforces limits and applies reports.
 pub struct Strategy {
     pub portfolio: Box<Portfolio>,
-    pub algorithms: Box<dyn Fn() -> Arc<dyn Algorithms> + Send + Sync>,
     pub forms: Option<Forms>,
 }
 
 pub type Portfolio = dyn Fn(&Account, &str, Option<&str>, &Value) -> Result<Value> + Send + Sync;
 
+pub type QuoteCallback = Box<dyn Fn(Option<super::price::PriceData>) + Send + Sync>;
+pub type Unsubscribe = Box<dyn FnOnce() + Send>;
 pub struct Forms {
+    pub subscribe_quotes:
+        Box<dyn Fn(&Value, &[String], QuoteCallback) -> Result<Unsubscribe> + Send + Sync>,
     pub custom_quotes: Box<dyn Fn(&str, Vec<String>, &Value) -> Result<Value> + Send + Sync>,
     pub algorithms: Box<dyn Fn(&Value) -> Result<()> + Send + Sync>,
     pub notification: Box<dyn Fn(&str) -> Result<()> + Send + Sync>,
     pub default_notification: String,
 }
 
-/// One algorithm session per execution. It never owns the broker or ledger.
-pub trait Algorithms: Send + Sync {
-    fn prepare(&self, _symbol: &str, _config: &Value, _broker: &str, _model: &str) -> Result<bool> {
-        Ok(false)
-    }
-    fn launch(self: Arc<Self>, leg: Leg) -> Result<()>;
-    /// 旧宿主仍可通过等待取消通知退出。异步宿主应主动唤醒执行中的任务。
-    fn interrupt(&self, _leg: u64) -> Result<()> {
-        Ok(())
-    }
-    fn deliver(&self, notices: Vec<Notice>) -> Result<()>;
-    fn close(&self) -> Result<()> {
-        Ok(())
-    }
-    fn memory(&self, _symbol: &str) -> Result<Value> {
-        Ok(serde_json::json!({}))
-    }
-}
+pub type Leg = crate::runtime::plugins::Task<ExecutionLeg>;
 
-pub struct Leg {
-    pub api: axile_accounting::engine::TradingApi,
+pub struct ExecutionLeg {
     pub run: Arc<Run>,
-    pub command: Arc<Command>,
-    pub feed: super::feed::SharedFeed,
 }
 
-impl Leg {
-    /// Deadlines use the account's monotonic clock, including during offline runs.
-    pub fn now(&self) -> f64 {
-        self.run.control.clock.monotonic()
-    }
-
-    pub fn direct(&self) -> bool {
-        matches!(
-            self.api.permission(&self.run.engine.driver()),
-            Ok(TradingPermission::Direct(_))
-        )
-    }
-
-    pub fn holdings(
-        &self,
-    ) -> axile_accounting::resident::LedgerResult<axile_accounting::resident::PositionQuantities>
-    {
-        let engine = &self.run.engine;
-        self.api.position(&engine.driver(), &engine.ledger.lock())
-    }
-
-    /// 自主实例显式给出买卖和开平，仍由 Feed 绑定行情证据、唤醒原执行器。
-    pub fn submit_order(&self, order: OrderRequest, deadline: Option<f64>) -> Result<u64> {
-        let quote = self
-            .run
-            .engine
-            .quotes
-            .get(self.symbol())
-            .ok_or_else(|| Error::unavailable("执行缺少行情快照"))?;
-        let ticket =
-            self.feed
-                .lock()
-                .unwrap()
-                .request(Intent::Direct(order), deadline, Some(quote))?;
-        self.run.control.wake.notify_one();
-        Ok(ticket)
-    }
-
-    /// 仅调仓算法可读取目标执行进度。
-    pub fn position(
-        &self,
-    ) -> axile_accounting::resident::LedgerResult<axile_accounting::engine::PositionView> {
-        let engine = &self.run.engine;
-        engine
-            .driver()
-            .strategy_position(&engine.ledger.lock(), &self.run.key, self.command.leg)
-    }
+impl crate::runtime::plugins::Host for ExecutionLeg {
+    type Plugin = super::native::algorithm::Algorithm;
+    type Input = super::native::algorithm::Response;
+    type State = crate::runtime::plugins::Inputs;
 }
-
-use axile_accounting::engine::{Intent, QuoteRequest};
 
 impl Run {
     pub fn require_market_trades(&self, symbol: &str) -> Result<()> {
@@ -151,66 +83,20 @@ impl Run {
         }
         Ok(())
     }
-
-    pub fn id(&self) -> &str {
-        &self.key
-    }
 }
 
 impl Leg {
     pub fn tick_size(&self) -> Option<f64> {
-        self.run.strategies.lock().unwrap()[self.symbol()].tick
+        self.run.strategies.lock().unwrap()[self.symbol()]
+            .terms
+            .tick
     }
-    pub fn execution_id(&self) -> &str {
-        self.run.id()
-    }
-
     pub fn symbol(&self) -> &str {
-        &self.command.symbol
+        &self.api.owner().symbol
     }
 
-    /// Freeze the quote used for the host decision with its order intent.
-    pub fn submit(
-        &self,
-        decide: impl FnOnce(&Value, &Value) -> Result<QuoteRequest>,
-    ) -> Result<u64> {
-        let quote = self
-            .run
-            .engine
-            .quotes
-            .get(self.symbol())
-            .ok_or_else(|| Error::unavailable("执行缺少行情快照"))?;
-        let order = decide(
-            super::planning::algorithm(&self.run, self.symbol())?,
-            &quote.payload(),
-        )?;
-        let ticket = self
-            .feed
-            .lock()
-            .unwrap()
-            .request(Intent::Submit(order), None, Some(quote))?;
-        self.run.control.wake.notify_one();
-        Ok(ticket)
-    }
-
-    pub fn cancel(&self, handle: u64, deadline: f64) -> Result<u64> {
-        let ticket =
-            self.feed
-                .lock()
-                .unwrap()
-                .request(Intent::Cancel(handle), Some(deadline), None)?;
-        self.run.control.wake.notify_one();
-        Ok(ticket)
-    }
-
-    pub fn finish(self, failure: Option<Failure>) {
-        self.run.complete(
-            self.command,
-            Response::Success(Reply {
-                failure,
-                ..Default::default()
-            }),
-        );
+    pub(in crate::runtime) fn id(&self) -> u64 {
+        self.api.leg().expect("执行腿由 Driver 授权")
     }
 }
 
@@ -222,29 +108,23 @@ pub struct Run {
     pub inputs: Inputs,
     pub control: Arc<Control>,
     pub(super) session: Session,
-    completed: Mutex<Vec<(Arc<Command>, Response)>>,
+    pub(super) exit: Option<super::reduction::Exit>,
     pub(super) strategies: Mutex<HashMap<String, AlgorithmState>>,
-    pub(super) algorithms: Arc<dyn Algorithms>,
+    pub(in crate::runtime) algorithms: super::native::Plans,
+    pub(in crate::runtime) signalled: Arc<Mutex<std::collections::BTreeSet<u64>>>,
 }
 impl Run {
-    fn trace_owner(&self, id: u64) {
+    pub(in crate::runtime) fn trace_owner(&self, id: u64) {
         crate::runtime::trace::owner(id, self.inputs.account_id, &self.key);
-    }
-    pub fn complete(&self, cmd: Arc<Command>, reply: Response) {
-        self.completed.lock().unwrap().push((cmd, reply));
-        self.control.wake.notify_one();
     }
     pub(super) fn checkpoint(&self) -> Result<()> {
         self.engine
             .ledger
             .read(|book| self.control.checkpoint(book.interruption()))
     }
-    fn respond(&self, cmd: &Command, response: Response) -> Result<()> {
+    async fn respond(&self, (cmd, response): (Arc<Command>, Response)) -> Result<()> {
+        self.discard(cmd.ticket);
         let _trace = crate::runtime::trace::observe(self.engine.trace_leg(cmd.leg));
-        let launch = matches!(cmd.action, Action::Launch);
-        if launch {
-            self.broker.host.streams.remove(&cmd.symbol, cmd.leg);
-        }
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
         let mut risk = self.engine.risk.lock().unwrap();
@@ -259,9 +139,6 @@ impl Run {
                         return Err(error);
                     }
                     driver.stop_engine(&self.key, stop["mode"] == "cancel_pending")?;
-                    if launch {
-                        return Ok(());
-                    }
                 } else if matches!(
                     cmd.action,
                     Action::Plan(_)
@@ -278,61 +155,57 @@ impl Run {
                 }
             }
         };
-        if launch {
-            driver.strategy_finished(&self.key, cmd.leg, reply.failure)?;
-        } else {
-            if book.execution() != Some(&self.key) {
-                self.control.checkpoint(book.interruption())?;
+        if book.execution() != Some(&self.key) {
+            self.control.checkpoint(book.interruption())?;
+        }
+        driver.respond(
+            &mut book,
+            &mut risk.flow,
+            &self.key,
+            &cmd,
+            reply,
+            self.control.clock.monotonic(),
+        )?;
+        if let Action::Plan(candidates) = &cmd.action {
+            drop(risk);
+            drop(book);
+            drop(driver);
+            let account = self.broker.account()?;
+            account.route_bases(self, candidates).await?;
+            let driver = self.engine.driver();
+            for (symbol, _) in super::planning::tradable(candidates) {
+                if let Some((initial, target)) = driver.planned_position(symbol) {
+                    account.plugins.publish(
+                        symbol,
+                        crate::runtime::plugins::Event::Target {
+                            execution: self.key.clone(),
+                            initial,
+                            target,
+                        },
+                    );
+                }
             }
-            driver.respond(
-                &mut book,
-                &mut risk.flow,
-                &self.key,
-                cmd,
-                reply,
-                self.control.clock.monotonic(),
-            )?;
-            if let Action::Plan(candidates) = &cmd.action {
-                if let Some(replay) = self.engine.ledger.replay() {
-                    let strategies = self.strategies.lock().unwrap();
-                    for (symbol, _) in super::planning::tradable(candidates) {
-                        if let (Some((start, target)), Some(strategy)) =
-                            (driver.planned_position(symbol), strategies.get(symbol))
-                        {
-                            replay.observe("/execution", |_| Some(serde_json::json!({
-                                "phase":"target", "execution_id":self.key, "symbol":symbol,
-                                "algorithm":strategy.name, "start_position":start, "target_quantity":target
-                            })));
-                        }
+            if let Some(replay) = self.engine.ledger.replay() {
+                let strategies = self.strategies.lock().unwrap();
+                for (symbol, _) in super::planning::tradable(candidates) {
+                    if let (Some((start, target)), Some(strategy)) =
+                        (driver.planned_position(symbol), strategies.get(symbol))
+                    {
+                        replay.observe("/execution", |_| Some(serde_json::json!({
+                            "phase":"target", "execution_id":self.key, "symbol":symbol,
+                            "algorithm":strategy.name, "start_position":start, "target_quantity":target
+                        })));
                     }
                 }
             }
         }
         Ok(())
     }
-    fn prepare_reduction(&self, symbol: &str, id: &str) -> Result<()> {
-        let model = self.broker.state()?.parameter_model;
-        let config = serde_json::json!({"method":"SINGLE-MAKER","params":{"price_strategy":"ACTIVE","close_order_type":"LIMIT"}});
-        if self
-            .algorithms
-            .prepare(symbol, &config, &self.session.identity.broker_type, &model)?
-        {
-            return Err(Error::invalid("减仓不能使用行权算法"));
-        }
-        let mut plans = self.strategies.lock().unwrap();
-        let plan = plans
-            .get_mut(symbol)
-            .ok_or_else(|| Error::internal("减仓合约缺少执行规则"))?;
-        plan.reduction_id = Some(id.into());
-        plan.previous_algorithm = Some(std::mem::replace(&mut plan.name, "SINGLE-MAKER".into()));
-        Ok(())
-    }
-
     fn advance(&self) -> Result<(axile_accounting::engine::Batch, bool)> {
         let _trace = crate::runtime::trace::observe(self.engine.owner);
         let mut driver = self.engine.driver();
         let mut book = self.engine.ledger.lock();
-        if book.execution() != Some(&self.key) {
+        if self.exit.is_none() && book.execution() != Some(&self.key) {
             self.control.checkpoint(book.interruption())?;
             return Err(Error::unavailable("执行账本已切换"));
         }
@@ -373,69 +246,46 @@ impl Run {
         account: &Account,
         workers: &mut JoinSet<(Arc<Command>, Response)>,
     ) -> Result<()> {
+        let mut legs = HashMap::new();
         loop {
-            let replies = std::mem::take(&mut *run.completed.lock().unwrap());
-            for (cmd, reply) in replies {
-                run.respond(&cmd, reply)?;
-            }
             while let Some(done) = workers.try_join_next() {
-                let (cmd, reply) = done?;
-                run.discard(cmd.ticket);
-                run.respond(&cmd, reply)?;
+                run.respond(done?).await?;
+            }
+            if let Some(exit) = &run.exit {
+                exit.check(account)?;
             }
             let (batch, activity_changed) = run.advance()?;
             if activity_changed {
                 account.activity_changed();
             }
-            for leg in batch.interrupts {
-                run.algorithms.interrupt(leg)?;
-            }
-            if !batch.completed.is_empty() {
-                run.algorithms.deliver(batch.completed)?;
-            }
-            for cmd in batch.commands {
-                let cmd = Arc::new(cmd);
-                if matches!(cmd.action, Action::Launch) {
-                    run.trace_owner(cmd.leg);
-                    let api = run.engine.driver().trading_api(&run.key, cmd.leg)?;
-                    if let Some(id) = &api.owner().request_id {
-                        if let Err(e) = run.prepare_reduction(&cmd.symbol, id) {
-                            run.respond(&cmd, Response::Failed(e.clone(), Failure::from(&e)))?;
-                            run.control.wake.notify_one();
-                            continue;
-                        }
-                    }
-                    let feed = run.broker.host.streams.register(run, api.clone());
-                    run.algorithms.clone().launch(Leg {
-                        api,
-                        run: run.clone(),
-                        command: cmd,
-                        feed,
-                    })?;
-                } else {
+            account
+                .deliver_batch(run, &mut legs, &batch.completed, batch.commands, |cmd| {
                     if matches!(cmd.action, Action::Subscribe(_)) {
                         account.progress(&run.key, "executing");
                     }
+                    let cmd = Arc::new(cmd);
                     let run = run.clone();
+                    let scope = run.session.scope();
                     workers.spawn_blocking(crate::runtime::trace::Operation::capture(move || {
                         let reply = super::dispatch::with_command(
                             &run.session.identity.instance_id,
                             &run.engine,
                             &cmd,
-                            || super::commands::perform(&run, &cmd),
+                            || {
+                                run.session
+                                    .with_scope(scope, || super::commands::perform(&run, &cmd))
+                            },
                         );
                         (cmd, reply)
                     }));
-                }
-            }
+                })
+                .await?;
             if batch.finished {
                 return Ok(());
             }
             tokio::select! {
                 done=workers.join_next(),if !workers.is_empty()=>{
-                    let (cmd,reply)=done.unwrap()?;
-                    run.discard(cmd.ticket);
-                    run.respond(&cmd,reply)?;
+                    run.respond(done.unwrap()?).await?;
                 }
                 _=Counters::wait(&run.control.wake,&run.control.clock,batch.wake)=>()
             }
@@ -443,135 +293,123 @@ impl Run {
     }
 }
 
-pub(super) fn drive(
-    account: &Account,
-    key: &str,
-    control: Arc<Control>,
-    start: impl Into<ExecutionMode>,
-    inputs: Inputs,
-) -> Result<Value> {
-    let session = account
-        .risk
-        .primary()
-        .ok_or_else(|| Error::internal("缺少账户额度"))?;
-    let broker = account.broker()?;
-    let market_stream = account.simulation_stream();
-    let algorithms = (account.strategy.algorithms)();
-    let mut start = start.into();
-    let mut strategies = HashMap::new();
-    if let ExecutionMode::Direct(specs) = &mut start {
-        let keys = specs.iter().map(|s| s.symbol.clone()).collect::<Vec<_>>();
-        let mut instruments = broker.specs(&keys)?;
-        let model = broker.state()?.parameter_model;
-        let config = &inputs.algorithm;
-        let name = config["method"]
-            .as_str()
-            .ok_or_else(|| Error::invalid("缺少自主策略名称"))?;
-        for spec in specs {
-            let symbol = &spec.symbol;
-            if !super::planning::allows(
-                &inputs.deadlines,
-                symbol,
-                control.clock.time_us() as f64 / 1e6,
-            ) {
-                return Err(Error::invalid(format!("{symbol} 不在交易时段")));
-            }
-            let instrument = instruments.remove(symbol);
-            let rules = &mut spec.rules;
-            rules.offset = model == "offset";
-            rules.dual = model == "position_side";
-            rules.stock = account.instrument_kind() == "stock";
-            if let Some(row) = &instrument {
-                rules.tick = Some(row.tick);
-            }
-            let rule = super::pricing::rules(inputs.trade_rules.get(symbol), true);
-            let cap = super::pricing::order_cap(&rule["max_single_order_size"])?;
-            super::planning::apply_bounds(symbol, rules, instrument.as_ref(), cap, &inputs)?;
-            if algorithms.prepare(symbol, config, &session.identity.broker_type, &model)? {
-                return Err(Error::invalid("自主交易不支持行权"));
-            }
+impl Run {
+    pub(super) fn start(
+        account: &Account,
+        key: &str,
+        control: Arc<Control>,
+        start: impl Into<axile_accounting::engine::ExecutionMode>,
+        inputs: Inputs,
+        exit: Option<super::reduction::Exit>,
+    ) -> Result<Arc<Self>> {
+        let session = account
+            .risk
+            .primary()
+            .ok_or_else(|| Error::internal("缺少账户额度"))?;
+        let broker = account.broker()?;
+        let market_stream = account.simulation_stream();
+        let algorithms = super::native::Plans::default();
+        let mut strategies = HashMap::new();
+        if let Some(r) = &exit {
+            let name =
+                reduction::prepare(account, &algorithms, &r.symbol, &inputs.algorithm, &r.model)?;
             strategies.insert(
-                symbol.clone(),
+                r.symbol.clone(),
                 AlgorithmState {
-                    name: name.into(),
-                    tick: rules.tick,
-                    instrument: instrument.map(|row| (row, cap)),
+                    name,
+                    terms: r.terms.clone(),
                     ..Default::default()
                 },
             );
         }
+        let engine = Executor::start(
+            account,
+            broker.host.quotes.clone(),
+            &session,
+            key,
+            control.deadline(),
+            start,
+        )?;
+        Ok(Arc::new(Run {
+            market_stream,
+            broker,
+            key: key.into(),
+            engine: Arc::new(engine),
+            inputs,
+            session,
+            control,
+            strategies: Mutex::new(strategies),
+            algorithms,
+            signalled: Default::default(),
+            exit,
+        }))
     }
-    let engine = Executor::start(
-        account,
-        broker.host.quotes.clone(),
-        &session,
-        key,
-        control.deadline(),
-        start,
-    )?;
-    let run = Arc::new(Run {
-        market_stream,
-        broker,
-        key: key.into(),
-        engine: Arc::new(engine),
-        inputs,
-        session,
-        control,
-        completed: Default::default(),
-        strategies: Mutex::new(strategies),
-        algorithms,
-    });
-    let engine = &run.engine;
-    *run.control.executor.lock().unwrap() = Arc::downgrade(engine);
-    run.trace_owner(engine.owner);
-    engine.risk.lock().unwrap().executor = Some(run.control.wake.clone());
-    let outcome = account.runtime.block_on(async {
-        let mut workers = JoinSet::new();
-        let result = Run::process(&run, account, &mut workers).await;
-        if result.is_err() {
-            let _ = engine.driver().stop_engine(key, false);
-            engine.risk.lock().unwrap().wake();
+    pub(super) fn execute(run: &Arc<Self>, account: &Account) -> Result<()> {
+        let engine = &run.engine;
+        let key = run.key.as_str();
+        run.trace_owner(engine.owner);
+        engine
+            .risk
+            .lock()
+            .unwrap()
+            .executors
+            .insert(engine.owner, run.control.wake.clone());
+        let outcome = account.runtime.block_on(async {
+            let mut workers = JoinSet::new();
+            let result = Run::process(run, account, &mut workers).await;
+            if result.is_err() {
+                let _ = engine.driver().stop_engine(key, false);
+                engine.risk.lock().unwrap().wake();
+            }
+            // 等待所有已发往柜台的请求退出，才能清理预留额度和订阅。
+            while let Some(done) = workers.join_next().await {
+                if let Ok((cmd, _)) = done {
+                    run.discard(cmd.ticket);
+                }
+            }
+            result
+        });
+        account.plugins.release(engine.owner);
+        if run.market_stream.is_some() {
+            account
+                .mark_pending
+                .store(true, std::sync::atomic::Ordering::Release);
+            account.emit(AccountEvent::Maintenance);
         }
-        // 等待所有已发往柜台的请求退出，才能清理预留额度和订阅。
-        while let Some(done) = workers.join_next().await {
-            if let Ok((cmd, _)) = done {
-                run.discard(cmd.ticket);
+        if run.exit.is_none() && engine.driver().has_subscription() {
+            let result = account.set_execution_symbols(&[]);
+            if result.is_err() {
+                // @trace 结束执行行情订阅失败
+                trace!();
             }
         }
-        result
-    });
-    let closed = run.algorithms.close();
-    if run.market_stream.is_some() {
-        account
-            .mark_pending
-            .store(true, std::sync::atomic::Ordering::Release);
-        account.maintenance.notify_one();
-    }
-    if engine.driver().has_subscription() {
-        run.broker.host.streams.clear();
-        let args = serde_json::json!({"symbols":[],"contracts":{}});
-        let result = match &run.market_stream {
-            Some(stream) => stream.request("signal_subscribe", &args, None, None),
-            None => run.broker.request("subscribe", &args, None, None),
-        };
-        if run.market_stream.is_some() {
-            run.broker.host.quotes.clear_books();
-        }
-        if result.is_err() {
-            // @trace 结束执行行情订阅失败
-            trace!();
-        }
-    }
-    let (summary, assets) = {
         let mut driver = engine.driver();
         {
             let mut risk = engine.risk.lock().unwrap();
-            risk.executor = None;
+            risk.executors.remove(&engine.owner);
             driver.release_queued(&mut risk.flow);
             risk.signal_next(run.control.clock.ms());
         }
-        outcome?;
-        closed?;
+        if run.exit.is_some() {
+            let finish = driver.finish_reduction(&mut engine.ledger.lock());
+            outcome.and(finish.map_err(Error::from))
+        } else {
+            outcome
+        }
+    }
+}
+pub(super) fn drive(
+    account: &Account,
+    key: &str,
+    control: Arc<Control>,
+    start: Start,
+    inputs: Inputs,
+) -> Result<Value> {
+    let run = Run::start(account, key, control, start, inputs, None)?;
+    Run::execute(&run, account)?;
+    let engine = &run.engine;
+    let (summary, assets) = {
+        let driver = engine.driver();
         // 结算后的回报仍可能到达，委托结论与持仓必须取自同一份账本。
         let book = engine.ledger.lock();
         let summary = driver.engine_results(&book, key)?;
@@ -584,5 +422,19 @@ pub(super) fn drive(
         };
         (summary, assets)
     };
-    super::output::result(&run, summary, assets)
+    for (row, _, _) in &summary.rows {
+        account.plugins.publish(
+            &row.0,
+            crate::runtime::plugins::Event::Outcome {
+                execution: key.into(),
+                status: row.1.into(),
+            },
+        );
+    }
+    let bases = account.stage_bases(&run, &summary, key)?;
+    let mut result = super::output::result(&run, summary, assets)?;
+    if !bases.is_empty() {
+        result["resident_bases"] = serde_json::Value::Array(bases);
+    }
+    Ok(result)
 }

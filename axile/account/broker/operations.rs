@@ -1,23 +1,23 @@
 use super::*;
+use crate::runtime::quota::session::Scope;
 use crate::runtime::{
     execution::pricing::{self, Price},
     pb,
     price::PriceData,
 };
 use axile_accounting::assets::Header;
-use axile_accounting::{activity::normalize_fill, resident::Key};
-use std::collections::{HashMap, HashSet};
+use axile_accounting::{activity::normalize_fill, resident::Key, OrderGap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Prices = (Vec<pricing::PricedTarget>, HashMap<String, Value>);
 
-impl Broker {
+impl ReadOnlyOrders {
     /// 组合查询只支持标准委托，不能把未建模的委托解释为空。
-    pub fn check_portfolio_orders(&self, symbol: Option<&str>) -> Result<()> {
-        let view = self.host.read_only_orders.lock().unwrap();
-        if let Some(message) = &view.error {
+    pub(in crate::runtime) fn check(&self, symbol: Option<&str>) -> Result<()> {
+        if let Some(message) = &self.error {
             return Err(Error::unavailable(message.clone()));
         }
-        if view
+        if self
             .rows
             .iter()
             .any(|row| symbol.is_none_or(|s| s == row.symbol))
@@ -27,6 +27,37 @@ impl Broker {
             ));
         }
         Ok(())
+    }
+}
+
+impl Broker {
+    pub(in crate::runtime) fn settled_holdings(
+        &self,
+        book: &axile_accounting::resident::Resident,
+        symbol: &str,
+    ) -> Option<(f64, f64)> {
+        let (_, long, short, ..) = book.reconciled_position(symbol)?;
+        if book.session.has_active(symbol)
+            || book.awaiting_receipt(symbol)
+            || self.check_portfolio_orders(Some(symbol)).is_err()
+        {
+            return None;
+        }
+        Some((long, short))
+    }
+
+    pub fn check_portfolio_orders(&self, symbol: Option<&str>) -> Result<()> {
+        self.portfolio_orders(symbol).map(drop)
+    }
+
+    // 临发时按账本、只读委托的顺序加锁，与常驻恢复相同。
+    pub(in crate::runtime) fn portfolio_orders(
+        &self,
+        symbol: Option<&str>,
+    ) -> Result<std::sync::MutexGuard<'_, ReadOnlyOrders>> {
+        let view = self.host.read_only_orders.lock().unwrap();
+        view.check(symbol)?;
+        Ok(view)
     }
 
     pub fn specs(&self, keys: &[String]) -> Result<crate::instrument::Rows> {
@@ -89,7 +120,7 @@ impl Broker {
         let a = self.account()?;
         let mut result = HashMap::new();
         for q in out.quotes {
-            if let Some(q) = self.host.accept_quote(&a, q, false)? {
+            if let Some(q) = self.host.accept_quote(&a, q, QuoteSource::Query)? {
                 result.insert(q.row.0.clone(), q);
             }
         }
@@ -142,26 +173,24 @@ impl Broker {
     pub fn refresh_orders(&self, symbol: Option<&str>, ticket: Option<u64>) -> Result<()> {
         let a = self.account()?;
         let (r, watermark) = self.read("open_orders", symbol, None, ticket)?;
-        let (mut book, before) = a.ledger.begin_report();
-        let snapshot = a.ledger.replay().map(|replay| {
-            let keys: Vec<_> = r.orders.iter().map(|row| row.key.clone()).collect();
-            (replay, keys)
-        });
-        for row in &r.orders {
-            events::check_day(&book, &row.info.trading_day)?;
-        }
-        let (accepted, missing) =
-            book.reconcile_orders(r.orders, watermark, false, symbol, a.clock.now())?;
-        if let Some((replay, keys)) = snapshot {
-            for i in accepted {
-                replay.capture_order(&book, &keys[i], None, "report");
+        a.apply_orders(None, |book, _| {
+            let snapshot = a.ledger.replay().map(|replay| {
+                let keys: Vec<_> = r.orders.iter().map(|row| row.key.clone()).collect();
+                (replay, keys)
+            });
+            for row in &r.orders {
+                events::check_day(book, &row.info.trading_day)?;
             }
-            replay.capture_invalidated(&missing);
-        }
-        if a.ledger.finish_report(book, before)? {
-            a.orders_changed();
-        }
-        Ok(())
+            let (accepted, missing) =
+                book.reconcile_orders(r.orders, watermark, false, symbol, a.clock.now())?;
+            if let Some((replay, keys)) = snapshot {
+                for i in accepted {
+                    replay.capture_order(book, &keys[i], None, "report");
+                }
+                replay.capture_invalidated(&missing);
+            }
+            Ok(())
+        })
     }
 
     pub fn reconcile_order(&self, key: &Key, ticket: Option<u64>) -> Result<()> {
@@ -174,6 +203,49 @@ impl Broker {
             return Err(Error::invalid("委托查询返回的身份不匹配"));
         }
         events::accept_order(&a, row, Some(watermark))
+    }
+
+    // 已落库的委托可能已从在途列表消失。逐单补齐回报与成交，合约级失败不阻断其他合约。
+    pub(in crate::runtime) fn reconcile_orders(
+        &self,
+        a: &Account,
+        keys: impl IntoIterator<Item = Key>,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut failed = BTreeMap::new();
+        for key in keys {
+            // 等待查询槽期间回报可能已经到达。与 Driver 一样，缺委托回报时先查委托。
+            let fills_only = {
+                let b = a.ledger.lock();
+                let status = b.session.present(&key).map(|o| (o.terminal(), o.gap()));
+                match status {
+                    Some((true, None)) if b.account.order_ready(&key) => continue,
+                    Some((true, None)) | Some((_, Some(OrderGap::Trades))) => true,
+                    Some((_, Some(OrderGap::Report))) | Some((false, None)) | None => false,
+                }
+            };
+            let repair = || {
+                if !fills_only {
+                    self.reconcile_order(&key, None)?;
+                }
+                self.repair_order_trades(&key, None)?;
+                if a.ledger.read(|book| book.session.present(&key).is_none()) {
+                    return Err(Error::unavailable("未找到关联委托，禁止重发"));
+                }
+                Ok(())
+            };
+            if let Err(e) = repair() {
+                if e.interrupts_recovery() {
+                    return Err(e);
+                }
+                let (symbol, order) = key;
+                // @trace 关联委托与成交尚未核清
+                trace!(symbol, order, e.message);
+                failed
+                    .entry(symbol)
+                    .or_insert_with(|| format!("等待核对委托 {order} · {}", e.message));
+            }
+        }
+        Ok(failed)
     }
 
     fn identify(&self, fills: &mut [Fill], symbol: Option<&str>) -> Result<()> {
@@ -192,14 +264,14 @@ impl Broker {
         };
         if missing {
             let orders = self.recent_orders(symbol)?.orders;
-            let (mut book, before) = a.ledger.begin_report();
-            for o in orders {
-                events::check_day(&book, &o.info.trading_day)?;
-                book.session.associate_order(&o.key, &o.info)?;
-            }
-            book.settle_trades();
-            a.ledger.finish_report(book, before)?;
-            a.orders_changed();
+            a.apply_orders(None, |book, _| {
+                for o in orders {
+                    events::check_day(book, &o.info.trading_day)?;
+                    book.session.associate_order(&o.key, &o.info)?;
+                }
+                book.settle_trades();
+                Ok(())
+            })?;
         }
         let book = a.ledger.lock();
         for Fill { row, .. } in fills {
@@ -224,6 +296,59 @@ impl Broker {
             .into_iter()
             .map(|f| f.row)
             .collect())
+    }
+
+    /// CTP 的 signal_rates 已叠加相对费率和交易所基准，同一连接、交易日内按合约复用。
+    pub(in crate::runtime) fn opening_cost(
+        &self,
+        symbol: &str,
+        buy: bool,
+        nominal: f64,
+    ) -> Result<f64> {
+        let account = self.account()?;
+        if account.plugin.manifest["settlement_queries"] != true {
+            return Ok(nominal);
+        }
+        let revision = self.state()?.revision;
+        let day = account.ledger.lock().current_trading_day().to_owned();
+        let cached = self
+            .opening_rates
+            .lock()
+            .unwrap()
+            .get(symbol)
+            .filter(|(rev, d, _)| *rev == revision && *d == day)
+            .map(|(_, _, rates)| rates.clone());
+        let rates = if let Some(r) = cached {
+            r
+        } else {
+            let r: pb::Rates = serde_json::from_value(self.rates("signal_rates", symbol)?)?;
+            if self.state()?.revision != revision
+                || account.ledger.lock().current_trading_day() != day
+            {
+                return Err(Error::unavailable("查询保证金率时柜台会话已切换"));
+            }
+            self.opening_rates
+                .lock()
+                .unwrap()
+                .insert(symbol.into(), (revision, day, r.clone()));
+            r
+        };
+        let (ratio, fixed) = if buy {
+            (rates.long_ratio, rates.long_per_lot)
+        } else {
+            (rates.short_ratio, rates.short_per_lot)
+        };
+        let margin = nominal * ratio.unwrap_or(0.) + fixed.unwrap_or(0.);
+        let fee = nominal * rates.open_ratio.unwrap_or(0.) + rates.open_per_lot.unwrap_or(0.);
+        if rates.is_relative == Some(true)
+            || !margin.is_finite()
+            || !fee.is_finite()
+            || margin <= 0.
+            || fee < 0.
+        {
+            return Err(Error::unavailable("无法确认合约实际保证金或开仓费率"));
+        }
+        Ok(margin + fee)
     }
 
     pub fn rates(&self, name: &'static str, symbol: &str) -> Result<Value> {
@@ -281,12 +406,15 @@ impl Broker {
     ) -> Result<()> {
         let a = self.account()?;
         let book = &a.ledger;
-        if !book.begin_cancel(key.clone()) {
-            return Err(Error::unavailable("该委托已有撤单请求在途"));
-        }
         let event = manual_event.map_or_else(crate::runtime::id, str::to_owned);
+        let mut pending = None;
         let mut authorized = false;
         let mut result = with_session(&a, false, |s| {
+            let scope = s.scope();
+            if matches!(scope, Scope::Conditional) && book.lock().session.cancel_sent(key) {
+                // 已发送的撤单仍要完成调用方的授权核对与交接，不再向柜台发送。
+                return before();
+            }
             let charge =
                 Meter::new(s).acquire("cancel_order", Some(&key.0), Some(&key.1), ticket)?;
             let identity = book
@@ -311,6 +439,11 @@ impl Broker {
                             "COMMON.CANCEL.RESTRICTED",
                             "当前股票交易阶段不允许撤单，保留原委托并继续核实终态",
                         ));
+                    }
+                    // 额度等待不占用委托。交接、接管或另一笔撤单都可能先完成。
+                    pending = Some(book.begin_cancel(key)?);
+                    if scope.background() && book.lock().session.cancel_sent(key) {
+                        return Err(Error::unavailable("撤单已发送，等待原委托终态"));
                     }
                     charge.confirm()?;
                     authorized = true;
@@ -342,7 +475,14 @@ impl Broker {
             book.expire_orders();
             Ok(())
         });
-        book.end_cancel(key);
+        if authorized
+            && !result
+                .as_ref()
+                .is_err_and(|e| e.details["cancel_rejected"] == true)
+        {
+            book.lock().session.mark_cancel_sent(key);
+        }
+        drop(pending);
         if let Err(e) = &mut result {
             let outcome = if e.details["cancel_rejected"] == true {
                 "rejected"
@@ -350,6 +490,7 @@ impl Broker {
                 e.details["cancel_unknown"] = json!(true);
                 "unknown"
             } else {
+                e.details["cancel_not_sent"] = json!(!book.lock().session.cancel_sent(key));
                 "blocked"
             };
             book.lock().record_failure((

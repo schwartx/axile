@@ -32,11 +32,22 @@ use axile_core::runtime::execution::driver::{Forms, Strategy};
 struct Callbacks {
     default_notification: String,
     notify_timeout: bool,
-    algorithm: Py<PyAny>,
     portfolio: Py<PyAny>,
     custom_quotes: Py<PyAny>,
+    subscribe_quotes: Py<PyAny>,
     validate_algorithms: Py<PyAny>,
     validate_notification: Py<PyAny>,
+}
+
+#[pyclass]
+struct QuoteSink(axile_core::runtime::execution::driver::QuoteCallback);
+
+#[pymethods]
+impl QuoteSink {
+    fn __call__(&self, py: Python<'_>, quote: Option<&PriceData>) {
+        let row = quote.map(|q| q.0.clone());
+        py.detach(|| (self.0)(row));
+    }
 }
 
 pub(crate) fn strategy_view(account: &Account, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -142,7 +153,6 @@ impl AccountWorker {
         diagnostic: bool,
         parent: bool,
     ) -> PyResult<Option<Py<Self>>> {
-        let algorithm = Arc::new(settings.algorithm);
         let portfolio = settings.portfolio;
         let startup = Startup {
             database,
@@ -154,7 +164,6 @@ impl AccountWorker {
             notify_timeout: settings.notify_timeout,
             clock: clock.0.clone(),
             strategy: Strategy {
-                algorithms: Box::new(move || execution::python::session(algorithm.clone())),
                 portfolio: Box::new(move |account, code, key, settings| {
                     Python::attach(|py| {
                         let view = strategy_view(account, py)?;
@@ -166,6 +175,26 @@ impl AccountWorker {
                 }),
                 forms: Some(Forms {
                     default_notification: settings.default_notification,
+                    subscribe_quotes: Box::new(move |source, symbols, callback| {
+                        let close = Python::attach(|py| {
+                            settings.subscribe_quotes.call1(
+                                py,
+                                (
+                                    json_to_py(py, source)?,
+                                    symbols.to_vec(),
+                                    QuoteSink(callback),
+                                ),
+                            )
+                        })
+                        .map_err(from_py)?;
+                        Ok(Box::new(move || {
+                            Python::attach(|py| {
+                                if let Err(e) = close.call0(py) {
+                                    e.write_unraisable(py, None);
+                                }
+                            })
+                        }))
+                    }),
                     custom_quotes: Box::new(move |code, symbols, starts| {
                         Python::attach(|py| {
                             let rows = settings
@@ -199,6 +228,11 @@ impl AccountWorker {
             })
             .map_err(to_py)?;
         let Some(run) = running else { return Ok(None) };
+        {
+            let mut views = VIEWS.lock().unwrap();
+            views.retain(|_, a| a.strong_count() != 0);
+            views.insert(run.account.instance.clone(), Arc::downgrade(&run.account));
+        }
         let done = parent.then(|| monitor_parent(Arc::downgrade(&run.account)));
         Ok(Some(Py::new(
             py,
@@ -232,6 +266,25 @@ impl AccountWorker {
 
 #[pymethods]
 impl StrategyAccount {
+    fn _resident_closed<'py>(
+        &self,
+        py: Python<'py>,
+        symbol: String,
+        generation: u64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let account = self.owner()?;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            account.resident_closed(&symbol, generation).await;
+            Ok(())
+        })
+    }
+
+    fn conditional_detail(&self, py: Python<'_>, id: &str) -> PyResult<Option<String>> {
+        let account = self.owner()?;
+        py.detach(|| account.conditional_detail(id))
+            .map(|v| v.map(|doc| doc.to_string()))
+            .map_err(to_py)
+    }
     fn checkpoint(&self) -> PyResult<()> {
         let session = self
             .owner()?
@@ -378,6 +431,21 @@ impl StrategyAccount {
     }
 }
 
+// Existing read-only portfolio facade. Never expose a Driver, ledger or broker
+// pointer to the language plugin.
+static VIEWS: std::sync::LazyLock<Mutex<HashMap<String, Weak<Account>>>> =
+    std::sync::LazyLock::new(Default::default);
+#[pyfunction]
+fn _strategy_view(instance: &str, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let a = VIEWS
+        .lock()
+        .unwrap()
+        .get(instance)
+        .and_then(Weak::upgrade)
+        .ok_or_else(closed)?;
+    strategy_view(&a, py)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder
@@ -391,6 +459,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_validation_worker, m)?)?;
     m.add_class::<AccountWorker>()?;
     m.add_class::<StrategyAccount>()?;
+    m.add_function(wrap_pyfunction!(_strategy_view, m)?)?;
     m.add_class::<AccountClock>()?;
     m.add("Busy", m.py().get_type::<Busy>())
 }

@@ -383,7 +383,6 @@ async fn test_quotes(
     let missing = match kind {
         "broker" => "交易接口未返回该标的行情",
         "gm" => "掘金未返回该标的行情",
-        "tushare" => "Tushare 暂无行情",
         "custom" => "行情函数未返回该标的行情",
         _ => "未返回该合约行情",
     };

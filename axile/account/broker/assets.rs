@@ -63,9 +63,9 @@ impl Broker {
         {
             return Ok(a.ledger.assets(None, Some(key))?);
         }
-        if a.plugin.manifest["check_orders"] == true && !a.ledger.lock().orders_idle(true) {
+        if a.plugin.manifest["check_orders"] == true && !a.ledger.lock().portfolio_idle(true) {
             self.sweep(&a)?;
-            if !a.ledger.lock().orders_idle(true) {
+            if !a.ledger.lock().portfolio_idle(true) {
                 return Err(Error::unavailable("上轮委托或成交尚未核清，已阻断本次下单"));
             }
         }
@@ -89,7 +89,7 @@ impl Broker {
         // 旧单已终态且逐笔和持仓核清时重读一次。第二次变化仍按原规则拒绝。
         let settled = a.ledger.read(|book| {
             book.execution().is_none()
-                && book.orders_idle(false)
+                && book.portfolio_idle(false)
                 && book.error().is_none()
                 && book.readable(None)
                 && pending.iter().any(|(id, filled)| {
@@ -142,32 +142,66 @@ impl Broker {
         Ok(())
     }
 
-    pub(in crate::runtime) fn confirm_missing_orders(&self, a: &Account) -> Result<()> {
-        for row in a.ledger.read(|book| book.session.active(None, true)) {
-            if !axile_accounting::activity::active(&row.status) {
-                self.reconcile_order(&row.key, None)?;
-            }
+    pub(in crate::runtime) fn confirm_missing_orders(
+        &self,
+        a: &Account,
+        includes: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        let keys = a.ledger.read(|book| {
+            book.session
+                .unconfirmed_orders(None)
+                .filter(|key| includes(&key.0))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        for key in keys {
+            self.reconcile_order(&key, None)?;
         }
         Ok(())
     }
 
     // 断线时成交的旧委托可能已从在途列表消失。近期成交只补活动明细，
     // 需按原委托补齐账本逐笔，再用柜台绝对持仓校准，不能在快照后重复增减。
-    fn repair_wallet_gaps(&self, a: &Account) -> Result<()> {
-        self.confirm_missing_orders(a)?;
+    pub(in crate::runtime) fn repair_order_gaps(
+        &self,
+        a: &Account,
+        includes: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        self.confirm_missing_orders(a, &includes)?;
         let missing = a.ledger.read(|book| {
-            book.missing_orders()
+            book.account
+                .missing_orders()
                 .into_iter()
-                .map(|(symbol, id)| (symbol.to_owned(), id.to_owned()))
+                .filter(|key| includes(&key.0))
+                .cloned()
                 .collect::<Vec<_>>()
         });
         for key in missing {
             self.repair_order_trades(&key, None)?;
         }
+        Ok(())
+    }
+
+    fn repair_wallet_gaps(&self, a: &Account) -> Result<()> {
+        self.repair_order_gaps(a, |_| true)?;
         if !a.ledger.read(|book| book.settled() && !book.blocked()) {
             return Err(Error::unavailable(
                 "委托累计与逐笔成交尚未核清，无法校准钱包",
             ));
+        }
+        Ok(())
+    }
+
+    // 补查后再读账本。重连时即使基准仍有效，也要在逐笔核清后重新校准。
+    pub(in crate::runtime) fn refresh_reconciled_assets(
+        &self,
+        a: &Account,
+        reconnect: bool,
+    ) -> Result<()> {
+        if a.ledger
+            .read(|book| book.needs_asset_refresh() || reconnect && book.settled())
+        {
+            self.assets(None, false)?;
         }
         Ok(())
     }
@@ -228,120 +262,127 @@ impl Broker {
         // 同步模拟柜台持有结算后的可卖量、均价和市值，实盘收尾仍只刷新资金。
         let simulated = a.plugin.manifest["signal"] == true;
         let cash_only = refresh && !simulated && !matches!(assets, Assets::Wallet(_));
-        // 柜台请求完成后才加锁，安装与读取使用同一版本。
-        let (mut book, before);
-        let installed = match assets {
-            Assets::Wallet(snapshot) => {
-                let (wallet, funds, details) = *snapshot;
-                (book, before) = ledger.begin_report();
-                book.wallet_snapshot(wallet, funds, details, revision, (scope, refresh))?
+        // 所有柜台查询在账本锁外完成。安装、读取和发布使用同一份账本。
+        let observed = || (a.clock.now(), a.clock.time_us() as f64 / 1000.);
+        let positions = match &assets {
+            Assets::Cash(cash) if day != cash.trading_day => {
+                return Err(Error::unavailable("账户查询交易日与当前会话不一致"));
             }
-            Assets::Snapshot(basis) | Assets::Liquidation(basis) => {
-                let (.., source, (.., confirmed, _)) = &basis.0;
-                if assets::DEGRADED_SOURCES.contains(&source.as_str()) || (!refresh && !confirmed) {
-                    // @trace 缺少已确认的资产快照，账本保持不变
-                    trace!(refresh, confirmed);
-                    return Err(Error::unavailable("账户缺少已确认的资产快照"));
-                }
-                let basis = *basis;
-                (book, before) = ledger.begin_report();
-                if liquidated {
-                    // The broker settled these independent closes while valuing the account.
-                    // Reconcile their order/trade pairs before accepting the absolute snapshot.
-                    let fills = response.trades.unwrap_or_default();
-                    if book.revision() != revision || fills.len() != response.orders.len() {
-                        return Ok(None);
-                    }
-                    for (fill, order) in fills.into_iter().zip(response.orders) {
-                        let terms = axile_accounting::resident::TradeTerms::Instrument {
-                            unit: fill.unit,
-                            cash_stock: false,
-                            require_close_split: false,
-                        };
-                        book.record_trade(fill.row, terms, Some((order, a.clock.now())))?;
-                    }
-                    let current = book.revision();
-                    book.install_assets(basis, &day, (None, Some(current)), None, false, None)?
-                } else if refresh && simulated {
-                    book.refresh_simulated_positions(revision, execution, basis, &day)?
-                } else if refresh {
-                    let (total, available, _, _, stamp, _, funds) = basis.0;
-                    book.refresh_cash(
-                        revision,
-                        execution,
-                        (total, available),
-                        (stamp, day, funds.2, funds.3, funds.5),
-                    )?
+            Assets::Cash(cash) if !refresh => {
+                let (basis, totals) = self.positions(&a, cash, observed(), execution.is_some())?;
+                let fills = if totals.as_ref().is_none_or(|t| ledger.lock().needs_fills(t)) {
+                    Some(
+                        self.recent_fills(None, &Value::Null)?
+                            .into_iter()
+                            .map(|f| f.row)
+                            .collect(),
+                    )
                 } else {
-                    let stock =
-                        a.market_schedule == axile_accounting::market::MarketSchedule::CnStock;
-                    let confirmed = response
-                        .trades
-                        .map(|fills| fills.into_iter().map(|fill| fill.row).collect());
-                    book.install_assets(
-                        basis,
-                        &day,
-                        (scope, Some(revision)),
-                        confirmed,
-                        stock,
-                        None,
-                    )?
-                }
+                    None
+                };
+                Some((basis, totals, fills))
             }
-            Assets::Cash(cash) => {
-                if day != cash.trading_day {
-                    return Err(Error::unavailable("账户查询交易日与当前会话不一致"));
-                }
-                let observed = (a.clock.now(), a.clock.time_us() as f64 / 1000.);
-                if refresh {
-                    (book, before) = ledger.begin_report();
-                    book.refresh_cash(
-                        revision,
-                        execution,
-                        (cash.total, cash.available),
-                        (observed, day, cash.commission, Some(cash.currency), None),
-                    )?
-                } else {
-                    let (basis, totals) =
-                        self.positions(&a, cash, observed, execution.is_some())?;
-                    let fills = if totals.as_ref().is_none_or(|t| ledger.lock().needs_fills(t)) {
-                        Some(
-                            self.recent_fills(None, &Value::Null)?
-                                .into_iter()
-                                .map(|f| f.row)
-                                .collect(),
-                        )
-                    } else {
-                        None
-                    };
-                    (book, before) = ledger.begin_report();
-                    book.install_assets(
-                        basis,
-                        &day,
-                        (scope, Some(revision)),
-                        fills,
-                        false,
-                        Some((totals.as_ref(), a.clock.ms() as f64)),
-                    )?
-                }
-            }
+            _ => None,
         };
-        // @trace $采用快照
-        trace!(revision, refresh, installed);
-        if !installed {
-            return Ok(None);
-        }
-        let snapshot = crate::runtime::ledger::snapshot::own_assets(
-            book.read_assets(None, execution.filter(|_| !liquidated))?,
-        );
-        if let Some(replay) = ledger.replay() {
-            if cash_only {
-                replay.capture_cash((snapshot.0 .0, snapshot.0 .1), revision);
-            } else {
-                replay.capture_basis(&snapshot);
+        let (snapshot, _) = ledger.apply_report(None, |book, _| {
+            let installed = match assets {
+                Assets::Wallet(snapshot) => {
+                    let (wallet, funds, details) = *snapshot;
+                    book.wallet_snapshot(wallet, funds, details, revision, (scope, refresh))?
+                }
+                Assets::Snapshot(basis) | Assets::Liquidation(basis) => {
+                    let (.., source, (.., confirmed, _)) = &basis.0;
+                    if assets::DEGRADED_SOURCES.contains(&source.as_str())
+                        || (!refresh && !confirmed)
+                    {
+                        // @trace 缺少已确认的资产快照，账本保持不变
+                        trace!(refresh, confirmed);
+                        return Err(Error::unavailable("账户缺少已确认的资产快照"));
+                    }
+                    let basis = *basis;
+                    if liquidated {
+                        // The broker settled these independent closes while valuing the account.
+                        // Reconcile their order/trade pairs before accepting the absolute snapshot.
+                        let fills = response.trades.unwrap_or_default();
+                        if book.revision() != revision || fills.len() != response.orders.len() {
+                            return Ok(None);
+                        }
+                        for (fill, order) in fills.into_iter().zip(response.orders) {
+                            let terms = axile_accounting::resident::TradeTerms::Instrument {
+                                unit: fill.unit,
+                                cash_stock: false,
+                                require_close_split: false,
+                            };
+                            book.record_trade(fill.row, terms, Some((order, a.clock.now())))?;
+                        }
+                        let current = book.revision();
+                        book.install_assets(basis, &day, (None, Some(current)), None, false, None)?
+                    } else if refresh && simulated {
+                        book.refresh_simulated_positions(revision, execution, basis, &day)?
+                    } else if refresh {
+                        let (total, available, _, _, stamp, _, funds) = basis.0;
+                        book.refresh_cash(
+                            revision,
+                            execution,
+                            (total, available),
+                            (stamp, day, funds.2, funds.3, funds.5),
+                        )?
+                    } else {
+                        let stock =
+                            a.market_schedule == axile_accounting::market::MarketSchedule::CnStock;
+                        let confirmed = response
+                            .trades
+                            .map(|fills| fills.into_iter().map(|fill| fill.row).collect());
+                        book.install_assets(
+                            basis,
+                            &day,
+                            (scope, Some(revision)),
+                            confirmed,
+                            stock,
+                            None,
+                        )?
+                    }
+                }
+                Assets::Cash(cash) => {
+                    if let Some((basis, totals, fills)) = positions {
+                        book.install_assets(
+                            basis,
+                            &day,
+                            (scope, Some(revision)),
+                            fills,
+                            false,
+                            Some((totals.as_ref(), a.clock.ms() as f64)),
+                        )?
+                    } else {
+                        book.refresh_cash(
+                            revision,
+                            execution,
+                            (cash.total, cash.available),
+                            (observed(), day, cash.commission, Some(cash.currency), None),
+                        )?
+                    }
+                }
+            };
+            // @trace $采用快照
+            trace!(revision, refresh, installed);
+            if !installed {
+                return Ok(None);
             }
-        }
-        ledger.finish_report(book, before)?;
+            let snapshot = crate::runtime::ledger::snapshot::own_assets(
+                book.read_assets(None, execution.filter(|_| !liquidated))?,
+            );
+            if let Some(replay) = ledger.replay() {
+                if cash_only {
+                    replay.capture_cash((snapshot.0 .0, snapshot.0 .1), revision);
+                } else {
+                    replay.capture_basis(&snapshot);
+                }
+            }
+            Ok(Some(snapshot))
+        })?;
+        let Some(snapshot) = snapshot else {
+            return Ok(None);
+        };
         a.balances_changed();
         if liquidated {
             a.orders_changed();
@@ -431,7 +472,7 @@ impl Broker {
     fn positions(
         &self,
         a: &Account,
-        cash: Cash,
+        cash: &Cash,
         observed: (String, f64),
         cache_only: bool,
     ) -> Result<(BasisRow, Option<Turnover>)> {
@@ -573,7 +614,7 @@ impl Broker {
         }
         let funds = (
             a.plugin.id().to_owned(),
-            cash.trading_day,
+            cash.trading_day.clone(),
             cash.commission,
             Some(cash.currency.clone()),
             closed,
@@ -587,7 +628,7 @@ impl Broker {
             cash.total,
             cash.available,
             assets::total_position_value(details.iter()),
-            cash.currency,
+            cash.currency.clone(),
             observed,
             "real".into(),
             funds,

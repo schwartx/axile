@@ -114,6 +114,12 @@ fn validate(data: &mut Map<String, Value>, current: &Value, mut futures: bool) -
             "is_started" | "replay_recording_enabled" => value.is_boolean(),
             "execution_timeout" | "clear_timeout" => value.as_i64().is_some_and(|n| n > 0),
             "write_empty_record" | "portfolio_id" => value.is_null() || value.is_i64(),
+            "decision" => {
+                let decision = axile_storage::resident::Decision::parse(value)
+                    .map_err(|e| Error::invalid(e.to_string()))?;
+                *value = json!(decision);
+                continue;
+            }
             "trade_rules" => value.is_null() || value.is_object(),
             "backtest_fee_rate" => value.as_f64().is_some_and(|n| (0.0..1.0).contains(&n)),
             "weight_precision" => {
@@ -207,7 +213,11 @@ fn prepare_plugins(current: &Value, data: &mut Map<String, Value>) -> Result<Opt
         broker_registry::validate_schedule(&broker, &market, &mut options)?;
         data.insert("broker_options".into(), options);
     }
-    prepare_algorithms(&broker, &market, changed, current, data)
+    let restoring = current["decision"]["mode"] == "strategy"
+        && data
+            .get("decision")
+            .is_some_and(|d| d["mode"] == "portfolio");
+    prepare_algorithms(&broker, &market, changed || restoring, current, data)
 }
 
 fn prepare_algorithms(
@@ -220,7 +230,11 @@ fn prepare_algorithms(
     if !changed && !ALGORITHMS.iter().any(|&k| data.contains_key(k)) {
         return Ok(None);
     }
+    let strategy = data.get("decision").unwrap_or(&current["decision"])["mode"] == "strategy";
     let affected = |key: &str| {
+        if strategy && key != "empty_positions_algorithm" {
+            return None;
+        }
         data.get(key)
             .or_else(|| current.get(key).filter(|_| changed))
     };
@@ -287,11 +301,29 @@ pub(super) fn prepare(
         .as_object_mut()
         .ok_or_else(|| Error::invalid("配置必须是对象"))?;
     validate(data, current, futures)?;
-    let has_plugins = ["market", "broker_type", "account_config", "broker_options"]
-        .iter()
-        .chain(ALGORITHMS)
-        .any(|&k| data.contains_key(k));
+    if [
+        "decision",
+        "portfolio_id",
+        "broker_type",
+        "market",
+        "is_started",
+    ]
+    .iter()
+    .any(|k| data.contains_key(*k))
+    {
+        crate::runtime::plugins::validate_config(data, current)?;
+    }
+    let has_plugins = current["decision"]["mode"] == "strategy"
+        && data
+            .get("decision")
+            .is_some_and(|d| d["mode"] == "portfolio")
+        || ["market", "broker_type", "account_config", "broker_options"]
+            .iter()
+            .chain(ALGORITHMS)
+            .any(|&k| data.contains_key(k));
     let dependent = has_plugins
+        || data.contains_key("decision")
+        || data.contains_key("portfolio_id")
         || [
             "account_control_preset",
             "feishu_key",
@@ -340,6 +372,17 @@ pub fn prepare_creation(
     let data = account
         .as_object_mut()
         .ok_or_else(|| Error::invalid("账户配置必须是对象"))?;
+    if data
+        .get("decision")
+        .is_some_and(|d| d["mode"] == "strategy")
+    {
+        data.entry("algorithm")
+            .or_insert(json!({"method":"SINGLE-MAKER","params":{}}));
+        data.entry("cron_expr").or_insert(json!(""));
+        data.entry("weight_precision").or_insert(json!(0.01));
+        data.entry("long_leverage").or_insert(json!(1.0));
+        data.entry("short_leverage").or_insert(json!(1.0));
+    }
     for key in [
         "name",
         "market",
@@ -365,6 +408,10 @@ pub fn prepare_creation(
     for (key, value) in [
         ("backtest_fee_rate", json!(0.0)),
         ("broker_options", json!({})),
+        (
+            "decision",
+            json!(axile_storage::resident::Decision::default()),
+        ),
         ("algorithm_schedule", json!([])),
         ("product_algorithms", json!({})),
         ("empty_positions_algorithm", Value::Null),
@@ -384,6 +431,7 @@ pub fn prepare_creation(
         Value::Null
     };
     validate(data, &current, false)?;
+    crate::runtime::plugins::validate_config(data, &current)?;
     if !initial.is_null() {
         if data["broker_type"] != "rebalance_signal"
             || initial["direction"] != "deposit"

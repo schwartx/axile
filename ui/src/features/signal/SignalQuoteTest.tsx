@@ -201,7 +201,7 @@ export function SignalQuoteTest({ draft, examples, onValidate, onReveal, onFront
         </div>}
         <DiagnosticButton target={result?.operation ?? errorOperation(error)}
           failure={error ? { title: '行情测试失败', message: reason } : undefined}
-          editor={custom && !stale ? { script: 'fetch_quotes', revealLine: onReveal } : undefined} />
+          editor={custom && !stale ? { script: 'subscribe', revealLine: onReveal } : undefined} />
       </Card>
     </aside>
   )

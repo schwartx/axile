@@ -27,6 +27,22 @@ fn quote_time_error(timestamp_ms: i64, now: f64, max_age: f64, future_tolerance:
     })
 }
 
+// 信号只依赖指定一侧。实际委托仍走完整盘口校验。
+fn trigger_side(q: &PriceData, purpose: &str) -> Result<f64, &'static str> {
+    let bid = purpose == "bid";
+    let side = if bid { &q.row.2 } else { &q.row.3 };
+    if !super::valid_side(side, bid)
+        || q.row
+            .2
+            .first()
+            .zip(q.row.3.first())
+            .is_some_and(|(b, a)| b.0 > a.0 && a.0 > 0.)
+    {
+        return Err("触发侧盘口无效");
+    }
+    Ok(side[0].0)
+}
+
 pub fn market_data_error(
     quote: Option<&PriceData>,
     now: f64,
@@ -68,6 +84,9 @@ pub fn market_data_error(
             *last
         };
         return reference_error(symbol, price);
+    }
+    if matches!(purpose, "bid" | "ask") {
+        return trigger_side(q, purpose).err();
     }
     (!q.book_valid()).then(|| {
         // @trace 缺少真实盘口
@@ -157,7 +176,8 @@ pub fn ctp_market_data_error(
     if purpose == "sizing" {
         return reference_error(symbol, *last);
     }
-    if !q.book_valid() {
+    let trigger = matches!(purpose, "bid" | "ask");
+    if !trigger && !q.book_valid() {
         // @trace 缺少有效双边盘口
         trace!(symbol, bids = bids.len(), asks = asks.len());
         return Some("缺少有效双边盘口");
@@ -174,6 +194,12 @@ pub fn ctp_market_data_error(
         trace!(symbol, lower, upper, q.price_tick);
         return Some("缺少涨跌停或最小变价单位");
     }
+    if trigger {
+        return match trigger_side(q, purpose) {
+            Ok(p) if price_in_bounds(p, tick, lower, upper) => None,
+            _ => Some("触发侧盘口无效"),
+        };
+    }
     [*last, bids[0].0, asks[0].0]
         .into_iter()
         .any(|p| !price_in_bounds(p, tick, lower, upper))
@@ -185,23 +211,33 @@ pub struct Validation {
     now: f64,
     trading_day: Option<String>,
     disconnected: bool,
+    simulated_contract: bool,
 }
 
 impl Validation {
     pub fn new(account: &Account) -> Self {
+        let mut v = Self::push(account, account.clock.time_us());
+        v.disconnected = v.stock
+            && account
+                .broker_state()
+                .ok()
+                .flatten()
+                .and_then(|s| s.market_status)
+                .as_deref()
+                == Some("disconnected");
+        v
+    }
+
+    // 推送线程只读取本地交易日和业务钟，不回调柜台。
+    pub fn push(account: &Account, at_us: i64) -> Self {
         Self {
             stock: account.market_schedule == MarketSchedule::CnStock,
-            now: account.clock.time_us() as f64 / 1e6,
+            now: at_us as f64 / 1e6,
+            simulated_contract: account.plugin.manifest["signal"] == true
+                && account.market_schedule != MarketSchedule::CnStock,
             trading_day: (account.plugin.manifest["daily_limits"] == true)
                 .then(|| account.ledger.lock().current_trading_day().to_owned()),
-            disconnected: account.market_schedule == MarketSchedule::CnStock
-                && account
-                    .broker_state()
-                    .ok()
-                    .flatten()
-                    .and_then(|s| s.market_status)
-                    .as_deref()
-                    == Some("disconnected"),
+            disconnected: false,
         }
     }
     pub fn error(&self, symbol: &str, quote: Option<&PriceData>, purpose: &str) -> Issue {
@@ -210,6 +246,19 @@ impl Validation {
             // @trace 行情品种不匹配
             trace!(symbol, received);
             return Some("行情品种不匹配");
+        }
+        // 合约模拟撮合要求买一低于卖一。锁盘时仍能触发保护，等有效盘口再退出。
+        if self.simulated_contract
+            && purpose == "order"
+            && quote.is_some_and(|q| {
+                q.row
+                    .2
+                    .first()
+                    .zip(q.row.3.first())
+                    .is_some_and(|(bid, ask)| bid.0 == ask.0)
+            })
+        {
+            return Some("合约模拟盘口锁定");
         }
         if let Some(day) = &self.trading_day {
             return ctp_market_data_error(quote, self.now, day, purpose);

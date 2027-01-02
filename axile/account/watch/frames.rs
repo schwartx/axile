@@ -39,6 +39,22 @@ impl Account {
         let mut sequence = 0;
         let args = || json!({"account_id":self.account_id});
         match topic {
+            Topic::ConditionalSummary | Topic::ConditionalDetail => {
+                self.conditional_view(&mut frame, topic == Topic::ConditionalDetail)?;
+                // 仅有读者时刷新展示价与时效告警，交易工作线程不参与采样。
+                if self.protection.has_active() {
+                    expires = Some(self.clock.time_us() + 250_000);
+                }
+                if topic == Topic::ConditionalDetail && self.ready()? {
+                    let ledger = self.ledger.lock();
+                    for row in &mut frame.conditional_groups {
+                        if let Ok((_, l, s, fl, fs)) = ledger.position_quantities(&row.symbol) {
+                            row.available = Some(if row.long { fl } else { fs });
+                            row.held = Some(if row.long { l } else { s });
+                        }
+                    }
+                }
+            }
             Topic::Connection => {
                 let mut connection = self.connection_frame()?;
                 connection.sampled_at_ms = 0;
@@ -138,6 +154,10 @@ impl Account {
             &self.plugin.descriptor()["currency"]
         };
         pb::AccountBasic {
+            decision_mode: data["decision"]["mode"]
+                .as_str()
+                .unwrap_or("portfolio")
+                .into(),
             name: data["name"].as_str().unwrap_or_default().into(),
             remark: data["remark"].as_str().map(String::from),
             broker_type: self.plugin.id().to_owned(),

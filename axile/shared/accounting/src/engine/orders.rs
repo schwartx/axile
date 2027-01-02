@@ -2,6 +2,7 @@
 //! 逻辑委托只是本轮归属索引上的一组 id。改价沿用原句柄，成交量始终读真实委托。
 use super::*;
 use crate::activity::{Order, TradeRow};
+use crate::managed::Allocation;
 use crate::resident::PositionQuantities;
 use crate::session::Ownership;
 
@@ -50,6 +51,31 @@ pub struct Submission {
     pub parent: Option<(String, f64)>,
     pub handle: u64,
     pub intent: u64,
+}
+
+impl Submission {
+    pub fn new(
+        buy: bool,
+        market: bool,
+        quantity: f64,
+        price: f64,
+        offset: &'static str,
+        dual: bool,
+    ) -> Self {
+        let closing = offset != "open";
+        Self {
+            buy,
+            market,
+            quantity,
+            offset,
+            price: if market { 0. } else { price },
+            side: dual.then_some(position_side(buy, closing)),
+            reduce_only: dual && closing,
+            parent: None,
+            handle: 0,
+            intent: 0,
+        }
+    }
 }
 
 pub(super) struct Operation {
@@ -146,6 +172,26 @@ impl Resident {
             .owned
             .iter()
             .filter(move |(_, o)| o.leg == leg && handle.is_none_or(|h| h == o.handle))
+    }
+
+    // 只统计本腿的实单。累计和逐笔存在缺口时不能把执行判为完成。
+    pub(crate) fn leg_progress(&self, leg: u64) -> LedgerResult<(f64, f64, bool)> {
+        let (mut filled, mut pending, mut settled) = (0., 0., true);
+        for (key, _) in self.owned_orders(leg, None) {
+            let order = self
+                .account
+                .orders
+                .get(key)
+                .ok_or_else(|| runtime("执行腿委托尚未核清"))?
+                .read();
+            let fill = order.view();
+            filled += fill.effective;
+            settled &= order.terminal() && fill.gap.is_none();
+            if !order.terminal() {
+                pending += fill.remaining;
+            }
+        }
+        Ok((filled, pending, settled))
     }
 
     fn require_handle(&self, leg: u64, handle: u64) -> LedgerResult<()> {
@@ -372,7 +418,7 @@ impl OrderSession {
         active: bool,
     ) -> LedgerResult<Watch> {
         let leg = self.id;
-        if self.returned || self.retiring || deadline.is_some_and(|v| !v.is_finite()) {
+        if self.returned || deadline.is_some_and(|v| !v.is_finite()) {
             return Err(invalid("等待请求无效"));
         }
         let deadline = deadline.unwrap_or(f64::INFINITY);
@@ -437,7 +483,7 @@ impl OrderSession {
         no_retain: bool,
     ) -> LedgerResult<u64> {
         let intent = &op.intent;
-        if self.returned || self.retiring {
+        if self.returned {
             return Err(runtime("策略已退出"));
         }
         if let Some(h) = intent.handle() {
@@ -518,7 +564,7 @@ impl TradingInstance {
                 qty,
                 !buy && qty == position.1 && qty == position.3,
                 self.rules.stock_lot,
-                self.rules.limit.1,
+                self.rules.limit.1.filter(|_| self.reduction.is_none()),
             );
         }
         Ok(qty)
@@ -527,25 +573,24 @@ impl TradingInstance {
     fn view(&self, book: &Resident, execution: &TargetExecution) -> LedgerResult<PositionView> {
         let leg = &execution.leg;
         let target = execution.target();
-        let mut filled = 0.;
-        let mut pending = 0.;
-        let mut terminal = true;
-        for (k, _) in book.owned_orders(self.orders.id, None) {
-            let order = book.account.orders[k].read();
-            let fill = order.view();
-            filled += fill.effective;
-            if !order.terminal() {
-                terminal = false;
-                pending += fill.remaining;
-            }
-        }
-        if let Some(order) = book.session.execution.reservations.get(&self.symbol) {
+        let (filled, mut pending, mut terminal) = book.leg_progress(self.orders.id)?;
+        if let Some(order) = book
+            .session
+            .execution
+            .reservations
+            .get(&self.symbol)
+            .filter(|o| o.leg == self.orders.id)
+        {
             if !matches!(order.state, crate::execution::SendState::Registered(_)) {
                 pending += order.qty;
             }
             terminal = false;
         }
-        let remaining = ((target - leg.start).abs() - filled).max(0.);
+        let quantity = self
+            .reduction
+            .as_ref()
+            .map_or_else(|| (target - leg.start).abs(), |r| r.quantity);
+        let remaining = (quantity - filled).max(0.);
         let Ok(p) = book.position_quantities(&self.symbol) else {
             return Ok((
                 None,
@@ -554,20 +599,28 @@ impl TradingInstance {
                     target,
                     leg.started,
                     leg.buy,
-                    (target - leg.start) * leg.start < 0.,
+                    self.reduction.is_some() || (target - leg.start) * leg.start < 0.,
                     self.rules.clear,
                 ),
                 (filled, pending, remaining, 0., false),
             ));
         };
-        let closing = self.closing(p, execution);
-        let residual = if leg.buy { target - p.0 } else { p.0 - target };
-        let mut available = (residual.min(remaining) - pending).max(0.);
+        let closing = self.reduction.is_some() || self.closing(p, execution);
+        let (available, complete) = if self.reduction.is_some() {
+            (remaining, crate::execution::same_fill(filled, quantity))
+        } else {
+            let residual = if leg.buy { target - p.0 } else { p.0 - target };
+            (
+                residual.min(remaining),
+                same(target, p.0) && same(remaining, 0.),
+            )
+        };
+        let mut available = (available - pending).max(0.);
         if closing {
             available = available.min(if leg.buy { p.4 } else { p.3 });
         }
         available = self.orderable(available, p, leg.buy, closing)?;
-        let finished = terminal && same(target, p.0) && same(remaining, 0.);
+        let finished = terminal && complete;
         Ok((
             Some(p),
             (
@@ -584,36 +637,23 @@ impl TradingInstance {
 
     pub(super) fn resolve_waits(&mut self, book: &Resident, now: f64, batch: &mut Batch) {
         let leg = &mut self.orders;
-        if leg.retiring {
-            for wait in leg.waits.drain(..) {
-                batch.reject(
-                    wait.ticket,
-                    Failure::blocked("COMMON.EXECUTION.CANCELLED", "本腿已被减仓请求接管"),
-                );
-            }
-            return;
-        }
         leg.waits.retain(|w| {
             if let Some(f) = self.error.as_ref().filter(|_| book.account.invalid) {
-                batch.reject(w.ticket, f.clone());
+                batch.complete(leg.instance, w.ticket, Err(f.clone()), 0, None);
                 return false;
             }
             match w
                 .condition
                 .poll(book, leg.id, &mut leg.fills_read, now, w.deadline)
             {
-                Ok(Some((status, trade))) => batch.completed.push(Notice {
-                    ticket: w.ticket,
-                    status,
-                    handle: 0,
-                    error: None,
-                    trade,
-                }),
+                Ok(Some((status, trade))) => {
+                    batch.complete(leg.instance, w.ticket, Ok(status), 0, trade)
+                }
                 Ok(None) => {
                     batch.by(w.deadline);
                     return true;
                 }
-                Err(error) => batch.reject(w.ticket, error.into()),
+                Err(error) => batch.complete(leg.instance, w.ticket, Err(error.into()), 0, None),
             }
             false
         });
@@ -647,6 +687,20 @@ pub fn stock_order_quantity(
     }
 }
 
+// 暂时可用量只限制本笔。为余量预留足够的最小手数，不能把临时冻结当成后续每笔的上限。
+fn next_units(total: u64, available: u64, min: u64, max: u64) -> Result<u64, Failure> {
+    let first = total.min(available).min(max);
+    let below = |message| Failure::blocked("COMMON.SIZING.BELOW_MIN_QUANTITY", message);
+    if min == 0 || first < min {
+        return Err(below("下单数量低于最小手数"));
+    }
+    let more = (total - first).div_ceil(max);
+    if more >= total / min {
+        return Err(below("委托无法按上下限完整拆分"));
+    }
+    Ok(first.min(total - more * min))
+}
+
 fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Vec<f64>, Failure> {
     if minimum.is_none() && maximum.is_none() {
         return Ok(vec![qty]);
@@ -654,33 +708,46 @@ fn chunks(qty: f64, (minimum, maximum): (Option<u64>, Option<u64>)) -> Result<Ve
     if qty.fract() != 0. {
         return Err(Failure::failed("合约委托数量必须是整手"));
     }
-    let total = qty as u64;
-    let min = minimum.unwrap_or(1);
-    let max = maximum.unwrap_or(total);
-    if min == 0 || min > max || total < min {
-        return Err(Failure::blocked(
-            "COMMON.SIZING.BELOW_MIN_QUANTITY",
-            "下单数量低于最小手数",
-        ));
-    }
-    let n = total.div_ceil(max);
-    if n > total / min {
-        return Err(Failure::blocked(
-            "COMMON.SIZING.BELOW_MIN_QUANTITY",
-            "委托无法按上下限完整拆分",
-        ));
-    }
-    let mut left = total;
+    let mut left = qty as u64;
     let mut out = Vec::new();
-    for after in (0..n).rev() {
-        let q = max.min(left - after * min);
+    loop {
+        let q = next_units(left, left, minimum.unwrap_or(1), maximum.unwrap_or(left))?;
         out.push(q as f64);
         left -= q;
+        if left == 0 {
+            return Ok(out);
+        }
     }
-    Ok(out)
 }
 
 impl OrderLots {
+    pub fn capped(mut self, cap: Option<u64>) -> Self {
+        self.max = self
+            .max
+            .into_iter()
+            .chain(cap.map(|n| n as f64))
+            .reduce(f64::min);
+        self
+    }
+
+    // 逐笔退出与完整拆单共享数量格点和尾量约束，每次只取当前能提交的一笔。
+    pub fn next_close(self, total: f64, available: f64) -> Result<f64, Failure> {
+        let step = self.step;
+        let units = |n| Ok::<_, Failure>((crate::sizing::quantize(n, step)? / step).round() as u64);
+        let total_units = units(total)?;
+        if total_units == 0 || !same(total_units as f64 * step, total) {
+            return Err(Failure::failed("退出数量不符合交易步长"));
+        }
+        let min = self.minimum.for_order(true).unwrap_or(step);
+        let send = next_units(
+            total_units,
+            units(available)?,
+            ((min / step - 1e-9).ceil() as u64).max(1),
+            units(self.max.unwrap_or(total))?,
+        )?;
+        Ok(crate::sizing::quantize(send as f64 * step, step)?.min(total))
+    }
+
     // 把数量和名义金额下限向上换算成步数，单笔上限向下取整，尾单也必须合法。
     fn chunks(
         self,
@@ -724,6 +791,7 @@ impl TradingInstance {
         q: QuoteRequest,
         op: &Operation,
         target: Option<&TargetExecution>,
+        allocation: Option<&Allocation>,
     ) -> Result<VecDeque<Submission>, Failure> {
         book.check_submission(&self.symbol)?;
         let (requested, mut price, market, _) = q;
@@ -739,10 +807,10 @@ impl TradingInstance {
             }
             price = aligned;
         }
-        let (buy, closing, available, left) = match op.side {
+        let (buy, closing, available, left, direct) = match op.side {
             Some(side) => {
                 let qty = requested.ok_or_else(|| Failure::failed("自主委托缺少数量"))?;
-                let p = book.position_quantities(&self.symbol)?;
+                let p = book.budget_position(&self.symbol, allocation.is_some())?;
                 let aligned = self.orderable(qty, p, side.buy(), side.closing())?;
                 if !same(aligned, qty) || aligned <= 0. {
                     return Err(Failure::blocked(
@@ -750,7 +818,7 @@ impl TradingInstance {
                         "自主委托数量不符合交易单位",
                     ));
                 }
-                (side.buy(), side.closing(), qty, qty)
+                (side.buy(), side.closing(), qty, qty, Some((side, p)))
             }
             None => {
                 let execution = target.ok_or_else(|| Failure::failed("委托缺少开平方向"))?;
@@ -765,7 +833,7 @@ impl TradingInstance {
                     )?,
                     _ => available,
                 };
-                (buy, closing, available, left)
+                (buy, closing, available, left, None)
             }
         };
         trace!(op.ticket, requested, available, self.rules.step, left,);
@@ -806,24 +874,28 @@ impl TradingInstance {
             bounds.1 = bounds.1.into_iter().chain(opening.1).min();
         }
         let (min, maximum) = bounds;
-        let side = self.rules.dual.then_some(position_side(buy, closing));
         let total = left.min(limits.iter().map(|(_, q)| q).sum());
         if total <= 0. {
             return Ok(pieces);
         }
-        if let (TradingPermission::Direct(auth), Some(direction)) = (self.permission, op.side) {
-            // 先整笔校验，避免超限请求在拆单后部分发出。每一笔发送时仍按最新事实复核。
+        // 改报只校验可补总量。拆单预留和发送时仍会读取最新持仓。
+        if let (TradingPermission::Direct(auth), Some((direction, position))) =
+            (self.permission, direct)
+        {
             book.check_direct_budget(
                 &self.symbol,
                 direction,
                 total,
                 auth,
                 self.rules.dual || self.rules.offset,
-                book.position_quantities(&self.symbol)?,
+                allocation,
+                position,
             )?;
         }
         // 所有原单共享同一批今昨仓，先按总可补量规划一次，再按原单额度切分。
-        let mut legs = if closing && self.rules.offset {
+        let mut legs = if let Some(r) = &self.reduction {
+            vec![(total, r.offset)]
+        } else if closing && self.rules.offset {
             let p = self
                 .rules
                 .close
@@ -882,16 +954,10 @@ impl TradingInstance {
                         ));
                     }
                     pieces.push_back(Submission {
-                        buy,
-                        market,
-                        quantity,
-                        price: if market { 0. } else { price },
-                        offset,
-                        side,
-                        reduce_only: closing && self.rules.dual,
                         parent: parent.clone(),
                         intent: op.ticket,
                         handle,
+                        ..Submission::new(buy, market, quantity, price, offset, self.rules.dual)
                     });
                     amount -= quantity;
                     *capacity -= quantity;
@@ -911,13 +977,7 @@ impl TradingInstance {
         let ticket = book.ticket();
         if let Action::Submit(piece) = &action {
             let budget = match self.permission {
-                TradingPermission::Direct(limits) => crate::execution::SubmissionBudget {
-                    limit: crate::execution::VolumeLimit::Direct {
-                        limits,
-                        hedged: self.rules.dual || self.rules.offset,
-                    },
-                    protect: self.rules.managed().then_some(true),
-                },
+                TradingPermission::Direct(limits) => self.rules.direct_budget(limits, None),
                 TradingPermission::Target => target
                     .ok_or_else(|| runtime("调仓委托缺少授权"))?
                     .plan
@@ -926,11 +986,18 @@ impl TradingInstance {
                     if piece.buy != (side == PositionSide::Short) || piece.offset == "open" {
                         return Err(runtime("减仓权限禁止开仓或反向平仓"));
                     }
+                    let request = self
+                        .reduction
+                        .as_ref()
+                        .ok_or_else(|| runtime("减仓请求已失效"))?;
                     crate::execution::SubmissionBudget {
-                        limit: crate::execution::VolumeLimit::Target(
-                            target.ok_or_else(|| runtime("减仓缺少授权"))?.target(),
-                        ),
-                        protect: self.rules.managed().then_some(true),
+                        managed: Some(Allocation {
+                            owner: format!("exit:{}", request.id),
+                            unit_cost: 0.,
+                            band: None,
+                        }),
+                        limit: crate::execution::VolumeLimit::Reduction(request.quantity),
+                        protect: None,
                     }
                 }
             };
@@ -958,16 +1025,6 @@ impl TradingInstance {
         if op.pieces.as_ref().is_some_and(VecDeque::is_empty) {
             op.result = Some(Ok("sent"));
             return Ok(None);
-        }
-        if self.orders.retiring && matches!(op.intent, Intent::Replace(..)) && op.pieces.is_none() {
-            // 改报已经发出撤单时继续等待同一份终态，绝不补报或再撤一次。
-            op.intent = Intent::Cancel(op.handle());
-        }
-        if self.orders.retiring && !op.cancel() {
-            return Err(Failure::blocked(
-                "COMMON.EXECUTION.CANCELLED",
-                "本腿已被减仓请求接管",
-            ));
         }
         // 意图可在前一笔撤单或审计失败前入队，出队时仍须服从失败状态。
         if let Some(error) = &self.error {
@@ -1019,7 +1076,7 @@ impl TradingInstance {
             for (key, _) in book.leg_orders(self.orders.id, Some(handle)) {
                 let order = book.account.orders[key].read();
                 if !order.terminal() {
-                    if op.cancels.insert(key.1.clone()) {
+                    if !book.session.cancel_sent(key) && op.cancels.insert(key.1.clone()) {
                         return Ok(Some(Action::Cancel(
                             key.clone(),
                             !matches!(op.intent, Intent::Cancel(_)) && op.cancels.len() == 1,
@@ -1051,7 +1108,7 @@ impl TradingInstance {
         }
         if op.pieces.is_none() {
             let _leg = crate::decision::leg(self.orders.id);
-            let split = self.split(book, request, op, target);
+            let split = self.split(book, request, op, target, None);
             trace!(
                 op.ticket,
                 count = split.as_ref().ok().map(VecDeque::len),
@@ -1265,13 +1322,26 @@ impl TradingInstance {
                     Ok("withdrawn") => {
                         let handle = op.handle();
                         self.orders.leave.remove(&handle);
-                        if op.pieces.is_some() || !op.cancels.is_empty() {
+                        // 额度等待前已拆单，但尚未发出的意图没有柜台委托。
+                        // 只收回已获回执且归属本腿的部分，未发送的分片随 op 丢弃。
+                        if (op.pieces.is_some() || !op.cancels.is_empty())
+                            && book
+                                .owned_orders(self.orders.id, Some(handle))
+                                .next()
+                                .is_some()
+                        {
                             let mut cancel = Operation::new(0, Intent::Cancel(handle), now + 10.);
                             cancel.cancels = op.cancels;
                             self.orders.operations.push_front(cancel);
                         }
                     }
-                    Ok(status) => batch.resolve(op.ticket, status, op.handle()),
+                    Ok(status) => batch.complete(
+                        self.orders.instance,
+                        op.ticket,
+                        Ok(status),
+                        op.handle(),
+                        None,
+                    ),
                     Err(f) => {
                         if op.pieces.is_none()
                             && (op.ticket == 0 || !op.cancels.is_empty())
@@ -1285,12 +1355,12 @@ impl TradingInstance {
                                 .insert(op.handle(), LeaveOrder::CancelUnconfirmed);
                             self.error.get_or_insert(f.clone());
                         }
-                        batch.reject(op.ticket, f);
+                        batch.complete(self.orders.instance, op.ticket, Err(f), 0, None);
                     }
                 }
                 continue;
             }
-            if !self.orders.returned && !self.orders.retiring && !book.account.invalid {
+            if !self.orders.returned && !book.account.invalid {
                 let Some(request) = self.repair_action(book) else {
                     self.orders.next_check = None;
                     return Ok(false);
@@ -1308,7 +1378,9 @@ impl TradingInstance {
                 }
                 match self.orders.leave.get(&owner.handle) {
                     Some(LeaveOrder::CancelUnconfirmed) => continue,
-                    Some(LeaveOrder::Retain) if self.error.is_none() && !self.orders.retiring => {
+                    Some(LeaveOrder::Retain)
+                        if self.error.is_none() && self.reduction.is_none() =>
+                    {
                         self.resting = true
                     }
                     _ => {
@@ -1327,5 +1399,81 @@ impl TradingInstance {
             }
             return Ok(self.orders.returned);
         }
+    }
+}
+
+impl Rules {
+    fn direct_budget(
+        &self,
+        limits: TradingLimits,
+        managed: Option<Allocation>,
+    ) -> crate::execution::SubmissionBudget {
+        crate::execution::SubmissionBudget {
+            managed,
+            limit: crate::execution::VolumeLimit::Direct {
+                limits,
+                hedged: self.dual || self.offset,
+            },
+            protect: self.managed().then_some(true),
+        }
+    }
+}
+
+/// 常驻回调只借用一次直接交易端口。复用任务实例的方向校验、拆单、平今平昨和最小金额规则，
+/// 不注册调仓 Job，不占用账户的执行编号。
+pub struct DirectPlan {
+    pub pieces: VecDeque<Submission>,
+    symbol: String,
+    budget: crate::execution::SubmissionBudget,
+}
+
+impl TradingApi {
+    pub fn plan_direct(
+        &self,
+        book: &Resident,
+        spec: DirectSpec,
+        request: OrderRequest,
+        band: Option<crate::execution::BasePosition>,
+        unit_cost: f64,
+    ) -> Result<DirectPlan, Failure> {
+        if self.leg().is_some() || !self.accepts(&spec.symbol) {
+            return Err(Failure::failed("自主交易授权无效"));
+        }
+        let limits = spec.limits;
+        let instance = spec.into_instance()?;
+        let (intent, side) = instance.authorize_intent(book, Intent::Direct(request))?;
+        let Intent::Submit(quote) = intent else {
+            return Err(Failure::failed("缺少自主委托"));
+        };
+        if !quote.1.is_finite() || quote.1 <= 0. {
+            return Err(Failure::failed("委托价格无效"));
+        }
+        let mut operation = Operation::new(0, intent, f64::INFINITY);
+        operation.side = side;
+        let allocation = Allocation {
+            owner: self.owner().execution.clone(),
+            unit_cost,
+            band,
+        };
+        let pieces = instance.split(book, quote, &operation, None, Some(&allocation))?;
+        if pieces.is_empty() || !same(pieces.iter().map(|p| p.quantity).sum(), request.quantity) {
+            return Err(Failure::failed("自主委托未能完整拆分"));
+        }
+        if !request.side.closing() {
+            book.check_opening_cost(unit_cost * request.quantity, None)?;
+        }
+        Ok(DirectPlan {
+            pieces,
+            symbol: instance.symbol,
+            budget: instance.rules.direct_budget(limits, Some(allocation)),
+        })
+    }
+}
+
+impl DirectPlan {
+    pub fn reserve(&self, book: &mut Resident, piece: &Submission) -> LedgerResult<u64> {
+        let ticket = book.ticket();
+        book.reserve(&self.symbol, piece, self.budget.clone(), ticket, 0)?;
+        Ok(ticket)
     }
 }

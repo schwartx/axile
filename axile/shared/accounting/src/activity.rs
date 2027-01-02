@@ -223,7 +223,37 @@ pub fn terminal(status: &str) -> bool {
     TERMINAL_STATUSES.contains(&status)
 }
 
+pub(crate) enum OrderOffset {
+    Unspecified,
+    Open,
+    Close { today: Option<bool> },
+    Unknown,
+}
+
 impl OrderInfo {
+    // 柜台回报用 CLOSETODAY，部分接口沿用报单时的 close_today。
+    // 未提供开平的现货委托和无法识别的开平标记必须分开处理。
+    pub(crate) fn order_offset(&self) -> OrderOffset {
+        let offset = self.offset.as_str();
+        if offset.is_empty() || offset.eq_ignore_ascii_case("NONE") {
+            OrderOffset::Unspecified
+        } else if offset.eq_ignore_ascii_case("OPEN") {
+            OrderOffset::Open
+        } else if offset.eq_ignore_ascii_case("CLOSE") {
+            OrderOffset::Close { today: None }
+        } else if offset.eq_ignore_ascii_case("CLOSETODAY")
+            || offset.eq_ignore_ascii_case("CLOSE_TODAY")
+        {
+            OrderOffset::Close { today: Some(true) }
+        } else if offset.eq_ignore_ascii_case("CLOSEYESTERDAY")
+            || offset.eq_ignore_ascii_case("CLOSE_YESTERDAY")
+        {
+            OrderOffset::Close { today: Some(false) }
+        } else {
+            OrderOffset::Unknown
+        }
+    }
+
     pub(crate) fn exchange_time(&self) -> Option<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(self.exchange_time.as_deref()?)
             .ok()
@@ -389,17 +419,21 @@ impl Order {
         use std::cmp::Ordering::{Equal, Greater, Less};
         let old = &self.info;
         let submitted = matches!(update, Update::Submission { .. });
-        let close = match update {
+        let (close, today) = match update {
             Update::Submission {
-                close: Some(side), ..
-            } => Some(side),
-            _ => matches!(
-                next.offset.as_str(),
-                "CLOSE" | "CLOSETODAY" | "CLOSEYESTERDAY"
-            )
-            .then(|| crate::resident::sign(next.direction == SELL)),
+                close: Some(side),
+                today,
+            } => (Some(side), today),
+            _ => match next.order_offset() {
+                OrderOffset::Close { today } => {
+                    (Some(crate::resident::sign(next.direction == SELL)), today)
+                }
+                _ => (None, None),
+            },
         };
-        if self.close.zip(close).is_some_and(|(a, b)| a != b) {
+        if self.close.zip(close).is_some_and(|(a, b)| a != b)
+            || self.close_today.zip(today).is_some_and(|(a, b)| a != b)
+        {
             return Err(Conflict::Terms);
         }
         let mut info = old.clone();
@@ -463,10 +497,10 @@ impl Order {
         }
         self.verified_update = verified_update;
         self.average_disputed = disputed;
-        if let Update::Submission { today, .. } = update {
+        if submitted {
             self.submitted = true;
-            self.close_today = today;
         }
+        self.close_today = self.close_today.or(today);
         self.close = self.close.or(close);
         self.info = info;
         self.state = state;
@@ -490,7 +524,7 @@ impl Order {
         }
         row
     }
-    pub(crate) fn trades(&self) -> Vec<TradeRow> {
+    pub fn trades(&self) -> Vec<TradeRow> {
         self.fills
             .iter()
             .map(|(id, trade)| self.fill_row(id, &trade.read()))

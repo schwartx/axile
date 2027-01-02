@@ -1,5 +1,5 @@
 import { BrowserNotificationSetting } from '@/features/notification/BrowserNotificationSetting'
-import { Bell, Braces, SlidersHorizontal, ChartCandlestick, Clock, Gauge, Link2, ListFilter, Plug, Scale, TableProperties, UserRound } from 'lucide-react'
+import { Workflow, Bell, Braces, SlidersHorizontal, ChartCandlestick, Clock, Gauge, Link2, ListFilter, Plug, Scale, TableProperties, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { Segmented } from '@/components/ui/Segmented'
@@ -7,6 +7,7 @@ import { SidebarModal } from '@/components/ui/SidebarModal'
 import { Link, useNavigate } from '@/components/ui/nav'
 import { ErrorNotice } from '@/components/ui/ErrorNotice'
 import { AccountBasicDialog } from '@/features/account/AccountBasicDialog'
+import { AccountDecisionSettings } from '@/features/account/AccountDecisionSettings'
 import { AccountLeverageDialog } from '@/features/account/AccountLeverageDialog'
 import { AccountSymbolsDialog } from '@/features/account/AccountSymbolsDialog'
 import { accountSettingsUrl, subscribeAccountSettingsSave, readAccountSettings, type AccountSettingsSection } from '@/features/account/accountSettingsNavigation'
@@ -33,6 +34,7 @@ const categories = [
   { id: 'quotes', label: '行情设置', Icon: ChartCandlestick },
   { id: 'parameters', label: '合约参数', Icon: SlidersHorizontal },
   { id: 'connection', label: '连接设置', Icon: Plug },
+  { id: 'decision', label: '交易模式', Icon: Workflow },
   { id: 'leverage', label: '杠杆和权重', Icon: Scale },
   { id: 'symbols', label: '品种控制', Icon: ListFilter },
   { id: 'algorithm', label: '算法', Icon: Braces },
@@ -102,6 +104,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
     useToastStore.getState().toast('设置已保存')
   }
   const available = categories.filter(({ id }) => data?.archived_at ? id === 'holdings'
+    : data?.decision?.mode === 'strategy' && ['leverage', 'algorithm', 'portfolio', 'timer'].includes(id) ? false
     : id === 'parameters' ? signal && data?.market !== 'cn_stock'
     : id === 'quotes' ? signal
     : !signal || id !== 'connection')
@@ -122,6 +125,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
           ? <ErrorNotice intent="read" title="杠杆和权重设置不可用" error={catalogError ?? new Error('尚未注册此账户的交易接口或市场')} onRetry={refreshBrokers} />
           : <EditLoading bare />
       case 'symbols': return <AccountSymbolsDialog accountId={accountId} account={data} onSaved={onSaved} {...writes} />
+      case 'decision': return <AccountDecisionSettings accountId={accountId} account={data} onSaved={onSaved} {...writes} />
       case 'algorithm': return <AccountAlgorithmSettings account={data} {...writes} />
       case 'control': return <AccountControlSettings account={data} {...writes} />
       case 'holdings': return <AccountHoldingsSection accountId={accountId} account={data} error={account.error} onRetry={account.refresh} />
@@ -154,6 +158,7 @@ function AccountSettings({ accountId, requested, onSelect, onClose }: {
       ...(leverageBroker.ui.show_short_leverage ? [leverageBroker.ui.short_leverage_label] : []), '权重精度',
     ] : [],
     symbols: ['禁投品种', '风险品种'],
+    decision: ['组合调仓', '独立策略', '常驻增强', '插件', '持仓交接'],
     algorithm: ['执行超时', '清仓超时', '回放录制', ...(broker?.algorithm_scope ? ['调仓算法范围'] : [])],
     control: ['预设方案', '常用操作'],
     portfolio: ['空仓写记录', '跟随组合'],

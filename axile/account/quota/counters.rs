@@ -33,10 +33,15 @@ pub(crate) struct Counters {
     pub flow: axile_accounting::control::Risk,
     snapshots: HashMap<String, SnapshotState>,
     pub waiters: HashMap<u64, Arc<Notify>>,
-    pub executor: Option<Arc<Notify>>,
+    pub executors: HashMap<u64, Arc<Notify>>,
 }
 pub(crate) type Shared = Arc<Mutex<Counters>>;
 impl Counters {
+    pub fn wake_executors(&self) {
+        for event in self.executors.values() {
+            event.notify_one();
+        }
+    }
     pub fn wake(&self) {
         for event in self.waiters.values() {
             event.notify_one();
@@ -48,8 +53,10 @@ impl Counters {
     }
     pub fn signal(&self, ticket: Option<u64>) {
         if let Some(id) = ticket {
-            if let Some(event) = self.waiters.get(&id).or(self.executor.as_ref()) {
+            if let Some(event) = self.waiters.get(&id) {
                 event.notify_one();
+            } else {
+                self.wake_executors();
             }
         }
     }

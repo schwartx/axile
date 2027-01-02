@@ -3,11 +3,7 @@ import { executionTimeoutError } from '@/features/account/executionTimeout'
 import type { BrokerAccountFieldConstraints, BrokerCapability, Position } from '@/types/api'
 
 export const SIGNAL_BROKER = 'rebalance_signal'
-export const TUSHARE_API_URL = 'https://api.tushare.pro'
 export const GM_ADDRESS_LABEL = '终端 RPC 地址'
-export const TUSHARE_URL_CONSTRAINTS: BrokerAccountFieldConstraints = {
-  endpoint: { scheme: 'required', allowed_schemes: ['http', 'https'], port: 'optional', allow_path: true },
-}
 export const GM_ADDRESS_CONSTRAINTS: BrokerAccountFieldConstraints = {
   endpoint: { scheme: 'forbidden', allowed_schemes: [], port: 'required', allow_path: false },
 }
@@ -17,7 +13,6 @@ const CTP_FRONT_CONSTRAINTS: BrokerAccountFieldConstraints = {
 
 export type SignalQuoteSource =
   | { kind: 'gm'; token: string; connection_mode: 'terminal' | 'service'; serv_addr: string | null; terminal_path?: string }
-  | { kind: 'tushare'; token: string; url: string }
   | { kind: 'ctp'; md_front: string }
   | { kind: 'broker'; broker_type: string }
   | { kind: 'tq'; tq_username: string; tq_password: string }
@@ -28,14 +23,13 @@ export function signalQuoteOptions(market: string, brokers: BrokerCapability[]) 
   const options = [
     ...(provider ? [{ market, value: 'broker' as const, label: provider.label }] : []),
     { market: 'cn_stock', value: 'gm', label: '掘金' },
-    { market: 'cn_stock', value: 'tushare', label: 'Tushare' },
     { market: 'cn_futures', value: 'ctp', label: 'CTP' },
     { market: 'cn_futures', value: 'tq', label: '天勤' },
     { market: null, value: 'custom', label: '自定义函数' },
   ] as const
   return options.filter((option) => option.market === null || (
     option.market === market && (
-      option.value === 'broker' || option.value === 'tushare' || brokers.some((broker) => broker.broker_type === option.value && broker.independent_market_data)
+      option.value === 'broker' || brokers.some((broker) => broker.broker_type === option.value && broker.independent_market_data)
     )
   ))
 }
@@ -111,8 +105,6 @@ export interface SignalDraft {
   gmMode: 'terminal' | 'service'
   gmTerminalPath: string | null
   gmAddress: string
-  tushareToken: string
-  tushareUrl: string
   md_front: string
   tq_username: string
   tq_password: string
@@ -124,16 +116,17 @@ export const initialSignalDraft: SignalDraft = {
   contracts: [],
   executionTimeout: '1200', followMarginMode: 'cross', followLeverage: '1',
   followTodayFirst: false, followSingleMargin: false, quoteBroker: '',
-  quoteKind: 'gm', gmToken: '', gmMode: 'service', gmTerminalPath: '', gmAddress: '', tushareToken: '', tushareUrl: TUSHARE_API_URL,
+  quoteKind: 'gm', gmToken: '', gmMode: 'service', gmTerminalPath: '', gmAddress: '',
   md_front: '', tq_username: '', tq_password: '',
-  quoteCode: `from axile.algorithms.utils.clock import clock_now
+  quoteCode: `import asyncio
+from axile.algorithms.utils.clock import clock_now
 from axile import PriceData
 
-def fetch_quotes(symbols: list[str]) -> dict[str, PriceData]:
+async def subscribe(symbols: list[str], on_quote):
     # 测试用的演示行情。接入实际行情时，替换下方的价格和盘口数据。
     now = clock_now()
-    return {
-        symbol: PriceData(
+    for symbol in symbols:
+        on_quote(PriceData(
             symbol=symbol,
             last_price=10.0,
             bids=[
@@ -153,9 +146,8 @@ def fetch_quotes(symbols: list[str]) -> dict[str, PriceData]:
             volume=1000.0,
             timestamp=int(now.timestamp() * 1000),
             update_time=now.isoformat(),
-        )
-        for symbol in symbols
-    }
+        ))
+    await asyncio.Event().wait()
 `,
 }
 
@@ -182,7 +174,6 @@ export function signalSettingsDraft(config: SignalSettings, currency = initialSi
       gmTerminalPath: quotes.terminal_path ?? (quotes.connection_mode === 'terminal' ? null : ''),
       gmAddress: quotes.serv_addr ?? '',
     } : {}),
-    ...(quotes.kind === 'tushare' ? { tushareToken: quotes.token, tushareUrl: quotes.url } : {}),
     ...(quotes.kind === 'ctp' ? { md_front: quotes.md_front ?? '' } : {}),
     quoteBroker: config.contract_rules?.broker_type ?? (quotes.kind === 'broker' ? quotes.broker_type : ''),
     ...(quotes.kind === 'tq' ? { tq_username: quotes.tq_username, tq_password: quotes.tq_password } : {}),
@@ -194,7 +185,7 @@ export function amount(value: string): number {
   return value.trim() ? Number(normalizeMoneyValue(value) ?? value) : NaN
 }
 
-type SignalQuoteField = 'quoteKind' | 'gmToken' | 'gmAddress' | 'gmTerminalPath' | 'tushareToken' | 'tushareUrl' | 'quoteCode'
+type SignalQuoteField = 'quoteKind' | 'gmToken' | 'gmAddress' | 'gmTerminalPath' | 'quoteCode'
   | 'md_front' | 'tq_username' | 'tq_password'
 export type SignalQuoteErrors = Partial<Record<SignalQuoteField, string | null>>
 
@@ -208,11 +199,6 @@ export function signalQuoteErrors(draft: SignalDraft): SignalQuoteErrors {
         } : draft.gmTerminalPath === null ? {} : {
           gmTerminalPath: connectionValueError({ kind: 'directory', value: draft.gmTerminalPath, required: true, label: '本机终端目录' }),
         }),
-      }
-    case 'tushare':
-      return {
-        tushareToken: connectionValueError({ kind: 'secret', value: draft.tushareToken, required: true, label: 'Tushare Token' }),
-        tushareUrl: connectionValueError({ kind: 'endpoint', value: draft.tushareUrl.trim() || TUSHARE_API_URL, required: true, label: 'API URL', constraints: TUSHARE_URL_CONSTRAINTS }),
       }
     case 'broker':
       return draft.quoteBroker ? {} : { quoteKind: '请选择行情交易接口' }
@@ -241,8 +227,6 @@ export function signalQuoteConfig(draft: SignalDraft): SignalQuoteSource {
       const terminal = draft.gmMode === 'terminal' ? draft.gmTerminalPath?.trim() : undefined
       return { kind: 'gm', token: draft.gmToken.trim(), connection_mode: draft.gmMode, serv_addr: address, ...(terminal ? { terminal_path: terminal } : {}) }
     }
-    case 'tushare':
-      return { kind: 'tushare', token: draft.tushareToken.trim(), url: draft.tushareUrl.trim() || TUSHARE_API_URL }
     case 'broker':
       return { kind: 'broker', broker_type: draft.quoteBroker }
     case 'ctp':

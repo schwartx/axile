@@ -4,7 +4,7 @@ use super::{
     pricing::{self, Price},
 };
 use crate::runtime::{broker::QuoteUse, clock::Local, Error};
-use axile_accounting::engine::{self, Candidate, Plan, Rules};
+use axile_accounting::engine::{self, Candidate, Plan};
 use axile_accounting::market::{MarketSession, ProductSession};
 use serde_json::Value;
 use std::{
@@ -16,10 +16,12 @@ pub(super) struct PreparedExecution {
     pub start: engine::Start,
     pub deadlines: Arc<engine::Deadlines>,
     pub all_closed: bool,
+    pub closed_exits: HashSet<String>,
 }
 
-pub(super) fn allows(deadlines: &engine::Deadlines, symbol: &str, now: f64) -> bool {
-    matches!(deadlines.session(symbol), Ok(ProductSession::Open(end)) if end.is_none_or(|t| now < t as f64))
+pub(super) fn allows(deadlines: &engine::Deadlines, symbol: &str, now: Local) -> bool {
+    now >= deadlines.at
+        && matches!(deadlines.session(symbol), Ok(ProductSession::Open(end)) if end.is_none_or(|t| now.timestamp() < t))
 }
 
 pub struct Inputs {
@@ -137,6 +139,16 @@ pub(super) fn prepare_plan(
     now: Local,
 ) -> crate::runtime::Result<PreparedExecution> {
     let mut targets = targets(facts, futures, codes(facts, "portfolio_closed_symbols"))?;
+    if !clearing {
+        for symbol in facts["enhanced_symbols"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            targets.include_resident(symbol.into());
+        }
+    }
     let mut rows = targets.candidates(held, |_| true);
     let deadlines = Arc::new(engine::Deadlines {
         known: apply_session(market, now, &mut rows)?,
@@ -144,11 +156,18 @@ pub(super) fn prepare_plan(
         at: now,
     });
     let all_closed = !rows.is_empty() && deadlines.known.is_empty();
+    // 闭市合约没有定量结果。只认已明确清零或转入风控的目标。
+    let closed_exits = rows
+        .iter()
+        .filter(|(_, weight, risk, closed)| *closed && (*risk || *weight == 0.))
+        .map(|(symbol, ..)| symbol.clone())
+        .collect();
     targets.restrict(deadlines.clone(), rows);
     Ok(PreparedExecution {
         start: engine::Start { targets, clearing },
         deadlines,
         all_closed,
+        closed_exits,
     })
 }
 
@@ -159,7 +178,7 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
         "portfolio_closed_symbols": [], "forbidden_symbols": [], "risk_symbols": []
     });
     let now: Local = "2026-12-18T22:00:00+08:00".parse().unwrap();
-    let close = (now + chrono::Duration::minutes(270)).timestamp(); // 次日 02:30
+    let close = now + chrono::Duration::minutes(270); // 次日 02:30
     let schedule = axile_accounting::market::MarketSchedule::CnFutures;
     let market = schedule.market_session(now, &schedule.windows(|_| false));
     let held = HashSet::from(["IF2703".into()]);
@@ -167,21 +186,10 @@ fn night_plan_excludes_day_only_holdings_and_stops_at_gold_close() {
     let rows = plan.start.targets.candidates(&held, |_| true);
     assert_eq!(tradable(&rows).collect::<Vec<_>>(), [("au2612", 1.)]);
     assert_eq!(plan.start.targets.closed_symbols(), ["IF2703"]);
-    assert!(!allows(&plan.deadlines, "IF2703", now.timestamp() as f64));
-    assert!(allows(&plan.deadlines, "au2612", (close - 1) as f64));
-    assert!(!allows(&plan.deadlines, "au2612", close as f64));
-}
-
-pub(crate) type Bounds = (Option<u64>, Option<u64>);
-pub(crate) fn volume_bounds(bounds: Bounds, cap: Option<u64>) -> Result<Bounds, String> {
-    let (min, max) = bounds;
-    let max = max.into_iter().chain(cap).min();
-    if let (Some(low), Some(high)) = (min, max) {
-        if low > high {
-            return Err(format!("有效数量限制冲突: 最小 {low} > 最大 {high}"));
-        }
-    }
-    Ok((min, max))
+    assert!(!allows(&plan.deadlines, "IF2703", now));
+    let last = close - chrono::Duration::seconds(1);
+    assert!(allows(&plan.deadlines, "au2612", last));
+    assert!(!allows(&plan.deadlines, "au2612", close));
 }
 
 pub(super) fn algorithm<'a>(run: &'a Run, symbol: &str) -> crate::runtime::Result<&'a Value> {
@@ -257,31 +265,10 @@ fn stock_limits(
     })
 }
 
-pub(super) fn apply_bounds(
-    symbol: &str,
-    rules: &mut Rules,
-    instrument: Option<&crate::pb::Instrument>,
-    cap: Option<u64>,
-    inputs: &Inputs,
-) -> crate::runtime::Result<()> {
-    if rules.offset {
-        let row = instrument.ok_or_else(|| Error::invalid(format!("缺少合约资料: {symbol}")))?;
-        rules.close = Some(inputs.futures_close_policy.resolve(symbol, &row.exchange));
-        rules.limit = row.bounds(false, false);
-        rules.market = row.bounds(true, false);
-        rules.open_limit = row.bounds(false, true);
-        rules.open_market = row.bounds(true, true);
-    }
-    rules.limit = volume_bounds(rules.limit, cap).map_err(Error::invalid)?;
-    rules.market = volume_bounds(rules.market, cap).map_err(Error::invalid)?;
-    Ok(())
-}
-
 pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<engine::Reply> {
     let broker = &run.broker;
     let model = broker.state()?.parameter_model;
     let offset = model == "offset";
-    let dual = model == "position_side";
     let inputs = &run.inputs;
     let (_, header) = run.engine.ledger.lock().asset_basis(Some(&run.key))?;
     let account = broker.account()?;
@@ -353,8 +340,41 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
         let name = config["method"]
             .as_str()
             .ok_or_else(|| Error::invalid("缺少算法名称"))?;
-        let (spec, conversion, rejection, tick) = match priced {
-            Price::Ready(spec, conversion, tick) => (Some(spec), conversion, None, tick),
+        let mut terms = pricing::OrderTerms::default();
+        let rejection = match priced {
+            Price::Ready(spec, conversion, tick) => {
+                if stock_simulation {
+                    stock_orders.push((weight, stock_limits(config, &rule, quote.as_ref())));
+                }
+                let cap = if offset || matches!(spec.0.as_str(), "stock" | "board_lot") {
+                    pricing::order_cap(&rule)?
+                } else {
+                    None
+                };
+                terms = pricing::OrderTerms {
+                    instrument,
+                    tick,
+                    cap,
+                    conversion,
+                };
+                let option = run.algorithms.prepare(
+                    symbol,
+                    config,
+                    &run.session.identity.broker_type,
+                    &model,
+                )?;
+                let policy = &inputs.futures_close_policy;
+                let rules = pricing
+                    .contracts
+                    .order_rules(symbol, &model, &terms, policy)?;
+                plans.push(Plan {
+                    symbol: symbol.into(),
+                    pricing: spec,
+                    option,
+                    rules,
+                });
+                None
+            }
             Price::Rejected(row, issue) => {
                 let _trace = crate::runtime::trace::observe(run.engine.owner);
                 let reason = row.values.8;
@@ -366,57 +386,22 @@ pub(super) fn plan(run: &Run, targets: &[Candidate]) -> crate::runtime::Result<e
                     row.mode.clone(),
                     issue.map(str::to_owned),
                 )));
-                (None, None, Some(row), None)
+                Some(row)
             }
         };
-        if stock_simulation && spec.is_some() {
-            stock_orders.push((weight, stock_limits(config, &rule, quote.as_ref())));
+        let mut strategies = run.strategies.lock().unwrap();
+        let strategy = strategies
+            .entry(symbol.into())
+            .or_insert_with(|| AlgorithmState {
+                name: name.into(),
+                ..Default::default()
+            });
+        if rejection.is_none() || strategy.initial.is_none() {
+            strategy.initial = quote;
         }
-        {
-            let mut strategies = run.strategies.lock().unwrap();
-            let strategy = strategies
-                .entry(symbol.into())
-                .or_insert_with(|| AlgorithmState {
-                    name: name.into(),
-                    ..Default::default()
-                });
-            if spec.is_some() || (strategy.initial.is_none() && quote.is_some()) {
-                strategy.initial = quote;
-            }
-            strategy.conversion = conversion;
-            strategy.rejection = rejection;
-            strategy.reference = reference;
-        }
-        let Some(spec) = spec else { continue };
-        let cap = if offset || matches!(spec.0.as_str(), "stock" | "board_lot") {
-            pricing::order_cap(&rule["max_single_order_size"])?
-        } else {
-            None
-        };
-        let option =
-            run.algorithms
-                .prepare(symbol, config, &run.session.identity.broker_type, &model)?;
-        let mut rules = Rules {
-            stock_lot: pricing.stock_lot(symbol),
-            lots: pricing.order_lots(symbol),
-            offset,
-            dual,
-            tick,
-            ..Rules::default()
-        };
-        apply_bounds(symbol, &mut rules, instrument.as_ref(), cap, inputs)?;
-        {
-            let mut strategies = run.strategies.lock().unwrap();
-            let strategy = strategies.get_mut(symbol).unwrap();
-            strategy.tick = rules.tick;
-            strategy.instrument = instrument.map(|row| (row, cap));
-        }
-        plans.push(Plan {
-            symbol: symbol.into(),
-            pricing: spec,
-            option,
-            rules,
-        });
+        strategy.terms = terms;
+        strategy.rejection = rejection;
+        strategy.reference = reference;
     }
     // 和预览使用相同的目标换算。先释放账本锁，再由模拟柜台按本轮盘口核算资金。
     if stock_simulation {

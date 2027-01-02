@@ -1,19 +1,20 @@
 //! 手动、定时、补发共用一条路径。占位发生在第一次等待之前，回执提交后交易独立于 RPC。
 mod commands;
-pub mod executor;
-pub mod feed;
-pub mod output;
-pub(super) use feed::Streams;
 mod control;
 pub mod driver;
+pub mod executor;
+pub mod market;
+pub mod native;
+pub mod output;
 pub(crate) mod planning;
 pub mod pricing;
+pub(in crate::runtime) mod reduction;
 mod trade;
 pub(crate) use control::Control;
 pub use trade::normalize;
 mod records;
 
-use super::{db, id, pb, Account, Error, Permit, Result, Topic};
+use super::{db, id, pb, Account, AccountEvent, Error, Permit, Result, Topic};
 use super::{
     ledger::{self, Ledger},
     price,
@@ -75,34 +76,6 @@ impl Command {
 }
 
 impl Account {
-    /// 仅供账户内已授权的触发源使用。执行编号必须与触发时观察到的编号相同。
-    pub fn request_reduction(
-        &self,
-        key: &str,
-        request: axile_accounting::engine::ExecutionRequest,
-    ) -> Result<bool> {
-        let control = self
-            .execution
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|e| e.progress.execution_id.as_deref() == Some(key))
-            .map(|e| e.control.clone())
-            .ok_or_else(|| Error::busy("执行已切换"))?;
-        let executor = control
-            .executor
-            .lock()
-            .unwrap()
-            .upgrade()
-            .ok_or_else(|| Error::busy("执行尚未启动或已经结束"))?;
-        let mut driver = executor.driver();
-        let book = executor.ledger.lock();
-        control.checkpoint(book.interruption())?;
-        let new = driver.request_reduction(&book, key, request)?;
-        control.wake.notify_one();
-        Ok(new)
-    }
-
     pub(super) fn receipt(&self, key: &str) -> Result<Value> {
         let row = db::lookup(
             &self.path,
@@ -155,6 +128,9 @@ impl Account {
         let (slot, _admission) = permits?;
         self.current()?;
         let clear = command.kind == "clear_positions";
+        if !clear {
+            self.require_portfolio()?;
+        }
         let key = id();
         let market = match scheduled {
             Some(m) => m,
@@ -180,6 +156,8 @@ impl Account {
             self.stamp_market(&market, &mut data);
             data["created_at"] = data["now"].clone();
         }
+        // 整户清仓先等已经进入发送区的常驻回执，撤销授权后才允许后续命令检查。
+        let gate = clear.then(|| self.plugins.gate.blocking_write());
         match db::accept(&self.path, &data) {
             Ok(Value::Bool(true)) => (),
             Ok(_) => return Err(Error::busy("账户已有未收尾执行")),
@@ -195,7 +173,9 @@ impl Account {
         }
         if clear {
             self.stop_schedule(data["created_at"].as_str());
+            self.plugins.stop_for_clear();
         }
+        drop(gate);
         *self.execution.lock().unwrap() = Some(Execution {
             progress,
             control: control.clone(),
@@ -210,7 +190,13 @@ impl Account {
                 trace!(clear);
                 let result = account
                     .blocking(move |account| {
+                        if clear {
+                            account.conditional_clear(&key)?;
+                        }
                         account.run_execution(&key, market, control)?;
+                        if clear {
+                            account.retire_cleared_assignments()?;
+                        }
                         account.skip_busy_schedule()
                     })
                     .await;
@@ -222,6 +208,9 @@ impl Account {
                 *account.execution.lock().unwrap() = None;
                 drop(slot);
                 account.execution_changed();
+                if clear {
+                    account.emit(AccountEvent::PluginRefresh);
+                }
             })
             .await
         });
@@ -229,6 +218,8 @@ impl Account {
     }
 
     fn execution_changed(&self) {
+        self.risk.native.lock().unwrap().wake_executors();
+        self.emit(AccountEvent::Conditional);
         self.watch.notify(Topic::Execution);
         self.wake();
     }
@@ -360,11 +351,17 @@ impl Account {
     }
 
     pub(super) fn orders_changed(&self) {
+        if self
+            .plugins
+            .orders
+            .load(std::sync::atomic::Ordering::Acquire)
+            || self.simulation_stream().is_some()
+        {
+            self.emit(AccountEvent::PluginRefresh);
+        }
         self.activity_changed();
         self.balances_changed();
-        if let Some(run) = self.execution.lock().unwrap().as_ref() {
-            run.control.wake.notify_one();
-        }
+        self.risk.native.lock().unwrap().wake_executors();
     }
 
     pub fn disconnect_execution(&self, reason: String) {

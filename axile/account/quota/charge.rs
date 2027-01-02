@@ -1,8 +1,12 @@
 //! 每次柜台请求扣额一次。下单和撤单还须在实际发送前消费许可。
-use super::{counters::Counters, dispatch::current_command, session::Session};
+use super::{
+    counters::Counters,
+    dispatch::current_command,
+    session::{Scope, Session},
+};
 use crate::runtime::{execution::executor::Executor, Account, Error, Result};
 use axile_accounting::{
-    control::Progress,
+    control::{Progress, Ticket},
     engine::{Action, Command},
 };
 use std::sync::Arc;
@@ -14,11 +18,30 @@ pub struct Charge {
     finished: std::sync::atomic::AtomicBool,
 }
 
+// 只保留排队顺序，不保留额度、交易权限或待发送的指令。未再次申请即释放。
+struct Waiting {
+    session: Session,
+    key: Ticket,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut state = self.session.risk.lock().unwrap();
+        let next = state.flow.quota.release(self.key, self.session.clock.ms());
+        let waited = state.waiters.remove(&self.key.1).is_some();
+        state.signal(next);
+        drop(state);
+        if let Some(account) = self.session.account.as_ref().filter(|_| waited) {
+            account.stream.queue_changed();
+        }
+    }
+}
+
 // 在发起请求的线程捕获来源和执行命令。柜台可在自己的线程上调用 meter。
 pub struct Meter<'a> {
     session: &'a Session,
     command: Option<(Arc<Executor>, Arc<Command>)>,
-    source: String,
+    scope: Scope,
 }
 
 impl<'a> Meter<'a> {
@@ -26,7 +49,7 @@ impl<'a> Meter<'a> {
         Self {
             session,
             command: current_command(&session.identity.instance_id),
-            source: session.operation_source(),
+            scope: session.scope(),
         }
     }
 
@@ -70,7 +93,7 @@ impl<'a> Meter<'a> {
                 key,
                 op,
                 symbol,
-                &self.source,
+                self.scope.name(),
                 order,
                 ms,
                 session.clock.monotonic(),
@@ -78,29 +101,27 @@ impl<'a> Meter<'a> {
             state.signal_next(ms);
             return Ok(result?);
         }
-        let mut ms = session.clock.ms();
-        let key = session
-            .risk
-            .lock()
-            .unwrap()
-            .flow
-            .enqueue_operation(id, op, symbol, ms, deadline)?;
-        let queue_changed = || {
-            if let Some(account) = &session.account {
-                account.stream.queue_changed();
-            }
+        let request = Waiting {
+            session: session.clone(),
+            key: session.risk.lock().unwrap().flow.enqueue_operation(
+                id,
+                op,
+                symbol,
+                session.clock.ms(),
+                deadline,
+            )?,
         };
-        let mut waiter = None;
-        let result = (|| loop {
+        let key = request.key;
+        loop {
             if !cleanup {
                 session.checkpoint()?;
             }
-            ms = session.clock.ms();
+            let ms = session.clock.ms();
             let now = session.clock.monotonic();
             let mut state = session.risk.lock().unwrap();
             match state
                 .flow
-                .progress_operation(id, key, &self.source, order, ms, now)?
+                .progress_operation(id, key, self.scope.name(), order, ms, now)?
             {
                 Progress::Timeout => {
                     return Err(Error::new(
@@ -109,35 +130,38 @@ impl<'a> Meter<'a> {
                     ))
                 }
                 Progress::Complete(index) => return Ok(index),
+                // 退出任务的额外查询不占住账户等待额度。
+                Progress::Wait(_)
+                    if op != "cancel_order" && matches!(self.scope, Scope::Conditional) =>
+                {
+                    return Err(Error::busy("条件单等待账户流控额度"));
+                }
                 Progress::Wait(delay) => {
-                    let entering = waiter.is_none();
-                    let event = waiter.get_or_insert_with(|| {
-                        let event = Arc::new(Notify::new());
-                        state.waiters.insert(key.1, event.clone());
-                        event
-                    });
+                    // 在注册等待者的锁内再查一次，避免恰好错过规则变更的唤醒。
+                    session.check_policy()?;
+                    let mut entering = false;
+                    let event = state
+                        .waiters
+                        .entry(key.1)
+                        .or_insert_with(|| {
+                            entering = true;
+                            Arc::new(Notify::new())
+                        })
+                        .clone();
                     state.signal_next(ms);
                     drop(state);
-                    if entering {
-                        queue_changed();
+                    if let Some(account) = session.account.as_ref().filter(|_| entering) {
+                        account.stream.queue_changed();
                     }
-                    session.runtime.block_on(Counters::wait(
-                        event,
-                        &session.clock,
-                        delay.map(|d| now + d),
-                    ));
+                    let wait = Counters::wait(&event, &session.clock, delay.map(|d| now + d));
+                    if let Scope::Resident(permit) = &self.scope {
+                        session.runtime.block_on(permit.wait_for_quota(wait))?;
+                    } else {
+                        session.runtime.block_on(wait);
+                    }
                 }
             }
-        })();
-        let mut state = session.risk.lock().unwrap();
-        let next = state.flow.quota.release(key, ms);
-        state.waiters.remove(&key.1);
-        state.signal(next);
-        drop(state);
-        if waiter.is_some() {
-            queue_changed();
         }
-        result
     }
 
     pub fn acquire(
@@ -147,9 +171,19 @@ impl<'a> Meter<'a> {
         order: Option<&str>,
         ticket: Option<u64>,
     ) -> Result<Charge> {
+        let index = self.reserve(op, symbol, order, ticket)?;
+        self.charge(index, op, symbol, order)
+    }
+
+    fn charge(
+        &self,
+        index: usize,
+        op: &str,
+        symbol: Option<&str>,
+        order: Option<&str>,
+    ) -> Result<Charge> {
         let session = self.session;
         let identity = &session.identity;
-        let index = self.reserve(op, symbol, order, ticket)?;
         let charge = Charge {
             session: session.clone(),
             index,
@@ -182,8 +216,13 @@ impl<'a> Meter<'a> {
 }
 
 impl Charge {
+    pub(in crate::runtime) fn session(&self) -> &Session {
+        &self.session
+    }
+
     pub fn confirm(&self) -> Result<()> {
         let s = &self.session;
+        s.check_policy()?;
         s.risk.lock().unwrap().confirm(
             &s.identity.instance_id,
             self.index,
@@ -248,8 +287,8 @@ pub fn with_session<T>(
     catalog: bool,
     f: impl FnOnce(&Session) -> Result<T>,
 ) -> Result<T> {
-    if !catalog {
-        if let Some(s) = account.risk.primary() {
+    if let Some(s) = account.risk.primary() {
+        if !catalog || s.scope().background() {
             return f(&s);
         }
     }

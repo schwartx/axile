@@ -124,3 +124,18 @@ class TQMarketData:
             runtime, self._runtime = self._runtime, None
             if runtime is not None:
                 runtime.close()
+
+
+def subscribe(source: dict, symbols: list[str], emit) -> None:
+    """在独立行情进程中复用天勤事件泵。"""
+    config = TQMarketDataConfig.from_account_config(source)
+    runtime = TQRuntime(config.build_api, on_quote=emit)
+    try:
+        runtime.wait_ready(5)
+        keys = runtime.query_keys(symbols, clock_monotonic() + 5)
+        native = Instrument.resolve_keys(symbols, keys)
+        if len(runtime.quote_snapshots(native)) != len(native):
+            raise MarketDataUnavailable("天勤行情订阅不完整")
+        runtime.wait_closed()
+    finally:
+        runtime.close()

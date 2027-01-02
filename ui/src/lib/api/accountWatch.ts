@@ -185,6 +185,7 @@ function overview(id: number, publish: (row: AccountOverview | null) => void) {
       account_id: id, name: basic.name, remark: basic.remark ?? null, market: basic.market, ...controls,
       currency: signal && observation?.currency || basic.currency, updated_at: basic.updatedAt,
       long_leverage: basic.longLeverage, short_leverage: basic.shortLeverage,
+      decision_mode: basic.decisionMode === 'strategy' ? 'strategy' : 'portfolio',
       portfolio_id: portfolioId,
       is_started: schedule.isStarted, is_scheduled: schedule.isScheduled, next_run_time: schedule.nextRunTime ?? null,
       observation_id: observationId, total_asset: observation?.totalAsset ?? 0, available_cash: observation?.availableCash,

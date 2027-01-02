@@ -84,9 +84,19 @@ pub fn stage_execution(path: &str, mut request: Value) -> Result<Value, Analysis
 
 /// 首条执行结果、任务终态、补发结算与待发通知在同一事务提交。
 pub fn persist_execution_state(path: &str, request: &Value) -> Result<Value, AnalysisError> {
+    await_execution_trades(path, request)?;
+    commit_execution_state(path, request)
+}
+
+// 待成交写入完毕后，账户还需复核将要发布的底仓。
+pub fn await_execution_trades(path: &str, request: &Value) -> Result<(), AnalysisError> {
     if request["stage_only"] != true {
         crate::storage_connection::await_trades(Path::new(path), integer(request, "account_id")?)?;
     }
+    Ok(())
+}
+
+pub fn commit_execution_state(path: &str, request: &Value) -> Result<Value, AnalysisError> {
     let connection = crate::storage_connection::open_writer(Path::new(path), false)
         .map_err(execution_write_error)?;
     crate::writer_scope::immediate(&connection, || persist_in(&connection, request))
@@ -102,12 +112,21 @@ pub(crate) fn persist_in(connection: &Connection, request: &Value) -> Result<Val
         {
             return Err(facts_error("暂存结果不属于本次账户执行"));
         }
-        connection
+        let finalized = connection
             .execute(
                 "UPDATE executerecord SET result_staged=0 WHERE id=?1 AND result_staged=1",
                 [id],
             )
             .map_err(sql)?;
+        if finalized == 1 {
+            for a in request["resident_bases"].as_array().into_iter().flatten() {
+                if a["base"]["version"] != request["execution_id"] {
+                    return Err(facts_error("增强目标不属于本次调仓"));
+                }
+                connection.execute("INSERT INTO resident_state(account_id,symbol,owner,assignment) VALUES(?1,?2,?3,?4)
+                    ON CONFLICT(account_id,symbol) DO NOTHING",rusqlite::params![integer(request,"account_id")?,a["symbol"].as_str(),a["owner"].as_str(),a.to_string()]).map_err(sql)?;
+            }
+        }
         Value::Object(row)
     } else if request["stage_only"] != true && crate::receipts::finished(connection, request)? {
         // 准备期补发可能已撤回且没有交易记录，迟到的收尾不能另写一份结果。

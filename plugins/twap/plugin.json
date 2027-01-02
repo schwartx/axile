@@ -1,0 +1,15 @@
+{
+  "id": "axile.twap.native",
+  "version": "1.0.0",
+  "method": "TWAP",
+  "kind": "algorithm",
+  "language": "rust",
+  "lifecycle": "task",
+  "library": "axile_twap",
+  "entry": "axile_plugin_init",
+  "abi_min": 1,
+  "abi_max": 1,
+  "models": ["offset", "position_side", "directional"],
+  "required": ["quote", "position", "limit", "order", "cancel", "timer", "memory", "trace"],
+  "schema": "params.schema.json"
+}

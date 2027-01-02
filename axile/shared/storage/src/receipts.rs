@@ -197,6 +197,9 @@ pub fn accept(path: &str, r: &Value) -> Result<Value> {
             return Ok(Value::Bool(false));
         }
         let source = text(r, "trigger_source")?;
+        if kind != "clear_positions" && db.query_row("SELECT json_extract(execution,'$.decision.mode') IS 'strategy' FROM account_settings WHERE account_id=?1",[account],|row| row.get::<_,bool>(0)).map_err(sql)? {
+            return Err(AnalysisError::new("ACCOUNT_CONFLICT","独立策略账户不能受理组合调仓"));
+        }
         if kind == "clear_positions" {
             crate::accounts::stop_for_clear(&db, account, text(r, "created_at")?)?;
         } else if source == "scheduler" {

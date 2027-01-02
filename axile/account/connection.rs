@@ -1,6 +1,8 @@
 //! 登录、同代核对、断线冷却和恢复。SDK 观察不能直接把失效的账本重新置为就绪。
 use super::trace::{self, Operation};
-use super::{broker::BrokerState, db, id, pb, Account, Broker, Error, Result, Topic};
+use super::{
+    broker::BrokerState, db, id, pb, Account, AccountEvent, Broker, Error, Result, Topic,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc};
@@ -28,7 +30,7 @@ impl Connection {
             ..Self::default()
         }
     }
-    fn status(&self) -> &str {
+    pub(super) fn status(&self) -> &str {
         self.session["status"].as_str().unwrap_or("uninitialized")
     }
     fn reconcile(&self) -> bool {
@@ -124,7 +126,7 @@ impl Account {
         self.notify(Topic::Connection);
         self.notify(Topic::Recording);
         self.orders_changed();
-        self.maintenance.notify_one();
+        self.emit(AccountEvent::Maintenance);
     }
 
     pub fn observe(&self, mut observation: Value) {
@@ -168,6 +170,11 @@ impl Account {
                 "label":last["label"],"error":last["error"],"can_connect_account":last["can_connect_account"] == true});
         }
         drop(state);
+        if matches!(status, "error" | "cooldown" | "recovering" | "disconnected") {
+            self.plugins.disconnect();
+        } else if kind == "session" && status == "ok" {
+            self.emit(AccountEvent::PluginRefresh);
+        }
         if kind == "session" {
             let post_close =
                 observation["error"]["trader_disconnected"] == true && self.after_close();
@@ -189,7 +196,7 @@ impl Account {
         } else {
             self.notify(Topic::Connection);
             if reconcile {
-                self.maintenance.notify_one();
+                self.emit(AccountEvent::Maintenance);
             }
         }
     }
@@ -374,12 +381,56 @@ impl Account {
         issue
     }
 
+    pub(super) fn connect_trading(&self) -> Result<()> {
+        if self.plugin.manifest["signal"] == true {
+            self.load_simulation()
+        } else {
+            self.connect(false, false)
+        }
+    }
+
+    pub(super) fn subscription_broker(
+        &self,
+        initializing: bool,
+        reconciling: bool,
+    ) -> Result<(Arc<Broker>, BrokerState)> {
+        // Bootstrap once on explicit registration. An explicit account
+        // disconnect must not be undone by a background subscription retry.
+        if self.broker().is_err() && initializing {
+            let _slot = self.reserve()?;
+            if self.connection.lock().unwrap().status() == "disconnected" {
+                return Err(Error::unavailable("账户已主动断开"));
+            }
+            self.current()?;
+            self.connect_trading()?;
+        }
+        // Real sessions clear order uncertainty during connection recovery.
+        // The local simulator has no login loop. A full order query must
+        // clear its ledger error before require_ready can succeed.
+        if reconciling
+            && self.plugin.manifest["signal"] == true
+            && self.ledger.read(|b| !b.complete() && b.error().is_some())
+        {
+            let _slot = self.reserve()?;
+            self.broker()?.refresh_orders(None, None)?;
+        }
+        if reconciling && self.ledger.read(|b| b.error().is_some()) {
+            self.emit(AccountEvent::Maintenance);
+        }
+        self.ready_broker()
+            .inspect_err(|_| self.plugins.market_lost())
+    }
+
     pub(super) fn require_ready(&self) -> Result<Arc<Broker>> {
+        self.ready_broker().map(|(broker, _)| broker)
+    }
+
+    pub(super) fn ready_broker(&self) -> Result<(Arc<Broker>, BrokerState)> {
         self.advance_day()?;
         let broker = self.broker()?;
         let state = broker.state()?;
         if self.ready_at(Some(&state)) {
-            return Ok(broker);
+            return Ok((broker, state));
         }
         if !state.connected && !state.recovering && !self.connection.lock().unwrap().failed {
             self.ledger
@@ -483,7 +534,7 @@ impl Account {
         }
         let wallet = self.plugin.descriptor()["valuation"] == "wallet";
         if !wallet {
-            broker.confirm_missing_orders(self)?;
+            broker.confirm_missing_orders(self, |_| true)?;
         }
         if self.plugin.manifest["history_trades"] == true {
             let issues = self.sync_activity(&broker, "", false, true)?;
@@ -557,7 +608,7 @@ impl Account {
             trace!();
             self.stop(false);
         }
-        self.maintenance.notify_one();
+        self.emit(AccountEvent::Maintenance);
     }
 
     pub(super) fn with_query<T>(&self, call: impl FnOnce(&Broker) -> Result<T>) -> Result<T> {
@@ -575,6 +626,8 @@ impl Account {
     }
 
     fn release_session(&self) -> Result<()> {
+        // 先停止交付，关闭柜台可能阻塞。账本随后使关闭期间的核对结果一起失效。
+        self.plugins.disconnect();
         let saved = self.close_broker();
         self.replay_connection(false);
         self.ledger.disconnect(None, self.clock.now());
@@ -613,7 +666,9 @@ impl Account {
         let broker = self.broker_state()?;
         let deadline = {
             let state = self.connection.lock().unwrap();
-            if (broker.is_none() && !state.failed) || state.status() == "disconnected" {
+            if (broker.is_none() && !state.failed && !self.protection.has_active())
+                || state.status() == "disconnected"
+            {
                 return Ok(None);
             }
             state.cooldown.max(state.retry)
@@ -676,7 +731,7 @@ impl Account {
                 _=self.maintenance.notified()=>(),
                 _=self.clock.wait_deadline(at)=>(),
             }
-            self.maintenance.notify_one();
+            self.emit(AccountEvent::Maintenance);
         }
     }
 }

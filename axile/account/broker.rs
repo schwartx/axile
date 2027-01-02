@@ -4,6 +4,10 @@ mod assets;
 mod events;
 mod operations;
 mod probe;
+mod submission;
+mod subscription;
+pub(super) use submission::Placement;
+pub(super) use subscription::Subscriptions;
 mod validation;
 pub use validation::run_validation_worker;
 pub mod public;
@@ -45,16 +49,22 @@ pub enum QuoteUse {
     Valuation,
 }
 
+#[derive(Clone, Copy)]
+enum QuoteSource {
+    Push,
+    Query,
+}
+
 pub(super) struct Host {
     // 断开连接取得写锁，等在途回报入账后再清除账本。
     account: RwLock<Weak<Account>>,
     simulation: Option<Arc<Broker>>,
+    forward: Weak<Broker>,
     trace_linked: bool,
     clock: Arc<Clock>,
     callbacks: AxHost,
     trade_maker: AxTradeMakerV1,
     pub(super) quotes: crate::runtime::quotes::Quotes,
-    pub(super) streams: crate::runtime::execution::Streams,
     progress: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
     pub(super) read_only_orders: Mutex<ReadOnlyOrders>,
 }
@@ -85,10 +95,21 @@ pub(super) struct BrokerState {
     pub parameter_model: String,
 }
 
+impl BrokerState {
+    pub(super) fn market_available(&self) -> bool {
+        !matches!(
+            self.market_status.as_deref(),
+            Some("disconnected" | "error" | "recovering")
+        )
+    }
+}
+
 pub struct Broker {
     api: AxBrokerApi,
     handle: Ptr,
     pub(super) host: Box<Host>,
+    market: Mutex<Option<subscription::Subscription>>,
+    opening_rates: Mutex<std::collections::HashMap<String, (u64, String, crate::pb::Rates)>>,
 }
 
 // ABI v1 requires concurrent requests and synchronous, scoped AxCall replies.
@@ -308,13 +329,13 @@ impl Broker {
         let (api, trace_linked) = entry.load()?;
         let mut host = Box::new(Host {
             simulation: None,
+            forward: Weak::new(),
             trace_linked,
             account: RwLock::new(account),
             clock,
             callbacks: AxHost::default(),
             trade_maker: entry.trade_maker(),
             quotes: Default::default(),
-            streams: Default::default(),
             progress: Mutex::default(),
             read_only_orders: Mutex::default(),
         });
@@ -332,7 +353,13 @@ impl Broker {
                 .error
                 .unwrap_or_else(|| Error::unavailable("交易接口初始化失败")));
         }
-        Ok(Self { api, handle, host })
+        Ok(Self {
+            api,
+            handle,
+            host,
+            market: Mutex::default(),
+            opening_rates: Mutex::default(),
+        })
     }
     pub fn account(&self) -> Result<Arc<Account>> {
         self.host
@@ -398,7 +425,7 @@ impl Broker {
             self.request("state", &Value::Null, None, None)?.value,
         )?)
     }
-    pub fn send(
+    fn send(
         &self,
         session: &Session,
         request: &AxOrderRequest,
@@ -445,7 +472,7 @@ impl Account {
             if cfg["account_config"]["quote_source"]["kind"] != "broker" {
                 return Ok(());
             }
-            cfg["is_started"] == true
+            cfg["is_started"] == true || self.protection.has_active()
         };
         if !enabled {
             if let Some(stream) = self.simulation_stream() {
@@ -561,6 +588,7 @@ impl Account {
             } else {
                 Ok(())
             };
+            b.market.lock().unwrap().take();
             *b.host.account.write().unwrap() = Weak::new();
             saved?;
         }

@@ -89,9 +89,19 @@ impl Clock {
 
     pub fn monotonic(&self) -> f64 {
         match &self.manual {
-            Some(clock) => (self.time_us() - clock.initial) as f64 / 1e6,
+            Some(_) => self.reading().1,
             None => self.start.elapsed().as_secs_f64(),
         }
+    }
+
+    // A single read of the replay frame anchors both time domains.
+    pub(super) fn reading(&self) -> (i64, f64) {
+        let us = self.time_us();
+        let mono = self.manual.as_ref().map_or_else(
+            || self.start.elapsed().as_secs_f64(),
+            |clock| (us - clock.initial) as f64 / 1e6,
+        );
+        (us, mono)
     }
 
     pub fn now(&self) -> String {

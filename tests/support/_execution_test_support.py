@@ -43,6 +43,22 @@ def account_reports(path):
         close()
 
 
+def push_quotes(config, symbols, emit):
+    from axile.brokers.local import quotes as source
+
+    for row in source.read_custom_quotes(config["code"], symbols).values():
+        emit(row)
+    return lambda: None
+
+
+def install_quotes(monkeypatch, quotes):
+    """让订阅和柜台撮合查询使用同一套行情。"""
+    from axile.brokers.local import quotes as source
+
+    monkeypatch.setattr(source, "read_custom_quotes", quotes)
+    monkeypatch.setattr(source, "subscribe_quotes", push_quotes)
+
+
 def signal_account(path, *, opening=None, **overrides):
     if opening is None:
         opening = dict(total_asset=10000, available_cash=10000, currency="CNY", positions=[])
@@ -50,7 +66,7 @@ def signal_account(path, *, opening=None, **overrides):
         path,
         broker_type="rebalance_signal",
         account_config=dict(quote_source=dict(kind="custom", code="test"), manual_assets=opening),
-        algorithm={"method": "SINGLE-MAKER", "params": {}},
+        algorithm=overrides.pop("algorithm", {"method": "SINGLE-MAKER", "params": {}}),
         **overrides,
     )
 

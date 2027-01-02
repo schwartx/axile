@@ -1,5 +1,6 @@
 """主服务和账户进程共用的算法发现与加载。"""
 
+import json
 import os
 import sys
 from collections.abc import Iterable
@@ -10,7 +11,7 @@ from typing import Any
 
 from axile.algorithms.core.base import list_algorithms_metadata
 from axile.algorithms.core.loader import load_algorithm_modules
-from axile.shared._native import _core
+from axile.shared._native import _core, _trading, configure_plugins
 from axile.shared.config import settings
 from axile.trace import bind as bind_trace
 
@@ -56,6 +57,18 @@ def set_algorithm_directories(directories: Iterable[Path | str]) -> None:
     """
     global _algorithm_directories
     _algorithm_directories = [Path(directory).expanduser() for directory in directories if str(directory).strip()]
+    configure_plugins(_algorithm_directories)
+
+
+def list_native_plugins() -> list[dict[str, Any]]:
+    """仅读取已启用的原生插件清单及参数 Schema，不加载动态库。"""
+    return _trading.plugin_catalog()
+
+
+def resolve_native_params(config: dict, broker: str, model: str) -> dict | None:
+    """按执行时的实现选择、能力和插件校验规则解析参数。"""
+    resolved = _trading.resolve_native(json.dumps(config, allow_nan=False), broker, model)
+    return json.loads(resolved) if resolved is not None else None
 
 
 def get_algorithm_directories() -> list[Path]:
@@ -102,6 +115,7 @@ def directory_modules(preview: dict[str, Any]) -> list[str]:
 
 def load_configured_algorithm_directories() -> list[str]:
     """单层发现并加载脚本，检查声明是否确实注册，空目录不标为已加载。"""
+    configure_plugins(_algorithm_directories)
     loaded_directories: list[str] = []
     for directory in _algorithm_directories:
         if not directory.expanduser().exists():

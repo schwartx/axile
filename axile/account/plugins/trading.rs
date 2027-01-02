@@ -1,0 +1,616 @@
+//! 每个事件的命令都经过同一份可撤回授权。插件没有账户、柜台或账本的句柄。
+use super::{host::Assignment, *};
+use crate::runtime::{
+    broker::{Broker, Placement},
+    conditional::Plan,
+    execution::pricing,
+    ledger::snapshot,
+    protection::Protection,
+    quota::session::Scope,
+};
+use axile_accounting::{
+    engine::{
+        DirectPlan, DirectSpec, OrderPrice, OrderRequest, OrderSide, Submission, TradingApi,
+        TradingLimits,
+    },
+    execution::BasePosition,
+};
+use axile_storage::resident::{self as store, Binding};
+use serde_json::json;
+
+pub(super) fn side(v: &str) -> Result<OrderSide> {
+    match v {
+        "buy_open" => Ok(OrderSide::BuyOpen),
+        "sell_open" => Ok(OrderSide::SellOpen),
+        "buy_close" => Ok(OrderSide::BuyClose),
+        "sell_close" => Ok(OrderSide::SellClose),
+        _ => Err(Error::invalid("自主委托方向或开平无效")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Command {
+    Snapshot,
+    Assets,
+    Quote,
+    Subscribe {
+        symbols: Vec<String>,
+    },
+    Unsubscribe {
+        symbols: Vec<String>,
+    },
+    Order {
+        order_id: String,
+    },
+    Intent {
+        intent: String,
+    },
+    Submit {
+        intent: String,
+        side: String,
+        quantity: f64,
+        price: Option<f64>,
+        protection: Option<Plan>,
+    },
+    Cancel {
+        order_id: String,
+    },
+    ProtectPosition {
+        long: bool,
+        quantity: f64,
+        average: f64,
+        plan: Plan,
+    },
+    CancelProtection {
+        group_id: String,
+    },
+    ConditionalDetail {
+        group_id: String,
+    },
+    Timer {
+        key: String,
+        due_us: i64,
+        expires_us: Option<i64>,
+    },
+    AfterTimer {
+        key: String,
+        after_us: i64,
+        expires_us: Option<i64>,
+    },
+    TradingTimer {
+        key: String,
+        minutes: u32,
+        cutoff_us: i64,
+    },
+    CancelTimer {
+        key: String,
+    },
+    Checkpoint {
+        payload: Value,
+    },
+    Trace {
+        message: String,
+    },
+    Fail {
+        message: String,
+    },
+}
+
+pub(super) struct Port<'a> {
+    pub api: &'a TradingApi,
+    pub account: &'a Account,
+    pub symbol: &'a String,
+    pub assignment: &'a Assignment,
+    pub binding: &'a Binding,
+    pub quote: Option<&'a PriceData>,
+    pub permit: Permit,
+}
+
+struct Prepared {
+    direct: DirectPlan,
+    protection: Option<(Plan, pricing::CloseRules)>,
+    terms: pricing::OrderTerms,
+    multiplier: f64,
+    unit_cost: f64,
+    risk_price: f64,
+}
+
+impl Port<'_> {
+    fn check(&self, opening: bool) -> Result<()> {
+        let a = self.account;
+        let symbol = self.symbol;
+        a.require_active()?;
+        let waiting = a.plugins.waiting.lock().unwrap().contains_key(symbol);
+        if waiting
+            || !a
+                .plugins
+                .is_generation(self.assignment, self.api.owner().instance.get())
+            || a.updates.pending()
+            || a.terminating.try_lock().is_err()
+        {
+            return Err(Error::unavailable("实例正在交接或账户已停止交易"));
+        }
+        let config = a.config.lock().unwrap();
+        if config["is_started"] != true
+            || (config["decision"]["mode"] == "strategy") != self.assignment.base.is_none()
+        {
+            return Err(Error::unavailable("决策实例与账户模式不符"));
+        }
+        let restricted = |key: &str| {
+            config[key].as_array().is_some_and(|codes| {
+                axile_accounting::engine::matches_control(symbol, a.uses_catalog(), |k| {
+                    codes.iter().any(|v| v == k)
+                })
+            })
+        };
+        if restricted("forbidden_symbols") || opening && restricted("risk_symbols") {
+            return Err(Error::invalid("合约受到交易限制"));
+        }
+        drop(config);
+        self.permit.check(symbol, opening)
+    }
+
+    fn check_connection(&self, b: &Broker) -> Result<String> {
+        let a = self.account;
+        let state = b.state()?;
+        let ready = if a.plugin.manifest["signal"] == true {
+            a.ready()?
+        } else {
+            a.ready_at(Some(&state))
+        };
+        if !ready || !state.market_available() {
+            return Err(Error::unavailable("行情连接或交易会话不可用"));
+        }
+        Ok(state.parameter_model)
+    }
+
+    fn prepare(
+        &self,
+        b: &Broker,
+        side: OrderSide,
+        quantity: f64,
+        price: Option<f64>,
+        protection: Option<Plan>,
+        session: &MarketSession,
+    ) -> Result<Prepared> {
+        let a = self.account;
+        let symbol = self.symbol;
+        let opening = !side.closing();
+        self.check(opening)?;
+        // 已有执行时由 Driver 管理资金刷新，常驻单在此期间仍扣除全部在途占用。
+        if opening
+            && a.ledger
+                .read(|book| book.execution().is_none() && book.needs_cash_refresh())
+        {
+            if let Ok(_slot) = a.reserve() {
+                b.assets(None, false)?;
+            }
+        }
+        let market = price.is_none();
+        if market && (a.plugin.id() == "sim" || a.instrument_kind() == "stock" && a.stock_auction())
+        {
+            return Err(Error::invalid("当前柜台或交易时段不允许市价单"));
+        }
+        let model = self.check_connection(b)?;
+        let q = a.order_quote(b, symbol, self.quote, market, session)?;
+        let row = b.specs(std::slice::from_ref(symbol))?.remove(symbol);
+        let (rule, policy) = {
+            let config = a.config.lock().unwrap();
+            (
+                pricing::rules(config["trade_rules"].get(symbol), true).into_owned(),
+                pricing::close_policy(&config)?,
+            )
+        };
+        let cap = pricing::order_cap(&rule)?;
+        let header = a
+            .ledger
+            .read(|book| book.asset_basis(book.execution()).map(|(_, h)| h))?;
+        let pricing = pricing::Pricing::for_symbols(a, &header, std::iter::once(symbol.as_str()))?;
+        if opening && pricing.contracts.reduce_only(symbol) {
+            return Err(Error::invalid("该合约当前只允许减仓"));
+        }
+        let priced = pricing.price(
+            symbol,
+            if opening { quantity } else { 0. },
+            &rule,
+            row.as_ref(),
+            Some(&q),
+            Some(q.reference_price()),
+            &Value::Null,
+        )?;
+        let (spec, conversion, tick) = match priced {
+            pricing::Price::Ready(spec, c, t) => (spec, c, t.or(q.price_tick)),
+            pricing::Price::Rejected(row, issue) => {
+                return Err(Error::invalid(issue.unwrap_or(row.values.8)))
+            }
+        };
+        let tick = tick
+            .filter(|t| t.is_finite() && *t > 0.)
+            .ok_or_else(|| Error::invalid("缺少有效最小价位"))?;
+        let terms = pricing::OrderTerms {
+            tick: Some(tick),
+            instrument: row,
+            conversion,
+            cap,
+        };
+        let mut rules = pricing
+            .contracts
+            .order_rules(symbol, &model, &terms, &policy)?;
+        rules.apply_sizing(&spec, spec.4);
+        let protection = if let Some(plan) = protection {
+            let contracts = &pricing.contracts;
+            let exit = contracts.exit(symbol, terms.instrument.as_ref(), terms.tick)?;
+            Some((plan, exit))
+        } else {
+            None
+        };
+        let band = self.assignment.base.as_ref().map(|base| BasePosition {
+            net: base.target,
+            opposite: if base.target > 0. {
+                base.short
+            } else {
+                base.long
+            },
+            max_reduce: self.binding.max_reduce,
+        });
+        let limits = TradingLimits {
+            max_order: self.binding.max_order,
+            max_position: band.map_or(self.binding.max_position, |p| {
+                p.net.abs() + p.opposite + self.binding.max_add
+            }),
+        };
+        let request = OrderRequest {
+            side,
+            quantity,
+            price: price.map(OrderPrice::Limit).unwrap_or(OrderPrice::Market {
+                reference: q.reference_price(),
+            }),
+        };
+        let contract = DirectSpec {
+            symbol: symbol.into(),
+            rules,
+            limits,
+        };
+        let multiplier = spec.3;
+        // 柜台未提供实时保证金率时按全额名义价值占用，不用组合杠杆推算。
+        let reference = price.unwrap_or_else(|| q.upper_limit_price.max(q.reference_price()));
+        let unit_cost = if opening {
+            b.opening_cost(symbol, side.buy(), reference * multiplier)?
+                * terms.conversion.as_ref().map_or(1., |c| c.2)
+        } else {
+            0.
+        };
+        let direct = self
+            .api
+            .plan_direct(&a.ledger.lock(), contract, request, band, unit_cost)
+            .map_err(|e| Error::blocked(&e.code, e.message))?;
+        Ok(Prepared {
+            risk_price: reference,
+            direct,
+            protection,
+            terms,
+            multiplier,
+            unit_cost,
+        })
+    }
+
+    fn submit(
+        &self,
+        b: &Broker,
+        intent: String,
+        direction: String,
+        quantity: f64,
+        price: Option<f64>,
+        protection: Option<Plan>,
+        session: &MarketSession,
+    ) -> Result<Value> {
+        if intent.trim().is_empty() || intent.len() > 128 || intent.contains('\0') {
+            return Err(Error::invalid("委托需要稳定且不超过 128 字节的请求编号"));
+        }
+        let side = side(&direction)?;
+        let prepared = self.prepare(b, side, quantity, price, protection, session)?;
+        let pieces = &prepared.direct.pieces;
+        if let Some((group, _)) = &prepared.protection {
+            if pieces
+                .iter()
+                .any(|s| s.offset != "open" || s.parent.is_some())
+            {
+                return Err(Error::invalid("仅新开仓可附带保护"));
+            }
+            if pieces.len() > 1
+                && (group.id.len() > 100 || group.rules.iter().any(|r| r.quantity.is_some()))
+            {
+                return Err(Error::invalid(
+                    "拆单保护需要短组编号并且按各笔实际成交数量退出",
+                ));
+            }
+        }
+        let mut rows = Vec::new();
+        for (i, piece) in pieces.iter().enumerate() {
+            let mut group = prepared.protection.clone();
+            if let Some((g, _)) = group.as_mut().filter(|_| pieces.len() > 1) {
+                g.id = format!("{}-{}", g.id, i + 1);
+            }
+            let key = format!("{intent}:{i}");
+            let detail = json!({"side":direction,"quantity":piece.quantity,"price":piece.price,"market":piece.market,
+                "offset":piece.offset,"unit_cost":prepared.unit_cost,"plugin":self.assignment.plugin,"base":self.assignment.base,
+                "intent":intent,"group_id":group.as_ref().map(|(g,_)|&g.id)});
+            let response = self.place(b, &prepared, piece, &key, &detail, group);
+            match response {
+                Ok(id) => rows.push(
+                    json!({"order_id":id,"quantity":piece.quantity,"group_id":detail["group_id"]}),
+                ),
+                Err(mut e) => {
+                    e.details["accepted"] = json!(rows);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(json!({"intent":intent,"orders":rows}))
+    }
+
+    fn place(
+        &self,
+        b: &Broker,
+        p: &Prepared,
+        sub: &Submission,
+        key: &str,
+        detail: &Value,
+        plan: Option<(Plan, pricing::CloseRules)>,
+    ) -> Result<String> {
+        let a = self.account;
+        let owner = &self.api.owner().execution;
+        let symbol = self.symbol;
+        let opening = sub.offset == "open";
+        let charge = a.admit_order(symbol, sub, &p.terms, None)?;
+        let _gate = a.plugins.gate.blocking_read();
+        self.check(opening)?;
+        let (ticket, day) = {
+            let mut book = a.ledger.lock();
+            let token = p.direct.reserve(&mut book, sub)?;
+            (token, book.current_trading_day().to_owned())
+        };
+        if let Err(e) = a.reserve_order(symbol, owner, key, &day, detail) {
+            a.ledger.lock().fail_send(symbol, ticket, true)?;
+            return Err(e);
+        }
+        let origin = Protection::Entry(key, sub);
+        let attach = |g| a.protect(owner, &self.permit, symbol, g, origin);
+        let group = match plan.map(attach).transpose() {
+            Ok(group) => group,
+            Err(e) => {
+                a.ledger.lock().fail_send(symbol, ticket, true)?;
+                store::receipt(
+                    &a.path,
+                    a.account_id,
+                    owner,
+                    key,
+                    None,
+                    "rejected",
+                    Some(&e.message),
+                    false,
+                )?;
+                return Err(e);
+            }
+        };
+        let placement = Placement {
+            decision: self.quote,
+            journal: true,
+            symbol,
+            order: sub,
+            ticket,
+            terms: &p.terms,
+            execution: owner,
+            intent: key.into(),
+            leg: None,
+            context: detail.clone(),
+        };
+        let before = |id: &str, live: &PriceData| {
+            self.check(opening)?;
+            a.current()?;
+            self.check_connection(b)?;
+            if sub.market
+                && opening
+                && live.upper_limit_price.max(live.reference_price()) > p.risk_price + 1e-9
+            {
+                return Err(Error::unavailable("市价单所需资金已超过原预留"));
+            }
+            let begin = |book: &mut axile_accounting::resident::Resident| {
+                let _view = b.portfolio_orders(Some(symbol))?;
+                if book.current_trading_day() != day {
+                    return Err(Error::unavailable("柜台交易日已切换"));
+                }
+                self.permit.with_authority(symbol, opening, || {
+                    book.sending(symbol, ticket, id, Some(p.multiplier))?;
+                    Ok(())
+                })
+            };
+            if self.assignment.base.is_some() {
+                begin(&mut a.ledger.lock())
+            } else {
+                a.authorize_strategy_order(&self.permit, symbol, group.as_deref(), sub, begin)
+            }
+        };
+        a.place_order(b, charge, placement, before)
+    }
+
+    fn cancel(&self, b: &Broker, id: String) -> Result<Value> {
+        let a = self.account;
+        let key = (self.symbol.clone(), id);
+        let check = || {
+            self.check(false)?;
+            let book = a.ledger.lock();
+            if !self.api.owns(&book, &key) || book.session.is_terminal(&key) {
+                return Err(Error::invalid("只能撤销本实例尚未结束的委托"));
+            }
+            b.check_portfolio_orders(Some(&key.0))
+        };
+        check()?;
+        // 柜台可能先等额度，再持内部锁请求确认。此时不能反过来等待交接线程查询柜台。
+        let mut gate = None;
+        b.cancel_order(&key, None, None, &mut || {
+            gate = Some(
+                a.plugins
+                    .gate
+                    .try_read()
+                    .map_err(|_| Error::busy("正在交接常驻委托，撤单未发送"))?,
+            );
+            check()
+        })?;
+        Ok(json!({"order_id":key.1,"cancel_requested":true}))
+    }
+
+    pub(super) fn execute(&mut self, command: Command) -> Result<Value> {
+        let a = self.account;
+        let owner = &self.api.owner().execution;
+        let symbol = self.symbol;
+        if self.assignment.base.is_some()
+            && matches!(
+                &command,
+                Command::Submit {
+                    protection: Some(_),
+                    ..
+                } | Command::ProtectPosition { .. }
+                    | Command::CancelProtection { .. }
+                    | Command::ConditionalDetail { .. }
+            )
+        {
+            return Err(Error::unsupported("仅事件策略模式支持条件单"));
+        }
+        // 恢复和暂停期间仍可核单。只读请求不引导连接，不创建委托，也不赋予发送权限。
+        if self.api.contract().is_some() && !self.api.accepts(symbol) {
+            return Err(Error::invalid("组合增强只能操作绑定合约"));
+        }
+        match &command {
+            Command::Assets => return Ok(snapshot::basis_json(&a.ledger.assets(None, None)?)),
+            Command::Snapshot if symbol.is_empty() => {
+                let book = a.ledger.lock();
+                let positions = book
+                    .reconciled_positions()
+                    .ok_or_else(|| Error::unavailable("账户未核清"))?;
+                let orders = book
+                    .pending(None)
+                    .iter()
+                    .map(|o| snapshot::order(o, book.order_execution(&o.key).map(str::to_owned)))
+                    .collect::<Vec<_>>();
+                return Ok(
+                    json!({"day":book.current_trading_day(),"positions":positions,"orders":orders}),
+                );
+            }
+            _ if !matches!(command, Command::Intent { .. }) && !valid_symbol(symbol) => {
+                return Err(Error::invalid("请求需要指定有效合约"))
+            }
+            Command::Quote => {
+                return self
+                    .quote
+                    .map(PriceData::payload)
+                    .ok_or_else(|| Error::unavailable("未收到有效订阅行情"))
+            }
+            Command::Snapshot | Command::Order { .. } => {
+                let book = a.ledger.lock();
+                let position = self.api.holdings(&book, symbol)?;
+                if let Command::Order { order_id } = &command {
+                    let key = (symbol.clone(), order_id.clone());
+                    let order = book
+                        .order(&key)
+                        .filter(|_| self.api.owns(&book, &key))
+                        .ok_or_else(|| Error::missing("本实例没有该委托"))?;
+                    let fills = book
+                        .order_trades(key)
+                        .iter()
+                        .map(snapshot::trade)
+                        .collect::<Vec<_>>();
+                    return Ok(
+                        json!({"order":snapshot::order(&order, Some(owner.clone())), "fills":fills}),
+                    );
+                }
+                let orders = book
+                    .pending(Some(symbol))
+                    .iter()
+                    .filter(|o| self.api.owns(&book, &o.key))
+                    .map(|o| snapshot::order(o, Some(owner.clone())))
+                    .collect::<Vec<_>>();
+                return Ok(
+                    json!({"day":book.current_trading_day(),"position":position,"orders":orders}),
+                );
+            }
+            Command::Intent { intent } => {
+                let orders = store::history(&a.path, a.account_id, Some((owner, intent)))?;
+                return Ok(json!({"intent":intent, "orders":orders}));
+            }
+            Command::ConditionalDetail { group_id } => {
+                return a
+                    .conditional_detail(group_id)?
+                    .filter(|v| v["execution"] == *owner && v["symbol"] == *symbol)
+                    .ok_or_else(|| Error::missing("本实例没有该保护组"));
+            }
+            _ => (),
+        }
+        // 按目标合约约束原始信号。迟到的计时器和回执不能借新行情续期。
+        let now = a.clock.shanghai();
+        let session = a
+            .market_schedule
+            .regular_session(symbol, now)
+            .map_err(Error::unavailable)?;
+        let signal = self.permit.due_us.unwrap_or(self.permit.signal_us);
+        if session.opens.is_some_and(|t| signal < t.timestamp_micros()) {
+            return Err(Error::unavailable("交易信号早于当前合约开盘时间"));
+        }
+        if let Some(close) = session.closes {
+            let end = close.timestamp_micros();
+            self.permit.expires_us = Some(self.permit.expires_us.map_or(end, |t| t.min(end)));
+        }
+        self.check(false)?;
+        if matches!(
+            command,
+            Command::Submit { .. } | Command::ProtectPosition { .. }
+        ) {
+            if !session.allows(now) {
+                return Err(Error::unavailable("合约不在交易时段"));
+            }
+            if self.quote.is_none() {
+                return Err(Error::unavailable("需要新鲜订阅行情"));
+            }
+        }
+        a.current()?;
+        let b = a.require_ready()?;
+        let scope = Scope::Resident(self.permit.clone());
+        a.risk.scoped(a, scope, || match command {
+            Command::Submit {
+                intent,
+                side,
+                quantity,
+                price,
+                protection,
+            } => self.submit(&b, intent, side, quantity, price, protection, &session),
+            Command::Cancel { order_id } => self.cancel(&b, order_id),
+            Command::ProtectPosition {
+                long,
+                quantity,
+                average,
+                plan,
+            } => {
+                self.check_connection(&b)?;
+                let q = a.order_quote(&b, symbol, self.quote, false, &session)?;
+                let lots = a.instrument_exit_rules(symbol, q.price_tick)?;
+                let _gate = a.plugins.gate.blocking_read();
+                self.check(false)?;
+                a.current()?;
+                if !a.ready()? {
+                    return Err(Error::unavailable("账户尚未就绪"));
+                }
+                let origin = Protection::Position(long, quantity, average);
+                let id = a.protect(owner, &self.permit, symbol, (plan, lots), origin)?;
+                Ok(json!({"group_id":id}))
+            }
+            Command::CancelProtection { group_id } => {
+                let _gate = a.plugins.gate.blocking_read();
+                self.check(false)?;
+                a.cancel_protection(owner, &self.permit, &group_id)?;
+                Ok(json!({"group_id":group_id}))
+            }
+            _ => Err(Error::invalid("不是交易指令")),
+        })
+    }
+}

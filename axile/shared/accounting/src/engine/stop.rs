@@ -42,6 +42,15 @@ impl Shutdown {
                 self.orders.pop_front();
                 continue;
             }
+            if !self.cancels.last().is_some_and(|r| r.0 == *key) && book.session.cancel_sent(key) {
+                self.cancels.push((
+                    key.clone(),
+                    "submitted",
+                    "原撤单已发送，核对终态".into(),
+                    false,
+                    None,
+                ));
+            }
             if self.cancels.last().is_some_and(|r| r.0 == *key) {
                 return Action::Cleanup(Cleanup::Reconcile(key.clone()));
             }

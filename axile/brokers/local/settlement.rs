@@ -13,6 +13,14 @@ struct Settlement {
     forced: Vec<Arc<Record>>,
 }
 
+// 撮合只产生候选结果。报单未获授权时，成交、强平和资产变动都不能生效。
+#[derive(Default)]
+pub(super) struct Matched {
+    fill: Fill,
+    forced: Vec<Arc<Record>>,
+    assets: Option<Value>,
+}
+
 impl Record {
     fn liquidation(f: &Value, contracts: &Value, currency: &Value) -> Result<Self> {
         let (symbol, side) = f["key"]
@@ -195,8 +203,18 @@ impl Local {
         } else {
             let symbols: Vec<_> = book.quantities(false)?.into_keys().collect();
             if args["background"] != true {
-                book.quotes = json!({});
-                book.contracts = json!({});
+                // 持仓会重新估值，空仓挂单仍需用已准备的完整快照撮合下一帧盘口。
+                let pending = book
+                    .records
+                    .iter()
+                    .filter(|r| r.pending)
+                    .map(|r| r.symbol.as_str())
+                    .collect::<std::collections::HashSet<_>>();
+                for cache in [&mut book.quotes, &mut book.contracts] {
+                    if let Some(rows) = cache.as_object_mut() {
+                        rows.retain(|s, _| pending.contains(s.as_str()));
+                    }
+                }
             }
             self.fetch(book, &symbols)?;
             if self.stock() {
@@ -591,7 +609,18 @@ impl Local {
         Ok(())
     }
 
-    pub(super) fn settle(&self, book: &mut Book, row: &Record) -> Result<(Fill, Vec<Arc<Record>>)> {
+    pub(super) fn settle(
+        &self,
+        book: &mut Book,
+        matched: Matched,
+    ) -> Result<(Fill, Vec<Arc<Record>>)> {
+        if let Some(assets) = matched.assets {
+            self.save(book, assets)?;
+        }
+        Ok((matched.fill, matched.forced))
+    }
+
+    pub(super) fn match_order(&self, book: &mut Book, row: &Record) -> Result<Matched> {
         if self.stock() {
             book.release_stock_purchases(self.now()?)?;
             let buy = row.direction == "BUY";
@@ -605,19 +634,23 @@ impl Local {
             );
             let (qty, price) = depth.stock_orders(buy, prior)(row.volume);
             if qty == 0. {
-                return Ok((Fill::default(), vec![]));
+                return Ok(Matched::default());
             }
             ensure!(
                 qty <= row.volume && price.is_finite() && price > 0.,
                 "模拟成交量或成交价无效"
             );
             let (mut assets, fill) = self.stocks(book, Some((row, qty, price)))?;
-            if fill.volume > 0. {
+            let assets = (fill.volume > 0.).then(|| {
                 used[side] = json!(prior + fill.volume);
                 assets["stock_depth"][&row.symbol] = used;
-                self.save(book, assets)?;
-            }
-            return Ok((fill, vec![]));
+                assets
+            });
+            return Ok(Matched {
+                assets,
+                fill,
+                ..Default::default()
+            });
         }
         let Settlement {
             assets,
@@ -647,11 +680,15 @@ impl Local {
         }
         if fill.volume == 0. {
             if report["liquidated"] != true {
-                if self.streaming() && row.kind == "LIMIT" && report["waiting_depth"] == true {
-                    return Ok((fill, vec![]));
+                let waiting =
+                    self.streaming() && row.kind == "LIMIT" && report["waiting_depth"] == true;
+                if !waiting {
+                    fill.rejection = report["issues"][0].as_str().unwrap_or("未成交").into();
                 }
-                fill.rejection = report["issues"][0].as_str().unwrap_or("未成交").into();
-                return Ok((fill, vec![]));
+                return Ok(Matched {
+                    fill,
+                    ..Default::default()
+                });
             }
             fill.rejection = "强平后禁止开仓".into();
         } else {
@@ -662,7 +699,10 @@ impl Local {
                 "模拟成交量或成交价无效"
             );
         }
-        self.save(book, assets)?;
-        Ok((fill, forced))
+        Ok(Matched {
+            fill,
+            forced,
+            assets: Some(assets),
+        })
     }
 }

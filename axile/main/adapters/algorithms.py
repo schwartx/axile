@@ -4,7 +4,11 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from axile.algorithms.algorithm_loading import load_configured_algorithm_directories, load_configured_algorithm_modules
+from axile.algorithms.algorithm_loading import (
+    list_native_plugins,
+    load_configured_algorithm_directories,
+    load_configured_algorithm_modules,
+)
 from axile.algorithms.core.base import AlgorithmMetadata, list_algorithms_metadata
 from axile.main.adapters import AdapterError
 from axile.shared.config import is_configured
@@ -70,9 +74,40 @@ def list_registered_algorithms() -> list[dict[str, Any]]:
     -----
     交易接口与槽位过滤交由前端按当前账户上下文完成；本接口只提供结构化事实。
     """
-    algorithms = [_to_public(meta) for meta in list_algorithms_metadata()]
-    algorithms.sort(key=lambda a: a["name"])
-    return algorithms
+    by_name = {}
+    for meta in list_algorithms_metadata():
+        item = _to_public(meta)
+        by_name[meta.name] = {
+            **item,
+            "implementation": "python",
+            "implementations": [{"id": "python", "language": "python", **item}],
+        }
+    for plugin in list_native_plugins():
+        if plugin["kind"] != "algorithm" or plugin["lifecycle"] != "task":
+            continue
+        name = plugin["method"]
+        props = plugin["params_schema"]["properties"]
+        item = {
+            "name": name,
+            "label": plugin.get("label", name),
+            "description": plugin.get("description", plugin["id"]),
+            "default_params": {k: s["default"] for k, s in props.items() if "default" in s},
+            "params_schema": plugin["params_schema"],
+            "brokers": plugin.get("brokers") or None,
+            "slots": None,
+            "builtin": plugin["id"] in {"axile.single-maker.native", "axile.twap.native"},
+        }
+        entry = by_name.setdefault(name, {**item, "implementation": plugin["id"], "implementations": []})
+        entry["implementations"].append(
+            {
+                **item,
+                **{
+                    k: plugin.get(k)
+                    for k in ("id", "language", "version", "models", "required", "optional", "abi_min", "abi_max")
+                },
+            }
+        )
+    return [by_name[name] for name in sorted(by_name)]
 
 
 def load_algorithm_file(preview: dict, file: str) -> list[dict[str, Any]]:

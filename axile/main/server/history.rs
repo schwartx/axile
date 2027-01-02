@@ -274,18 +274,11 @@ async fn signal_config(State(app): State<App>, Path(id): Path<i64>) -> Result<Js
         source,
         &json!({
             "broker_type":"", "token":"", "connection_mode":"terminal",
-            "serv_addr":null, "terminal_path":null, "url":"https://api.tushare.pro",
+            "serv_addr":null, "terminal_path":null,
             "md_front":"", "tq_username":"", "tq_password":"", "code":""
         }),
         &["kind"],
     )?;
-    if source["kind"] == "tushare" {
-        for key in ["token", "url"] {
-            if let Some(value) = source[key].as_str() {
-                source[key] = Value::String(value.trim().to_owned());
-            }
-        }
-    }
     let assets = &config["manual_assets"];
     check_signal_assets(assets)?;
     config["manual_assets"] = json!({"currency":assets["currency"]});

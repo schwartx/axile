@@ -1,16 +1,48 @@
 //! 主会话、人工操作与后台查询共用账户计数器。
 use super::counters::{Counters, Identity, Shared};
-use crate::runtime::ledger::Ledger;
 use crate::runtime::{clock::Clock, id, pb, quota::QuotaStream, Account, Control, Error, Result};
+use crate::runtime::{ledger::Ledger, plugins::Permit};
 use axile_storage::account::{parse_override, resolve, EffectiveAccountControlPolicy};
 use axile_storage::quota::Snapshot;
 use std::{
     cell::RefCell,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 pub type Session = Arc<Guard>;
+
+// 额度会话可以共享，常驻授权只属于发起本次操作的回调。柜台嵌套查询沿用同一来源。
+#[derive(Clone)]
+pub(in crate::runtime) enum Scope {
+    Account(String),
+    Resident(Permit),
+    Conditional,
+}
+
+impl Scope {
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Self::Account(name) => name,
+            Self::Resident(_) => "resident",
+            Self::Conditional => "conditional",
+        }
+    }
+
+    pub(in crate::runtime) fn background(&self) -> bool {
+        matches!(self, Self::Resident(_) | Self::Conditional)
+    }
+}
+
+impl From<&str> for Scope {
+    fn from(name: &str) -> Self {
+        Self::Account(name.to_owned())
+    }
+}
+
 thread_local! {
-    static SCOPED:RefCell<Option<(Session,String)>>=const{RefCell::new(None)};
+    static SCOPED: RefCell<Option<(Session, Scope)>> = const { RefCell::new(None) };
 }
 pub struct Guard {
     pub identity: Identity,
@@ -18,6 +50,7 @@ pub struct Guard {
     pub runtime: tokio::runtime::Handle,
     pub(crate) risk: Shared,
     pub account: Option<AccountSession>,
+    retired: AtomicBool,
 }
 pub struct AccountSession {
     pub policy: EffectiveAccountControlPolicy,
@@ -67,9 +100,17 @@ impl Guard {
             runtime,
             risk,
             account: None,
+            retired: AtomicBool::new(false),
         }))
     }
+    pub(super) fn check_policy(&self) -> Result<()> {
+        if self.retired.load(Ordering::Acquire) {
+            return Err(Error::unavailable("账户控制规则已更新，原额度会话已失效"));
+        }
+        Ok(())
+    }
     pub fn checkpoint(&self) -> Result<()> {
+        self.check_policy()?;
         if let Some(account) = &self.account {
             if let Some(control) = &account.control {
                 account
@@ -79,13 +120,26 @@ impl Guard {
         }
         Ok(())
     }
+    pub(in crate::runtime) fn with_scope<T>(
+        self: &Arc<Self>,
+        scope: Scope,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let previous = SCOPED.replace(Some((self.clone(), scope)));
+        let result = f();
+        SCOPED.set(previous);
+        result
+    }
     pub fn operation_source(&self) -> String {
+        self.scope().name().to_owned()
+    }
+    pub(in crate::runtime) fn scope(&self) -> Scope {
         SCOPED.with_borrow(|scope| {
             scope
                 .as_ref()
                 .filter(|(g, _)| g.identity.instance_id == self.identity.instance_id)
                 .map_or_else(
-                    || self.identity.source.clone(),
+                    || Scope::Account(self.identity.source.clone()),
                     |(_, source)| source.clone(),
                 )
         })
@@ -112,9 +166,7 @@ impl Risk {
         let mut native = self.native.lock().unwrap();
         native.flow.interrupt();
         native.wake();
-        if let Some(event) = &native.executor {
-            event.notify_one();
-        }
+        native.wake_executors();
     }
     fn create(
         &self,
@@ -161,6 +213,7 @@ impl Risk {
             clock: account.clock.clone(),
             runtime: account.runtime.clone(),
             risk: self.native.clone(),
+            retired: AtomicBool::new(false),
             account: Some(AccountSession {
                 policy,
                 stream: account.quota.clone(),
@@ -285,25 +338,32 @@ impl Risk {
         Ok(())
     }
 
-    pub fn scoped<T>(
+    pub(in crate::runtime) fn scoped<T>(
         &self,
         account: &Account,
-        source: &str,
+        scope: impl Into<Scope>,
         call: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let existing = self.state.lock().unwrap().primary.clone();
-        let borrowed = existing.is_some();
-        let guard = match existing {
-            Some(guard) => guard,
-            None => {
-                let _init = self.opening.lock().unwrap();
-                self.create(account, &format!("orders-{}", id()), Some(source), None)?
+        let scope = scope.into();
+        let background = scope.background();
+        // 常驻交易与保护共用账户计数器，生命周期独立于调仓的停止和截止时间。
+        let (guard, borrowed) = if background {
+            (self.lease(account, false)?, false)
+        } else {
+            let existing = self.state.lock().unwrap().primary.clone();
+            match existing {
+                Some(guard) => (guard, true),
+                None => {
+                    let _init = self.opening.lock().unwrap();
+                    let run = format!("orders-{}", id());
+                    (self.create(account, &run, Some(scope.name()), None)?, false)
+                }
             }
         };
-        let previous = SCOPED.replace(Some((guard.clone(), source.into())));
-        let result = call();
-        SCOPED.set(previous);
-        if borrowed {
+        let result = guard.with_scope(scope, call);
+        if background {
+            self.release_lease(account, guard, false)?;
+        } else if borrowed {
             self.flush(account, &guard, false)?;
         } else {
             self.release(account, guard, false)?;
@@ -323,7 +383,10 @@ impl Risk {
         } else {
             let current = self.state.lock().unwrap().background.clone();
             let guard = match current {
-                Some(g) => g,
+                Some(g) => {
+                    g.check_policy()?;
+                    g
+                }
                 None => self.create(account, &id(), Some("resident"), None)?,
             };
             let mut state = self.state.lock().unwrap();
@@ -343,10 +406,30 @@ impl Risk {
         let mut state = self.state.lock().unwrap();
         state.users -= 1;
         if state.users == 0 {
+            drop(state);
+            if guard.retired.load(Ordering::Acquire) {
+                self.maintain(account)?;
+            }
             account.wake();
         }
         Ok(())
     }
+
+    // 新请求不能借用旧规则。唤醒仍在等额度的请求，已扣额的操作在最后一份租约归还后一起结算。
+    pub(in crate::runtime) fn policy_changed(&self, account: &Account) -> Result<()> {
+        {
+            let _init = self.opening.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            let Some(guard) = &state.background else {
+                return Ok(());
+            };
+            guard.retired.store(true, Ordering::Release);
+            state.due = account.clock.monotonic();
+        }
+        self.native.lock().unwrap().wake();
+        self.maintain(account).map(drop)
+    }
+
     pub fn maintain(&self, account: &Account) -> Result<Option<f64>> {
         let _init = self.opening.lock().unwrap();
         let guard = {

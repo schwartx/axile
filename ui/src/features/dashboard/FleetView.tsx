@@ -155,7 +155,7 @@ const FleetCard = memo(function FleetCard({
               <OverflowText text={portfolioName ?? `组合 #${item.portfolio_id}`} className="min-w-0" />
               <ArrowUpRight size={13} className="shrink-0" aria-hidden />
             </Link>
-          ) : <span className="text-ink-2">未绑定组合</span>}
+          ) : <span className="text-ink-2">{item.decision_mode === 'strategy' ? '独立策略' : '未绑定组合'}</span>}
         </div>
         <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
           <span className="text-ink-3">杠杆 ·</span>

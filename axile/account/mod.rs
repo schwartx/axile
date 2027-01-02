@@ -4,12 +4,15 @@ pub mod catalog;
 pub mod clock;
 mod config;
 pub use config::prepare_creation;
+pub mod conditional;
 mod connection;
 pub use connection::connection_checks;
 mod error;
 pub mod execution;
 pub mod ledger;
+pub mod plugins;
 pub mod price;
+pub mod protection;
 pub mod quotes;
 pub mod replay;
 pub(crate) use execution::Control;
@@ -21,11 +24,12 @@ mod server;
 pub mod service;
 mod signal;
 pub use signal::signal_market;
+pub mod timing;
 pub mod trace;
 mod watch;
 
 pub(crate) use crate::pb;
-pub const PROTOCOL_VERSION: u32 = 42;
+pub const PROTOCOL_VERSION: u32 = 43;
 
 use axile_storage::account as db;
 use broker::Broker;
@@ -53,6 +57,15 @@ pub fn id() -> String {
 type Permit = OwnedMutexGuard<()>;
 type Gate = Arc<AsyncMutex<()>>;
 
+#[derive(Clone, Copy)]
+pub(super) enum AccountEvent {
+    Maintenance,
+    Schedule,
+    Conditional,
+    PluginRefresh,
+    Stop,
+}
+
 pub struct Account {
     pub path: String,
     pub account_id: i64,
@@ -68,6 +81,9 @@ pub struct Account {
     mark_pending: AtomicBool,
     pub owner: std::sync::Weak<Account>,
     pub ledger: Ledger,
+    subscriptions: Mutex<broker::Subscriptions>,
+    plugins: Arc<plugins::Runtime>,
+    pub protection: protection::Protections,
     pub risk: Risk,
     replay: Mutex<Replay>,
     resources: Mutex<()>,
@@ -180,6 +196,9 @@ impl Account {
                 .lock()
                 .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
         }
+        let plugins = Arc::new(plugins::Runtime::default());
+        ledger.attach_plugins(Arc::downgrade(&plugins));
+        let protection = protection::Protections::load(&database, account_id)?;
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),
@@ -200,6 +219,9 @@ impl Account {
             notify_timeout,
             strategy,
             ledger,
+            subscriptions: Mutex::default(),
+            plugins,
+            protection,
             risk: Risk::default(),
             replay: Mutex::default(),
             resources: Mutex::new(()),
@@ -228,6 +250,11 @@ impl Account {
         account.recover()?;
         if !diagnostic {
             account.configure()?;
+            account.configure_instances()?;
+            account.plugins.orders.store(
+                !axile_storage::resident::live_orders(&account.path, account_id)?.is_empty(),
+                Ordering::Release,
+            );
         }
         let weak = Arc::downgrade(&account);
         db::listen_database(&account.path, move |changes| {
@@ -257,7 +284,8 @@ impl Account {
             self.lost.store(true, Ordering::Release);
         }
         self.closing.store(true, Ordering::Release);
-        self.shutdown.notify_one();
+        self.plugins.shutdown();
+        self.emit(AccountEvent::Stop);
     }
 
     fn require_active(&self) -> Result<()> {
@@ -305,9 +333,23 @@ impl Account {
             })
     }
 
+    pub(super) fn emit(&self, event: AccountEvent) {
+        match event {
+            AccountEvent::Maintenance => self.maintenance.notify_one(),
+            AccountEvent::Schedule => self.timer.notify_one(),
+            AccountEvent::Conditional => self.protection.wake.notify_one(),
+            AccountEvent::PluginRefresh => self.plugins.refresh(),
+            AccountEvent::Stop => self.shutdown.notify_one(),
+        }
+    }
+
+    pub(super) fn wake_conditional(&self) {
+        self.emit(AccountEvent::Conditional);
+    }
+
     pub fn wake(&self) {
-        self.maintenance.notify_one();
-        self.timer.notify_one();
+        self.emit(AccountEvent::Maintenance);
+        self.emit(AccountEvent::Schedule);
     }
 
     pub fn notify(&self, topic: Topic) {
@@ -328,19 +370,31 @@ impl Account {
         writer: ledger::TradeWriter,
         _lock: File,
     ) -> Result<()> {
+        let mut subscriptions = tokio::spawn(self.clone().maintain_plugins());
+        if self.protection.has_active() {
+            self.emit(AccountEvent::Maintenance);
+        }
         let mut maintenance = tokio::spawn(self.clone().maintain());
         let mut timer = tokio::spawn(self.clone().schedule());
         tokio::select! {
             _ = self.shutdown.notified()=>(),
             _ = &mut maintenance=>(),
+            _ = &mut subscriptions=>(),
             _ = &mut timer=>(),
         }
         self.stop(false);
+        self.risk.interrupt();
+        self.plugins.refresh();
+        self.wake_conditional();
+        if !subscriptions.is_finished() {
+            let _ = subscriptions.await;
+        }
         maintenance.abort();
         timer.abort();
         if self.lost.load(Ordering::Acquire) {
             let _ = self.terminate_active().await;
         }
+        self.plugins.active.closed().await;
         let _slot = self.slot.lock().await;
         let _orders = self.orders.lock().await;
         let _termination = self.terminating.lock().await;
@@ -364,11 +418,13 @@ impl Account {
 
 impl Account {
     fn balances_changed(&self) {
+        self.emit(AccountEvent::Conditional);
         self.notify(Topic::Assets);
         self.notify(Topic::Estimate);
     }
 
     fn activity_changed(&self) {
+        self.emit(AccountEvent::Conditional);
         self.notify(Topic::Orders);
         self.notify(Topic::Activity);
     }

@@ -10,9 +10,9 @@ use std::sync::Mutex;
 
 pub struct Executor {
     driver: Mutex<Driver>,
-    pub(super) owner: u64,
+    pub(in crate::runtime) owner: u64,
     pub ledger: Ledger,
-    pub(super) quotes: crate::runtime::quotes::Quotes,
+    pub(in crate::runtime) quotes: crate::runtime::quotes::Quotes,
     pub(crate) risk: Shared,
 }
 
@@ -73,7 +73,7 @@ impl Executor {
         session: &Session,
         run: &str,
         deadline: Option<f64>,
-        input: engine::ExecutionMode,
+        input: impl Into<engine::ExecutionMode>,
     ) -> LedgerResult<Self> {
         let limit = account.plugin.manifest["max_parallel_symbols"]
             .as_u64()

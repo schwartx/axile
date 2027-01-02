@@ -1,9 +1,8 @@
-//! 组合只交付原始目标。算法选择、精度、启动事务、输入冻结和结果提交由账户决定。
+//! 组合负责计算目标，确认启动后记录目标快照。
 use super::{db, Account, Control, Error, Result};
 use super::{driver, planning};
 use axile_accounting::conclusion;
 use axile_accounting::market::{CalendarStatus, MarketSchedule, MarketSession};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -45,7 +44,17 @@ impl<'a> Trade<'a> {
                 .and_then(|_| self.run_open_market(&market))
         };
         match outcome {
-            Ok(Some(request)) => account.commit(&request),
+            Ok(Some(mut request)) => {
+                account.commit(&mut request)?;
+                if request["resident_bases"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+                {
+                    let _gate = account.plugins.gate.blocking_write();
+                    account.configure_instances()?;
+                }
+                Ok(())
+            }
             Ok(None) => Ok(()),
             Err(mut error) => {
                 let current = account.receipt(self.key)?;
@@ -67,11 +76,7 @@ impl<'a> Trade<'a> {
     fn run_open_market(&mut self, market: &MarketSession) -> Result<Option<Value>> {
         let account = self.account;
         account.current()?;
-        if account.plugin.manifest["signal"] == true {
-            account.load_simulation()?;
-        } else {
-            account.connect(false, false)?;
-        }
+        account.connect_trading()?;
         account.current()?;
         if !account.broker_ready()? {
             return Err(Error::unavailable("执行前必须完成账户核对"));
@@ -88,6 +93,7 @@ impl<'a> Trade<'a> {
         }]
         .as_i64()
         .unwrap_or_default();
+        account.prepare_portfolio(self.clear)?;
         self.control.start(timeout);
         self.checkpoint()?;
         let result = self.prepare(&config, market);
@@ -134,7 +140,7 @@ impl<'a> Trade<'a> {
 
     fn prepare(&mut self, config: &Value, market: &MarketSession) -> Result<Option<Value>> {
         let account = self.account;
-        let snapshot = if self.clear {
+        let rebalance = if self.clear {
             self.facts = json!({"algorithm":account.clear_algorithm(config),"close_all_positions":true,
                 "product_algorithms":{},"target_mode":"weight","forbidden_symbols":[],"risk_symbols":[]});
             None
@@ -144,7 +150,8 @@ impl<'a> Trade<'a> {
         let configured = config["execution_notification_code"]
             .as_str()
             .is_some_and(|s| !s.is_empty());
-        let server_notification = configured || self.row["independent_request"] == 0;
+        let supplement = self.row["independent_request"] == 0;
+        let server_notification = configured || supplement;
         if server_notification {
             self.facts["server_notification"] = json!(true);
         }
@@ -196,7 +203,7 @@ impl<'a> Trade<'a> {
         if db::start(&account.path, &start)? != true {
             return Ok(None);
         }
-        if let Some(mut snapshot) = snapshot {
+        if let Some(mut snapshot) = rebalance {
             snapshot["calculated_at"] = json!(account.clock.now());
             db::append_account_target(&account.path, &snapshot)?;
         }
@@ -223,6 +230,7 @@ impl<'a> Trade<'a> {
 
     fn rebalance(&mut self, config: &Value, market: &MarketSession) -> Result<Value> {
         let account = self.account;
+        account.require_portfolio()?;
         let context = db::portfolio_operation(
             &account.path,
             &json!({"op":"bound_context","account_id":account.account_id}),
@@ -267,6 +275,7 @@ impl<'a> Trade<'a> {
         self.facts["strategy_target"] = raw["targets"].clone();
         self.facts["target_mode"] = mode.clone();
         self.facts["curr_target"] = normalized;
+        self.facts["enhanced_symbols"] = json!(account.enhanced_symbols());
         self.facts["signal_hedge"] = json!(hedge);
         self.facts["sizing_context"] =
             json!({"long_leverage":long,"short_leverage":short,"weight_precision":precision});
@@ -351,6 +360,9 @@ impl<'a> Trade<'a> {
         )?;
         self.checkpoint()?;
         account.progress(self.key, "planning");
+        if !self.clear {
+            account.retire_closed_bases(&plan.closed_exits)?;
+        }
         let raw = if plan.all_closed {
             account.ledger.closed_result(account.clock.time_us())?
         } else {
@@ -366,8 +378,7 @@ impl<'a> Trade<'a> {
                 algorithm: self.facts["algorithm"].clone(),
                 product_algorithms: self.facts["product_algorithms"].clone(),
                 trade_rules: self.facts["trade_rules"].clone(),
-                futures_close_policy: Option::deserialize(&self.facts["futures_close_policy"])?
-                    .unwrap_or_default(),
+                futures_close_policy: super::pricing::close_policy(&self.facts)?,
                 stock_session: (!self.clear && market.schedule == MarketSchedule::CnStock)
                     .then_some((market.phase, market.day)),
             };

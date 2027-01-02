@@ -53,6 +53,12 @@ impl Default for FuturesClosePolicy {
     }
 }
 
+pub(crate) fn split_positions(exchange: &str) -> bool {
+    include_str!(concat!(env!("OUT_DIR"), "/exchanges.txt"))
+        .split(',')
+        .any(|name| name == exchange)
+}
+
 impl FuturesClosePolicy {
     pub fn resolve(&self, symbol: &str, exchange: &str) -> Policy {
         let product = futures_product(symbol);
@@ -67,11 +73,8 @@ impl FuturesClosePolicy {
             YESTERDAY => Some(false),
             _ => None,
         };
-        let split = include_str!(concat!(env!("OUT_DIR"), "/exchanges.txt"))
-            .split(',')
-            .any(|name| name == exchange);
         Policy {
-            split,
+            split: split_positions(exchange),
             protect: product
                 .as_ref()
                 .is_some_and(|p| self.avoid_close_today.contains(p)),

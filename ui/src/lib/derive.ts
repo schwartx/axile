@@ -65,6 +65,7 @@ export interface GateStatus {
  * 才敢称在位；`>0` 即偏离；缺快照或目标一律未知，不无证推定良好。
  */
 export function integrityOf(item: AccountOverview): IntegrityStatus {
+  if (item.decision_mode === 'strategy') return { integrity: 'unknown', text: item.is_started ? '独立策略已启用' : '已暂停' }
   if (item.off_symbol_count == null) {
     if (item.signal_reconciliation_pending === 'positions') return { integrity: 'unknown', text: '持仓待查询' }
     if (item.signal_reconciliation_pending === 'target') return { integrity: 'unknown', text: '等待目标数量' }

@@ -2,8 +2,11 @@
 use crate::activity::{Change, Failure, OrderRow, Query, TradeRow, LIMIT};
 use crate::assets::{Basis, BasisRow, Detail, Header};
 use crate::futures::TargetPlan;
+pub use crate::managed::FillCursor;
 use crate::session::{self, OrderMetadata, Session};
 use crate::{Account, AccountLedger, Holding, Leg, Mark, Market, Offset, Snapshot};
+use std::collections::BTreeMap;
+
 #[derive(Debug)]
 pub enum Error {
     Invalid(String),
@@ -26,6 +29,19 @@ pub struct Resident {
     pub unknown: std::collections::HashSet<String>,
     pub(crate) serial: u64,
     trading_day: String,
+}
+
+// 一次账本事务的水位和持仓前值，不跨回报缓存。
+pub struct EventCursor {
+    since: usize,
+    before: BTreeMap<String, Option<PositionQuantities>>,
+    full_account: bool,
+}
+
+pub struct Changes {
+    pub orders: Vec<OrderRow>,
+    pub fills: Vec<TradeRow>,
+    pub positions: BTreeMap<String, Option<PositionQuantities>>,
 }
 
 pub type AccountTrade = (TradeRow, Option<String>, Option<f64>);
@@ -229,11 +245,13 @@ impl Resident {
         )
     }
 
-    pub fn missing_orders(&self) -> Vec<(&str, &str)> {
-        self.account
-            .missing_orders()
-            .into_iter()
-            .map(|(s, id)| (s.as_str(), id.as_str()))
+    /// 回报消失和缺逐笔可能指向同一笔委托。只补查调用方负责的合约。
+    pub fn order_gaps(&self, includes: impl Fn(&str) -> bool) -> std::collections::BTreeSet<Key> {
+        self.session
+            .unconfirmed_orders(None)
+            .chain(self.account.missing_orders())
+            .filter(|key| includes(&key.0))
+            .cloned()
             .collect()
     }
 
@@ -293,7 +311,11 @@ impl Resident {
     }
 
     fn set_execution(&mut self, id: Option<String>) {
+        // 账户级常驻委托和条件退出可以与短期 Driver 的收尾并发。
+        let mut reservations = std::mem::take(&mut self.session.execution.reservations);
+        reservations.retain(|_, r| r.leg == 0);
         self.session.execution = session::Execution {
+            reservations,
             id,
             ..Default::default()
         };
@@ -306,11 +328,56 @@ impl Resident {
 
     pub(crate) fn register_submission(&mut self, key: Key) {
         let run = &mut self.session.execution;
-        if run.id.is_some() {
-            run.unclaimed.remove(&key);
+        let reserved = run.reservations.get(&key.0);
+        if let Some(r) = reserved.filter(|r| r.opening) {
+            self.session
+                .cash_holds
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let unit_cost = r.managed.as_ref().map_or_else(
+                        || {
+                            // 普通算法没有费率证明，保守使用全额名义价值。
+                            let unit = self
+                                .account
+                                .orders
+                                .get(&key)
+                                .and_then(|e| e.read().unit)
+                                .unwrap_or(1.);
+                            if r.price > 0. {
+                                r.price * unit
+                            } else {
+                                f64::INFINITY
+                            }
+                        },
+                        |o| o.unit_cost,
+                    );
+                    crate::managed::CashHold {
+                        unit_cost,
+                        covered: 0.,
+                    }
+                });
+        }
+        run.unclaimed.remove(&key);
+        // 主单和减仓单共享预留归属。带执行腿的委托还要计入 Driver 的在途量。
+        if let Some(r) = reserved {
+            if let Some(a) = &r.managed {
+                self.session.managed.insert(
+                    key.clone(),
+                    crate::managed::Managed {
+                        owner: a.owner.clone(),
+                        preserve: r.leg == 0,
+                        side: r.side(),
+                    },
+                );
+            }
+            if r.leg == 0 {
+                return;
+            }
+        }
+        if run.id.is_some() || reserved.is_some() && run.reductions.contains_key(&key.0) {
             let mut reserved = run.reservations.get_mut(&key.0);
             if let Some(r) = reserved.as_deref_mut() {
-                if r.leg != 0 && !self.session.identity_conflict {
+                if !self.session.identity_conflict {
                     for (id, reference) in r.early_traces.drain(..) {
                         if id == key.1 {
                             self.session.resolved_traces.push((reference, r.leg));
@@ -355,6 +422,10 @@ impl Resident {
         }
         self.account.invalidate();
         self.session.invalidate(message);
+    }
+
+    pub fn portfolio_idle(&self, reconciling: bool) -> bool {
+        !self.blocked() && self.session.portfolio_idle() && (reconciling || self.settled())
     }
 
     pub fn orders_idle(&self, reconciling: bool) -> bool {
@@ -409,17 +480,70 @@ impl Resident {
         self.require_run(execution)
     }
 
-    pub fn check_submission(&self, symbol: &str) -> LedgerResult<()> {
+    fn check_symbol_orders(&self, symbol: &str) -> LedgerResult<()> {
         if self.unknown.contains(symbol) {
             return Err(runtime("上次发送结果未确认"));
         }
+        if self
+            .session
+            .unconfirmed_orders(Some(symbol))
+            .next()
+            .is_some()
+        {
+            return Err(runtime("未结委托状态未知，等待核对原委托"));
+        }
+        Ok(())
+    }
+
+    pub fn positions_trusted(&self) -> bool {
+        self.complete()
+            && self.error().is_none()
+            && !self.session.identity_conflict
+            && self.account.ready_live().is_some()
+    }
+
+    /// A readable position alone does not establish that the symbol can resume.
+    /// Known working orders are allowed. Clearing additionally requires no working orders.
+    pub fn reconciled_position(&self, symbol: &str) -> Option<PositionQuantities> {
+        if !self.positions_trusted() || self.pending_fill_keys().any(|key| key.0 == symbol) {
+            return None;
+        }
+        self.check_symbol_orders(symbol).ok()?;
+        self.position_quantities(symbol).ok()
+    }
+
+    pub fn account_reconciled(&self) -> bool {
+        self.positions_trusted()
+            && self.readable(None)
+            && self.unknown.is_empty()
+            && self.pending_fill_keys().next().is_none()
+            && self.session.unconfirmed_orders(None).next().is_none()
+    }
+
+    pub fn reconciled_positions(&self) -> Option<BTreeMap<String, PositionQuantities>> {
+        if !self.account_reconciled() {
+            return None;
+        }
+        self.symbols()
+            .into_iter()
+            .map(|k| self.position_quantities(k).ok().map(|p| (k.to_owned(), p)))
+            .collect()
+    }
+
+    pub fn check_submission(&self, symbol: &str) -> LedgerResult<()> {
+        self.check_symbol_orders(symbol)?;
         self.require_run(None)?;
         let aligned = if self.execution().is_some() || self.session.basis.is_some() {
             self.readable(Some(symbol))
         } else {
             self.account.settled(Some(symbol))
         };
-        if !self.session.execution.cancelling.is_empty()
+        if self
+            .session
+            .execution
+            .cancelling
+            .keys()
+            .any(|key| key.0 == symbol)
             || !aligned
             || self.blocked()
             || self
@@ -470,6 +594,10 @@ impl Resident {
                 }
             }
         }
+        let same_revision = revision.is_some() && settlement.is_none();
+        if same_revision && fills.is_none() {
+            self.session.apply_pending_closes(&mut basis.1);
+        }
         let book = snapshot(&mut basis, day)?;
         let totals = settlement.as_ref().and_then(|(totals, ..)| *totals);
         let mut fills = fills;
@@ -501,8 +629,8 @@ impl Resident {
             basis.0 .1,
             totals.map(|t| t.volume),
             confirmed,
-            revision.is_some() && settlement.is_none(),
-            &mut self.session.activity,
+            same_revision,
+            &mut self.session,
         ) {
             return Ok(false);
         }
@@ -525,8 +653,11 @@ impl Resident {
         if self.session.idle() && !basis.degraded && !self.blocked() {
             self.unknown.clear();
         }
+        self.cover_fills();
         self.session.basis = Some(basis);
-        self.set_execution(execution);
+        if execution.is_some() || self.session.execution.reductions.is_empty() {
+            self.set_execution(execution);
+        }
         Ok(true)
     }
 
@@ -599,18 +730,16 @@ impl Resident {
         {
             return Ok(false);
         }
+        self.session.apply_pending_closes(&mut basis.1);
         let book = snapshot(&mut basis, day)?;
         // 同一版本、所有成交均已入账且各方向数量一致时，才接受柜台的持仓。
-        if !self.account.sync(
-            book,
-            basis.0 .1,
-            None,
-            None,
-            true,
-            &mut self.session.activity,
-        ) {
+        if !self
+            .account
+            .sync(book, basis.0 .1, None, None, true, &mut self.session)
+        {
             return Ok(false);
         }
+        self.cover_fills();
         self.session.basis = Some(Basis::new(self.account.revision, basis));
         Ok(true)
     }
@@ -646,10 +775,7 @@ impl Resident {
     }
 
     pub fn order(&self, key: &Key) -> Option<OrderRow> {
-        if self.session.missing(key) {
-            return None;
-        }
-        let mut row = self.session.get(key)?.row(key);
+        let mut row = self.session.present(key)?.row(key);
         self.session
             .activity
             .enrich(std::slice::from_mut(&mut row), &self.account);
@@ -803,8 +929,35 @@ impl Resident {
         self.session.metadata.get(key)?.leg.map(|leg| leg.get())
     }
 
+    pub fn awaiting_receipt(&self, symbol: &str) -> bool {
+        self.session.execution.reservations.contains_key(symbol)
+    }
+
+    /// Only count deduplicated fills attached to this execution's closing legs.
+    pub fn execution_closed(&self, execution: &str, symbol: &str, long: bool) -> f64 {
+        self.session
+            .metadata
+            .iter()
+            .filter(|(key, meta)| {
+                key.0 == symbol
+                    && meta.leg.is_some()
+                    && meta.execution_id.as_deref() == Some(execution)
+            })
+            .filter_map(|(key, _)| self.account.orders.get(key))
+            .map(|order| {
+                let order = order.read();
+                if order.close == Some(sign(long)) {
+                    order.traded()
+                } else {
+                    0.
+                }
+            })
+            .sum()
+    }
+
     pub fn order_execution(&self, key: &Key) -> Option<&str> {
-        self.order_metadata(key)?.execution_id.as_deref()
+        self.managed_owner(key)
+            .or_else(|| self.order_metadata(key)?.execution_id.as_deref())
     }
 
     fn order_metadata(&self, key: &Key) -> Option<&OrderMetadata> {
@@ -919,6 +1072,95 @@ impl Resident {
         rows
     }
 
+    /// Track effective order changes and the ledger booking watermark for
+    /// one atomic report. Corrections to already booked trades are not fills.
+    pub fn begin_events<'a>(
+        &mut self,
+        symbol: Option<&str>,
+        scopes: impl Iterator<Item = Option<&'a str>>,
+    ) -> EventCursor {
+        // 关联积压成交时，一笔委托可能使其他合约同时入账。
+        let symbol = symbol.filter(|_| self.pending_fill_keys().next().is_none());
+        let mut before = BTreeMap::new();
+        let mut full_account = false;
+        for scope in scopes {
+            if let Some(k) = symbol {
+                if scope.is_none_or(|s| s == k) {
+                    before.insert(k.to_owned(), self.reconciled_position(k));
+                    break;
+                }
+            } else if let Some(k) = scope {
+                before.insert(k.to_owned(), self.reconciled_position(k));
+            } else {
+                full_account = true;
+                for k in self.symbols() {
+                    before.insert(k.to_owned(), self.reconciled_position(k));
+                }
+                break;
+            }
+        }
+        self.session.published = Some(Vec::new());
+        EventCursor {
+            since: self.account.booked_count,
+            before,
+            full_account,
+        }
+    }
+
+    pub fn finish_events(&mut self, cursor: EventCursor) -> Changes {
+        let EventCursor {
+            since,
+            mut before,
+            full_account,
+        } = cursor;
+        let mut seen = std::collections::HashSet::new();
+        let orders: Vec<_> = self
+            .session
+            .published
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|k| seen.insert(k.clone()))
+            .filter_map(|k| self.order(&k))
+            .collect();
+        let mut fills: Vec<_> = self
+            .account
+            .changed_trades
+            .iter()
+            .filter_map(|(key, entity)| {
+                let trade = entity.read();
+                trade
+                    .booked
+                    .filter(|&i| i >= since)
+                    .map(|i| (i, trade.row(key)))
+            })
+            .collect();
+        fills.sort_unstable_by_key(|(i, _)| *i);
+        let fills: Vec<_> = fills.into_iter().map(|(_, row)| row).collect();
+        if full_account {
+            for k in self
+                .symbols()
+                .into_iter()
+                .chain(orders.iter().map(|o| o.key.0.as_str()))
+                .chain(fills.iter().map(|f| f.0 .0.as_str()))
+            {
+                before.entry(k.into()).or_insert(Some(Default::default()));
+            }
+        }
+        // 即使合约已消失也要发布零仓。无法核清时先交付失效信号。
+        before.retain(|k, old| {
+            let current = self.reconciled_position(k);
+            let changed = current.is_none() || *old != current;
+            *old = current;
+            changed
+        });
+        Changes {
+            orders,
+            fills,
+            positions: before,
+        }
+    }
+
     pub fn booked_trade(&self, key: &session::FillKey) -> Option<TradeRow> {
         let trade = self.account.trades.get(key)?.read();
         trade.booked.map(|_| trade.row(key))
@@ -1004,6 +1246,7 @@ impl Resident {
             .as_mut()
             .ok_or_else(|| invalid("账户持仓尚未初始化"))?;
         live.cash = cash;
+        self.cover_fills();
         self.account.revision += 1;
         Ok(())
     }
@@ -1022,6 +1265,11 @@ impl Resident {
 
     pub fn valid(&self) -> bool {
         self.account.valid()
+    }
+
+    /// 整户基准失效时需要重读资产。局部缺失的逐笔另按合约补查。
+    pub fn needs_asset_refresh(&self) -> bool {
+        !self.valid() || !self.complete() || self.reconciling()
     }
 
     pub fn settled(&self) -> bool {
@@ -1058,7 +1306,9 @@ impl Resident {
         if delivered {
             if self.account.revision != revision {
                 self.session.record_fill(&key);
-                self.session.execution.external(key);
+                if !self.session.account_owned(&key) {
+                    self.session.execution.external(key);
+                }
             }
             let booked = self.account.trades.get(&row.0).cloned();
             self.session.activity.trade(row, false, booked);

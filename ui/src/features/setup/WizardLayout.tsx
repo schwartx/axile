@@ -12,7 +12,7 @@ import { useWizardStore } from '@/stores/wizard'
 import { useBrokerDescriptor } from '@/stores/brokers'
 import { useDomainStore } from '@/stores/domain'
 import { validateAccountDraft } from '@/features/setup/accountValidation'
-import { ACCT_STEPS, flowOf, SIGNAL_STEPS, type Step } from '@/features/setup/steps'
+import { accountSteps, ACCT_STEPS, flowOf, SIGNAL_STEPS, type Step } from '@/features/setup/steps'
 
 function Rail({ steps, index, title, firstInvalid = -1 }: { steps: Step[]; index: number; title: string; firstInvalid?: number }) {
   return (
@@ -56,6 +56,7 @@ function AccountFlow({ index }: { index: number }) {
   const [algorithmError, setAlgorithmError] = useState<string | null>(null)
   const validation = validateAccountDraft(acct, broker, portfolios, algorithmError)
   const { firstInvalid } = validation
+  const steps = accountSteps(ACCT_STEPS, acct.decisionMode === 'strategy')
   const { key, state } = useLocation()
   const page = useRef<HTMLDivElement>(null)
 
@@ -69,7 +70,7 @@ function AccountFlow({ index }: { index: number }) {
     return <Navigate replace to={ACCT_STEPS[firstInvalid].path} state={{ validateStep: firstInvalid }} />
   }
   return <>
-    <Rail steps={ACCT_STEPS} index={index} title="账户设置" firstInvalid={firstInvalid} />
+    <Rail steps={steps} index={steps.indexOf(ACCT_STEPS[index])} title="账户设置" firstInvalid={firstInvalid} />
     <div ref={page} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
       <Outlet context={{ ...validation, setAlgorithmError }} />
     </div>
@@ -80,8 +81,13 @@ function AccountFlow({ index }: { index: number }) {
 export function WizardLayout() {
   const { pathname, search } = useLocation()
   const broker_type = useWizardStore((state) => state.acct.broker_type)
+  const strategy = useWizardStore((state) => state.acct.decisionMode === 'strategy')
   const { flow, index, steps } = flowOf(pathname.toLowerCase().replace(/\/+$/, ''), search, broker_type === SIGNAL_BROKER)
 
+  const visible = accountSteps(steps, strategy && flow === 'acct')
+  if (flow === 'acct' && strategy && !visible.includes(steps[index])) {
+    return <Navigate replace to={visible.at(-1)!.path} />
+  }
   return (
     <GlobalErrorContext.Provider value={true}><div className="flex h-screen flex-col">
       <header className="flex min-h-14 flex-wrap flex-none items-center gap-3.5 border-b border-line bg-surface px-4 sm:px-6">
@@ -100,7 +106,7 @@ export function WizardLayout() {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden sm:flex-row">
         {steps === ACCT_STEPS ? <AccountFlow index={index} /> : <>
-          {flow === 'acct' && <Rail steps={steps} index={index} title="账户设置" />}
+          {flow === 'acct' && <Rail steps={visible} index={visible.indexOf(steps[index])} title="账户设置" />}
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
             <Outlet />
           </div>

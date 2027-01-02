@@ -66,6 +66,5 @@
   "check_orders": false,
   "max_parallel_symbols": 1,
   "manual_quantities": false,
-  "history_trades": false,
-  "market_fields": ["url", "token"]
+  "history_trades": false
 }

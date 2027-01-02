@@ -126,6 +126,7 @@ fn account_digest(c: &Connection) -> Result<Option<String>> {
         any |= hash_rows(c, &mut hash, table, sql, [])?;
     }
     for table in [
+        "conditional_audit",
         "account_cash_flow",
         "account_cash_flow_revision",
         "account_settlement_fee",
@@ -311,7 +312,7 @@ fn payload(
     }
     for table in tables {
         let filter = match table.as_str() {
-            "account" | "account_settings" | "portfolio" | "account_change" => "1",
+            "account" | "account_settings" | "portfolio" | "account_change" | "conditional_audit" => "1",
             "account_cash_flow" | "account_income_adjustment" => "occurred_at_us>=(SELECT start_us FROM window) AND occurred_at_us<(SELECT end_us FROM window)",
             "account_cash_flow_revision" => "cash_flow_id IN (SELECT id FROM main.account_cash_flow)",
             "account_manual_quote" | "account_manual_asset" => "observed_at_us>=(SELECT start_us FROM window) AND observed_at_us<(SELECT end_us FROM window)",

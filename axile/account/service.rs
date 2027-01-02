@@ -179,6 +179,15 @@ impl Account {
     fn rpc(self: &Arc<Self>, method: &str, input: &[u8]) -> Result<Vec<u8>> {
         use pb::*;
         let response = match method {
+            "GetResidents" => {
+                let q = read::<ResidentQuery>(input)?;
+                CommandResult {
+                    result: Some(serde_json::from_value(
+                        self.resident_view(q.catalog, q.recent)?,
+                    )?),
+                }
+                .encode_to_vec()
+            }
             "QueryPlugin" => {
                 let request = read::<PluginQuery>(input)?;
                 let args: Value = serde_json::to_value(request.request)?;

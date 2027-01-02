@@ -184,8 +184,6 @@ struct Source {
     connection_mode: String,
     serv_addr: Option<String>,
     terminal_path: Option<String>,
-    #[serde(default = "url")]
-    url: String,
     #[serde(default)]
     md_front: String,
     #[serde(default)]
@@ -198,10 +196,6 @@ struct Source {
 fn terminal() -> String {
     "terminal".into()
 }
-fn url() -> String {
-    "https://api.tushare.pro".into()
-}
-
 impl Source {
     fn validate(&mut self, market: Option<&str>) -> Result<()> {
         let valid = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
@@ -219,23 +213,6 @@ impl Source {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned()
-            }
-            "tushare" => {
-                self.token = self.token.trim().to_owned();
-                if self.token.is_empty() || self.token.chars().any(char::is_whitespace) {
-                    return Err(Error::invalid("请填写有效的 Tushare Token"));
-                }
-                self.url = self.url.trim().to_owned();
-                if !valid(&self.url)
-                    || self.url.contains(['@', '?', '#'])
-                    || !super::config::endpoint(
-                        &self.url,
-                        &json!({"scheme":"required","allowed_schemes":["http","https"],"port":"optional","allow_path":true}),
-                    )
-                {
-                    return Err(Error::invalid("Tushare 行情地址无效"));
-                }
-                "cn_stock".to_owned()
             }
             "tq" => {
                 if !valid(&self.tq_username) || !valid(&self.tq_password) {

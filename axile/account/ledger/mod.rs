@@ -14,6 +14,7 @@ pub struct Ledger {
 }
 
 struct State {
+    plugins: std::sync::OnceLock<std::sync::Weak<super::plugins::Runtime>>,
     resident: Mutex<Resident>,
     sender: Mutex<Option<Arc<axile_storage::TradeSender>>>,
     replay: Mutex<Option<Arc<crate::runtime::replay::Binding>>>,
@@ -28,6 +29,7 @@ impl Ledger {
     pub fn new(started: Option<String>) -> Self {
         Self {
             inner: Arc::new(State {
+                plugins: Default::default(),
                 resident: Mutex::new(Resident::new(started)),
                 sender: Default::default(),
                 replay: Default::default(),
@@ -35,6 +37,14 @@ impl Ledger {
             }),
         }
     }
+    pub(super) fn attach_plugins(&self, plugins: std::sync::Weak<super::plugins::Runtime>) {
+        self.inner.plugins.set(plugins).unwrap();
+    }
+
+    fn plugins(&self) -> Option<Arc<super::plugins::Runtime>> {
+        self.inner.plugins.get()?.upgrade()
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, Resident> {
         self.inner.resident.lock().unwrap()
     }
@@ -81,7 +91,11 @@ impl Ledger {
     pub fn trading_day(&self, day: String) -> Result<bool> {
         let mut book = self.lock();
         self.publish_trades(&mut book)?;
-        Ok(book.trading_day(day))
+        let changed = book.trading_day(day);
+        if changed {
+            self.disconnect_residents();
+        }
+        Ok(changed)
     }
     pub fn trades(
         &self,
@@ -96,12 +110,18 @@ impl Ledger {
         }
         self.publish_trades(&mut book)
     }
-    pub(crate) fn begin_cancel(&self, key: Key) -> bool {
-        self.inner.cancelling.lock().unwrap().insert(key)
-    }
-
-    pub(crate) fn end_cancel(&self, key: &Key) {
-        self.inner.cancelling.lock().unwrap().remove(key);
+    // 仅在临发确认到回执入账之间独占这一笔委托，未发出和拒绝也归还占用。
+    pub(crate) fn begin_cancel<'a>(&'a self, key: &'a Key) -> Result<impl Drop + Send + 'a> {
+        struct Cancel<'a>(&'a Ledger, &'a Key);
+        impl Drop for Cancel<'_> {
+            fn drop(&mut self) {
+                self.0.inner.cancelling.lock().unwrap().remove(self.1);
+            }
+        }
+        if !self.inner.cancelling.lock().unwrap().insert(key.clone()) {
+            return Err(Error::unavailable("该委托已有撤单请求在途"));
+        }
+        Ok(Cancel(self, key))
     }
 
     pub fn execution_orders(&self, id: &str) -> Vec<axile_accounting::activity::OrderRow> {
@@ -115,6 +135,7 @@ impl Ledger {
     pub fn disconnect(&self, message: Option<String>, stamp: String) {
         let mut book = self.lock();
         book.disconnect(message, Some(stamp));
+        self.disconnect_residents();
         self.capture_invalidated(book);
     }
 
@@ -124,11 +145,31 @@ impl Ledger {
         self.capture_invalidated(book);
     }
 
+    // Hold the book until all previous grants are revoked. Reconciliation
+    // takes the same lock before it can publish a replacement snapshot.
+    fn disconnect_residents(&self) {
+        if let Some(runtime) = self.plugins() {
+            runtime.disconnect();
+        }
+    }
+
+    fn invalidate_residents(&self) {
+        if let Some(runtime) = self.plugins() {
+            runtime.invalidate_where(|_| true);
+        }
+    }
+
+    pub(super) fn invalidate_assets(&self, mut book: MutexGuard<'_, Resident>) {
+        book.invalidate();
+        self.invalidate_residents();
+    }
+
     pub fn invalidate_orders(&self, reason: &str) {
         let mut book = self.lock();
         let version = book.order_version();
         book.invalidate_orders(reason.into());
         if version != book.order_version() {
+            self.invalidate_residents();
             self.capture_invalidated(book);
         }
     }
@@ -181,14 +222,25 @@ impl From<OrderRow> for OrderData {
     }
 }
 
-pub(in crate::runtime) type Cursor = ((u64, u64, bool), replay::Cursor);
+pub struct Cursor {
+    changes: (u64, u64, bool),
+    pub replay: replay::Cursor,
+    events: Option<super::plugins::Report>,
+}
 
 impl Ledger {
     // 从读取变更前状态到录制回报都持有同一份账本，防止另一条回报提前覆盖它。
-    pub fn begin_report(&self) -> (MutexGuard<'_, Resident>, Cursor) {
-        let book = self.lock();
+    pub fn begin_report(&self, symbol: Option<&str>) -> (MutexGuard<'_, Resident>, Cursor) {
+        let mut book = self.lock();
         let pending = self.replay().map(|r| r.cursor(&book)).unwrap_or_default();
-        let before = (book.change_cursor(), pending);
+        let events = self
+            .plugins()
+            .and_then(|r| r.begin_report(&mut book, symbol));
+        let before = Cursor {
+            changes: book.change_cursor(),
+            replay: pending,
+            events,
+        };
         (book, before)
     }
 
@@ -205,16 +257,32 @@ impl Ledger {
         self.inner.replay.lock().unwrap().clone()
     }
 
+    // 部分回报会在返回错误或拒绝快照前改变账本状态。只要开始合并，
+    // 就必须在释放锁前交付已采纳的事实并撤销失效的授权。
+    pub(super) fn apply_report<T>(
+        &self,
+        symbol: Option<&str>,
+        apply: impl FnOnce(&mut Resident, &mut replay::Cursor) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        let (mut book, mut before) = self.begin_report(symbol);
+        let result = apply(&mut book, &mut before.replay);
+        let changed = self.finish_report(book, before)?;
+        Ok((result?, changed))
+    }
+
     pub fn finish_report(
         &self,
         mut book: MutexGuard<'_, Resident>,
         before: Cursor,
     ) -> Result<bool> {
         if let Some(replay) = self.replay() {
-            replay.capture_resolved(&book, before.1);
+            replay.capture_resolved(&book, before.replay);
+        }
+        if let Some(report) = before.events {
+            report.finish(&mut book);
         }
         let result = self.publish_trades(&mut book);
-        let changed = book.change_cursor() != before.0;
+        let changed = book.change_cursor() != before.changes;
         let resolved = book.take_resolved_traces();
         drop(book);
         super::trace::bind_resolved(resolved);

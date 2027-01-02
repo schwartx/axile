@@ -241,7 +241,63 @@ export interface AccountConnectionDetail extends AccountConnection {
   can_connect_account?: boolean
 }
 
+export interface ResidentBinding {
+  plugin: string
+  params: Record<string, unknown>
+  max_order: number
+  max_position: number
+  max_add: number
+  max_reduce: number
+  paused: boolean
+}
+export interface AccountDecision {
+  mode: 'portfolio' | 'strategy'
+  strategy?: ResidentBinding
+  instances: Record<string, ResidentBinding>
+}
+export interface ResidentView {
+  decision: AccountDecision
+  is_started: boolean
+  held: Record<string, [number, number]> | null
+  partial_held?: Record<string, [number, number]>
+  waiting: Record<string, string>
+  catalog?: { id: string; kind: 'algorithm' | 'strategy'; language: string; version: string; required: string[]; params_schema: Record<string, unknown> }[]
+  catalog_error?: string
+  instances: {
+    symbol: string
+    plugin: string
+    owner: string | null
+    base: { target: number; version: string; long: number; short: number } | null
+    position?: { net: number; long: number; short: number }
+    deviation?: number
+    health: {
+      phase: 'reconciling' | 'running' | 'paused' | 'failed' | 'stopped'
+      fault: string | null
+      subscription_error: string | null
+      subscriptions?: string[]
+      fresh: boolean
+      subscribed: boolean
+      reconciled: boolean
+      processed: number
+    } | null
+    error: string | null
+  }[]
+  orders?: {
+    symbol: string
+    order_id: string | null
+    day: string
+    owner: string
+    intent: string
+    state: string
+    filled: number | null
+    avg_price: number | null
+    request: { base: { version: string } | null; plugin: string; side: string; quantity: number; price: number; market: boolean; group_id: string | null }
+    reason: string | null
+  }[]
+}
+
 export interface Account {
+  decision?: AccountDecision
   archived_at?: string | null
   connection?: AccountConnection
   copied_from_account_id?: number | null
@@ -459,6 +515,7 @@ export type AccountLink = Pick<AccountOverview, 'account_id' | 'name' | 'broker_
 
 /** 页面直接按账户订阅的最新值组合卡片。 */
 export interface AccountOverview {
+  decision_mode?: AccountDecision['mode']
   updated_at: string
   observation_id: number | null
   target: TargetWeightSnapshot

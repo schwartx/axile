@@ -93,8 +93,8 @@ algorithm = {
 
 ## 继续阅读现有实现
 
-- [单边挂单](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/single_maker/README.md)
-- [TWAP](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/twap/README.md)
+- [单边挂单](https://github.com/zengbin93/axile/blob/main/plugins/single-maker/README.md)
+- [TWAP](https://github.com/zengbin93/axile/blob/main/plugins/twap/README.md)
 - [POV](https://github.com/zengbin93/axile/blob/main/axile/algorithms/defaults/pov/README.md)
 
 ## 开发自定义下单算法
@@ -193,6 +193,44 @@ async def main(ctx: AlgorithmContext, params: Params):
 如果排队期间原单成交，撤单和改价会在成交核清后返回已成交的句柄状态。补单进入发送队列后，若在发出前超过截止时间，操作返回 `COMMON.EXECUTION.TIMEOUT` 异常，原单的实际状态仍可通过句柄读取。
 
 明确拒单和发送结果未知分别报告 `COMMON.ORDER.REJECTED` 和 `COMMON.ORDER.SEND_UNKNOWN`。未知发送或撤单未核清时不得直接重试。策略返回后引擎负责收尾，报表以账本核算为准。需要跨轮挂单时可在 `ctx.limit` 中传 `retain=True`，仅适用于有持久化审计的非清仓任务。
+
+### 账户条件单
+
+只有事件策略（`strategy`）可以使用条件单。普通调仓和常驻增强算法自行管理委托，不能设置账户保护。下面的代码在策略收到合约行情后执行。策略为开仓生成唯一的 `intent` 和 `group_id`，并保存编号供恢复时核对。已结束的组编号不能重用。
+
+```python
+plan = {
+    "id": group_id,
+    "signal_ms": signal_ms,
+    "basis": "last",
+    "rules": [
+        {"kind": "take_profit", "ticks": 3},
+        {"kind": "stop_loss", "ticks": 5},
+        {"kind": "cancel_entry", "trading_minutes": 5},
+        {"kind": "exit_at", "trading_minutes": 25, "before_close_seconds": 60,
+         "algorithm": {"method": "TWAP", "params": {"total_duration": 30, "slices": 3}}},
+    ],
+}
+ticket = api.buy_open(10, 2999, intent=intent, protection=plan)
+```
+
+账户先保存保护组，主单首笔成交后激活退出条件。多头以 2998 成交、最小价位为 1 时，止盈价为 3001，止损价为 2993。后续按归属成交加权均价更新，向上触发的阈值向上取整到整跳，向下触发的阈值向下取整。任一退出条件触发便锁定该组，撤销本组主单余量并核对成交，再由交易引擎按胜出规则的算法减仓。成交不保证。
+
+- 每条退出规则可指定 `algorithm`，格式与组合执行算法一致。默认用 `SINGLE-MAKER` 主动限价。示例中只有定时退出使用 TWAP。`cancel_entry` 仅撤单，不能指定算法。
+- 同组其他退出条件在首次命中时失效。慢速止盈执行中不会再切换到止损。重启后先核对已报委托和逐笔成交，再按剩余可平量重新执行，计时和切片从本次启动算起。
+- `basis` 可选最新价 `last`（默认）、买一 `bid`、卖一 `ask`。`above` 和 `below` 配合 `price` 表示大于等于、或小于等于指定价。
+- `cancel_entry` 到时只撤主单余量。交易分钟从信号时刻起算，未传 `signal_ms` 时从创建时起算，跳过休市。`exit_at` 取交易分钟截止和日盘收盘预留时间中较早者。可用绝对毫秒 `at_ms` 代替 `trading_minutes`。
+- 退出规则省略 `quantity` 时保护全部归属成交，也可指定数量上限。组级 `expires_ms` 限制未触发保护的有效期，到期本身不触发平仓。
+- 对已有持仓，使用 `api.protect_position(plan=plan, long=True, quantity=3, average=2998)` 并移除 `cancel_entry`。仅可分配已核实、尚未受保护的可平量。一个退出条件独立监控，多个退出条件互斥。
+- 发送主单前检查退出数量的步长、最低数量和拆分限制。股票按各组成交的可卖日解冻，区分平今和平昨的合约按组核对今昨仓。成交前的缓存行情不能触发新保护，均价重算后也不会用更早的价格判断新阈值。
+- 同合约可以有多个独立保护组，各组只使用自己的成交均价和数量。止盈与止损共用同一份保护量。同一采样点同时命中多个退出条件时，保留全部命中记录，按止损、定时退出、其他条件的顺序选择一次退出，同级按声明顺序选择。
+- 同时触发时，各组先撤自己的主单余量，再按合约串行平仓。同合约报单还在等回执时，保留触发结果，等回执落账后重算可平量。撤单期间的新增成交计入原组。其他挂单不受影响。若与反向挂单价格相交，或市价单无法排除自成交，引擎拒绝新单。
+- 条件退出与算法共用柜台报单、流控和回执处理。每次拆单和发送前按当前账户单笔上限检查，同时遵守合约步长和最小、最大委托量。调整账户上限后，已登记的保护组也按新上限执行。
+- 合约模拟撮合要求买一低于卖一。锁盘时仍可记录止损触发价，盘口恢复后按退出算法执行。撮合校验失败不会产生在途委托。
+- 策略可平掉未受保护的份额。独立减仓只计入本次算法的实际成交。例如保护组止损 3 手时，另一笔独立买单成交 2 手，退出数量仍为 3 手。持仓不足以覆盖已分配份额时，暂停相关退出并显示缺口，后续加仓不会自动解除阻断。明确拒单释放该笔发送占用，退出未完成的风险仍会显示。发送或撤单结果未知时禁止重发，重连后核对委托与逐笔。整户清仓接管后，仅在平仓结果与关联委托均核清时结束保护。
+- `api.conditional_detail(group_id)` 和 `api.cancel_protection(group_id)` 分别查询和撤销本实例的保护，结果通过 `receipt` 事件交付。只有尚未触发退出且主单已核清的保护可以撤销。保护结束后仍可查询审计。详情中的 `exits` 按发送顺序返回账户回执的 `state` 和 `reason`，归档保留当时的值。实际成交看 `fills`，已平量看 `closed`。
+
+每组只绑定一笔开仓委托。改价或另发新单时不能假定新委托也受原组保护。账户离线期间不能保证价格触发，详见[查看本地条件单](/guide/activity#查看本地条件单)。
 
 ### 行情和时间
 

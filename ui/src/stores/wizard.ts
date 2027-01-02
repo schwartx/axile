@@ -19,6 +19,7 @@ import {
 
 /** 账户流草稿。 */
 export interface AccountDraft {
+  decisionMode: 'portfolio' | 'strategy'
   name: string
   broker_type: BrokerType
   /** 连接表单（交易接口特定字段）。 */
@@ -75,6 +76,7 @@ export function initialTimerForSchedule(schedule: MarketSchedule) {
 }
 
 const initialAcct: AccountDraft = {
+  decisionMode: 'portfolio',
   name: '',
   broker_type: '',
   config: {},

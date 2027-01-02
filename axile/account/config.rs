@@ -185,12 +185,18 @@ impl Account {
     fn save_config(&self, mut patch: Value, version: Value) -> Result<(Value, bool)> {
         self.require_active()?;
         let current = self.config.lock().unwrap().clone();
+        let accept = patch
+            .as_object_mut()
+            .and_then(|p| p.remove("accept_positions"))
+            .unwrap_or_default();
         let dependent = patch::prepare(
             self.strategy.forms.as_ref(),
             &current,
             &mut patch,
             self.uses_catalog(),
         )?;
+        self.check_handoff(&current, &patch, &accept)?;
+        let _gate = self.plugins.gate.blocking_write();
         let data = patch.as_object().unwrap();
         if data.get("broker_type").unwrap_or(&current["broker_type"]) == "rebalance_signal"
             && (data.contains_key("account_config") || data.contains_key("market"))
@@ -219,6 +225,7 @@ impl Account {
         }
         let changed = |names: &[&str]| names.iter().any(|k| data.contains_key(*k));
         let scheduling = changed(&[
+            "decision",
             "is_started",
             "cron_expr",
             "supplement",
@@ -238,8 +245,11 @@ impl Account {
         request["patch"] = patch;
         let result = db::account_update(&self.path, &request)?;
         let retire = result["instance_changed"] == true;
+        if retire {
+            self.plugins.disarm();
+        }
         if !retire {
-            self.reload(scheduling, recording, target)
+            self.reload(&current, scheduling, recording, target)
                 .inspect_err(|_| self.stop(false))?;
         }
         // @trace 账户配置已保存
@@ -247,11 +257,34 @@ impl Account {
         Ok((json!({"account":result["account"]}), retire))
     }
 
-    fn reload(&self, scheduling: bool, recording: bool, target: bool) -> Result<()> {
+    fn reload(
+        &self,
+        previous: &Value,
+        scheduling: bool,
+        recording: bool,
+        target: bool,
+    ) -> Result<()> {
         let config = db::account_get(&self.path, &json!({"account_id":self.account_id}))?;
+        let controls = ["account_control_preset", "account_control_override"]
+            .iter()
+            .any(|k| previous[*k] != config[*k]);
+        let close = previous["futures_close_policy"] != config["futures_close_policy"];
+        // 持有交接写锁。按实际保存的配置撤回旧授权，等待额度的旧拆单也必须重新决策。
+        self.plugins.invalidate_where(|contract| {
+            controls
+                || close
+                || match contract {
+                    None => previous["trade_rules"] != config["trade_rules"],
+                    Some(k) => previous["trade_rules"][k] != config["trade_rules"][k],
+                }
+        });
         *self.config.lock().unwrap() = config;
+        if controls {
+            self.risk.policy_changed(self)?;
+        }
         if scheduling {
             self.configure()?;
+            self.configure_instances()?;
         }
         if recording {
             self.configure_replay();

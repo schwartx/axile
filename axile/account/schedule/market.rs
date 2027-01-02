@@ -102,6 +102,14 @@ impl Account {
         (closed, midnight(now).timestamp() + i64::from(next) * 60)
     }
 
+    pub(in crate::runtime) fn symbol_open(&self, symbol: &str) -> Result<bool> {
+        let point = self.clock.shanghai();
+        self.market_schedule
+            .regular_session(symbol, point)
+            .map(|s| s.allows(point))
+            .map_err(Error::unavailable)
+    }
+
     pub(crate) fn stock_auction(&self) -> bool {
         china_stock::is_auction(china_stock::phase(time(self.clock.shanghai())))
     }

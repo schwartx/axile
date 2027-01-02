@@ -52,7 +52,7 @@ impl StandaloneReports {
             Some(o) => Some((o.row.clone(), observed(py, None)?)),
             None => None,
         };
-        let (mut book, mut before) = self.ledger.begin_report();
+        let (mut book, mut before) = self.ledger.begin_report(None);
         let delivered = book
             .record_trade(row.row.clone(), terms, report)
             .map_err(error)?;
@@ -63,7 +63,7 @@ impl StandaloneReports {
                 order.map(|o| &o.row.key),
                 order.map(|o| &o.0),
                 delivered,
-                &mut before.1,
+                &mut before.replay,
             );
         }
         self.ledger
@@ -131,7 +131,7 @@ impl StandaloneReports {
         let market = settlement
             .as_ref()
             .map(|(totals, limit)| (totals.as_ref().map(|t| &t.0), *limit));
-        let (mut book, before) = self.ledger.begin_report();
+        let (mut book, before) = self.ledger.begin_report(None);
         let installed = book
             .install_assets(
                 basis,
@@ -189,7 +189,7 @@ impl StandaloneReports {
         symbol: Option<&str>,
     ) -> PyResult<Vec<usize>> {
         let sampled = observed(py, None)?;
-        let (mut book, before) = self.ledger.begin_report();
+        let (mut book, before) = self.ledger.begin_report(None);
         let (accepted, missing) = book
             .reconcile_orders(
                 rows.iter().map(|o| o.get().row.clone()).collect(),
@@ -213,7 +213,7 @@ impl StandaloneReports {
     }
     fn on_order(&self, py: Python<'_>, row: &PyOrder) -> PyResult<bool> {
         let sampled = observed(py, None)?;
-        let (mut book, before) = self.ledger.begin_report();
+        let (mut book, before) = self.ledger.begin_report(None);
         let accepted = book
             .accept_report(row.row.clone(), None, sampled)
             .map_err(error)?;
@@ -263,7 +263,7 @@ impl StandaloneReports {
         Some(order.row(&key).into())
     }
     fn index_order_identities(&self, rows: Vec<Py<PyOrder>>) -> PyResult<()> {
-        let (mut book, before) = self.ledger.begin_report();
+        let (mut book, before) = self.ledger.begin_report(None);
         for order in rows {
             let row = &order.get().row;
             book.session
@@ -336,7 +336,7 @@ impl StandaloneReports {
         order: &PyOrder,
     ) -> PyResult<()> {
         let sampled = observed(py, None)?;
-        let (mut book, before) = self.ledger.begin_report();
+        let (mut book, before) = self.ledger.begin_report(None);
         book.submitted(symbol, token, order.row.clone().into(), sampled)
             .map_err(error)?;
         if let Some(replay) = self.ledger.replay() {

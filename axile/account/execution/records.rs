@@ -194,7 +194,7 @@ impl Account {
                 "error":{"type":"RuntimeError","message":message}
             });
         }
-        self.commit(&request)?;
+        self.commit(&mut request)?;
         self.trace_termination(row, &request["raw_result"]["termination"]);
         Ok(())
     }
@@ -235,12 +235,14 @@ impl Account {
         }
         let mut request = record(row, result, error.is_none(), &self.clock.now());
         request["raw_input"] = json!(facts);
-        self.commit(&request)
+        self.commit(&mut request)
     }
 
-    pub(super) fn commit(&self, request: &Value) -> Result<()> {
+    pub(super) fn commit(&self, request: &mut Value) -> Result<()> {
         loop {
-            match db::persist_execution_state(&self.path, request) {
+            db::await_execution_trades(&self.path, request)?;
+            self.prepare_base_commit(request);
+            match db::commit_execution_state(&self.path, request) {
                 Ok(_) => return Ok(()),
                 Err(error) if error.code == "EXECUTION_WRITE_BUSY" => {
                     self.clock.sleep(std::time::Duration::from_secs(1))
@@ -286,11 +288,12 @@ impl Account {
         } else {
             Value::Null
         };
+        let bases = raw.as_object_mut().and_then(|r| r.remove("resident_bases"));
         let request = json!({"account_id":self.account_id,"execution_id":key,"created_at":self.clock.now(),"raw_result":raw});
         let staged = axile_storage::stage_execution(&self.path, request)?;
         Ok((
             json!({"account_id":self.account_id,"execution_id":key,
-            "staged_id":staged["record_id"],"notification":fields}),
+            "staged_id":staged["record_id"],"notification":fields,"resident_bases":bases}),
             staged["status"].as_str().unwrap().to_owned(),
         ))
     }

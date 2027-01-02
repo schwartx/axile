@@ -64,6 +64,10 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    fn matches(&self, id: &str, op: &str, symbol: Option<&str>) -> bool {
+        self.owner == id && self.request.2 == op && self.request.3.as_deref() == symbol
+    }
+
     fn remember(&mut self, now: i64, h: &Hit) {
         if !self
             .hits
@@ -747,7 +751,7 @@ impl Risk {
             .reservations
             .get(&key)
             .ok_or_else(|| invalid("流控请求已中断"))?;
-        if e.owner != id || e.request.2 != op || e.request.3.as_deref() != symbol {
+        if !e.matches(id, op, symbol) {
             return Err(invalid("流控请求与命令不匹配"));
         }
         let session = self

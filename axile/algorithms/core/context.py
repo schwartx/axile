@@ -6,16 +6,16 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 from functools import partial
 from math import isfinite
-from threading import Thread
-from typing import TYPE_CHECKING, Any, NamedTuple, Self
+from typing import Any, NamedTuple, Self
 
-import axile.trace as trace_context
-from axile.algorithms.exceptions import AlgorithmParamsError, OrderInputValidationError
-from axile.shared._native import _trading
+from axile.algorithms.exceptions import OrderInputValidationError
+from axile.shared._native import _core, _trading
 from axile.shared.market_data import MarketDataUnavailableError
+from axile.shared.serialization import from_payload
 from axile.trace import bind as bind_trace
 
 trace = bind_trace(__file__)
@@ -51,6 +51,7 @@ class Quote:
 
     _data: _trading.PriceData
     buy: bool | None = None
+    _lease: Any = field(default=None, repr=False, compare=False, metadata={"exclude": True})
 
     def _check_book(self) -> None:
         if not self.book_valid:
@@ -130,17 +131,6 @@ class Quote:
         return self._data.book_valid
 
 
-async def _wait(result):
-    """已满足的等待直接返回结果，只有未就绪的条件才持有 Future。"""
-    if isinstance(result, tuple):
-        return result
-    try:
-        return await result
-    finally:
-        # Future 保存的异常会通过 traceback 回指这个栈帧。
-        del result
-
-
 @dataclass(frozen=True, slots=True)
 class OrderHandle:
     """一次意图产生的委托组。拆单和改价沿用同一逻辑句柄。"""
@@ -198,7 +188,9 @@ class OrderHandle:
 
     async def wait_until(self, deadline: float | None, *, or_quote: bool = False) -> str:
         """等到执行时钟的绝对截止时间，超时保留委托。"""
-        outcome, _, _ = await _wait(self._ctx._wait_order(self._handle, or_quote, deadline))
+        outcome = (
+            await self._ctx._bridge.wait("wait_order", handle=self._handle, or_quote=or_quote, deadline=deadline)
+        )["status"]
         if not or_quote or outcome != "quote":
             trace(self._handle, deadline, or_quote, outcome)
         return outcome
@@ -218,9 +210,10 @@ class OrderHandle:
         trace(self._handle, deadline, for_replace)
         if for_replace:
             self._ctx._evidence.set(None)
-            status, _, _ = await self._ctx._prepare_replace(self._handle, deadline)
-        else:
-            status, _, _ = await self._ctx._cancel(self._handle, deadline)
+        event = await self._ctx._bridge.wait(
+            "prepare" if for_replace else "cancel", handle=self._handle, deadline=deadline
+        )
+        status = event["status"]
         trace(self._handle, status)
         return status
 
@@ -263,7 +256,7 @@ class OrderHandle:
         request = (quantity, price, market, False)
         trace(self._handle, quantity, price, market, deadline)
         try:
-            await self._ctx._receipt(self._ctx._replace(self._handle, request, quote, deadline))
+            await self._ctx._send(self._handle, request, quote, deadline)
         except ExecutionError as exc:
             if not cancelled or exc.code != MarketDataUnavailableError.reason_code:
                 raise
@@ -277,19 +270,70 @@ class OrderHandle:
         return ExecutionError(code, f"撤单后重挂失败，委托组剩余 {remaining:g} 未成交，{reason}", True)
 
 
-# 实盘从原生执行腿获得这些成员，仿真由自己的虚拟时钟和账本提供。
-if TYPE_CHECKING:
-    _Leg = _trading.Leg
-else:
-    _Leg = object
+class _TradingContext:
+    """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
 
-
-class _TradingContext(_Leg):
-    """行情证据、等待、委托句柄和成交由两种插件共享。"""
-
-    def __init__(self, leg):
-        # 并发任务各自沿用作出决策时的原始行情，不能用别的协程的新帧刷新旧报价。
+    def __init__(self, session, start):
+        self._bridge = session
+        self.params = session.params
+        self.symbol = session.symbol
+        self.rules = session.rules
+        self.tick_size = start["tick"] or None
+        self._runtime = start["data"].get("runtime")
+        stock = start["data"].get("stock_session")
+        self.stock_session = _trading.StockSession(stock[0], date.fromisoformat(stock[1])) if stock else None
+        self.memory = session.memory
+        self.start = start["setup"][2]
         self._evidence: ContextVar[Quote | None] = ContextVar("quote", default=None)
+
+    async def _invoke(self):
+        try:
+            await self._bridge.meta.func(self)
+        except ExecutionError as exc:
+            trace(exc.code, exc.blocked, exc.retry_after)
+            raise
+
+    @property
+    def runtime(self):
+        """当前账户的只读运行环境。"""
+        if self._bridge.closed or not self._runtime:
+            raise RuntimeError("账户不可用")
+        return _core._strategy_view(self._runtime)
+
+    @property
+    def now(self) -> float:
+        """宿主单调时钟的当前秒数。"""
+        return self._bridge.read("clock")["now"]
+
+    @property
+    def market_volume(self) -> float:
+        """当前执行腿观察到的累计成交量。"""
+        return self._bridge.read("volume")["volume"]
+
+    def progress(self) -> Progress:
+        """读取同一时刻的持仓和执行进度。"""
+        e = self._bridge.read("progress")
+        return _trading.Progress(
+            tuple(e["setup"]), tuple(e["progress"]), tuple(e["position"]) if e["position"] else None
+        )
+
+    def _order(self, handle):
+        e = self._bridge.read("order", handle=handle)
+        return _trading.OrderState(e["data"], e["status"], *e["order"])
+
+    def _orders(self):
+        return self._bridge.read("orders")["data"]
+
+    def _trades(self, handle):
+        return [_trading.Trade(**row) for row in self._bridge.read("trades", handle=handle)["data"]]
+
+    @property
+    def position(self) -> _trading.PositionQuantities:
+        """当前可核清的净仓、双边数量及各自可平量。"""
+        values = self.progress().position
+        if values is None:
+            raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "持仓与成交尚未核清", True)
+        return values
 
     @property
     def orders(self) -> list[OrderHandle]:
@@ -309,13 +353,11 @@ class _TradingContext(_Leg):
     @property
     def quote(self) -> Quote:
         """读取最新行情，缺失或无效时拒绝用其报价。"""
-        return self._observe(self._latest())
+        return self._observe(self._bridge.read("quote"))
 
-    def _observe(self, data: _trading.PriceData) -> Quote:
-        quote = self._evidence.get()
-        if quote is None or quote._data is not data:
-            quote = Quote(data, self.buy)
-            self._evidence.set(quote)
+    def _observe(self, event) -> Quote:
+        quote = Quote(from_payload(_trading.PriceData, event["data"]), self.buy, event["lease"])
+        self._evidence.set(quote)
         return quote
 
     def _deadline(self, timeout: float | None) -> float | None:
@@ -325,70 +367,78 @@ class _TradingContext(_Leg):
         """按执行时钟等待指定秒数。"""
         timestamp = self.now + seconds
         trace(seconds, timestamp)
-        await _wait(self._wait_until(timestamp))
+        await self._bridge.wait("timer", deadline=timestamp)
+
+    async def until_us(self, due_us: int) -> None:
+        """等待账户时钟到达指定 Unix 微秒。"""
+        await self._bridge.wait("timer", deadline=0, data={"due_us": due_us})
+
+    async def sleep_trading(self, minutes: int) -> None:
+        """只累计当前合约的有效交易分钟。"""
+        await self._bridge.wait("timer", deadline=0, data={"minutes": minutes})
 
     async def until(self, timestamp: float) -> None:
         """等到指定的单调时间点。"""
         trace(timestamp)
-        await _wait(self._wait_until(timestamp))
+        await self._bridge.wait("timer", deadline=timestamp)
 
     async def next_trade(self, timeout: float | None = None) -> _trading.Trade | None:
         """按账本成交身份逐笔消费本腿成交，截止时返回 None。"""
-        _, _, trade = await _wait(self._wait_trade(self._deadline(timeout)))
-        return trade
+        e = await self._bridge.wait("trade", deadline=self._deadline(timeout))
+        return _trading.Trade(**e["data"]) if e["data"] else None
 
     async def next_quote(self, timeout: float | None = None) -> Quote | None:
         """只取最新盘口。两次读取间的多次更新会合并。"""
-        result, _, _ = await _wait(self._wait_quote(self._deadline(timeout)))
-        return self.quote if result == "ready" else None
+        event = await self._bridge.wait("wait_quote", deadline=self._deadline(timeout))
+        return self._observe(event) if event["status"] == "ready" else None
 
     async def quotes(self) -> AsyncIterator[Quote]:
-        """逐条消费从迭代开始收到的盘口，按需保留尚未读取的原始帧。"""
-        stream = self._open_stream()
+        """独立逐帧流，取消迭代时关闭订阅。"""
+        stream = self._bridge.read("open")["stream"]
         try:
             while True:
-                while (data := self._pop_quote(stream)) is None:
-                    await _wait(self._wait_quote(None, stream))
-                yield self._observe(data)
+                yield self._observe(await self._bridge.wait("wait_quote", stream=stream))
         finally:
-            self._close_stream(stream)
+            if not self._bridge.closed:
+                self._bridge.read("close", stream=stream)
 
     async def next_market_trade(self, timeout: float | None = None) -> MarketTrade | None:
-        """逐条读取订阅后收到的市场成交，仅限提供成交流的交易接口。"""
-        self._market_trades()
+        """同一市场成交只消费一次，争用时沿用原截止时间。"""
         deadline = self._deadline(timeout)
-        while (trade := self._pop_trade()) is None:
-            result, _, _ = await _wait(self._wait_market(deadline))
-            if result == "timeout":
+        while True:
+            event = await self._bridge.wait("market_trade", deadline=deadline)
+            if event["status"] == "timeout":
                 return None
-        return trade
+            if event["status"] != "retry":
+                return MarketTrade(*event["market_trade"])
 
     def _order_price(self, quantity: float | None, price: float | None, market: bool):
         if isinstance(quantity, bool) or isinstance(price, bool):
             raise OrderInputValidationError("委托数量和价格不能是布尔值")
-        evidence = self._evidence.get()
-        if evidence is None:
-            quote = self._latest()
-        else:
-            quote = evidence._data
-            self._evidence.set(None)
-        if market:
-            price = quote.last_price
-        return (0.0 if price is None else price), quote
+        if quantity is not None and (not isfinite(quantity) or quantity <= 0):
+            raise OrderInputValidationError("委托数量必须为正数")
+        if not market and (price is None or not isfinite(price) or price <= 0):
+            raise OrderInputValidationError("限价必须为正数")
+        quote = self._evidence.get() or self.quote
+        self._evidence.set(None)
+        return (quote.last if market else price), quote
 
-    async def _receipt(self, pending) -> int:
-        ident, future = pending
-        try:
-            _, handle, _ = await future
-            trace(ident, handle)
-            return handle
-        except ExecutionError as exc:
-            trace(ident, exc.code, exc.retry_after)
-            raise
-        finally:
-            # 同时释放元组和 Future，避免异常栈通过执行腿延长柜台连接的寿命。
-            del pending, future
-            self._forget(ident)
+    async def _send(self, handle, order, quote, deadline):
+        quantity, price, market, retain = order
+        op = "replace" if handle else "market" if market else "limit"
+        event = await self._bridge.wait(
+            op,
+            handle=handle,
+            quantity=quantity,
+            price=None if market else price,
+            market=market,
+            retain=retain,
+            quote=quote._lease.ident,
+            deadline=deadline,
+        )
+        ident, result = event["id"], event["handle"]
+        trace(ident, result)
+        return result
 
     async def compute[T](self, function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         """在算法事件循环外运行同步推理。异步服务可直接 await。"""
@@ -397,20 +447,61 @@ class _TradingContext(_Leg):
         )
 
 
+class DirectContext(_TradingContext):
+    """自主交易只接收持仓和显式买卖开平权限。"""
+
+    def __init__(self, session, start):
+        super().__init__(session, start)
+        self.start = self.now
+        self.buy = None
+
+    async def _direct(self, side, quantity, price, market, deadline) -> OrderHandle:
+        if quantity is None or market == (price is not None):
+            raise OrderInputValidationError("必须指定数量，并选择限价或市价")
+        price, quote = self._order_price(quantity, price, market)
+        event = await self._bridge.wait(
+            "direct",
+            quantity=quantity,
+            price=None if market else price,
+            market=market,
+            quote=quote._lease.ident,
+            deadline=deadline,
+            data={"side": side},
+        )
+        return OrderHandle(self, event["handle"])
+
+    async def buy_open(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """买入开多仓，返回可撤销和改价的委托句柄。"""
+        return await self._direct("BUY_OPEN", quantity, price, market, deadline)
+
+    async def sell_open(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """卖出开空仓，返回可撤销和改价的委托句柄。"""
+        return await self._direct("SELL_OPEN", quantity, price, market, deadline)
+
+    async def buy_close(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """买入平空仓，返回可撤销和改价的委托句柄。"""
+        return await self._direct("BUY_CLOSE", quantity, price, market, deadline)
+
+    async def sell_close(
+        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
+    ) -> OrderHandle:
+        """卖出平多仓，返回可撤销和改价的委托句柄。"""
+        return await self._direct("SELL_CLOSE", quantity, price, market, deadline)
+
+
 class AlgorithmContext(_TradingContext):
-    """一条执行腿的策略接口。时间使用实盘或仿真的单调秒数。"""
+    """按目标执行调仓的算法接口。"""
 
-    def __init__(self, leg):
-        super().__init__(leg)
-        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = self.progress().setup
-
-    @property
-    def position(self) -> _trading.PositionQuantities:
-        """当前可核清的净仓、双边数量及各自可平量。"""
-        values = self.progress().position
-        if values is None:
-            raise ExecutionError("COMMON.POSITION.UNCONFIRMED", "持仓与成交尚未核清", True)
-        return values
+    def __init__(self, session, start):
+        super().__init__(session, start)
+        self.initial, self.target, self.start, self.buy, self.closing, self.clearing = start["setup"]
+        trace(self.symbol, self.initial, self.target, self.buy, self.closing, self.clearing)
 
     # 单项访问读取最新进度。需要同一时点的多项数据时，策略直接调用一次 progress()。
     @property
@@ -461,170 +552,11 @@ class AlgorithmContext(_TradingContext):
         price, quote = self._order_price(quantity, price, market)
         request = (quantity, price, market, retain)
         trace(quantity, price, market, retain, deadline)
-        return OrderHandle(self, await self._receipt(self._submit(request, quote, deadline)))
+        return OrderHandle(self, await self._send(0, request, quote, deadline))
 
     async def exercise(self, action: str, *, check_value: bool, interval: float, timeout: float) -> None:
         """提交交易接口期权指令并等待柜台终态。"""
         trace(action, self.target, check_value, interval, timeout)
-        await self._exercise((action, int(self.target), check_value, interval), self.now + timeout)
-
-
-class DirectContext(_TradingContext):
-    """自主交易实例由信号决定下单时机、方向和数量。"""
-
-    def __init__(self, leg):
-        super().__init__(leg)
-        self.start = self.now
-        self.buy = None
-
-    @property
-    def position(self) -> _trading.PositionQuantities:
-        """读取真实持仓和各方向可平量。"""
-        return self._position()
-
-    async def _send(self, side, quantity, price, market, deadline) -> OrderHandle:
-        if quantity is None or market == (price is not None):
-            raise OrderInputValidationError("必须指定数量，并选择限价或市价")
-        price, quote = self._order_price(quantity, price, market)
-        pending = self._submit_direct(side, quantity, price, market, quote, deadline)
-        return OrderHandle(self, await self._receipt(pending))
-
-    async def buy_open(
-        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
-    ) -> OrderHandle:
-        """买入开多仓，返回可撤销和改价的委托句柄。"""
-        return await self._send("BUY_OPEN", quantity, price, market, deadline)
-
-    async def sell_open(
-        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
-    ) -> OrderHandle:
-        """卖出开空仓，返回可撤销和改价的委托句柄。"""
-        return await self._send("SELL_OPEN", quantity, price, market, deadline)
-
-    async def buy_close(
-        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
-    ) -> OrderHandle:
-        """买入平空仓，返回可撤销和改价的委托句柄。"""
-        return await self._send("BUY_CLOSE", quantity, price, market, deadline)
-
-    async def sell_close(
-        self, quantity: float, *, price: float | None = None, market: bool = False, deadline: float | None = None
-    ) -> OrderHandle:
-        """卖出平多仓，返回可撤销和改价的委托句柄。"""
-        return await self._send("SELL_CLOSE", quantity, price, market, deadline)
-
-
-class _DirectAccountContext(DirectContext, _trading.Leg):
-    """由账户提供的自主交易端口。"""
-
-
-class _AccountContext(AlgorithmContext, _trading.Leg):
-    """账户进程由原生执行腿提供报价、回报及等待条件。"""
-
-
-class _AlgorithmLoop:
-    """每轮执行用一个事件循环运行策略协程，账户推进和 SDK 请求由 Rust 调度。"""
-
-    @staticmethod
-    def resolve(config, broker, model):
-        from axile.algorithms.core.base import resolve_algorithm_metadata
-        from axile.shared.order_param_model import OrderParamModel
-
-        name = config["method"]
-        meta = resolve_algorithm_metadata(name, broker, OrderParamModel(model))
-        try:
-            params = meta.parse_params(config.get("params"))
-        except (ValueError, TypeError) as exc:
-            raise AlgorithmParamsError(f"算法 '{name}' 的参数非法") from exc
-        return meta.func, params, meta.option_exercise
-
-    @staticmethod
-    def readonly(rule):
-        from axile.algorithms.core.base import _readonly
-
-        return _readonly(rule)
-
-    @staticmethod
-    def serialize(memory):
-        from axile.shared.serialization import to_payload
-
-        return to_payload(memory)
-
-    def __init__(self):
-        self._runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
-        self.loop = self._runner.get_loop()
-        self._thread = Thread(target=self._serve, name="axile-algorithm")
-        self._tasks: dict[int, asyncio.Task] = {}
-        self._waiting: dict[int, tuple[int, asyncio.Future]] = {}
-        self._thread.start()
-
-    def _serve(self):
-        with self._runner:
-            self.loop.run_forever()
-
-    def launch(self, leg):
-        self.loop.call_soon_threadsafe(self._start, leg)
-
-    def _start(self, leg):
-        task = self.loop.create_task(self._invoke(leg))
-        self._tasks[leg.instance_id] = task
-        task.add_done_callback(partial(self._finished, leg))
-
-    def _finished(self, leg, task):
-        self._tasks.pop(leg.instance_id, None)
-        leg.finished(task)
-
-    def interrupt(self, instance_id):
-        self.loop.call_soon_threadsafe(self._interrupt, instance_id)
-
-    def _interrupt(self, instance_id):
-        if task := self._tasks.get(instance_id):
-            task.cancel()
-
-    @staticmethod
-    async def _invoke(leg):
-        ctx = _DirectAccountContext(leg) if leg.direct else _AccountContext(leg)
-        token = trace_context._leg.set(ctx._trace_leg)
-        try:
-            if isinstance(ctx, AlgorithmContext):
-                trace(ctx.symbol, ctx.initial, ctx.target, ctx.buy, ctx.closing, ctx.clearing)
-            await ctx._invoke()
-        except ExecutionError as exc:
-            trace(exc.code, exc.blocked, exc.retry_after)
-            raise
-        finally:
-            trace_context._leg.reset(token)
-
-    def suspend(self, run, leg, ticket):
-        future = self.loop.create_future()
-        self._waiting[ticket] = leg, future
-        future.add_done_callback(partial(self._withdraw, run, ticket))
-        return future
-
-    def _withdraw(self, run, ticket, future):
-        if future.cancelled() and (entry := self._waiting.pop(ticket, None)) is not None:
-            run.withdraw(entry[0], ticket)
-
-    def cancel_leg(self, leg):
-        for owner, future in self._waiting.values():
-            if owner == leg:
-                future.cancel()
-
-    def deliver(self, notices):
-        # 即使柜台先回报，也等登记 Future 的协程交还事件循环后再整批处理。
-        self.loop.call_soon_threadsafe(self._resolve, notices)
-
-    def _resolve(self, notices):
-        for ticket, result, error in notices:
-            entry = self._waiting.pop(ticket, None)
-            if entry is None or entry[1].done():
-                continue
-            future = entry[1]
-            if error is None:
-                future.set_result(result)
-            else:
-                future.set_exception(ExecutionError(*error))
-
-    def close(self):
-        self.loop.call_soon_threadsafe(self.loop.stop)
-        self._thread.join()
+        await self._bridge.wait(
+            "exercise", data={"request": [action, int(self.target), check_value, interval]}, deadline=self.now + timeout
+        )

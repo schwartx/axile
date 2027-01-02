@@ -30,7 +30,8 @@ import { useToastStore } from '@/stores/ui'
 import { formatPlannedAt } from '@/lib/scheduleTime'
 import { describeCron, timerSupplement } from '@/features/setup/cron'
 import { TimerEditor, type TimerEditorState } from '@/features/setup/TimerEditor'
-import { ACCT_STEPS, SIGNAL_STEPS } from '@/features/setup/steps'
+import { createdAccountUrl } from '@/features/account/accountSettingsNavigation'
+import { accountSteps, ACCT_STEPS, SIGNAL_STEPS } from '@/features/setup/steps'
 import { SIGNAL_BROKER } from '@/features/signal/signalData'
 import { algoLabel } from '@/features/setup/algorithms'
 import { AlgorithmEditor } from '@/features/setup/AlgorithmEditor'
@@ -98,12 +99,19 @@ export function AcctBroker() {
 
   const selected = brokers?.find((broker) => broker.broker_type === acct.broker_type)
   const nextDisabled = !selected?.available
-  const steps = selected?.broker_type === SIGNAL_BROKER ? SIGNAL_STEPS : ACCT_STEPS
+  const strategy = acct.decisionMode === 'strategy'
+  const steps = accountSteps(selected?.broker_type === SIGNAL_BROKER ? SIGNAL_STEPS : ACCT_STEPS, strategy)
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 overflow-y-auto">
         <WizardPage kicker={`账户设置 · 1 / ${steps.length}`} title="选择账户交易接口">
+          <section className="mb-5 space-y-2">
+            <Segmented radio ariaLabel="交易模式" value={acct.decisionMode}
+              onChange={decisionMode => setAcct({ decisionMode })}
+              options={[{ value: 'portfolio', label: '组合调仓' }, { value: 'strategy', label: '独立策略' }]} />
+            <p className="text-sm text-ink-2">{strategy ? '创建后选择一个账户策略。启动后由插件自行订阅行情、选择合约并报单。' : '按组合目标调仓，可在创建后为指定合约添加常驻增强算法。'}</p>
+          </section>
           {loading && brokers === null && <p className="text-[15px] text-ink-2">加载交易接口…</p>}
           <ErrorNotice intent="read" title="交易接口目录加载失败" error={brokers === null ? error : null} onRetry={refresh} />
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -241,7 +249,7 @@ export function AcctConnect() {
       navigate(ACCT_STEPS[1].path, { replace: true, state: { validateStep: 1 }, viewTransition: false })
       return
     }
-    navigate('/setup/acct/portfolio')
+    navigate(acct.decisionMode === 'strategy' ? '/setup/acct/confirm' : '/setup/acct/portfolio')
   }
 
   const renderFieldControl = (field: BrokerAccountField) => {
@@ -303,7 +311,7 @@ export function AcctConnect() {
         <div className={`relative mx-auto grid max-w-[1728px] grid-cols-1 items-start gap-6 px-5 pt-8 pb-6 sm:px-12 ${descriptor?.connection_validation ? 'xl:grid-cols-[minmax(0,720px)_minmax(260px,320px)] xl:gap-10' : ''}`}>
           <div className="min-w-0">
           <WizardHeading
-          kicker="账户设置 · 2 / 6"
+          kicker={acct.decisionMode === 'strategy' ? '账户设置 · 2 / 3' : '账户设置 · 2 / 6'}
           title={`连接 ${descriptor?.label ?? acct.broker_type}`}
           lead={descriptor?.ui.account_connect_lead || '填好凭据即可；连通性在创建账户时由后端用真实凭据校验。'}
           />
@@ -607,6 +615,7 @@ export function AcctConfirm() {
   const showShortLeverage = descriptor?.ui.show_short_leverage ?? true
 
   const { cronExpr, firstInvalid } = useAccountValidation()
+  const strategy = acct.decisionMode === 'strategy'
   const scheduleDescription = schedule
     ? describeCron(schedule, cronExpr, acct.broker_type === 'gm' ? acct.gm_sessions : null)
     : null
@@ -648,23 +657,24 @@ export function AcctConfirm() {
         account_control_preset: descriptor.defaults.account_control_preset,
         account_control_override: null,
         account_config: visibleBrokerAccountConfig(accountFields(descriptor), acct.config),
-        is_started: acct.autoOn,
+        decision: { mode: acct.decisionMode, instances: {} },
+        is_started: !strategy && acct.autoOn,
         cron_expr: cronExpr,
         broker_options: acct.broker_type === 'gm' && acct.gm_sessions ? { gm: acct.gm_sessions } : {},
-        supplement: timerSupplement(acct),
+        supplement: strategy ? null : timerSupplement(acct),
         remark: null,
         brokerage: acct.broker_type,
         weight_precision: 0.01,
         long_leverage: Number(acct.longLeverage),
         short_leverage: showShortLeverage ? Number(acct.shortLeverage) : 0,
-        algorithm: acct.algorithm,
+        algorithm: strategy ? undefined : acct.algorithm,
         empty_positions_algorithm: descriptor.defaults.empty_positions_algorithm,
         trade_rules: null,
         futures_close_policy: acct.futuresClosePolicy,
         forbidden_symbols: null,
         risk_symbols: null,
         feishu_key: null,
-        portfolio_id: acct.portfolioId,
+        portfolio_id: strategy ? null : acct.portfolioId,
         write_empty_record: null,
         execution_timeout: Number(acct.executionTimeout),
         clear_timeout: Number(acct.clearTimeout),
@@ -674,7 +684,7 @@ export function AcctConfirm() {
       if (useWizardStore.getState().acct !== acct) return
       if (window.location.pathname.startsWith('/setup/acct/')) {
         // 先离开向导，再清空草稿，避免空草稿触发步骤校验并跳回第一步。
-        await navigate(account.id != null ? `/accounts/${account.id}` : '/', { flushSync: true, viewTransition: false })
+        await navigate(account.id != null ? createdAccountUrl(account.id, strategy) : '/', { flushSync: true, viewTransition: false })
       }
       if (useWizardStore.getState().acct === acct) resetAcct()
     } catch (e) {
@@ -689,16 +699,17 @@ export function AcctConfirm() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 overflow-y-auto">
-        <WizardPage kicker="账户设置 · 6 / 6" title="确认并创建账户">
+        <WizardPage kicker={strategy ? '账户设置 · 3 / 3' : '账户设置 · 6 / 6'} title="确认并创建账户">
           <div className="rounded-2xl bg-surface px-7 py-6 text-[20px] leading-loose">
             这个账户 <b className="font-[680]">{acct.name || '（未命名）'}</b> 在 <b className="font-[680]">{descriptor?.label ?? acct.broker_type}</b> 上，
+            {strategy ? <>使用独立策略。创建后进入插件设置，账户保持暂停。</> : <>
             {acct.portfolioId == null ? '暂不绑定组合' : <>绑定组合 <b className="font-[680]">#{acct.portfolioId}</b></>}，用 <b className="font-[680]">{intentText}</b> 的方式，
-            {acct.autoOn ? '自动' : '手动'}调仓，杠杆 <b className="font-[680]">{levText}</b>。
+            {acct.autoOn ? '自动' : '手动'}调仓，杠杆 <b className="font-[680]">{levText}</b>。</>}
           </div>
-          <div className="mt-2 text-xs text-ink-3">
+          {!strategy && <div className="mt-2 text-xs text-ink-3">
             自动执行：{scheduleText} · 执行超时 {formatDuration(Number(acct.executionTimeout))} · 清仓超时 {formatDuration(Number(acct.clearTimeout))}
-          </div>
-          {acct.autoOn && !scheduleDescription && scheduleFires.length > 0 && (
+          </div>}
+          {!strategy && acct.autoOn && !scheduleDescription && scheduleFires.length > 0 && (
             <div className="mt-1 text-xs text-ink-3">
               接下来：{scheduleFires.join(' · ')}
             </div>
@@ -706,7 +717,7 @@ export function AcctConfirm() {
           <ErrorNotice intent="mutation" title="创建账户失败" error={createError} variant="mutation" onRetry={submit} />
         </WizardPage>
       </div>
-      <WizardNav prevTo="/setup/acct/timer" nextLabel={creating ? '处理中…' : '创建账户'} onNext={submit} nextDisabled={creating || firstInvalid >= 0} />
+      <WizardNav prevTo={strategy ? '/setup/acct/connect' : '/setup/acct/timer'} nextLabel={creating ? '处理中…' : '创建账户'} onNext={submit} nextDisabled={creating || firstInvalid >= 0} />
     </div>
   )
 }

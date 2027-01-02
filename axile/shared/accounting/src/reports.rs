@@ -29,7 +29,7 @@ impl Order {
             && (self.submitted || self.state != OrderState::Unobserved)
     }
 
-    pub(crate) fn frozen(&self) -> f64 {
+    pub fn frozen(&self) -> f64 {
         self.frozen_at(self.traded())
     }
 
@@ -46,11 +46,11 @@ impl Order {
         volume == 0. || self.state.validate(volume, traded, self.replaced).is_ok()
     }
 
-    pub(crate) fn aligned(&self) -> bool {
+    pub fn aligned(&self) -> bool {
         self.gap().is_none()
     }
 
-    pub(crate) fn gap(&self) -> Option<Gap> {
+    pub fn gap(&self) -> Option<Gap> {
         self.view().gap
     }
 
@@ -74,7 +74,7 @@ pub struct Account {
     // 快照先于委托时只保留成交索引，不能凭一笔历史成交虚构待报单。
     unbound: HashMap<OrderKey, Vec<FillKey>>,
     pub(crate) trades: HashMap<FillKey, Shared<Trade>>,
-    booked_count: usize,
+    pub(crate) booked_count: usize,
     // 只保留尚未取走的实体引用，补查不会推进记账序号。
     pub(crate) changed_trades: HashMap<FillKey, Shared<Trade>>,
     // 柜台已返回更高的当日累计量，但无法取得覆盖明细时仍要拒绝后续旧快照。
@@ -606,7 +606,7 @@ impl Account {
         traded: Option<f64>,
         confirmed: Option<Vec<ConfirmedFill>>,
         same_revision: bool,
-        activity: &mut Activity,
+        session: &mut crate::session::Session,
     ) -> bool {
         let total = traded.unwrap_or_default();
         if !book.balance.is_finite()
@@ -617,14 +617,14 @@ impl Account {
             return false;
         }
         let aligned = match confirmed {
-            Some(fills) => self.confirm(&book, traded, fills, activity),
-            // 同步撮合以同一修订的持仓校准。未决委托、未入账成交或持仓差异均不能放行。
+            Some(fills) => self.confirm(&book, traded, fills, &mut session.activity),
+            // 账户自己托管的已知挂单可以跨快照。未确认送达、缺逐笔和外部挂单仍阻止校准。
             None if same_revision => {
                 self.unbound.is_empty()
                     && self.trades.len() == self.booked_count
-                    && self.orders.values().all(|entity| {
+                    && self.orders.iter().all(|(key, entity)| {
                         let o = entity.read();
-                        o.terminal() && o.aligned()
+                        o.aligned() && (o.terminal() || session.confirmed_account_order(key))
                     })
                     && self.confirm_positions(&book, HashMap::new())
             }

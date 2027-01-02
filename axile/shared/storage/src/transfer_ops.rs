@@ -55,6 +55,9 @@ fn excluded(t: &str) -> bool {
     matches!(
         t,
         "alembic_version"
+            | "conditional_group"
+            | "resident_state"
+            | "resident_order"
             | "axon_alembic_version"
             | "ctp_settlement_statement"
             | "account_income_statement"
@@ -155,6 +158,11 @@ fn export_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         .ok_or_else(|| err("缺少截止时间"))?;
     // 删除只发生于独立快照，运行中的源数据库不受影响。
     c.execute("DELETE FROM executerecord WHERE created_at_us<?1 OR created_at_us>=?2 OR execution_id IN (SELECT execution_id FROM execution_receipt WHERE outcome IS NULL)",params![start,end]).map_err(err)?;
+    // 传送只复制已结束的审计。暂停调度不会停止接收端的条件单引擎。
+    c.execute_batch(
+        "DELETE FROM conditional_group; DELETE FROM resident_state; DELETE FROM resident_order;",
+    )
+    .map_err(err)?;
     corrections::limit_snapshot(&c, start, end)?;
     c.execute("DELETE FROM execution_receipt WHERE outcome IS NULL OR created_at_us<?1 OR created_at_us>=?2",params![start,end]).map_err(err)?;
     c.execute(
@@ -338,7 +346,7 @@ fn register_transfer_hash(c: &Connection) -> Result<(), AnalysisError> {
     Ok(())
 }
 
-fn is_receiver(c: &Connection) -> Result<bool, AnalysisError> {
+pub(crate) fn is_receiver(c: &Connection) -> Result<bool, AnalysisError> {
     let receiver: bool = c.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='transfer_rows')",
         [], |row| row.get(0),
@@ -533,6 +541,13 @@ fn import_snapshot(path: &str, request: &Value) -> Result<Value, AnalysisError> 
         .map_err(err)?;
     if collision {
         return Err(err("执行记录身份冲突，接收端不能与发送端独立生成重叠记录"));
+    }
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM conditional_group)", [], |r| {
+        r.get::<_, bool>(0)
+    })
+    .map_err(err)?
+    {
+        return Err(err("接收端存在未核清的条件单，禁止合并账户数据"));
     }
     corrections::prepare(c)?;
     // Business triggers check owners immediately even when SQLite foreign keys are deferred.
