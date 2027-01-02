@@ -4,9 +4,9 @@ mod account;
 mod execution;
 mod host;
 mod task;
-pub use task::{Task, Yield};
+pub use task::{Host, Task, Yield};
 mod inbox;
-pub(in crate::runtime) use inbox::{run_ready, Inbox};
+pub use inbox::{Inbox, Inputs};
 mod plugin;
 mod portfolio;
 mod recovery;
@@ -24,7 +24,7 @@ use axile_accounting::{
     market::{MarketSchedule, MarketSession},
     resident::PositionQuantities,
 };
-use resident::{Callback, State};
+use resident::Callback;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -170,7 +170,7 @@ struct Delivery {
 /// It cannot be used to obtain a broker, another symbol or a different account.
 #[derive(Clone)]
 pub struct Permit {
-    task: Weak<Task<Callback, plugin::Adapter>>,
+    task: Weak<Task<Callback>>,
     epoch: u64,
     sequence: u64,
     signal_us: i64,
@@ -222,7 +222,7 @@ impl Permit {
         if self.target.as_ref().is_some_and(|t| t != symbol) || !task.api.accepts(symbol) {
             return Err(Error::invalid("常驻实例未获该合约或方向的权限"));
         }
-        let s = task.state.lock().unwrap();
+        let s = task.inbox.lock().unwrap();
         let now = task.clock.time_us();
         if self.expires_us.is_some_and(|end| now >= end)
             || !s.authorized(now, self, symbol, opening)
@@ -235,7 +235,7 @@ impl Permit {
 
 struct Context {
     permit: Permit,
-    task: Arc<Task<Callback, plugin::Adapter>>,
+    task: Arc<Task<Callback>>,
     timers: BTreeMap<String, Option<Timer>>,
     checkpoint: Option<Value>,
 }
@@ -248,13 +248,13 @@ struct Registry {
 }
 
 impl Registry {
-    fn task(&self, symbol: &str) -> Option<&Arc<Task<Callback, plugin::Adapter>>> {
+    fn task(&self, symbol: &str) -> Option<&Arc<Task<Callback>>> {
         self.bindings.get(symbol)?.task.as_ref()
     }
-    fn residents(&self) -> impl Iterator<Item = &Arc<Task<Callback, plugin::Adapter>>> {
+    fn residents(&self) -> impl Iterator<Item = &Arc<Task<Callback>>> {
         self.bindings.values().filter_map(|e| e.task.as_ref())
     }
-    fn listener(&self, symbol: &str) -> Option<Arc<Task<Callback, plugin::Adapter>>> {
+    fn listener(&self, symbol: &str) -> Option<Arc<Task<Callback>>> {
         self.task(symbol).or_else(|| self.task("")).cloned()
     }
 }
@@ -276,7 +276,7 @@ impl Account {
         &self,
         saved: Option<Checkpoint>,
         plugin: plugin::Adapter,
-    ) -> Result<Arc<Task<Callback, plugin::Adapter>>> {
+    ) -> Result<Arc<Task<Callback>>> {
         let assignment = &plugin.assignment;
         let role = if assignment.base.is_some() {
             Role::Enhancement
@@ -314,9 +314,8 @@ impl Account {
             Timer::at(timer.due_us, timer.expires_us)?;
         }
         let api = TradingApi::assigned(assignment.owner.clone(), assignment.contract());
-        let state = State::new(checkpoint, &api, plugin.binding.paused);
+        let state = resident::Permissions::new(checkpoint, &api, plugin.binding.paused);
         let host = Callback {
-            state: Mutex::new(state),
             ledger: self.ledger.clone(),
             schedule: self.market_schedule,
             revoked: Notify::new(),
@@ -327,7 +326,7 @@ impl Account {
             host,
             clock: self.clock.clone(),
             wake: self.plugins.wake.clone(),
-            plugin: Mutex::new(Some(Box::new(plugin))),
+            inbox: Mutex::new(Inbox::new(state, Some(Box::new(plugin)))),
         }))
     }
 }
@@ -337,7 +336,7 @@ impl Runtime {
         self.instances.lock().unwrap()
     }
 
-    fn residents(&self) -> Vec<Arc<Task<Callback, plugin::Adapter>>> {
+    fn residents(&self) -> Vec<Arc<Task<Callback>>> {
         self.registry().residents().cloned().collect()
     }
 
@@ -447,7 +446,7 @@ impl Drop for Runtime {
 
 // 同一次回报只投递给事务开始时已注册的实例。
 pub(in crate::runtime) struct Report {
-    recipients: Vec<Arc<Task<Callback, plugin::Adapter>>>,
+    recipients: Vec<Arc<Task<Callback>>>,
     cursor: axile_accounting::resident::EventCursor,
 }
 

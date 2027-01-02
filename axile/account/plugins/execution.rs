@@ -2,24 +2,47 @@
 use super::*;
 use crate::runtime::execution::{
     driver::{ExecutionLeg, Run},
-    native::algorithm::Algorithm,
+    native::algorithm::Execution,
 };
 use axile_accounting::engine::{Action, Command, Notice};
 use std::collections::HashMap;
 
 impl Leg {
     fn poll(&self, inputs: Option<&Vec<(usize, &Notice)>>) -> Option<usize> {
-        let mut market = self.market.lock().unwrap();
-        let mut plugin = self.plugin.lock().unwrap();
-        let algorithm = plugin.as_mut()?;
+        let mut inbox = self.inbox.lock().unwrap();
         let mut rank = usize::MAX;
         for &(index, notice) in inputs.into_iter().flatten() {
-            if algorithm.accept(notice) {
-                market.forget(notice.ticket);
+            if inbox.accept(notice) {
+                inbox.decisions.remove(&notice.ticket);
                 rank = rank.min(index);
             }
         }
-        algorithm.ready().then_some(rank)
+        inbox.ready().then_some(rank)
+    }
+
+    pub fn drive(
+        inbox: &Mutex<Inbox<ExecutionLeg>>,
+        host: &mut impl Execution,
+        deadline: Option<(&Clock, i64)>,
+        save: impl FnOnce(&Value),
+    ) -> Result<Yield> {
+        let mut plugin = inbox.lock().unwrap().plugin.take();
+        if plugin.is_none() {
+            return Err(Error::internal("执行腿已被取走"));
+        }
+        let mut budget = 4096;
+        let result = Self::drain(inbox, &mut plugin, |algorithm, s, (mut event, payload)| {
+            event.more = (!s.queue.is_empty()).into();
+            drop(s);
+            algorithm.deliver(host, inbox, (event, payload), &mut budget, deadline)
+        });
+        if let Some(mut algorithm) = plugin {
+            algorithm.stop(host);
+            save(&algorithm.memory);
+        } else {
+            save(&inbox.lock().unwrap().plugin.as_ref().unwrap().memory);
+        }
+        result
     }
 }
 
@@ -85,18 +108,15 @@ impl Account {
 }
 
 impl Runtime {
-    fn launch(&self, run: Arc<Run>, id: u64) -> Result<(Arc<Leg>, Box<Algorithm>)> {
+    fn launch(&self, run: Arc<Run>, id: u64) -> Result<Arc<Leg>> {
         run.trace_owner(id);
         let api = run.engine.driver().trading_api(&run.key, id)?;
         let leg = Arc::new(Task {
             api,
             clock: run.control.clock.clone(),
             wake: run.control.wake.clone(),
-            host: ExecutionLeg {
-                run,
-                market: Mutex::default(),
-            },
-            plugin: Mutex::new(None),
+            host: ExecutionLeg { run },
+            inbox: Mutex::new(Inbox::new(Default::default(), None)),
         });
         {
             let mut registry = self.registry();
@@ -106,7 +126,8 @@ impl Runtime {
             registry.tasks.insert(leg.symbol().into(), leg.clone());
         }
         let algorithm = leg.run.algorithms.start(&leg)?;
-        Ok((leg, Box::new(algorithm)))
+        leg.inbox.lock().unwrap().plugin = Some(Box::new(algorithm));
+        Ok(leg)
     }
 
     fn execute(
@@ -115,21 +136,17 @@ impl Runtime {
         ready: Vec<(usize, Arc<Leg>)>,
         starts: Vec<u64>,
     ) -> Result<()> {
-        let resumed = ready.into_iter().map(|(_, leg)| {
-            let algorithm = leg
-                .take()
-                .ok_or_else(|| Error::internal("执行腿已被取走"))?;
-            Ok((leg, algorithm))
-        });
+        let resumed = ready.into_iter().map(|(_, leg)| Ok(leg));
         let starting = starts.into_iter().map(|id| self.launch(run.clone(), id));
         for item in resumed.chain(starting) {
-            let (leg, algorithm) = item?;
+            let leg = item?;
             let _trace = crate::runtime::trace::observe(run.engine.trace_leg(leg.id()));
-            let outcome = leg.resume(algorithm, |algorithm| {
-                let result = algorithm.drive(&mut leg.as_ref(), Some((&leg.clock, leg.deadline())));
-                run.algorithms.save(leg.symbol(), algorithm.memory.clone());
-                result
-            })?;
+            let outcome = Leg::drive(
+                &leg.inbox,
+                &mut leg.as_ref(),
+                Some((&leg.clock, leg.deadline())),
+                |memory| run.algorithms.save(leg.symbol(), memory.clone()),
+            )?;
             if let Yield::Finished(issue) = outcome {
                 self.registry().tasks.remove(leg.symbol());
                 run.engine
@@ -149,7 +166,8 @@ impl Runtime {
             .extract_if(.., |_, l| l.run.engine.owner == owner)
             .collect();
         for (_, leg) in retired {
-            if let Some(mut algorithm) = leg.take() {
+            let plugin = leg.inbox.lock().unwrap().plugin.take();
+            if let Some(mut algorithm) = plugin {
                 algorithm.stop(&mut leg.as_ref());
             }
         }
@@ -162,7 +180,7 @@ impl Runtime {
     pub(in crate::runtime) fn volume_lost(&self, trades: bool) {
         let legs: Vec<_> = self.registry().tasks.values().cloned().collect();
         for leg in legs {
-            leg.market.lock().unwrap().volume_lost(trades);
+            leg.inbox.lock().unwrap().volume.interrupt(trades);
         }
     }
 }

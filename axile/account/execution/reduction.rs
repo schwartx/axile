@@ -1,4 +1,4 @@
-//! 保护组只给本次执行腿授权。算法、Market、额度调度和交易命令与组合执行共用。
+//! 保护组只给本次执行腿授权。算法、行情、额度调度和交易命令与组合执行共用。
 use super::{driver::Run, native::Plans, planning::Inputs, pricing, Control};
 use crate::runtime::{broker::BrokerState, Account, Error, Result};
 use axile_accounting::{

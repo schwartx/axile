@@ -45,11 +45,16 @@ pub struct Forms {
     pub default_notification: String,
 }
 
-pub type Leg = crate::runtime::plugins::Task<ExecutionLeg, super::native::algorithm::Algorithm>;
+pub type Leg = crate::runtime::plugins::Task<ExecutionLeg>;
 
 pub struct ExecutionLeg {
     pub run: Arc<Run>,
-    pub market: Mutex<super::market::Market>,
+}
+
+impl crate::runtime::plugins::Host for ExecutionLeg {
+    type Plugin = super::native::algorithm::Algorithm;
+    type Input = super::native::algorithm::Response;
+    type State = crate::runtime::plugins::Inputs;
 }
 
 impl Run {

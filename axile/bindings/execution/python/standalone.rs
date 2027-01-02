@@ -27,7 +27,7 @@ pub(super) struct StandaloneExecution {
     tick: f64,
     pending: Option<Command>,
     plan: Option<Arc<native::Plan>>,
-    task: Option<std::sync::Mutex<Algorithm>>,
+    task: Option<std::sync::Mutex<Inbox<ExecutionLeg>>>,
 }
 
 #[pymethods]
@@ -129,8 +129,8 @@ impl StandaloneExecution {
     }
 
     fn plugin_step(&mut self, ctx: &Bound<'_, PyAny>, now: f64) -> PyResult<()> {
-        let mut task = if let Some(task) = self.task.take() {
-            task.into_inner().unwrap()
+        let task = if let Some(task) = self.task.take() {
+            task
         } else {
             let plan = self
                 .plan
@@ -141,21 +141,25 @@ impl StandaloneExecution {
                 .driver
                 .strategy_position(&self.ledger.lock(), RUN, self.leg)
                 .map_err(error)?;
-            Algorithm::start(plan, &symbol, b"{}", self.tick, position).map_err(to_py)?
+            std::sync::Mutex::new(Inbox::start(
+                Algorithm::start(plan, &symbol, b"{}", self.tick, position).map_err(to_py)?,
+            ))
         };
-        let result = task
-            .drive(
-                &mut Replay {
-                    engine: self,
-                    ctx,
-                    now,
-                },
-                None,
-            )
-            .map_err(to_py)?;
-        ctx.call_method1("_plugin_memory", (task.memory.to_string(),))?;
+        let mut memory = String::new();
+        let result = Leg::drive(
+            &task,
+            &mut Replay {
+                engine: self,
+                ctx,
+                now,
+            },
+            None,
+            |value| memory = value.to_string(),
+        )
+        .map_err(to_py)?;
+        ctx.call_method1("_plugin_memory", (memory,))?;
         match result {
-            Yield::Pending => self.task = Some(std::sync::Mutex::new(task)),
+            Yield::Pending => self.task = Some(task),
             Yield::Finished(issue) => self
                 .driver
                 .strategy_finished(RUN, self.leg, issue)
@@ -364,12 +368,13 @@ fn charge(
 use crate::bindings::error::{from_py, to_py};
 use axile_accounting::engine::{OrderView, PositionView};
 use axile_core::runtime::{
+    execution::driver::{ExecutionLeg, Leg},
     execution::native::{
         self,
         abi::Request,
         algorithm::{self, Algorithm, Execution},
     },
-    plugins::Yield,
+    plugins::{Inbox, Yield},
     price::PriceData,
     Result as HostResult,
 };

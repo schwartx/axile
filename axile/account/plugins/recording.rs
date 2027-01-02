@@ -48,7 +48,7 @@ impl Delivery {
     }
 }
 
-impl Task<Callback, plugin::Adapter> {
+impl Task<Callback> {
     pub fn report_failure(&self) {
         let health = self.health();
         if let Some(reason) = health.fault {

@@ -43,14 +43,14 @@ impl Execution for &Leg {
             .trades(&self.run.engine.driver(), &self.run.engine.ledger.lock(), h)?)
     }
     fn open_stream(&mut self) -> Result<u64> {
-        Ok(self.market.lock().unwrap().open_stream())
+        Ok(self.inbox.lock().unwrap().open_stream())
     }
     fn close_stream(&mut self, id: u64) -> Result<()> {
-        self.market.lock().unwrap().close_stream(id);
+        self.inbox.lock().unwrap().close_stream(id);
         Ok(())
     }
     fn pop_quote(&mut self, id: u64) -> Result<PriceData> {
-        self.market
+        self.inbox
             .lock()
             .unwrap()
             .pop_quote(id)
@@ -58,22 +58,29 @@ impl Execution for &Leg {
     }
     fn market_trade(&mut self) -> Result<Option<(i64, f64, f64, bool)>> {
         enable_market(self)?;
-        Ok(self.market.lock().unwrap().pop_trade())
+        Ok(self
+            .inbox
+            .lock()
+            .unwrap()
+            .ticks
+            .as_mut()
+            .and_then(|q| q.pop_front()))
     }
     fn volume(&mut self) -> Result<f64> {
         loop {
             let observation = self
-                .market
+                .inbox
                 .lock()
                 .unwrap()
-                .volume(self)
+                .volume
+                .read(self)
                 .map_err(|m| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", m))?;
             if let Some(v) = observation {
                 return Ok(v);
             }
             self.run
                 .require_market_trades(self.symbol())
-                .inspect_err(|_| self.market.lock().unwrap().abort_volume())?;
+                .inspect_err(|_| self.inbox.lock().unwrap().volume = Default::default())?;
         }
     }
     fn quote(&mut self) -> Result<PriceData> {
@@ -81,7 +88,7 @@ impl Execution for &Leg {
         if account.plugin.manifest["signal"] == true {
             self.run.refresh_signal_quote(self.symbol())?
         }
-        let data = self.market.lock().unwrap().latest(self);
+        let data = self.inbox.lock().unwrap().latest(self);
         if let Some(reason) =
             Validation::new(&account).error(self.symbol(), data.as_ref(), "sizing")
         {
@@ -90,9 +97,9 @@ impl Execution for &Leg {
         data.ok_or_else(|| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", "缺少行情快照"))
     }
     fn send(&mut self, intent: Intent, deadline: Option<f64>, q: Option<PriceData>) -> Result<u64> {
-        // 在放开 Market 前把本次委托的决策快照绑定到票据。
+        // 释放任务锁前把本次委托的决策快照绑定到票据。
         let engine = &self.run.engine;
-        let mut market = self.market.lock().unwrap();
+        let mut market = self.inbox.lock().unwrap();
         let ticket = self.api.request(
             &mut engine.driver(),
             &mut engine.ledger.lock(),
@@ -100,17 +107,17 @@ impl Execution for &Leg {
             deadline,
         )?;
         if let Some(quote) = q {
-            market.remember(ticket, quote);
+            market.decisions.insert(ticket, Arc::new(quote));
         }
         Ok(ticket)
     }
     fn withdraw(&mut self, ticket: u64) {
         self.api.withdraw(&mut self.run.engine.driver(), ticket);
-        self.market.lock().unwrap().forget(ticket);
+        self.inbox.lock().unwrap().decisions.remove(&ticket);
     }
     fn watch(&mut self, r: &Request) -> Result<Watch> {
         // Check readiness and register the wait under the same locks.
-        let market = self.market.lock().unwrap();
+        let market = self.inbox.lock().unwrap();
         let mut driver = self.run.engine.driver();
         let mut book = self.run.engine.ledger.lock();
         let now = self
@@ -125,9 +132,9 @@ impl Execution for &Leg {
             condition(
                 r,
                 if r.op == super::abi::MARKET_TRADE {
-                    market.market_ready()
+                    market.ticks.as_ref().is_some_and(|q| !q.is_empty())
                 } else {
-                    market.quote_ready((r.stream != 0).then_some(r.stream))
+                    market.quote_ready(r.stream)
                 },
             ),
             r.deadline(),
@@ -155,12 +162,15 @@ fn position(leg: &Leg) -> Result<(bool, PositionView)> {
 }
 
 fn enable_market(leg: &Leg) -> Result<()> {
-    if leg.market.lock().unwrap().open_market() {
-        leg.run
-            .require_market_trades(leg.symbol())
-            .inspect_err(|_| leg.market.lock().unwrap().close_market())?;
+    let mut inbox = leg.inbox.lock().unwrap();
+    if inbox.ticks.is_some() {
+        return Ok(());
     }
-    Ok(())
+    inbox.ticks = Some(Default::default());
+    drop(inbox);
+    leg.run
+        .require_market_trades(leg.symbol())
+        .inspect_err(|_| leg.inbox.lock().unwrap().ticks = None)
 }
 // 本轮选定的插件版本与算法输出。插件实例和未完成请求由账户登记。
 #[derive(Default)]
@@ -196,7 +206,7 @@ impl Plans {
         let inputs = &leg.run.inputs;
         let rules = pricing::rules(inputs.trade_rules.get(leg.symbol()), inputs.quantity);
         let (direct, setup) = position(leg)?;
-        let mut task = Algorithm::start(
+        let (mut task, mut initial) = Algorithm::start(
             plan,
             leg.symbol(),
             &serde_json::to_vec(&rules)?,
@@ -206,7 +216,8 @@ impl Plans {
         if let Some(memory) = self.memory.lock().unwrap().get(leg.symbol()) {
             task.memory = memory.clone();
         }
-        task.attach(leg, direct)?;
+        task.attach(leg, direct, &mut initial)?;
+        leg.inbox.lock().unwrap().queue.push_back(initial);
         Ok(task)
     }
     pub(in crate::runtime) fn save(&self, symbol: &str, memory: Value) {

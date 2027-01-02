@@ -5,7 +5,6 @@ mod checkpoint;
 use super::*;
 
 pub(super) struct Callback {
-    pub state: Mutex<State>,
     pub ledger: crate::runtime::Ledger,
     pub schedule: MarketSchedule,
     pub revoked: Notify,
@@ -34,11 +33,19 @@ impl Contract {
     }
 }
 
-pub(super) struct State {
+impl Host for Callback {
+    type Plugin = plugin::Adapter;
+    type Input = Delivery;
+    type State = Permissions;
+}
+pub(super) type State = Inbox<Callback>;
+
+pub(super) struct Permissions {
     phase: Phase,
     fault: Option<String>,
     epoch: u64,
-    inbox: Inbox<Delivery>,
+    sequence: u64,
+    peak: usize,
     queued_timers: std::collections::BTreeSet<String>,
     barrier: u64,
     paused: bool,
@@ -51,7 +58,7 @@ pub(super) struct State {
     pub checkpoint: Arc<Checkpoint>,
 }
 
-impl Inbox<Delivery> {
+impl State {
     // 回执可以跨多次回调继承原始信号。清理撤权记录时不能只看队头。
     fn oldest_signal(&self) -> (u64, i64) {
         self.queue
@@ -67,10 +74,10 @@ impl Inbox<Delivery> {
 
 impl State {
     fn discard_timers(&mut self, cancel: impl Fn(&str) -> bool) {
-        self.inbox.queue.retain(|p| {
+        self.queue.retain(|p| {
             if let Event::Timer { key, .. } = &p.event {
                 if cancel(key) {
-                    self.queued_timers.remove(key);
+                    self.state.queued_timers.remove(key);
                     return false;
                 }
             }
@@ -79,32 +86,33 @@ impl State {
     }
 }
 
-impl Task<Callback, plugin::Adapter> {
+impl Task<Callback> {
     fn enqueue(&self, s: &mut State, event: Event, now: i64) {
         if !s.live() {
             return;
         }
-        let inbox = &mut s.inbox;
-        if inbox.queue.len() >= CAPACITY || inbox.sequence == u64::MAX {
+        if s.queue.len() >= CAPACITY || s.sequence == u64::MAX {
             self.retire(s, Some("事件积压超限，需核对账本并从检查点重建".into()));
             return;
         }
-        let first = inbox.push(Delivery {
+        s.sequence += 1;
+        s.queue.push_back(Delivery {
             epoch: match &event {
                 Event::Receipt { permit, .. } if permit.epoch != 0 => permit.epoch,
                 _ => s.epoch,
             },
-            sequence: inbox.sequence + 1,
+            sequence: s.sequence,
             time_us: now,
             event,
         });
-        if first {
-            self.signal();
+        s.peak = s.peak.max(s.queue.len());
+        if s.queue.len() == 1 && s.plugin.is_some() {
+            self.wake.notify_one();
         }
     }
 }
 
-impl State {
+impl Permissions {
     pub fn new(checkpoint: Checkpoint, api: &TradingApi, paused: bool) -> Self {
         let mut contracts = BTreeMap::<String, Contract>::new();
         if let Some(symbol) = api.contract() {
@@ -115,10 +123,8 @@ impl State {
             fault: None,
             epoch: 1,
             queued_timers: Default::default(),
-            inbox: Inbox {
-                sequence: checkpoint.processed,
-                ..Default::default()
-            },
+            sequence: checkpoint.processed,
+            peak: 0,
             barrier: u64::MAX,
             paused,
             subscribed: false,
@@ -130,7 +136,8 @@ impl State {
             checkpoint: Arc::new(checkpoint),
         }
     }
-
+}
+impl State {
     fn live(&self) -> bool {
         !matches!(self.phase, Phase::Stopped | Phase::Failed)
     }
@@ -158,7 +165,7 @@ impl State {
     }
 }
 
-impl Task<Callback, plugin::Adapter> {
+impl Task<Callback> {
     // 推迟截止时间沿用旧唤醒。仅更早的任务需要打断账户时钟。
     fn wake_by(&self, s: &mut State, at: i64) {
         if s.wake_at.is_none_or(|next| at < next) {
@@ -168,11 +175,11 @@ impl Task<Callback, plugin::Adapter> {
     }
 
     pub fn symbols(&self) -> Vec<String> {
-        self.state.lock().unwrap().symbols()
+        self.inbox.lock().unwrap().symbols()
     }
 
     pub fn listens(&self, symbol: &str) -> bool {
-        self.state
+        self.inbox
             .lock()
             .unwrap()
             .contracts
@@ -181,8 +188,8 @@ impl Task<Callback, plugin::Adapter> {
     }
 
     pub fn withdraw(&self, symbol: &str, cutoff: i64) {
-        let mut s = self.state.lock().unwrap();
-        let seq = s.inbox.sequence;
+        let mut s = self.inbox.lock().unwrap();
+        let seq = s.sequence;
         s.prune = true;
         s.contracts
             .entry(symbol.into())
@@ -194,12 +201,12 @@ impl Task<Callback, plugin::Adapter> {
         if self.api.contract().is_some() || symbols.iter().any(|k| !valid_symbol(k)) {
             return Err(Error::invalid("仅账户策略可调整订阅，需提供有效合约"));
         }
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         if !s.synchronized() || s.epoch != epoch {
             return Err(Error::unavailable("订阅请求已过期"));
         }
         let now = self.clock.time_us();
-        let seq = s.inbox.sequence;
+        let seq = s.sequence;
         for key in symbols {
             if !add && !s.contracts.contains_key(&key) {
                 continue;
@@ -223,7 +230,7 @@ impl Task<Callback, plugin::Adapter> {
         Ok(s.symbols())
     }
     pub fn quote(&self, symbol: &str) -> Option<Arc<PriceData>> {
-        let s = self.state.lock().unwrap();
+        let s = self.inbox.lock().unwrap();
         s.contracts
             .get(symbol)
             .filter(|q| q.fresh(self.clock.time_us()))?
@@ -231,18 +238,18 @@ impl Task<Callback, plugin::Adapter> {
             .clone()
     }
     pub fn live(&self) -> bool {
-        self.state.lock().unwrap().live()
+        self.inbox.lock().unwrap().live()
     }
     pub fn phase(&self) -> Phase {
-        self.state.lock().unwrap().phase
+        self.inbox.lock().unwrap().phase
     }
     pub fn health(&self) -> Health {
-        let s = self.state.lock().unwrap();
+        let s = self.inbox.lock().unwrap();
         Health {
             generation: self.api.owner().instance.get(),
             phase: s.phase,
-            depth: s.inbox.queue.len(),
-            peak: s.inbox.peak,
+            depth: s.queue.len(),
+            peak: s.peak,
             last_quote_us: s.contracts.values().filter_map(|q| q.last_us).max(),
             subscriptions: s.symbols(),
             subscribed: s.subscribed,
@@ -276,44 +283,41 @@ impl Task<Callback, plugin::Adapter> {
         s.fault = fault;
         s.subscribed = false;
         s.contracts.clear();
-        s.inbox.queue.clear();
+        s.queue.clear();
         s.queued_timers.clear();
         self.dirty.notify_one();
         self.wake.notify_one();
     }
 
     pub fn subscribed(&self) -> bool {
-        self.state.lock().unwrap().subscribed
+        self.inbox.lock().unwrap().subscribed
     }
     pub fn initializing(&self) -> bool {
-        let s = self.state.lock().unwrap();
+        let s = self.inbox.lock().unwrap();
         s.phase == Phase::Reconciling && s.barrier == u64::MAX
     }
 
     pub fn subscription_error(&self, reason: Option<&str>) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         s.subscription_error = reason
             .filter(|_| s.contracts.values().any(|c| c.subscribed))
             .map(String::from);
     }
 
     pub fn stop(&self) {
-        self.retire(&mut self.state.lock().unwrap(), None);
+        self.retire(&mut self.inbox.lock().unwrap(), None);
     }
     fn dispatch(self: Arc<Self>, plugin: Box<plugin::Adapter>) {
-        let result = self.resume(plugin, |p| self.drive(p));
-        let mut s = self.state.lock().unwrap();
-        if let Err(e) = result {
-            self.retire(&mut s, Some(e.message));
-        } else if !s.inbox.queue.is_empty() {
-            // 交还插件之前可能已收到下一帧，此时入队通知可能已被消费。
-            self.wake.notify_one();
+        if let Err(e) = Self::drain(&self.inbox, &mut Some(plugin), |p, s, input| {
+            self.deliver(p, s, input)
+        }) {
+            self.retire(&mut self.inbox.lock().unwrap(), Some(e.message));
         }
     }
 
     // 正常休市不产生断流告警。下一次检查从复市开始计时，回放可能跨过整个休市段。
     fn expire_quote(&self, s: &mut State, symbol: &str, now: i64) -> Option<i64> {
-        let q = s.contracts.get_mut(symbol)?;
+        let q = s.state.contracts.get_mut(symbol)?;
         let due = q.stale_at?;
         if now < due {
             return Some(due);
@@ -331,7 +335,7 @@ impl Task<Callback, plugin::Adapter> {
             let since = q.last_us.unwrap_or(due.saturating_sub(QUOTE_TIMEOUT_US));
             if next.is_none_or(|(start, ..)| start.timestamp_micros() > since) {
                 if q.last_us.is_some() {
-                    q.revoke(s.inbox.sequence, due.saturating_sub(1));
+                    q.revoke(s.state.sequence, due.saturating_sub(1));
                     self.revoked.notify_waiters();
                 }
                 q.stale_at = next
@@ -340,7 +344,7 @@ impl Task<Callback, plugin::Adapter> {
             }
         }
         if self.api.contract().is_none() {
-            q.revoke(s.inbox.sequence, now);
+            q.revoke(s.state.sequence, now);
             self.revoked.notify_waiters();
         } else {
             q.last_us = None;
@@ -353,7 +357,7 @@ impl Task<Callback, plugin::Adapter> {
     pub fn push_quote(&self, q: Arc<PriceData>, session: Option<MarketSession>) {
         let symbol = &q.row.0;
         let now = self.clock.time_us();
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         if !s.live() || !s.subscribed || s.barrier == u64::MAX {
             return;
         }
@@ -399,7 +403,7 @@ impl Task<Callback, plugin::Adapter> {
             return self.invalidate();
         }
         let now = self.clock.time_us();
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         // Startup queries seed the authoritative snapshot. They cannot
         // replay this morning's fills as fresh signals on process restart.
         if s.barrier == u64::MAX {
@@ -418,7 +422,7 @@ impl Task<Callback, plugin::Adapter> {
     }
 
     pub fn invalidate(&self) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         if !s.synchronized() {
             return;
         }
@@ -428,7 +432,7 @@ impl Task<Callback, plugin::Adapter> {
     }
 
     pub fn disconnect(&self) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         if !s.subscribed {
             return;
         }
@@ -468,7 +472,7 @@ impl Task<Callback, plugin::Adapter> {
             }
         };
         let open = book.session.active(contract, true);
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         if s.phase != Phase::Reconciling {
             return true;
         }
@@ -496,13 +500,13 @@ impl Task<Callback, plugin::Adapter> {
             },
             now,
         );
-        s.barrier = s.inbox.sequence;
+        s.barrier = s.sequence;
         self.wake_by(&mut s, now);
         true
     }
 
     pub fn pause(&self, pause: bool) -> Result<()> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         if !s.live() {
             return Err(Error::unavailable("常驻实例已退出"));
         }
@@ -523,14 +527,14 @@ impl Task<Callback, plugin::Adapter> {
     }
 
     pub fn poll(self: Arc<Self>, next: &mut Option<i64>) -> Option<Job> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.inbox.lock().unwrap();
         if let Some(at) = self.update_timers(&mut s, self.clock.time_us()) {
             *next = Some(next.map_or(at, |n| n.min(at)));
         }
-        if s.inbox.queue.is_empty() {
+        if s.queue.is_empty() {
             return None;
         }
-        let plugin = self.take()?;
+        let plugin = s.plugin.take()?;
         drop(s);
         Some(Box::new(move || self.dispatch(plugin)))
     }

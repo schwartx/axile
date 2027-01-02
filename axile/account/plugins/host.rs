@@ -59,7 +59,7 @@ impl Assignment {
 
 pub(super) struct Entry {
     pub(super) assignment: Arc<Assignment>,
-    pub(super) task: Option<Arc<Task<Callback, plugin::Adapter>>>,
+    pub(super) task: Option<Arc<Task<Callback>>>,
     failed: Option<Health>,
     error: Option<String>,
 }
@@ -71,7 +71,7 @@ impl Entry {
             task.stop();
         }
     }
-    fn take_failure(&mut self) -> Option<Arc<Task<Callback, plugin::Adapter>>> {
+    fn take_failure(&mut self) -> Option<Arc<Task<Callback>>> {
         let task = self.task.take_if(|s| !s.live())?;
         self.failed = Some(task.health());
         Some(task)

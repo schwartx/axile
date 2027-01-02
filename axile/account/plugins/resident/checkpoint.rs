@@ -56,7 +56,7 @@ impl State {
     }
 }
 
-impl Task<Callback, plugin::Adapter> {
+impl Task<Callback> {
     pub(super) fn next_timers(
         &self,
         s: &mut State,
