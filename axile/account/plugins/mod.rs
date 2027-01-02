@@ -1,20 +1,22 @@
 //! Account-scoped subscribers. No plugin call, broker request or checkpoint I/O
-//! runs under the mailbox lock. Direct orders use the shared trading API and broker.
+//! runs under the inbox lock. Direct orders use the shared trading API and broker.
 mod account;
 mod execution;
 mod host;
-mod instance;
-pub use instance::Instance;
+mod task;
+pub use task::{Task, Yield};
+mod inbox;
+pub(in crate::runtime) use inbox::{run_ready, Inbox};
 mod plugin;
 mod portfolio;
 mod recovery;
 mod trading;
 pub(super) use host::validate_config;
 mod recording;
-mod slot;
+mod resident;
 pub use super::timing::Timer;
 
-use super::execution::{driver::Leg, native::task::Yield};
+use super::execution::driver::Leg;
 use super::{clock::Clock, price::PriceData, Account, Error, Result};
 use axile_accounting::{
     activity::{OrderRow, TradeRow},
@@ -22,11 +24,11 @@ use axile_accounting::{
     market::{MarketSchedule, MarketSession},
     resident::PositionQuantities,
 };
+use resident::{Callback, State};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use slot::{Callback, Slot, State};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, Weak,
@@ -168,7 +170,7 @@ struct Delivery {
 /// It cannot be used to obtain a broker, another symbol or a different account.
 #[derive(Clone)]
 pub struct Permit {
-    slot: Weak<Slot>,
+    task: Weak<Task<Callback, plugin::Adapter>>,
     epoch: u64,
     sequence: u64,
     signal_us: i64,
@@ -187,21 +189,21 @@ impl Permit {
         &self,
         wait: impl std::future::Future<Output = ()>,
     ) -> Result<()> {
-        let slot = self
-            .slot
+        let task = self
+            .task
             .upgrade()
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
-        let revoked = slot.revoked.notified();
+        let revoked = task.revoked.notified();
         let symbol = self
             .target
             .as_deref()
-            .or_else(|| slot.api.contract())
+            .or_else(|| task.api.contract())
             .ok_or_else(|| Error::invalid("交易请求缺少合约"))?;
         self.check(symbol, false)?;
         tokio::select! {
             _ = wait => (),
             _ = revoked => (),
-            _ = slot.clock.wait_until(self.expires_us.unwrap_or_default()), if self.expires_us.is_some() => (),
+            _ = task.clock.wait_until(self.expires_us.unwrap_or_default()), if self.expires_us.is_some() => (),
         }
         self.check(symbol, false)
     }
@@ -213,15 +215,15 @@ impl Permit {
         opening: bool,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let slot = self
-            .slot
+        let task = self
+            .task
             .upgrade()
             .ok_or_else(|| Error::unavailable("常驻实例已退出"))?;
-        if self.target.as_ref().is_some_and(|t| t != symbol) || !slot.api.accepts(symbol) {
+        if self.target.as_ref().is_some_and(|t| t != symbol) || !task.api.accepts(symbol) {
             return Err(Error::invalid("常驻实例未获该合约或方向的权限"));
         }
-        let s = slot.state.lock().unwrap();
-        let now = slot.clock.time_us();
+        let s = task.state.lock().unwrap();
+        let now = task.clock.time_us();
         if self.expires_us.is_some_and(|end| now >= end)
             || !s.authorized(now, self, symbol, opening)
         {
@@ -233,7 +235,7 @@ impl Permit {
 
 struct Context {
     permit: Permit,
-    slot: Arc<Slot>,
+    task: Arc<Task<Callback, plugin::Adapter>>,
     timers: BTreeMap<String, Option<Timer>>,
     checkpoint: Option<Value>,
 }
@@ -246,14 +248,14 @@ struct Registry {
 }
 
 impl Registry {
-    fn slot(&self, symbol: &str) -> Option<&Arc<Slot>> {
-        self.bindings.get(symbol)?.slot.as_ref()
+    fn task(&self, symbol: &str) -> Option<&Arc<Task<Callback, plugin::Adapter>>> {
+        self.bindings.get(symbol)?.task.as_ref()
     }
-    fn slots(&self) -> impl Iterator<Item = &Arc<Slot>> {
-        self.bindings.values().filter_map(|e| e.slot.as_ref())
+    fn residents(&self) -> impl Iterator<Item = &Arc<Task<Callback, plugin::Adapter>>> {
+        self.bindings.values().filter_map(|e| e.task.as_ref())
     }
-    fn listener(&self, symbol: &str) -> Option<Arc<Slot>> {
-        self.slot(symbol).or_else(|| self.slot("")).cloned()
+    fn listener(&self, symbol: &str) -> Option<Arc<Task<Callback, plugin::Adapter>>> {
+        self.task(symbol).or_else(|| self.task("")).cloned()
     }
 }
 
@@ -274,7 +276,7 @@ impl Account {
         &self,
         saved: Option<Checkpoint>,
         plugin: plugin::Adapter,
-    ) -> Result<Arc<Slot>> {
+    ) -> Result<Arc<Task<Callback, plugin::Adapter>>> {
         let assignment = &plugin.assignment;
         let role = if assignment.base.is_some() {
             Role::Enhancement
@@ -320,7 +322,7 @@ impl Account {
             revoked: Notify::new(),
             dirty: self.plugins.dirty.clone(),
         };
-        Ok(Arc::new(Instance {
+        Ok(Arc::new(Task {
             api,
             host,
             clock: self.clock.clone(),
@@ -335,22 +337,25 @@ impl Runtime {
         self.instances.lock().unwrap()
     }
 
-    fn slots(&self) -> Vec<Arc<Slot>> {
-        self.registry().slots().cloned().collect()
+    fn residents(&self) -> Vec<Arc<Task<Callback, plugin::Adapter>>> {
+        self.registry().residents().cloned().collect()
     }
 
     pub fn symbols(&self) -> Vec<String> {
-        self.slots().into_iter().flat_map(|s| s.symbols()).collect()
+        self.residents()
+            .into_iter()
+            .flat_map(|s| s.symbols())
+            .collect()
     }
 
     pub(super) fn subscription_result(&self, result: &Result<()>) {
-        for slot in self.slots() {
-            slot.subscription_error(result.as_ref().err().map(|e| e.message.as_str()));
+        for task in self.residents() {
+            task.subscription_error(result.as_ref().err().map(|e| e.message.as_str()));
         }
     }
 
     pub(super) fn market_lost(&self) {
-        if self.slots().iter().any(|s| s.subscribed()) {
+        if self.residents().iter().any(|s| s.subscribed()) {
             self.disconnect();
         }
     }
@@ -364,16 +369,16 @@ impl Runtime {
         Option<Arc<Leg>>,
         Option<impl FnOnce(Arc<PriceData>, Option<MarketSession>)>,
     ) {
-        let (leg, slot) = {
+        let (leg, task) = {
             let registry = self.registry();
             (
                 registry.tasks.get(symbol).cloned(),
                 registry.listener(symbol),
             )
         };
-        let deliver = slot
+        let deliver = task
             .filter(|s| pushed && s.listens(symbol))
-            .map(|slot| move |q, session| slot.push_quote(q, session));
+            .map(|task| move |q, session| task.push_quote(q, session));
         (leg, deliver)
     }
 
@@ -385,17 +390,17 @@ impl Runtime {
     /// Keep the market subscription and its revision. Only the account
     /// snapshot needs to be rebuilt, independently of UI or execution work.
     pub(in crate::runtime) fn invalidate_where(&self, affected: impl Fn(Option<&str>) -> bool) {
-        for slot in self.slots() {
-            if affected(slot.api.contract()) {
-                slot.invalidate();
+        for task in self.residents() {
+            if affected(task.api.contract()) {
+                task.invalidate();
             }
         }
     }
 
     pub(in crate::runtime) fn invalidate_contract(&self, symbol: &str, cutoff: i64) {
         let listener = self.registry().listener(symbol);
-        if let Some(slot) = listener {
-            slot.withdraw(symbol, cutoff);
+        if let Some(task) = listener {
+            task.withdraw(symbol, cutoff);
         }
         self.refresh();
     }
@@ -403,7 +408,7 @@ impl Runtime {
     pub fn disconnect(&self) {
         let entries = self.registry();
         self.revision.fetch_add(1, Ordering::AcqRel);
-        for s in entries.slots() {
+        for s in entries.residents() {
             s.disconnect();
         }
         // 最后一个实例退出后，保护组或执行仍可能持有同一份订阅。
@@ -415,7 +420,7 @@ impl Runtime {
         book: &mut axile_accounting::resident::Resident,
         symbol: Option<&str>,
     ) -> Option<Report> {
-        let recipients: Vec<_> = self.slots().into_iter().filter(|s| s.live()).collect();
+        let recipients: Vec<_> = self.residents().into_iter().filter(|s| s.live()).collect();
         if recipients.is_empty() {
             return None;
         }
@@ -427,8 +432,8 @@ impl Runtime {
     pub fn publish(&self, symbol: &str, event: Event) {
         if event.symbol().is_none_or(|k| k == symbol) {
             let listener = self.registry().listener(symbol);
-            if let Some(slot) = listener {
-                slot.push(event);
+            if let Some(task) = listener {
+                task.push(event);
             }
         }
     }
@@ -442,22 +447,22 @@ impl Drop for Runtime {
 
 // 同一次回报只投递给事务开始时已注册的实例。
 pub(in crate::runtime) struct Report {
-    recipients: Vec<Arc<Slot>>,
+    recipients: Vec<Arc<Task<Callback, plugin::Adapter>>>,
     cursor: axile_accounting::resident::EventCursor,
 }
 
 impl Report {
     pub(in crate::runtime) fn finish(self, book: &mut axile_accounting::resident::Resident) {
         let changes = book.finish_events(self.cursor);
-        for slot in &self.recipients {
-            let ready = match slot.api.contract() {
+        for task in &self.recipients {
+            let ready = match task.api.contract() {
                 None => {
                     book.account_reconciled() && changes.positions.values().all(Option::is_some)
                 }
                 Some(k) => book.positions_trusted() && changes.positions.get(k) != Some(&None),
             };
             if !ready {
-                slot.invalidate();
+                task.invalidate();
             }
         }
         let orders = changes
@@ -470,11 +475,11 @@ impl Report {
             .into_iter()
             .filter_map(|(k, p)| Some(Event::Position(Some((k, p?)))));
         for event in orders.chain(fills).chain(positions) {
-            if let Some(slot) = event
+            if let Some(task) = event
                 .symbol()
                 .and_then(|k| self.recipients.iter().find(|s| s.api.accepts(k)))
             {
-                slot.push(event);
+                task.push(event);
             }
         }
     }

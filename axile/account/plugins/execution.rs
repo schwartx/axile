@@ -2,24 +2,24 @@
 use super::*;
 use crate::runtime::execution::{
     driver::{ExecutionLeg, Run},
-    native::task::Task,
+    native::algorithm::Algorithm,
 };
 use axile_accounting::engine::{Action, Command, Notice};
 use std::collections::HashMap;
 
 impl Leg {
     fn poll(&self, inputs: Option<&Vec<(usize, &Notice)>>) -> Option<usize> {
-        let mut feed = self.feed.lock().unwrap();
+        let mut market = self.market.lock().unwrap();
         let mut plugin = self.plugin.lock().unwrap();
-        let task = plugin.as_mut()?;
+        let algorithm = plugin.as_mut()?;
         let mut rank = usize::MAX;
         for &(index, notice) in inputs.into_iter().flatten() {
-            if task.accept(notice) {
-                feed.forget(notice.ticket);
+            if algorithm.accept(notice) {
+                market.forget(notice.ticket);
                 rank = rank.min(index);
             }
         }
-        task.ready().then_some(rank)
+        algorithm.ready().then_some(rank)
     }
 }
 
@@ -85,16 +85,16 @@ impl Account {
 }
 
 impl Runtime {
-    fn launch(&self, run: Arc<Run>, id: u64) -> Result<(Arc<Leg>, Box<Task>)> {
+    fn launch(&self, run: Arc<Run>, id: u64) -> Result<(Arc<Leg>, Box<Algorithm>)> {
         run.trace_owner(id);
         let api = run.engine.driver().trading_api(&run.key, id)?;
-        let leg = Arc::new(Instance {
+        let leg = Arc::new(Task {
             api,
             clock: run.control.clock.clone(),
             wake: run.control.wake.clone(),
             host: ExecutionLeg {
                 run,
-                feed: Mutex::default(),
+                market: Mutex::default(),
             },
             plugin: Mutex::new(None),
         });
@@ -105,8 +105,8 @@ impl Runtime {
             }
             registry.tasks.insert(leg.symbol().into(), leg.clone());
         }
-        let task = leg.run.algorithms.start(&leg)?;
-        Ok((leg, Box::new(task)))
+        let algorithm = leg.run.algorithms.start(&leg)?;
+        Ok((leg, Box::new(algorithm)))
     }
 
     fn execute(
@@ -116,18 +116,18 @@ impl Runtime {
         starts: Vec<u64>,
     ) -> Result<()> {
         let resumed = ready.into_iter().map(|(_, leg)| {
-            let task = leg
+            let algorithm = leg
                 .take()
                 .ok_or_else(|| Error::internal("执行腿已被取走"))?;
-            Ok((leg, task))
+            Ok((leg, algorithm))
         });
         let starting = starts.into_iter().map(|id| self.launch(run.clone(), id));
         for item in resumed.chain(starting) {
-            let (leg, task) = item?;
+            let (leg, algorithm) = item?;
             let _trace = crate::runtime::trace::observe(run.engine.trace_leg(leg.id()));
-            let outcome = leg.resume(task, |task| {
-                let result = task.drive(&mut leg.as_ref(), Some((&leg.clock, leg.deadline())));
-                run.algorithms.save(leg.symbol(), task.memory.clone());
+            let outcome = leg.resume(algorithm, |algorithm| {
+                let result = algorithm.drive(&mut leg.as_ref(), Some((&leg.clock, leg.deadline())));
+                run.algorithms.save(leg.symbol(), algorithm.memory.clone());
                 result
             })?;
             if let Yield::Finished(issue) = outcome {
@@ -149,8 +149,8 @@ impl Runtime {
             .extract_if(.., |_, l| l.run.engine.owner == owner)
             .collect();
         for (_, leg) in retired {
-            if let Some(mut task) = leg.take() {
-                task.stop(&mut leg.as_ref());
+            if let Some(mut algorithm) = leg.take() {
+                algorithm.stop(&mut leg.as_ref());
             }
         }
     }
@@ -162,7 +162,7 @@ impl Runtime {
     pub(in crate::runtime) fn volume_lost(&self, trades: bool) {
         let legs: Vec<_> = self.registry().tasks.values().cloned().collect();
         for leg in legs {
-            leg.feed.lock().unwrap().volume_lost(trades);
+            leg.market.lock().unwrap().volume_lost(trades);
         }
     }
 }

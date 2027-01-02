@@ -1,7 +1,7 @@
 //! Shared plugin protocol for live execution and standalone simulation.
+pub mod algorithm;
 mod loader;
 mod router;
-pub mod task;
 use crate::runtime::{price::PriceData, Error, Result};
 use abi::*;
 use axile_accounting::engine::{Failure, OrderView, PositionView};

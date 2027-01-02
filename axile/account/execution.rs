@@ -3,7 +3,7 @@ mod commands;
 mod control;
 pub mod driver;
 pub mod executor;
-pub mod feed;
+pub mod market;
 pub mod native;
 pub mod output;
 pub(crate) mod planning;

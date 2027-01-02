@@ -10,7 +10,7 @@ impl State {
         committed: bool,
     ) -> Result<Option<Arc<Checkpoint>>> {
         let fired = if let Event::Timer { key, .. } = &input.event {
-            self.mailbox.queued_timers.remove(key);
+            self.queued_timers.remove(key);
             Some(key)
         } else {
             None
@@ -25,9 +25,9 @@ impl State {
                 input.event,
                 Event::Reconciled { .. } | Event::Paused | Event::Resumed
             );
-        let saved = Arc::make_mut(&mut self.checkpoint);
         if !context.timers.is_empty() {
-            let retained = saved
+            let retained = self
+                .checkpoint
                 .timers
                 .keys()
                 .filter(|k| Some(*k) != fired && !context.timers.contains_key(*k))
@@ -35,9 +35,9 @@ impl State {
             if retained + context.timers.values().filter(|t| t.is_some()).count() > CAPACITY {
                 return Err(Error::invalid("计时器数量超过上限"));
             }
-            self.mailbox
-                .discard_timers(|key| context.timers.contains_key(key));
+            self.discard_timers(|key| context.timers.contains_key(key));
         }
+        let saved = Arc::make_mut(&mut self.checkpoint);
         if let Some(key) = fired {
             saved.timers.remove(key);
         }
@@ -56,7 +56,7 @@ impl State {
     }
 }
 
-impl Slot {
+impl Task<Callback, plugin::Adapter> {
     pub(super) fn next_timers(
         &self,
         s: &mut State,
@@ -65,7 +65,7 @@ impl Slot {
     ) -> Option<i64> {
         let mut due = Vec::new();
         for (key, timer) in &s.checkpoint.timers {
-            if s.mailbox.queued_timers.contains(key) {
+            if s.queued_timers.contains(key) {
                 continue;
             }
             if timer.due_us <= now {
@@ -80,7 +80,7 @@ impl Slot {
         }
         due.sort();
         for (due_us, key, expired) in due {
-            s.mailbox.queued_timers.insert(key.clone());
+            s.queued_timers.insert(key.clone());
             self.enqueue(
                 s,
                 Event::Timer {

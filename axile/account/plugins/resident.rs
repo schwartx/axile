@@ -2,11 +2,7 @@
 //! A callback may trade only in the epoch in which its input was accepted.
 mod callback;
 mod checkpoint;
-mod mailbox;
 use super::*;
-use mailbox::Mailbox;
-
-pub(super) type Slot = Instance<Callback, plugin::Adapter>;
 
 pub(super) struct Callback {
     pub state: Mutex<State>,
@@ -42,7 +38,8 @@ pub(super) struct State {
     phase: Phase,
     fault: Option<String>,
     epoch: u64,
-    mailbox: Mailbox,
+    inbox: Inbox<Delivery>,
+    queued_timers: std::collections::BTreeSet<String>,
     barrier: u64,
     paused: bool,
     subscribed: bool,
@@ -52,6 +49,59 @@ pub(super) struct State {
     contracts: BTreeMap<String, Contract>,
     subscription_error: Option<String>,
     pub checkpoint: Arc<Checkpoint>,
+}
+
+impl Inbox<Delivery> {
+    // 回执可以跨多次回调继承原始信号。清理撤权记录时不能只看队头。
+    fn oldest_signal(&self) -> (u64, i64) {
+        self.queue
+            .iter()
+            .fold((u64::MAX, i64::MAX), |(seq, due), p| match &p.event {
+                Event::Receipt { permit: r, .. } => {
+                    (seq.min(r.sequence), due.min(r.due_us.unwrap_or(i64::MAX)))
+                }
+                _ => (seq.min(p.sequence), due),
+            })
+    }
+}
+
+impl State {
+    fn discard_timers(&mut self, cancel: impl Fn(&str) -> bool) {
+        self.inbox.queue.retain(|p| {
+            if let Event::Timer { key, .. } = &p.event {
+                if cancel(key) {
+                    self.queued_timers.remove(key);
+                    return false;
+                }
+            }
+            true
+        });
+    }
+}
+
+impl Task<Callback, plugin::Adapter> {
+    fn enqueue(&self, s: &mut State, event: Event, now: i64) {
+        if !s.live() {
+            return;
+        }
+        let inbox = &mut s.inbox;
+        if inbox.queue.len() >= CAPACITY || inbox.sequence == u64::MAX {
+            self.retire(s, Some("事件积压超限，需核对账本并从检查点重建".into()));
+            return;
+        }
+        let first = inbox.push(Delivery {
+            epoch: match &event {
+                Event::Receipt { permit, .. } if permit.epoch != 0 => permit.epoch,
+                _ => s.epoch,
+            },
+            sequence: inbox.sequence + 1,
+            time_us: now,
+            event,
+        });
+        if first {
+            self.signal();
+        }
+    }
 }
 
 impl State {
@@ -64,7 +114,8 @@ impl State {
             phase: Phase::Reconciling,
             fault: None,
             epoch: 1,
-            mailbox: Mailbox {
+            queued_timers: Default::default(),
+            inbox: Inbox {
                 sequence: checkpoint.processed,
                 ..Default::default()
             },
@@ -107,7 +158,7 @@ impl State {
     }
 }
 
-impl Slot {
+impl Task<Callback, plugin::Adapter> {
     // 推迟截止时间沿用旧唤醒。仅更早的任务需要打断账户时钟。
     fn wake_by(&self, s: &mut State, at: i64) {
         if s.wake_at.is_none_or(|next| at < next) {
@@ -131,7 +182,7 @@ impl Slot {
 
     pub fn withdraw(&self, symbol: &str, cutoff: i64) {
         let mut s = self.state.lock().unwrap();
-        let seq = s.mailbox.sequence;
+        let seq = s.inbox.sequence;
         s.prune = true;
         s.contracts
             .entry(symbol.into())
@@ -148,7 +199,7 @@ impl Slot {
             return Err(Error::unavailable("订阅请求已过期"));
         }
         let now = self.clock.time_us();
-        let seq = s.mailbox.sequence;
+        let seq = s.inbox.sequence;
         for key in symbols {
             if !add && !s.contracts.contains_key(&key) {
                 continue;
@@ -190,8 +241,8 @@ impl Slot {
         Health {
             generation: self.api.owner().instance.get(),
             phase: s.phase,
-            depth: s.mailbox.queue.len(),
-            peak: s.mailbox.peak,
+            depth: s.inbox.queue.len(),
+            peak: s.inbox.peak,
             last_quote_us: s.contracts.values().filter_map(|q| q.last_us).max(),
             subscriptions: s.symbols(),
             subscribed: s.subscribed,
@@ -225,7 +276,8 @@ impl Slot {
         s.fault = fault;
         s.subscribed = false;
         s.contracts.clear();
-        s.mailbox.clear();
+        s.inbox.queue.clear();
+        s.queued_timers.clear();
         self.dirty.notify_one();
         self.wake.notify_one();
     }
@@ -249,13 +301,11 @@ impl Slot {
         self.retire(&mut self.state.lock().unwrap(), None);
     }
     fn dispatch(self: Arc<Self>, plugin: Box<plugin::Adapter>) {
-        let result = self.resume(plugin, |p| {
-            crate::runtime::execution::native::task::run_ready(|| self.deliver(p))
-        });
+        let result = self.resume(plugin, |p| self.drive(p));
         let mut s = self.state.lock().unwrap();
         if let Err(e) = result {
             self.retire(&mut s, Some(e.message));
-        } else if !s.mailbox.queue.is_empty() {
+        } else if !s.inbox.queue.is_empty() {
             // 交还插件之前可能已收到下一帧，此时入队通知可能已被消费。
             self.wake.notify_one();
         }
@@ -281,7 +331,7 @@ impl Slot {
             let since = q.last_us.unwrap_or(due.saturating_sub(QUOTE_TIMEOUT_US));
             if next.is_none_or(|(start, ..)| start.timestamp_micros() > since) {
                 if q.last_us.is_some() {
-                    q.revoke(s.mailbox.sequence, due.saturating_sub(1));
+                    q.revoke(s.inbox.sequence, due.saturating_sub(1));
                     self.revoked.notify_waiters();
                 }
                 q.stale_at = next
@@ -290,7 +340,7 @@ impl Slot {
             }
         }
         if self.api.contract().is_none() {
-            q.revoke(s.mailbox.sequence, now);
+            q.revoke(s.inbox.sequence, now);
             self.revoked.notify_waiters();
         } else {
             q.last_us = None;
@@ -398,7 +448,7 @@ impl Slot {
         }
         // A queued timer hasn't run yet. Re-evaluate its original cutoff
         // after reconciliation instead of firing during the outage.
-        s.mailbox.discard_timers(|_| true);
+        s.discard_timers(|_| true);
     }
 
     pub fn restore(&self, book: &axile_accounting::resident::Resident) -> bool {
@@ -446,7 +496,7 @@ impl Slot {
             },
             now,
         );
-        s.barrier = s.mailbox.sequence;
+        s.barrier = s.inbox.sequence;
         self.wake_by(&mut s, now);
         true
     }
@@ -477,7 +527,7 @@ impl Slot {
         if let Some(at) = self.update_timers(&mut s, self.clock.time_us()) {
             *next = Some(next.map_or(at, |n| n.min(at)));
         }
-        if s.mailbox.queue.is_empty() {
+        if s.inbox.queue.is_empty() {
             return None;
         }
         let plugin = self.take()?;

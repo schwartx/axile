@@ -1,4 +1,4 @@
-use super::{Account, Error, Result, Slot};
+use super::{plugin, Account, Callback, Error, Result, Task};
 use crate::runtime::{broker::Broker, Topic};
 use axile_accounting::{resident::Key, session::OrderMetadata};
 use axile_storage::resident as store;
@@ -32,7 +32,7 @@ impl Account {
     // 一次维护只补查一次同一委托。先认领已知订单，再合并账本缺口和本地缺单。
     pub(super) fn repair_resident_orders(
         &self,
-        recovering: &[&Slot],
+        recovering: &[&Task<Callback, plugin::Adapter>],
         broker: &Broker,
         retiring: bool,
     ) -> Result<bool> {

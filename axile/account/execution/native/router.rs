@@ -1,6 +1,6 @@
 use super::{
     abi::Request,
-    task::{condition, Execution, Task},
+    algorithm::{condition, Algorithm, Execution},
     Plan,
 };
 use crate::runtime::{
@@ -43,14 +43,14 @@ impl Execution for &Leg {
             .trades(&self.run.engine.driver(), &self.run.engine.ledger.lock(), h)?)
     }
     fn open_stream(&mut self) -> Result<u64> {
-        Ok(self.feed.lock().unwrap().open_stream())
+        Ok(self.market.lock().unwrap().open_stream())
     }
     fn close_stream(&mut self, id: u64) -> Result<()> {
-        self.feed.lock().unwrap().close_stream(id);
+        self.market.lock().unwrap().close_stream(id);
         Ok(())
     }
     fn pop_quote(&mut self, id: u64) -> Result<PriceData> {
-        self.feed
+        self.market
             .lock()
             .unwrap()
             .pop_quote(id)
@@ -58,12 +58,12 @@ impl Execution for &Leg {
     }
     fn market_trade(&mut self) -> Result<Option<(i64, f64, f64, bool)>> {
         enable_market(self)?;
-        Ok(self.feed.lock().unwrap().pop_trade())
+        Ok(self.market.lock().unwrap().pop_trade())
     }
     fn volume(&mut self) -> Result<f64> {
         loop {
             let observation = self
-                .feed
+                .market
                 .lock()
                 .unwrap()
                 .volume(self)
@@ -73,7 +73,7 @@ impl Execution for &Leg {
             }
             self.run
                 .require_market_trades(self.symbol())
-                .inspect_err(|_| self.feed.lock().unwrap().abort_volume())?;
+                .inspect_err(|_| self.market.lock().unwrap().abort_volume())?;
         }
     }
     fn quote(&mut self) -> Result<PriceData> {
@@ -81,7 +81,7 @@ impl Execution for &Leg {
         if account.plugin.manifest["signal"] == true {
             self.run.refresh_signal_quote(self.symbol())?
         }
-        let data = self.feed.lock().unwrap().latest(self);
+        let data = self.market.lock().unwrap().latest(self);
         if let Some(reason) =
             Validation::new(&account).error(self.symbol(), data.as_ref(), "sizing")
         {
@@ -90,9 +90,9 @@ impl Execution for &Leg {
         data.ok_or_else(|| Error::blocked("COMMON.MARKET_DATA.UNAVAILABLE", "缺少行情快照"))
     }
     fn send(&mut self, intent: Intent, deadline: Option<f64>, q: Option<PriceData>) -> Result<u64> {
-        // 在放开 Feed 前把本次委托的决策快照绑定到票据。
+        // 在放开 Market 前把本次委托的决策快照绑定到票据。
         let engine = &self.run.engine;
-        let mut feed = self.feed.lock().unwrap();
+        let mut market = self.market.lock().unwrap();
         let ticket = self.api.request(
             &mut engine.driver(),
             &mut engine.ledger.lock(),
@@ -100,17 +100,17 @@ impl Execution for &Leg {
             deadline,
         )?;
         if let Some(quote) = q {
-            feed.remember(ticket, quote);
+            market.remember(ticket, quote);
         }
         Ok(ticket)
     }
     fn withdraw(&mut self, ticket: u64) {
         self.api.withdraw(&mut self.run.engine.driver(), ticket);
-        self.feed.lock().unwrap().forget(ticket);
+        self.market.lock().unwrap().forget(ticket);
     }
     fn watch(&mut self, r: &Request) -> Result<Watch> {
         // Check readiness and register the wait under the same locks.
-        let feed = self.feed.lock().unwrap();
+        let market = self.market.lock().unwrap();
         let mut driver = self.run.engine.driver();
         let mut book = self.run.engine.ledger.lock();
         let now = self
@@ -125,9 +125,9 @@ impl Execution for &Leg {
             condition(
                 r,
                 if r.op == super::abi::MARKET_TRADE {
-                    feed.market_ready()
+                    market.market_ready()
                 } else {
-                    feed.quote_ready((r.stream != 0).then_some(r.stream))
+                    market.quote_ready((r.stream != 0).then_some(r.stream))
                 },
             ),
             r.deadline(),
@@ -155,10 +155,10 @@ fn position(leg: &Leg) -> Result<(bool, PositionView)> {
 }
 
 fn enable_market(leg: &Leg) -> Result<()> {
-    if leg.feed.lock().unwrap().open_market() {
+    if leg.market.lock().unwrap().open_market() {
         leg.run
             .require_market_trades(leg.symbol())
-            .inspect_err(|_| leg.feed.lock().unwrap().close_market())?;
+            .inspect_err(|_| leg.market.lock().unwrap().close_market())?;
     }
     Ok(())
 }
@@ -182,7 +182,7 @@ impl Plans {
         self.plans.lock().unwrap().insert(symbol.into(), plan);
         Ok(exercise)
     }
-    pub(in crate::runtime) fn start(&self, mut leg: &Leg) -> Result<Task> {
+    pub(in crate::runtime) fn start(&self, mut leg: &Leg) -> Result<Algorithm> {
         let plan = self.plans.lock().unwrap().get(leg.symbol()).cloned();
         let Some(plan) = plan else {
             return Err(Error::invalid("算法插件尚未准备"));
@@ -196,7 +196,7 @@ impl Plans {
         let inputs = &leg.run.inputs;
         let rules = pricing::rules(inputs.trade_rules.get(leg.symbol()), inputs.quantity);
         let (direct, setup) = position(leg)?;
-        let mut task = Task::start(
+        let mut task = Algorithm::start(
             plan,
             leg.symbol(),
             &serde_json::to_vec(&rules)?,

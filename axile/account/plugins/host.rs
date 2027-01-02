@@ -59,7 +59,7 @@ impl Assignment {
 
 pub(super) struct Entry {
     pub(super) assignment: Arc<Assignment>,
-    pub(super) slot: Option<Arc<Slot>>,
+    pub(super) task: Option<Arc<Task<Callback, plugin::Adapter>>>,
     failed: Option<Health>,
     error: Option<String>,
 }
@@ -67,14 +67,14 @@ pub(super) struct Entry {
 impl Entry {
     fn stop(&mut self) {
         // 已开始的回调可能仍然持有实例。解除绑定时同步撤权。
-        if let Some(slot) = self.slot.take() {
-            slot.stop();
+        if let Some(task) = self.task.take() {
+            task.stop();
         }
     }
-    fn take_failure(&mut self) -> Option<Arc<Slot>> {
-        let slot = self.slot.take_if(|s| !s.live())?;
-        self.failed = Some(slot.health());
-        Some(slot)
+    fn take_failure(&mut self) -> Option<Arc<Task<Callback, plugin::Adapter>>> {
+        let task = self.task.take_if(|s| !s.live())?;
+        self.failed = Some(task.health());
+        Some(task)
     }
 }
 
@@ -106,7 +106,7 @@ impl Runtime {
         self.registry().bindings.get(&a.symbol).is_some_and(|e| {
             !e.assignment.retiring
                 && e.assignment.owner == a.owner
-                && e.slot
+                && e.task
                     .as_ref()
                     .is_some_and(|h| h.api.owner().instance.get() == generation && h.live())
         })
@@ -119,8 +119,8 @@ impl Runtime {
             .values_mut()
             .filter_map(Entry::take_failure)
             .collect();
-        for slot in failed {
-            slot.report_failure();
+        for task in failed {
+            task.report_failure();
         }
     }
 
@@ -296,9 +296,9 @@ impl Account {
             let mut entries = self.plugins.registry();
             self.require_active()?;
             let conflict = match d.mode {
-                Mode::Portfolio => entries.slot("").is_some_and(|s| s.live()),
+                Mode::Portfolio => entries.task("").is_some_and(|s| s.live()),
                 Mode::Strategy => entries
-                    .slots()
+                    .residents()
                     .any(|s| s.api.contract().is_some() && s.live()),
             };
             if conflict {
@@ -306,7 +306,7 @@ impl Account {
             }
             let entry = entries.bindings.entry(symbol).or_insert_with(|| Entry {
                 assignment: Arc::new(assignment),
-                slot: None,
+                task: None,
                 failed: None,
                 error: None,
             });
@@ -314,8 +314,8 @@ impl Account {
                 continue;
             }
             entry.take_failure();
-            if let Some(slot) = entry.slot.as_ref() {
-                slot.pause(binding.paused)?;
+            if let Some(task) = entry.task.as_ref() {
+                task.pause(binding.paused)?;
                 continue;
             }
             if entry.failed.is_some() {
@@ -332,8 +332,8 @@ impl Account {
                 batch.clone(),
             );
             match self.resident_instance(checkpoint, plugin) {
-                Ok(slot) => {
-                    entry.slot = Some(slot);
+                Ok(task) => {
+                    entry.task = Some(task);
                     entry.error = None;
                 }
                 Err(e) => entry.error = Some(e.message),
@@ -360,7 +360,7 @@ impl Account {
                     "symbol": symbol, "plugin": binding.plugin,
                     "owner": entry.map(|e| &e.assignment.owner),
                     "base": entry.and_then(|e| e.assignment.base.as_ref()),
-                    "health": entry.and_then(|e| e.slot.as_ref().map(|s|s.health()).or_else(||e.failed.clone())),
+                    "health": entry.and_then(|e| e.task.as_ref().map(|s|s.health()).or_else(||e.failed.clone())),
                     "error": waiting.get(symbol).map(String::as_str).or_else(|| entry.and_then(|e| {
                         match (e.assignment.retiring, e.assignment.base.is_some()) {
                             (true, true) => Some("清仓已撤回增强权限，等待核清委托与持仓"),

@@ -48,7 +48,7 @@ impl Delivery {
     }
 }
 
-impl Slot {
+impl Task<Callback, plugin::Adapter> {
     pub fn report_failure(&self) {
         let health = self.health();
         if let Some(reason) = health.fault {

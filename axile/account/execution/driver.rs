@@ -45,11 +45,11 @@ pub struct Forms {
     pub default_notification: String,
 }
 
-pub type Leg = crate::runtime::plugins::Instance<ExecutionLeg, super::native::task::Task>;
+pub type Leg = crate::runtime::plugins::Task<ExecutionLeg, super::native::algorithm::Algorithm>;
 
 pub struct ExecutionLeg {
     pub run: Arc<Run>,
-    pub feed: Mutex<super::feed::Feed>,
+    pub market: Mutex<super::market::Market>,
 }
 
 impl Run {

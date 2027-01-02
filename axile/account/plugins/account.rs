@@ -18,7 +18,7 @@ impl Account {
                 next = None;
                 ready.extend(
                     self.plugins
-                        .slots()
+                        .residents()
                         .into_iter()
                         .filter_map(|s| s.poll(&mut next)),
                 );
@@ -37,25 +37,26 @@ impl Account {
     fn sync_plugins(&self) -> Result<bool> {
         let runtime = &self.plugins;
         runtime.collect_failures();
-        let slots = runtime.slots();
+        let residents = runtime.residents();
         // Even the last instance has a depth lease to release.
         let before = runtime.revision.load(Ordering::Acquire);
-        let recovering: Vec<_> = slots
+        let recovering: Vec<_> = residents
             .iter()
             .map(Arc::as_ref)
             .filter(|s| s.phase() == Phase::Reconciling)
             .collect();
-        let (broker, market) = if self.conditional.has_active() || slots.iter().any(|s| s.live()) {
-            let (broker, state) = self.subscription_broker(
-                recovering.iter().any(|s| s.initializing()),
-                !recovering.is_empty() || self.conditional.has_active(),
-            )?;
-            (broker, state.market_available())
-        } else if let Ok(broker) = self.broker() {
-            (broker, true)
-        } else {
-            return Ok(false);
-        };
+        let (broker, market) =
+            if self.conditional.has_active() || residents.iter().any(|s| s.live()) {
+                let (broker, state) = self.subscription_broker(
+                    recovering.iter().any(|s| s.initializing()),
+                    !recovering.is_empty() || self.conditional.has_active(),
+                )?;
+                (broker, state.market_available())
+            } else if let Ok(broker) = self.broker() {
+                (broker, true)
+            } else {
+                return Ok(false);
+            };
         // 行情断开时先撤权，交易连接仍可补查已发出的委托。订阅恢复前不能重新授权。
         let revision = if market {
             self.apply_depth(&mut self.subscriptions.lock().unwrap(), false)
@@ -82,10 +83,10 @@ impl Account {
         }
         let mut pending = false;
         // 只恢复本轮实际核对过的实例。核对期间新失效的实例已请求下一轮恢复。
-        for slot in recovering {
-            let contract = slot.api.contract();
+        for task in recovering {
+            let contract = task.api.contract();
             let blocked = contract.map_or(!waiting.is_empty(), |k| waiting.contains_key(k));
-            if blocked || read_only.check(contract).is_err() || !slot.restore(&book) {
+            if blocked || read_only.check(contract).is_err() || !task.restore(&book) {
                 pending = true;
             }
         }

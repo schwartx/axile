@@ -56,7 +56,12 @@ impl Adapter {
         Ok(())
     }
 
-    fn payload(&self, a: &Account, event: &Delivery, slot: &Slot) -> (&'static str, Value) {
+    fn payload(
+        &self,
+        a: &Account,
+        event: &Delivery,
+        task: &Task<Callback, plugin::Adapter>,
+    ) -> (&'static str, Value) {
         match &event.event {
             Event::Reconciled {
                 day,
@@ -65,7 +70,7 @@ impl Adapter {
                 open,
             } => {
                 // 同一实例串行消费，在交付时读取前一回调已提交的检查点。
-                let checkpoint = slot.state.lock().unwrap().checkpoint.clone();
+                let checkpoint = task.state.lock().unwrap().checkpoint.clone();
                 let book = a.ledger.lock();
                 let orders = open
                     .iter()
@@ -107,7 +112,7 @@ impl Adapter {
         if self.instance.is_none() && !matches!(event.event, Event::Reconciled { .. }) {
             return Ok(());
         }
-        let commands = ctx.slot.invoke(|deadline| {
+        let commands = ctx.task.invoke(|deadline| {
             self.load(a)?;
             if matches!(
                 event.event,
@@ -118,7 +123,7 @@ impl Adapter {
             ) {
                 a.notify(Topic::Basic);
             }
-            let (kind, data) = self.payload(a, event, &ctx.slot);
+            let (kind, data) = self.payload(a, event, &ctx.task);
             let message = json!({
                 "kind": kind, "data": data, "sequence": event.sequence, "time_us": event.time_us,
                 "symbol": event.event.symbol().unwrap_or(&self.assignment.symbol),
@@ -190,11 +195,11 @@ impl Adapter {
                 }
                 Command::Fail { message } => return Err(Error::invalid(message)),
                 command => {
-                    let quote = ctx.slot.quote(target);
+                    let quote = ctx.task.quote(target);
                     let mut permit = ctx.permit.clone();
                     permit.target = Some(target.clone());
                     let mut port = Port {
-                        api: &ctx.slot.api,
+                        api: &ctx.task.api,
                         symbol: target,
                         account: a,
                         assignment: &self.assignment,
@@ -209,11 +214,11 @@ impl Adapter {
                     };
                     let reply = match command {
                         Command::Subscribe { symbols } => ctx
-                            .slot
+                            .task
                             .subscribe(symbols, true, event.epoch)
                             .map(|v| json!({"subscriptions":v})),
                         Command::Unsubscribe { symbols } => ctx
-                            .slot
+                            .task
                             .subscribe(symbols, false, event.epoch)
                             .map(|v| json!({"subscriptions":v})),
                         cmd => port.execute(cmd),
@@ -226,7 +231,7 @@ impl Adapter {
                             json!({"ok":false,"code":e.reason(),"message":e.message,"accepted":e.details["accepted"]})
                         }
                     };
-                    ctx.slot.push(Event::Receipt {
+                    ctx.task.push(Event::Receipt {
                         request_id: id,
                         result,
                         permit: port.permit,

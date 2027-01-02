@@ -1,7 +1,11 @@
 //! 插件挂起时由实例持有，运行时只归当前消费者。插件调用期间不持锁。
 use super::*;
 
-pub struct Instance<H, P> {
+pub enum Yield {
+    Pending,
+    Finished(Option<axile_accounting::engine::Failure>),
+}
+pub struct Task<H, P> {
     pub api: TradingApi,
     pub(super) clock: Arc<Clock>,
     pub(super) wake: Arc<Notify>,
@@ -9,14 +13,14 @@ pub struct Instance<H, P> {
     pub(super) plugin: Mutex<Option<Box<P>>>,
 }
 
-impl<H, P> std::ops::Deref for Instance<H, P> {
+impl<H, P> std::ops::Deref for Task<H, P> {
     type Target = H;
     fn deref(&self) -> &H {
         &self.host
     }
 }
 
-impl<H, P> Instance<H, P> {
+impl<H, P> Task<H, P> {
     pub(super) fn take(&self) -> Option<Box<P>> {
         self.plugin.lock().unwrap().take()
     }

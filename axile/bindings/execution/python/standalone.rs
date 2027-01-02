@@ -27,7 +27,7 @@ pub(super) struct StandaloneExecution {
     tick: f64,
     pending: Option<Command>,
     plan: Option<Arc<native::Plan>>,
-    task: Option<std::sync::Mutex<Task>>,
+    task: Option<std::sync::Mutex<Algorithm>>,
 }
 
 #[pymethods]
@@ -141,7 +141,7 @@ impl StandaloneExecution {
                 .driver
                 .strategy_position(&self.ledger.lock(), RUN, self.leg)
                 .map_err(error)?;
-            Task::start(plan, &symbol, b"{}", self.tick, position).map_err(to_py)?
+            Algorithm::start(plan, &symbol, b"{}", self.tick, position).map_err(to_py)?
         };
         let result = task
             .drive(
@@ -367,8 +367,9 @@ use axile_core::runtime::{
     execution::native::{
         self,
         abi::Request,
-        task::{self, Execution, Task, Yield},
+        algorithm::{self, Algorithm, Execution},
     },
+    plugins::Yield,
     price::PriceData,
     Result as HostResult,
 };
@@ -499,7 +500,7 @@ impl Execution for Replay<'_, '_> {
             &mut x.ledger.lock(),
             RUN,
             x.leg,
-            task::condition(r, unread),
+            algorithm::condition(r, unread),
             r.deadline(),
             Some(self.now),
         )?)

@@ -1,12 +1,13 @@
 //! Identical request dispatch in the account and the replay workbench.
 //! Only the owner can select the ledger, leg, time and quote evidence.
 use super::{abi::*, failure, order, progress, receipt, Action, Instance, Plan};
+use crate::runtime::plugins::{run_ready, Inbox, Yield};
 use crate::runtime::{price::PriceData, Error, Result};
 use axile_accounting::activity::TradeRow;
 use axile_accounting::engine::{Failure, Intent, OrderView, PositionView, Watch};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashSet},
     sync::Arc,
 };
 
@@ -41,32 +42,15 @@ enum Payload {
     Data(Value),
     Quote(Box<PriceData>),
 }
-pub struct Task {
+pub struct Algorithm {
     instance: Instance,
     event: Event,
-    ready: VecDeque<(Event, Payload)>,
+    inbox: Inbox<(Event, Payload)>,
     pending: BTreeMap<u64, Event>, // driver ticket -> response envelope
     streams: HashSet<u64>,
     pub memory: Value,
 }
-pub enum Yield {
-    Pending,
-    Finished(Option<Failure>),
-}
-// 一次只消费一个输入。同步产生的新输入继续交付，直到挂起、结束或失败。
-pub(in crate::runtime) fn run_ready(
-    mut step: impl FnMut() -> Result<Option<Yield>>,
-) -> Result<Yield> {
-    use std::panic::{catch_unwind, AssertUnwindSafe};
-    catch_unwind(AssertUnwindSafe(|| loop {
-        if let Some(outcome) = step()? {
-            return Ok(outcome);
-        }
-    }))
-    .unwrap_or_else(|_| Err(Error::internal("插件异常退出")))
-}
-
-impl Task {
+impl Algorithm {
     pub fn start(
         plan: Arc<Plan>,
         symbol: &str,
@@ -82,7 +66,7 @@ impl Task {
         let plan_info = plan.identity.clone();
         Ok(Self {
             instance: Instance::new(plan, symbol, rules)?,
-            ready: VecDeque::from([(event, Payload::Data(plan_info))]),
+            inbox: Inbox::first((event, Payload::Data(plan_info))),
             pending: BTreeMap::new(),
             event,
             streams: HashSet::new(),
@@ -95,7 +79,7 @@ impl Task {
         direct: bool,
     ) -> Result<()> {
         self.instance.register(leg.run.control.wake.clone());
-        if let Some((_, Payload::Data(meta))) = self.ready.front_mut() {
+        if let Some((_, Payload::Data(meta))) = self.inbox.queue.front_mut() {
             meta["direct"] = json!(direct);
             meta["leg"] = json!(leg.id());
             meta["stock_session"] = json!(leg
@@ -116,7 +100,7 @@ impl Task {
             .as_ref()
             .is_some_and(|w| w.1.pending.swap(false, std::sync::atomic::Ordering::AcqRel))
         {
-            self.ready.push_back((
+            self.inbox.push((
                 Event {
                     op: WAKE,
                     ..Default::default()
@@ -124,7 +108,7 @@ impl Task {
                 Payload::Data(Value::Null),
             ));
         }
-        !self.ready.is_empty()
+        !self.inbox.queue.is_empty()
     }
     pub fn tickets(&self) -> impl Iterator<Item = u64> + '_ {
         self.pending.keys().copied()
@@ -142,7 +126,7 @@ impl Task {
         if let Some(f) = &n.error {
             failure(&mut event, f);
         }
-        self.ready.push_back((
+        self.inbox.push((
             event,
             Payload::Data(n.trade.as_ref().map_or(Value::Null, trade)),
         ));
@@ -157,7 +141,7 @@ impl Task {
             let _ = host.close_stream(id);
         }
         self.pending.clear();
-        self.ready.clear();
+        self.inbox.queue.clear();
         self.instance.quotes.clear();
     }
     fn withdraw(&mut self, host: &mut impl Execution, id: u64) {
@@ -169,8 +153,13 @@ impl Task {
         if let Some(ticket) = ticket {
             self.pending.remove(&ticket);
             host.withdraw(ticket);
-        } else if let Some(index) = self.ready.iter().position(|(e, _)| e.request_id == id) {
-            let (event, _) = self.ready.remove(index).unwrap();
+        } else if let Some(index) = self
+            .inbox
+            .queue
+            .iter()
+            .position(|(e, _)| e.request_id == id)
+        {
+            let (event, _) = self.inbox.queue.remove(index).unwrap();
             if event.op == STREAM_OPEN && self.streams.remove(&event.stream) {
                 let _ = host.close_stream(event.stream);
             }
@@ -182,58 +171,64 @@ impl Task {
         deadline: Option<(&crate::runtime::clock::Clock, i64)>,
     ) -> Result<Yield> {
         let mut budget = 4096usize;
-        let result = run_ready(|| {
-            let Some((mut event, payload)) = self.ready.pop_front() else {
-                if self.pending.is_empty() && !self.instance.armed {
-                    return Err(Error::invalid("插件没有挂起请求且未结束"));
-                }
-                return Ok(Some(Yield::Pending));
-            };
-            let mut data = match payload {
-                Payload::Data(v) => v,
-                Payload::Quote(q) => self.snapshot(&mut event, *q),
-            };
-            event.more = (!self.ready.is_empty()).into();
-            event.now = host.now();
-            if event.code[0] == 0 && text(&event.status) == "ready" {
-                if let Err(err) = self.read_ready(host, &mut event, &mut data) {
-                    if err.interrupts_execution() {
-                        return Err(err);
-                    }
-                    failure(&mut event, &Failure::from(&err));
-                }
-            }
-            let bytes = if data.is_null() {
-                Vec::new()
-            } else {
-                serde_json::to_vec(&data)?
-            };
-            let actions = self.instance.step(&event, &bytes, deadline)?;
-            budget = budget
-                .checked_sub(actions.len())
-                .ok_or_else(|| Error::invalid("插件连续同步请求超限"))?;
-            for action in actions {
-                match action {
-                    Action::Withdraw(id) => self.withdraw(host, id),
-                    Action::Submit(mut r, input, quote) => {
-                        if r.op == FINISH {
-                            self.instance.finished = true;
-                            return Ok(Some(Yield::Finished((r.code[0] != 0).then(|| Failure {
-                                code: text(&r.code).into(),
-                                message: text(&r.message).into(),
-                                blocked: r.blocked != 0,
-                                retry_after: (r.has_retry_after != 0).then_some(r.retry_after),
-                            }))));
+        let result = run_ready(
+            self,
+            |task| task.inbox.pop(),
+            |task, (mut event, payload)| {
+                let mut data = match payload {
+                    Payload::Data(v) => v,
+                    Payload::Quote(q) => task.snapshot(&mut event, *q),
+                };
+                event.more = (!task.inbox.queue.is_empty()).into();
+                event.now = host.now();
+                if event.code[0] == 0 && text(&event.status) == "ready" {
+                    if let Err(err) = task.read_ready(host, &mut event, &mut data) {
+                        if err.interrupts_execution() {
+                            return Err(err);
                         }
-                        self.issue(host, &mut r, input, quote)?;
+                        failure(&mut event, &Failure::from(&err));
                     }
                 }
+                let bytes = if data.is_null() {
+                    Vec::new()
+                } else {
+                    serde_json::to_vec(&data)?
+                };
+                let actions = task.instance.step(&event, &bytes, deadline)?;
+                budget = budget
+                    .checked_sub(actions.len())
+                    .ok_or_else(|| Error::invalid("插件连续同步请求超限"))?;
+                for action in actions {
+                    match action {
+                        Action::Withdraw(id) => task.withdraw(host, id),
+                        Action::Submit(mut r, input, quote) => {
+                            if r.op == FINISH {
+                                task.instance.finished = true;
+                                return Ok(Some(Yield::Finished((r.code[0] != 0).then(|| {
+                                    Failure {
+                                        code: text(&r.code).into(),
+                                        message: text(&r.message).into(),
+                                        blocked: r.blocked != 0,
+                                        retry_after: (r.has_retry_after != 0)
+                                            .then_some(r.retry_after),
+                                    }
+                                }))));
+                            }
+                            task.issue(host, &mut r, input, quote)?;
+                        }
+                    }
+                }
+                Ok(None)
+            },
+        );
+        let result = match result {
+            Ok(Yield::Pending) if self.pending.is_empty() && !self.instance.armed => {
+                Err(Error::invalid("插件没有挂起请求且未结束"))
             }
-            Ok(None)
-        });
-        if !matches!(result, Ok(Yield::Pending)) {
-            self.stop(host);
-        }
+            Ok(Yield::Pending) => return result,
+            other => other,
+        };
+        self.stop(host);
         result
     }
     fn read_ready(
@@ -312,20 +307,8 @@ impl Task {
             retry_after: -1.,
             ..Default::default()
         };
-        let mut data = Value::Null;
-        let result = if r.op == QUOTE {
-            match host.quote() {
-                Ok(price) => {
-                    self.ready
-                        .push_back((self.event, Payload::Quote(Box::new(price))));
-                    return Ok(());
-                }
-                Err(e) => Err(e),
-            }
-        } else {
-            self.dispatch(host, r, input, quote, &mut data)
-        };
-        match result {
+        let mut payload = Payload::Data(Value::Null);
+        match self.dispatch(host, r, input, quote, &mut payload) {
             Ok(Some(ticket)) => {
                 self.pending.insert(ticket, self.event);
                 return Ok(());
@@ -334,7 +317,7 @@ impl Task {
             Err(err) if err.interrupts_execution() => return Err(err),
             Err(err) => failure(&mut self.event, &Failure::from(&err)),
         }
-        self.ready.push_back((self.event, Payload::Data(data)));
+        self.inbox.push((self.event, payload));
         Ok(())
     }
     fn dispatch(
@@ -343,11 +326,12 @@ impl Task {
         r: &mut Request,
         input: Value,
         quote: Option<Box<PriceData>>,
-        data: &mut Value,
+        data: &mut Payload,
     ) -> Result<Option<u64>> {
         let e = &mut self.event;
         match r.op {
             CLOCK => (),
+            QUOTE => *data = Payload::Quote(Box::new(host.quote()?)),
             EXERCISE if self.instance.plan.exercise => {
                 let (action, qty, check, interval) =
                     serde_json::from_value(input["request"].clone())?;
@@ -369,15 +353,17 @@ impl Task {
                 if !input.is_null() {
                     self.memory = input;
                 }
-                *data = self.memory.clone();
+                *data = Payload::Data(self.memory.clone());
             }
-            ORDERS => *data = json!(host.orders()?),
+            ORDERS => *data = Payload::Data(json!(host.orders()?)),
             TRADES => {
                 let handle = (r.handle != 0).then_some(r.handle);
                 if let Some(h) = handle {
                     host.order(h)?;
                 }
-                *data = Value::Array(host.trades(handle)?.iter().map(trade).collect());
+                *data = Payload::Data(Value::Array(
+                    host.trades(handle)?.iter().map(trade).collect(),
+                ));
             }
             VOLUME => {
                 e.volume = host.volume()?;
@@ -391,7 +377,7 @@ impl Task {
                 if self
                     .pending
                     .values()
-                    .chain(self.ready.iter().map(|(e, _)| e))
+                    .chain(self.inbox.queue.iter().map(|(e, _)| e))
                     .any(|e| e.op == WAIT_QUOTE && e.stream == r.stream)
                 {
                     return Err(Error::invalid("请先撤回该行情流的挂起请求"));
@@ -405,7 +391,7 @@ impl Task {
             ORDER => {
                 let row = host.order(r.handle)?;
                 if r.details != 0 {
-                    *data = json!(row.0);
+                    *data = Payload::Data(json!(row.0));
                 }
                 order(e, &row);
             }
@@ -487,7 +473,7 @@ impl Task {
                     Watch::Ready(status, t) => {
                         receipt(e, status, 0, t.as_deref());
                         if let Some(t) = t {
-                            *data = trade(&t);
+                            *data = Payload::Data(trade(&t));
                         }
                     }
                     Watch::Pending(ticket) => return Ok(Some(ticket)),

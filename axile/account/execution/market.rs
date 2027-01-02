@@ -1,8 +1,9 @@
 //! 交易算法订阅的逐笔行情与决策快照。
 use super::driver::Leg;
+use crate::runtime::plugins::Inbox;
 use crate::runtime::price::PriceData;
 use axile_accounting::engine::TradingEvent;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 type MarketTrade = (i64, f64, f64, bool);
 
@@ -50,12 +51,14 @@ impl Volume {
 
 // 最新盘口由账户保存。仅逐帧消费者保留队列，行情与决策证据共享不可变快照。
 #[derive(Default)]
-pub struct Feed {
+pub struct Market {
     unread: bool,
     volume: Volume,
     serial: u64,
-    streams: HashMap<u64, VecDeque<Arc<PriceData>>>,
-    market: Option<VecDeque<MarketTrade>>,
+    // 从队尾往前数未读帧。新流从零开始，最慢的流决定保留多少帧。
+    streams: HashMap<u64, usize>,
+    frames: Inbox<Arc<PriceData>>,
+    ticks: Option<Inbox<MarketTrade>>,
     decisions: HashMap<u64, Arc<PriceData>>,
 }
 
@@ -69,48 +72,48 @@ impl Leg {
         if self.run.engine.owner != owner || self.api.leg() != Some(leg) {
             return None;
         }
-        self.feed.lock().unwrap().decisions.get(&ticket).cloned()
+        self.market.lock().unwrap().decisions.get(&ticket).cloned()
     }
 
     // 与 watch 使用相同的锁序。快照只更新累计量，不能产生逐帧输入或唤醒算法。
     pub(in crate::runtime) fn market_quote(&self, q: &PriceData, pushed: Option<&Arc<PriceData>>) {
-        let mut feed = self.feed.lock().unwrap();
-        feed.volume.observe(q, pushed.is_some());
+        let mut market = self.market.lock().unwrap();
+        market.volume.observe(q, pushed.is_some());
         let Some(push) = pushed else { return };
-        let mut ready = !feed.unread;
-        feed.unread = true;
-        for queue in feed.streams.values_mut() {
-            ready |= queue.is_empty();
-            queue.push_back(push.clone());
+        let mut ready = !market.unread;
+        market.unread = true;
+        if !market.streams.is_empty() {
+            market.frames.push(push.clone());
+            for unread in market.streams.values_mut() {
+                ready |= *unread == 0;
+                *unread += 1;
+            }
         }
-        if ready
-            && self
-                .api
-                .notify(&mut self.run.engine.driver(), TradingEvent::Quote)
-        {
+        if ready {
+            self.notify_market(TradingEvent::Quote);
+        }
+    }
+
+    fn notify_market(&self, event: TradingEvent) {
+        if self.api.notify(&mut self.run.engine.driver(), event) {
             self.signal();
         }
     }
 
     pub(in crate::runtime) fn market_tick(&self, trade: MarketTrade) {
-        let mut feed = self.feed.lock().unwrap();
-        if let Volume::Trades(total) = &mut feed.volume {
+        let mut market = self.market.lock().unwrap();
+        if let Volume::Trades(total) = &mut market.volume {
             *total += trade.2;
         }
-        if let Some(queue) = &mut feed.market {
-            queue.push_back(trade);
-            if queue.len() == 1
-                && self
-                    .api
-                    .notify(&mut self.run.engine.driver(), TradingEvent::MarketTrade)
-            {
-                self.signal();
+        if let Some(queue) = &mut market.ticks {
+            if queue.push(trade) {
+                self.notify_market(TradingEvent::MarketTrade);
             }
         }
     }
 }
 
-impl Feed {
+impl Market {
     pub(in crate::runtime) fn volume_lost(&mut self, trades: bool) {
         if matches!(
             (trades, &self.volume),
@@ -125,40 +128,49 @@ impl Feed {
     }
     pub fn open_stream(&mut self) -> u64 {
         self.serial += 1;
-        self.streams.insert(self.serial, VecDeque::new());
+        self.streams.insert(self.serial, 0);
         self.serial
     }
     pub fn close_stream(&mut self, id: u64) {
         self.streams.remove(&id);
+        self.trim_frames();
+    }
+    fn trim_frames(&mut self) {
+        let keep = self.streams.values().copied().max().unwrap_or(0);
+        self.frames.queue.drain(..self.frames.queue.len() - keep);
     }
     pub fn pop_quote(&mut self, id: u64) -> Option<PriceData> {
-        self.streams
-            .get_mut(&id)?
-            .pop_front()
-            .map(Arc::unwrap_or_clone)
+        let unread = self.streams.get_mut(&id)?;
+        let index = self.frames.queue.len() - *unread;
+        let frame = self.frames.queue.get(index)?.clone();
+        *unread -= 1;
+        if index == 0 {
+            self.trim_frames();
+        }
+        Some(Arc::unwrap_or_clone(frame))
     }
     pub fn open_market(&mut self) -> bool {
-        if self.market.is_some() {
+        if self.ticks.is_some() {
             return false;
         }
-        self.market = Some(VecDeque::new());
+        self.ticks = Some(Inbox::default());
         true
     }
     pub fn close_market(&mut self) {
-        self.market = None;
+        self.ticks = None;
     }
     pub fn pop_trade(&mut self) -> Option<MarketTrade> {
-        self.market.as_mut()?.pop_front()
+        self.ticks.as_mut()?.pop()
     }
 
     pub fn quote_ready(&self, stream: Option<u64>) -> bool {
         match stream {
-            Some(id) => self.streams.get(&id).is_some_and(|q| !q.is_empty()),
+            Some(id) => self.streams.get(&id).is_some_and(|&n| n > 0),
             None => self.unread,
         }
     }
     pub fn market_ready(&self) -> bool {
-        self.market.as_ref().is_some_and(|q| !q.is_empty())
+        self.ticks.as_ref().is_some_and(|q| !q.queue.is_empty())
     }
     pub fn abort_volume(&mut self) {
         self.volume = Volume::Idle;

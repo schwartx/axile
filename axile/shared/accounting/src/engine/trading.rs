@@ -39,7 +39,7 @@ pub struct TargetUpdate {
     pub permission: TradingPermission,
 }
 
-/// 只传递唤醒原因，逐帧数据仍由订阅者的 Feed 持有。
+/// 只传递唤醒原因，逐帧数据由订阅者保留。
 pub enum TradingEvent {
     Quote,
     MarketTrade,
