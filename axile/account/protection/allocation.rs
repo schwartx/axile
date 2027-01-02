@@ -34,18 +34,18 @@ impl Coverage {
         now: i64,
     ) -> Vec<Group> {
         let held = held.filter(|_| groups.iter().all(|g| g.settled() && !g.clear_id.is_empty()));
-        let deficit = held.filter(|n| *n > EPS).and_then(|n| self.shortfall(n));
+        let deficit = held.and_then(|n| self.shortfall(n));
         let isolated = groups.iter().filter(|g| g.allocated() > EPS).count() == 1;
         let mut updates = Vec::new();
         for &g in groups {
             let mut row = g.clone();
             if let (Some(qty), Some(reason)) = (held, &deficit) {
-                if g.allocated() > EPS
-                    && g.shortfall.is_none()
-                    && !(isolated && row.credit_clear(ledger, qty, now))
-                {
-                    row.shortfall = Some(reason.clone());
-                    row.log(now, reason);
+                if g.allocated() > EPS && g.shortfall.is_none() {
+                    let attributed = isolated && row.credit_clear(ledger, qty, now);
+                    if qty > EPS && !attributed {
+                        row.shortfall = Some(reason.clone());
+                        row.log(now, reason);
+                    }
                 }
             }
             row.confirm_clear(now, held);
@@ -344,7 +344,7 @@ impl Group {
         }
         let mut unlocked = 0.;
         for fill in self.fills.iter().filter(|f| f.opening) {
-            let ms = model::fill_ms(&fill.time)
+            let ms = group::fill_ms(&fill.time)
                 .ok_or_else(|| Error::unavailable("买入成交日期未核清"))?;
             let mut date = crate::runtime::clock::local(ms * 1000).date_naive();
             for _ in 0..wait {
@@ -377,7 +377,7 @@ impl Group {
             if f.opening {
                 let trade_day = f.trade_id.split('/').next().unwrap_or_default();
                 let date = if trade_day.is_empty() {
-                    let ms = model::fill_ms(&f.time)
+                    let ms = group::fill_ms(&f.time)
                         .ok_or_else(|| Error::unavailable("成交交易日未核清"))?;
                     crate::runtime::schedule::trading_day(crate::runtime::clock::local(ms * 1000))?
                 } else {

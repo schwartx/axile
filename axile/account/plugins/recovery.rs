@@ -1,5 +1,5 @@
 use super::{Account, Callback, Error, Result, Task};
-use crate::runtime::{broker::Broker, Topic};
+use crate::runtime::{broker::Broker, AccountEvent, Topic};
 use axile_accounting::{resident::Key, session::OrderMetadata};
 use axile_storage::resident as store;
 use serde_json::Value;
@@ -79,7 +79,7 @@ impl Account {
             if reclaim {
                 claim()?;
             }
-            broker.refresh_reconciled_assets(self, restore)?;
+            broker.refresh_reconciled_assets(self, restore && failed.is_empty())?;
             if restore {
                 failed.extend(self.plugins.waiting.lock().unwrap().clone());
                 self.resume_protection(protected, failed, generation)?;
@@ -133,7 +133,7 @@ impl Account {
             for symbol in blocked {
                 self.plugins.publish(&symbol, super::Event::Position(None));
             }
-            self.plugins.refresh();
+            self.emit(AccountEvent::PluginRefresh);
             self.notify(Topic::Basic);
         }
         Ok(missing)

@@ -2,9 +2,10 @@
 use super::{host::Assignment, *};
 use crate::runtime::{
     broker::{Broker, Placement},
-    conditional::{Plan, Protection},
+    conditional::Plan,
     execution::pricing,
     ledger::snapshot,
+    protection::Protection,
     quota::session::Scope,
 };
 use axile_accounting::{

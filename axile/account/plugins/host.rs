@@ -1,6 +1,6 @@
 //! 账户只保管插件授权和基准目标。行情与交易事实始终沿用账户的 Quotes 和 Ledger。
 use super::*;
-use crate::runtime::{execution::native, Topic};
+use crate::runtime::{execution::native, AccountEvent, Topic};
 use axile_storage::resident::{self as store, Binding, Decision, Handoff, Mode};
 use serde_json::{json, Map};
 
@@ -155,7 +155,7 @@ impl Account {
         }
         // 配置队列和终止锁已经挡住新指令。先收齐旧回执，再释放交接锁查询柜台。
         drop(self.plugins.gate.blocking_write());
-        if matches!(handoff, Handoff::Account) && self.conditional.has_active() {
+        if matches!(handoff, Handoff::Account) && self.protection.has_active() {
             return Err(Error::invalid("仍有生效的条件单，禁止切换交易归属"));
         }
         // 无旧常驻归属时允许离线修正连接配置。提交事务仍会复查保护组和委托。
@@ -339,7 +339,7 @@ impl Account {
                 Err(e) => entry.error = Some(e.message),
             }
         }
-        self.plugins.refresh();
+        self.emit(AccountEvent::PluginRefresh);
         self.notify(Topic::Basic);
         Ok(())
     }

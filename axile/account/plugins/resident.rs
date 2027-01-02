@@ -38,6 +38,27 @@ impl Host for Callback {
     type Input = Delivery;
     type State = Permissions;
 }
+
+impl task::Managed for Callback {
+    fn inspect(task: &Task<Self>) -> Option<(bool, Option<i64>)> {
+        let mut s = task.inbox.lock().unwrap();
+        let next = task.update_timers(&mut s, task.clock.time_us());
+        s.live().then_some((!s.queue.is_empty(), next))
+    }
+
+    fn advance(task: &Arc<Task<Self>>) -> Result<Yield> {
+        let mut plugin = task.inbox.lock().unwrap().plugin.take();
+        Task::drain(&task.inbox, &mut plugin, |p, s, input| {
+            task.deliver(p, s, input)
+        })
+    }
+
+    fn returned(task: &Task<Self>, result: Result<Yield>) {
+        if let Err(e) = result {
+            task.retire(&mut task.inbox.lock().unwrap(), Some(e.message));
+        }
+    }
+}
 pub(super) type State = Inbox<Callback>;
 
 pub(super) struct Permissions {
@@ -307,13 +328,6 @@ impl Task<Callback> {
     pub fn stop(&self) {
         self.retire(&mut self.inbox.lock().unwrap(), None);
     }
-    fn dispatch(self: Arc<Self>, plugin: Box<plugin::Adapter>) {
-        if let Err(e) = Self::drain(&self.inbox, &mut Some(plugin), |p, s, input| {
-            self.deliver(p, s, input)
-        }) {
-            self.retire(&mut self.inbox.lock().unwrap(), Some(e.message));
-        }
-    }
 
     // 正常休市不产生断流告警。下一次检查从复市开始计时，回放可能跨过整个休市段。
     fn expire_quote(&self, s: &mut State, symbol: &str, now: i64) -> Option<i64> {
@@ -524,19 +538,6 @@ impl Task<Callback> {
             self.clock.time_us(),
         );
         Ok(())
-    }
-
-    pub fn poll(self: Arc<Self>, next: &mut Option<i64>) -> Option<Job> {
-        let mut s = self.inbox.lock().unwrap();
-        if let Some(at) = self.update_timers(&mut s, self.clock.time_us()) {
-            *next = Some(next.map_or(at, |n| n.min(at)));
-        }
-        if s.queue.is_empty() {
-            return None;
-        }
-        let plugin = s.plugin.take()?;
-        drop(s);
-        Some(Box::new(move || self.dispatch(plugin)))
     }
 
     fn update_timers(&self, s: &mut State, now: i64) -> Option<i64> {

@@ -12,6 +12,7 @@ type MarketTrade = (i64, f64, f64, bool);
 // 逐帧输入等到对应的等待请求胜出才消费。取消请求不会吃掉下一帧。
 #[derive(Default)]
 pub struct Inputs {
+    pub(super) turn: Option<oneshot::Sender<Result<Yield>>>,
     unread: bool,
     serial: u64,
     streams: HashMap<u64, usize>,
@@ -57,7 +58,7 @@ impl Leg {
 
     fn notify_market(&self, inbox: &Inbox<ExecutionLeg>, event: TradingEvent) {
         if self.api.notify(&mut self.run.engine.driver(), event) && inbox.plugin.is_some() {
-            self.wake.notify_one();
+            self.run.control.wake.notify_one();
         }
     }
 }

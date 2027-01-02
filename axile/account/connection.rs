@@ -1,6 +1,8 @@
 //! 登录、同代核对、断线冷却和恢复。SDK 观察不能直接把失效的账本重新置为就绪。
 use super::trace::{self, Operation};
-use super::{broker::BrokerState, db, id, pb, Account, Broker, Error, Result, Topic};
+use super::{
+    broker::BrokerState, db, id, pb, Account, AccountEvent, Broker, Error, Result, Topic,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc};
@@ -124,7 +126,7 @@ impl Account {
         self.notify(Topic::Connection);
         self.notify(Topic::Recording);
         self.orders_changed();
-        self.maintenance.notify_one();
+        self.emit(AccountEvent::Maintenance);
     }
 
     pub fn observe(&self, mut observation: Value) {
@@ -171,7 +173,7 @@ impl Account {
         if matches!(status, "error" | "cooldown" | "recovering" | "disconnected") {
             self.plugins.disconnect();
         } else if kind == "session" && status == "ok" {
-            self.plugins.refresh();
+            self.emit(AccountEvent::PluginRefresh);
         }
         if kind == "session" {
             let post_close =
@@ -194,7 +196,7 @@ impl Account {
         } else {
             self.notify(Topic::Connection);
             if reconcile {
-                self.maintenance.notify_one();
+                self.emit(AccountEvent::Maintenance);
             }
         }
     }
@@ -413,7 +415,7 @@ impl Account {
             self.broker()?.refresh_orders(None, None)?;
         }
         if reconciling && self.ledger.read(|b| b.error().is_some()) {
-            self.maintenance.notify_one();
+            self.emit(AccountEvent::Maintenance);
         }
         self.ready_broker()
             .inspect_err(|_| self.plugins.market_lost())
@@ -606,7 +608,7 @@ impl Account {
             trace!();
             self.stop(false);
         }
-        self.maintenance.notify_one();
+        self.emit(AccountEvent::Maintenance);
     }
 
     pub(super) fn with_query<T>(&self, call: impl FnOnce(&Broker) -> Result<T>) -> Result<T> {
@@ -664,7 +666,7 @@ impl Account {
         let broker = self.broker_state()?;
         let deadline = {
             let state = self.connection.lock().unwrap();
-            if (broker.is_none() && !state.failed && !self.conditional.has_active())
+            if (broker.is_none() && !state.failed && !self.protection.has_active())
                 || state.status() == "disconnected"
             {
                 return Ok(None);
@@ -729,7 +731,7 @@ impl Account {
                 _=self.maintenance.notified()=>(),
                 _=self.clock.wait_deadline(at)=>(),
             }
-            self.maintenance.notify_one();
+            self.emit(AccountEvent::Maintenance);
         }
     }
 }

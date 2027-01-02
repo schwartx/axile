@@ -266,6 +266,19 @@ impl AccountWorker {
 
 #[pymethods]
 impl StrategyAccount {
+    fn _resident_closed<'py>(
+        &self,
+        py: Python<'py>,
+        symbol: String,
+        generation: u64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let account = self.owner()?;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            account.resident_closed(&symbol, generation).await;
+            Ok(())
+        })
+    }
+
     fn conditional_detail(&self, py: Python<'_>, id: &str) -> PyResult<Option<String>> {
         let account = self.owner()?;
         py.detach(|| account.conditional_detail(id))

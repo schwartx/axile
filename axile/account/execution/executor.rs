@@ -12,7 +12,7 @@ pub struct Executor {
     driver: Mutex<Driver>,
     pub(in crate::runtime) owner: u64,
     pub ledger: Ledger,
-    pub(super) quotes: crate::runtime::quotes::Quotes,
+    pub(in crate::runtime) quotes: crate::runtime::quotes::Quotes,
     pub(crate) risk: Shared,
 }
 

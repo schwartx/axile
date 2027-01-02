@@ -806,7 +806,7 @@ fn move_public(
             current.public = STRATEGY_REVISION;
         }
         if current.public == STRATEGY_REVISION && target == PUBLIC_HEAD_NUMBER {
-            // 活动组已逐笔记录保护份额，未保护仓位由账户实时可平量确定。
+            // 份额已保存在活动组中。保留保护、审计和委托记录，供重启核对。
             connection
                 .execute_batch("DROP TABLE IF EXISTS conditional_allocation;")
                 .map_err(sql)?;

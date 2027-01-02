@@ -355,6 +355,7 @@ fn submit(run: &Run, cmd: &Command, sub: &Submission) -> Result<String> {
         b.check_portfolio_orders(Some(symbol))?;
         let owner = format!("exit:{}", run.key);
         context["conditional_group"] = json!(run.key);
+        context["conditional_intent"] = json!(exit.intent_id);
         context["quantity"] = json!(sub.quantity);
         context["price"] = json!(sub.price);
         context["offset"] = json!(sub.offset);

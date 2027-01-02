@@ -2,7 +2,7 @@
 use super::{executor::Executor, planning::Inputs, reduction, Control};
 use crate::runtime::{
     quota::{counters::Counters, session::Session},
-    Account, Error, Result,
+    Account, AccountEvent, Error, Result,
 };
 use axile_accounting::engine::{Action, Command, Failure, Reply, Start};
 use serde_json::Value;
@@ -111,6 +111,7 @@ pub struct Run {
     pub(super) exit: Option<super::reduction::Exit>,
     pub(super) strategies: Mutex<HashMap<String, AlgorithmState>>,
     pub(in crate::runtime) algorithms: super::native::Plans,
+    pub(in crate::runtime) signalled: Arc<Mutex<std::collections::BTreeSet<u64>>>,
 }
 impl Run {
     pub(in crate::runtime) fn trace_owner(&self, id: u64) {
@@ -245,6 +246,7 @@ impl Run {
         account: &Account,
         workers: &mut JoinSet<(Arc<Command>, Response)>,
     ) -> Result<()> {
+        let mut legs = HashMap::new();
         loop {
             while let Some(done) = workers.try_join_next() {
                 run.respond(done?).await?;
@@ -257,7 +259,7 @@ impl Run {
                 account.activity_changed();
             }
             account
-                .schedule_plugins(run, &batch.completed, batch.commands, |cmd| {
+                .deliver_batch(run, &mut legs, &batch.completed, batch.commands, |cmd| {
                     if matches!(cmd.action, Action::Subscribe(_)) {
                         account.progress(&run.key, "executing");
                     }
@@ -338,6 +340,7 @@ impl Run {
             control,
             strategies: Mutex::new(strategies),
             algorithms,
+            signalled: Default::default(),
             exit,
         }))
     }
@@ -371,7 +374,7 @@ impl Run {
             account
                 .mark_pending
                 .store(true, std::sync::atomic::Ordering::Release);
-            account.maintenance.notify_one();
+            account.emit(AccountEvent::Maintenance);
         }
         if run.exit.is_none() && engine.driver().has_subscription() {
             let result = account.set_execution_symbols(&[]);

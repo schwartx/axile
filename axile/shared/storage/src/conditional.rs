@@ -53,11 +53,14 @@ pub(crate) fn require_inactive(c: &Connection, account: i64) -> Result<(), Analy
     Ok(())
 }
 
-pub fn load_active(
-    path: &str,
-    account: i64,
-    recover: bool,
-) -> Result<Vec<(String, Option<String>, Option<i64>)>, AnalysisError> {
+pub struct Active {
+    pub record: Record,
+    pub staged: Option<String>,
+    pub legacy_state: Option<String>,
+    pub exits: Vec<serde_json::Value>,
+}
+
+pub fn load_active(path: &str, account: i64, recover: bool) -> Result<Vec<Active>, AnalysisError> {
     let db = open_reader(Path::new(path))?;
     let conn = db.unchecked_transaction().map_err(sql)?;
     // 历史传送的活动副本没有交易权限。遇到残留时拒绝启动，不能把未知风险当作空账本。
@@ -77,20 +80,52 @@ pub fn load_active(
             "存在历史传送的条件单副本，禁止恢复交易",
         ));
     }
-    let statement = if recover {
-        "SELECT document, json_extract(document,'$.pending_decision'),
-           (SELECT CASE WHEN state='blocked' THEN created_us/1000 END FROM resident_order
-              WHERE account_id=?1 AND owner='exit:'||g.group_id ORDER BY rowid DESC LIMIT 1)
-         FROM conditional_group g WHERE account_id=?1"
-    } else {
-        "SELECT document,NULL,NULL FROM conditional_group WHERE account_id=?1"
-    };
-    let mut query = conn.prepare(statement).map_err(sql)?;
-    let groups = query
-        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    let mut query = conn.prepare(
+        "SELECT group_id,revision,symbol,execution_id,document,
+            json_extract(document,'$.pending_decision'),
+            coalesce(json_extract(document,'$.pending_decision.intent.state'),json_extract(document,'$.intent.state'))
+         FROM conditional_group WHERE account_id=?1"
+    ).map_err(sql)?;
+    let mut groups = query
+        .query_map([account], |r| {
+            Ok(Active {
+                record: Record {
+                    id: r.get(0)?,
+                    revision: r.get(1)?,
+                    active: true,
+                    symbol: r.get(2)?,
+                    execution: r.get(3)?,
+                    document: r.get(4)?,
+                },
+                staged: r.get(5)?,
+                legacy_state: r.get(6)?,
+                exits: vec![],
+            })
+        })
         .map_err(sql)?
-        .collect::<Result<_, _>>()
+        .collect::<Result<Vec<_>, _>>()
         .map_err(sql)?;
+    if recover {
+        // 保护份额和委托流水必须来自同一读快照。兼容尚未写入意图编号的旧请求。
+        let mut orders = conn
+            .prepare(&format!(
+            "SELECT json_set({},'$.symbol',symbol,'$.request',json(request)) FROM resident_order
+             WHERE account_id=?1 AND owner='exit:'||?2 ORDER BY rowid",crate::resident::RECEIPT
+        ))
+            .map_err(sql)?;
+        for group in &mut groups {
+            let mut rows = orders
+                .query(params![account, group.record.id])
+                .map_err(sql)?;
+            while let Some(row) = rows.next().map_err(sql)? {
+                let data: String = row.get(0).map_err(sql)?;
+                group.exits.push(
+                    serde_json::from_str(&data)
+                        .map_err(|e| AnalysisError::caused_by("CONDITIONAL_STORAGE", e))?,
+                );
+            }
+        }
+    }
     Ok(groups)
 }
 

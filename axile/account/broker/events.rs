@@ -1,7 +1,7 @@
 //! Vendor threads publish directly into the account's native ledger and price cache.
 use super::*;
 use crate::runtime::trace;
-use crate::runtime::{price::PriceData, Topic};
+use crate::runtime::{price::PriceData, AccountEvent, Topic};
 use axile_accounting::resident::{Resident, TradeTerms};
 use std::collections::HashSet;
 
@@ -32,7 +32,7 @@ impl Host {
             a.plugins
                 .invalidate_where(|contract| view.check(contract).is_err());
             drop(view);
-            a.plugins.refresh();
+            a.emit(AccountEvent::PluginRefresh);
             a.notify(Topic::Orders);
         }
         Ok(())
@@ -56,7 +56,7 @@ impl Host {
         }
         let at = a.clock.time_us();
         let pushed = !matches!(source, QuoteSource::Query);
-        let protected = pushed && a.conditional.has_active();
+        let protected = pushed && a.protection.has_active();
         let (leg, listener) = a.plugins.quote_sinks(&q.row.0, pushed);
         let validation = ((protected || listener.is_some())
             && !q.valuation_reference
@@ -76,7 +76,7 @@ impl Host {
                 })
         });
         let monitor = protected && session.is_some();
-        let mut groups = monitor.then(|| a.conditional.book.lock().unwrap());
+        let mut groups = monitor.then(|| a.protection.book.lock().unwrap());
         let push = pushed
             .then(|| self.quotes.observe(&mut q, settlement))
             .flatten();
@@ -305,7 +305,7 @@ unsafe extern "C" fn on_mark(ctx: Ptr, row: *const AxMark) -> i32 {
         if simulation.is_some() {
             a.mark_pending
                 .store(true, std::sync::atomic::Ordering::Release);
-            a.maintenance.notify_one();
+            a.emit(AccountEvent::Maintenance);
         }
         if host
             .quotes

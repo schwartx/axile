@@ -42,7 +42,7 @@ impl Account {
             Topic::ConditionalSummary | Topic::ConditionalDetail => {
                 self.conditional_view(&mut frame, topic == Topic::ConditionalDetail)?;
                 // 仅有读者时刷新展示价与时效告警，交易工作线程不参与采样。
-                if self.conditional.has_active() {
+                if self.protection.has_active() {
                     expires = Some(self.clock.time_us() + 250_000);
                 }
                 if topic == Topic::ConditionalDetail && self.ready()? {

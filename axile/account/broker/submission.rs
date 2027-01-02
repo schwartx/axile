@@ -1,7 +1,7 @@
 //! 每个来源先取得额度和账本占用，再交给同一条报单和回执路径。
 //! 只有临发授权与业务落账由来源负责。柜台可在返回回执前同步推送回报。
 use super::*;
-use crate::runtime::execution::pricing::OrderTerms;
+use crate::runtime::{execution::pricing::OrderTerms, AccountEvent};
 use crate::runtime::price::{
     validation::{price_in_bounds, Validation},
     PriceData,
@@ -307,7 +307,7 @@ impl Account {
                 state,
                 result.as_ref().err().map(|e| e.message.as_str()),
             );
-            self.plugins.refresh();
+            self.emit(AccountEvent::PluginRefresh);
             self.notify(crate::runtime::Topic::Basic);
             let receipt = saved?;
             if let Some(id) = group {

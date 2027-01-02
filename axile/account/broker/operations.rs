@@ -237,11 +237,12 @@ impl Broker {
                 if e.interrupts_recovery() {
                     return Err(e);
                 }
+                let (symbol, order) = key;
                 // @trace 关联委托与成交尚未核清
-                trace!(symbol = key.0, order = key.1, e.message);
+                trace!(symbol, order, e.message);
                 failed
-                    .entry(key.0)
-                    .or_insert_with(|| format!("等待核对委托 {} · {}", key.1, e.message));
+                    .entry(symbol)
+                    .or_insert_with(|| format!("等待核对委托 {order} · {}", e.message));
             }
         }
         Ok(failed)

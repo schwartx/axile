@@ -32,7 +32,7 @@ impl Adapter {
             instance: None,
         }
     }
-    fn load(&mut self, a: &Account) -> Result<()> {
+    fn load(&mut self, a: &Account, generation: u64) -> Result<()> {
         let Some(batch) = self.batch.take() else {
             return Ok(());
         };
@@ -44,9 +44,13 @@ impl Adapter {
             Mode::Strategy
         };
         let plan = batch.resident(&self.binding, mode, a.plugin.id(), &model)?;
-        let rules = json!({"mode":mode,"broker":a.plugin.id(),"model":model,"owner":self.assignment.owner,
+        let mut rules = json!({"mode":mode,"broker":a.plugin.id(),"model":model,"owner":self.assignment.owner,
             "plugin":plan.identity,"base":self.assignment.base,"max_order":self.binding.max_order,
             "max_position":self.binding.max_position,"max_add":self.binding.max_add,"max_reduce":self.binding.max_reduce});
+        if plan.adapter {
+            rules["runtime"] = json!(a.instance);
+            rules["generation"] = json!(generation);
+        }
         self.instance = Some(native::Instance::new(
             plan,
             &self.assignment.symbol,
@@ -113,7 +117,7 @@ impl Adapter {
             return Ok(());
         }
         let commands = ctx.task.invoke(|deadline| {
-            self.load(a)?;
+            self.load(a, ctx.task.api.owner().instance.get())?;
             if matches!(
                 event.event,
                 Event::Reconciled { .. }
@@ -275,7 +279,11 @@ impl Drop for Adapter {
             let plugin = (self.instance.take(), self.batch.take());
             if plugin.0.is_some() || plugin.1.is_some() {
                 // 最后一个引用可能由登记表释放。不要在锁内调用外部 stop / destroy。
-                a.runtime.spawn_blocking(move || drop(plugin));
+                let active = a.plugins.active.subscribe();
+                a.runtime.spawn_blocking(move || {
+                    drop(plugin);
+                    drop(active);
+                });
             }
             a.notify(Topic::Basic);
         }

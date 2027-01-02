@@ -79,7 +79,7 @@ impl Algorithm {
         ))
     }
     pub(super) fn attach(&mut self, leg: &Leg, direct: bool, initial: &mut Response) -> Result<()> {
-        self.instance.register(leg.run.control.wake.clone());
+        self.instance.register(leg);
         if let Payload::Data(meta) = &mut initial.1 {
             meta["direct"] = json!(direct);
             meta["leg"] = json!(leg.id());
@@ -96,25 +96,14 @@ impl Algorithm {
     }
 }
 impl Inbox<ExecutionLeg> {
-    pub(in crate::runtime) fn ready(&mut self) -> bool {
-        let Some(algorithm) = &self.plugin else {
-            return false;
-        };
-        if algorithm
-            .instance
-            .wake
-            .as_ref()
-            .is_some_and(|w| w.1.pending.swap(false, std::sync::atomic::Ordering::AcqRel))
-        {
-            self.queue.push_back((
-                Event {
-                    op: WAKE,
-                    ..Default::default()
-                },
-                Payload::Data(Value::Null),
-            ));
-        }
-        !self.queue.is_empty()
+    pub(in crate::runtime) fn signal(&mut self) {
+        self.queue.push_back((
+            Event {
+                op: WAKE,
+                ..Default::default()
+            },
+            Payload::Data(Value::Null),
+        ));
     }
     pub fn complete(&mut self, n: &axile_accounting::engine::Notice) -> Result<()> {
         self.accept(n)

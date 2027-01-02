@@ -139,7 +139,7 @@ impl Reply {
                         let path = owner.options.database.clone();
                         let id = self.key.0;
                         tokio::task::spawn_blocking(move || {
-                            crate::runtime::conditional::offline(
+                            crate::runtime::protection::offline(
                                 &path,
                                 id,
                                 topic == Some(Topic::ConditionalDetail),

@@ -8,32 +8,6 @@ impl Runtime {
 }
 
 impl Account {
-    // 每个执行批次等待上一批结束。账户调度只派发就绪工作，不在时钟线程执行插件。
-    pub(in crate::runtime) async fn drive_plugins(self: Arc<Self>, mut jobs: mpsc::Receiver<Job>) {
-        let mut next = None;
-        let mut ready = Vec::<Job>::new();
-        loop {
-            // 只有账户事件或定时器到期才扫描常驻实例。调仓批次已经带有就绪实例。
-            if ready.is_empty() {
-                next = None;
-                ready.extend(
-                    self.plugins
-                        .residents()
-                        .into_iter()
-                        .filter_map(|s| s.poll(&mut next)),
-                );
-            }
-            for job in ready.drain(..) {
-                tokio::task::spawn_blocking(job);
-            }
-            tokio::select! {
-                Some(job) = jobs.recv() => ready.push(job),
-                _ = self.plugins.wake.notified() => (),
-                _ = self.clock.wait_until(next.unwrap_or_default()), if next.is_some() => (),
-            }
-        }
-    }
-
     fn sync_plugins(&self) -> Result<bool> {
         let runtime = &self.plugins;
         runtime.collect_failures();
@@ -45,18 +19,18 @@ impl Account {
             .map(Arc::as_ref)
             .filter(|s| s.phase() == Phase::Reconciling)
             .collect();
-        let (broker, market) =
-            if self.conditional.has_active() || residents.iter().any(|s| s.live()) {
-                let (broker, state) = self.subscription_broker(
-                    recovering.iter().any(|s| s.initializing()),
-                    !recovering.is_empty() || self.conditional.has_active(),
-                )?;
-                (broker, state.market_available())
-            } else if let Ok(broker) = self.broker() {
-                (broker, true)
-            } else {
-                return Ok(false);
-            };
+        let (broker, market) = if self.protection.has_active() || residents.iter().any(|s| s.live())
+        {
+            let (broker, state) = self.subscription_broker(
+                recovering.iter().any(|s| s.initializing()),
+                !recovering.is_empty() || self.protection.has_active(),
+            )?;
+            (broker, state.market_available())
+        } else if let Ok(broker) = self.broker() {
+            (broker, true)
+        } else {
+            return Ok(false);
+        };
         // 行情断开时先撤权，交易连接仍可补查已发出的委托。订阅恢复前不能重新授权。
         let revision = if market {
             self.apply_depth(&mut self.subscriptions.lock().unwrap(), false)
@@ -96,20 +70,77 @@ impl Account {
         Ok(retry)
     }
 
+    // 订阅恢复和保护份额共用账户回报与核对结果。柜台补查期间仍能提交别的合约的决定。
     pub(in crate::runtime) async fn maintain_plugins(self: Arc<Self>) {
+        let mut recovery = tokio::task::JoinSet::new();
+        let mut exits = tokio::task::JoinSet::new();
         let mut retry = None;
+        let mut deadline = self.protection.has_active().then(|| self.clock.time_us());
+        let mut previous = deadline
+            .is_none()
+            .then(|| self.generation.load(Ordering::Acquire));
+        let mut failed = false;
         while self.active() {
             tokio::select! {
-                _=self.plugins.dirty.notified()=>(),
-                _=self.clock.wait_until(retry.unwrap_or_default()), if retry.is_some()=>(),
-            }
-            let result = self.blocking(|a| a.sync_plugins()).await;
-            retry = (!matches!(result, Ok(false)))
-                .then(|| self.clock.time_us().saturating_add(1_000_000));
-            if let Err(e) = result {
-                // @trace 常驻行情、订阅或账户恢复尚未完成
-                trace!(e.message);
+                _ = async {
+                    tokio::select! {
+                        _ = self.plugins.dirty.notified() => (),
+                        _ = self.clock.wait_until(retry.unwrap_or_default()), if retry.is_some() => (),
+                    }
+                }, if recovery.is_empty() => {
+                    if !self.active() {
+                        break;
+                    }
+                    let a = self.clone();
+                    recovery.spawn_blocking(crate::runtime::trace::Operation::capture(move || a.sync_plugins()));
+                }
+                Some(done) = recovery.join_next(), if !recovery.is_empty() => {
+                    let result = done.map_err(Error::from).and_then(|r| r);
+                    retry = (!matches!(result, Ok(false))).then(|| self.clock.time_us() + 1_000_000);
+                    if let Err(e) = result {
+                        // @trace 常驻行情、订阅或账户恢复尚未完成
+                        trace!(e.message);
+                    }
+                }
+                Some(done) = exits.join_next(), if !exits.is_empty() => {
+                    if done.is_err() {
+                        self.stop(false);
+                    }
+                }
+                _ = async {
+                    tokio::select! {
+                        _ = self.protection.wake.notified(), if !failed => (),
+                        _ = self.clock.wait_until(deadline.unwrap_or_default()), if deadline.is_some() => (),
+                    }
+                } => {
+                    deadline = None;
+                    failed = false;
+                    let generation = self.generation.load(Ordering::Acquire);
+                    if !self.protection.has_active() || !self.active() {
+                        previous = Some(generation);
+                        continue;
+                    }
+                    match self.blocking(move |a| a.claim_exits(previous)).await {
+                        Ok((claims, due)) => {
+                            previous = Some(generation);
+                            deadline = due;
+                            for claim in claims {
+                                let a = self.clone();
+                                exits.spawn_blocking(crate::runtime::trace::Operation::capture(move || a.consume_exit(claim)));
+                            }
+                        }
+                        Err(e) => {
+                            self.conditional_status("degraded", &e.message);
+                            previous = None;
+                            failed = true;
+                            deadline = Some(self.clock.time_us() + 1_000_000);
+                        }
+                    }
+                }
             }
         }
+        self.risk.interrupt();
+        while exits.join_next().await.is_some() {}
+        while recovery.join_next().await.is_some() {}
     }
 }

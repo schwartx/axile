@@ -1,5 +1,6 @@
 //! 保护组只给本次执行腿授权。算法、行情、额度调度和交易命令与组合执行共用。
 use super::{driver::Run, native::Plans, planning::Inputs, pricing, Control};
+use crate::runtime::conditional::ExitIntent;
 use crate::runtime::{broker::BrokerState, Account, Error, Result};
 use axile_accounting::{
     engine::{Deadlines, ExecutionMode},
@@ -28,6 +29,7 @@ pub(in crate::runtime) fn prepare(
 }
 
 pub(in crate::runtime) struct Exit {
+    pub intent_id: String,
     pub symbol: String,
     pub generation: u64,
     pub model: String,
@@ -52,22 +54,25 @@ impl Exit {
 }
 
 impl Account {
-    pub(in crate::runtime) fn execute_exit(
+    pub(in crate::runtime) fn execute_intent(
         &self,
-        id: &str,
-        symbol: &str,
+        intent: &ExitIntent,
         generation: u64,
         state: &BrokerState,
-        tick: f64,
-        algorithm: &Value,
     ) -> Result<()> {
-        let row = self.broker()?.specs(&[symbol.to_owned()])?.remove(symbol);
-        let contracts = pricing::Contracts::load(self, std::iter::once(symbol))?;
-        let lots = contracts.exit(symbol, row.as_ref(), Some(tick))?.lots;
+        let symbol = &intent.symbol;
+        let row = self
+            .broker()?
+            .specs(std::slice::from_ref(symbol))?
+            .remove(symbol);
+        let contracts = pricing::Contracts::load(self, std::iter::once(symbol.as_str()))?;
+        let lots = contracts
+            .exit(symbol, row.as_ref(), Some(intent.tick))?
+            .lots;
         let cap = self.order_cap(symbol)?;
         let policy = pricing::close_policy(&self.config.lock().unwrap())?;
         let terms = pricing::OrderTerms {
-            tick: Some(tick),
+            tick: Some(intent.tick),
             instrument: row,
             cap,
             conversion: None,
@@ -85,9 +90,10 @@ impl Account {
             .as_ref()
             .filter(|p| p.split)
             .and_then(|p| p.today_first);
-        let (request, day) = self.exit_request(id, today_first, lots.capped(cap))?;
+        let (request, day) = self.exit_request(intent, today_first, lots.capped(cap))?;
         let exit = Exit {
-            symbol: symbol.into(),
+            intent_id: intent.id.clone(),
+            symbol: symbol.clone(),
             generation,
             terms,
             model: state.parameter_model.clone(),
@@ -101,7 +107,7 @@ impl Account {
             trigger: "conditional".into(),
             account_id: self.account_id,
             quantity: true,
-            algorithm: algorithm.clone(),
+            algorithm: intent.algorithm.clone(),
             product_algorithms: Value::Null,
             // 组合的品种报价偏好不能覆盖退出条件指定的算法价格。限量仍由引擎和临发复核约束。
             trade_rules: Value::Null,
@@ -117,7 +123,7 @@ impl Account {
         exit.check(self)?;
         let run = Run::start(
             self,
-            id,
+            &intent.group_id,
             Arc::new(Control::new(self.clock.clone())),
             ExecutionMode::Reduction(request, Box::new(rules)),
             inputs,

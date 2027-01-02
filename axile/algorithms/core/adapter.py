@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from concurrent.futures import Future
 from itertools import count
 from math import isfinite
 from queue import Empty, SimpleQueue
-from threading import Lock, Thread
+from threading import current_thread
 from weakref import ref
 
 import axile.trace as trace_context
 from axile.algorithms.core.base import _readonly, resolve_algorithm_metadata
 from axile.algorithms.core.context import AlgorithmContext, DirectContext, ExecutionError
+from axile.algorithms.core.runtime import Scope, suspend
 from axile.algorithms.exceptions import AlgorithmParamsError, execution_error_message
 from axile.shared._native import _trading
 from axile.shared.market_data import MarketDataUnavailableError
@@ -64,7 +64,7 @@ class _Lease:
 
 
 class Session:
-    """每个实例有独立的 asyncio 循环。宿主是唯一能提交和撤回交易请求的一方。"""
+    """实例独占请求编号和回执，协程共享账户循环。宿主是唯一能提交和撤回交易请求的一方。"""
 
     def __init__(self, config, symbol, rules):
         self.meta, self.params = _resolve(config)
@@ -73,12 +73,9 @@ class Session:
         self.serial = count(1)
         self.outbox = SimpleQueue()
         self.pending = {}
-        self.sync = {}
-        self.lock = Lock()
         self.closed = False
-        self.thread = self.wake = None
+        self.scope = self.wake = None
         self.events = []
-        self.settling = False
 
     def post(self, request):
         """通知宿主处理排队动作。"""
@@ -110,17 +107,18 @@ class Session:
         return event
 
     def read(self, op, **params):
-        """同步 API 只阻塞调用协程的线程，宿主使用与异步请求相同的协议。"""
-        with self.lock:
-            request = self._request(op, **params)
-            future = Future()
-            self.sync[request["id"]] = future
-            self.post(request)
-        return self._check(op, future.result())
+        """即时读取仍由宿主裁决，挂起当前调用栈，允许其他实例继续执行。"""
+        query = self._exchange(op, **params)
+        if current_thread() is self.scope.runtime.thread:
+            return suspend(query)
+        return self.scope.submit(query).result()
 
     async def wait(self, op, **params):
-        """将一个协程等待与一个 ABI 请求绑定，取消时撤回对应请求。"""
+        """在异步交接前持久化本实例记忆。"""
         self._flush_memory()
+        return await self._exchange(op, **params)
+
+    async def _exchange(self, op, **params):
         request = self._request(op, **params)
         ident = request["id"]
         future = self.loop.create_future()
@@ -153,12 +151,11 @@ class Session:
         finally:
             trace_context._leg.reset(token)
 
-    def _serve(self, start):
+    def _finished(self, root):
         try:
-            with asyncio.Runner(loop_factory=lambda: self.loop):
-                self.root = self.loop.create_task(self._run(start))
-                self._settle()
-                self.loop.run_until_complete(self.root)
+            if root.cancelled():
+                raise asyncio.CancelledError
+            root.result()
             error = {}
         except BaseException as exc:
             if self.closed:
@@ -166,7 +163,6 @@ class Session:
             try:
                 error = _failure(exc)
             except BaseException:
-                # Even a broken exception property must unblock the host.
                 error = dict(recovery=True)
         if not self.closed:
             self.post(self._request("finish", **error))
@@ -179,49 +175,27 @@ class Session:
         self._settle()
 
     def _settle(self):
-        # sim 只在本帧所有协程让出控制权后推进虚拟时间。
-        if not self.wake and not self.settling:
-            self.settling = True
-            self.loop.call_soon(self._idle, 4096)
-
-    def _idle(self, budget):
-        if self.loop._ready:
-            if budget == 0:
-                self.root.cancel("算法连续同步唤醒超限")
-                return
-            self.loop.call_soon(self._idle, budget - 1)
-        else:
-            self.settling = False
-            if self.pending and not self.root.done():
-                self.outbox.put(None)
+        if not self.wake:
+            self.scope.runtime.settle(self)
 
     def drive(self, raw, wake):
-        """交付同批结果，按请求顺序取出本轮动作。实盘没有待发动作时立即返回。"""
+        """在宿主线程交付完整批次。仅仿真等待协程交还当前帧。"""
         event = json.loads(raw)
         event["data"] = json.loads(event["data"]) if event["data"] else None
-        if self.thread is None:
+        if self.scope is None:
             self.wake = wake
-            self.loop = asyncio.new_event_loop() if wake else asyncio.SelectorEventLoop()
-            self.thread = Thread(target=self._serve, args=(event,), name="axile-algorithm")
-            self.thread.start()
+            self.scope = Scope(event["data"].get("runtime"))
+            self.loop = self.scope.loop
+            self.root = self.scope.submit(self._run(event))
+            self.root.add_done_callback(self._finished)
         elif event["id"]:
             if event["quote"]:
                 event["lease"] = _Lease(self, event["quote"])
-            with self.lock:
-                sync = self.sync.pop(event["id"], None)
-            if sync is not None:
-                sync.set_result(event)
-            else:
-                self.events.append(event)
+            self.events.append(event)
         if event["more"]:
             return "[]"
         if self.events:
-            if not self.loop.is_closed():
-                try:
-                    self.loop.call_soon_threadsafe(self._deliver, self.events)
-                except RuntimeError:
-                    if not self.loop.is_closed():
-                        raise
+            self.loop.call_soon_threadsafe(self._deliver, self.events)
             self.events = []
         batch = []
         while True:
@@ -232,24 +206,15 @@ class Session:
             if action is None:
                 break
             batch.append(action)
-            if action["op"] == "finish" or action["id"] in self.sync and action["op"] != "release":
+            if action["op"] == "finish":
                 break
         return json.dumps(batch, allow_nan=False)
 
     def close(self):
-        """先解除同步等待再取消协程，退出后不再调用宿主。"""
-        with self.lock:
-            if self.closed:
-                return
-            self.closed = True
-            for future in self.sync.values():
-                future.cancel()
-            self.sync.clear()
-        if self.thread:
-            if not self.loop.is_closed():
-                try:
-                    self.loop.call_soon_threadsafe(lambda: self.root.cancel())
-                except RuntimeError:
-                    pass
-            self.thread.join()
+        """只解除当前实例的请求，迟到结果不会转交其他实例。"""
+        if self.closed:
+            return
+        self.closed = True
         self.wake = None
+        if self.scope is not None:
+            self.scope.close()

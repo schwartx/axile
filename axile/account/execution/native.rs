@@ -15,20 +15,21 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, LazyLock, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex,
     },
 };
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
 // A wake id conveys no request authority. The registry holds no leg, plugin
 // or ledger pointer and is retired before the plugin receives stop/destroy.
-static WAKES: LazyLock<Mutex<HashMap<u64, Weak<Signal>>>> = LazyLock::new(Default::default);
+static WAKES: LazyLock<Mutex<HashMap<u64, Arc<Signal>>>> = LazyLock::new(Default::default);
 struct Signal {
-    pending: AtomicBool,
+    instance: u64,
+    pending: Arc<Mutex<std::collections::BTreeSet<u64>>>,
     notify: Arc<tokio::sync::Notify>,
 }
-struct WakeRegistration(u64, Arc<Signal>);
+struct WakeRegistration(u64);
 impl Drop for WakeRegistration {
     fn drop(&mut self) {
         WAKES.lock().unwrap().remove(&self.0);
@@ -45,10 +46,11 @@ unsafe extern "C" fn waker(token: u64) -> u64 {
 }
 unsafe extern "C" fn wake(id: u64) -> i32 {
     let wakes = WAKES.lock().unwrap();
-    let Some(signal) = wakes.get(&id).and_then(Weak::upgrade) else {
+    let Some(signal) = wakes.get(&id).cloned() else {
         return STALE;
     };
-    if !signal.pending.swap(true, Ordering::AcqRel) {
+    drop(wakes);
+    if signal.pending.lock().unwrap().insert(signal.instance) {
         signal.notify.notify_one();
     }
     0
@@ -237,14 +239,15 @@ impl Instance {
             armed: false,
         })
     }
-    fn register(&mut self, notify: Arc<tokio::sync::Notify>) {
+    fn register(&mut self, leg: &super::driver::Leg) {
         let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let signal = Arc::new(Signal {
-            pending: false.into(),
-            notify,
+            instance: leg.api.owner().instance.get(),
+            pending: leg.run.signalled.clone(),
+            notify: leg.run.control.wake.clone(),
         });
-        WAKES.lock().unwrap().insert(id, Arc::downgrade(&signal));
-        self.wake = Some(WakeRegistration(id, signal));
+        WAKES.lock().unwrap().insert(id, signal);
+        self.wake = Some(WakeRegistration(id));
     }
     fn expose_quote(&mut self, price: PriceData) -> u64 {
         let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);

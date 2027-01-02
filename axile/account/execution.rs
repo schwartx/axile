@@ -14,7 +14,7 @@ pub(crate) use control::Control;
 pub use trade::normalize;
 mod records;
 
-use super::{db, id, pb, Account, Error, Permit, Result, Topic};
+use super::{db, id, pb, Account, AccountEvent, Error, Permit, Result, Topic};
 use super::{
     ledger::{self, Ledger},
     price,
@@ -209,7 +209,7 @@ impl Account {
                 drop(slot);
                 account.execution_changed();
                 if clear {
-                    account.plugins.refresh();
+                    account.emit(AccountEvent::PluginRefresh);
                 }
             })
             .await
@@ -219,7 +219,7 @@ impl Account {
 
     fn execution_changed(&self) {
         self.risk.native.lock().unwrap().wake_executors();
-        self.conditional.wake.notify_one();
+        self.emit(AccountEvent::Conditional);
         self.watch.notify(Topic::Execution);
         self.wake();
     }
@@ -357,7 +357,7 @@ impl Account {
             .load(std::sync::atomic::Ordering::Acquire)
             || self.simulation_stream().is_some()
         {
-            self.plugins.refresh();
+            self.emit(AccountEvent::PluginRefresh);
         }
         self.activity_changed();
         self.balances_changed();

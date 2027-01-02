@@ -34,9 +34,7 @@ use std::{
         Arc, Mutex, Weak,
     },
 };
-use tokio::sync::{mpsc, oneshot, Notify};
-
-pub(super) type Job = Box<dyn FnOnce() + Send>;
+use tokio::sync::{oneshot, Notify};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Role {
@@ -265,12 +263,29 @@ pub(super) struct Runtime {
     instances: Mutex<Registry>,
     waiting: Mutex<BTreeMap<String, String>>,
     pub(super) orders: std::sync::atomic::AtomicBool,
-    wake: Arc<Notify>,
+    pub(super) active: tokio::sync::watch::Sender<()>,
     pub(super) revision: AtomicU64,
     dirty: Arc<Notify>,
 }
 
 impl Account {
+    /// 只等待这一代常驻实例退出。暂停和断线撤权后还会继续接收恢复事件。
+    pub async fn resident_closed(&self, symbol: &str, generation: u64) {
+        let Some(task) = self.plugins.registry().task(symbol).cloned() else {
+            return;
+        };
+        if task.api.owner().instance.get() != generation {
+            return;
+        }
+        loop {
+            let revoked = task.revoked.notified();
+            if !task.live() {
+                return;
+            }
+            revoked.await;
+        }
+    }
+
     /// Start disarmed. Only an authoritative snapshot can release this barrier.
     fn resident_instance(
         &self,
@@ -321,13 +336,15 @@ impl Account {
             revoked: Notify::new(),
             dirty: self.plugins.dirty.clone(),
         };
-        Ok(Arc::new(Task {
+        let task = Arc::new(Task {
             api,
             host,
             clock: self.clock.clone(),
-            wake: self.plugins.wake.clone(),
+            wake: Arc::default(),
             inbox: Mutex::new(Inbox::new(state, Some(Box::new(plugin)))),
-        }))
+        });
+        task.start(self);
+        Ok(task)
     }
 }
 
@@ -383,7 +400,6 @@ impl Runtime {
 
     pub fn shutdown(&self) {
         self.disarm();
-        self.wake.notify_one();
     }
 
     /// Keep the market subscription and its revision. Only the account

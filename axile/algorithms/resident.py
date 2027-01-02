@@ -11,6 +11,9 @@ from itertools import count
 from typing import Any
 from uuid import uuid4
 
+from axile.algorithms.core.runtime import Scope
+from axile.shared._native import _core
+
 
 class TradingApi:
     """一次事件的交易权限。命令返回请求编号，结果由后续 receipt 事件交付。"""
@@ -48,9 +51,13 @@ class TradingApi:
         """读取账户资金及持仓。"""
         return self._send("assets")
 
-    def submit(self, side: str, quantity: float, price: float | None, *, intent: str, protection=None, symbol=None) -> int:
+    def submit(
+        self, side: str, quantity: float, price: float | None, *, intent: str, protection=None, symbol=None
+    ) -> int:
         """用稳定的业务编号报单。price 为 None 时以当前有效盘口申请市价单。"""
-        return self._send("submit", side=side, quantity=quantity, price=price, intent=intent, protection=protection, symbol=symbol)
+        return self._send(
+            "submit", side=side, quantity=quantity, price=price, intent=intent, protection=protection, symbol=symbol
+        )
 
     def buy_open(self, quantity, price, *, intent, protection=None, symbol=None) -> int:
         """买入开多，仅事件策略可随主单附带保护。"""
@@ -127,7 +134,12 @@ class Session:
     def __init__(self, config, symbol, rules):
         config = json.loads(config)
         self.serial = count(1)
-        self.runner = asyncio.Runner()
+        rules = json.loads(rules)
+        self.account = rules.pop("runtime", None)
+        self.generation = rules.pop("generation", None)
+        self.symbol = symbol.decode()
+        self.retired = None
+        self.scope = None
         self.module = f"_axile_resident_{uuid4().hex}"
         spec = importlib.util.spec_from_file_location(self.module, config["resident"]["source"])
         if not spec or not spec.loader:
@@ -136,18 +148,36 @@ class Session:
         sys.modules[self.module] = module
         try:
             spec.loader.exec_module(module)
-            self.plugin = module.create(symbol.decode(), config["params"], json.loads(rules))
+            self.plugin = module.create(self.symbol, config["params"], rules)
             if not callable(getattr(self.plugin, "on_event", None)):
                 raise TypeError("常驻插件需要实现 on_event(event, api)")
         except BaseException:
             sys.modules.pop(self.module, None)
-            self.runner.close()
             raise
+
+    async def _event(self, callback):
+        if self.retired is None:
+            owner = _core._strategy_view(self.account)
+            self.retired = owner._resident_closed(self.symbol, self.generation)
+        task = asyncio.current_task()
+
+        def cancel(_):
+            task.cancel()
+
+        self.retired.add_done_callback(cancel)
+        try:
+            return await callback
+        finally:
+            self.retired.remove_done_callback(cancel)
 
     def _invoke(self, fn, *args):
         result = fn(*args)
         if inspect.isawaitable(result):
-            return self.runner.run(result)
+            if self.scope is None:
+                self.scope = Scope(self.account)
+            if self.plugin is not None and self.generation is not None:
+                result = self._event(result)
+            return self.scope.submit(result).result()
         return result
 
     def drive(self, raw, _wake):
@@ -174,5 +204,6 @@ class Session:
             if callback := getattr(plugin, "on_stop", None):
                 self._invoke(callback)
         finally:
-            self.runner.close()
+            if self.scope is not None:
+                self.scope.close()
             sys.modules.pop(self.module, None)

@@ -67,7 +67,7 @@ impl Account {
         {
             let s = &a.symbol;
             if a.base.is_none() {
-                if !self.conditional.has_active()
+                if !self.protection.has_active()
                     && self.plugins.waiting.lock().unwrap().is_empty()
                     && broker.check_portfolio_orders(None).is_ok()
                     && self.ledger.read(|b| {

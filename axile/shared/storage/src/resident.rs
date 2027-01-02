@@ -192,7 +192,9 @@ impl Intent<'_> {
              CASE WHEN json_extract(?6,'$.conditional_group') IS NOT NULL THEN EXISTS(
                  SELECT 1 FROM conditional_group WHERE account_id=?1 AND symbol=?7
                  AND group_id=json_extract(?6,'$.conditional_group') AND ?2='exit:'||group_id
-                 AND json_extract(document,'$.winner') IS NOT NULL AND json_extract(document,'$.clear_id')='')
+                 AND json_extract(document,'$.intent.id')=json_extract(?6,'$.conditional_intent')
+                 AND json_extract(document,'$.intent.kind')='reduce'
+                 AND json_extract(document,'$.clear_id')='')
              ELSE EXISTS(SELECT 1 FROM resident_state WHERE account_id=?1 AND owner=?2
                  AND coalesce(json_extract(assignment,'$.retiring'),0)=0) END",
             params![self.account,self.owner,self.key,self.day,self.time_us,self.request.to_string(),self.symbol]).map_err(sql)?;
@@ -204,7 +206,7 @@ impl Intent<'_> {
 }
 
 // 热路径直接返回账户写入的事实。仅重启或交接中断时按原请求键读取。
-const RECEIPT: &str = "json_object('id',intent,'order_id',order_id,
+pub(crate) const RECEIPT: &str = "json_object('id',intent,'order_id',order_id,
     'quantity',json_extract(request,'$.quantity'),'price',json_extract(request,'$.price'),
     'offset',json_extract(request,'$.offset'),'created_ms',created_us/1000,'state',state,'reason',reason)";
 

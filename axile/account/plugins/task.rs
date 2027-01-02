@@ -1,5 +1,6 @@
 //! 一个任务只有一个消费者。取出最后一条输入后，检查空队列和交还插件共用一次加锁。
 use super::*;
+use crate::runtime::trace::Operation;
 use std::sync::MutexGuard;
 
 pub enum Yield {
@@ -11,6 +12,13 @@ pub trait Host {
     type Plugin;
     type Input;
     type State;
+}
+
+// 一个 Tokio 任务独占一次推进。常驻实例在回调中仍须监控撤权和超时。
+pub trait Managed: Host + Sized {
+    fn inspect(task: &Task<Self>) -> Option<(bool, Option<i64>)>;
+    fn advance(task: &Arc<Task<Self>>) -> Result<Yield>;
+    fn returned(task: &Task<Self>, result: Result<Yield>);
 }
 
 pub struct Task<H: Host> {
@@ -25,6 +33,41 @@ impl<H: Host> std::ops::Deref for Task<H> {
     type Target = H;
     fn deref(&self) -> &H {
         &self.host
+    }
+}
+
+impl<H: Managed> Task<H>
+where
+    Self: Send + Sync + 'static,
+{
+    pub(super) fn start(self: &Arc<Self>, account: &Account) {
+        let task = self.clone();
+        let active = account.plugins.active.subscribe();
+        account.runtime.spawn(Operation::inherit(async move {
+            task.serve().await;
+            drop(active);
+        }));
+    }
+
+    async fn serve(self: Arc<Self>) {
+        let mut work = tokio::task::JoinSet::new();
+        while let Some((ready, deadline)) = H::inspect(&self) {
+            if ready && work.is_empty() {
+                let task = self.clone();
+                work.spawn_blocking(Operation::capture(move || H::advance(&task)));
+            }
+            tokio::select! {
+                _ = self.wake.notified() => (),
+                _ = self.clock.wait_until(deadline.unwrap_or_default()), if deadline.is_some() => (),
+                Some(done) = work.join_next(), if !work.is_empty() => {
+                    H::returned(&self, done.map_err(Error::from).and_then(|out| out));
+                }
+            }
+        }
+        work.join_next().await;
+        // 归属和健康检查可以暂留任务引用。实例应在账户交接结束前释放。
+        let plugin = self.inbox.lock().unwrap().plugin.take();
+        drop(plugin);
     }
 }
 

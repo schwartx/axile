@@ -12,6 +12,7 @@ pub mod execution;
 pub mod ledger;
 pub mod plugins;
 pub mod price;
+pub mod protection;
 pub mod quotes;
 pub mod replay;
 pub(crate) use execution::Control;
@@ -56,6 +57,15 @@ pub fn id() -> String {
 type Permit = OwnedMutexGuard<()>;
 type Gate = Arc<AsyncMutex<()>>;
 
+#[derive(Clone, Copy)]
+pub(super) enum AccountEvent {
+    Maintenance,
+    Schedule,
+    Conditional,
+    PluginRefresh,
+    Stop,
+}
+
 pub struct Account {
     pub path: String,
     pub account_id: i64,
@@ -73,8 +83,7 @@ pub struct Account {
     pub ledger: Ledger,
     subscriptions: Mutex<broker::Subscriptions>,
     plugins: Arc<plugins::Runtime>,
-    plugin_jobs: tokio::sync::mpsc::Sender<plugins::Job>,
-    pub conditional: conditional::Engine,
+    pub protection: protection::Protections,
     pub risk: Risk,
     replay: Mutex<Replay>,
     resources: Mutex<()>,
@@ -188,9 +197,8 @@ impl Account {
                 .reconcile_orders(Vec::new(), 0, false, None, clock.now())?;
         }
         let plugins = Arc::new(plugins::Runtime::default());
-        let (plugin_jobs, jobs) = tokio::sync::mpsc::channel(1);
         ledger.attach_plugins(Arc::downgrade(&plugins));
-        let conditional = conditional::Engine::load(&database, account_id)?;
+        let protection = protection::Protections::load(&database, account_id)?;
         clock.install();
         let account = Arc::new_cyclic(|owner| Self {
             owner: owner.clone(),
@@ -213,8 +221,7 @@ impl Account {
             ledger,
             subscriptions: Mutex::default(),
             plugins,
-            plugin_jobs,
-            conditional,
+            protection,
             risk: Risk::default(),
             replay: Mutex::default(),
             resources: Mutex::new(()),
@@ -260,7 +267,7 @@ impl Account {
         let writer = account.ledger.start_writer(&account.path, account_id)?;
         let server = server::start(account.clone(), token, socket)?;
         let port = server.port;
-        let worker = tokio::spawn(account.clone().run(server, writer, lock, jobs));
+        let worker = tokio::spawn(account.clone().run(server, writer, lock));
         Ok(Some(Running {
             account,
             port,
@@ -278,7 +285,7 @@ impl Account {
         }
         self.closing.store(true, Ordering::Release);
         self.plugins.shutdown();
-        self.shutdown.notify_one();
+        self.emit(AccountEvent::Stop);
     }
 
     fn require_active(&self) -> Result<()> {
@@ -326,9 +333,23 @@ impl Account {
             })
     }
 
+    pub(super) fn emit(&self, event: AccountEvent) {
+        match event {
+            AccountEvent::Maintenance => self.maintenance.notify_one(),
+            AccountEvent::Schedule => self.timer.notify_one(),
+            AccountEvent::Conditional => self.protection.wake.notify_one(),
+            AccountEvent::PluginRefresh => self.plugins.refresh(),
+            AccountEvent::Stop => self.shutdown.notify_one(),
+        }
+    }
+
+    pub(super) fn wake_conditional(&self) {
+        self.emit(AccountEvent::Conditional);
+    }
+
     pub fn wake(&self) {
-        self.maintenance.notify_one();
-        self.timer.notify_one();
+        self.emit(AccountEvent::Maintenance);
+        self.emit(AccountEvent::Schedule);
     }
 
     pub fn notify(&self, topic: Topic) {
@@ -348,37 +369,33 @@ impl Account {
         server: server::Server,
         writer: ledger::TradeWriter,
         _lock: File,
-        jobs: tokio::sync::mpsc::Receiver<plugins::Job>,
     ) -> Result<()> {
-        let mut scheduler = tokio::spawn(self.clone().drive_plugins(jobs));
         let mut subscriptions = tokio::spawn(self.clone().maintain_plugins());
-        if self.conditional.has_active() {
-            self.maintenance.notify_one();
+        if self.protection.has_active() {
+            self.emit(AccountEvent::Maintenance);
         }
         let mut maintenance = tokio::spawn(self.clone().maintain());
-        let mut protection = tokio::spawn(self.clone().conditional_worker());
         let mut timer = tokio::spawn(self.clone().schedule());
         tokio::select! {
             _ = self.shutdown.notified()=>(),
             _ = &mut maintenance=>(),
-            _ = &mut scheduler=>(),
             _ = &mut subscriptions=>(),
             _ = &mut timer=>(),
-            _ = &mut protection=>(),
         }
         self.stop(false);
-        subscriptions.abort();
-        self.conditional.wake.notify_one();
-        if !protection.is_finished() {
-            let _ = protection.await;
+        self.risk.interrupt();
+        self.plugins.refresh();
+        self.wake_conditional();
+        if !subscriptions.is_finished() {
+            let _ = subscriptions.await;
         }
         maintenance.abort();
         timer.abort();
         if self.lost.load(Ordering::Acquire) {
             let _ = self.terminate_active().await;
         }
+        self.plugins.active.closed().await;
         let _slot = self.slot.lock().await;
-        scheduler.abort();
         let _orders = self.orders.lock().await;
         let _termination = self.terminating.lock().await;
         let result = self
@@ -401,13 +418,13 @@ impl Account {
 
 impl Account {
     fn balances_changed(&self) {
-        self.conditional.wake.notify_one();
+        self.emit(AccountEvent::Conditional);
         self.notify(Topic::Assets);
         self.notify(Topic::Estimate);
     }
 
     fn activity_changed(&self) {
-        self.conditional.wake.notify_one();
+        self.emit(AccountEvent::Conditional);
         self.notify(Topic::Orders);
         self.notify(Topic::Activity);
     }

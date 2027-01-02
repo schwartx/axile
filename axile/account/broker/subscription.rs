@@ -103,7 +103,7 @@ impl Account {
             .load(std::sync::atomic::Ordering::Acquire);
         let stream = self.simulation_stream();
         let mut symbols = self.plugins.symbols();
-        symbols.extend(self.conditional.symbols());
+        symbols.extend(self.protection.symbols());
         if stream.is_some() {
             // 推送式本地柜台靠后续盘口撮合。下单者退出后，挂单仍是盘口的消费者。
             self.ledger.read(|book| {

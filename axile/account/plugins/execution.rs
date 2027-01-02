@@ -7,19 +7,35 @@ use crate::runtime::execution::{
 use axile_accounting::engine::{Action, Command, Notice};
 use std::collections::HashMap;
 
-impl Leg {
-    fn poll(&self, inputs: Option<&Vec<(usize, &Notice)>>) -> Option<usize> {
-        let mut inbox = self.inbox.lock().unwrap();
-        let mut rank = usize::MAX;
-        for &(index, notice) in inputs.into_iter().flatten() {
-            if inbox.accept(notice) {
-                inbox.decisions.remove(&notice.ticket);
-                rank = rank.min(index);
-            }
-        }
-        inbox.ready().then_some(rank)
+impl task::Managed for ExecutionLeg {
+    fn inspect(leg: &Leg) -> Option<(bool, Option<i64>)> {
+        let inbox = leg.inbox.lock().unwrap();
+        let granted = inbox.turn.is_some();
+        (granted || inbox.plugin.is_some()).then_some((granted, None))
     }
 
+    fn advance(leg: &Arc<Leg>) -> Result<Yield> {
+        let run = &leg.run;
+        let _trace = crate::runtime::trace::observe(run.engine.trace_leg(leg.id()));
+        if leg.inbox.lock().unwrap().plugin.is_none() {
+            let algorithm = run.algorithms.start(leg)?;
+            leg.inbox.lock().unwrap().plugin = Some(Box::new(algorithm));
+        }
+        Leg::drive(
+            &leg.inbox,
+            &mut leg.as_ref(),
+            Some((&leg.clock, leg.deadline())),
+            |memory| run.algorithms.save(leg.symbol(), memory.clone()),
+        )
+    }
+
+    fn returned(leg: &Leg, result: Result<Yield>) {
+        let done = leg.inbox.lock().unwrap().turn.take().unwrap();
+        let _ = done.send(result);
+    }
+}
+
+impl Leg {
     pub fn drive(
         inbox: &Mutex<Inbox<ExecutionLeg>>,
         host: &mut impl Execution,
@@ -47,63 +63,75 @@ impl Leg {
 }
 
 impl Account {
-    pub(in crate::runtime) async fn schedule_plugins(
+    pub(in crate::runtime) async fn deliver_batch(
         &self,
         run: &Arc<Run>,
+        legs: &mut HashMap<u64, Arc<Leg>>,
         notices: &[Notice],
         commands: Vec<Command>,
         mut broker: impl FnMut(Command),
     ) -> Result<()> {
-        // 首条有效回执决定同批顺序。纯插件唤醒没有回执，也要检查一次。
-        let mut inputs = HashMap::<_, Vec<_>>::new();
-        for (index, n) in notices.iter().enumerate() {
-            inputs.entry(n.instance).or_default().push((index, n));
-        }
-        let legs: Vec<_> = self
-            .plugins
-            .registry()
-            .tasks
-            .values()
-            .filter(|l| Arc::ptr_eq(&l.run, run))
-            .cloned()
-            .collect();
-        let mut ready: Vec<_> = legs
-            .into_iter()
-            .filter_map(|leg| {
-                leg.poll(inputs.get(&leg.api.owner().instance))
-                    .map(|rank| (rank, leg))
-            })
-            .collect();
-        ready.sort_by_key(|(rank, _)| *rank);
-
-        // 连续启动合为一次派发，不能跨过中间的柜台命令。
-        let mut commands = commands.into_iter().peekable();
-        loop {
-            let mut starts = Vec::new();
-            while let Some(cmd) = commands.next_if(|c| matches!(c.action, Action::Launch)) {
-                starts.push(cmd.leg);
-            }
-            if !ready.is_empty() || !starts.is_empty() {
-                let runtime = self.plugins.clone();
-                let run = run.clone();
-                let batch = std::mem::take(&mut ready);
-                let (done, result) = oneshot::channel();
-                let job = crate::runtime::trace::Operation::capture(move || {
-                    let _ = done.send(runtime.execute(&run, batch, starts));
-                });
-                self.plugin_jobs
-                    .send(Box::new(job))
-                    .await
-                    .map_err(|_| Error::unavailable("账户插件调度已停止"))?;
-                result
-                    .await
-                    .map_err(|_| Error::internal("插件执行中断"))??;
-            }
-            let Some(cmd) = commands.next() else {
-                return Ok(());
+        // 只访问有输入的实例。首条被接纳的回执决定顺序，主动唤醒排在回执之后。
+        let mut ready = Vec::new();
+        for n in notices {
+            let Some(leg) = legs.get(&n.instance.get()) else {
+                continue;
             };
-            broker(cmd);
+            let mut inbox = leg.inbox.lock().unwrap();
+            if inbox.accept(n) {
+                inbox.decisions.remove(&n.ticket);
+                if inbox.queue.len() == 1 {
+                    ready.push(leg.clone());
+                }
+            }
         }
+        let signals = std::mem::take(&mut *run.signalled.lock().unwrap());
+        for id in signals {
+            let Some(leg) = legs.get(&id) else { continue };
+            let mut inbox = leg.inbox.lock().unwrap();
+            if inbox.queue.is_empty() {
+                ready.push(leg.clone());
+            }
+            inbox.signal();
+        }
+        for leg in ready {
+            self.advance_leg(legs, leg).await?;
+        }
+        for cmd in commands {
+            if matches!(cmd.action, Action::Launch) {
+                let leg = self.plugins.launch(run.clone(), cmd.leg)?;
+                self.advance_leg(legs, leg).await?;
+            } else {
+                broker(cmd);
+            }
+        }
+        Ok(())
+    }
+
+    // 票据在收件箱中，交接只允许该实例推进到下一次等待。
+    async fn advance_leg(&self, legs: &mut HashMap<u64, Arc<Leg>>, leg: Arc<Leg>) -> Result<()> {
+        let id = leg.api.owner().instance.get();
+        let (done, result) = oneshot::channel();
+        leg.inbox.lock().unwrap().turn = Some(done);
+        if let std::collections::hash_map::Entry::Vacant(entry) = legs.entry(id) {
+            entry.insert(leg.clone());
+            leg.start(self);
+        } else {
+            leg.wake.notify_one();
+        }
+        let run = &leg.run;
+        if let Yield::Finished(issue) = result
+            .await
+            .map_err(|_| Error::internal("插件执行中断"))??
+        {
+            legs.remove(&id);
+            self.plugins.registry().tasks.remove(leg.symbol());
+            run.engine
+                .driver()
+                .strategy_finished(&run.key, leg.id(), issue)?;
+        }
+        run.control.wake.notify_one();
+        Ok(())
     }
 }
 
@@ -114,7 +142,7 @@ impl Runtime {
         let leg = Arc::new(Task {
             api,
             clock: run.control.clock.clone(),
-            wake: run.control.wake.clone(),
+            wake: Arc::default(),
             host: ExecutionLeg { run },
             inbox: Mutex::new(Inbox::new(Default::default(), None)),
         });
@@ -125,37 +153,7 @@ impl Runtime {
             }
             registry.tasks.insert(leg.symbol().into(), leg.clone());
         }
-        let algorithm = leg.run.algorithms.start(&leg)?;
-        leg.inbox.lock().unwrap().plugin = Some(Box::new(algorithm));
         Ok(leg)
-    }
-
-    fn execute(
-        &self,
-        run: &Arc<Run>,
-        ready: Vec<(usize, Arc<Leg>)>,
-        starts: Vec<u64>,
-    ) -> Result<()> {
-        let resumed = ready.into_iter().map(|(_, leg)| Ok(leg));
-        let starting = starts.into_iter().map(|id| self.launch(run.clone(), id));
-        for item in resumed.chain(starting) {
-            let leg = item?;
-            let _trace = crate::runtime::trace::observe(run.engine.trace_leg(leg.id()));
-            let outcome = Leg::drive(
-                &leg.inbox,
-                &mut leg.as_ref(),
-                Some((&leg.clock, leg.deadline())),
-                |memory| run.algorithms.save(leg.symbol(), memory.clone()),
-            )?;
-            if let Yield::Finished(issue) = outcome {
-                self.registry().tasks.remove(leg.symbol());
-                run.engine
-                    .driver()
-                    .strategy_finished(&run.key, leg.id(), issue)?;
-            }
-        }
-        run.control.wake.notify_one();
-        Ok(())
     }
 
     pub(in crate::runtime) fn release(&self, owner: u64) {
@@ -167,6 +165,7 @@ impl Runtime {
             .collect();
         for (_, leg) in retired {
             let plugin = leg.inbox.lock().unwrap().plugin.take();
+            leg.wake.notify_one();
             if let Some(mut algorithm) = plugin {
                 algorithm.stop(&mut leg.as_ref());
             }

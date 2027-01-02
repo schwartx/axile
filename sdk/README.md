@@ -6,7 +6,7 @@
 
 账户和 sim 都先选定插件，再由同一个 Rust Driver 处理请求、撤回和成交回报。内置 [Python Adapter](../plugins/python) 通过 `axile_plugin_init` 加载，安装在 `axile/shared/_native/adapters/python/`。宿主单独指定这个目录，用户算法目录不能覆盖适配器。加载失败会阻止执行。
 
-Python 作者继续注册异步函数并使用 AlgorithmContext。每个执行实例有一个 asyncio 线程，同步属性读取只等待本实例的 ABI 响应。异步等待按 request_id 匹配 Future，取消协程时撤回对应请求。账户模式通过 wake 通知宿主处理待发动作。sim 在同一批回报引发的协程处理完毕后推进虚拟时钟。两种模式都由宿主回调提交交易动作。
+Python 作者继续注册异步函数并使用 AlgorithmContext。账户按需启动一个 asyncio 循环，算法和异步常驻回调共用它。每个实例独立管理请求和取消。同步属性读取会挂起当前调用栈，直到宿主交回对应的即时结果。异步等待按 request_id 匹配 Future，取消协程时撤回对应请求。账户模式通过 wake 通知宿主处理待发动作。sim 在同一批回报引发的协程处理完毕后推进虚拟时钟。两种模式都由宿主回调提交交易动作。持续计算应使用 `await ctx.compute(...)` 或移至循环之外，以免延迟其他插件。
 
 同一轮重规划时，Python 的 ctx.memory 通过 AX_MEMORY 保存可序列化状态。账户模式下 ctx.runtime 继续提供既有的只读 StrategyAccount 视图。Python 插件依赖宿主已初始化的 CPython 和 Axile 包，PyO3 类型注册后动态库会留在进程内，升级需重启进程。
 
